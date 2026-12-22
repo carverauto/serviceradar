@@ -20,12 +20,12 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumersTest do
     %{prev: prev}
   end
 
-  test "exporter cache discovers sampler addresses from StarRocks when flows are cut over",
+  test "exporter cache discovers sampler addresses from StarRocks when it is enabled",
        %{prev: prev} do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:flows])
+      Keyword.put(prev, :enabled, true)
     )
 
     query = fn sql ->
@@ -44,8 +44,8 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumersTest do
 
   # Flows are warehouse-only, so discovery reports the routing error rather
   # than an empty list that reads as "this deployment exports no flows".
-  test "exporter cache discovery surfaces the routing error until flows are cut over" do
-    query = fn sql -> flunk("discovery must not query before cutover: #{sql}") end
+  test "exporter cache discovery surfaces the routing error without the warehouse" do
+    query = fn sql -> flunk("discovery must not query without the warehouse: #{sql}") end
 
     assert {:error, :starrocks_required} ==
              NetflowExporterCacheRefreshWorker.discover_sampler_addresses(1_800, 50, query: query)
@@ -59,7 +59,7 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumersTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:flows])
+      Keyword.put(prev, :enabled, true)
     )
 
     query = fn _sql -> {:error, :econnrefused} end
@@ -75,17 +75,17 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumersTest do
              )
   end
 
-  test "attribution correlation reports itself inapplicable until flows are cut over" do
+  test "attribution correlation reports itself inapplicable without the warehouse" do
     assert Correlation.correlate() == {:ok, :not_applicable}
   end
 
   # Every helper in these two workers reads an empty flow result as "no
   # traffic", so a routing refusal that degrades to [] is indistinguishable
-  # from an idle network and stays that way forever. Not being cut over is a
+  # from an idle network and stays that way forever. Having no warehouse is a
   # configured state, not a job failure, so the pass is skipped rather than
   # retried to exhaustion -- an error return discards the job after three
   # attempts and takes each worker's self-rescheduling chain with it.
-  test "flow refresh workers skip the pass until flows are cut over" do
+  test "flow refresh workers skip the pass without the warehouse" do
     assert {:ok, :not_applicable} =
              NetflowSecurityRefreshWorker.perform(%Oban.Job{args: %{}})
 
@@ -93,12 +93,12 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumersTest do
              IpEnrichmentRefreshWorker.perform(%Oban.Job{args: %{}})
   end
 
-  test "threat retrohunt reads observed flows from StarRocks when flows are cut over",
+  test "threat retrohunt reads observed flows from StarRocks when it is enabled",
        %{prev: prev} do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:flows])
+      Keyword.put(prev, :enabled, true)
     )
 
     assert ThreatIntelRetrohuntWorker.flow_history_backend() == :starrocks
@@ -125,12 +125,12 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumersTest do
     assert_received {:threat_sql, _sql}
   end
 
-  test "attribution correlation reads recent flows from StarRocks when flows are cut over",
+  test "attribution correlation reads recent flows from StarRocks when it is enabled",
        %{prev: prev} do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:flows])
+      Keyword.put(prev, :enabled, true)
     )
 
     # One statement over the warehouse tables: the recent-flows leg reads the
@@ -150,7 +150,7 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumersTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:flows])
+      Keyword.put(prev, :enabled, true)
     )
 
     state = %{

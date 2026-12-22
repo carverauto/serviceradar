@@ -21,7 +21,10 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
   ))
 
   # Parser aliases from rust/srql/src/parser/entity.rs plus catalog ids.
+  @provider_permissions ~w(observability.cases.view observability.recommendations.view)
   @permission_entities %{
+    "observability.cases.view" => ~w(cases),
+    "observability.recommendations.view" => ~w(recommendations),
     "plugins.view" => ~w(plugin_fleet plugin_fleets),
     "declarative_checks.view" => ~w(declarative_check_results declarative_results declarative_verdicts),
     "settings.audit.view" => ~w(security_events),
@@ -40,11 +43,8 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
       endpoint_packages endpoint_package endpoint_inventory_packages endpoint_inventory packages
       endpoint_package_catalog endpoint_package_catalogs endpoint_software_packages
       endpoint_software_package package_catalog package_catalogs
-      vulnerability_advisories vulnerability_advisory advisories cves
-      advisory_coordinates advisory_cpes cpe_coordinates
       endpoint_vulnerability_assessments endpoint_vulnerability_assessment
-      package_vulnerabilities endpoint_vulnerability_matches vulnerability_matches
-      cve_matches advisory_matches
+      package_vulnerabilities vulnerability_matches cve_matches advisory_matches
       device_graph devicegraph graph graph_dql
       field_survey_sessions fieldsurvey_sessions survey_sessions
       field_survey_rasters fieldsurvey_rasters survey_coverage_rasters survey_rasters
@@ -109,6 +109,7 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
       horizon_paths
     ),
     "observability.events.view" => ~w(
+      anomaly_episodes anomaly_transitions
       events activity
       security_findings security_finding findings finding
       scan_activity scan_activities security_scans scanner_activity
@@ -176,8 +177,14 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
 
   A missing scope on a mapped entity is forbidden by default. LiveView,
   HTTP, and MCP execution paths use this default and pass the principal
-  explicitly. The helper's `optional_scope: true` option permits a nil
-  scope, but is not used by those execution paths.
+  explicitly. Other callers can allow a nil scope with `optional_scope: true`
+  except in two cases:
+
+  * Log, event and alert queries with a `context:` key require both
+    `devices.view` and the source entity's view permission, including when
+    the query uses the `activity` or `alert` alias.
+  * Provider-backed entities (`cases`, `recommendations`) require an
+    authenticated user scope with an explicit grant.
   """
   @spec authorize(term(), term(), keyword()) :: :ok | {:error, :forbidden}
   def authorize(query, scope, opts \\ []) do
@@ -190,7 +197,7 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
   @doc """
   Like `authorize/3`, but also returns the permitted signal set.
 
-  `{:ok, nil}` for every entity that is not signal-scoped. For
+  Returns `{:ok, nil}` for authorized queries on entities without signal scoping. For
   `otel_services` it is `{:ok, signals}` with the subset of `logs`, `traces`,
   `metrics` the caller may view, or `{:error, :forbidden}` when the caller
   holds none of them. A nil scope admitted by `optional_scope: true` gets
@@ -201,14 +208,33 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
   def authorize_signals(query, scope, opts \\ [])
 
   def authorize_signals(query, scope, opts) when is_binary(query) do
-    optional_nil_scope? = Keyword.get(opts, :optional_scope, false) and is_nil(scope)
+    entity = extract_entity(query)
+    projected? = entity in ~w(logs events activity alerts alert) and Readers.query_key?(query, "context")
 
-    case permission_for_query(query) do
+    if projected? do
+      with :ok <- authorize("in:devices", scope), do: authorize_entity(entity, scope, false)
+    else
+      authorize_entity(entity, scope, Keyword.get(opts, :optional_scope, false) and is_nil(scope))
+    end
+  end
+
+  def authorize_signals(_query, _scope, _opts), do: {:ok, nil}
+
+  defp authorize_entity(entity, scope, optional_nil_scope?) do
+    case permission_for_entity(entity) do
       :passthrough ->
         {:ok, nil}
 
       :unknown ->
         {:error, :forbidden}
+
+      {:ok, permission} when permission in @provider_permissions ->
+        with %{user: %{id: id}} when is_binary(id) and id != "" <- scope,
+             true <- CoreRBAC.Catalog.holds?(permission_set(scope), permission) do
+          {:ok, nil}
+        else
+          _ -> {:error, :forbidden}
+        end
 
       {:ok, permission} ->
         cond do
@@ -226,21 +252,21 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
     end
   end
 
-  def authorize_signals(_query, _scope, _opts), do: {:ok, nil}
-
   defp held_signals(signal_permissions, held) do
     for {signal, permission} <- signal_permissions,
         CoreRBAC.Catalog.holds?(held, permission),
         do: signal
   end
 
-  defp permission_set(%{permissions: %MapSet{} = permissions}), do: permissions
+  @doc "The caller's effective permission set, resolved from RBAC when the scope carries none."
+  @spec permission_set(term()) :: MapSet.t()
+  def permission_set(%{permissions: %MapSet{} = permissions}), do: permissions
 
-  defp permission_set(%{user: user}) when not is_nil(user) do
+  def permission_set(%{user: user}) when not is_nil(user) do
     CoreRBAC.permissions_for_user(user)
   end
 
-  defp permission_set(_), do: MapSet.new()
+  def permission_set(_), do: MapSet.new()
 
   @typedoc "An entity's gate: one permission, an any-of signal set, or none."
   @type entity_permission ::

@@ -3,7 +3,7 @@ defmodule ServiceRadar.AgentCommands.ConsumerWorker do
   Serializes one command-result consumer independently of command persistence.
 
   A lane also receives that consumer's ack/progress callbacks, so terminal
-  results cannot overtake earlier updates for the same command. The five
+  results cannot overtake earlier updates for the same command. The
   consumers have independent mailboxes and bounded execution concurrency.
   """
 

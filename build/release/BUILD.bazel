@@ -24,6 +24,7 @@ go_library(
     srcs = [
         "agent_test_artifact.go",
         "checksums.go",
+        "docs_bundle.go",
         "platform_artifacts.go",
         "publish_packages.go",
     ],
@@ -78,6 +79,7 @@ go_binary(
         "//build/packaging/agent:agent_release_runtime_linux_arm64_archive",
         "//build/packaging/terraform-provider:terraform_provider_linux_amd64_archive",
         "//build/packaging/terraform-provider:terraform_provider_linux_arm64_archive",
+        "//docs:docs_bundle",
     ],
     embed = [":publish_packages_lib"],
     visibility = ["//visibility:public"],
@@ -87,6 +89,7 @@ go_test(
     name = "publish_packages_test",
     srcs = [
         "checksums_test.go",
+        "docs_bundle_test.go",
         "platform_artifacts_test.go",
         "publish_packages_test.go",
     ],
@@ -98,6 +101,7 @@ go_test(
         "//build/packaging/agent:agent_release_runtime_linux_arm64_archive",
         "//build/packaging/terraform-provider:terraform_provider_linux_amd64_archive",
         "//build/packaging/terraform-provider:terraform_provider_linux_arm64_archive",
+        "//docs:docs_bundle",
     ],
     embed = [":publish_packages_lib"],
 )

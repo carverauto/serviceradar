@@ -7,10 +7,26 @@ defmodule ServiceRadar.NATS.ManagedCertificateAccountTest do
   """
   use ExUnit.Case, async: false
 
+  alias ServiceRadar.Edge.ManagedComponentNatsPermissions
   alias ServiceRadar.NATS.CertificateAuthorizationToken, as: Token
   alias ServiceRadar.NATS.ManagedCertificateAuthorization, as: Authorizer
   alias ServiceRadar.NATS.ManagedCertificateConfiguration, as: Configuration
   alias ServiceRadar.NATS.StaticIdentityGrants
+
+  # The JetStream request patterns acting on CAMERA_RECORDING_EVENTS that a
+  # managed grant reaching them is denied.
+  @recording_stream_api [
+    "$JS.API.STREAM.*.CAMERA_RECORDING_EVENTS",
+    "$JS.API.STREAM.*.*.CAMERA_RECORDING_EVENTS",
+    "$JS.API.CONSUMER.*.CAMERA_RECORDING_EVENTS",
+    "$JS.API.CONSUMER.*.CAMERA_RECORDING_EVENTS.>",
+    "$JS.API.CONSUMER.*.*.CAMERA_RECORDING_EVENTS",
+    "$JS.API.CONSUMER.*.*.CAMERA_RECORDING_EVENTS.>",
+    "$JS.API.DIRECT.GET.CAMERA_RECORDING_EVENTS",
+    "$JS.API.DIRECT.GET.CAMERA_RECORDING_EVENTS.>",
+    "$JS.ACK.CAMERA_RECORDING_EVENTS.>",
+    "$JS.ACK.*.*.CAMERA_RECORDING_EVENTS.>"
+  ]
 
   @builtin_subject [
     {{2, 5, 4, 6}, ~c"US"},
@@ -221,20 +237,136 @@ defmodule ServiceRadar.NATS.ManagedCertificateAccountTest do
     assert Enum.sort(Map.keys(session)) == [:expires_at, :fingerprint]
   end
 
-  test "managed wildcard grants protect live recordings and pull deliveries" do
+  test "managed wildcard grants protect live recordings, pull deliveries and replay requests" do
     Application.put_env(:serviceradar, :nats_account_name, "EDGE")
     inbox = "_INBOX.serviceradar-integrity-forwarder.>"
+    replay = "camera.rpc.recording.replay.v1"
 
     for {pattern, expected} <- [
-          {">", ["camera.recording.>", inbox]},
+          {">", ["camera.recording.>", inbox, replay]},
           {"_INBOX.>", ["camera.recording.>", inbox]},
-          {"*.recording.*.v1", ["camera.recording.>"]}
+          {"*.recording.*.v1", ["camera.recording.>"]},
+          {"camera.rpc.>", [replay]}
         ] do
       allowed = authorize_request("EDGE", subscription: pattern)
       user = verify_response(allowed.claims["nats"]["jwt"], allowed.issuer_nkey)
       assert user["nats"]["sub"]["allow"] == [pattern]
       assert Enum.sort(user["nats"]["sub"]["deny"]) == Enum.sort(expected)
     end
+  end
+
+  # Only core relays recording catalog events, and a downstream receipt consumer
+  # records every event it reads from CAMERA_RECORDING_EVENTS. An edge site's
+  # leaf grant (">") or another managed wildcard grant must not reach the
+  # namespace, while core's static block keeps its literal subject.
+  test "only core's grant may publish recording catalog events" do
+    Application.put_env(:serviceradar, :nats_account_name, "EDGE")
+    event = "camera.recording.blocks.v1"
+    leaf = ManagedComponentNatsPermissions.for_component(%{component_type: "nats-leaf"})
+
+    for {type, permissions, kept} <- [
+          {"nats-leaf", leaf, "metrics.example.cpu"},
+          {"agent", %{publish: ["camera.*.blocks.v1", "metrics.example.>"], subscribe: []},
+           "metrics.example.cpu"}
+        ] do
+      granted = authorize_request("EDGE", component_type: type, permissions: permissions)
+      user = verify_response(granted.claims["nats"]["jwt"], granted.issuer_nkey)
+      refute may_publish?(user, event), type
+      refute may_publish?(user, "camera.recording.other.v2"), type
+      assert may_publish?(user, kept), type
+    end
+
+    {:ok, static_users} =
+      StaticIdentityGrants.parse("""
+      - user: "CN=example-core,OU=Kubernetes,O=ExampleOrg,L=Example City,ST=EX,C=US"
+        publish:
+          allow: ["camera.recording.blocks.v1"]
+        subscribe:
+          allow: ["_INBOX.>"]
+      """)
+
+    core =
+      authorize_request("EDGE",
+        certificate: subject_certificate(@builtin_subject),
+        component_type: "core",
+        static_users: static_users
+      )
+
+    assert may_publish?(verify_response(core.claims["nats"]["jwt"], core.issuer_nkey), event)
+  end
+
+  test "managed publish grants that reach the replay subject cannot request replays" do
+    Application.put_env(:serviceradar, :nats_account_name, "EDGE")
+    replay = "camera.rpc.recording.replay.v1"
+
+    for {pattern, expected} <- [
+          {">", ["camera.recording.>", replay | @recording_stream_api]},
+          {"camera.rpc.>", [replay]},
+          {"camera.*.recording.replay.*", ["camera.recording.>", replay]},
+          {"camera.recording.>", ["camera.recording.>"]},
+          {"metrics.example.>", []}
+        ] do
+      allowed = authorize_request("EDGE", permissions: %{publish: [pattern], subscribe: []})
+      user = verify_response(allowed.claims["nats"]["jwt"], allowed.issuer_nkey)
+      assert user["nats"]["pub"] == %{"allow" => [pattern], "deny" => expected}
+    end
+  end
+
+  # A managed grant that reaches the hub's JetStream API could otherwise update,
+  # purge or delete CAMERA_RECORDING_EVENTS, read its events, or create, drain
+  # and acknowledge consumers on it. Subjects are the request forms of the
+  # pinned nats-server (`server/jetstream_api.go`).
+  test "managed grants cannot operate on the recording event stream through JetStream" do
+    Application.put_env(:serviceradar, :nats_account_name, "EDGE")
+    leaf = ManagedComponentNatsPermissions.for_component(%{component_type: "nats-leaf"})
+    js = %{publish: ["$JS.API.>", "$JS.ACK.>", "metrics.example.>"], subscribe: []}
+
+    stream_requests = [
+      "$JS.API.STREAM.UPDATE.CAMERA_RECORDING_EVENTS",
+      "$JS.API.STREAM.DELETE.CAMERA_RECORDING_EVENTS",
+      "$JS.API.STREAM.PURGE.CAMERA_RECORDING_EVENTS",
+      "$JS.API.STREAM.INFO.CAMERA_RECORDING_EVENTS",
+      "$JS.API.STREAM.MSG.GET.CAMERA_RECORDING_EVENTS",
+      "$JS.API.STREAM.MSG.DELETE.CAMERA_RECORDING_EVENTS",
+      "$JS.API.DIRECT.GET.CAMERA_RECORDING_EVENTS",
+      "$JS.API.DIRECT.GET.CAMERA_RECORDING_EVENTS.camera.recording.blocks.v1",
+      "$JS.API.CONSUMER.CREATE.CAMERA_RECORDING_EVENTS",
+      "$JS.API.CONSUMER.CREATE.CAMERA_RECORDING_EVENTS.probe.camera.recording.>",
+      "$JS.API.CONSUMER.DURABLE.CREATE.CAMERA_RECORDING_EVENTS.probe",
+      "$JS.API.CONSUMER.DELETE.CAMERA_RECORDING_EVENTS.example_reader",
+      "$JS.API.CONSUMER.MSG.NEXT.CAMERA_RECORDING_EVENTS.example_reader",
+      "$JS.ACK.CAMERA_RECORDING_EVENTS.example_reader.1.7.7.1700000000000000000.0"
+    ]
+
+    for {type, permissions} <- [{"nats-leaf", leaf}, {"agent", js}] do
+      granted = authorize_request("EDGE", component_type: type, permissions: permissions)
+      user = verify_response(granted.claims["nats"]["jwt"], granted.issuer_nkey)
+
+      for subject <- stream_requests,
+          do: refute(may_publish?(user, subject), "#{type} #{subject}")
+
+      for subject <- ["$JS.API.STREAM.INFO.events", "$JS.API.CONSUMER.CREATE.events"],
+          do: assert(may_publish?(user, subject), "#{type} #{subject}")
+    end
+
+    {:ok, static_users} =
+      StaticIdentityGrants.parse("""
+      - user: "CN=example-core,OU=Kubernetes,O=ExampleOrg,L=Example City,ST=EX,C=US"
+        publish:
+          allow: ["$JS.API.>", "$JS.ACK.>"]
+        subscribe:
+          allow: ["_INBOX.>"]
+      """)
+
+    core =
+      authorize_request("EDGE",
+        certificate: subject_certificate(@builtin_subject),
+        component_type: "core",
+        static_users: static_users
+      )
+
+    core_user = verify_response(core.claims["nats"]["jwt"], core.issuer_nkey)
+    for subject <- stream_requests, do: assert(may_publish?(core_user, subject), subject)
   end
 
   test "grant names match the Go local-leaf callout golden vectors" do
@@ -727,13 +859,32 @@ defmodule ServiceRadar.NATS.ManagedCertificateAccountTest do
       ],
       revocations: [],
       nats_permissions: %{
-        fingerprint => %{
-          publish: ["metrics.example.>"],
-          subscribe: [Keyword.get(opts, :subscription, "events.example.>")]
-        }
+        fingerprint =>
+          Keyword.get_lazy(opts, :permissions, fn ->
+            %{
+              publish: ["metrics.example.>"],
+              subscribe: [Keyword.get(opts, :subscription, "events.example.>")]
+            }
+          end)
       }
     }
   end
+
+  # The broker's publish check on a signed user grant: some allow pattern
+  # matches the subject and no deny pattern does.
+  defp may_publish?(%{"nats" => %{"pub" => pub}}, subject) do
+    matches? = &subject_matches?(String.split(&1, "."), String.split(subject, "."))
+    Enum.any?(Map.get(pub, "allow", []), matches?) and not Enum.any?(pub["deny"], matches?)
+  end
+
+  defp subject_matches?([">"], [_ | _]), do: true
+  defp subject_matches?(["*" | pattern], [_ | subject]), do: subject_matches?(pattern, subject)
+
+  defp subject_matches?([token | pattern], [token | subject]),
+    do: subject_matches?(pattern, subject)
+
+  defp subject_matches?([], []), do: true
+  defp subject_matches?(_pattern, _subject), do: false
 
   defp verify_response(token, issuer_nkey) do
     [header, body, signature] = String.split(token, ".")

@@ -254,8 +254,7 @@ defmodule ServiceRadarWebNGWeb.CliDeviceAuthorizeLive do
                 <h2 class="font-semibold">We couldn't find that code.</h2>
                 <p class="text-sm">
                   Double-check the code printed by
-                  <code class="font-mono">serviceradar-cli auth login</code>
-                  and try again.
+                  <code class="font-mono">serviceradar-cli auth login</code> and try again.
                 </p>
               </div>
             </div>

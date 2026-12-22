@@ -29,7 +29,7 @@ use crate::engine::{
 };
 
 pub(crate) const ADDON_ID: &str = "anomaly";
-pub(crate) const ADDON_VERSION: &str = "0.3.22";
+pub(crate) const ADDON_VERSION: &str = "0.3.25";
 pub(crate) const VERDICT_CHANNEL_DEPTH: usize = 256;
 pub(crate) const ACK_CHANNEL_DEPTH: usize = 64;
 pub(crate) const OCSF_CLASS_EVENT_LOG_ACTIVITY: i64 = 1008;
@@ -37,8 +37,9 @@ pub(crate) const OCSF_CATEGORY_SYSTEM_ACTIVITY: i64 = 1;
 pub(crate) const OCSF_ACTIVITY_CREATE: i64 = 1;
 pub(crate) const OCSF_VERSION: &str = "1.7.0";
 
-/// Default restart-checkpoint staleness bound (6h): a baseline whose last reading
-/// is older than this is not reseeded on restart.
+/// Default restart-checkpoint staleness bound (6h): a series or counter whose
+/// last reading differs from current time by more than this in either direction
+/// is not reseeded on restart.
 pub(crate) const DEFAULT_CHECKPOINT_MAX_AGE_NS: u64 = 6 * 60 * 60 * 1_000_000_000;
 /// Default checkpoint cadence: persist after every N processed feed frames.
 pub(crate) const DEFAULT_CHECKPOINT_WRITE_EVERY: u64 = 100;
@@ -143,8 +144,9 @@ pub(crate) struct AddonConfig {
     /// Local path the add-on persists its per-series checkpoint to so a restart
     /// re-warms baselines instead of cold-starting. Unset disables checkpointing.
     pub(crate) checkpoint_path: Option<String>,
-    /// Restart staleness bound in seconds (default 6h); series older than this
-    /// are not reseeded.
+    /// Restart staleness bound in seconds (default 6h); series and counters
+    /// whose last reading differs from current time by more than this in either
+    /// direction are not reseeded.
     #[serde(default, deserialize_with = "deserialize_optional_u64")]
     pub(crate) checkpoint_max_age_secs: Option<u64>,
     /// Liveness staleness bound in seconds (default 5m); once scoring has
@@ -267,6 +269,8 @@ pub(crate) struct SeasonalConfig {
 /// Wire form of one series' delivered hour-of-week baseline.
 #[derive(Debug, Clone, serde::Deserialize)]
 pub(crate) struct SeasonalBaselineConfig {
+    #[serde(default)]
+    pub(crate) expires_at_unix: Option<u64>,
     #[serde(default)]
     pub(crate) buckets: Vec<SeasonalBucketConfig>,
     /// Compact 168-slot center array. JSON has no f32 type; core rounds values to
@@ -465,10 +469,10 @@ impl AddonConfig {
                         ))
                     });
 
-                (
-                    series_key.clone(),
-                    SeasonalProfile::from_buckets(object_buckets.chain(compact_buckets)),
-                )
+                let mut profile =
+                    SeasonalProfile::from_buckets(object_buckets.chain(compact_buckets));
+                profile.expires_at_unix = baseline.expires_at_unix;
+                (series_key.clone(), profile)
             })
             .collect()
     }

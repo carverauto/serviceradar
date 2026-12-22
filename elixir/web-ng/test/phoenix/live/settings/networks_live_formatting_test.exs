@@ -1,7 +1,9 @@
 defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveFormattingTest do
   use ExUnit.Case, async: true
 
+  alias Ash.Error.Changes.InvalidAttribute
   alias Ash.Error.Changes.InvalidChanges
+  alias ServiceRadar.NetworkDiscovery.MapperRun
   alias ServiceRadarWebNGWeb.Settings.NetworksLive.Index.Formatting
 
   @moduletag :db_free
@@ -47,11 +49,38 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLiveFormattingTest do
     assert String.ends_with?(message, "…")
   end
 
+  test "a failed job save explains a rejected setting and never shows submitted values" do
+    invalid = fn opts ->
+      opts |> InvalidAttribute.exception() |> Ash.Error.to_error_class() |> Formatting.format_mapper_save_error()
+    end
+
+    assert invalid.(field: :interval, message: "Use hours.", value: "example-value") == "Use hours."
+    assert Formatting.format_mapper_save_error("Narrow the query.") == "Narrow the query."
+
+    for reason <- [
+          invalid.(field: :api_key, message: "example-secret is invalid", value: "example-secret"),
+          Formatting.format_mapper_save_error({:database_error, "example-secret"}),
+          Formatting.format_mapper_save_error(%RuntimeError{message: "example-secret"})
+        ] do
+      assert reason == "Check the job settings and your permissions, then try again."
+    end
+  end
+
   test "expected mapper availability errors stay actionable" do
     assert Formatting.format_mapper_run_error(:agent_offline) =~
              "No online mapper-capable agent"
 
     assert Formatting.format_mapper_run_error({:agent_offline, "agent-1"}) =~
              "assigned mapper agent is offline"
+  end
+
+  test "mapper run validation preserves the registry outage recovery message" do
+    error =
+      [fields: [:agent_id], message: MapperRun.message(:registry_unavailable)]
+      |> InvalidChanges.exception()
+      |> Ash.Error.to_error_class()
+
+    assert Formatting.format_mapper_run_error(error) ==
+             "The agent registry is unavailable. Wait a moment, then try again."
   end
 end

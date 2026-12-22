@@ -24,12 +24,14 @@ pub(super) struct LinearExhaustion {
 }
 
 /// `exhaustion_at/6` (`model.ex:252-275`), extended to report the uncapped
-/// crossing. `eta_unix_micros` keeps the legacy semantics exactly
-/// (`DateTime.add(first_at, round(cross_x), :second)`, or `None` for non-positive
-/// slope, missing threshold, already-crossed, beyond the `10×`-horizon noise cap,
-/// or beyond twice the observed span). `raw_unix_micros` is `None` only for the
-/// first four of those cases: a crossing beyond twice the observed span is still
-/// a crossing, so it is reported with `history_capped = true`.
+/// crossing. `eta_unix_micros` keeps the legacy semantics
+/// (`DateTime.add(first_at, max(round(cross_x), last_x + 1), :second)`, so a
+/// sub-half-second future crossing stays strictly after the last sample; or
+/// `None` for non-positive slope, missing threshold, already-crossed, beyond
+/// the `10×`-horizon noise cap, or beyond twice the observed span).
+/// `raw_unix_micros` is `None` only for the first four of those cases: a
+/// crossing beyond twice the observed span is still a crossing, so it is
+/// reported with `history_capped = true`.
 pub(super) fn exhaustion_at(
     first_at_unix_micros: i64,
     last_x: i64,
@@ -74,7 +76,9 @@ pub(super) fn exhaustion_at(
     // `DateTime.add(first_at, round(cross_x), :second)` (model.ex:273). Elixir
     // `round/1` rounds half away from zero; `f64::round()` matches. The ETA carries
     // the first_at sub-second component (micros) plus the rounded whole seconds.
-    let crossing = first_at_unix_micros + round_half_away(cross_x) * MICROS_PER_SECOND;
+    // A future crossing within half a second must remain after the sample.
+    let seconds = round_half_away(cross_x).max(last_x + 1);
+    let crossing = first_at_unix_micros + seconds * MICROS_PER_SECOND;
     let max_cross_x = (last_x + extrapolation_cap) as f64;
 
     // `cross_x > max_cross_x` → nil (model.ex:269): the trend is too short to

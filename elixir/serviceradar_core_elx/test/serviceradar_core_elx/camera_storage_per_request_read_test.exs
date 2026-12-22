@@ -214,7 +214,7 @@ defmodule ServiceRadarCoreElx.CameraStoragePerRequestReadTest do
 
     [{finished, {:ok, {:ok, %{status: 200}}}}, {still_running, nil}] =
       [t1, t2]
-      |> Task.yield_many(3_000)
+      |> Task.yield_many(limit: 1, timeout: 3_000)
       |> Enum.sort_by(fn {_task, res} -> if is_nil(res), do: 1, else: 0 end)
 
     assert finished in [t1, t2]

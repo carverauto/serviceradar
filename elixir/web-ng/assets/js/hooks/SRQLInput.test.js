@@ -378,3 +378,43 @@ describe("SRQLInput hook", () => {
     expect(JSON.parse(storage.getItem(HISTORY_STORAGE_KEY))).toEqual(["in:devices"])
   })
 })
+
+test("scoped status filter requires a declaration and sort is unavailable", () => {
+  const value = "in:cases status:open"
+  const hook = hookFor(tokenize(value, value.length), {value})
+  const cases = {control_tokens: ["limit:", "time:"], fields: {filter: ["id"]}}
+  hook.catalog = {...catalog, entities: {cases}}
+  const status = hook.state.tokens.find(token => token.text === "status:")
+  expect(hook.isUnknown(status)).toBe(true)
+  cases.fields.filter.push("status")
+  expect(hook.isUnknown(status)).toBe(false)
+  expect(hook.sortableFieldsForEntity("cases")).toEqual([])
+
+  const confidenceQuery = "in:recommendations confidence:"
+  const confidenceHook = hookFor(tokenize(confidenceQuery, confidenceQuery.length), {value: confidenceQuery})
+  confidenceHook.catalog = {
+    ...catalog,
+    entities: {
+      recommendations: {
+        control_tokens: ["limit:", "time:"],
+        operators: [":"],
+        field_operators: {confidence: [":", ">", ">=", "<", "<="]},
+        fields: {filter: ["confidence"]},
+      },
+    },
+  }
+  expect(confidenceHook.state.slot).toBe("op")
+  expect(confidenceHook.operatorsFor(confidenceHook.state).sort()).toEqual([":", "<", "<=", ">", ">="])
+  confidenceHook.forceAllCandidates = true
+  expect(confidenceHook.buildCandidates(confidenceHook.state).map(item => item.value).sort()).toEqual([
+    ":",
+    "<",
+    "<=",
+    ">",
+    ">=",
+  ])
+  const equalityQuery = "in:recommendations case_id:"
+  const equalityHook = hookFor(tokenize(equalityQuery, equalityQuery.length), {value: equalityQuery})
+  equalityHook.catalog = confidenceHook.catalog
+  expect(equalityHook.operatorsFor(equalityHook.state)).toEqual([":"])
+})

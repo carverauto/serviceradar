@@ -9,14 +9,13 @@ defmodule ServiceRadar.Observability.NetflowSecurityRefreshWorker do
   use Oban.Worker,
     queue: :maintenance,
     max_attempts: 3,
-    # Exclude :executing so the self-reschedule in perform/1 isn't deduped
-    # against the still-running job (double-seed guarded by check_existing_job).
     unique: [period: :infinity, states: :incomplete]
 
   import Ecto.Query, only: [from: 2]
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Analytics.StarRocks.Readers
+  alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Observability.FlowEndpointScan
   alias ServiceRadar.Observability.IpThreatIntelCache
   alias ServiceRadar.Observability.NetflowPortAnomalyFlag
@@ -82,18 +81,16 @@ defmodule ServiceRadar.Observability.NetflowSecurityRefreshWorker do
 
   @impl Oban.Worker
   def perform(job) do
-    # Flows are warehouse-only. Until the dataset is cut over there is nothing
-    # to read, and every helper below degrades an empty read to "no traffic",
+    # Flows are warehouse-only. Without StarRocks there is nothing to read, and
+    # every helper below degrades an empty read to "no traffic",
     # so the refusal is said out loud here rather than looking like an idle
     # network forever -- but at debug, because the scheduler re-arms this job
-    # every minute and a stock install has flows uncut forever. It is a
+    # every minute and an install may never enable StarRocks. It is a
     # configured state, not a job failure, so the pass reports itself
     # inapplicable and does nothing else.
     case Readers.mode_for(:flows) do
       {:error, :starrocks_required} ->
-        Logger.debug(
-          "#{inspect(__MODULE__)}: flows are not cut over to StarRocks; skipping this pass"
-        )
+        Logger.debug("#{inspect(__MODULE__)}: flows require StarRocks; skipping this pass")
 
         {:ok, :not_applicable}
 
@@ -125,7 +122,7 @@ defmodule ServiceRadar.Observability.NetflowSecurityRefreshWorker do
       end
 
     if is_nil(settings) do
-      ObanSupport.safe_insert(new(%{}, schedule_in: reschedule_seconds))
+      SelfScheduling.insert_successor(__MODULE__, %{}, reschedule_seconds)
       :ok
     else
       threat_match_window_seconds =
@@ -144,7 +141,7 @@ defmodule ServiceRadar.Observability.NetflowSecurityRefreshWorker do
       maybe_refresh_port_scan(settings, actor, now, cache_expires_at, limit)
       maybe_refresh_anomalies(settings, actor, now, cache_expires_at, limit)
 
-      ObanSupport.safe_insert(new(%{}, schedule_in: reschedule_seconds))
+      SelfScheduling.insert_successor(__MODULE__, %{}, reschedule_seconds)
       :ok
     end
   end

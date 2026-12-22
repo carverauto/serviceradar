@@ -6,7 +6,8 @@ defmodule ServiceRadar.Plugins.RetiredNativeAddons do
 
   @retired %{
     "advisory-producer" =>
-      "advisory feed production is now owned by core/web-ng, not an agent add-on",
+      "advisory feeds are no longer produced by ServiceRadar; " <>
+        "vulnerability checks use the vulnerability service configured under Settings",
     "endpoint-inventory" => "endpoint-inventory is superseded by scalibr-endpoint-inventory"
   }
 

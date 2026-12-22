@@ -1,3 +1,103 @@
+# ServiceRadar v1.12.1
+
+Use v1.12.1 when upgrading from v1.11.0. Publication of v1.12.0 stopped
+because Bazel and Cargo referenced different versions of the rand crate.
+This patch aligns the dependency metadata and vendored archive and checks
+the lockfile before pull request builds (#7486).
+
+## Highlights since v1.11.0
+
+- Anomaly add-on 0.3.25 handles delayed readings across counter resets
+  and restores detector state from recent checkpoints (#7446, #7470).
+- Alert, event and device charts show the affected core, disk, interface
+  or sensor. Findings remain visible while the device page refreshes.
+  Alert history distinguishes confirmed recovery from missing updates
+  (#7454, #7465, #7472, #7483).
+- Fleet health groups simultaneous CPU readings. Capacity forecasts show
+  when usage could reach the configured limit (#7461, #7470).
+- The Software tab groups duplicate CVEs and lists available updates.
+  Operators can enable signed vulnerability data downloads from the
+  built-in service for local evaluation (#7449, #7463, #7485).
+
+# ServiceRadar v1.12.0
+
+This release makes it easier to see what triggered an alert, brings signed
+vulnerability data into local endpoint evaluation, and adds a clearer view
+of software updates on each device.
+
+## Highlights
+
+- **Anomaly detection and recovery:** Anomaly add-on 0.3.25 handles counter
+  resets, orders replayed readings and bounds saved checkpoints. Changing
+  the detector configuration no longer replays an old anomaly. Seasonal
+  checks report how much weekly history is available (#7441, #7446, #7468,
+  #7470).
+- **Alert and device charts:** Inspect the CPU core, disk, network interface
+  or sensor behind a finding. Charts share the same measurement view across
+  detail pages and keep repeated notes compact. Alert history distinguishes
+  confirmed recovery from automatic closure when updates stop (#7445,
+  #7450, #7454, #7464, #7465, #7472).
+- **Fleet health and capacity:** Simultaneous findings stay in a consistent
+  order across pages. Related CPU readings appear together. Capacity
+  forecasts clarify when usage may reach the configured limit (#7452,
+  #7461, #7470).
+- **Endpoint software:** Review available updates and deduplicated CVEs on
+  the device Software tab. Inventory records package origins and expands
+  coverage for macOS, Windows, kernels and application libraries (#7433,
+  #7449, #7455, #7456).
+- **Vulnerability data:** Download signed catalogs and evaluate endpoints
+  locally. This replaces the previous advisory feeds and removes their
+  retired tables and SRQL entities (#7434, #7459, #7463, #7469, #7473).
+- **Queries and operations:** Follow links between alerts, events and
+  episodes using SRQL filters. MCP clients can continue paginated queries
+  with a cursor. Background jobs recover from orphaned runs and scheduled
+  web jobs resume automatically (#7432, #7436, #7458, #7474).
+
+# ServiceRadar v1.11.0
+
+This release adds rich World Atlas edge tooltips and obstruction-aware
+Internet Egress placement, expands endpoint vulnerability and distribution
+security feeds with shared package sets, adds camera recording archive
+storage budgeting and multi-bucket hosting, and introduces SRQL-driven
+discovery job seeds alongside hardened Sysmon and SNMP interface alerting.
+
+## Highlights
+
+- **Atlas topology and interface telemetry:** Show rich link metadata
+  (endpoints, link type, negotiated interface speed, port pairs, live
+  measured rates, and Horizon egress details) in World Atlas edge hover
+  tooltips and selection panels (#7427), route Internet Egress / Horizon
+  links around internal nodes and edges with persistent relocation (#7424),
+  keep measured traffic flowing across zoomed tile seams (#7382) and detail
+  neighborhood pages (#7376), keep virtual guests attached to their
+  hypervisors in neighborhood views (#7375), coalesce colon-hex LLDP port
+  aliases and bind corroborated peer NICs (#7381), and isolate Sysmon
+  interface chart selections while unifying SNMP alert threshold evaluation
+  (#7383).
+- **Endpoint vulnerability and distribution security feeds:** Add Debian and
+  RPM distribution security feeds and matching (#7408), store scan packages
+  as deduplicated shared package sets (#7423), read OS package databases
+  directly instead of walking scan roots (#7422), scale endpoint inventory
+  ingestion with versioned deltas and EventWriter analytics signals (#7415,
+  #7421), skip re-projecting unchanged Ubuntu advisories (#7420), resume
+  interrupted advisory feeds without duplicate history (#7403), prune
+  resolved vulnerability records (#7414), and improve dpkg source and
+  fixed-version resolution (#7405, #7418).
+- **Camera recording archive storage and budgeting:** Enforce archive
+  storage limits with retention shortfall warnings (#7373), add recording
+  storage overview with cost estimates and GiB space limits (#7378),
+  maintain running archive storage totals and hourly usage (#7413), and
+  support multi-bucket hosted recording archive storage (#7404).
+- **Discovery and deployment guardrails:** Refresh optional SRQL seed
+  targets (`in:devices` and `in:agents`) with read-only preview counts for
+  Mapper discovery jobs (#7377), read shipped migrations from the tools
+  image in `wait-migrations` (#7417), and add demo digest-pin
+  migration-guard preflight validation (#7384).
+- **Dependencies, build, and CI:** Update Hex, Go, Rust, and GitHub Actions
+  dependencies (#7190, #7243, #7379, #7385, #7389, #7390, #7394, #7395,
+  #7397, #7400, #7401, #7402) and improve deterministic schema snapshots
+  and shared Go caches (#7410, #7411, #7412).
+
 # ServiceRadar v1.10.0
 
 This release moves the first-party Go, Rust, and Elixir service images onto

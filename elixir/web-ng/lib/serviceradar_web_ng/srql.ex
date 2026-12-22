@@ -2,8 +2,10 @@ defmodule ServiceRadarWebNG.SRQL do
   @moduledoc """
   SRQL (ServiceRadar Query Language) module.
 
-  The Rust NIF compiles validated queries to parameterized SQL or fleet read plans.
-  SQL runs through Ecto adapters; agent extension fleets use scoped Ash reads.
+  The Rust NIF compiles validated queries to parameterized SQL, fleet read plans,
+  or scoped provider read plans. SQL runs through Ecto adapters; agent extension
+  fleets use scoped Ash reads; optional provider entities execute through
+  `ServiceRadarWebNG.SRQL.Provider`.
   """
 
   @behaviour ServiceRadarWebNG.SRQLBehaviour
@@ -15,8 +17,10 @@ defmodule ServiceRadarWebNG.SRQL do
       ServiceRadar,
       ServiceRadarSRQL,
       ServiceRadarWebNG,
+      ServiceRadarWebNG.Accounts,
       ServiceRadarWebNG.Plugins,
-      ServiceRadarWebNG.SRQL.EntityAccess
+      ServiceRadarWebNG.SRQL.EntityAccess,
+      ServiceRadarWebNG.SRQL.VulnerabilityNotice
     ],
     exports: :all
 
@@ -32,6 +36,9 @@ defmodule ServiceRadarWebNG.SRQL do
   alias ServiceRadarWebNG.SRQL.FleetQuery
   alias ServiceRadarWebNG.SRQL.GraphQuery
   alias ServiceRadarWebNG.SRQL.Native
+  alias ServiceRadarWebNG.SRQL.Provider
+  alias ServiceRadarWebNG.SRQL.ResourceContext
+  alias ServiceRadarWebNG.SRQL.VulnerabilityNotice
 
   require Logger
 
@@ -47,15 +54,16 @@ defmodule ServiceRadarWebNG.SRQL do
       "limit" => Map.get(opts, :limit),
       "cursor" => Map.get(opts, :cursor),
       "direction" => Map.get(opts, :direction),
-      "scope" => Map.get(opts, :scope)
+      "scope" => Map.get(opts, :scope),
+      deadline: Map.get(opts, :deadline)
     })
   end
 
   @impl true
   def query_arrow(query, opts \\ %{}) when is_binary(query) do
-    limit = Map.get(opts, :limit)
-    cursor = Map.get(opts, :cursor)
-    direction = Map.get(opts, :direction)
+    limit = parse_limit(Map.get(opts, :limit))
+    cursor = normalize_optional_string(Map.get(opts, :cursor))
+    direction = normalize_direction(Map.get(opts, :direction))
     scope = Map.get(opts, :scope)
 
     with {:ok, permitted_signals} <- EntityAccess.authorize_signals(query, scope),
@@ -67,7 +75,7 @@ defmodule ServiceRadarWebNG.SRQL do
              mode,
              &translate(query, limit, cursor, direction, &1, permitted_signals)
            ),
-         {:ok, result} <- execute_backend_raw(Map.put(translation, "_scope", scope), mode),
+         {:ok, result, translation} <- raw_result(Map.put(translation, "_scope", scope), mode),
          {:ok, pagination} <- build_pagination(translation, result),
          {:ok, payload} <- encode_result_arrow(result, warehouse_shape(query, mode)) do
       {:ok,
@@ -89,7 +97,8 @@ defmodule ServiceRadarWebNG.SRQL do
           limit,
           cursor,
           direction,
-          Map.get(request, "scope") || Map.get(request, :scope)
+          Map.get(request, "scope") || Map.get(request, :scope),
+          statement_deadline(request)
         )
 
       {:error, reason} ->
@@ -97,9 +106,13 @@ defmodule ServiceRadarWebNG.SRQL do
     end
   end
 
-  defp execute_query(query, limit, cursor, direction, scope) do
+  defp statement_deadline(%{deadline: deadline}) when is_integer(deadline), do: deadline
+  defp statement_deadline(_), do: nil
+
+  defp execute_query(query, limit, cursor, direction, scope, statement_deadline) do
     entity = EntityAccess.extract_entity(query)
     start_time = System.monotonic_time()
+    deadline = statement_deadline || System.monotonic_time(:millisecond) + srql_query_timeout_ms()
 
     result =
       case EntityAccess.authorize_signals(query, scope) do
@@ -108,6 +121,9 @@ defmodule ServiceRadarWebNG.SRQL do
 
         {:ok, permitted_signals} ->
           cond do
+            entity == "dashboards" and Readers.query_key?(query, "context") ->
+              {:error, "context:resource requires a logs, events or alerts row query"}
+
             entity == "dashboards" ->
               {:ok, unpaged_response(dashboard_search_rows(scope, query, limit))}
 
@@ -125,6 +141,8 @@ defmodule ServiceRadarWebNG.SRQL do
                        &translate(query, limit, cursor, direction, &1, permitted_signals)
                      ) do
                 translation
+                |> Map.put("_deadline", deadline)
+                |> Map.put("_statement_deadline", statement_deadline)
                 |> Map.put("_query", query)
                 |> Map.put("_scope", scope)
                 |> execute_backend(mode)
@@ -135,7 +153,7 @@ defmodule ServiceRadarWebNG.SRQL do
     status = if match?({:ok, _}, result), do: :ok, else: :error
     emit_telemetry(entity, start_time, status)
 
-    result
+    with {:ok, %{} = response} <- result, do: {:ok, VulnerabilityNotice.add(response, query)}
   end
 
   defp unpaged_response(rows) do
@@ -163,9 +181,8 @@ defmodule ServiceRadarWebNG.SRQL do
     )
   end
 
-  # NetFlow is warehouse-only: an installation that has not cut flows over is
-  # told so, rather than being handed CNPG rows that answer the same question
-  # differently.
+  # NetFlow is warehouse-only: an installation without StarRocks is told so,
+  # rather than being handed CNPG rows that answer the same question differently.
   defp resolve_backend_mode(query) do
     case query |> EntityAccess.extract_entity() |> Readers.mode_for() do
       {:error, _reason} = error -> error
@@ -173,16 +190,48 @@ defmodule ServiceRadarWebNG.SRQL do
     end
   end
 
+  defp raw_result(%{"read_model" => plan} = translation, _mode), do: execute_read_model(plan, translation)
+
+  defp raw_result(translation, mode) do
+    with {:ok, result} <- execute_backend_raw(translation, mode), do: {:ok, result, translation}
+  end
+
+  # Never route an unknown or ambiguous plan to fleet or SQL.
+  defp execute_read_model(%{"kind" => "provider"} = plan, %{"sql" => "", "_scope" => scope} = translation) do
+    with {:ok, result, pagination} <- Provider.execute(plan, scope) do
+      {:ok, result, Map.put(translation, "pagination", pagination)}
+    end
+  end
+
+  defp execute_read_model(%{"entity" => entity} = plan, %{"sql" => "", "_scope" => scope} = translation)
+       when entity in ["addon_fleet", "plugin_fleet"] and not is_map_key(plan, "kind") do
+    with {:ok, result} <- FleetQuery.execute(plan, scope), do: {:ok, result, translation}
+  end
+
+  defp execute_read_model(_, _), do: {:error, :unsupported_read_model}
+
+  defp execute_backend(%{"read_model" => %{"kind" => "resource_context"}} = translation, mode) do
+    ResourceContext.execute(translation, &execute_backend(&1, mode))
+  end
+
+  defp execute_backend(%{"read_model" => %{"kind" => "provider"} = plan} = translation, _mode) do
+    with {:ok, %Postgrex.Result{columns: columns, rows: rows} = result, translated} <-
+           execute_read_model(plan, translation) do
+      response(translated, result, build_arrow_rows(columns, rows))
+    end
+  end
+
   defp execute_backend(%{"read_model" => plan} = translation, _mode) do
-    with {:ok, result} <- FleetQuery.execute(plan, Map.get(translation, "_scope")) do
-      build_response(translation, result)
+    with {:ok, result, translated} <- execute_read_model(plan, translation) do
+      build_response(translated, result)
     end
   end
 
   defp execute_backend(%{"sql" => sql} = translation, mode)
        when is_binary(sql) and mode in ["starrocks", "starrocks_raw"] do
-    with :ok <- CatalogAllowlist.assert_sql_executable(sql) do
-      case StarRocksQuery.execute(sql) do
+    with :ok <- CatalogAllowlist.assert_sql_executable(sql),
+         {:ok, opts} <- statement_opts(translation) do
+      case StarRocksQuery.execute(sql, opts) do
         {:ok, result} ->
           shape = warehouse_shape(Map.get(translation, "_query"), mode)
 
@@ -197,9 +246,6 @@ defmodule ServiceRadarWebNG.SRQL do
   end
 
   defp execute_backend(translation, _mode), do: execute_translation(translation)
-
-  defp execute_backend_raw(%{"read_model" => plan} = translation, _mode),
-    do: FleetQuery.execute(plan, Map.get(translation, "_scope"))
 
   defp execute_backend_raw(%{"sql" => sql}, mode) when is_binary(sql) and mode in ["starrocks", "starrocks_raw"] do
     with :ok <- CatalogAllowlist.assert_sql_executable(sql) do
@@ -250,7 +296,8 @@ defmodule ServiceRadarWebNG.SRQL do
     |> decode_params()
     |> case do
       {:ok, params} ->
-        with {:ok, result} <- run_sql(sql, params) do
+        with {:ok, opts} <- statement_opts(translation),
+             {:ok, result} <- run_sql(sql, params, Keyword.get(opts, :timeout, srql_query_timeout_ms())) do
           build_response(translation, result)
         end
 
@@ -268,7 +315,7 @@ defmodule ServiceRadarWebNG.SRQL do
     |> Map.get("params", [])
     |> decode_params()
     |> case do
-      {:ok, params} -> run_sql(sql, params)
+      {:ok, params} -> run_sql(sql, params, srql_query_timeout_ms())
       {:error, reason} -> {:error, reason}
     end
   end
@@ -278,10 +325,8 @@ defmodule ServiceRadarWebNG.SRQL do
   end
 
   @sobelow_skip ["SQL.Query"]
-  defp run_sql(sql, params) do
+  defp run_sql(sql, params, timeout_ms) do
     with :ok <- ensure_read_only_sql(sql) do
-      timeout_ms = srql_query_timeout_ms()
-
       run_transaction(
         fn ->
           statement_timeout = "#{timeout_ms}ms"
@@ -361,6 +406,17 @@ defmodule ServiceRadarWebNG.SRQL do
       "set_config('jit', 'off', true)"
   end
 
+  defp statement_opts(translation) do
+    case translation["_statement_deadline"] do
+      nil ->
+        {:ok, []}
+
+      deadline ->
+        remaining = deadline - System.monotonic_time(:millisecond)
+        if remaining > 0, do: {:ok, [timeout: min(remaining, srql_query_timeout_ms())]}, else: {:error, :deadline}
+    end
+  end
+
   defp srql_query_timeout_ms do
     :serviceradar_web_ng
     |> Application.get_env(:srql_query_timeout_ms, @default_query_timeout_ms)
@@ -409,6 +465,10 @@ defmodule ServiceRadarWebNG.SRQL do
       |> row_builder.(rows)
       |> enrich_downsample_aliases(translation)
 
+    response(translation, result, results)
+  end
+
+  defp response(translation, %Postgrex.Result{columns: columns} = result, results) do
     with {:ok, pagination} <- build_pagination(translation, result) do
       {:ok,
        %{
@@ -689,7 +749,7 @@ defmodule ServiceRadarWebNG.SRQL do
   def decode_param(_), do: {:error, :invalid_srql_param}
 
   # Backend routing is a server-side decision: a request-supplied "mode" is
-  # ignored so a caller cannot read a cut-over dataset from CNPG or skip the
+  # ignored so a caller cannot read a warehouse dataset from CNPG or skip the
   # rollup-freshness gate.
   defp normalize_request(%{"query" => query} = request) when is_binary(query) do
     limit = parse_limit(Map.get(request, "limit"))

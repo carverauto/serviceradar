@@ -3,8 +3,8 @@ defmodule ServiceRadar.Camera.VisualWorkerReadGrants do
   Execution-time scoped fragment read grants (`POST /v1/media/workers/read-grants`)
   for external media worker workloads, such as the Vantage addon's.
 
-  - Authenticates workload-scoped callers (`media_worker` purpose / system actor;
-    never human RBAC or cross-domain tokens).
+  - Checks the installed purpose and any supplied actor after listener
+    authentication. Human RBAC cannot authorize a workload read grant.
   - Validates `catalog_entry_id` and `descriptor_sha256` against live
     `RecordingCatalogEntry` state. The caller owns its job bookkeeping: an
     optional `job_id` is echoed back unchanged and never read or changed here.
@@ -239,7 +239,8 @@ defmodule ServiceRadar.Camera.VisualWorkerReadGrants do
     purpose = fetch_val(installation, :purpose) || fetch_val(installation, :auth_domain)
 
     invalid_domain? =
-      not is_nil(purpose) and purpose not in [:media_worker, "media_worker"]
+      not is_nil(purpose) and
+        purpose not in [:media_worker, "media_worker", :integrity, "integrity"]
 
     cond do
       invalid_domain? ->
@@ -248,7 +249,7 @@ defmodule ServiceRadar.Camera.VisualWorkerReadGrants do
       Keyword.has_key?(opts, :actor) ->
         case Keyword.get(opts, :actor) do
           %{role: :system} -> :ok
-          %{workload_purpose: :media_worker} -> :ok
+          %{workload_purpose: wp} when wp in [:media_worker, :integrity] -> :ok
           _ -> {:error, :unauthorized_worker}
         end
 

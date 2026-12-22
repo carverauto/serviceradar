@@ -25,7 +25,7 @@
 - [ ] 4.3 Validate TimescaleDB hypertable and continuous aggregate operations post-upgrade.
 - [x] 4.4 Capture rollback instructions and operational checkpoints.
 
-## 5. Search Extension Strategy
+## 5. Search Extension Strategy (superseded by [docs retrieval](../add-docs-retrieval/specs/cnpg/spec.md))
 
 - [x] 5.1 Add docs section defining ParadeDB (`pg_search`) as production BM25 path.
 - [x] 5.2 Add docs section marking `pg_textsearch` as experimental/non-production until GA and current limitations are removed.

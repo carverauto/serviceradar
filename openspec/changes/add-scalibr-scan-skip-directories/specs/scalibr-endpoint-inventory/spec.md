@@ -41,3 +41,22 @@ The ScaLibr endpoint inventory scanner SHALL publish the effective skip director
 - **WHEN** the scanner completes
 - **THEN** scanner activity metadata `dirs_to_skip` SHALL include the built-in paths and `/mnt/build-cache`
 - **AND** it SHALL NOT list only the operator-supplied paths
+
+### Requirement: Package Databases Are Read Without Walking The Host
+When every enabled reader reads an operating system package database and `paths_to_extract` is empty, the ScaLibr endpoint inventory scanner SHALL visit only the locations where those databases can be under each scan root.
+
+#### Scenario: A host with a large data mount
+- **GIVEN** `scan_roots` of `/` on a host with millions of files outside its package database
+- **WHEN** the scanner runs
+- **THEN** it SHALL report every installed OS package
+- **AND** it SHALL NOT visit the files outside the package database locations
+
+#### Scenario: A package database larger than the file limit
+- **GIVEN** a package database larger than `max_file_size`
+- **WHEN** the scanner runs
+- **THEN** it SHALL read that database and report its packages
+
+#### Scenario: An old database location links to the current one
+- **GIVEN** a host whose previous package database location is a symbolic link to the current one
+- **WHEN** the scanner runs
+- **THEN** it SHALL report each package once

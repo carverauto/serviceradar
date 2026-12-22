@@ -188,6 +188,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEventsTest do
             srql: %{query: "in:devices"},
             select_all_matching: true,
             total_matching_count: 401,
+            matching_count_query: "in:devices",
             northbound_device_actions: [northbound_action()],
             northbound_action_form: nil,
             northbound_action_error: nil,
@@ -240,8 +241,44 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEventsTest do
 
     assert :ok =
              Selection.validate_device_selection_for_scope(
-               selection_socket(%{bulk_target_matching_count: 50_000}),
+               selection_socket(%{bulk_target_matching_count: 50_000, bulk_target_matching_query: ""}),
                "all_matching"
+             )
+  end
+
+  test "an all-matching count taken for another query is refused" do
+    counted = "in:devices hostname:%host01%"
+    applied = %{srql: %{query: "in:devices"}}
+
+    assert {:error, message} =
+             Selection.validate_device_selection(
+               selection_socket(
+                 Map.merge(applied, %{
+                   select_all_matching: true,
+                   total_matching_count: 3,
+                   matching_count_query: counted
+                 })
+               )
+             )
+
+    assert message =~ "Select them again"
+
+    assert {:error, ^message} =
+             Selection.validate_device_selection_for_scope(
+               selection_socket(
+                 Map.merge(applied, %{bulk_target_matching_count: 3, bulk_target_matching_query: counted})
+               ),
+               "all_matching"
+             )
+
+    assert :ok =
+             Selection.validate_device_selection(
+               selection_socket(%{
+                 srql: %{query: counted},
+                 select_all_matching: true,
+                 total_matching_count: 3,
+                 matching_count_query: counted
+               })
              )
   end
 

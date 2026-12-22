@@ -31,6 +31,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Header do
         </.ui_button>
         <.ui_button
           :if={RBAC.can?(@current_scope, "devices.import")}
+          id="open-camera-import-modal"
+          phx-click="open_import_modal"
+          phx-value-preset="cameras"
+          variant="outline"
+          size="sm"
+        >
+          <.icon name="hero-video-camera" class="size-4" /> Bulk Import Cameras
+        </.ui_button>
+        <.ui_button
+          :if={RBAC.can?(@current_scope, "devices.import")}
           phx-click="open_import_modal"
           variant="outline"
           size="sm"
@@ -72,7 +82,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Header do
     </div>
 
     <!-- Device Stats Cards -->
-
     """
   end
 end

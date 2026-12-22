@@ -30,9 +30,17 @@ const defaultConfigPath = "/etc/serviceradar/scalibr-endpoint-inventory.json"
 
 func main() {
 	configPath := flag.String("config", defaultConfigPath, "path to ScaLibr endpoint inventory config")
+	applicationScan := flag.Bool(scalibrinventory.ApplicationScanFlag, false,
+		"do only the search for application libraries; the scanner starts itself with this flag")
 	flag.Parse()
 
-	if err := run(context.Background(), *configPath); err != nil {
+	ctx := context.Background()
+	scan := func() error { return run(ctx, *configPath) }
+	if *applicationScan {
+		scan = func() error { return scalibrinventory.ServeApplicationScan(ctx, os.Stdin, os.Stdout) }
+	}
+
+	if err := scan(); err != nil {
 		fmt.Fprintf(os.Stderr, "serviceradar-scalibr-endpoint-inventory: %v\n", err)
 		os.Exit(1)
 	}

@@ -18,6 +18,7 @@ package agent
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"path/filepath"
@@ -272,25 +273,140 @@ func TestEndpointInventoryEdgeAdmissionAcknowledgesPendingUpload(t *testing.T) {
 	require.Equal(t, payload.ArtifactHash, updatedManifest.LastUploadedArtifactHash)
 }
 
-// A full SBOM larger than the 512 KiB edge record body bound cannot be sent;
-// it must be dropped once per scan and recorded as a failed upload attempt
+// The delta carries the origin evidence of each package, and leaves it out of a
+// package whose evidence was not collected. Core tells the two apart by whether
+// the origin is present, also when every field of collected evidence is empty.
+func TestEndpointInventoryDeltaCarriesOriginEvidence(t *testing.T) {
+	// Every field at once, so that each one is seen to reach the record.
+	every := &endpointinventory.PackageOrigin{
+		EvidenceVersion:       endpointinventory.OriginEvidenceVersion,
+		DebMaintainer:         "Example Maintainers <pkg@example.com>",
+		DebOrigin:             "Example",
+		AptSource:             "deb.example.org/debian/dists/stable/main",
+		AptOrigin:             "Example",
+		AptLabel:              "Example Updates",
+		RPMVendor:             "Example Linux Project",
+		RPMPackager:           "Example Build System <build@example.org>",
+		SigningKeyID:          "0A1B2C3D4E5F6071",
+		SigningKeyFingerprint: "0000000000000000000000000A1B2C3D4E5F6071",
+		APKRepositoryTag:      "vendor",
+	}
+	payload := syntheticEndpointInventoryScanPayload()
+	payload.PackageDelta = endpointinventory.ComputePackageSetDelta(nil, []endpointinventory.Package{
+		{Name: "synth-every", Version: "3.1.0-1", Arch: "amd64", Manager: "dpkg", Origin: every},
+		{Name: "synth-base", Version: "1.0-r4", Arch: "x86_64", Manager: "apk", Origin: &endpointinventory.PackageOrigin{
+			EvidenceVersion: endpointinventory.OriginEvidenceVersion,
+		}},
+		{Name: "synth-legacy", Version: "0.9-r0", Arch: "x86_64", Manager: "apk"},
+	}, "base", "target")
+	sp := openTestEdgeSpool(t)
+	loop, _ := pendingEndpointInventoryUploadLoop(t, payload)
+	loop.SetEdgeDiscoverySpool(sp)
+	grantEndpointInventory(t, loop)
+
+	loop.collectAllStatuses(context.Background())
+
+	records := spooledRecords(t, sp)
+	require.Len(t, records, 1)
+	scan := &edgev1.EndpointInventoryScanPayloadV1{}
+	require.NoError(t, gproto.Unmarshal(recordBody(t, records[0]), scan))
+	origins := map[string]*edgev1.EndpointInventoryPackageOriginV1{}
+	for _, added := range scan.GetPackageDelta().GetAdded() {
+		origins[added.GetName()] = added.GetOrigin()
+	}
+	require.Len(t, origins, 3)
+	require.True(t, gproto.Equal(&edgev1.EndpointInventoryPackageOriginV1{
+		EvidenceVersion:       1,
+		DebMaintainer:         every.DebMaintainer,
+		DebOrigin:             every.DebOrigin,
+		AptSource:             every.AptSource,
+		AptOrigin:             every.AptOrigin,
+		AptLabel:              every.AptLabel,
+		RpmVendor:             every.RPMVendor,
+		RpmPackager:           every.RPMPackager,
+		SigningKeyId:          every.SigningKeyID,
+		SigningKeyFingerprint: every.SigningKeyFingerprint,
+		ApkRepositoryTag:      every.APKRepositoryTag,
+	}, origins["synth-every"]), "origin = %v", origins["synth-every"])
+	require.True(t, gproto.Equal(&edgev1.EndpointInventoryPackageOriginV1{EvidenceVersion: 1}, origins["synth-base"]))
+	require.Nil(t, origins["synth-legacy"])
+}
+
+// withSyntheticLibraries gives payload count packages whose names do not
+// compress, so that the size of the record follows from their number.
+func withSyntheticLibraries(payload endpointinventory.ScanPayload, count int) endpointinventory.ScanPayload {
+	packages := make([]endpointinventory.Package, 0, count)
+	components := make([]endpointinventory.CycloneDXComponent, 0, count)
+	for i := range count {
+		name := fmt.Sprintf("%x", sha256.Sum256(fmt.Appendf(nil, "library-%d", i)))
+		path := "/srv/app/node_modules/" + name + "/package.json"
+		packages = append(packages, endpointinventory.Package{
+			Name: name, Version: "1.0.0", Manager: "npm", Paths: []string{path},
+		})
+		components = append(components, endpointinventory.CycloneDXComponent{
+			Type: "library", Name: name, Version: "1.0.0", PURL: "pkg:npm/" + name + "@1.0.0",
+			Evidence: &endpointinventory.CycloneDXEvidence{
+				Occurrences: []endpointinventory.CycloneDXOccurrence{{Location: path}},
+			},
+		})
+	}
+	payload.SBOM = &endpointinventory.CycloneDXBOM{
+		BOMFormat: endpointinventory.CycloneDXFormat, SpecVersion: endpointinventory.CycloneDXSpecVersion,
+		Version: 1, Components: components,
+	}
+	payload.PackageDelta = endpointinventory.ComputePackageSetDelta(nil, packages, "base", "target")
+	payload.PackageCount = count
+
+	return payload
+}
+
+// A host with many libraries has a scan that is larger than a record but is
+// small enough once it is compressed.
+func TestEndpointInventoryScanWithManyLibrariesIsSentCompressed(t *testing.T) {
+	for name, test := range map[string]struct {
+		libraries int
+		delta     bool
+	}{
+		"with the delta":                         {libraries: 3_000, delta: true},
+		"without the delta when both do not fit": {libraries: 9_000, delta: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sp := openTestEdgeSpool(t)
+			loop, cfg := pendingEndpointInventoryUploadLoop(
+				t, withSyntheticLibraries(syntheticEndpointInventoryScanPayload(), test.libraries))
+			loop.SetEdgeDiscoverySpool(sp)
+			grantEndpointInventory(t, loop)
+
+			loop.collectAllStatuses(context.Background())
+
+			records := spooledRecords(t, sp)
+			require.Len(t, records, 1)
+			body := recordBody(t, records[0])
+			require.Greater(t, len(body), edgeMetricsMaxPayloadBytes)
+			scan := &edgev1.EndpointInventoryScanPayloadV1{}
+			require.NoError(t, gproto.Unmarshal(body, scan))
+			require.Len(t, scan.GetSbom().GetComponents(), test.libraries)
+			require.Contains(t, scan.GetSbom().GetComponents()[0].GetOccurrenceLocations()[0], "/srv/app/node_modules/")
+			require.Equal(t, test.delta, scan.GetPackageDelta() != nil)
+			if test.delta {
+				require.Contains(t, scan.GetPackageDelta().GetAdded()[0].GetPaths()[0], "/srv/app/node_modules/")
+			}
+			require.Zero(t, edgeDrops(loop, edgeProducerEndpointInventory, edgeDropInvalidRecord))
+
+			manifest, err := endpointinventory.ReadCacheManifest(cfg)
+			require.NoError(t, err)
+			require.Nil(t, manifest.PendingUpload)
+		})
+	}
+}
+
+// A full SBOM that stays larger than one record when it is compressed cannot be
+// sent; it must be dropped once per scan and recorded as a failed upload attempt
 // rather than rebuilt and re-dropped on every tick, leaving the collector to
 // report its deferred state until the retry window opens.
 func TestEndpointInventoryOversizedScanIsDroppedOnceAndMarkedFailed(t *testing.T) {
 	sp := openTestEdgeSpool(t)
-	payload := syntheticEndpointInventoryScanPayload()
-	components := make([]endpointinventory.CycloneDXComponent, 0, 8000)
-	for i := range 8000 {
-		name := fmt.Sprintf("synthetic-library-package-%05d", i)
-		components = append(components, endpointinventory.CycloneDXComponent{
-			Type:    "library",
-			Name:    name,
-			Version: "1.0.0-1",
-			PURL:    fmt.Sprintf("pkg:deb/example/%s@1.0.0-1?arch=amd64&distro=example-1", name),
-		})
-	}
-	payload.SBOM.Components = components
-	payload.PackageCount = len(components)
+	payload := withSyntheticLibraries(syntheticEndpointInventoryScanPayload(), 20_000)
 
 	loop, cfg := pendingEndpointInventoryUploadLoop(t, payload)
 	loop.SetEdgeDiscoverySpool(sp)
@@ -309,6 +425,7 @@ func TestEndpointInventoryOversizedScanIsDroppedOnceAndMarkedFailed(t *testing.T
 	deferred := &edgev1.EndpointInventoryScanPayloadV1{}
 	require.NoError(t, gproto.Unmarshal(recordBody(t, records[0]), deferred))
 	require.Nil(t, deferred.GetSbom())
+	require.Nil(t, deferred.GetPackageDelta())
 	require.Equal(t, uint64(1), edgeDrops(loop, edgeProducerEndpointInventory, edgeDropInvalidRecord),
 		"the same unsendable payload must be counted once, not once per tick")
 

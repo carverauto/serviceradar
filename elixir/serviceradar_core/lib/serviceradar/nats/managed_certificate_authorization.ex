@@ -19,6 +19,12 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
   the static list has been read once, an infrastructure certificate is refused
   rather than granted the stored permissions the list replaces.
 
+  A stored grant whose publish allow reaches `camera.recording.>` is denied
+  that namespace, and one whose subscribe allow reaches it is denied recording
+  reads. Only core's static grant publishes recording catalog events. A stored
+  grant whose publish allow reaches a JetStream request on
+  CAMERA_RECORDING_EVENTS is denied it as well.
+
   Every grant names the permissions it carries (`Token.grant_name/2`), and the
   broker reports that name for the session. The presented-certificate scan
   disconnects a session whose name differs from the grant its certificate would
@@ -41,8 +47,10 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
   alias ServiceRadar.Edge.ComponentCertificateAuthority, as: Authority
   alias ServiceRadar.Edge.ManagedCertificateLifecycle
   alias ServiceRadar.Edge.ManagedComponent
+  alias ServiceRadar.EventWriter.Config
   alias ServiceRadar.NATS.CertificateAuthorizationToken, as: Token
   alias ServiceRadar.NATS.ManagedCertificateConfiguration, as: Configuration
+  alias ServiceRadar.NATS.MqttClientAuthenticator
   alias ServiceRadar.NATS.StaticIdentityGrants
 
   require Logger
@@ -53,6 +61,21 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
   @grant_kicks_per_scan 64
   @grant_retry_ms 300_000
   @subject "$SYS.REQ.USER.AUTH"
+
+  # Match the recording stream guard in _nats_addon_records.tpl. The hub
+  # checks inbound leaf requests against the grant, including both ACK forms.
+  @recording_stream_api [
+    "$JS.API.STREAM.*.CAMERA_RECORDING_EVENTS",
+    "$JS.API.STREAM.*.*.CAMERA_RECORDING_EVENTS",
+    "$JS.API.CONSUMER.*.CAMERA_RECORDING_EVENTS",
+    "$JS.API.CONSUMER.*.CAMERA_RECORDING_EVENTS.>",
+    "$JS.API.CONSUMER.*.*.CAMERA_RECORDING_EVENTS",
+    "$JS.API.CONSUMER.*.*.CAMERA_RECORDING_EVENTS.>",
+    "$JS.API.DIRECT.GET.CAMERA_RECORDING_EVENTS",
+    "$JS.API.DIRECT.GET.CAMERA_RECORDING_EVENTS.>",
+    "$JS.ACK.CAMERA_RECORDING_EVENTS.>",
+    "$JS.ACK.*.*.CAMERA_RECORDING_EVENTS.>"
+  ]
 
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
 
@@ -302,7 +325,13 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
     account = stored_account_name(state)
 
     if is_binary(account) and account == Configuration.deployment_account() do
-      decision(state.snapshot, request.fingerprint, callout_static(state, request))
+      case Map.get(request, :auth_method, :mtls) do
+        :mqtt_credentials ->
+          MqttClientAuthenticator.authorize(request)
+
+        :mtls ->
+          decision(state.snapshot, request.fingerprint, callout_static(state, request))
+      end
     else
       {:deny, "nats_account_mismatch"}
     end
@@ -326,7 +355,7 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
           {:deny, "static identity grants unavailable"}
 
         static_permissions ->
-          permissions = static_permissions || restrict_recording_reads(stored)
+          permissions = static_permissions || restrict_recording_access(stored)
           {:allow, Map.put(permissions, :expires_at, Token.grant_expiry(not_after))}
       end
     else
@@ -336,26 +365,42 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
 
   # Admission and the active-session scan both call decision/3. Changing the
   # effective deny list changes the grant digest and forces stale grants to refresh.
-  defp restrict_recording_reads(permissions) do
+  # Only the forwarder requests recording event replay and only core answers it:
+  # a managed publisher could enqueue replays, and a managed subscriber could
+  # answer one with a forged reply. A managed publisher that reaches the hub's
+  # JetStream API is also denied every request on CAMERA_RECORDING_EVENTS.
+  defp restrict_recording_access(permissions) do
     recordings = "camera.recording.>"
     forwarder_inbox = "_INBOX.serviceradar-integrity-forwarder.>"
+    replay = ServiceRadar.Camera.RecordingEventReplay.subject()
 
-    excluded =
-      Enum.filter([recordings, forwarder_inbox], fn subject ->
-        Enum.any?(
-          permissions.subscribe,
-          &ServiceRadar.EventWriter.Config.nats_filters_intersect?(&1, subject)
-        )
-      end)
+    subscribe_excluded =
+      intersecting(permissions.subscribe, [recordings, forwarder_inbox, replay])
 
     # Pull deliveries can carry the original subject to an inbox subscriber.
-    excluded = if excluded == [forwarder_inbox], do: [recordings, forwarder_inbox], else: excluded
+    subscribe_excluded =
+      if forwarder_inbox in subscribe_excluded and recordings not in subscribe_excluded,
+        do: [recordings | subscribe_excluded],
+        else: subscribe_excluded
 
-    case excluded do
-      [] -> permissions
-      _ -> Map.update(permissions, :subscribe_deny, excluded, &Enum.uniq(&1 ++ excluded))
-    end
+    permissions
+    |> add_deny(:subscribe_deny, subscribe_excluded)
+    |> add_deny(
+      :publish_deny,
+      intersecting(permissions.publish, [recordings, replay | @recording_stream_api])
+    )
   end
+
+  defp intersecting(allow, subjects) do
+    Enum.filter(subjects, fn subject ->
+      Enum.any?(allow, &Config.nats_filters_intersect?(&1, subject))
+    end)
+  end
+
+  defp add_deny(permissions, _key, []), do: permissions
+
+  defp add_deny(permissions, key, excluded),
+    do: Map.update(permissions, key, excluded, &Enum.uniq(&1 ++ excluded))
 
   defp callout_static(%{static_users_loaded: true} = state, request) do
     &static_grant(state.static_users, state.snapshot, &1, {:der, request.certificate_der})
@@ -403,11 +448,12 @@ defmodule ServiceRadar.NATS.ManagedCertificateAuthorization do
     end
   end
 
-  defp remember_session(state, request, {:allow, %{expires_at: expires_at}}) do
+  defp remember_session(state, %{fingerprint: fp} = request, {:allow, %{expires_at: expires_at}})
+       when is_binary(fp) and fp != "" do
     key = {request.server_id, request.connection_id}
 
     value = %{
-      fingerprint: request.fingerprint,
+      fingerprint: fp,
       expires_at: expires_at
     }
 

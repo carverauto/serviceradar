@@ -109,6 +109,7 @@ defmodule ServiceRadarWebNGWeb.UserTimezoneSurfaceContractTest do
       render_component(&WorkbenchComponents.dashboard_workbench/1,
         dashboard: %{
           id: "dashboard-timezone-preview",
+          folder_template: false,
           owner_id: "user-1",
           panels: [],
           metadata: %{},
@@ -403,8 +404,6 @@ defmodule ServiceRadarWebNGWeb.UserTimezoneSurfaceContractTest do
     expected_ids = [
       "observability-capacity-forecast-a-projected-exhaustion-at",
       "observability-capacity-forecast-b-projected-exhaustion-at",
-      "observability-forecast-forecast-a-projected-exhaustion-at",
-      "observability-forecast-forecast-b-projected-exhaustion-at",
       "observability-anomaly-anomaly-a-time",
       "observability-anomaly-anomaly-b-time"
     ]
@@ -674,7 +673,8 @@ defmodule ServiceRadarWebNGWeb.UserTimezoneSurfaceContractTest do
       anomaly_query: "in:events event_type:anomaly",
       health_query: "in:events rollup_stats:anomaly_findings",
       capacity_query: "in:capacity_forecasts status:projected",
-      anomaly_rows: anomaly_rows,
+      seasonal_coverage: [],
+      findings: %{rows: anomaly_rows, cursors: [nil], next: nil},
       health_rows: [],
       capacity_rows: capacity_rows,
       capacity_skipped: %{count: 0, top_reasons: []},

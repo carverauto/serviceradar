@@ -81,8 +81,8 @@ Requires `observability.netflow.view`. Feed mutations stay behind
 
 ## Vulnerability exposure
 
-The Software tab on a device shows applicability assessments for that host.
-SRQL provides fleet-wide catalog, installed-software, and assessment views.
+The Software tab on a device shows which packages of that host to update.
+SRQL provides fleet-wide installed-software and assessment views.
 
 ### Which vulnerability query to run
 
@@ -93,34 +93,27 @@ SRQL provides fleet-wide catalog, installed-software, and assessment views.
 | Packages on a host matching a CVE | `in:endpoint_packages cve:CVE-2024-1234 current:true` |
 | Hosts that currently have this installed CPE | `in:endpoint_packages cpe:cpe:2.3:a:nginx:nginx:% current:true` |
 | Actionable assessments (device + package + CVE) | `in:cve_matches status:active assessment:confirmed disposition:affected kev:true` |
-| What NVD/KEV says about a CVE | `in:cves cve:CVE-2024-1234` |
-| Which CPEs an advisory applies to | `in:advisory_cpes cve:CVE-2024-1234 coordinate_type:cpe` |
 
 There is no `in:devices cpe:`. Installed CPEs are on packages. There is no
 `in:cpes` alias; that would collide with package CPE rollups.
 
-### Four surfaces that look similar
+### Three surfaces that look similar
 
 Do not mix these up:
 
-1. **Catalog** - `in:cves` / `in:advisories` / `in:advisory_cpes`. Global NVD
-   and KEV data. Default `current:true`. Does not mean the CVE is on your
-   network.
-2. **Assessment** - `in:endpoint_vulnerability_assessments` (aliases
-   `package_vulnerabilities`, `cve_matches`, `vulnerability_matches`,
-   `advisory_matches`, and the legacy `endpoint_vulnerability_matches`). One
-   stable device/package/CVE decision after generic and distro-aware
-   adjudication. All candidate, confirmed, and resolved states are returned
+1. **Assessment** - `in:endpoint_vulnerability_assessments` (aliases
+   `package_vulnerabilities`, `cve_matches`, `vulnerability_matches`, and
+   `advisory_matches`). One stable device/package/CVE decision from local checks against
+   [vulnerability data](./endpoint-software-security.md#vulnerability-service). All candidate, confirmed, and resolved states are returned
    unless you filter them.
-3. **Installed software** - `in:endpoint_packages`. `cpe:` here is array
+2. **Installed software** - `in:endpoint_packages`. `cpe:` here is array
    overlap on the package's CPE list, not NVD version matching. `cve:` /
    `kev:` are `EXISTS` checks against active, confirmed, affected assessments.
-4. **OCSF occurrences** - `in:security_findings cve:`. Event-shaped findings,
-   not the advisory catalog and not the matcher table.
+3. **OCSF occurrences** - `in:security_findings cve:`. Event-shaped findings,
+   not the assessment table.
 
 SRQL does **not** re-evaluate `versionStartIncluding` / `versionEndExcluding` or
-Debian version rules. Ask the catalog for bounds; ask assessments for the
-persisted applicability decision.
+distribution version rules. Ask assessments for the persisted decision.
 
 ### Devices by CVE or KEV
 
@@ -150,46 +143,28 @@ in:cve_matches cve:CVE-2024-1234
 in:cve_matches status:active assessment:confirmed disposition:affected kev:true cvss_score:>=9.0 sort:cvss_score:desc
 in:cve_matches assessment:candidate freshness:stale
 in:cve_matches status:resolved
-in:cve_matches cpe:cpe:2.3:a:nginx:nginx:%
 in:cve_matches stats:count() as audit_rows
 in:vulnerability_matches status:active assessment:confirmed disposition:affected kev:true stats:count() as n by severity
 ```
 
 Rows include the applicability decision, authority, freshness, device, package
 name/version, fixed version, CVSS, KEV, and `epss_score` / `due_date` when
-present. A `cpe:` filter searches correlated raw-match evidence; an assessment
-may instead be supported only by a normalized distro assertion. `time:` filters
-`last_seen_at`. Row browsing and an unqualified `stats:count()` include every
-lifecycle state; that raw count is the number of persisted audit/state rows,
+present. `time:` filters `last_seen_at`. Row browsing and an unqualified
+`stats:count()` include every lifecycle state; that raw count is the number of persisted audit/state rows,
 not current exposures. Exposure rows and counts require all three filters:
 `status:active assessment:confirmed disposition:affected`.
 
-### Catalog lookup
-
-```srql
-in:cves cve:CVE-2024-1234
-in:advisories kev:true cvss_score:>=9.0 sort:cvss_score:desc
-in:advisory_cpes cve:CVE-2024-1234 coordinate_type:cpe
-in:advisory_cpes cpe_vendor:nginx cpe_product:nginx
-```
-
-Catalog rows omit the raw NVD object. Coordinate stats require a selective
-filter (CVE, vendor+product, or CPE value). `time:` on advisories is
-`published_at`.
-
 ### Suggested path
 
-1. Start from a CVE ID, a KEV list, or a product (`cpe_vendor` + `cpe_product`).
-2. Confirm the catalog row: `in:cves cve:...`.
-3. List applicability CPEs: `in:advisory_cpes cve:...`.
-4. List affected hosts with `in:devices cve:...`; use
+1. Start from a CVE ID or from `in:devices kev:true`.
+2. List affected hosts with `in:devices cve:...`; use
    `in:cve_matches cve:... status:active assessment:confirmed disposition:affected`
    for package-level actionable rows.
-5. Open the device Software tab for package-level evidence.
+3. Open the device Software tab for the installed and the fixed version.
 
 Copy-paste variants also live in the
 [SRQL Cookbook](./srql-cookbook.md#threat-investigation) and the MCP cookbook
 (`serviceradar://srql/cookbook`). Entity fields are in the
-[SRQL Reference](./srql-language-reference.md#vulnerability_advisories). See
-[Endpoint Software Security](./endpoint-software-security.md) for the matching
-model.
+[SRQL Reference](./srql-language-reference.md#endpoint_vulnerability_assessments). See
+[Endpoint Software Security](./endpoint-software-security.md) for how packages
+are checked.

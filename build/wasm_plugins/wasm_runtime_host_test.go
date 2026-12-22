@@ -215,6 +215,8 @@ func (h *wasmHost) call(t *testing.T, name string, module api.Module, stack []ui
 	case "emit_telemetry":
 		h.telemetry = append(h.telemetry, read(stack[0], stack[1]))
 		stack[0] = 0
+	case "emit_inventory_batch":
+		stack[0] = 0
 	case "log":
 	case "http_request":
 		if h.http == nil && h.httpEnvelope == nil {

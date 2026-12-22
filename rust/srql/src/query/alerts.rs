@@ -6,10 +6,10 @@ use crate::{
     schema::alerts::dsl::{
         acknowledged_by as col_acknowledged_by, agent_uid as col_agent_uid, alerts,
         comparison as col_comparison, description as col_description, device_uid as col_device_uid,
-        escalation_reason as col_escalation_reason, id as col_id, metric_name as col_metric_name,
-        resolved_by as col_resolved_by, severity as col_severity, source_id as col_source_id,
-        source_type as col_source_type, status as col_status, title as col_title,
-        triggered_at as col_triggered_at,
+        escalation_reason as col_escalation_reason, event_id as col_event_id, id as col_id,
+        metric_name as col_metric_name, resolved_by as col_resolved_by, severity as col_severity,
+        source_id as col_source_id, source_type as col_source_type, status as col_status,
+        title as col_title, triggered_at as col_triggered_at,
     },
     time::TimeRange,
 };
@@ -129,17 +129,40 @@ fn build_query(plan: &QueryPlan) -> Result<AlertsQuery<'static>> {
 
 fn apply_filter<'a>(mut query: AlertsQuery<'a>, filter: &Filter) -> Result<AlertsQuery<'a>> {
     match filter.field.as_str() {
-        "id" => {
+        "event_id" if matches!(filter.op, crate::parser::FilterOp::In) => {
+            // Use scalar UUID binds across both executors. Group the ORs
+            // inside one predicate so other filters still apply to every ID.
+            type Predicate = Box<
+                dyn BoxableExpression<
+                        AlertsTable,
+                        Pg,
+                        SqlType = diesel::sql_types::Nullable<diesel::sql_types::Bool>,
+                    >,
+            >;
+            let ids = super::events::event_ids(filter)?;
+            let mut matches: Predicate = Box::new(col_event_id.eq(ids[0]));
+            for id in &ids[1..] {
+                matches = Box::new(matches.or(col_event_id.eq(*id)));
+            }
+            query = query.filter(matches);
+        }
+        "id" | "event_id" => {
             let value = filter.value.as_scalar()?;
-            let uuid = Uuid::parse_str(value)
-                .map_err(|_| ServiceError::InvalidRequest("id must be a valid UUID".into()))?;
-            query = match filter.op {
-                crate::parser::FilterOp::Eq => query.filter(col_id.eq(uuid)),
-                crate::parser::FilterOp::NotEq => query.filter(col_id.ne(uuid)),
+            let uuid = Uuid::parse_str(value).map_err(|_| {
+                ServiceError::InvalidRequest(format!("{} must be a valid UUID", filter.field))
+            })?;
+            query = match (filter.field.as_str(), &filter.op) {
+                ("id", crate::parser::FilterOp::Eq) => query.filter(col_id.eq(uuid)),
+                ("id", crate::parser::FilterOp::NotEq) => query.filter(col_id.ne(uuid)),
+                ("event_id", crate::parser::FilterOp::Eq) => query.filter(col_event_id.eq(uuid)),
+                ("event_id", crate::parser::FilterOp::NotEq) => {
+                    query.filter(col_event_id.is_null().or(col_event_id.ne(uuid)))
+                }
                 _ => {
-                    return Err(ServiceError::InvalidRequest(
-                        "id filter only supports equality comparisons".into(),
-                    ));
+                    return Err(ServiceError::InvalidRequest(format!(
+                        "{} filter only supports equality comparisons",
+                        filter.field
+                    )));
                 }
             };
         }
@@ -218,10 +241,19 @@ fn collect_text_params(params: &mut Vec<BindParam>, filter: &Filter) -> Result<(
 
 fn collect_filter_params(params: &mut Vec<BindParam>, filter: &Filter) -> Result<()> {
     match filter.field.as_str() {
-        "id" => {
+        "event_id" if matches!(filter.op, crate::parser::FilterOp::In) => {
+            params.extend(
+                super::events::event_ids(filter)?
+                    .into_iter()
+                    .map(BindParam::Uuid),
+            );
+            Ok(())
+        }
+        "id" | "event_id" => {
             let value = filter.value.as_scalar()?;
-            let uuid = Uuid::parse_str(value)
-                .map_err(|_| ServiceError::InvalidRequest("id must be a valid UUID".into()))?;
+            let uuid = Uuid::parse_str(value).map_err(|_| {
+                ServiceError::InvalidRequest(format!("{} must be a valid UUID", filter.field))
+            })?;
             params.push(BindParam::Uuid(uuid));
             Ok(())
         }
@@ -284,6 +316,15 @@ fn apply_ordering<'a>(mut query: AlertsQuery<'a>, order: &[OrderClause]) -> Aler
     // Default ordering: newest alerts first
     if !applied {
         query = query.order(col_triggered_at.desc());
+    }
+
+    if let [first, second] = order
+        && matches!(first.field.as_str(), "triggered_at" | "timestamp")
+        && matches!(first.direction, OrderDirection::Desc)
+        && second.field == "id"
+        && matches!(second.direction, OrderDirection::Desc)
+    {
+        query = query.then_order_by(col_id.desc());
     }
 
     query

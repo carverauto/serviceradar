@@ -541,7 +541,7 @@
     "checkpoint_max_age_secs": {
       "type": "integer",
       "title": "Checkpoint staleness bound (seconds)",
-      "description": "On restart, a series whose last reading is older than this is not reseeded (a stale baseline would mis-score current traffic). Default 21600 (6h).",
+      "description": "On restart, a series or counter whose last reading is further than this behind or ahead of current time is not reseeded (a stale or future-skewed baseline would mis-score current traffic). Default 21600 (6h).",
       "minimum": 1,
       "default": 21600
     },
@@ -580,6 +580,11 @@
         "type": "object",
         "additionalProperties": false,
         "properties": {
+          "expires_at_unix": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "UTC epoch seconds after which this profile cannot drive seasonal or drift decisions."
+          },
           "encoding": {
             "type": "string",
             "title": "Baseline encoding",

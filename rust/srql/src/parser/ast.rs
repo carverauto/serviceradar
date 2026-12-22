@@ -6,7 +6,15 @@ use serde::Serialize;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum QueryContext {
+    Resource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Entity {
+    Cases,
+    Recommendations,
     Agents,
     Devices,
     Interfaces,
@@ -59,6 +67,8 @@ pub enum Entity {
     MemoryMetrics,
     DiskMetrics,
     ProcessMetrics,
+    AnomalyEpisodes,
+    AnomalyTransitions,
     CapacityForecasts,
     CompositeResults,
     DeclarativeCheckResults,
@@ -96,8 +106,6 @@ pub enum Entity {
     IdentityEvidenceEdges,
     IdentityDecisions,
     DeduplicationTasks,
-    VulnerabilityAdvisories,
-    AdvisoryCoordinates,
     EndpointVulnerabilityAssessments,
     ThreatIntelMatches,
     SweepGroups,
@@ -120,6 +128,8 @@ pub struct QueryAst {
     /// Rollup stats type for querying pre-computed CAGGs (e.g., "severity", "summary", "availability")
     pub rollup_stats: Option<String>,
     pub other: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context: Option<QueryContext>,
 }
 
 /// Parsed stats specification with structured aggregation info

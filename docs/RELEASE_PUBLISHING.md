@@ -235,6 +235,8 @@ Before the GitHub release becomes public, verify that it contains:
   [Release Checksums](#release-checksums))
 - `serviceradar-agent-release-manifest.json`
 - `serviceradar-agent-release-manifest.sig`
+- `docs-bundle-<version>.tar`, the docs search bundle the core-elx image also
+  ships (`//docs:docs_bundle`)
 - `serviceradar-native-addon-index.json`
 - `serviceradar-wasm-plugin-index.json`
 - `serviceradar-source-security.tar.gz`
@@ -247,16 +249,17 @@ Before the GitHub release becomes public, verify that it contains:
 ### Release Checksums
 
 `//build/release:publish_packages` writes the checksum files in the same
-process that uploads the packages. It hashes each file from the path it is
-about to upload: the Bazel outputs for Linux packages and runtime archives, and
-the handoff files for the macOS and Windows installers, after their bytes have
-been checked against their provenance. Nothing is downloaded again to compute a
-checksum.
+process that uploads the packages. It hashes each file directly from its
+upload path, including the Bazel outputs for Linux packages, runtime archives
+and the docs bundle. Before upload, it checks the macOS and Windows installers
+against their provenance and validates the docs manifest's source, format and
+release version. The chunk count and SHA-256 must match `chunks.ndjson` inside
+the bundle.
 
 | Asset | Contents |
 | --- | --- |
 | `<asset name>.sha256` | One `sha256sum` line, `<hex digest>  <asset name>`, for one `.deb`, `.rpm`, `.pkg`, `.msi` or agent runtime `.tar.gz` |
-| `SHA256SUMS` | The same line for every one of those files and for each installer's `.provenance.json`, sorted by name |
+| `SHA256SUMS` | The same line for every one of those files, for each installer's `.provenance.json` and for `docs-bundle-<version>.tar`, sorted by name |
 | `SHA256SUMS.sigstore.json` | Sigstore bundle with the Cosign release key's signature over `SHA256SUMS` |
 
 The sidecar name is a contract with installers that discover a release. The
@@ -277,9 +280,10 @@ The publisher refuses to continue in three places:
 2. After the uploads, it reads the release back and requires each planned file
    to be stored exactly once. Where GitHub reports a digest of the stored
    bytes, that digest must equal the local one.
-3. The `Verify uploaded release assets via GitHub API` step requires
-   `SHA256SUMS`, `SHA256SUMS.sigstore.json` and a non-empty sidecar for every
-   installable on the draft.
+3. The `Verify uploaded release assets via GitHub API` step checks that the
+   draft contains exactly one non-empty copy of the docs bundle, `SHA256SUMS`
+   and `SHA256SUMS.sigstore.json`. It also requires a non-empty checksum
+   sidecar for each installable.
 
 A failure in any of them leaves the release as a draft.
 
@@ -397,29 +401,56 @@ full reviewed SHA and publishes core and web-ng together.
 2. Confirm the Application tracks the deployment repository and
    `demo/prod-release` branch where the pin PR will land. Branch from the
    current `demo/prod-release` and open a PR back to that branch. In the
-   Argo source file above, update the pins for the services
-   under test. A combined rollout uses `image.digests.core` for
-   `serviceradar-core-elx`, `image.digests.webNg` for `serviceradar-web-ng`
-   and `image.digests.agent` for `serviceradar-agent`. Preserve unrelated
-   digests, the chart version and `global.imageTag`. The digest-only PR
-   allows one exception for an existing schema guard pin, as described in
-   step 3. Include the workflow run, commit SHA and promotion receipt in
-   the PR.
-3. Compare the newest [migration version](agent-runbooks.md#ecto-migration-versions)
-   in the reviewed commit with the deployment branch's existing
-   `core.migrations.expectedVersion` pin. If the pin is older, update it
-   to the reviewed version in the same PR as the selected digests. Leave a
-   matching pin unchanged. Never lower the pin. If the pin is newer, stop
-   the rollout. If there is no pin, use the deployment branch's chart
-   default and stop if it differs from the reviewed version.
-4. Before merging, render the chart from the PR branch with
-   `values-demo.yaml` and every parameter in the source file, then compare
-   it with a render of the current deployment branch. Release tagging does
-   not perform this check: the release metadata validation covers
-   `global.imageTag`, not the digests or the schema guard. Confirm that:
-   - the `serviceradar-core-migrations` job runs the new core digest
+   Argo source file above (which may only set `helm.parameters`), update the
+   pins for the services under test with boolean `forcestring: true`. A
+   combined rollout uses `image.digests.core` for `serviceradar-core-elx`,
+   `image.digests.webNg` for `serviceradar-web-ng` and `image.digests.agent`
+   for `serviceradar-agent`. Always keep `image.digests.core` pinned and
+   preserve unrelated digests, `Chart.yaml`, `values.yaml`, `global.imageTag`
+   and all other `helm.parameters`. The digest-only PR allows one exception
+   for advancing the effective schema guard, as described in step 3. Include
+   the workflow run, commit SHA and promotion receipt in the PR.
+3. Find the newest [migration version](agent-runbooks.md#ecto-migration-versions)
+   in that exact signed receipt commit, then compare it with the deployment
+   branch's effective `core.migrations.expectedVersion` guard: the existing
+   `.argocd-source-serviceradar-demo-prod.yaml` pin if present, otherwise the
+   deployment branch's chart default, otherwise (the default is empty) the
+   newest migration on that branch. The pin is needed because the tools image,
+   which lists the migrations of the release it came from, stays on the release
+   tag while core moves ahead of it.
+   - If the effective guard is older than the reviewed schema version, add or
+     raise `core.migrations.expectedVersion` (with boolean `forcestring: true`)
+     in `.argocd-source-serviceradar-demo-prod.yaml` to the reviewed version
+     and pin `image.digests.core` to the promoted receipt digest in the same
+     PR as the selected digests.
+   - If the effective guard already matches, leave it unchanged (do not add a
+     redundant pin when there was none, and do not clear an existing pin).
+   - Never lower or clear the effective guard. If the effective guard is newer
+     than the reviewed schema version, stop the rollout.
+4. Before merging, run `scripts/preflight-demo-pin.py` against the signed
+   promotion receipt, `origin/demo/prod-release` and the PR worktree:
+
+   ```bash
+   python3 scripts/preflight-demo-pin.py \
+     --receipt <promotion-receipt.json> \
+     --reviewed-commit <reviewed-sha> \
+     --base-ref origin/demo/prod-release \
+     --pr-dir <pr-worktree> \
+     --require-service <service>
+   ```
+
+   Pass `--require-service` once per service under test (optional; every
+   changed digest pin is always verified against the receipt, and
+   `image.digests.core` is also required to match the receipt whenever the
+   schema advances). Compare a render of the PR branch (with
+   `values-demo.yaml` and every parameter in the source file) against a render
+   of the current deployment branch. Release tagging does not perform this
+   check: the release metadata validation covers `global.imageTag`, not the
+   digests or the schema guard. Confirm that:
+   - the `serviceradar-core-migrations` job runs the pinned core digest
    - the `wait-migrations` init containers in both core and web-ng have
-     `MIGRATIONS_EXPECTED_VERSION` set to the reviewed schema version
+     `MIGRATIONS_EXPECTED_VERSION` set to the reviewed schema version, or empty
+     when there is no pin and the schema does not advance
    - every workload that consumes a changed image, including jobs, uses its
      protected digest, and all other images are unchanged
 5. After merge, confirm both `.status.sync.revision` and
@@ -460,6 +491,49 @@ Do not print these values or URLs containing embedded credentials. The
 `serviceradar-signing` runner label is reserved for signing/publishing work;
 catalog finalization should not hold that runner while waiting for parallel
 workflows.
+
+### macOS installer signing
+
+The macOS release job uses an ephemeral `macos-15` ARM64 runner. It checks out the
+release commit, validates its metadata and ingestion gate, and builds the native
+agent and installer through Bazel before accessing Apple signing credentials.
+
+Configure these secrets in the protected GitHub `release` environment:
+
+| Secret | Value |
+| --- | --- |
+| `MACOS_APPLICATION_CERTIFICATE_P12` | Base64-encoded Developer ID Application certificate and private key in PKCS#12 format |
+| `MACOS_INSTALLER_CERTIFICATE_P12` | Base64-encoded Developer ID Installer certificate and private key in PKCS#12 format |
+| `MACOS_CERTIFICATE_PASSWORD` | Password protecting both PKCS#12 exports |
+| `MACOS_APPLICATION_SIGN_IDENTITY` | Full Developer ID Application identity name, including team ID |
+| `MACOS_INSTALLER_SIGN_IDENTITY` | Full Developer ID Installer identity name, including team ID |
+| `MACOS_NOTARY_KEY_P8` | Base64-encoded App Store Connect API private key authorized for notarization |
+| `MACOS_NOTARY_KEY_ID` | App Store Connect API key ID |
+| `MACOS_NOTARY_ISSUER_ID` | App Store Connect issuer ID |
+
+Reuse the organization's existing Developer ID certificates. Export only the two
+required identities, protect the exports with a strong password, and transfer
+them directly into the release environment's secret store. Do not commit
+certificates, private keys, passwords, or real account identifiers.
+
+The job creates an isolated temporary keychain, imports the identities, and stores
+the notarization profile in that keychain. Credentials are used only by the local
+signing process; they are not Bazel action inputs or cached artifacts. The keychain
+and temporary credential files are deleted when the signing step exits.
+
+Pull requests have a separate unsigned macOS package check. It builds and inspects
+the actual ARM64 installer without release credentials or a signing keychain. Its
+artifact is explicitly named `.unsigned.pkg` and cannot satisfy release publication.
+
+The Linux publisher receives the verified macOS package and its provenance from
+the same workflow run when the macOS job succeeds. Release finalization for
+any other macOS job result is described under [Required Release Outputs](#required-release-outputs).
+
+Draft retries build all package inputs from the immutable release commit. A newer
+workflow commit must not substitute its Linux binaries into an older release.
+For tags predating this platform pipeline, dispatch the original workflow with
+its workflow ref set to that tag. Released versions are not replaced; a source
+change requires a new release.
 
 ## Recovery
 

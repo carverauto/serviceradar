@@ -8,6 +8,39 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.EventHandlers.Mapper 
   import ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperParams
   import ServiceRadarWebNGWeb.Settings.NetworksLive.Index.MapperPersistence
 
+  alias ServiceRadar.NetworkDiscovery.MapperTargets
+
+  @preview_limit 8
+
+  def handle_event("preview_mapper_seeds", _params, socket) do
+    scope = socket.assigns.current_scope
+
+    if can_manage_networks?(scope) and socket.assigns.show_mapper_form in [:new_mapper_job, :edit_mapper_job] do
+      fields = socket.assigns.mapper_form.source
+
+      job = %{
+        id: socket.assigns.mapper_job && socket.assigns.mapper_job.id,
+        name: fields["name"],
+        options: %{"seed_query" => fields["seed_query"]}
+      }
+
+      partition = String.trim(fields["partition"] || "")
+      seeds = socket.assigns.mapper_seeds_text
+      actor = Keyword.fetch!(Ash.Scope.to_opts(scope), :actor)
+      ref = make_ref()
+
+      {:noreply,
+       socket
+       |> clear_preview()
+       |> assign(:mapper_seed_preview, {:loading, ref})
+       |> start_async({:mapper_seed_preview, ref}, fn ->
+         preview(job, seeds, partition, actor)
+       end)}
+    else
+      {:noreply, put_flash(socket, :error, "You are not authorized to preview discovery targets")}
+    end
+  end
+
   def handle_event("save_mapper_job", params, socket) do
     scope = socket.assigns.current_scope
     job_params = normalize_mapper_job_params(Map.get(params, "mapper_job", %{}))
@@ -31,7 +64,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.EventHandlers.Mapper 
          |> push_navigate(to: ~p"/settings/networks/discovery")}
 
       {:error, reason} ->
-        {:noreply, put_flash(socket, :error, "Failed to save discovery job: #{format_error(reason)}")}
+        {:noreply, put_flash(socket, :error, "Failed to save discovery job: #{format_mapper_save_error(reason)}")}
     end
   end
 
@@ -58,9 +91,35 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.EventHandlers.Mapper 
 
     {:noreply,
      socket
+     |> clear_preview()
      |> assign(:mapper_form, updated_form)
      |> assign(:mapper_unifi_form, unifi)
      |> assign(:mapper_seeds_text, seeds_text)
      |> assign(:mapper_mikrotik, mikrotik)}
+  end
+
+  defp preview(_job, _seeds, "", _actor), do: {:error, "Enter a partition to preview targets."}
+
+  defp preview(job, seeds, partition, actor) do
+    # Count repeats in the preview even though storage accepts each literal once.
+    manual = String.split(seeds, ~r/[\n,]+/, trim: true)
+
+    with {:ok, result} <- MapperTargets.resolve_run(job, manual, partition, actor: actor) do
+      {:ok,
+       result
+       |> Map.drop([:seeds, :devices])
+       |> Map.put(:total, length(result.seeds))
+       |> Map.put(:sample, Enum.take(result.seeds, @preview_limit))}
+    end
+  end
+
+  defp clear_preview(socket) do
+    case socket.assigns.mapper_seed_preview do
+      {:loading, ref} ->
+        socket |> cancel_async({:mapper_seed_preview, ref}) |> assign(:mapper_seed_preview, nil)
+
+      _ ->
+        assign(socket, :mapper_seed_preview, nil)
+    end
   end
 end

@@ -14,12 +14,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   alias ServiceRadarWebNGWeb.DeviceLive.CameraData
   alias ServiceRadarWebNGWeb.DeviceLive.CameraRelayRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceActionRuntime
+  alias ServiceRadarWebNGWeb.DeviceLive.DeviceEditAccess
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceMountAssigns
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceStateData
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceSupplementalData
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime
-  alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryData
-  alias ServiceRadarWebNGWeb.DeviceLive.EndpointInventoryRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.EventsData
   alias ServiceRadarWebNGWeb.DeviceLive.FlowRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.IndexPath
@@ -30,10 +29,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   alias ServiceRadarWebNGWeb.DeviceLive.NorthboundInterfaceRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.QueryData
   alias ServiceRadarWebNGWeb.DeviceLive.RemoteAccessData
+  alias ServiceRadarWebNGWeb.DeviceLive.SoftwareRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.SourceRetiredData
   alias ServiceRadarWebNGWeb.DeviceLive.SysmonMetrics
   alias ServiceRadarWebNGWeb.DeviceLive.VirtualizationData
   alias ServiceRadarWebNGWeb.MetricWindowComponents
+  alias ServiceRadarWebNGWeb.Observability.AnomalyMetricQueries
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
 
   require Logger
@@ -52,8 +53,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   @device_refresh_cooldown_ms 30_000
   @slow_device_task_ms 1_500
   @detail_metric_bucket "1m"
-  @detail_metric_min_window_seconds 14_400
-  @detail_metric_window_padding_seconds 1_800
+  @detail_half_window_seconds 7_200
 
   @impl true
   def mount(_params, _session, socket) do
@@ -167,15 +167,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   end
 
   def handle_info({:command_result, %{command_type: "endpoint_inventory." <> _} = msg}, socket) do
-    {:noreply, EndpointInventoryRuntime.apply_command_update(socket, :result, msg)}
+    {:noreply, SoftwareRuntime.handle_command_result(socket, msg)}
   end
 
-  def handle_info({:command_ack, %{command_type: "endpoint_inventory." <> _} = msg}, socket) do
-    {:noreply, EndpointInventoryRuntime.apply_command_update(socket, :ack, msg)}
-  end
-
-  def handle_info({:command_progress, %{command_type: "endpoint_inventory." <> _} = msg}, socket) do
-    {:noreply, EndpointInventoryRuntime.apply_command_update(socket, :progress, msg)}
+  def handle_info(:refresh_software, socket) do
+    {:noreply, SoftwareRuntime.refresh(socket, socket.assigns.device_uid, socket.assigns.current_scope)}
   end
 
   def handle_info({:mtr_trace_ingested, event}, socket) do
@@ -264,29 +260,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     end
   end
 
-  def handle_async({:device_endpoint_inventory, device_uid, request_ref}, {:ok, inventory}, socket) do
-    current_ref = Map.get(socket.assigns, :endpoint_inventory_request_ref)
-
-    if device_uid == socket.assigns.device_uid and request_ref == current_ref do
-      {:noreply, apply_endpoint_inventory_assigns(socket, inventory)}
-    else
-      {:noreply, socket}
-    end
+  def handle_async({:device_software, device_uid, request_ref}, result, socket) do
+    {:noreply, SoftwareRuntime.handle_loaded(socket, device_uid, request_ref, result)}
   end
 
-  def handle_async({:device_endpoint_inventory, device_uid, request_ref}, {:exit, reason}, socket) do
-    Logger.warning("Endpoint inventory task failed for #{device_uid}: #{inspect(reason)}")
-
-    if device_uid == socket.assigns.device_uid and
-         request_ref == socket.assigns.endpoint_inventory_request_ref do
-      {:noreply,
-       socket
-       |> assign(:endpoint_inventory_loading, false)
-       |> assign(:endpoint_inventory_request_ref, nil)
-       |> assign(:endpoint_inventory_error, "Failed to load endpoint software inventory.")}
-    else
-      {:noreply, socket}
-    end
+  def handle_async(:software_ask_hosts, result, socket) do
+    {:noreply, SoftwareRuntime.handle_hosts_answer(socket, result)}
   end
 
   def handle_async({:device_metrics, device_uid, request_ref}, {:ok, assigns}, socket) do
@@ -1159,6 +1138,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     |> assign(:results, results)
     |> assign(:device_row, device_row)
     |> assign(:source_retirement, SourceRetiredData.load(device_row, scope))
+    |> assign(:edit_access, DeviceEditAccess.resolve(scope, uid))
     |> maybe_reset_supplemental_defaults(refresh?)
     |> assign(:active_tab, requested_tab)
     |> assign(
@@ -1183,7 +1163,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     )
     |> begin_device_details_refresh(uid, request_ref, supplemental_context)
     |> DeviceTabRuntime.maybe_reload_availability_for_active_tab(requested_tab, uid, srql_module)
-    |> begin_endpoint_inventory_refresh(uid, scope)
+    |> SoftwareRuntime.refresh(uid, scope)
     |> begin_device_events_refresh(uid, scope)
     |> begin_device_alerts_refresh(uid, scope)
     |> then(&{:noreply, &1})
@@ -1259,20 +1239,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     |> assign(:snmp_polling_source, ServiceRadarWebNGWeb.DeviceLive.SNMPPollingSource.empty())
     |> assign(:northbound_device_history, [])
     |> assign(:northbound_device_history_error, nil)
-    |> assign(:endpoint_inventory_scan, nil)
-    |> assign(:endpoint_inventory_scans, [])
-    |> assign(:endpoint_inventory_packages, [])
-    |> assign(:endpoint_inventory_package_total, 0)
-    |> assign(:endpoint_inventory_artifacts, [])
-    |> assign(
-      :endpoint_inventory_vulnerability_assessments,
-      EndpointInventoryData.empty_assessment_pages()
-    )
-    |> assign(:endpoint_inventory_cpe_catalog_current, true)
-    |> assign(:endpoint_inventory_error, nil)
-    |> assign(:has_software_inventory, false)
-    |> assign(:endpoint_inventory_loading, true)
-    |> assign(:endpoint_inventory_request_ref, nil)
+    |> SoftwareRuntime.assign_defaults(loading: true)
     |> assign(:bumblebee_postures, [])
     |> assign(:bumblebee_findings, [])
     |> assign(:bumblebee_error, nil)
@@ -1300,26 +1267,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     else
       start_async(socket, {:device_details, uid, request_ref}, fn ->
         load_device_details_assigns(context)
-      end)
-    end
-  end
-
-  # Software packages + vulnerability matches must not wait on the details
-  # batch. That batch's yield_many also runs has_ifaces/has_flows SRQL probes,
-  # which can take the full 15s tab timeout and kept Software empty until they
-  # finished.
-  defp begin_endpoint_inventory_refresh(socket, uid, scope) do
-    request_ref = make_ref()
-    keep_existing? = software_inventory_present?(socket.assigns)
-
-    if Application.get_env(:serviceradar_web_ng, :env) == :test do
-      apply_endpoint_inventory_assigns(socket, EndpointInventoryData.load(scope, uid))
-    else
-      socket
-      |> assign(:endpoint_inventory_request_ref, request_ref)
-      |> assign(:endpoint_inventory_loading, not keep_existing?)
-      |> start_async({:device_endpoint_inventory, uid, request_ref}, fn ->
-        EndpointInventoryData.load(scope, uid)
       end)
     end
   end
@@ -1379,55 +1326,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
       end)
     end
   end
-
-  defp apply_endpoint_inventory_assigns(socket, inventory) when is_map(inventory) do
-    socket
-    |> assign(:endpoint_inventory_scan, Map.get(inventory, :scan))
-    |> assign(:endpoint_inventory_scans, Map.get(inventory, :scans, []))
-    |> assign(:endpoint_inventory_packages, Map.get(inventory, :packages, []))
-    |> assign(:endpoint_inventory_package_total, Map.get(inventory, :package_total, 0))
-    |> assign(:endpoint_inventory_package_page, Map.get(inventory, :package_page, 1))
-    |> assign(
-      :endpoint_inventory_package_page_size,
-      Map.get(inventory, :package_page_size, EndpointInventoryData.default_page_size())
-    )
-    |> assign(
-      :endpoint_inventory_stored_package_count,
-      Map.get(inventory, :stored_package_count, 0)
-    )
-    |> assign(:endpoint_inventory_artifacts, Map.get(inventory, :artifacts, []))
-    |> assign(
-      :endpoint_inventory_vulnerability_assessments,
-      Map.get(
-        inventory,
-        :vulnerability_assessments,
-        EndpointInventoryData.empty_assessment_pages()
-      )
-    )
-    |> assign(
-      :endpoint_inventory_cpe_catalog_current,
-      Map.get(inventory, :cpe_catalog_current, true)
-    )
-    |> assign(:endpoint_inventory_error, Map.get(inventory, :error))
-    |> assign(:has_software_inventory, Map.get(inventory, :has_inventory, false))
-    |> assign(:endpoint_inventory_loading, false)
-    |> assign(:endpoint_inventory_request_ref, nil)
-  end
-
-  defp software_inventory_present?(assigns) do
-    assigns.endpoint_inventory_packages != [] or
-      assessment_total(assigns.endpoint_inventory_vulnerability_assessments) > 0
-  end
-
-  defp assessment_total(pages) when is_map(pages) do
-    pages
-    |> Map.values()
-    |> Enum.reduce(0, fn page, total ->
-      total + if(is_map(page), do: Map.get(page, :total, Map.get(page, "total", 0)), else: 0)
-    end)
-  end
-
-  defp assessment_total(_pages), do: 0
 
   # Runs inside the async task (or synchronously in tests). Returns a plain map
   # of assigns; the follow-up tab resolution and background loads that must run
@@ -1717,41 +1615,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     end
   end
 
-  def handle_event("endpoint_inventory_query", %{"endpoint_inventory_query" => params} = event, socket) do
-    socket =
-      if EndpointInventoryRuntime.query_permitted?(socket) do
-        case Map.get(event, "action") do
-          "force_refresh" -> EndpointInventoryRuntime.dispatch_force_refresh(socket, params)
-          _ -> EndpointInventoryRuntime.dispatch_device_query(socket, params)
-        end
-      else
-        EndpointInventoryRuntime.deny_query(socket)
-      end
-
-    {:noreply, socket}
-  end
-
-  def handle_event("endpoint_inventory_force_refresh", %{"endpoint_inventory_query" => params}, socket) do
-    {:noreply, EndpointInventoryRuntime.dispatch_force_refresh(socket, params)}
-  end
-
-  def handle_event("endpoint_inventory_cohort_query", %{"endpoint_inventory_cohort_query" => params}, socket) do
-    socket =
-      if EndpointInventoryRuntime.query_permitted?(socket) do
-        EndpointInventoryRuntime.dispatch_cohort_query(socket, params)
-      else
-        EndpointInventoryRuntime.deny_query(socket)
-      end
-
-    {:noreply, socket}
-  end
-
-  def handle_event("endpoint_inventory_package_filter", %{"endpoint_inventory_filter" => params}, socket) do
-    {:noreply, EndpointInventoryRuntime.apply_package_filter(socket, params)}
-  end
-
-  def handle_event("endpoint_inventory_package_page", %{"page" => page}, socket) do
-    {:noreply, EndpointInventoryRuntime.change_package_page(socket, page)}
+  def handle_event("software_" <> _ = event, params, socket) do
+    {:noreply, SoftwareRuntime.handle_event(event, params, socket)}
   end
 
   def handle_event("process_listeners_search", %{"search" => search}, socket) do
@@ -1801,28 +1666,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
 
   def handle_event("anomaly_findings_filter", _params, socket), do: {:noreply, socket}
 
-  def handle_event("endpoint_inventory_open_package", %{"ref" => ref}, socket) do
-    {:noreply, EndpointInventoryRuntime.open_package_detail(socket, ref)}
-  end
-
-  def handle_event("endpoint_inventory_close_package", _params, socket) do
-    {:noreply, EndpointInventoryRuntime.close_package_detail(socket)}
-  end
-
-  def handle_event("endpoint_inventory_open_match", %{"id" => id}, socket) do
-    {:noreply, EndpointInventoryRuntime.open_match_detail(socket, id)}
-  end
-
-  def handle_event("endpoint_inventory_close_match", _params, socket) do
-    {:noreply, EndpointInventoryRuntime.close_match_detail(socket)}
-  end
-
   def handle_event("open_anomaly_capacity_detail", %{"kind" => kind, "index" => raw_index}, socket) do
     with {index, ""} <- Integer.parse(raw_index),
          rows when is_list(rows) <-
            anomaly_capacity_detail_rows(socket.assigns.anomaly_capacity, kind),
          %{} = row <- Enum.at(rows, index) do
-      detail = %{kind: kind, row: row}
+      detail = AnomalyCapacityData.detail(kind, row, socket.assigns.current_scope)
       detail_metric_sections = load_anomaly_capacity_detail_metric_sections(socket, detail)
 
       {:noreply,
@@ -2101,7 +1950,80 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   defp empty_filter_to_nil(value) when value in [nil, "", "all"], do: nil
   defp empty_filter_to_nil(value), do: value
 
-  defp load_anomaly_capacity_detail_metric_sections(socket, %{row: %{} = row} = detail) do
+  # A long episode can exceed the point limit before the chart reaches recovery.
+  # Keep the two observation windows bounded independently of the duration.
+  defp load_anomaly_capacity_detail_metric_sections(socket, detail) do
+    latest = detail_sections(socket, detail)
+
+    case opening_detail(detail) do
+      nil ->
+        latest
+
+      opening ->
+        opening = put_in(opening, [:row, "chart_opening"], true)
+
+        first =
+          socket
+          |> detail_sections(opening)
+          |> Enum.map(&Map.merge(&1, %{opening_detail: opening, subtitle: "episode opening"}))
+
+        first ++ latest
+    end
+  end
+
+  defp opening_detail(%{kind: "anomaly", row: row} = detail) do
+    with nil <- row["metric_context_time"],
+         %DateTime{} = opened <- parse_detail_datetime(row["window_started_at"]),
+         %DateTime{} = latest <- detail_center_time(row),
+         true <- DateTime.diff(latest, opened) > @detail_half_window_seconds do
+      opening = Enum.find(Map.get(detail, :transitions, []), &(&1.transition == "open"))
+      fields = ~w(source_identity metric_name metric_class if_index series_key interface_uid detector window_started_at)
+      evidence = if opening, do: opening.evidence || %{}, else: %{}
+      row = evidence |> Map.merge(Map.take(row, fields)) |> Map.put("time", DateTime.to_iso8601(opened))
+      %{kind: "anomaly", row: row}
+    else
+      _ -> nil
+    end
+  end
+
+  defp opening_detail(_), do: nil
+
+  defp detail_sections(socket, %{kind: "capacity", row: %{"metric_class" => class} = row})
+       when class in ["disk", "cpu", "memory"] do
+    AnomalyCapacityData.forecast_history(srql_module(), row, socket.assigns.current_scope)
+  end
+
+  defp detail_sections(socket, %{
+         row: %{"source_identity" => %{"metric_class" => "sysmon." <> _ = class, "tags" => tags}} = row
+       })
+       when is_map(tags) do
+    ctx = %{
+      device_uid: socket.assigns.device_uid,
+      metric_name: row["metric_name"],
+      metric_class: class,
+      tags: tags,
+      if_index: row["if_index"],
+      snmp?: false,
+      interface_label: tags["interface"]
+    }
+
+    with range when is_binary(range) <- detail_time_range(row),
+         {:ok, [panel]} <- AnomalyMetricQueries.load(srql_module(), ctx, range, socket.assigns.current_scope) do
+      [
+        %{
+          key: "host-measurement",
+          title: panel.title,
+          subtitle: detail_window_label(row),
+          subtitle_time: detail_center_time(row),
+          panels: [Map.put(panel, :id, "measurement")]
+        }
+      ]
+    else
+      _ -> []
+    end
+  end
+
+  defp detail_sections(socket, %{row: %{} = row} = detail) do
     if interface_or_snmp_finding?(row) do
       load_anomaly_capacity_detail_interface_sections(socket, row)
     else
@@ -2147,7 +2069,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
              srql_module(),
              device_uid,
              row,
-             Map.get(socket.assigns, :interfaces, []),
+             socket.assigns.network_interfaces,
              socket.assigns.current_scope,
              time_range: time_range,
              bucket: @detail_metric_bucket,
@@ -2185,8 +2107,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
   end
 
   defp detail_time_range(row) do
-    with %DateTime{} = center <- detail_center_time(row),
-         {start_dt, end_dt} <- detail_window_bounds(row, center) do
+    with %DateTime{} = center <- detail_center_time(row) do
+      start_dt = DateTime.shift(center, second: -@detail_half_window_seconds)
+      end_dt = DateTime.shift(center, second: @detail_half_window_seconds)
       "[#{DateTime.to_iso8601(start_dt)},#{DateTime.to_iso8601(end_dt)}]"
     end
   end
@@ -2208,49 +2131,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
 
   defp put_detail_section_subtitle_time(sections, _row), do: sections
 
-  defp detail_window_bounds(%{"metric_context_time" => _}, center) do
-    expand_detail_window_to_minimum(center, center, center)
-  end
-
-  defp detail_window_bounds(row, center) do
-    start_dt =
-      parse_detail_datetime(Map.get(row, "triggered_at") || Map.get(row, "window_started_at"))
-
-    end_dt = parse_detail_datetime(Map.get(row, "cleared_at") || Map.get(row, "window_ended_at"))
-
-    {start_dt, end_dt} =
-      if match?(%DateTime{}, start_dt) and match?(%DateTime{}, end_dt) do
-        {
-          DateTime.shift(start_dt, second: -@detail_metric_window_padding_seconds),
-          DateTime.shift(end_dt, second: @detail_metric_window_padding_seconds)
-        }
-      else
-        half_window = div(@detail_metric_min_window_seconds, 2)
-
-        {DateTime.shift(center, second: -half_window), DateTime.shift(center, second: half_window)}
-      end
-
-    expand_detail_window_to_minimum(start_dt, end_dt, center)
-  end
-
-  defp expand_detail_window_to_minimum(start_dt, end_dt, center) do
-    if DateTime.diff(end_dt, start_dt, :second) >= @detail_metric_min_window_seconds do
-      {start_dt, end_dt}
-    else
-      half_window = div(@detail_metric_min_window_seconds, 2)
-      {DateTime.shift(center, second: -half_window), DateTime.shift(center, second: half_window)}
-    end
-  end
-
   defp detail_center_time(row) do
     row
     |> first_present_detail_time([
       "metric_context_time",
       "time",
       "timestamp",
-      "window_ended_at",
-      "projected_exhaustion_at",
-      "forecasted_at"
+      "forecasted_at",
+      "window_ended_at"
     ])
     |> parse_detail_datetime()
   end

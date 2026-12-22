@@ -10,6 +10,8 @@ defmodule ServiceRadarWebNG.Dashboards.ReportJobsTest do
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Dashboards.ReportDeliveryWorker
   alias ServiceRadarWebNG.Dashboards.ReportScannerWorker
+  alias ServiceRadarWebNG.Jobs.CronScheduler
+  alias ServiceRadarWebNG.Jobs.JobCatalog
 
   require Ash.Query
 
@@ -96,6 +98,59 @@ defmodule ServiceRadarWebNG.Dashboards.ReportJobsTest do
     assert schedule.last_status == :queued
     assert DateTime.compare(schedule.last_due_at, due_at) == :eq
     assert DateTime.after?(schedule.next_due_at, due_at)
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "a due report is sent once with the production configuration", %{scope: scope, dashboard: dashboard} do
+    daily_at_this_time = Calendar.strftime(DateTime.utc_now(), "%-M %-H * * *")
+    due_at = DateTime.shift(DateTime.utc_now(), minute: -3)
+    schedule = schedule_fixture(scope, dashboard, cron: daily_at_this_time, next_due_at: due_at)
+
+    start_scheduled_jobs_of_production!()
+    assert eventually(fn -> match?([_scan], pending_scans()) end), "web-ng does not schedule the report scanner"
+
+    for _scan <- 1..2 do
+      [scan] = pending_scans()
+
+      assert %{failure: 0, discard: 0} =
+               Oban.drain_queue(queue: :web_maintenance, with_scheduled: scan.scheduled_at, with_recursion: true)
+
+      assert [next_scan] = pending_scans()
+      assert DateTime.after?(next_scan.scheduled_at, scan.scheduled_at)
+    end
+
+    assert_email_sent(subject: "ServiceRadar dashboard report: #{dashboard.title}")
+    refute_email_sent()
+    assert [%{status: :sent}] = deliveries_for_schedule(schedule.id)
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "an operator can run the scan from the jobs page while the next one is pending" do
+    start_scheduled_jobs_of_production!()
+    assert eventually(fn -> match?([_scan], pending_scans()) end)
+
+    {:ok, job} = JobCatalog.get_job("self:#{inspect(ReportScannerWorker)}")
+    assert job.enabled
+    assert {:ok, %Oban.Job{conflict?: false}} = JobCatalog.trigger_job(job)
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "one report makes up for several due times, and none for those of long ago", %{scope: scope, dashboard: dashboard} do
+    late = DateTime.shift(DateTime.utc_now(), minute: -30)
+    weeks_late = DateTime.shift(DateTime.utc_now(), day: -40)
+    late_schedule = schedule_fixture(scope, dashboard, next_due_at: late)
+    old_schedule = schedule_fixture(scope, dashboard, cron: "0 6 1 * *", next_due_at: weeks_late)
+
+    scanned_at = DateTime.utc_now()
+    assert :ok = ReportScannerWorker.perform(%Oban.Job{args: %{"enabled" => true}})
+
+    assert [_one] = deliveries_for_schedule(late_schedule.id)
+    assert DateTime.after?(get_schedule!(late_schedule.id).next_due_at, scanned_at)
+
+    assert deliveries_for_schedule(old_schedule.id) == []
+    next_due_at = get_schedule!(old_schedule.id).next_due_at
+    assert DateTime.after?(next_due_at, scanned_at)
+    assert {next_due_at.day, next_due_at.hour} == {1, 6}
   end
 
   @tag :web_ng_shared_fixture_db
@@ -272,6 +327,50 @@ defmodule ServiceRadarWebNG.Dashboards.ReportJobsTest do
     DashboardReportSchedule
     |> Ash.Query.for_read(:by_id, %{id: schedule_id})
     |> Ash.read_one!(actor: system_actor())
+  end
+
+  # What web-ng starts in production, with the configuration of its release. Only the
+  # queue is run by the test, which decides what time it is.
+  defp start_scheduled_jobs_of_production! do
+    config = Config.Reader.read!(Path.expand("../../../config/runtime.exs", __DIR__), env: :dev, target: :host)
+    reports = config[:serviceradar_web_ng][:dashboard_reports]
+    previous = Application.fetch_env(:serviceradar_web_ng, :dashboard_reports)
+    Application.put_env(:serviceradar_web_ng, :dashboard_reports, reports)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:serviceradar_web_ng, :dashboard_reports, value)
+        :error -> Application.delete_env(:serviceradar_web_ng, :dashboard_reports)
+      end
+    end)
+
+    oban = config[:serviceradar_core][Oban]
+    assert oban[:queues][:web_maintenance] > 0
+    start_supervised!({Oban, Keyword.merge(oban, name: __MODULE__.Oban, queues: [])})
+    Enum.each(CronScheduler.children(), &start_supervised!/1)
+  end
+
+  defp pending_scans do
+    worker = Oban.Worker.to_string(ReportScannerWorker)
+
+    ServiceRadar.Repo.all(
+      from(j in Oban.Job, where: j.worker == ^worker and j.state in ["available", "scheduled"]),
+      prefix: "platform"
+    )
+  end
+
+  defp eventually(check, attempts \\ 100) do
+    cond do
+      check.() ->
+        true
+
+      attempts == 0 ->
+        false
+
+      true ->
+        Process.sleep(50)
+        eventually(check, attempts - 1)
+    end
   end
 
   defp ensure_oban_started! do

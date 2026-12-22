@@ -296,3 +296,168 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: SERVICERADAR_CONTROL_PLANE_MEDIA_GENERATION must be configured through webNg.controlPlaneRuntime.media
+
+  - it: installs the storage plan credential beside media
+    set:
+      webNg.controlPlaneRuntime.media.enabled: true
+      webNg.controlPlaneRuntime.media.deploymentRef: "11111111-2222-4333-8444-555555555555"
+      webNg.controlPlaneRuntime.media.generation: "7"
+      webNg.controlPlaneRuntime.entitlements.enabled: true
+      webNg.controlPlaneRuntime.entitlements.deploymentRef: "11111111-2222-4333-8444-555555555555"
+      webNg.controlPlaneRuntime.entitlements.generation: "3"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_CONTROL_PLANE_ENTITLEMENT_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: serviceradar-control-plane-entitlement-access
+                key: token
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_CONTROL_PLANE_ENTITLEMENT_GENERATION
+            value: "3"
+        documentSelector:
+          path: kind
+          value: Deployment
+      - equal:
+          path: spec.template.metadata.annotations["serviceradar.io/entitlement-generation"]
+          value: "3"
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: opens the private listener for the storage plan alone
+    set:
+      webNg.controlPlaneRuntime.entitlements.enabled: true
+      webNg.controlPlaneRuntime.entitlements.deploymentRef: "11111111-2222-4333-8444-555555555555"
+      webNg.controlPlaneRuntime.entitlements.generation: "3"
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].ports
+          content:
+            containerPort: 4001
+            name: control-runtime
+        documentSelector:
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_CONTROL_PLANE_DEPLOYMENT_REF
+            value: "11111111-2222-4333-8444-555555555555"
+        documentSelector:
+          path: kind
+          value: Deployment
+
+  - it: rejects a storage plan credential for another deployment
+    set:
+      webNg.controlPlaneRuntime.media.enabled: true
+      webNg.controlPlaneRuntime.media.deploymentRef: "11111111-2222-4333-8444-555555555555"
+      webNg.controlPlaneRuntime.media.generation: "7"
+      webNg.controlPlaneRuntime.entitlements.enabled: true
+      webNg.controlPlaneRuntime.entitlements.deploymentRef: "99999999-2222-4333-8444-555555555555"
+      webNg.controlPlaneRuntime.entitlements.generation: "3"
+    asserts:
+      - failedTemplate:
+          errorMessage: webNg.controlPlaneRuntime.entitlements.deploymentRef must match webNg.controlPlaneRuntime.media.deploymentRef
+
+  - it: rejects one Secret key for two purposes
+    set:
+      webNg.controlPlaneRuntime.media.enabled: true
+      webNg.controlPlaneRuntime.media.deploymentRef: "11111111-2222-4333-8444-555555555555"
+      webNg.controlPlaneRuntime.media.generation: "7"
+      webNg.controlPlaneRuntime.entitlements.enabled: true
+      webNg.controlPlaneRuntime.entitlements.deploymentRef: "11111111-2222-4333-8444-555555555555"
+      webNg.controlPlaneRuntime.entitlements.generation: "3"
+      webNg.controlPlaneRuntime.entitlements.existingSecretName: serviceradar-control-plane-media-access
+    asserts:
+      - failedTemplate:
+          errorMessage: webNg.controlPlaneRuntime.entitlements secret reference must be distinct from webNg.controlPlaneRuntime.media
+
+  - it: rejects a numeric storage plan generation
+    set:
+      webNg.controlPlaneRuntime.entitlements.enabled: true
+      webNg.controlPlaneRuntime.entitlements.deploymentRef: "11111111-2222-4333-8444-555555555555"
+      webNg.controlPlaneRuntime.entitlements.generation: 3
+    asserts:
+      - failedTemplate:
+          errorMessage: webNg.controlPlaneRuntime.entitlements.generation must be a canonical positive bigint string
+
+  - it: rejects storage plan token bytes passed through extraEnv
+    set:
+      webNg.extraEnv.SERVICERADAR_CONTROL_PLANE_ENTITLEMENT_TOKEN: invented-raw-token
+    asserts:
+      - failedTemplate:
+          errorMessage: SERVICERADAR_CONTROL_PLANE_ENTITLEMENT_TOKEN must be configured through webNg.controlPlaneRuntime.entitlements
+
+  - it: wires dedicated integrity read-grant env vars when enabled
+    set:
+      webNg.controlPlaneRuntime.integrity.enabled: true
+      webNg.controlPlaneRuntime.integrity.deploymentRef: "11111111-2222-4333-8444-555555555555"
+      webNg.controlPlaneRuntime.integrity.generation: "2"
+      webNg.controlPlaneRuntime.integrity.existingSecret: serviceradar-control-plane-integrity-access
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_CONTROL_PLANE_INTEGRITY_TOKEN
+            valueFrom:
+              secretKeyRef:
+                name: serviceradar-control-plane-integrity-access
+                key: integrity-token
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_CONTROL_PLANE_INTEGRITY_GENERATION
+            value: "2"
+
+  - it: rejects a quoted integrity enabled flag
+    set:
+      webNg.controlPlaneRuntime.integrity.enabled: "false"
+      webNg.controlPlaneRuntime.integrity.deploymentRef: "11111111-2222-4333-8444-555555555555"
+      webNg.controlPlaneRuntime.integrity.generation: "1"
+      webNg.controlPlaneRuntime.integrity.existingSecret: serviceradar-control-plane-integrity-access
+    asserts:
+      - failedTemplate:
+          errorMessage: webNg.controlPlaneRuntime.integrity.enabled must be a boolean (true or false), got string "false"
+
+  - it: rejects integrity read-grant without existingSecret
+    set:
+      webNg.controlPlaneRuntime.integrity.enabled: true
+      webNg.controlPlaneRuntime.integrity.deploymentRef: "11111111-2222-4333-8444-555555555555"
+      webNg.controlPlaneRuntime.integrity.generation: "1"
+    asserts:
+      - failedTemplate:
+          errorMessage: webNg.controlPlaneRuntime.integrity.existingSecret is required
+
+  - it: rejects sharing one Secret key between mediaWorker and integrity
+    set:
+      webNg.controlPlaneRuntime.mediaWorker.enabled: true
+      webNg.controlPlaneRuntime.mediaWorker.deploymentRef: "11111111-2222-4333-8444-555555555555"
+      webNg.controlPlaneRuntime.mediaWorker.generation: "1"
+      webNg.controlPlaneRuntime.mediaWorker.existingSecret: shared-worker-secret
+      webNg.controlPlaneRuntime.mediaWorker.secretKey: shared-token
+      webNg.controlPlaneRuntime.integrity.enabled: true
+      webNg.controlPlaneRuntime.integrity.deploymentRef: "11111111-2222-4333-8444-555555555555"
+      webNg.controlPlaneRuntime.integrity.generation: "1"
+      webNg.controlPlaneRuntime.integrity.existingSecret: shared-worker-secret
+      webNg.controlPlaneRuntime.integrity.secretKey: shared-token
+    asserts:
+      - failedTemplate:
+          errorMessage: webNg.controlPlaneRuntime.integrity secret reference must be distinct from webNg.controlPlaneRuntime.mediaWorker
+
+  - it: rejects integrity token passed through extraEnv
+    set:
+      webNg.extraEnv.SERVICERADAR_CONTROL_PLANE_INTEGRITY_TOKEN: raw-token
+    asserts:
+      - failedTemplate:
+          errorMessage: SERVICERADAR_CONTROL_PLANE_INTEGRITY_TOKEN must be configured through webNg.controlPlaneRuntime.integrity

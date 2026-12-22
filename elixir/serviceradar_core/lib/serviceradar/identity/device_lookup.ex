@@ -63,6 +63,8 @@ defmodule ServiceRadar.Identity.DeviceLookup do
     a device, so it resolves on confirmed aliases and primary IPs only.
   """
 
+  import Ash.Expr
+
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.AliasPolicy
   alias ServiceRadar.Identity.DeviceAliasState
@@ -131,6 +133,10 @@ defmodule ServiceRadar.Identity.DeviceLookup do
   # opts out of Ash's max_page_size clamp, so this is the only thing keeping a
   # large address batch from being requested as a single page.
   @device_read_batch_size 250
+
+  # Address-holder reads select only a few columns, so they take larger pages.
+  @holder_read_batch_size 1_000
+  @equivalent_read_batch_size 50_000
 
   @doc """
   Resolve identity keys to a canonical device record.
@@ -297,6 +303,146 @@ defmodule ServiceRadar.Identity.DeviceLookup do
       {:ok, holders}
     end
   end
+
+  @doc """
+  Resolve each address to the only live device that holds it, as a primary IP or
+  a confirmed alias. Addresses are compared by value rather than by stored text.
+  An address held by several devices, and stored text that is not an IP address,
+  has no holder.
+  """
+  @spec batch_unambiguous_holders([String.t()], String.t(), map()) ::
+          {:ok, %{String.t() => String.t()}} | {:error, term()}
+  def batch_unambiguous_holders(ips, partition, actor) do
+    requested = for ip <- ips, address = canonical_ip(ip), into: %{}, do: {ip, address}
+    partition = lookup_partition(partition: partition)
+
+    with {:ok, held} <-
+           requested |> Map.values() |> Enum.uniq() |> read_address_holders(partition, actor) do
+      holders =
+        for {ip, address} <- requested,
+            [uid] <- [Map.get(held, address, [])],
+            into: %{},
+            do: {ip, uid}
+
+      {:ok, holders}
+    end
+  end
+
+  defp read_address_holders([], _partition, _actor), do: {:ok, %{}}
+
+  # The columns hold text. Canonical IPv4 has one spelling, so it can use the
+  # address indexes. Only text with a colon needs parsing to find IPv6 and
+  # IPv4-mapped equivalents.
+  defp read_address_holders(addresses, partition, actor) do
+    {v6, v4} = Enum.split_with(addresses, &String.contains?(&1, ":"))
+    mapped = v6 ++ Enum.map(v4, &("::ffff:" <> &1))
+
+    exact_batches = Enum.chunk_every(v4, @holder_read_batch_size)
+    equivalent_batches = Enum.chunk_every(mapped, @equivalent_read_batch_size)
+
+    with {:ok, exact} <- read_batches(exact_batches, &filter_exact/3, partition, actor),
+         {:ok, equivalent} <-
+           read_batches(equivalent_batches, &filter_equivalent/3, partition, actor) do
+      holders =
+        for {text, %Device{partition: ^partition} = device} <- exact ++ equivalent,
+            live_canonical_candidate?(device),
+            uniq: true,
+            do: {canonical_ip(text), device.uid}
+
+      {:ok, Enum.group_by(holders, &elem(&1, 0), &elem(&1, 1))}
+    end
+  end
+
+  defp read_batches(batches, filter, partition, actor) do
+    Enum.reduce_while(batches, {:ok, []}, fn batch, {:ok, held} ->
+      case read_held_addresses(&filter.(&1, &2, batch), partition, actor) do
+        {:ok, more} -> {:cont, {:ok, more ++ held}}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp read_held_addresses(filter_address, partition, actor) do
+    primaries =
+      holder_devices()
+      |> Ash.Query.filter(partition == ^partition)
+      |> filter_address.(:ip)
+
+    aliases =
+      DeviceAliasState
+      |> Ash.Query.filter(alias_type == :ip and state in [:confirmed, :updated])
+      |> Ash.Query.filter(partition == ^partition)
+      |> Ash.Query.select([:id, :device_id, :alias_value])
+      |> filter_address.(:alias_value)
+
+    with {:ok, devices} <- read_stream_with_actor(primaries, actor, @holder_read_batch_size),
+         {:ok, aliases} <- read_with_actor(aliases, actor),
+         ids = aliases |> Enum.map(& &1.device_id) |> Enum.uniq(),
+         {:ok, aliased} <-
+           holder_devices()
+           |> Ash.Query.filter(uid in ^ids)
+           |> read_stream_with_actor(actor, @holder_read_batch_size) do
+      aliased = Map.new(aliased, &{&1.uid, &1})
+
+      {:ok,
+       Enum.map(devices, &{&1.ip, &1}) ++
+         Enum.map(aliases, &{&1.alias_value, aliased[&1.device_id]})}
+    end
+  end
+
+  defp holder_devices do
+    Device
+    |> Ash.Query.for_read(:read, %{include_deleted: false})
+    |> Ash.Query.select([:uid, :ip, :partition, :metadata, :deleted_at])
+  end
+
+  defp filter_exact(query, field, ips), do: Ash.Query.filter(query, ^ref(field) in ^ips)
+
+  # The subselect lets PostgreSQL hash the addresses instead of comparing each
+  # row with every one. CASE keeps the cast away from text that is not an address.
+  defp filter_equivalent(query, field, ips) do
+    parsed = Enum.join(ips, ",")
+
+    Ash.Query.filter(
+      query,
+      fragment(
+        "CASE WHEN ? LIKE '%:%' AND pg_input_is_valid(?, 'inet') THEN (?)::inet IN (SELECT unnest(string_to_array((?::text), ','))::inet) ELSE false END",
+        ^ref(field),
+        ^ref(field),
+        ^ref(field),
+        ^parsed
+      )
+    )
+  end
+
+  @doc """
+  The spelling of an IP literal that Go's `net.IP.String` produces, or nil when
+  the text is not an IP address. IPv4-mapped IPv6 is written as IPv4.
+  """
+  @spec canonical_ip(String.t()) :: String.t() | nil
+  def canonical_ip(text) when is_binary(text) do
+    case parse_ip(text) do
+      {:ok, address} -> ip_text(address)
+      :error -> nil
+    end
+  end
+
+  # Go rejects zone identifiers, while :inet silently discards them.
+  defp parse_ip(text) do
+    with false <- String.contains?(text, "%"),
+         {:ok, address} <- text |> String.to_charlist() |> :inet.parse_strict_address() do
+      {:ok, unmap_ip(address)}
+    else
+      _ -> :error
+    end
+  end
+
+  defp unmap_ip({0, 0, 0, 0, 0, 0xFFFF, _, _} = mapped),
+    do: :inet.ipv4_mapped_ipv6_address(mapped)
+
+  defp unmap_ip(address), do: address
+
+  defp ip_text(address), do: address |> :inet.ntoa() |> to_string()
 
   @doc "Group live device UIDs by case-insensitive hostname or display name in one partition."
   @spec batch_live_names([String.t()], String.t(), map()) ::
@@ -833,8 +979,8 @@ defmodule ServiceRadar.Identity.DeviceLookup do
   # with its merged-away tombstone -- a candidate list holding only the tombstone.
   # That is how a soft-deleted device came to win canonical selection and absorb
   # live observations while the surviving record went stale.
-  defp read_stream_with_actor(query, actor) do
-    opts = Keyword.put(query_opts(actor), :batch_size, @device_read_batch_size)
+  defp read_stream_with_actor(query, actor, batch_size \\ @device_read_batch_size) do
+    opts = Keyword.put(query_opts(actor), :batch_size, batch_size)
 
     {:ok, query |> Ash.stream!(opts) |> Enum.to_list()}
   rescue

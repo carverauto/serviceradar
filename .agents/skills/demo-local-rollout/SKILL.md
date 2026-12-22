@@ -100,11 +100,19 @@ forward to create a common tag across a mixed deployment.
 
 Inspect `helm/serviceradar/.argocd-source-serviceradar-demo-prod.yaml` on
 `origin/demo/prod-release` and the currently rendered images. Create a feature
-branch from that deployment branch. Set `image.digests.<service>` to each changed
-service's verified protected digest (`webNg` and `core` for the web stack).
-Preserve every unchanged service's digest and existing chart version. If an
-unchanged service still uses a tag, resolve its current protected digest before
-making the deployment bundle explicit.
+branch from that deployment branch. Set `image.digests.<service>` (with
+boolean `forcestring: true`) to each changed service's verified protected
+digest (`webNg` and `core` for the web stack), keeping `image.digests.core`
+pinned. Preserve every unchanged service's digest, `Chart.yaml`, `values.yaml`,
+and `global.imageTag`. Follow the
+[signed test build handoff](../../../docs/RELEASE_PUBLISHING.md#signed-test-builds-before-a-release)
+for the `core.migrations.expectedVersion` guard rules (advance with
+`forcestring: true` and the promoted `image.digests.core` digest when the
+reviewed schema advances; leave unchanged when equal; never lower or clear it).
+If an unchanged service still uses a tag, resolve its current protected digest
+before making the deployment bundle explicit. Run
+`scripts/preflight-demo-pin.py` against the promotion receipt before opening
+the PR.
 
 Push only the feature branch with an explicit refspec and open a GitHub PR into
 `demo/prod-release`. Include the publish run, reviewed commit, and protected

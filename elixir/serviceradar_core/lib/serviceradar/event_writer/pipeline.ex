@@ -23,7 +23,9 @@ defmodule ServiceRadar.EventWriter.Pipeline do
 
   1. Producer fetches messages from NATS JetStream
   2. Messages are routed to batchers based on subject pattern
-  3. Batchers collect messages until batch_size or batch_timeout
+  3. Bulk batches flush at `batch_size` or `batch_timeout`. Messages on
+     `exposure.snapshots.>` flush immediately under a separate batch key,
+     leaving delivery recovery copies in the bulk batch.
   4. Processors transform and insert batches into database
   5. Messages are acknowledged on success, NACK'd on failure
 
@@ -47,7 +49,9 @@ defmodule ServiceRadar.EventWriter.Pipeline do
   alias ServiceRadar.EventWriter.JetStreamAck
   alias ServiceRadar.EventWriter.LogRateLimit
   alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
+  alias ServiceRadar.EventWriter.Processors.AxisMqttEvents
   alias ServiceRadar.EventWriter.Processors.BmpRouterState
+  alias ServiceRadar.EventWriter.Processors.Default
   alias ServiceRadar.EventWriter.Processors.EdgeRecord
   alias ServiceRadar.EventWriter.Processors.Events
   alias ServiceRadar.EventWriter.Processors.Flows
@@ -221,7 +225,18 @@ defmodule ServiceRadar.EventWriter.Pipeline do
     message
     |> Map.put(:metadata, updated_metadata)
     |> Message.put_batcher(batcher)
+    |> flush_snapshot(base_subject)
   end
+
+  # A page is already a bounded batch. The next page on its lane cannot
+  # arrive until this receipt advances, so waiting for bulk flush stalls it.
+  defp flush_snapshot(message, "exposure.snapshots." <> _) do
+    message
+    |> Message.put_batch_key(:snapshot)
+    |> Message.put_batch_mode(:flush)
+  end
+
+  defp flush_snapshot(message, _subject), do: message
 
   defp normalize_subject(subject) when is_binary(subject), do: subject
   defp normalize_subject(_), do: ""
@@ -519,6 +534,8 @@ defmodule ServiceRadar.EventWriter.Pipeline do
   defp quiet_batch_failure_text(%PublishDeniedError{}),
     do: "Batch holds records whose republish the NATS broker denied"
 
+  # Private functions
+
   defp quiet_batch_failure_text(%EdgeRecordRefusedError{}),
     do: "Batch holds edge records the processor refused"
 
@@ -562,8 +579,6 @@ defmodule ServiceRadar.EventWriter.Pipeline do
 
     messages
   end
-
-  # Private functions
 
   defp ack_failed_message(message) do
     cond do
@@ -706,6 +721,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
     :telemetry,
     :logs,
     :events,
+    :axis_mqtt_events,
     :falco,
     :trivy,
     :mtr_results,
@@ -715,7 +731,8 @@ defmodule ServiceRadar.EventWriter.Pipeline do
     :arancini_causal,
     :arancini_peers,
     :siem_causal,
-    :analytics_predictions
+    :analytics_predictions,
+    :analytics_inventory
   ]
 
   @doc false
@@ -731,7 +748,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
   end
 
   @doc false
-  # With the warehouse enabled, a warehouse batcher flushes after the Stream
+  # With the warehouse enabled, a bulk batch flushes after the Stream
   # Load max age rather than the CNPG-sized batch timeout, and holds up to half
   # of its consumer's `max_ack_pending` messages, whether that raises or caps
   # the configured size: the producer cannot deliver more than
@@ -851,6 +868,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
       {:logs, &log_subject?/1},
       {:default, &ignore_events_subject?/1},
       {:analytics_predictions, &analytics_predictions_subject?/1},
+      {:analytics_inventory, &String.starts_with?(&1, "signals.analytics.inventory.")},
       {:bmp_causal, &bmp_or_analytics_subject?/1},
       {:arancini_causal, &arancini_causal_subject?/1},
       {:arancini_peers, &arancini_peers_subject?/1},
@@ -874,6 +892,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
       {:logs, &String.starts_with?(&1, "logs.")},
       {:flow_attribution, &String.starts_with?(&1, "events.flow.attribution")},
       {:events, &String.starts_with?(&1, "events.")},
+      {:axis_mqtt_events, &mqtt_events_subject?/1},
       # MUST precede the generic :telemetry rule below -- both match a
       # "telemetry." prefix, and find_value/2 takes the first match.
       {:edge_record_recovery, &(&1 == "telemetry.edge-record-recovery.v1")},
@@ -913,7 +932,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
         String.starts_with?(subject, "signals.analytics.predictions.")
 
   # BMP routing events AND the generic analytics-signal catch-all (`signals.analytics.*`,
-  # e.g. inventory/overlay verdicts) share the AnalyticsSignals processor + batcher.
+  # e.g. overlay verdicts) share the AnalyticsSignals processor + batcher.
   defp bmp_or_analytics_subject?(subject),
     do:
       subject == "bmp.events" or String.starts_with?(subject, "bmp.events.") or
@@ -956,6 +975,9 @@ defmodule ServiceRadar.EventWriter.Pipeline do
   defp mtr_results_subject?(subject),
     do: subject == "mtr.results" or String.starts_with?(subject, "mtr.results.")
 
+  defp mqtt_events_subject?(subject),
+    do: subject == "mqtt.events" or String.starts_with?(subject, "mqtt.events.")
+
   defp get_processor(:otel_metrics), do: ServiceRadar.EventWriter.Processors.OtelMetrics
 
   defp get_processor(:availability_transitions),
@@ -976,6 +998,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
     do: ServiceRadar.EventWriter.Processors.ExposureTransitions
 
   defp get_processor(:events), do: Events
+  defp get_processor(:axis_mqtt_events), do: AxisMqttEvents
   defp get_processor(:pdns_ocsf), do: PowerDNS
   defp get_processor(:falco), do: ServiceRadar.EventWriter.Processors.FalcoEvents
   defp get_processor(:trivy), do: ServiceRadar.EventWriter.Processors.TrivyReports
@@ -991,6 +1014,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
   defp get_processor(:arancini_routers), do: BmpRouterState
   defp get_processor(:siem_causal), do: AnalyticsSignals
   defp get_processor(:analytics_predictions), do: AnalyticsSignals
+  defp get_processor(:analytics_inventory), do: AnalyticsSignals
   defp get_processor(:causal_signals), do: AnalyticsSignals
   defp get_processor(:logs), do: ServiceRadar.EventWriter.Processors.Logs
   defp get_processor(:metrics), do: Metrics
@@ -1012,7 +1036,7 @@ defmodule ServiceRadar.EventWriter.Pipeline do
 
   defp get_processor(:sflow_raw), do: Flows
   defp get_processor(:netflow_raw), do: Flows
-  defp get_processor(_), do: ServiceRadar.EventWriter.Processors.Default
+  defp get_processor(_), do: Default
 
   # Map a configured stream name to its batcher atom WITHOUT minting atoms from runtime
   # config. Every real batcher (`:events`, `:metrics`, `:bmp_causal`,

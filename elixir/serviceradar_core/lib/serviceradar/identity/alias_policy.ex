@@ -157,9 +157,32 @@ defmodule ServiceRadar.Identity.AliasPolicy do
   Batch-loads known IPv4 subnet CIDRs keyed by `device_id` from
   `platform.virtualization_network_interfaces` and the latest
   `platform.discovered_interfaces` snapshot per interface.
+
+  Best effort: a source that cannot be read contributes no CIDRs.
   """
   @spec known_cidrs_by_device_ids(Enumerable.t()) :: %{optional(String.t()) => [String.t()]}
   def known_cidrs_by_device_ids(device_ids) do
+    best_effort(fn -> load_known_cidrs(device_ids, &best_effort/1) end)
+  end
+
+  @doc """
+  `known_cidrs_by_device_ids/1`, but raises when a source cannot be read. A
+  device without known subnets is absent from the result.
+  """
+  @spec known_cidrs_by_device_ids!(Enumerable.t()) :: %{optional(String.t()) => [String.t()]}
+  def known_cidrs_by_device_ids!(device_ids) do
+    load_known_cidrs(device_ids, fn load -> load.() end)
+  end
+
+  defp best_effort(load) do
+    load.()
+  rescue
+    _ -> %{}
+  catch
+    :exit, _ -> %{}
+  end
+
+  defp load_known_cidrs(device_ids, read) do
     uids =
       device_ids
       |> Enum.map(&normalize_device_id/1)
@@ -169,8 +192,8 @@ defmodule ServiceRadar.Identity.AliasPolicy do
     if uids == [] do
       %{}
     else
-      vnic_cidrs = query_vnic_cidrs(uids)
-      iface_cidrs = query_discovered_interface_cidrs(uids)
+      vnic_cidrs = read.(fn -> query_vnic_cidrs(uids) end)
+      iface_cidrs = read.(fn -> query_discovered_interface_cidrs(uids) end)
 
       uids
       |> Map.new(fn uid ->
@@ -180,10 +203,6 @@ defmodule ServiceRadar.Identity.AliasPolicy do
       end)
       |> Map.reject(fn {_uid, cidrs} -> cidrs == [] end)
     end
-  rescue
-    _ -> %{}
-  catch
-    :exit, _ -> %{}
   end
 
   defp query_vnic_cidrs(uids) do
@@ -205,10 +224,6 @@ defmodule ServiceRadar.Identity.AliasPolicy do
         normalized -> Map.update(acc, device_uid, [normalized], &[normalized | &1])
       end
     end)
-  rescue
-    _ -> %{}
-  catch
-    :exit, _ -> %{}
   end
 
   defp query_discovered_interface_cidrs(uids) do
@@ -235,10 +250,6 @@ defmodule ServiceRadar.Identity.AliasPolicy do
         Map.update(acc, device_id, cidrs, &Enum.uniq(&1 ++ cidrs))
       end
     end)
-  rescue
-    _ -> %{}
-  catch
-    :exit, _ -> %{}
   end
 
   defp normalize_device_id(value) when is_binary(value) do

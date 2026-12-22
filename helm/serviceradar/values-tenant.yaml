@@ -248,7 +248,6 @@ trapd:
 analytics:
   starrocks:
     enabled: true
-    cutoverDatasets: []
     catalog:
       # Required while StarRocks is enabled: the chart refuses to render a
       # passwordless Frontend. The control plane creates this Secret (key

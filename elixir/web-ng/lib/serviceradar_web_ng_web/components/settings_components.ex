@@ -125,7 +125,7 @@ defmodule ServiceRadarWebNGWeb.SettingsComponents do
   defp security_tab(path, current_scope) do
     %{
       label: "Security",
-      navigate: Catalog.route(:vulnerability_feeds),
+      navigate: Catalog.route(:vulnerability_service),
       active: String.starts_with?(path, "/settings/security"),
       show: RBAC.can?(current_scope, "settings.integrations.manage")
     }
@@ -284,6 +284,12 @@ defmodule ServiceRadarWebNGWeb.SettingsComponents do
             navigate: ~p"/settings/auth/rbac",
             active: String.starts_with?(path, "/settings/auth/rbac"),
             show: can_auth or can_rbac
+          },
+          %{
+            label: "Device Groups",
+            navigate: ~p"/settings/auth/device-groups",
+            active: String.starts_with?(path, "/settings/auth/device-groups"),
+            show: can_rbac
           },
           %{
             label: "Authorization",

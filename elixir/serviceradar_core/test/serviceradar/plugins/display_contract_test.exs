@@ -20,7 +20,7 @@ defmodule ServiceRadar.Plugins.DisplayContractTest do
       manifest: "addons/anomaly-addon/addon.yaml",
       contract: "addons/anomaly-addon/display/detection_finding.display.json",
       producer_id: "anomaly",
-      producer_version: "0.3.22"
+      producer_version: "0.3.25"
     },
     %{
       manifest: "addons/powerdns/addon.yaml",
@@ -32,7 +32,7 @@ defmodule ServiceRadar.Plugins.DisplayContractTest do
       manifest: "go/cmd/wasm-plugins/axis/plugin.yaml",
       contract: "go/cmd/wasm-plugins/axis/display/event_log_activity.display.json",
       producer_id: "axis-camera",
-      producer_version: "0.1.4"
+      producer_version: "0.2.1"
     },
     %{
       manifest: "go/cmd/wasm-plugins/proxmox/plugin.yaml",
@@ -44,7 +44,7 @@ defmodule ServiceRadar.Plugins.DisplayContractTest do
       manifest: "go/cmd/wasm-plugins/unifi-protect/plugin.yaml",
       contract: "go/cmd/wasm-plugins/unifi-protect/display/camera_event.display.json",
       producer_id: "unifi-protect-camera",
-      producer_version: "0.1.5"
+      producer_version: "0.1.6"
     }
   ]
 

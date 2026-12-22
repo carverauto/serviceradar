@@ -41,7 +41,9 @@ signaling, file-transfer, host-key, recording, and desktop-target requests.
 Requests from the same client IP share the budget with other routes using
 `api_default`; changing endpoints or tokens does not create a separate
 allowance. Separately declared scopes such as `/api/admin` are not covered by
-this scope's limiter.
+this scope's limiter. [Camera snapshots](./camera-recording.md#camera-snapshots)
+use a separate `camera_snapshot` budget shared across cameras for each
+combination of client IP and authenticated user.
 
 Authentication runs first: requests rejected as unauthenticated return `401`
 without consuming this budget. Responses passing through the limiter include
@@ -95,6 +97,12 @@ A successful response looks like:
 }
 ```
 
+An answer about vulnerabilities also has a `notice` while no
+[vulnerability data](./endpoint-software-security.md#vulnerability-service) is
+held, none has been downloaded yet, the service is not reachable, does not accept
+the key or its subscription ended, or the held data is old, outdated or expired.
+Without rows, such an answer does not mean that there are no vulnerabilities.
+
 If the query is invalid, the API responds with `400 Bad Request` and an
 `error` message:
 
@@ -121,36 +129,22 @@ SRQL entity names, grouped fields, control tokens, and operators. Browser
 editors use it for completions and validation hints instead of embedding their
 own field lists.
 
-The endpoint uses the same authentication options as the rest of the API. It
-also returns `ETag` and `Cache-Control: private, max-age=300, must-revalidate`
-headers, so clients can send `If-None-Match` and reuse a cached catalog when the
-server responds with `304 Not Modified`.
+The endpoint uses the same authentication options as the rest of the API. The
+body is scoped to the caller. The response returns `ETag` and
+`Cache-Control: private, no-cache`. Send `If-None-Match` and reuse a stored
+catalog only when the server responds with `304 Not Modified`.
 
 ```bash
 curl https://your-serviceradar-host/api/srql/catalog \
   -H "Authorization: Bearer $SERVICERADAR_API_TOKEN"
 ```
 
-A successful response has this shape:
-
-```json
-{
-  "version": "4c5459599ba5dac6e26738d1a06339f50be1937f7a647da5de457c63af95b452",
-  "control_tokens": ["by:", "group:", "in:", "limit:", "sort:", "time:", "where"],
-  "operators": [":", ":contains", ":equals", "!=", ">", ">=", "<", "<="],
-  "entities": {
-    "devices": {
-      "label": "Devices",
-      "fields": {
-        "boolean": ["is_active", "is_available"],
-        "numeric": ["risk_score"],
-        "text": ["hostname", "ip", "vendor_name"],
-        "time": ["last_seen_time"]
-      }
-    }
-  }
-}
-```
+To inspect the response with `jq`, pipe the command above to
+`jq '{version, control_tokens, operators, logs: .entities.logs}'`.
+Check the entity metadata for options such as
+[resource context](./srql-language-reference.md#resource-context).
+The global `control_tokens` list alone cannot tell you which options the
+caller can use on a given source.
 
 `version` is the raw catalog digest. The `ETag` header wraps the same digest in
 quotes for HTTP validation; send the quoted header value back in

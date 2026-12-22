@@ -123,7 +123,7 @@ defmodule ServiceRadar.Application do
         prefix_tags_registry_child(),
 
         # Oban job processor (can be disabled for standalone tests)
-        oban_child(),
+        oban_children(oban_config()),
         oban_failure_event_reporter_child(),
 
         # AshOban schedulers for Ash resource triggers
@@ -141,6 +141,10 @@ defmodule ServiceRadar.Application do
         # Evaluation workers run on every core, so each node needs its own
         # bounded JetStream metric accumulator rather than a coordinator ETS.
         ingestion_metrics_child(),
+
+        # Builds the vulnerability fleet index of this node once the node has
+        # started, and keeps it current (web-ng pages and core read it).
+        vulnerability_fleet_keeper_child(),
 
         # Confirms the durable alert-evaluation schema once, so admission and
         # peer readiness answers do not query the catalog per batch.
@@ -183,6 +187,9 @@ defmodule ServiceRadar.Application do
         # agent-gateway excluded via repo_enabled? false). Hosting-provider LPM
         # uses the `provider` trie (ProviderSource) — no cross-batch ETS cache.
         prefix_tags_loader_child(),
+        # Installs the docs bundles shipped in the image (core-elx only); a temporary
+        # task, so a failed load never blocks startup.
+        docs_bundle_loader_child(),
 
         # Horde registries (always started for registration support)
         registry_children(),
@@ -332,14 +339,29 @@ defmodule ServiceRadar.Application do
     end
   end
 
-  defp oban_child do
-    oban_enabled = Application.get_env(:serviceradar_core, :oban_enabled, true)
+  @doc false
+  # Oban comes last. Its jobs are then watched from the first one on, and the
+  # heartbeat stops after it and can return the jobs it left unfinished.
+  def oban_children(nil), do: []
 
-    if oban_enabled do
+  def oban_children(config) do
+    if repo_enabled?() and Keyword.get(config, :testing, :disabled) == :disabled do
+      [
+        {ServiceRadar.Jobs.TimeLimit, oban_name: Keyword.get(config, :name, Oban)},
+        {ServiceRadar.Jobs.JobHealthMonitor, oban: config},
+        {ServiceRadar.Jobs.ServerHeartbeat, oban: config},
+        {Oban, config}
+      ]
+    else
+      [{Oban, config}]
+    end
+  end
+
+  defp oban_config do
+    if Application.get_env(:serviceradar_core, :oban_enabled, true) do
       case Application.get_env(:serviceradar_core, Oban) do
-        false -> nil
-        nil -> nil
-        oban_config when is_list(oban_config) -> {Oban, oban_config}
+        config when is_list(config) -> config
+        disabled when disabled in [nil, false] -> nil
       end
     end
   end
@@ -420,6 +442,20 @@ defmodule ServiceRadar.Application do
     # keeps a stable ETS owner even with SERVICERADAR_PREFIX_TAGS_LOADER_ENABLED=false.
     if repo_enabled?() do
       ServiceRadar.PrefixTags.Registry
+    end
+  end
+
+  defp vulnerability_fleet_keeper_child do
+    if repo_enabled?() and
+         Application.get_env(:serviceradar_core, :vulnerability_fleet_keeper_enabled, true) do
+      ServiceRadar.VulnerabilityData.FleetKeeper
+    end
+  end
+
+  defp docs_bundle_loader_child do
+    if repo_enabled?() and
+         Application.get_env(:serviceradar_core, :docs_bundle_loader_enabled, false) do
+      ServiceRadar.Docs.BundleLoader
     end
   end
 

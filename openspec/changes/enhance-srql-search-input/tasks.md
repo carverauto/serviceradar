@@ -2,7 +2,7 @@
 
 - [x] 1.1 Add `Catalog.structured/0` in `lib/serviceradar_web_ng_web/srql/catalog.ex` returning entities → categorized field lists, control tokens, and operators
 - [x] 1.2 Derive a stable ETag (sha256 of canonical JSON) and memoize per BEAM-process via `:persistent_term`
-- [x] 1.3 Add `SrqlCatalogController.show/2` returning JSON with `ETag` + `Cache-Control: private, max-age=300, must-revalidate` and 304 on conditional `If-None-Match`
+- [x] 1.3 Add `SrqlCatalogController.show/2` returning JSON with `ETag` and `Cache-Control` (see `docs/docs/api-reference.md`) and 304 on conditional `If-None-Match`
 - [x] 1.4 Mount `GET /api/srql/catalog` under the authenticated API pipeline in the router
 - [x] 1.5 Tests: controller test for 200 + ETag, conditional 304, 401 unauthenticated, ETag-changes-when-catalog-changes
 

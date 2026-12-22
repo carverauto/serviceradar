@@ -17,18 +17,13 @@ defmodule ServiceRadar.NetworkDiscovery.Validations.AgentAssignment do
   def validate(changeset, _opts, _context) do
     agent_id =
       changeset
-      |> fetch_agent_id()
+      |> Ash.Changeset.get_attribute(:agent_id)
       |> normalize_agent_id()
 
     case agent_id do
       nil -> :ok
       _ -> validate_agent_partition(agent_id, fetch_partition(changeset))
     end
-  end
-
-  defp fetch_agent_id(changeset) do
-    Ash.Changeset.get_attribute(changeset, :agent_id) ||
-      Map.get(changeset.data, :agent_id)
   end
 
   defp fetch_partition(changeset) do

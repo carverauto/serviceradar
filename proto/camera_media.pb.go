@@ -236,8 +236,13 @@ type MediaChunk struct {
 	IsFinal        bool                   `protobuf:"varint,10,opt,name=is_final,json=isFinal,proto3" json:"is_final,omitempty"`
 	Codec          string                 `protobuf:"bytes,11,opt,name=codec,proto3" json:"codec,omitempty"`
 	PayloadFormat  string                 `protobuf:"bytes,12,opt,name=payload_format,json=payloadFormat,proto3" json:"payload_format,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// Optional bounded camera UTC timestamp derived from validated RTCP Sender Reports.
+	// Absent (has_camera_utc = false) when the source provides no plausible RTCP SR clock.
+	HasCameraUtc             bool   `protobuf:"varint,13,opt,name=has_camera_utc,json=hasCameraUtc,proto3" json:"has_camera_utc,omitempty"`
+	CameraUtcUsec            int64  `protobuf:"varint,14,opt,name=camera_utc_usec,json=cameraUtcUsec,proto3" json:"camera_utc_usec,omitempty"`
+	CameraUtcUncertaintyUsec uint64 `protobuf:"varint,15,opt,name=camera_utc_uncertainty_usec,json=cameraUtcUncertaintyUsec,proto3" json:"camera_utc_uncertainty_usec,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *MediaChunk) Reset() {
@@ -352,6 +357,27 @@ func (x *MediaChunk) GetPayloadFormat() string {
 		return x.PayloadFormat
 	}
 	return ""
+}
+
+func (x *MediaChunk) GetHasCameraUtc() bool {
+	if x != nil {
+		return x.HasCameraUtc
+	}
+	return false
+}
+
+func (x *MediaChunk) GetCameraUtcUsec() int64 {
+	if x != nil {
+		return x.CameraUtcUsec
+	}
+	return 0
+}
+
+func (x *MediaChunk) GetCameraUtcUncertaintyUsec() uint64 {
+	if x != nil {
+		return x.CameraUtcUncertaintyUsec
+	}
+	return 0
 }
 
 type UploadMediaResponse struct {
@@ -722,7 +748,7 @@ const file_camera_media_proto_rawDesc = "" +
 	"\amessage\x18\x02 \x01(\tR\amessage\x12&\n" +
 	"\x0fmedia_ingest_id\x18\x03 \x01(\tR\rmediaIngestId\x12&\n" +
 	"\x0fmax_chunk_bytes\x18\x04 \x01(\rR\rmaxChunkBytes\x121\n" +
-	"\x15lease_expires_at_unix\x18\x05 \x01(\x03R\x12leaseExpiresAtUnix\"\xe2\x02\n" +
+	"\x15lease_expires_at_unix\x18\x05 \x01(\x03R\x12leaseExpiresAtUnix\"\xef\x03\n" +
 	"\n" +
 	"MediaChunk\x12(\n" +
 	"\x10relay_session_id\x18\x01 \x01(\tR\x0erelaySessionId\x12&\n" +
@@ -737,7 +763,10 @@ const file_camera_media_proto_rawDesc = "" +
 	"\bis_final\x18\n" +
 	" \x01(\bR\aisFinal\x12\x14\n" +
 	"\x05codec\x18\v \x01(\tR\x05codec\x12%\n" +
-	"\x0epayload_format\x18\f \x01(\tR\rpayloadFormat\"p\n" +
+	"\x0epayload_format\x18\f \x01(\tR\rpayloadFormat\x12$\n" +
+	"\x0ehas_camera_utc\x18\r \x01(\bR\fhasCameraUtc\x12&\n" +
+	"\x0fcamera_utc_usec\x18\x0e \x01(\x03R\rcameraUtcUsec\x12=\n" +
+	"\x1bcamera_utc_uncertainty_usec\x18\x0f \x01(\x04R\x18cameraUtcUncertaintyUsec\"p\n" +
 	"\x13UploadMediaResponse\x12\x1a\n" +
 	"\breceived\x18\x01 \x01(\bR\breceived\x12#\n" +
 	"\rlast_sequence\x18\x02 \x01(\x04R\flastSequence\x12\x18\n" +

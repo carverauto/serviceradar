@@ -20,7 +20,7 @@ defmodule ServiceRadar.Plugins.ProducerScheduleCatalog do
   end
 
   def sync_package(%AddonPackage{addon_id: addon_id} = package, opts) do
-    # Retired native add-ons (e.g. advisory-producer, now owned by core/web-ng)
+    # Retired native add-ons (e.g. advisory-producer)
     # must never re-seed producer schedules — even when an old package row is
     # re-saved and the AfterAction hook fires. The generic producer-schedule
     # subsystem stays intact for every non-retired package.

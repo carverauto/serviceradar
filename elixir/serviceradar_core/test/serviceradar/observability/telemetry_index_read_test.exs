@@ -21,15 +21,10 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
 
   @uuid "11111111-1111-1111-1111-111111111111"
 
-  defp with_starrocks(enabled?, opts \\ []) do
+  defp with_starrocks(enabled?) do
     prev = Application.get_env(:serviceradar_core, StarRocks, [])
 
-    config =
-      prev
-      |> Keyword.put(:enabled, enabled?)
-      |> Keyword.put(:cutover_datasets, Keyword.get(opts, :cutover_datasets, []))
-
-    Application.put_env(:serviceradar_core, StarRocks, config)
+    Application.put_env(:serviceradar_core, StarRocks, Keyword.put(prev, :enabled, enabled?))
 
     on_exit(fn -> Application.put_env(:serviceradar_core, StarRocks, prev) end)
   end
@@ -64,8 +59,8 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
            ) == {:starrocks, "otel_metric_points"}
   end
 
-  test "routes logs and metrics to the warehouse once cut over" do
-    with_starrocks(true, cutover_datasets: [:logs, :metrics])
+  test "routes logs and metrics to the warehouse when enabled" do
+    with_starrocks(true)
 
     assert TelemetryIndexRead.mode(Log, table: "logs") ==
              {:starrocks, "logs"}
@@ -81,18 +76,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
            ) == {:starrocks, "timeseries_metrics_hourly"}
   end
 
-  test "routes metrics by warehouse enablement independently of log cutover" do
-    with_starrocks(true)
-
-    assert TelemetryIndexRead.mode(Log, table: "logs") == :cnpg
-
-    assert TelemetryIndexRead.mode(
-             TimeseriesMetric,
-             table: "timeseries_metrics"
-           ) == {:starrocks, "timeseries_metrics"}
-  end
-
-  test "routes traces and summaries to the warehouse when enabled, before any cutover" do
+  test "routes traces and summaries to the warehouse when enabled" do
     with_starrocks(true)
 
     assert TelemetryIndexRead.mode(
@@ -146,7 +130,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
   end
 
   test "serves the warehouse table when enabled, rendering filter, sort and page bounds" do
-    with_starrocks(true, cutover_datasets: [:logs])
+    with_starrocks(true)
 
     parent = self()
 
@@ -196,40 +180,90 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
     refute count_sql =~ "LIMIT"
   end
 
+  # The attribute columns are text in both stores, so a log read through the
+  # resource, the API's action or a plain `Ash.read`, carries them as written.
+  test "every read of the log resource returns the whole row from the warehouse" do
+    with_starrocks(true)
+    parent = self()
+
+    fields = %{
+      "trace_flags" => 1,
+      "service_instance" => "alpha-1",
+      "scope_name" => "alpha.http",
+      "scope_version" => "1.2.3",
+      "scope_attributes" => ~s({"scope.kind":"synthetic"}),
+      "attributes" => "route=/items attempt=2",
+      "resource_attributes" => ~s({"service.name":"alpha"}),
+      "created_at" => "2026-01-01 00:00:01.000000"
+    }
+
+    for action <- [:read, :api_index] do
+      assert {:ok, read} =
+               Log
+               |> Ash.Query.for_read(action)
+               |> Ash.Query.filter(scope_name == "alpha.http")
+               |> Ash.Query.sort(scope_version: :asc)
+               |> Ash.Query.set_context(%{
+                 starrocks_query: fn sql ->
+                   send(parent, {:sql, sql})
+
+                   {:ok,
+                    %{
+                      columns: ["id", "timestamp" | Map.keys(fields)],
+                      rows: [[@uuid, "2026-01-01 00:00:00.123456" | Map.values(fields)]]
+                    }}
+                 end
+               })
+               |> Ash.read(authorize?: false)
+
+      # The API action is paginated and the plain read is not.
+      assert [log] = if(is_list(read), do: read, else: read.results)
+
+      assert_received {:sql, sql}
+      assert sql =~ "FROM serviceradar.logs"
+      assert sql =~ "`scope_name` = 'alpha.http'"
+      assert sql =~ "ORDER BY `scope_version` ASC"
+      for column <- Map.keys(fields), do: assert(sql =~ "`#{column}`")
+
+      assert log.timestamp == ~U[2026-01-01 00:00:00.123456Z]
+      assert log.created_at == ~U[2026-01-01 00:00:01.000000Z]
+
+      for {column, value} <- Map.delete(fields, "created_at") do
+        assert Map.fetch!(log, String.to_existing_atom(column)) == value
+      end
+    end
+  end
+
   test "rejects filters and sorts on columns the warehouse table does not store" do
-    with_starrocks(true, cutover_datasets: [:logs])
+    with_starrocks(true)
+    opts = [table: "timeseries_metrics"]
 
     filtered =
-      Log
+      TimeseriesMetric
       |> Ash.Query.for_read(:api_index)
-      |> Ash.Query.filter(scope_name == "otel")
-
-    assert {:error, error} =
-             TelemetryIndexRead.read(filtered, :data_layer_query, [table: "logs"], %{})
-
-    assert %InvalidQuery{field: :scope_name, class: :invalid} = error
-    assert Exception.message(error) =~ "scope_name"
-    assert [json_error] = AshJsonApi.Error.to_json_api_errors(nil, Log, error, :read)
-    assert json_error.status_code == 400
-    assert json_error.detail =~ "scope_name"
+      |> Ash.Query.filter(created_at > ^~U[2026-01-01 00:00:00Z])
 
     sorted =
-      Log
+      TimeseriesMetric
       |> Ash.Query.for_read(:api_index)
-      |> Ash.Query.sort(scope_version: :asc)
+      |> Ash.Query.sort(created_at: :asc)
 
-    assert {:error, sort_error} =
-             TelemetryIndexRead.read(sorted, :data_layer_query, [table: "logs"], %{})
+    for query <- [filtered, sorted] do
+      assert {:error, error} = TelemetryIndexRead.read(query, :data_layer_query, opts, %{})
 
-    assert %InvalidQuery{field: :scope_version, class: :invalid} = sort_error
-    assert Exception.message(sort_error) =~ "scope_version"
-    assert [sort_json] = AshJsonApi.Error.to_json_api_errors(nil, Log, sort_error, :read)
-    assert sort_json.status_code == 400
-    assert sort_json.detail =~ "scope_version"
+      assert %InvalidQuery{field: :created_at, class: :invalid} = error
+      assert Exception.message(error) =~ "created_at"
+
+      assert [json_error] =
+               AshJsonApi.Error.to_json_api_errors(nil, TimeseriesMetric, error, :read)
+
+      assert json_error.status_code == 400
+      assert json_error.detail =~ "created_at"
+    end
   end
 
   test "renders an in filter whose values Ash stored as a set" do
-    with_starrocks(true, cutover_datasets: [:logs])
+    with_starrocks(true)
 
     parent = self()
 
@@ -256,7 +290,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
   end
 
   test "rejects an empty in filter as an invalid query" do
-    with_starrocks(true, cutover_datasets: [:logs])
+    with_starrocks(true)
 
     query =
       Log
@@ -287,13 +321,13 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
              {:ok, :cnpg_records}
   end
 
-  test "OCSF event reads follow the events cutover, documents decoded, policy applied" do
+  test "OCSF event reads follow the warehouse switch, documents decoded, policy applied" do
     event_opts = [table: "events"]
 
-    with_starrocks(true)
+    with_starrocks(false)
     assert TelemetryIndexRead.mode(OcsfEvent, event_opts) == :cnpg
 
-    with_starrocks(true, cutover_datasets: [:events])
+    with_starrocks(true)
     assert TelemetryIndexRead.mode(OcsfEvent, event_opts) == {:starrocks, "events"}
 
     parent = self()
@@ -542,8 +576,7 @@ defmodule ServiceRadar.Observability.TelemetryIndexReadTest do
   end
 
   defp read_index(resource, table, :warehouse, _records, columns, row) do
-    cutover = if table == "timeseries_metrics_hourly", do: [:metrics], else: []
-    with_starrocks(true, cutover_datasets: cutover)
+    with_starrocks(true)
 
     query =
       resource

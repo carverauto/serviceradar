@@ -15,7 +15,7 @@ Secret, or a config file. The one remaining exception is the agent's SNMP file
 path, documented under [SNMP](#snmp).
 
 :::note Not everything on this page has shipped yet
-The current release is **1.4.49**. Five mechanisms described below are merged
+The current release is **1.4.49**. Four mechanisms described below are merged
 work that has not appeared in a release yet, and each one is marked in place
 with a `:::caution` box:
 
@@ -25,8 +25,6 @@ with a `:::caution` box:
   ([CA trust material](#ca-trust-material))
 - the `netbox` credential profile and its `inventory_sync` purpose
   ([NetBox](#netbox))
-- removal of the VulnCheck environment-variable fallback
-  ([VulnCheck](#vulncheck))
 - retirement of Services cards for action-only packages that do not ingest
   action results
   ([AWX api_token is required](#awx-configuration-invalid-api_token-is-required-resolved-from-credential-broker-grant))
@@ -75,7 +73,7 @@ Not every provider takes a rule. A provider's descriptor declares
 | UniFi Network | Yes | A Mapper discovery job can also select a credential directly. See [UniFi Network](#unifi-network). |
 | NetBox | Yes, from `<first-release>` | The rule itself. Through 1.4.49 there is no `netbox` provider on this page and the token is a plugin assignment parameter -- see [NetBox](#netbox) |
 | AWX / AAP | No | **Settings -> Ansible -> Controllers**, per controller and purpose |
-| VulnCheck | No | **Settings -> Security -> Vulnerability Feeds**, per feed |
+| Vulnerability service | No | **Settings -> Security -> Vulnerability Service** |
 | S3-Compatible Object Storage (`s3_compatible`) | No | **Settings -> System -> Camera Recording -> Recording & Storage** (`/settings/recording?tab=archive`), writer, optional reader, and optional retention slots; see [Camera archive storage](#camera-archive-storage) |
 | SNMP | Yes | The rule itself. A profile can bind the same credential; see [SNMP](#snmp) |
 
@@ -215,7 +213,7 @@ descriptor declares the available purposes. Common examples follow.
 | `opentext-nom` | `device_inventory` |
 | `netbox` | `inventory_sync` (from `<first-release>`; see [NetBox](#netbox)) |
 | `awx` | `automation_execution` |
-| `vulncheck` | `vulnerability_feed_download` |
+| `vulnerability-service` | `vulnerability_check` |
 | `s3_compatible` | `camera_archive_write`, `camera_archive_read`, `camera_archive_retention` |
 | `snmp` | `snmp_monitoring` |
 
@@ -644,8 +642,11 @@ Axis cameras are addressed directly over VAPIX; there is no controller.
 2. **Create the credential.** **New Credential** ->
    `Axis (VAPIX) - Username and password`.
 3. **Create the rule.** Provider `axis`, auth method `username_password`,
-   purposes `camera_inventory` and `camera_stream`, allowed ports `443, 554`,
-   target query `in:devices vendor:"Axis"`, scope the agent on the camera VLAN.
+   purposes `camera_inventory` and `camera_stream`, target query
+   `in:devices vendor:"Axis"`. Scope the rule to the agent on the camera VLAN.
+   For a proxy or NAT, replace the [default ports](#allowed-ports) with only
+   the VAPIX and RTSP ports the agent connects to. Setting `http_port` or
+   `rtsp_port` in metadata does not grant access to that port.
 4. **TLS.** `verify` if the fleet has a managed CA you can add to
    `plugin_http_trusted_ca_files`. Axis cameras normally present a self-signed
    certificate issued per camera, which no shared anchor covers -- for a fleet,
@@ -811,28 +812,18 @@ assignment parameter and there is no rule to move it to.
 First release containing the profile: `<first-release>`.
 :::
 
-### VulnCheck
+### Vulnerability service
 
-VulnCheck is credential-only. Core downloads the KEV and nist-nvd2 feeds itself;
-there is no plugin package and no rule.
+The key of the vulnerability service is credential-only: there is no rule.
 
-1. **Create the credential.** **New Credential** -> `VulnCheck - API token`.
-2. **Select it on the feed.** **Settings -> Security -> Vulnerability Feeds**
-   (`/settings/security/vulnerability-feeds`) -> pick the credential in the feed's
-   credential select.
+1. **Create the credential.** **New Credential** -> `Vulnerability service - API token`.
+2. **Select it.** **Settings -> Security -> Vulnerability Service**
+   (`/settings/security/vulnerability-service`) -> switch on downloading and
+   select the credential. This needs `settings.integrations.manage` and
+   `settings.credentials.manage`.
 
-The feed row's `credential_ref` is the only source. There is no environment or
-application-config fallback: `VULNCHECK_API_TOKEN`, `SERVICERADAR_VULNCHECK_TOKEN`,
-and `:vulncheck_token` are unread. A feed with no credential reference fails with
-a message naming both halves of the job -- create a `vulncheck` API token
-credential at `/settings/networks/credentials`, then select it on the
-`vulncheck-kev` or `nist-nvd2` row at `/settings/security/vulnerability-feeds`.
-The message is recorded, inside the inspected error tuple, in the feed row's
-`last_error`, and core logs the same warning at boot.
-
-Attach the credential *before* upgrading a deployment that still relied on the
-old environment variables: after the upgrade those variables are read by nothing,
-and the feed fails until a credential is selected.
+A credential that the service uses cannot be deleted. See
+[Endpoint Software Security](./endpoint-software-security.md#vulnerability-service).
 
 ### Camera archive storage
 
@@ -1057,14 +1048,16 @@ the rule's.
 
 #### Mapper target credentials
 
-Mapper uses the shared SNMP resolver for known inventory devices named by job
-seeds (IP, hostname, or device UID) and known devices matching enabled SNMP rules
-in the compiling agent's agent or partition scope. For an explicit seed IP,
-Mapper resolves one live device in its partition, preferring a current
-confirmed or updated alias holder over the primary-IP match. It applies the
-resolved credential to the seed IP. An identity read failure stops config
-compilation. The resolver also covers known neighbors that discovery may
-encounter later. Every other address, including seeds and
+Mapper uses the shared SNMP resolver for known inventory devices named by
+manual seeds (IP, hostname, or device UID), devices selected by the job's
+SRQL query, and known devices matching enabled SNMP rules in the compiling
+agent's agent or partition scope. Query-driven runs resolve credentials for
+the devices selected for that run. For a manual seed IP, Mapper looks up a
+live device in its partition, preferring a current confirmed or updated alias
+holder for the exact spelling. A lookup by equivalent IP spelling requires
+one unambiguous holder. An identity read failure stops config compilation.
+The resolver also covers known neighbors that discovery may encounter later.
+Every other address, including seeds and
 newly found neighbours without a device credential, uses the job's own **SNMP
 Credential**, a reusable SNMP credential selected on the discovery job form. A
 job can therefore keep a v2c credential while matching switches use scoped v3

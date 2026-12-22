@@ -4,10 +4,12 @@ defmodule ServiceRadar.Camera.RecordingAccessAudit do
   authorized camera recording timeline playback windows and hold operations
   (`D.4`, `design.md` `D7`, `spec.md:667-677`).
 
-  One row is appended for each issued HLS playlist window (`:playlist_window`)
-  and for each hold acceptance (`:hold_placed`) or explicit hold release
-  (`:hold_released`). Individual fragment fetches are covered by their window
-  audit row. There are no update or destroy actions, and a PostgreSQL
+  One row is appended for each issued HLS playlist window (`:playlist_window`),
+  each hold acceptance (`:hold_placed`) or explicit hold release
+  (`:hold_released`), each semantic search (`:semantic_search`), and each
+  evidence bundle export request (`:evidence_exported`). Individual fragment
+  fetches are covered by their window audit row. There are no update or destroy
+  actions, and a PostgreSQL
   `BEFORE UPDATE OR DELETE` trigger (`camera_recording_access_audits_append_only_trigger`)
   unconditionally refuses row mutation or deletion.
   """
@@ -24,7 +26,13 @@ defmodule ServiceRadar.Camera.RecordingAccessAudit do
   alias ServiceRadar.Camera.Source
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
-  @event_kinds [:playlist_window, :hold_placed, :hold_released, :semantic_search]
+  @event_kinds [
+    :playlist_window,
+    :hold_placed,
+    :hold_released,
+    :semantic_search,
+    :evidence_exported
+  ]
   @source_modes [:auto, :local, :archive]
   @time_bases [:received, :camera_reported]
 
@@ -276,7 +284,7 @@ defmodule ServiceRadar.Camera.RecordingAccessAudit do
       check_constraint :window_end_us, "camera_recording_access_audits_valid",
         check: """
         window_end_us > window_start_us AND
-        event_kind IN ('playlist_window', 'hold_placed', 'hold_released', 'semantic_search') AND
+        event_kind IN ('playlist_window', 'hold_placed', 'hold_released', 'semantic_search', 'evidence_exported') AND
         (event_kind = 'semantic_search' OR camera_source_id IS NOT NULL) AND
         btrim(actor_id) <> '' AND octet_length(actor_id) <= 255 AND
         (source_mode IS NULL OR source_mode IN ('auto', 'local', 'archive')) AND

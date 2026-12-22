@@ -46,6 +46,8 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
 
   require Logger
 
+  @dashboard_refs 1_000_000..9_999_999
+
   @create_delay_ms 7_000
   @retry_delay_ms 30_000
 
@@ -62,7 +64,8 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
     :layout,
     :position,
     :display_config,
-    :visual_config
+    :visual_config,
+    :metadata
   ]
 
   @new_devices_slug "new-devices"
@@ -227,23 +230,33 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
   attributes and is written only when the dashboard is created, so re-importing
   never rewrites where an existing dashboard came from either.
 
+  `overrides` replaces creation attributes the definition format does not carry
+  (the catalog import files dashboards into folders as `:shared`). A caller
+  passing overrides places the dashboard itself, so its import is create-only:
+  an existing dashboard with the slug is kept as found even without panels.
+  Only a call without overrides (the shipped-report seeder and the report
+  importer) completes an interrupted creation.
+
   The existing-slug lookup runs as the system actor. A dashboard the importing
   operator cannot see still owns its slug, and must be kept rather than raced by
   a create that the unique index would refuse. Writes use `ash_opts`, so the
   resource policies decide whether the importer may create at all.
   """
-  @spec ensure_definition(map(), map(), keyword()) ::
+  @spec ensure_definition(map(), map(), keyword(), map()) ::
           {:ok, AuthoredDashboard.t(), :created | :completed | :kept} | {:error, term()}
-  def ensure_definition(spec, provenance, ash_opts) do
+  def ensure_definition(spec, provenance, ash_opts, overrides \\ %{}) do
     case existing_dashboard(spec.slug) do
-      {:ok, dashboard} ->
+      {:ok, dashboard} when overrides == %{} ->
         case definition_action(dashboard) do
           :create_panels -> with_outcome(create_panels(ash_opts, dashboard, spec), :completed)
           :keep -> {:ok, dashboard, :kept}
         end
 
+      {:ok, dashboard} ->
+        {:ok, dashboard, :kept}
+
       {:error, :not_found} ->
-        case create_dashboard(ash_opts, spec, provenance, 0) do
+        case create_dashboard(ash_opts, spec, provenance, overrides, 0) do
           {:ok, dashboard} -> {:ok, dashboard, :created}
           {:error, :slug_taken} -> keep_concurrent_winner(spec.slug)
           {:error, reason} -> {:error, reason}
@@ -270,7 +283,38 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
     end
   end
 
-  defp create_dashboard(_ash_opts, _spec, _provenance, attempts) when attempts >= 8 do
+  @doc """
+  Draws `count` dashboard references that no stored dashboard uses and that
+  differ from each other, for a caller creating many dashboards in one
+  transaction. `draw` yields candidates; a concurrent creator can still take
+  one before the insert, which the caller's transaction retry covers.
+  """
+  @spec allocate_dashboard_refs(non_neg_integer(), (-> integer())) :: {:ok, [integer()]} | {:error, term()}
+  def allocate_dashboard_refs(count, draw \\ fn -> Enum.random(@dashboard_refs) end) do
+    allocate_refs(count, draw, [], MapSet.new(), 8)
+  end
+
+  defp allocate_refs(count, _draw, refs, _taken, _rounds) when length(refs) >= count, do: {:ok, Enum.reverse(refs)}
+  defp allocate_refs(_count, _draw, _refs, _taken, 0), do: {:error, :dashboard_ref_generation_failed}
+
+  defp allocate_refs(count, draw, refs, taken, rounds) do
+    candidates =
+      draw
+      |> Stream.repeatedly()
+      |> Enum.take(count - length(refs))
+      |> Enum.uniq()
+      |> Enum.reject(&MapSet.member?(taken, &1))
+
+    %{rows: rows} =
+      Repo.query!("SELECT dashboard_ref FROM platform.authored_dashboards WHERE dashboard_ref = ANY($1)", [candidates])
+
+    stored = MapSet.new(rows, fn [ref] -> ref end)
+    fresh = Enum.reject(candidates, &MapSet.member?(stored, &1))
+    taken = taken |> MapSet.union(stored) |> MapSet.union(MapSet.new(fresh))
+    allocate_refs(count, draw, Enum.reverse(fresh, refs), taken, rounds - 1)
+  end
+
+  defp create_dashboard(_ash_opts, _spec, _provenance, _overrides, attempts) when attempts >= 8 do
     {:error, :dashboard_ref_generation_failed}
   end
 
@@ -278,14 +322,19 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
   # slug at once, so a create can lose a race it could not see coming. The loser is
   # refused by the unique slug index and keeps the winner's dashboard.
   #
+  # Inside a caller's transaction (the catalog import) a lost race has already
+  # aborted that transaction, so neither recovery can run here: the caller gets
+  # `:retry_transaction` and reruns its whole transaction.
+  #
   # Each attempt creates the dashboard and its panels in one transaction. Otherwise
   # a concurrent seeder could look the slug up between the dashboard insert and the
   # first panel insert, see an empty dashboard, take it for an interrupted creation,
   # and add a second set of panels.
-  defp create_dashboard(ash_opts, spec, provenance, attempts) do
+  defp create_dashboard(ash_opts, spec, provenance, overrides, attempts) do
     attrs =
-      Map.merge(provenance, %{
-        dashboard_ref: Enum.random(1_000_000..9_999_999),
+      provenance
+      |> Map.merge(%{
+        dashboard_ref: Enum.random(@dashboard_refs),
         title: spec.title,
         description: spec.description,
         slug: spec.slug,
@@ -295,6 +344,8 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
         metadata: spec.metadata,
         variables: spec.variables
       })
+      |> Map.merge(overrides)
+      |> Map.reject(fn {_key, value} -> is_nil(value) end)
 
     fn ->
       with {:ok, dashboard} <-
@@ -316,9 +367,17 @@ defmodule ServiceRadarWebNG.Dashboards.SystemReports do
         reason = error_class(reason)
 
         cond do
-          unique_violation?(reason, :slug) -> {:error, :slug_taken}
-          unique_violation?(reason, :dashboard_ref) -> create_dashboard(ash_opts, spec, provenance, attempts + 1)
-          true -> {:error, reason}
+          Repo.in_transaction?() and (unique_violation?(reason, :slug) or unique_violation?(reason, :dashboard_ref)) ->
+            {:error, :retry_transaction}
+
+          unique_violation?(reason, :slug) ->
+            {:error, :slug_taken}
+
+          unique_violation?(reason, :dashboard_ref) ->
+            create_dashboard(ash_opts, spec, provenance, overrides, attempts + 1)
+
+          true ->
+            {:error, reason}
         end
     end
   end

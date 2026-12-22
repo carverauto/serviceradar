@@ -3,24 +3,28 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData do
 
   alias ServiceRadar.Dashboards.AuthoredDashboard
   alias ServiceRadarWebNG.Dashboards
+  alias ServiceRadarWebNG.Dashboards.Catalog
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.AccessControls
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables
 
   @preview_limit 250
   @aggregate_render_limit 10_000
 
-  def load_dashboard(scope, dashboard_id, current_variable_values, access_assigns) do
+  def load_dashboard(scope, dashboard_id, current_variable_values, access_assigns, folder_id \\ nil) do
     with {:ok, %AuthoredDashboard{} = dashboard} <-
-           Dashboards.get_authored_dashboard(scope, dashboard_id, load: [:panels, :report_schedules]) do
+           Dashboards.get_authored_dashboard(scope, dashboard_id, load: [:panels, :report_schedules]),
+         {:ok, {dashboard, folder_context}} <- Catalog.with_folder_variables(scope, dashboard, folder_id) do
       panels = panels(dashboard)
       variables = DashboardVariables.list(dashboard)
       variable_values = DashboardVariables.values(variables, current_variable_values)
       results = panel_results(scope, panels, variable_values, variables)
       trends = trend_results(scope, panels, variable_values, variables)
-      access = AccessControls.load(scope, dashboard, access_assigns)
+      can_edit? = scope |> Catalog.editable_ids(:authored, [dashboard]) |> MapSet.member?(dashboard.id)
+      access_assigns = Map.put(access_assigns, :can_edit?, can_edit?)
+      access = scope |> AccessControls.load(dashboard, access_assigns) |> Map.put(:can_edit?, can_edit?)
       clone_targets = clone_targets(scope, dashboard)
 
-      {:ok, dashboard, panels, results, trends, variable_values, access, clone_targets}
+      {:ok, dashboard, panels, results, trends, variable_values, access, clone_targets, folder_context}
     end
   end
 

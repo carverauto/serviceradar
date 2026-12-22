@@ -35,9 +35,6 @@
 {{- $objectStoreRetentionDryRun := false -}}
 {{- if hasKey $objectStoreRetention "dryRun" -}}{{- $objectStoreRetentionDryRun = get $objectStoreRetention "dryRun" -}}{{- end -}}
 {{- $geoipMmdb := default (dict) .Values.geoipMmdb -}}
-{{- $advisoryFeeds := default (dict) (get (default (dict) .Values.core) "advisoryFeeds") -}}
-{{- $advisoryFeedsEnabled := default false $advisoryFeeds.enabled -}}
-{{- $advisoryFeedsDir := default "/var/lib/serviceradar/advisory-feeds" $advisoryFeeds.stagingDir -}}
 {{- $webNgPublicUrl := include "serviceradar.webNgPublicUrl" . -}}
 {{- $gatewayArtifactPublicUrl := "" -}}
 {{- if $gateway.publicHostname -}}
@@ -183,8 +180,8 @@ spec:
       {{- include "serviceradar.imagePullSecrets" . | nindent 6 }}
       {{- include "serviceradar.topologySpread" (dict "root" . "app" "serviceradar-core") | nindent 6 }}
       serviceAccountName: {{ $coreSA }}
-      # Outlives OBAN_SHUTDOWN_GRACE_PERIOD_MS so in-flight jobs finish on SIGTERM
-      # instead of being orphaned `executing` (see core.obanShutdownGracePeriodSeconds).
+      # Outlives OBAN_SHUTDOWN_GRACE_PERIOD_MS so in-flight jobs finish or get
+      # handed back by ServerHeartbeat on SIGTERM (see core.obanShutdownGracePeriodSeconds).
       terminationGracePeriodSeconds: {{ $coreTerminationGrace }}
       {{- include "serviceradar.elixirReleasePodSecurityContext" . | nindent 6 }}
       {{- if $migrationsEnabled }}
@@ -542,6 +539,39 @@ spec:
         - name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES
           value: {{ .maxBytes | quote }}
         - name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS
+          value: {{ .replicas | quote }}
+        {{- $maxAgeValue := $.Values.cameraRecordingEvents.maxAge }}
+        {{- if not (kindIs "invalid" $maxAgeValue) }}
+        {{- /* Core reads whole seconds, or days with a d suffix. A number from a
+             values file arrives as a float, so render a whole one as an integer
+             and leave a fractional one for the format check to refuse. */}}
+        {{- $wholeFloat := and (kindIs "float64" $maxAgeValue) (eq $maxAgeValue (float64 (int64 $maxAgeValue))) }}
+        {{- $maxAge := ternary (int64 $maxAgeValue) $maxAgeValue $wholeFloat | toString }}
+        {{- if not (regexMatch "^[1-9][0-9]{0,9}d?$" $maxAge) }}
+        {{- fail "cameraRecordingEvents.maxAge must be whole seconds or days with a d suffix, such as 45d" }}
+        {{- end }}
+        {{- $maxAgeSeconds := ternary (mul (int64 (trimSuffix "d" $maxAge)) 86400) (int64 $maxAge) (hasSuffix "d" $maxAge) }}
+        {{- if lt $maxAgeSeconds 120 }}
+        {{- fail "cameraRecordingEvents.maxAge must be at least 120 seconds, the stream's duplicate window" }}
+        {{- end }}
+        {{- if gt $maxAgeSeconds 9223372036 }}
+        {{- fail "cameraRecordingEvents.maxAge must be at most 9223372036 seconds (106751d), the longest age JetStream holds" }}
+        {{- end }}
+        - name: SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE
+          value: {{ $maxAge | quote }}
+        {{- end }}
+        {{- end }}
+        {{- with $coreJs.mqttEvents }}
+        {{- $mqttTlsCfg := default (dict) (default (dict) (default (dict) $.Values.nats).mqtt).tls }}
+        - name: SERVICERADAR_NATS_MQTT_ENABLED
+          value: "true"
+        - name: SERVICERADAR_NATS_MQTT_MAX_PAYLOAD
+          value: {{ include "serviceradar.natsMqttMaxPayload" $ | quote }}
+        - name: SERVICERADAR_NATS_MQTT_ALLOW_INSECURE_PLAINTEXT
+          value: {{ include "serviceradar.strictBool" (dict "name" "nats.mqtt.tls.allowInsecurePlaintext" "value" (get $mqttTlsCfg "allowInsecurePlaintext") "default" false) | quote }}
+        - name: SERVICERADAR_JS_MQTT_EVENTS_MAX_BYTES
+          value: {{ .maxBytes | quote }}
+        - name: SERVICERADAR_JS_MQTT_EVENTS_REPLICAS
           value: {{ .replicas | quote }}
         {{- end }}
         {{- range $id := list "metrics" "k8s_inventory" "analytics_predictions" "mtr_results" "scan_results" "trivy_reports" }}
@@ -970,14 +1000,6 @@ spec:
         - name: GEOLITE_MMDB_DIR
           value: {{ default "/var/lib/serviceradar/geoip" $geoipMmdb.basePath | quote }}
         {{- end }}
-        - name: SERVICERADAR_ADVISORY_FEEDS_ENABLED
-          value: {{ $advisoryFeedsEnabled | quote }}
-        - name: ADVISORY_FEED_SCHEDULER_ENABLED
-          value: {{ $advisoryFeedsEnabled | quote }}
-        - name: SERVICERADAR_ADVISORY_STAGING_DIR
-          value: {{ $advisoryFeedsDir | quote }}
-        - name: SERVICERADAR_ADVISORY_NIST_NVD2_ENABLED
-          value: {{ $advisoryFeeds.nistNvd2Enabled | default false | quote }}
         {{- with .Values.otelExporter }}
         {{- if .enabled }}
         - name: OTEL_EXPORTER_OTLP_ENDPOINT
@@ -997,7 +1019,8 @@ spec:
         {{- $recordingEnv := list
           "SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED"
           "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES"
-          "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS" }}
+          "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS"
+          "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE" }}
         {{- with $coreVals.extraEnv }}
         {{- range $name, $value := . }}
         {{- if not (has $name $recordingEnv) }}
@@ -1066,10 +1089,6 @@ spec:
         {{- if $geoipMmdb.enabled }}
         - name: geoip-mmdb
           mountPath: {{ default "/var/lib/serviceradar/geoip" $geoipMmdb.basePath | quote }}
-        {{- end }}
-        {{- if $advisoryFeedsEnabled }}
-        - name: advisory-feeds
-          mountPath: {{ $advisoryFeedsDir | quote }}
         {{- end }}
         {{- if or .Values.natsCreds.platform .Values.natsCreds.system .Values.natsCreds.autoGenerate }}
         - name: nats-creds
@@ -1184,15 +1203,6 @@ spec:
         {{- else }}
         persistentVolumeClaim:
           claimName: {{ default "serviceradar-geoip-mmdb" $geoipMmdb.existingClaim | quote }}
-        {{- end }}
-      {{- end }}
-      {{- if $advisoryFeedsEnabled }}
-      - name: advisory-feeds
-        {{- if $advisoryFeeds.emptyDir }}
-        emptyDir: {}
-        {{- else }}
-        persistentVolumeClaim:
-          claimName: {{ default "serviceradar-advisory-feeds" $advisoryFeeds.existingClaim | quote }}
         {{- end }}
       {{- end }}
       {{- if or .Values.natsCreds.platform .Values.natsCreds.system .Values.natsCreds.autoGenerate }}

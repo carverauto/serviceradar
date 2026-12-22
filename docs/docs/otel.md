@@ -16,6 +16,8 @@ tables that SRQL and the web UI query.
 
 ## Endpoints at a glance
 
+The `otlp-demo` hostnames on this page belong to the hosted demo collector. Sending telemetry to it requires authorization from ServiceRadar; everyone else should substitute the hostnames of their own deployment. [Request a guided demo](https://serviceradar.cloud/request-demo) to see ServiceRadar.
+
 | Deployment | OTLP/gRPC (4317) | OTLP/HTTP (4318) | Server TLS | Client certificate |
 |---|---|---|---|---|
 | Kubernetes, external via shared gateway (recommended; demo runs this) | `<grpc-hostname>:50052` TLS passthrough through the shared Envoy gateway (demo: `otlp-demo.grpc.serviceradar.cloud:50052`) | `https://<http-hostname>` (port 443) terminated by the gateway with a publicly trusted certificate (demo: `https://otlp-demo.serviceradar.cloud`) — no CA download needed; this is the easiest external path | gRPC: ServiceRadar private CA (passthrough). HTTP: public certificate at the gateway | Not requested |
@@ -247,7 +249,8 @@ networkPolicy:
 ## Quickstarts
 
 Replace `<otlp-host>` with the gateway hostname (external; for http/protobuf use
-`https://otlp-demo.serviceradar.cloud` — no CA needed), the opt-in LoadBalancer IP,
+`https://<http-hostname>` — no CA needed; the hosted demo's
+`https://otlp-demo.serviceradar.cloud` requires authorization), the opt-in LoadBalancer IP,
 `serviceradar-log-collector` (in-cluster), or `localhost` (compose). The snippets assume you downloaded the CA bundle
 as `serviceradar-root.pem` (see above). Skip-verify variants are shown for quick tests
 only; do not use them in production.
@@ -402,10 +405,13 @@ conformance harness below.
 
 The repo ships a conformance harness that sends a known workload through telemetrygen
 (5 error traces with 3 child spans each, 10 log records, 6 Sum metric data points named
-`gen`) and verifies every signal landed in CNPG:
+`gen`) and, when `PSQL_DSN` is set, verifies every signal landed in CNPG.
+
+The first two examples below send telemetry to the hosted demo collector, which requires
+authorization. Without it, set `OTLP_ENDPOINT` to your own deployment's collector.
 
 ```bash
-# Print the verification SQL only (no database access):
+# Send the workload and print the verification SQL only (no database access):
 OTLP_ENDPOINT=otlp-demo.grpc.serviceradar.cloud:50052 TG_FLAGS="--otlp-insecure-skip-verify" \
   ./scripts/otel-conformance.sh
 
@@ -427,16 +433,18 @@ exits nonzero if any of these checks stays at zero: span count and distinct trac
 ## Storage model
 
 All tables live in CNPG (TimescaleDB hypertables), except `otel_metrics`,
-`otel_metric_points`, `otel_traces` and `otel_trace_summaries`: with the optional
-StarRocks warehouse enabled, EventWriter writes spans and metrics to the warehouse
-only, and the summary worker derives trace summaries there. SRQL
+`otel_metric_points`, `otel_traces`, `otel_trace_summaries` and `logs`: with the
+optional StarRocks warehouse enabled, EventWriter writes spans, metrics and logs
+to the warehouse only, and the summary worker derives trace summaries there. SRQL
 and the `/api/v2` JSON:API indexes read them from there, retained by the `otel`
-(metrics) and `traces` (spans and summaries) datasets in Settings -> System ->
-Data retention, seeded from `STARROCKS_RETENTION_DAYS_OTEL` and
-`STARROCKS_RETENTION_DAYS_TRACES` (see `README-Docker.md`), instead
-of the defaults below. Retention for tables that stay on CNPG is enforced by the daily
-`DataRetentionWorker` (03:17); defaults below are per-deployment configurable through
-`core.observabilityRetention` (see "CNPG telemetry retention" in the Helm chart README).
+(metrics), `traces` (spans and summaries) and `logs` datasets in Settings ->
+System -> Data retention, seeded from `STARROCKS_RETENTION_DAYS_OTEL`,
+`STARROCKS_RETENTION_DAYS_TRACES` and `STARROCKS_RETENTION_DAYS_LOGS` (see
+`README-Docker.md`), instead of the defaults below. Only `otel_service_catalog`
+stays on CNPG when StarRocks is enabled; retention for tables that stay on CNPG
+is enforced by the daily `DataRetentionWorker` (03:17); defaults below are
+per-deployment configurable through `core.observabilityRetention` (see "CNPG
+telemetry retention" in the Helm chart README).
 
 | Table | Contents | Default retention |
 |---|---|---|

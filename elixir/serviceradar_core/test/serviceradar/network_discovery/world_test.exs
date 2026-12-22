@@ -158,6 +158,55 @@ defmodule ServiceRadar.NetworkDiscovery.WorldTest do
              World.lookup_device(scope(), version, "sr:host02")
   end
 
+  test "relocation moves external positions within the layout and never internal ones" do
+    external = %{
+      position(2)
+      | device_id: "asn:64512",
+        component_id: "ext:asn:64512",
+        component_z: 3,
+        component_x: 1,
+        component_y: 4
+    }
+
+    layout = activate([position(1), external], [])
+    version = layout.layout_version
+
+    moved = %{
+      external
+      | x: 9_000_000,
+        y: 5_000_000,
+        parent_id: "asn:64513",
+        component_id: "ext:asn:64512@4/8/4",
+        component_z: 4,
+        component_x: 8,
+        component_y: 4,
+        placement_depth: 3
+    }
+
+    publication = %{source_digest: "synthetic-world", node_count: 2, relation_count: 0}
+
+    assert {:ok, %{generation: 2, layout_version: ^version}} =
+             World.publish_delta(1, Map.put(publication, :relocate_positions, [moved]))
+
+    assert {:ok, %{positions: positions}} = collect_world()
+    stored = Enum.find(positions, &(&1.device_id == "asn:64512"))
+    assert Map.take(stored, Map.keys(moved)) == moved
+
+    disguised = %{position(1) | x: 7, component_id: "ext:sr:host01"}
+
+    for internal <- [%{position(1) | x: 7}, disguised] do
+      assert {:error, :immutable_position} =
+               World.publish_delta(
+                 2,
+                 Map.put(publication, :relocate_positions, [external, internal])
+               )
+    end
+
+    assert {:ok, %{generation: 2}} = World.active_manifest(scope())
+    assert {:ok, %{x: 100}} = World.lookup_device(scope(), version, "sr:host01")
+    assert {:ok, %{x: 9_000_000}} = World.lookup_device(scope(), version, "asn:64512")
+  end
+
   test "a failed relation or incomplete stage cannot publish partial coordinates" do
     layout = activate([position(1)], [])
 

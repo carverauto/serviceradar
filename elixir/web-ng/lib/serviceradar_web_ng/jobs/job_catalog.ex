@@ -5,10 +5,11 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   This module provides a unified view of:
   1. Oban.Plugins.Cron jobs (config-based system maintenance)
   2. AshOban triggered jobs (resource-based scheduled actions)
-  3. Self-scheduling workers (workers that implement `ensure_scheduled/0` and re-schedule themselves)
+  3. Self-scheduling workers (workers that implement `ensure_scheduled/0` and re-schedule themselves),
+     among them web-ng's own scheduled jobs (`ServiceRadarWebNG.Jobs.CronScheduler`)
 
   The old ng_job_schedules table approach is deprecated in favor of:
-  - Using Oban.Plugins.Cron for simple, fixed-schedule maintenance jobs
+  - Using Oban.Plugins.Cron for simple, fixed-schedule maintenance jobs of core
   - Using AshOban triggers for resource-action based scheduling
   - Using self-scheduling workers for dynamic/feature-gated periodic work (e.g. netflow enrichment)
   """
@@ -18,7 +19,6 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   alias ServiceRadar.Edge.OnboardingPackage
   alias ServiceRadar.Integrations.ArmisNorthboundRunWorker
   alias ServiceRadar.Integrations.IntegrationSource
-  alias ServiceRadar.Inventory.AdvisoryFeeds.StagingCleanupWorker
   alias ServiceRadar.Inventory.DeviceHostnameRdnsSettings
   alias ServiceRadar.Jobs.SettingsBackupDestination
   alias ServiceRadar.Monitoring.Alert
@@ -26,6 +26,8 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   alias ServiceRadar.Monitoring.ServiceCheck
   alias ServiceRadar.Oban.Router
   alias ServiceRadar.ObjectStore.RetentionWorker, as: ObjectStoreRetentionWorker
+  alias ServiceRadar.VulnerabilityService.CheckWorker, as: VulnerabilityCheckWorker
+  alias ServiceRadarWebNG.Jobs.CronScheduler
 
   @dashboard_package_retention_worker Module.concat([
                                         "ServiceRadarWebNG",
@@ -342,8 +344,11 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   end
 
   def trigger_job(%{source: :self_scheduling, worker: worker}) when not is_nil(worker) do
-    job = worker.new(%{})
-    Router.insert(job)
+    if worker in CronScheduler.workers() do
+      worker.enqueue_manual()
+    else
+      Router.insert(worker.new(%{}))
+    end
   rescue
     e -> {:error, Exception.message(e)}
   end
@@ -573,9 +578,9 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
   # name (`"Worker"` -> strip suffix -> ""). Production releases also strip
   # `@moduledoc`, so `Code.fetch_docs/1` cannot fill the description.
   @worker_copy %{
-    StagingCleanupWorker => %{
-      name: "Advisory feed staging cleanup",
-      description: "Reap leftover nist-nvd2 extracts and aged KEV staging dirs so a killed load cannot refill the node."
+    VulnerabilityCheckWorker => %{
+      name: "Vulnerability checks",
+      description: "Check installed packages against the held vulnerability data and apply the results to devices."
     },
     ServiceRadar.Observability.CapacityForecasting.Worker => %{
       name: "Capacity forecasting",
@@ -841,10 +846,12 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
 
   defp self_schedule_hint(worker) when is_atom(worker) do
     config = Application.get_env(:serviceradar_core, worker, [])
+    seconds = Keyword.get(config, :reschedule_seconds)
 
-    case Keyword.get(config, :reschedule_seconds) do
-      seconds when is_integer(seconds) and seconds > 0 -> "every #{format_seconds(seconds)}"
-      _ -> "self"
+    cond do
+      worker in CronScheduler.workers() -> worker.schedule() || "disabled"
+      is_integer(seconds) and seconds > 0 -> "every #{format_seconds(seconds)}"
+      true -> "self"
     end
   rescue
     _ -> "self"
@@ -873,8 +880,7 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
       # Inventory + cleanup
       ServiceRadar.Inventory.InterfaceThresholdWorker,
       ServiceRadar.Inventory.DeviceRiskAssessmentWorker,
-      ServiceRadar.Inventory.EndpointVulnerabilityMatchWorker,
-      StagingCleanupWorker,
+      VulnerabilityCheckWorker,
       ServiceRadar.Inventory.DeviceCleanupWorker,
       ServiceRadar.Edge.AgentCommandCleanupWorker,
 
@@ -892,6 +898,9 @@ defmodule ServiceRadarWebNG.Jobs.JobCatalog do
       # Sweep jobs
       ServiceRadar.SweepJobs.SweepMonitorWorker,
       ServiceRadar.SweepJobs.SweepDataCleanupWorker
+
+      # Scheduled by web-ng itself
+      | CronScheduler.workers()
     ]
   end
 

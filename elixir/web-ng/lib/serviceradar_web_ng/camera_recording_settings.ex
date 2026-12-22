@@ -497,8 +497,6 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
         catalog_non_reapable_bytes: 0,
         archived_block_count: 0,
         archived_object_count: 0,
-        oldest_verified_at: nil,
-        newest_verified_at: nil,
         history_seconds: 0,
         trailing_24h_bytes: 0,
         trailing_7d_bytes: 0,
@@ -510,12 +508,10 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
         rate_basis: projected.rate.basis
       },
       local_blocks: %{
-        total_reserved_blocks: 0,
         trailing_15m_blocks: 0,
         trailing_6h_blocks: 0,
         history_seconds: 0,
         by_storage: %{},
-        cataloged_block_count: 0,
         local_present_blocks: 0,
         local_present_bytes: 0,
         unarchived_local_count: 0,
@@ -531,11 +527,8 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
         local_only_after_archive_count: 0,
         local_only_after_archive_bytes: 0,
         oldest_local_only_after_archive_at: nil,
-        trailing_15m_catalog_bytes: 0,
-        trailing_6h_catalog_bytes: 0,
-        catalog_r15m_bytes_per_sec: 0.0,
-        catalog_r6h_bytes_per_sec: 0.0,
-        catalog_history_seconds: 0
+        r15m_bytes_per_sec: 0.0,
+        r6h_bytes_per_sec: 0.0
       },
       holds: %{
         active_hold_count: 0,
@@ -806,14 +799,15 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
   end
 
   @doc """
-  Lists camera sources visible under `scope`. Distinguishes missing
-  `devices.view` (`{:forbidden, []}`) from an empty inventory (`{:ok, []}`).
+  Lists camera sources visible under `scope`, retired (removed) cameras left
+  out. Distinguishes missing `devices.view` (`{:forbidden, []}`) from an empty
+  inventory (`{:ok, []}`).
   """
   @spec list_camera_sources(map()) :: {:ok, [Source.t()]} | {:forbidden, []}
   def list_camera_sources(scope) do
     if scope_holds?(scope, "devices.view") do
       Source
-      |> Ash.Query.for_read(:read)
+      |> Ash.Query.for_read(:viewable)
       |> Ash.Query.sort(display_name: :asc, inserted_at: :asc)
       |> Ash.read(scope: scope)
       |> case do
@@ -824,6 +818,17 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
     else
       {:forbidden, []}
     end
+  end
+
+  @doc """
+  A camera source as the recording pickers list it: its name and device, marked
+  "Missing" when its vendor no longer reports it.
+  """
+  @spec camera_source_option_label(map()) :: String.t()
+  def camera_source_option_label(source) do
+    label = "#{source.display_name || source.vendor_camera_id} (#{source.device_uid})"
+    missing? = match?(%{retired_at: nil, missing_since: %DateTime{}}, source)
+    if missing?, do: "#{label} · Missing", else: label
   end
 
   @doc """
@@ -994,9 +999,6 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
     loaders = %{
       settings_loader: fn -> {:ok, base} end,
       policies_loader: fn -> {:ok, []} end,
-      catalog_loader: fn -> {:ok, []} end,
-      holds_loader: fn -> {:ok, []} end,
-      all_receipts_loader: fn -> {:ok, []} end,
       storage_settings_loader: fn -> {:ok, []} end
     }
 
@@ -1677,7 +1679,7 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
     writer_cloud? = slot_managed_by_cloud?(writer_summary, Map.get(settings, :writer_credential_secret_id), opts)
     reader_cloud? = slot_managed_by_cloud?(reader_summary, Map.get(settings, :reader_credential_secret_id), opts)
     retention_cloud? = slot_managed_by_cloud?(retention_summary, Map.get(settings, :retention_credential_secret_id), opts)
-    binding_cloud? = binding_managed_by_cloud?(active_binding)
+    binding_cloud? = ArchiveBinding.control_plane?(active_binding)
 
     {writer_label, writer_issue} =
       format_credential_summary(writer_summary, "None selected", "writer")
@@ -1831,7 +1833,7 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
 
   defp build_archive_settings_attrs(params, existing, overview, can_manage_credentials?, opts) do
     active_binding = overview && Map.get(overview, :active_binding)
-    binding_cloud? = binding_managed_by_cloud?(active_binding)
+    binding_cloud? = ArchiveBinding.control_plane?(active_binding)
     existing_binding_id = existing && blank_to_nil(Map.get(existing, :active_archive_binding_id))
 
     submitted_binding_id =
@@ -1900,13 +1902,6 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
     else
       if slot_managed_by_cloud?(summary, existing_id, opts), do: existing_id
     end
-  end
-
-  defp binding_managed_by_cloud?(nil), do: false
-
-  defp binding_managed_by_cloud?(binding) when is_map(binding) do
-    ref = to_string(fetch_map_or_struct(binding, :provisioning_ref) || "")
-    ref != "" and not String.starts_with?(ref, "operator:")
   end
 
   defp slot_managed_by_cloud?(nil, nil, _opts), do: false
@@ -2618,18 +2613,14 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
       is_integer(sim_cameras) and sim_cameras > 0 and is_integer(sim_kbps) and sim_kbps > 0
 
     default_cameras =
-      if Map.get(local_blocks, :total_reserved_blocks, 0) > 0 or
-           Map.get(local_blocks, :cataloged_block_count, 0) > 0 or
+      if Map.get(local_blocks, :local_present_blocks, 0) > 0 or
+           Map.get(local_blocks, :trailing_6h_blocks, 0) > 0 or
            Map.get(archive, :archived_block_count, 0) > 0 or
            Map.get(archive, :uploads_in_flight_count, 0) > 0,
          do: 1,
          else: 0
 
-    local_history_sec =
-      max(
-        Map.get(local_blocks, :history_seconds, 0),
-        Map.get(local_blocks, :catalog_history_seconds, 0)
-      )
+    local_history_sec = Map.get(local_blocks, :history_seconds, 0)
 
     pinned_bytes = resolve_preview_pinned_bytes(local_blocks, local_proj, projection_attrs)
 
@@ -3985,9 +3976,7 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
         else: actor_opts(scope)
 
     preview_loaders = %{
-      settings_loader: fn -> {:ok, RecordingArchiveSettings.default_settings()} end,
-      catalog_loader: fn -> {:ok, []} end,
-      holds_loader: fn -> {:ok, []} end
+      settings_loader: fn -> {:ok, RecordingArchiveSettings.default_settings()} end
     }
 
     changeset =

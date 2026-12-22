@@ -244,6 +244,20 @@ Takes (dict "name" <value path> "value" <value> "default" <int>). Renders the nu
 {{- $enabled -}}
 {{- end -}}
 
+{{- define "serviceradar.integrityReadGrantEnabled" -}}
+{{- $runtime := default (dict) (default (dict) .Values.webNg).controlPlaneRuntime -}}
+{{- include "serviceradar.strictBool" (dict "name" "webNg.controlPlaneRuntime.integrity.enabled" "value" (default (dict) $runtime.integrity).enabled "default" false) -}}
+{{- end -}}
+
+{{- define "serviceradar.recordingEvidenceExportEnabled" -}}
+{{- $config := default (dict) (default (dict) .Values.webNg).recordingEvidence -}}
+{{- $enabled := eq (include "serviceradar.strictBool" (dict "name" "webNg.recordingEvidence.exportEnabled" "value" $config.exportEnabled "default" false)) "true" -}}
+{{- if and $enabled (ne (include "serviceradar.recordingEvidenceEnabled" .) "true") -}}
+  {{- fail "webNg.recordingEvidence.exportEnabled requires webNg.recordingEvidence.enabled" -}}
+{{- end -}}
+{{- $enabled -}}
+{{- end -}}
+
 {{/*
 Hooks for the commercial ServiceRadar Vantage addon, which deploys its own
 services. vantage.enabled turns on the serviceradar-vantage and
@@ -409,6 +423,41 @@ all be on, matching templates/nats.yaml.
 {{- define "serviceradar.natsLeafRequireHybridKex" -}}
 {{- $leafnodes := default dict (get (default dict .Values.nats) "leafnodes") -}}
 {{- ternary "false" "true" (eq (toString (get $leafnodes "requireHybridKex")) "false") -}}
+{{- end -}}
+
+{{/*
+"true" when the chart NATS broker and its native MQTT 3.1.1 listener are both
+enabled. Opt-in (default false) so existing clusters and JetStream budgets are
+unaffected until explicitly enabled. MQTT clients authenticate through the
+NATS authorization callout, so nats.certificateAuthorization.enabled must be on.
+*/}}
+{{- define "serviceradar.natsMqttEnabled" -}}
+{{- $nats := default dict .Values.nats -}}
+{{- $natsEnabled := or (not (hasKey $nats "enabled")) $nats.enabled -}}
+{{- $mqtt := default dict (get $nats "mqtt") -}}
+{{- $mqttEnabled := eq (include "serviceradar.strictBool" (dict "name" "nats.mqtt.enabled" "value" (get $mqtt "enabled") "default" false)) "true" -}}
+{{- $enabled := and $natsEnabled $mqttEnabled -}}
+{{- if and $enabled (ne (include "serviceradar.natsCertificateAuthorizationEnabled" .) "true") -}}
+{{- fail "nats.mqtt.enabled=true requires nats.certificateAuthorization.enabled=true: MQTT clients authenticate through the NATS authorization callout" -}}
+{{- end -}}
+{{- ternary "true" "false" $enabled -}}
+{{- end -}}
+
+{{/*
+Validated per-client MQTT max_payload ceiling in bytes (default 65536).
+*/}}
+{{- define "serviceradar.natsMqttMaxPayload" -}}
+{{- $mqtt := default dict (get (default dict .Values.nats) "mqtt") -}}
+{{- $raw := get $mqtt "maxPayload" -}}
+{{- if or (kindIs "invalid" $raw) (eq (toString $raw) "") -}}
+65536
+{{- else -}}
+{{- $bytes := int64 (include "serviceradar.natsSizeBytes" (dict "value" $raw "what" "nats.mqtt.maxPayload")) -}}
+{{- if le $bytes 0 -}}
+{{- fail "nats.mqtt.maxPayload must be a positive byte size" -}}
+{{- end -}}
+{{- printf "%d" $bytes -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
@@ -654,10 +703,11 @@ render silently and leave the operator believing CNPG keeps a copy.
 A digest of every StarRocks analytics setting, for a pod annotation. It hashes
 the values rather than the rendered ConfigMap so a template that is rendered on
 its own, as the chart tests do, does not need the ConfigMap template loaded.
+cutoverDatasets is ignored by the chart, so it does not roll pods either.
 */}}
 {{- define "serviceradar.starrocksAnalyticsChecksum" -}}
 {{- $sr := default (dict) (default (dict) .Values.analytics).starrocks -}}
-{{- toJson $sr | sha256sum -}}
+{{- omit $sr "cutoverDatasets" | toJson | sha256sum -}}
 {{- end -}}
 
 {{/*
@@ -683,11 +733,6 @@ the built-in 90-day default; the releases reject anything outside 7..365 at boot
     configMapKeyRef:
       name: {{ include "serviceradar.fullname" . }}-starrocks-analytics
       key: catalogEnabled
-- name: SERVICERADAR_STARROCKS_CUTOVER_DATASETS
-  valueFrom:
-    configMapKeyRef:
-      name: {{ include "serviceradar.fullname" . }}-starrocks-analytics
-      key: cutoverDatasets
 - name: SERVICERADAR_STARROCKS_DATABASE
   valueFrom:
     configMapKeyRef:
@@ -958,7 +1003,9 @@ true
 
 {{/*
 Init container that blocks workload startup until platform.schema_migrations
-reaches core.migrations.expectedVersion. Shared by web-ng and core so neither
+records every migration this release ships. The list of migrations is a file in
+the tools image, built from the same commit as the application images, so no
+chart value has to name the newest one. Shared by web-ng and core so neither
 starts against an unmigrated or half-migrated CNPG database during a fresh
 `helm install --wait` or an upgrade.
 */}}
@@ -967,6 +1014,12 @@ starts against an unmigrated or half-migrated CNPG database during a fresh
 {{- $cnpgClusterName := include "serviceradar.cnpgClusterName" . -}}
 {{- $coreVals := default (dict) .Values.core -}}
 {{- $migrationVals := default (dict) $coreVals.migrations -}}
+{{- $expectedVersion := $migrationVals.expectedVersion -}}
+{{- if kindIs "invalid" $expectedVersion -}}
+{{- $expectedVersion = "" -}}
+{{- else if kindIs "float64" $expectedVersion -}}
+{{- $expectedVersion = int64 $expectedVersion -}}
+{{- end -}}
 - name: wait-migrations
   image: {{ include "serviceradar.imageRef" (dict "Values" .Values "Chart" .Chart "name" "serviceradar-tools" "service" "tools") }}
   imagePullPolicy: {{ include "serviceradar.imagePullPolicy" . }}
@@ -974,7 +1027,9 @@ starts against an unmigrated or half-migrated CNPG database during a fresh
   command: ["/bin/sh", "-c"]
   env:
   - name: MIGRATIONS_EXPECTED_VERSION
-    value: {{ default "" $migrationVals.expectedVersion | quote }}
+    value: {{ $expectedVersion | toString | quote }}
+  - name: MIGRATIONS_SHIPPED_FILE
+    value: /usr/local/share/serviceradar/schema-migrations
   - name: CNPG_HOST
     value: {{ include "serviceradar.cnpgDirectHost" . | quote }}
   - name: CNPG_PORT
@@ -1017,20 +1072,35 @@ starts against an unmigrated or half-migrated CNPG database during a fresh
     # table is there, not that it is CURRENT -- a schema left behind by a
     # skipped migration hook (helm upgrade --no-hooks) passes it happily
     # and web-ng then boots against tables its release expects but the
-    # database does not have. Compare the applied high-water mark against
-    # the newest migration this chart revision ships instead.
+    # database does not have. Require every migration listed in this image
+    # instead. An explicit core.migrations.expectedVersion replaces the list
+    # with a comparison against the applied high-water mark.
+    #
+    # Postgres does the comparing: versions are 14-digit timestamps, which is
+    # not something to hand to `test -ge` in whatever /bin/sh this image ships.
     EXPECTED="${MIGRATIONS_EXPECTED_VERSION:-}"
     if [ -n "${EXPECTED}" ]; then
-      echo "Waiting for platform schema migrations (expecting >= ${EXPECTED})..."
-      # Postgres does the comparison: version is a bigint and these are
-      # 14-digit timestamps, which is not something to hand to `test -ge`
-      # in whatever /bin/sh the tools image ships.
+      WANTED="version ${EXPECTED} or newer"
       PROBE="SELECT COALESCE(MAX(version), 0), (COALESCE(MAX(version), 0) >= ${EXPECTED}) FROM platform.schema_migrations"
+      BEHIND="newest applied"
+    elif [ -s "${MIGRATIONS_SHIPPED_FILE}" ]; then
+      SHIPPED=""
+      COUNT=0
+      while read -r VERSION; do
+        SHIPPED="${SHIPPED}${SHIPPED:+,}(${VERSION})"
+        COUNT=$((COUNT + 1))
+      done < "${MIGRATIONS_SHIPPED_FILE}"
+      WANTED="all ${COUNT} shipped migrations"
+      PROBE="WITH shipped(version) AS (VALUES ${SHIPPED}) SELECT COALESCE(MIN(version), 0), COUNT(*) = 0 FROM shipped WHERE version NOT IN (SELECT version FROM platform.schema_migrations)"
+      BEHIND="first missing"
     else
-      echo "Waiting for platform schema migrations (version check disabled)..."
+      # A tools image older than this chart has no list to compare against.
+      WANTED="any version; this image lists no migrations"
       PROBE="SELECT COALESCE(MAX(version), 0), TRUE FROM platform.schema_migrations"
+      BEHIND="newest applied"
     fi
-    APPLIED=""
+    echo "Waiting for platform schema migrations (expecting ${WANTED})..."
+    FOUND=""
     for i in $(seq 1 120); do
       # Unset on a failed probe so a mid-loop outage cannot leave a stale
       # value in the timeout message below.
@@ -1038,12 +1108,12 @@ starts against an unmigrated or half-migrated CNPG database during a fresh
       RESULT=$(psql -h "${CNPG_HOST}" -p "${CNPG_PORT:-5432}" -U "${CNPG_USERNAME}" -d "${CNPG_DATABASE}" -tAc "${PROBE}" 2>/dev/null) || true
       case "${RESULT}" in
         *"|t")
-          echo "Migrations current (applied=${RESULT%%|*}, expected=${EXPECTED:-any})."
+          echo "Migrations current (${WANTED})."
           exit 0
           ;;
         *"|f")
-          APPLIED="${RESULT%%|*}"
-          echo "Schema is behind: applied=${APPLIED}, expected=${EXPECTED} ($i/120)"
+          FOUND="${RESULT%%|*}"
+          echo "Schema is behind: ${BEHIND}=${FOUND}, expecting ${WANTED} ($i/120)"
           ;;
         *)
           echo "Waiting for migrations... ($i/120)"
@@ -1051,8 +1121,8 @@ starts against an unmigrated or half-migrated CNPG database during a fresh
       esac
       sleep 2
     done
-    if [ -n "${APPLIED}" ]; then
-      echo "Timed out: schema is stale (applied=${APPLIED}, expected=${EXPECTED}). The" >&2
+    if [ -n "${FOUND}" ]; then
+      echo "Timed out: schema is stale (${BEHIND}=${FOUND}, expecting ${WANTED}). The" >&2
       echo "serviceradar-core-migrations Job did not run or did not finish -- a" >&2
       echo "'helm upgrade --no-hooks' skips it, since it is a pre-upgrade hook." >&2
     else
@@ -1775,6 +1845,26 @@ is about the disk, and nats.jetstream.allowOvercommit does not skip it.
 ) -}}
 {{- end -}}
 
+{{- /* Native NATS MQTT ingress (opt-in): reserve MQTT_EVENTS when enabled, and
+     also reserve JetStream storage for NATS's internal $MQTT_* QoS 1 state
+     streams when qos1.enabled is true. Counted only when nats.mqtt.enabled=true
+     so profiles with tight headroom (medium, tenant-2g) stay unaffected when
+     MQTT is disabled. */ -}}
+{{- if eq (include "serviceradar.natsMqttEnabled" .) "true" -}}
+{{- $mqtt := default (dict) $nats.mqtt -}}
+{{- $mqttStream := default (dict) $mqtt.stream -}}
+{{- $mqttStreamMaxBytes := default "256Mi" $mqttStream.maxBytes -}}
+{{- $mqttStreamReplicas := default 1 $mqttStream.replicas -}}
+{{- $entries = append $entries (dict "id" "mqttEvents" "stream" "MQTT_EVENTS" "source" "nats.mqtt.stream.maxBytes" "value" $mqttStreamMaxBytes "replicaSource" "nats.mqtt.stream.replicas" "replicaValue" $mqttStreamReplicas "counted" true) -}}
+{{- $mqttQos1 := default (dict) $mqtt.qos1 -}}
+{{- $mqttQos1Enabled := eq (include "serviceradar.strictBool" (dict "name" "nats.mqtt.qos1.enabled" "value" $mqttQos1.enabled "default" false)) "true" -}}
+{{- if $mqttQos1Enabled -}}
+{{- $mqttQos1MaxBytes := default "256Mi" $mqttQos1.maxBytes -}}
+{{- $mqttQos1Replicas := default 3 $mqttQos1.replicas -}}
+{{- $entries = append $entries (dict "id" "mqttQos1" "stream" "$MQTT_*" "source" "nats.mqtt.qos1.maxBytes" "value" $mqttQos1MaxBytes "replicaSource" "nats.mqtt.qos1.replicas" "replicaValue" $mqttQos1Replicas "counted" true) -}}
+{{- end -}}
+{{- end -}}
+
 {{- $events := .Values.cameraRecordingEvents -}}
 {{- $capture := eq (include "serviceradar.cameraRecordingEventsEnabled" .) "true" -}}
 {{- $removed := eq (include "serviceradar.strictBool" (dict "name" "cameraRecordingEvents.decommissioned" "value" $events.decommissioned "default" false)) "true" -}}
@@ -2117,9 +2207,12 @@ the leafnode listener by its public name. Renders a leading-comma list
 {{- $endpoints := default (dict) $hosted.publicEndpoints -}}
 {{- $leafnodes := default (dict) (default (dict) .Values.nats).leafnodes -}}
 {{- $leafTls := default (dict) $leafnodes.tls -}}
+{{- $mqtt := default (dict) (default (dict) .Values.nats).mqtt -}}
+{{- $mqttTls := default (dict) $mqtt.tls -}}
 {{- $names := list -}}
 {{- with $endpoints.natsLeafHost }}{{ $names = append $names . }}{{ end -}}
 {{- range (default (list) $leafTls.extraDnsNames) }}{{ $names = append $names . }}{{ end -}}
+{{- range (default (list) $mqttTls.extraDnsNames) }}{{ $names = append $names . }}{{ end -}}
 {{- range (uniq $names) }},DNS:{{ . }}{{ end -}}
 {{- end -}}
 

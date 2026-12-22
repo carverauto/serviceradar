@@ -62,6 +62,28 @@ defmodule ServiceRadar.Jobs.CoreCrontabTest do
     assert Ecto.Changeset.get_field(job, :queue) == "maintenance"
   end
 
+  test "schedules EndpointPackageSetBuildWorker hourly on the maintenance queue" do
+    entry =
+      Enum.find(entries(), fn {_expr, worker, _opts} ->
+        worker == ServiceRadar.Inventory.EndpointPackageSetBuildWorker
+      end)
+
+    assert {"27 * * * *", worker, opts} = entry
+    parsed = Expression.parse!("27 * * * *")
+    assert MapSet.to_list(parsed.minutes) == [27]
+    assert Keyword.get(opts, :queue) == :maintenance
+
+    job = worker.new(%{}, opts)
+    assert Ecto.Changeset.get_field(job, :queue) == "maintenance"
+    assert Ecto.Changeset.get_field(job, :max_attempts) == 3
+
+    unique = Ecto.Changeset.get_change(job, :unique)
+    assert is_map(unique) and unique.period == :infinity
+    assert :available in unique.states
+    assert :scheduled in unique.states
+    assert :executing in unique.states
+  end
+
   defp entries(fetch \\ fn _name, default -> default end) do
     Enum.map(CoreCrontab.cron_entries(fetch), fn
       {expr, worker} -> {expr, worker, []}

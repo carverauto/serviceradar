@@ -29,7 +29,6 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
   alias ServiceRadar.Integrations.IntegrationSource
   alias ServiceRadar.Integrations.OutboundMailSettings
   alias ServiceRadar.Inventory.DeviceSNMPCredential
-  alias ServiceRadar.Inventory.VulnerabilityFeedDefinition
   alias ServiceRadar.NetworkDiscovery.MapperJob
   alias ServiceRadar.NetworkDiscovery.MapperMikrotikController
   alias ServiceRadar.NetworkDiscovery.MapperUnifiController
@@ -41,6 +40,7 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
   alias ServiceRadar.Plugins.ProducerSchedule
   alias ServiceRadar.SNMPProfiles.SNMPProfile
   alias ServiceRadar.SNMPProfiles.SNMPTarget
+  alias ServiceRadar.VulnerabilityService.Settings, as: VulnerabilityServiceSettings
 
   require Ash.Query
 
@@ -178,6 +178,7 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
       {:mapper_jobs, &load_mapper_jobs/1},
       {:integration_sources, &load_integration_sources/1},
       {:horizon_integrations, &load_horizon_integrations/1},
+      {:vulnerability_service_settings, &load_vulnerability_service_settings/1},
       {:outbound_mail_settings, &load_outbound_mail_settings/1},
       {:recording_archive_settings, &load_recording_archive_settings/1},
       {:plugin_repositories, &load_plugin_repositories/1},
@@ -341,6 +342,19 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
          )
        end)}
     end
+  end
+
+  defp load_vulnerability_service_settings(ids) do
+    VulnerabilityServiceSettings
+    |> read_selected(
+      Ash.Query.filter(VulnerabilityServiceSettings, api_key_secret_id in ^ids),
+      [:id, :api_key_secret_id]
+    )
+    |> map_direct(
+      :vulnerability_service_settings,
+      :api_key_secret_id,
+      fn _row -> "Vulnerability service" end
+    )
   end
 
   defp load_outbound_mail_settings(ids) do
@@ -686,15 +700,6 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
     end)
   end
 
-  defp load_owner_kind(:vulnerability_feed_definition, owner_ids) do
-    load_owner_labels(
-      VulnerabilityFeedDefinition,
-      owner_ids,
-      [:id, :display_name],
-      & &1.display_name
-    )
-  end
-
   defp load_owner_kind(:notification_channel, owner_ids) do
     load_owner_labels(NotificationChannel, owner_ids, [:id, :name], & &1.name)
   end
@@ -751,9 +756,6 @@ defmodule ServiceRadar.Credentials.CredentialUsage do
       end
     end)
   end
-
-  defp binding_slot(:vulnerability_feed_definition, "$.credential_ref"),
-    do: {:ok, :credential_ref}
 
   defp binding_slot(:notification_channel, path),
     do: path_slot(path, "$.secret_refs", :secret_refs)

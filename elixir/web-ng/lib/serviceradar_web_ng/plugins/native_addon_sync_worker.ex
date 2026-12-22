@@ -1,6 +1,6 @@
 defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
   @moduledoc """
-  Periodically imports verified first-party native add-on packages from GitHub Releases.
+  Periodically imports verified first-party native add-on packages from the primary and additional trusted catalogs.
   """
 
   use Oban.Worker,
@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Credentials.CredentialRedactor
+  alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Plugins.AddonPackage
   alias ServiceRadar.Plugins.RetiredNativeAddons
   alias ServiceRadar.Repo
@@ -29,7 +30,6 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
   @failure_reason_limit 512
   @metadata_limit 128
   @bootstrap_unique [period: :infinity, states: :incomplete]
-  @successor_unique [period: :infinity, states: [:available, :scheduled, :retryable]]
   @bootstrap_states ["available", "scheduled", "executing", "retryable", "suspended"]
   @manual_unique [period: :infinity, states: :incomplete, keys: [:force]]
 
@@ -168,18 +168,63 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
     addon_ids = requested_addon_ids(args)
     auto_approve_addon_ids = configured_auto_approve_addon_ids()
 
-    if not force? and addon_ids == [] and
-         release_already_synced_for_release?(repo_url, release_tag, auto_approve_addon_ids) do
-      Logger.debug("Skipping first-party native add-on sync: release #{release_tag} already synced")
-      touch_synced_status()
-      :ok
-    else
-      do_run_sync(repo_url, limit, release_tag, addon_ids, auto_approve_addon_ids)
+    primary_result =
+      if not force? and addon_ids == [] and
+           release_already_synced_for_release?(repo_url, release_tag, auto_approve_addon_ids) do
+        Logger.debug("Skipping first-party native add-on sync: release #{release_tag} already synced")
+        touch_synced_status()
+        :ok
+      else
+        do_run_sync(repo_url, limit, release_tag, addon_ids, auto_approve_addon_ids)
+      end
+
+    if is_nil(Map.get(args, "repo_url")) do
+      sync_extra_sources(limit, addon_ids, auto_approve_addon_ids)
     end
+
+    primary_result
+  end
+
+  defp sync_extra_sources(limit, addon_ids, auto_approve_addon_ids) do
+    Enum.each(NativeAddonImporter.configured_extra_sources(), fn source ->
+      case NativeAddonImporter.list_source_addons(source, limit: limit) do
+        {:ok, addons} ->
+          candidates = NativeAddonSync.candidates(addons, addon_ids: addon_ids)
+
+          results =
+            Enum.map(candidates, fn addon ->
+              {addon,
+               NativeAddonSync.import_or_reuse(addon,
+                 auto_approve_addon_ids: auto_approve_addon_ids
+               )}
+            end)
+
+          summary = NativeAddonSync.summary(addons, results)
+          failed_count = length(summary.failed)
+
+          message =
+            "Additional native add-on catalog #{source.name} sync completed: " <>
+              "discovered=#{summary.discovered} import_ready=#{summary.import_ready} " <>
+              "imported=#{summary.imported} skipped=#{summary.skipped} failed=#{failed_count}"
+
+          if failed_count > 0 do
+            Logger.error(message)
+          else
+            Logger.info(message)
+          end
+
+          Enum.each(summary.failed, &log_package_failure/1)
+
+        {:error, reason} ->
+          Logger.warning("Additional native add-on catalog #{source.name} sync failed",
+            reason: bounded_failure_reason(reason)
+          )
+      end
+    end)
   end
 
   defp do_run_sync(repo_url, limit, release_tag, addon_ids, auto_approve_addon_ids) do
-    discovery_attrs = maybe_put(%{}, :repo_url, repo_url)
+    discovery_attrs = maybe_put(%{include_extra_sources: false}, :repo_url, repo_url)
 
     case discover_addons(discovery_attrs, limit, release_tag) do
       {:ok, addons, filter_tag} ->
@@ -372,7 +417,7 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
 
   defp schedule_next do
     if auto_sync_enabled?() and ObanSupport.available?() do
-      case ObanSupport.safe_insert(successor_job(%{}, schedule_in: reschedule_seconds())) do
+      case SelfScheduling.insert_successor(__MODULE__, %{}, reschedule_seconds()) do
         {:ok, %Oban.Job{}} ->
           :ok
 
@@ -524,10 +569,6 @@ defmodule ServiceRadarWebNG.Plugins.NativeAddonSyncWorker do
 
   defp bootstrap_job(args, opts) do
     new(args, Keyword.put(opts, :unique, @bootstrap_unique))
-  end
-
-  defp successor_job(args, opts) do
-    new(args, Keyword.put(opts, :unique, @successor_unique))
   end
 
   defp manual_job(args, opts \\ []) do

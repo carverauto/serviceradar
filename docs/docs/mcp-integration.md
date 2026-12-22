@@ -6,10 +6,9 @@ title: MCP Integration
 # Model Context Protocol (MCP)
 
 ServiceRadar exposes a [Model Context Protocol](https://modelcontextprotocol.io/)
-server from the web application using AshAi (`AshAi.Mcp.Router`). It is a
-read-only facade over the existing HTTP API: tools call the same functions as
-`POST /api/query`, `GET /api/devices`, and `GET /api/horizon/v1/intel/lookup`.
-They do not talk to CNPG or Ash behind those endpoints.
+server from the web application using AshAi (`AshAi.Mcp.Router`). Its read-only
+tools reuse the HTTP API's access checks for deployment data. The
+[docs tools](#docs-search) query the installed product documentation directly.
 
 The old Go `pkg/mcp` server is gone. This is not `hermes_mcp`. The URL is
 always `https://<host>/mcp`, never `/api/mcp`.
@@ -61,23 +60,15 @@ with `--set` or `-f` still wins, including an old `global.imageTag`.
 images. If the first command shows `expectedVersion` or other copied chart
 defaults, drop the reuse flag and upgrade with your site values file instead
 (`-f my-values.yaml --set webNg.mcpEnabled="true"`). Plain `--reuse-values`
-keeps the previous chart's defaults, including its
-`core.migrations.expectedVersion`, which then drifts from the images. For a
+keeps the previous chart's defaults, which then drift from the images. For a
 one- or two-service image pin, keep using `image.digests.*` (digests of the
 `v<chart-version>` images) as usual.
 
-### Demo overlay
-
-`helm/serviceradar/values-demo.yaml` sets `webNg.mcpEnabled: "true"` so
-carverauto `demo` (Authentik SSO at `https://demo.serviceradar.cloud/mcp`)
-stays on across Image Updater write-back. Do not put that flag only in
-`.argocd-source-serviceradar-demo-prod.yaml`; write-back replaces the
-parameter list.
-
 ### Argo CD
 
-If the Application uses `valueFiles: [values-demo.yaml]` (demo does), put
-`mcpEnabled` in that overlay file. A live `kubectl patch` of
+If an Argo CD Application renders the chart from a values file, put
+`webNg.mcpEnabled` in that file. Parameters that an image updater writes back
+can replace the Application's parameter list, and a live `kubectl patch` of
 `spec.source.helm.parameters` does not reach Helm.
 
 ## Enable on Docker Compose
@@ -106,8 +97,7 @@ CNPG or NATS.
 
 ## Check that it is on
 
-Replace the host with yours (`demo.serviceradar.cloud`,
-`serviceradar.k8s-farm.carverauto.dev`, `localhost`, …).
+Replace `<host>` with your hostname, such as `serviceradar.example.com` or `localhost`.
 
 ```bash
 curl -sS https://<host>/.well-known/oauth-protected-resource
@@ -231,7 +221,7 @@ as HTTP transport; do not add a Bearer header if you are using OAuth login.
 
 1. The client opens `/oauth/authorize` with PKCE S256.
 2. Redirect to `/users/log-in` if you are not signed in.
-3. Sign in (Enterprise SSO on demo, local password on Compose / farm01).
+3. Sign in (Enterprise SSO where configured, otherwise local password).
 4. ServiceRadar consent page → Approve.
 5. Browser returns to the client's loopback callback
    (`http://127.0.0.1:<port>/...`) or `https://antigravity.google/oauth-callback`.
@@ -302,15 +292,18 @@ Use protocol revision `2025-03-26` if the client has not been updated for
 
 ## Tools (v1, read-only)
 
-| Tool | Same as |
+| Tool | Purpose or equivalent endpoint |
 | --- | --- |
-| `execute_srql` | `POST /api/query` (raw SRQL; the `query` argument is passed through) |
+| `execute_srql` | `POST /api/query` (raw SRQL; the `query` argument is passed through, with optional `limit` and opaque `cursor`) |
 | `lookup_srql_docs` | Search grammar, cookbook, and catalog by short query (entity, operator, or task). Prefer this over dumping the catalog. |
 | `get_srql_catalog` | `GET /api/srql/catalog`. Pass `entity` (for example `devices`) to load one entity; the full catalog is large. |
 | `list_devices` | `GET /api/devices` |
 | `get_device` | `GET /api/devices/:uid` (`uid` is a bound identifier, not SRQL) |
 | `horizon_intel_lookup` | `GET /api/horizon/v1/intel/lookup` (`asn`, `prefix`, and `ip` are bound identifiers, not SRQL; requires `observability.events.view`) |
 | `topology_blast_radius` | Bounded topology reasoning (`blast_radius` and `multi_hop_trace` query Dgraph; `shared_fate_spofs` and `customer_cone` call Horizon via `POST /api/horizon/v1/egress/shared-fate` and `POST /api/horizon/v1/egress/customer-cone`; requires `observability.events.view`) |
+| `search_docs` | Search installed product docs by question or keyword. See [Docs search](#docs-search) for options. |
+| `docs_outline` | Pass a source or node ID as `id` to browse pages or headings without body text. |
+| `read_doc_section` | Read a page or section and its subsections by `node_id`. |
 
 For `topology_blast_radius`, `shared_fate_spofs` and `customer_cone` require a
 configured Horizon upstream that exposes the egress analysis endpoints and
@@ -342,18 +335,68 @@ A flat `arguments` map is also accepted and wrapped the same way.
 Logs, events, sweeps, and Horizon telemetry (`in:horizon_outages`,
 `in:horizon_bgp`, `in:horizon_zombies`, `in:horizon_paths`,
 `in:horizon_isp_accountability`) are queried with `execute_srql`, for example
-`in:logs time:last_1h limit:50`.
+`in:logs time:last_1h limit:50`. To continue pagination, repeat the same `query`
+(and `limit`, if set) and pass the previous response's `pagination.next_cursor`
+in the separate `cursor` argument rather than inside `query`; each page runs
+through the same server-side authorization and SRQL translation as
+`POST /api/query`.
 
-MCP `initialize` instructions tell the agent to call `lookup_srql_docs`
-(like looking up crate docs) then `execute_srql`. Full grammar/cookbook
+For SRQL queries, MCP `initialize` instructions tell the agent to call
+`lookup_srql_docs` before `execute_srql`. Full grammar/cookbook
 resources remain available for clients that read MCP resources. Do not
 expect the model to know SRQL from tool names alone.
 
 Example `lookup_srql_docs` queries: `devices`, `time:`, `ssh`, `stats`,
 `cpu`. The tool returns the matching sections only, not the whole catalog.
 
-RBAC is the same as HTTP: a viewer sees what `GET /api/devices` would see.
+For deployment data, RBAC matches the HTTP API. For example, a viewer sees
+what `GET /api/devices` would see.
 There is no SystemActor path and no `authorize?: false`.
+
+### Docs search
+
+For installation, configuration and usage questions, MCP directs agents to
+`search_docs`. All three docs tools require MCP access (`settings.mcp.manage`)
+and work without SRQL permissions. They query public documentation stored in
+CNPG without contacting [the published site](https://docs.serviceradar.cloud).
+
+1. Pass `query` (1-500 characters) and optionally `limit` (1-10, default 5)
+   to `search_docs`. Each ranked hit includes up to 2,000 characters of text
+   and a published `url` to cite. Set `expand` to `"section"` to include
+   subsections and combine overlapping hits, up to 4,000 characters per result.
+2. To browse, call `docs_outline` with `id` set to `serviceradar-docs` for
+   the sidebar or to a hit's `node_id` for the headings below it.
+3. Pass a `node_id` from either tool to `read_doc_section` for up to 8,000
+   characters. If `truncated` is true, check `omitted_node_ids` for nodes
+   that did not fit in full. You can read individual subsections separately.
+
+By default, core-elx loads any docs bundles it finds in
+`/usr/share/serviceradar/docs_bundles` at startup. Set
+`SERVICERADAR_DOCS_BUNDLE_DIR` to change the directory or
+`SERVICERADAR_DOCS_BUNDLE_LOADER_ENABLED=false` to skip loading.
+The `docs-search` health check warns if the loader finds no bundles or a
+load fails. A failed update leaves the previous docs searchable.
+
+Search uses BM25 when PostgreSQL preloads `pg_textsearch` and both search
+indexes exist. The application role can detect preload without
+`pg_read_all_settings`. If preload or either index is missing, search
+selects PostgreSQL full-text ranking (`ts_rank_cd`) and the health check
+reports a warning.
+
+Before removing `pg_textsearch` from `shared_preload_libraries` or switching
+to an image without it, drop both indexes while the library is still loaded.
+ServiceRadar does not drop them automatically. The startup loader can
+recreate them, so keep it from running on any core-elx replica until
+PostgreSQL has restarted without the library.
+
+```sql
+DROP INDEX IF EXISTS platform.doc_chunks_body_bm25;
+DROP INDEX IF EXISTS platform.doc_chunks_title_bm25;
+```
+
+Restarting without the library while either index remains is unsupported.
+PostgreSQL refuses to query `platform.doc_chunks` (ERROR 55000), even when
+search selects `ts_rank_cd`.
 
 ## Resources (SRQL teaching documents)
 
@@ -364,7 +407,7 @@ They are compact agent-facing distillates, not the human Docusaurus pages.
 | --- | --- |
 | `serviceradar://srql/grammar` | Token shape, operators, time, stats, bucket, common mistakes |
 | `serviceradar://srql/entities` | Live entity-id table generated from the catalog |
-| `serviceradar://srql/cookbook` | Copy-paste recipes (devices, logs, flows, Horizon telemetry, metrics, advisories/CPE) |
+| `serviceradar://srql/cookbook` | Copy-paste recipes (devices, logs, flows, Horizon telemetry, metrics, vulnerability assessments) |
 
 The human [SRQL Tutorial](./srql-tutorial.md), [SRQL Reference](./srql-language-reference.md),
 and [SRQL Cookbook](./srql-cookbook.md) stay in the docs site. Do not dump those
@@ -376,7 +419,9 @@ Every initialize, tool call, denial, and auth failure is recorded on
 **Settings → Audit → Events** as `mcp_session_initialized`, `mcp_tool_called`,
 `mcp_tool_denied`, or `mcp_auth_failed`. OAuth consent, token issue, refresh,
 grant revoke, IdP-session denial, and SLO revoke add `mcp_oauth_*` events.
-Result payloads and IdP tokens are not stored.
+For `search_docs`, the audit event records an argument digest and omits the
+question text, even when the tool rejects the query. Result payloads and
+IdP tokens are not stored.
 
 ## Related
 

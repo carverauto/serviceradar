@@ -17,6 +17,7 @@ defmodule ServiceRadar.Observability.ThreatIntelOTXSyncWorker do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Observability.NetflowSettings
+  alias ServiceRadar.Observability.OtxCredentialResolver
   alias ServiceRadar.Observability.ThreatIntel.Page
   alias ServiceRadar.Observability.ThreatIntel.Providers.AlienVaultOTX
   alias ServiceRadar.Observability.ThreatIntelPluginIngestor
@@ -427,7 +428,7 @@ defmodule ServiceRadar.Observability.ThreatIntelOTXSyncWorker do
   end
 
   defp otx_token(secret_id) do
-    case ServiceRadar.Inventory.AdvisoryFeeds.CredentialResolver.resolve_otx(secret_id) do
+    case OtxCredentialResolver.resolve(secret_id) do
       {:ok, token} ->
         token
 

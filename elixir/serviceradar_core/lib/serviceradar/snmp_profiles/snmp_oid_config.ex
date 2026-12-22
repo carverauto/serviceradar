@@ -166,4 +166,18 @@ defmodule ServiceRadar.SNMPProfiles.SNMPOIDConfig do
   identities do
     identity :unique_oid_per_target, [:snmp_target_id, :oid]
   end
+
+  @doc """
+  The leading-dot spelling of a numeric OID, the only one the agent accepts.
+  Any other value is returned unchanged.
+  """
+  @spec canonical_oid(term()) :: term()
+  def canonical_oid(oid) when is_binary(oid) do
+    case Regex.run(~r/\A\s*\.?(\d+(?:\.\d+)+)\s*\z/, oid) do
+      [_, digits] -> "." <> digits
+      nil -> oid
+    end
+  end
+
+  def canonical_oid(oid), do: oid
 end

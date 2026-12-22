@@ -31,6 +31,10 @@ defmodule ServiceRadar.Camera.RecordingBlock do
       index [:storage_id, :inserted_at, :id],
         name: "camera_recording_blocks_unresolved_index",
         where: "reconciliation_state = 'unresolved'"
+
+      index [:storage_id, :reconciliation_state],
+        name: "camera_recording_blocks_not_adopted_index",
+        where: "reconciliation_state <> 'adopted'"
     end
 
     references do

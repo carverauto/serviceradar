@@ -94,7 +94,8 @@ defmodule ServiceRadar.Credentials.CredentialUsageTest do
                {:recording_archive_settings, ids.recording_archive_settings, :retention},
                {:recording_archive_settings, ids.recording_archive_settings, :writer},
                {:snmp_profile, ids.snmp_profile, nil},
-               {:snmp_target, ids.snmp_target, nil}
+               {:snmp_target, ids.snmp_target, nil},
+               {:vulnerability_service_settings, ids.vulnerability_service_settings, nil}
              ])
 
     assert consumers
@@ -196,7 +197,7 @@ defmodule ServiceRadar.Credentials.CredentialUsageTest do
     end
   end
 
-  test "all five binding owner kinds and supported field roots resolve and nested paths dedupe" do
+  test "all four binding owner kinds and supported field roots resolve and nested paths dedupe" do
     secret = secret_fixture("bindings")
     owners = insert_binding_owners(secret.id)
 
@@ -209,9 +210,7 @@ defmodule ServiceRadar.Credentials.CredentialUsageTest do
                {:plugin_assignment, owners.plugin_assignment, :params},
                {:plugin_target_policy, owners.plugin_target_policy, :params_template},
                {:producer_schedule, owners.producer_schedule, :credential_refs},
-               {:producer_schedule, owners.producer_schedule, :params},
-               {:vulnerability_feed_definition, owners.vulnerability_feed_definition,
-                :credential_ref}
+               {:producer_schedule, owners.producer_schedule, :params}
              ])
   end
 
@@ -305,7 +304,8 @@ defmodule ServiceRadar.Credentials.CredentialUsageTest do
       plugin_repository: uuid(),
       ansible_controller: uuid(),
       ansible_playbook_repository: uuid(),
-      declarative_check: uuid()
+      declarative_check: uuid(),
+      vulnerability_service_settings: vulnerability_service_settings_id()
     }
 
     sql!(
@@ -351,6 +351,11 @@ defmodule ServiceRadar.Credentials.CredentialUsageTest do
     sql!(
       "INSERT INTO platform.camera_recording_archive_settings (id, writer_credential_secret_id, reader_credential_secret_id, retention_credential_secret_id, archive_enabled, inserted_at, updated_at) VALUES ('deployment', $1, $1, $1, false, now(), now()) ON CONFLICT (id) DO UPDATE SET writer_credential_secret_id = EXCLUDED.writer_credential_secret_id, reader_credential_secret_id = EXCLUDED.reader_credential_secret_id, retention_credential_secret_id = EXCLUDED.retention_credential_secret_id",
       [dump(secret_id)]
+    )
+
+    sql!(
+      "UPDATE platform.vulnerability_service_settings SET api_key_secret_id = $1 WHERE id = $2",
+      [dump(secret_id), dump(ids.vulnerability_service_settings)]
     )
 
     sql!(
@@ -407,17 +412,11 @@ defmodule ServiceRadar.Credentials.CredentialUsageTest do
     provider_id = uuid()
 
     owners = %{
-      vulnerability_feed_definition: uuid(),
       notification_channel: uuid(),
       producer_schedule: uuid(),
       plugin_assignment: uuid(),
       plugin_target_policy: uuid()
     }
-
-    sql!(
-      "INSERT INTO platform.vulnerability_feed_definitions (id, provider, feed_key, display_name, feed_type, credential_ref) VALUES ($1, 'usage', $2, 'Usage vulnerability feed', 'test', $3)",
-      [dump(owners.vulnerability_feed_definition), unique("feed"), ref]
-    )
 
     sql!(
       "INSERT INTO platform.notification_providers (id, provider_key, provider_type, display_name) VALUES ($1, $2, 'builtin', 'Usage provider')",
@@ -563,6 +562,11 @@ defmodule ServiceRadar.Credentials.CredentialUsageTest do
         dump(callback_id)
       ]
     )
+  end
+
+  defp vulnerability_service_settings_id do
+    %{rows: [[id]]} = sql!("SELECT id FROM platform.vulnerability_service_settings")
+    Ecto.UUID.load!(id)
   end
 
   defp horizon_integrations_id do

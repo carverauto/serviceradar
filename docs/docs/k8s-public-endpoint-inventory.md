@@ -45,20 +45,19 @@ API and rebuilds a snapshot of *public edge ownership*.
 
 | Scope question | Default behavior today |
 |---|---|
-| Where does the Deployment run? | ServiceRadar **release namespace** (e.g. `demo`, `serviceradar`) |
+| Where does the Deployment run? | ServiceRadar **release namespace** (e.g. `serviceradar`) |
 | What API can it list? | **Cluster-wide** `ClusterRole`: Services, EndpointSlices, Nodes (Ready), Gateway API objects in **all namespaces** (unless narrowed) |
 | What is stored? | Endpoints that look **public/edge** (LoadBalancer ingress, ExternalIP, Gateway listeners), plus a separate Node readiness catalog when enabled; not every ClusterIP |
 | Does it see pod traffic? | No. Backend `endpoint_targets` are **control-plane** EndpointSlice refs (pod IP:port, name, node)—not flow bytes |
 | Multi-tenant isolation | Rows are tagged with `cluster_id`. Namespace allow-lists are optional (see below) |
 
-**Demo reality check:** with inventory enabled and no namespace filter, the
-collector sees public edges across the whole management cluster (platform
-namespaces such as `envoy-gateway-system`, `harbor`, customer-ish namespaces,
-etc.). That is correct for *our* shared demo cluster; it is **not** the right
-default for every customer. Treat `clusterId` + optional `namespaces` as part of
+With inventory enabled and no namespace filter, the collector sees public
+edges across the whole cluster, including platform namespaces such as
+`envoy-gateway-system`. That suits a dedicated management cluster; it is **not**
+the right default for every deployment. Treat `clusterId` + optional `namespaces` as part of
 the security design review with the customer platform team.
 
-## Customer deployment (outside our demo)
+## Customer deployment
 
 Today the polished path is **co-located**: install ServiceRadar *into* the
 customer’s Kubernetes cluster (or a dedicated observability namespace in that
@@ -394,15 +393,12 @@ k8sInventory:
     port: 9109
 ```
 
-Demo overlay (`values-demo.yaml`) sets `enabled: true` and `clusterId: demo`
-(no namespace filter—full management-cluster edges).
 
 ## Enable on a cluster
 
 ### Preferred: Helm / Argo CD (GitOps)
 
-If ServiceRadar is managed by Argo CD (for example Application
-`serviceradar-demo-prod`):
+If ServiceRadar is managed by Argo CD:
 
 1. Land chart + values changes on the **Git revision Argo tracks**
    (`targetRevision` / release branch), not only on a local worktree.
@@ -416,10 +412,10 @@ desired state in Git.
 ### Manual Helm on an Argo-managed release — avoid
 
 Do **not** run `helm upgrade` against the same release name/namespace Argo owns
-(for demo: release `serviceradar`, namespace `demo`) unless you fully understand
+unless you fully understand
 the drift model.
 
-| Setting (demo Application) | Effect |
+| Setting (Argo CD Application) | Effect |
 |---|---|
 | `automated.enabled: true` | Argo reconciles when its Git revision changes |
 | `selfHeal: false` (when set) | Argo does **not** continuously overwrite live drift on a timer |
@@ -433,7 +429,7 @@ on the same release is a common source of “it disappeared after sync.”
 **Safe lab options if you are not ready to move Argo’s `targetRevision`:**
 
 1. **Workstation snapshot only** (no SA):  
-   `k8s-inventory snapshot --cluster-id demo --ip <vip>` using your kubeconfig.
+   `k8s-inventory snapshot --cluster-id prod --ip <vip>` using your kubeconfig.
 2. **Standalone manifests** (not part of the Argo app):  
    `helm template … > /tmp/k8s-inventory.yaml` and `kubectl apply -f …` with a
    clear label such as `app.kubernetes.io/managed-by=lab-manual`. Delete when
@@ -476,16 +472,16 @@ do set it, it must be `v<chart-version>`.
 
    ```bash
    # Workstation with kubeconfig
-   k8s-inventory snapshot --cluster-id demo --ip 198.51.100.10 --port 22
+   k8s-inventory snapshot --cluster-id prod --ip 198.51.100.10 --port 22
 
    # Live collector snapshot API
-   kubectl -n demo port-forward svc/serviceradar-k8s-inventory 9109:9109
+   kubectl -n serviceradar port-forward svc/serviceradar-k8s-inventory 9109:9109
    curl -s localhost:9109/snapshot | jq '.endpoints[] | select(.ip=="198.51.100.10")'
    ```
 
 3. **Interpret:**
    - `exposure_class: LoadBalancer` + Service name → edge proxy / LB Service
-     (demo: Envoy Gateway LB in `envoy-gateway-system`, MetalLB pool)
+     (for example: Envoy Gateway LB in `envoy-gateway-system`, MetalLB pool)
    - `exposure_class: Gateway` + `route_kind` / `route_name` → Gateway API path
      (demo: `TCPRoute/git-ssh` → Service `git-ssh`)
    - `endpoint_targets` / correlation hints → post-DNAT pod IP:port
@@ -544,8 +540,8 @@ Build from source (or use a released binary when available):
 go build -o k8s-inventory ./go/cmd/k8s-inventory
 # or: bazel build //go/cmd/k8s-inventory:k8s-inventory
 
-k8s-inventory snapshot --cluster-id demo --ip 198.51.100.10 --port 22
-k8s-inventory snapshot --cluster-id demo --hints-only --ip 198.51.100.10
+k8s-inventory snapshot --cluster-id prod --ip 198.51.100.10 --port 22
+k8s-inventory snapshot --cluster-id prod --hints-only --ip 198.51.100.10
 ```
 
 Long-running with stdout (validates watch/rebuild without NATS):

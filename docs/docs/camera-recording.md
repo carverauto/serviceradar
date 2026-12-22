@@ -142,6 +142,18 @@ reusable credentials on the `RecordingArchiveSettings` singleton
   history for a non-compromised reason continue archiving under their recorded
   binding.
 
+#### ServiceRadar Cloud storage
+
+On a hosted install ServiceRadar Cloud creates the storage and its keys and
+turns uploads on. There is nothing to register or select. Until it is ready,
+the settings page says **Cloud storage for your recordings is being set up**
+and cameras record to the recorders. **Enable archive operations** remains
+yours: if you turn uploads off, they stay off.
+
+ServiceRadar Cloud can add buckets as your recordings grow. They are one storage
+with one space limit. The recording catalog keeps which bucket holds each
+recording, so playback, holds and deletion work across all of them.
+
 #### Registering immutable `operator:<name>` destination generations
 
 Archive destinations are immutable `ArchiveBinding` records. Registering a
@@ -188,7 +200,8 @@ protected against deletion by `GuardCredentialDestroy` while referenced.
 
 The **Storage** tab shows disk use and free space on each recorder. With an
 active archive destination, it also shows how much ServiceRadar stores across
-all prefixes in that bucket. **Free** measures room left under the space limit.
+all prefixes in that bucket, or in all buckets of your ServiceRadar Cloud
+storage. **Free** measures room left under the space limit.
 
 - **Going in** averages uploads and removals over the last seven complete UTC
   days. It skips days before the first upload and counts idle days after it.
@@ -217,6 +230,10 @@ To control costs, set a space limit on the **Retention** tab. Shorter retention
 can also reduce storage use when the delete credential works.
 
 ### 4. Cameras (`?tab=cameras`)
+
+The **Cameras** and **Policy** selectors label missing cameras **Missing**
+and omit removed cameras. To play retained footage from a removed camera,
+see [Missing and removed cameras](./vantage.md#missing-and-removed-cameras).
 
 The **Cameras** tab inspects per-camera NVR block reservations and cataloged
 copy locations in keyset-paginated pages of 25 rows rendered via LiveView
@@ -296,8 +313,9 @@ Projection (`C1a`)** panel live before saving:
   readback verification, compared against trailing measured provider throughput
   and archive goodput.
 - **Projected `blocks/day`** against the member's volume block cap (`max_blocks`).
-- **Active continuous sessions** on the target member against the session limit
-  (`max_sessions`, default `1`..`16` via `SERVICERADAR_NVR_MAX_SESSIONS`).
+- **Active continuous sessions** on the target member against its session limit
+  (`max_sessions`). Helm sets `SERVICERADAR_NVR_MAX_SESSIONS` from
+  `nvr.maxSessions` (1 to 16 per replica, chart default 1).
 - **Object effective retention & `days_to_capacity`** across policies.
 - **Simulated nominal bitrate (`nominal_bitrate_kbps`, preview-only):** When a
   stream profile has not been measured yet (`unknown until recorded`), entering a
@@ -471,9 +489,19 @@ the recorded footage prefix.
   `_quarantine/` objects and uploads with a verified receipt but no matching
   catalog entry) are summed
   across **all retained `ArchiveBinding` generations sharing the active
-  `{endpoint, bucket}`**, regardless of key prefix. Bytes retained in other
-  buckets are displayed separately and excluded from the active budget. Uploads
-  still in flight are shown beside usage and do not count toward it.
+  `{endpoint, bucket}`**, regardless of key prefix. Buckets that ServiceRadar
+  Cloud added to the same storage count together, and the oldest footage is
+  overwritten first whichever bucket holds it. Bytes retained outside that
+  active storage are displayed separately and excluded from the active budget.
+  Uploads still in flight are shown beside usage and do not count toward it.
+- **How usage is kept:** ServiceRadar keeps a running total for each archive
+  destination and camera stream, changed together with the recordings it counts,
+  and uploads and deletions per hour for 40 days. Upload rates over 24 hours and
+  7 days therefore start on the hour. `ArchiveTotalsRecountJob` counts every
+  stream again once a day. If a total is wrong, the job corrects it, logs it and
+  publishes an OCSF event (`camera_archive_totals_corrected`). Receipts without a
+  catalog entry are counted by this job only, so a new one is included within a
+  day.
 
 #### Hold pin rules (`PD5`) and `local_only_after_archive` semantics
 
@@ -517,8 +545,8 @@ disposition, gap, and alert state across NVR storage members:
    pinned-growth `time_to_full`, assigned continuous camera count, and live
    disk/ledger status (`unknown until NVR /v1/status reports` until the member
    status endpoint answers).
-3. **Core Reservation Resolution Breakdown:** Counts `RecordingBlock` rows by
-   `reconciliation_state` (`unresolved`, `adopted`, `block_absent`, and
+3. **Core Reservations Without a Recording:** Counts `RecordingBlock` rows by
+   `reconciliation_state` (`unresolved`, `block_absent`, and
    `unrecoverable_journal`), plus 24-hour `RecordingDisposition` step and
    failure totals.
 4. **Unattributable / Quarantined Blocks (`local_state = quarantined`):** Blocks
@@ -526,7 +554,8 @@ disposition, gap, and alert state across NVR storage members:
    Core reservation/PD1 continuation authority (`unattributable`), or whose
    unverified archive binding lacked history or was ended as compromised
    (`binding_without_history`, `binding_compromised`) are isolated in `row (q)`
-   (`P5`) and excluded from playback and automatic eviction. Operators with
+   (`P5`) and excluded from playback and automatic eviction. The list shows the
+   latest 100, with the full count beside it. Operators with
    `settings.recording.operate` have two audited actions:
    - **Export / Preserve Intent** -- records an audited preservation/export
      operation for inspection.
@@ -535,7 +564,8 @@ disposition, gap, and alert state across NVR storage members:
      `operator_quarantine` `RecordingDisposition` delete intent.
 5. **Missing Archive Copies (`archive_state = missing`):** Lists catalog entries
    whose archive object was found absent or altered (raising `archive_missing`,
-   plus critical `held_archive_missing` if covered by an accepted hold).
+   plus critical `held_archive_missing` if covered by an accepted hold). The
+   list shows the latest 100, with the full count beside it.
    Operators with `settings.recording.operate` can:
    - **Re-archive** *(offered when `local_state` is `present` or `quarantined`)*
      -- queues a transition-8 re-archive under the entry's recorded binding. A
@@ -719,6 +749,67 @@ max-age=300`. Playlist, init, and fragment endpoints forbid HTTP `Range` headers
 | `GET /api/cameras/:camera_source_id/timeline/blocks/:entry_id/init?source=` | Serves verified CMAF initialization bytes (`<= 1 MiB`) with `Content-Type: video/mp4` and `X-Recording-Copy`. |
 | `GET /api/cameras/:camera_source_id/timeline/blocks/:entry_id/fragments/:index?source=` | Serves verified fragment `0..4095` (`<= 4 MiB`) with `Content-Type: video/mp4` and `X-Recording-Copy`. |
 | `GET /api/cameras/:camera_source_id/timeline/thumbnails/:kind/:id.jpg` | Serves a bounded JPEG clip thumbnail (`<= 64 KiB`, `Content-Type: image/jpeg`, `Cache-Control: private, max-age=300`) for a playable non-quarantined `block` (`RecordingCatalogEntry`) scoped to `:camera_source_id` (`:id` accepts `<uuid>` or `<uuid>.jpg`). Returns `400 invalid_request` on invalid kind/UUID and `404 thumbnail_not_found` when absent, cross-camera, quarantined, or purged on terminal retention deletion. |
+
+#### Camera snapshots
+
+Use `GET /api/cameras/:camera_source_id/snapshot` to request a still without
+opening a live stream. You need `devices.cameras.view` and read access to the
+camera. Only viewers with `devices.cameras.recordings.view` can also receive
+playable recording thumbnails.
+
+For those viewers, ServiceRadar returns a recording thumbnail less than 5
+minutes old immediately. Otherwise it returns the newest image the viewer can
+access from the recording thumbnails and the cached edge still. Images older
+than 24 hours are excluded. If the selected image is at least 5 minutes old or
+no image is available, ServiceRadar requests a still from the agent in the
+background, subject to the limits below. The response never waits for it.
+
+A `200` response contains a JPEG with `Cache-Control: private, no-store`.
+`X-Camera-Image-Source` identifies how to interpret `X-Camera-Captured-At`:
+
+- `recording` uses the start of the recording block on the timeline.
+- `cache` uses the time core processed the agent result. The camera clock is
+  not used.
+
+Errors return JSON. An unknown camera returns `404`, while a removed camera
+returns `409 camera_retired`. For a known camera with no eligible image, look
+for `404` with `error` set to `snapshot_not_available`. The body includes
+`availability_status` and a `reason`. Follow `Retry-After` before polling again
+(5 seconds for `pending`, 60 seconds for other reasons). Each poll counts
+toward the [snapshot request budget](./api-reference.md#rate-limits).
+
+A live relay alone cannot supply a still. An unrecorded camera needs a plugin
+that can retrieve one.
+
+Replicas share one cached still per camera in CNPG. An hourly job removes
+expired images. No Helm setting is required.
+
+Upgrade core before web-ng and the agents. Older core workers can store image
+data in operator-readable command results. Updated core strips the image before
+storing or broadcasting the result. Plugins report failures by class and omit
+addresses, credentials and vendor error text from their responses.
+
+Upgrade the camera plugins before requesting stills. An older plugin may
+run inventory, including a controller
+sign-in, on the first request. The agent remembers unsupported plugin content
+until it restarts or the plugin changes.
+
+The agent runs the plugin assignment that discovered the camera, with that
+assignment's stored credential, and the plugin reads one image of at most 256
+KiB from the UniFi Protect snapshot API or VAPIX `jpg/image.cgi`. A camera is
+asked at most once a minute, and at most once every 5 minutes after it answers
+or fails, however many viewers there are. An agent too busy to ask the camera
+in time is tried again after the minute. Reasons a client may show include:
+
+| Reason | Meaning |
+| --- | --- |
+| `pending` | The camera is being asked. Ask again shortly. |
+| `camera_missing` | The vendor system no longer reports the camera. |
+| `agent_offline` | The camera's agent was not connected when it was last asked. |
+| `agent_upgrade_required` | The agent is too old to fetch a still. |
+| `snapshot_unsupported` | No plugin assignment can fetch one, or the plugin is too old (needs AXIS camera 0.2.1 or UniFi Protect camera 0.1.6). |
+| `api_key_required` | The UniFi Protect assignment signs in with a username and password. Give it an API key. |
+| `authentication_failed` | The camera or controller refused the credential. |
 
 #### Source modes, SHA-256 verification, and `X-Recording-Copy`
 

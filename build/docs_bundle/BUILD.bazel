@@ -1,0 +1,41 @@
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
+
+# Builds the release docs bundle (//docs:docs_bundle). Standard library only, so
+# .github/workflows/docs-pages.yml also runs it directly for the sitemap check.
+py_library(
+    name = "docs_bundle_lib",
+    srcs = ["docs_bundle.py"],
+)
+
+py_binary(
+    name = "docs_bundle",
+    srcs = ["docs_bundle.py"],
+    main = "docs_bundle.py",
+    visibility = ["//docs:__pkg__"],
+    deps = [":docs_bundle_lib"],
+)
+
+py_test(
+    name = "docs_bundle_test",
+    size = "small",
+    srcs = ["docs_bundle_test.py"],
+    deps = [":docs_bundle_lib"],
+)
+
+# The bundle the release actually ships, built from the real docs tree.
+py_test(
+    name = "docs_bundle_release_test",
+    size = "small",
+    srcs = ["docs_bundle_release_test.py"],
+    args = [
+        "$(rootpath //docs:docs_bundle)",
+        "$(rootpath //:VERSION)",
+    ],
+    data = [
+        "//:VERSION",
+        "//docs:docs_bundle",
+    ],
+    deps = [":docs_bundle_lib"],
+)

@@ -692,7 +692,7 @@ fn translate_timeseries_metric_interface_hourly_profile_uses_rate_cagg() {
     assert!(
         response
             .sql
-            .contains("avg_rate_per_second::float8 AS sample_value"),
+            .contains("AVG(avg_rate_per_second)::float8 AS sample_value"),
         "expected profile to use interface rate samples, got: {}",
         response.sql
     );
@@ -700,7 +700,7 @@ fn translate_timeseries_metric_interface_hourly_profile_uses_rate_cagg() {
         response.sql.contains("'if_index', l.if_index")
             && response
                 .sql
-                .contains("SELECT DISTINCT ON (series, if_index, metric_name)"),
+                .contains("SELECT DISTINCT ON (series, if_index, metric_name, target_device_ip)"),
         "expected per-ifIndex profile identity, got: {}",
         response.sql
     );
@@ -2199,4 +2199,429 @@ fn starrocks_summary_queries_need_the_layout_and_horizon_from_core() {
 
     // The CNPG builder has no `day` column and needs no options.
     translate_request(&test_config(), request_for(summary)).expect("CNPG summaries compile");
+}
+
+#[hegel::test]
+fn anomaly_search_keeps_filters_and_page_bounds_in_bind_order(tc: hegel::TestCase) {
+    use hegel::generators as gs;
+
+    let entity = tc.draw(gs::sampled_from(&[
+        "anomaly_episodes",
+        "anomaly_transitions",
+    ]));
+    let detector = tc.draw(gs::sampled_from(&["spike", "drift", "central_seasonal"]));
+    let uid = format!("episode-{}", tc.draw(gs::integers::<u32>()));
+    let index = tc.draw(gs::integers::<i64>().min_value(1).max_value(65535));
+    let limit = tc.draw(gs::integers::<i64>().min_value(1).max_value(50));
+    let offset = tc.draw(gs::integers::<i64>().min_value(0).max_value(100));
+    let config = test_config();
+    let mut request = request_for(&format!(
+        "in:{entity} time:last_7d episode_uid:{uid} detector:{detector} if_index:{index} limit:{limit}"
+    ));
+    request.cursor = Some(encode_cursor(offset, &config.cursor_secret).unwrap());
+    let result = translate_request(&config, request).unwrap();
+    assert_eq!(max_dollar_placeholder(&result.sql), result.params.len());
+    assert!(!result.sql.contains(&uid));
+    assert!(matches!(result.params.as_slice(), [
+        BindParam::Timestamptz(_), BindParam::Timestamptz(_), BindParam::Text(key),
+        BindParam::Text(kind), BindParam::Int(port), BindParam::Int(size), BindParam::Int(start)
+    ] if *key == uid && kind == detector && *port == index && *size == limit && *start == offset));
+}
+
+#[test]
+fn anomaly_search_refuses_unavailable_fields_and_unimplemented_aggregations() {
+    for query in [
+        "in:anomaly_episodes transition:clear",
+        "in:anomaly_transitions status:open",
+        "in:anomaly_transitions sort:last_payload:asc",
+        "in:anomaly_episodes stats:count() as n by detector",
+    ] {
+        assert!(
+            matches!(
+                translate_request(&test_config(), request_for(query)),
+                Err(ServiceError::InvalidRequest(_))
+            ),
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn embedded_provider_limits_are_bounded_even_without_a_global_limit() {
+    let mut config = AppConfig::embedded(String::new());
+    for (query, expected) in [("in:cases", 20), ("in:recommendations limit:100", 100)] {
+        let response = translate_request(&config, request_for(query)).unwrap();
+        assert_eq!(response.pagination.limit, Some(expected));
+    }
+    assert!(translate_request(&config, request_for("in:cases limit:101")).is_err());
+
+    config.max_limit = 5;
+    let response = translate_request(&config, request_for("in:cases")).unwrap();
+    assert_eq!(response.pagination.limit, Some(5));
+    assert!(translate_request(&config, request_for("in:cases limit:6")).is_err());
+}
+
+#[test]
+fn provider_reads_keep_host_cursors_and_history_out_of_sql() {
+    let mut req = request_for(
+        "in:recommendations history:true case_id:0001 revision:3 confidence:>=0.75 time:last_7d",
+    );
+    req.cursor = Some("opaque-host-cursor".into());
+    req.mode = Some("starrocks".into());
+    let response = translate_request(&test_config(), req).unwrap();
+    assert!(response.sql.is_empty() && response.params.is_empty());
+    assert!(response.viz.is_none());
+    assert!(response.pagination.next_cursor.is_none() && response.pagination.prev_cursor.is_none());
+    assert_eq!(response.pagination.limit, Some(20));
+    let p = response.read_model.unwrap();
+    assert_eq!(p["kind"], "provider");
+    assert_eq!(p["version"], 1);
+    assert_eq!(p["entity"], "recommendations");
+    assert_eq!(p["cursor"], "opaque-host-cursor");
+    assert_eq!(p["history"], true);
+    assert_eq!(p["filters"][0]["value"], "0001");
+    assert_eq!(p["filters"][1]["value"], 3);
+    assert_eq!(p["filters"][2]["value"], 0.75);
+    assert_eq!(p["filters"][2]["op"], "gte");
+    assert_eq!(
+        p["order"],
+        serde_json::json!(["updated_at:desc", "id:desc", "revision:desc"])
+    );
+    assert!(p["time_range"]["start"].is_string());
+    assert_eq!(p["limit"], 20);
+
+    // Existing entities still decode/mint Rust cursors and keep legacy `history` filter handling.
+    let existing = translate_request(&test_config(), request_for("in:devices limit:5")).unwrap();
+    assert!(existing.pagination.next_cursor.is_some());
+    let mut bad_existing_cursor = request_for("in:devices limit:5");
+    bad_existing_cursor.cursor = Some("opaque-host-cursor".into());
+    assert!(translate_request(&test_config(), bad_existing_cursor).is_err());
+    let non_provider_history = crate::parser::parse("in:logs history:true").unwrap();
+    assert_eq!(non_provider_history.filters[0].field, "history");
+    assert!(matches!(non_provider_history.filters[0].op, FilterOp::Eq));
+}
+
+#[test]
+fn provider_latest_and_count_windows() {
+    let plan = |q| {
+        translate_request(&test_config(), request_for(q))
+            .unwrap()
+            .read_model
+            .unwrap()
+    };
+    let exact = plan("in:cases case_id:0001");
+    assert_eq!(exact["history"], false);
+    assert!(exact["time_range"].is_null());
+    let exact_id = plan("in:cases id:case-0001");
+    assert_eq!(exact_id["history"], false);
+    assert!(exact_id["time_range"].is_null());
+    let history_default = plan("in:cases history:true case_id:0001");
+    assert_eq!(history_default["history"], true);
+    assert_eq!(history_default["time_spec"]["value"], 24);
+    assert!(history_default["time_range"]["start"].is_string());
+    let list = plan("in:cases source_kind:events source_id:evt-1");
+    assert_eq!(list["time_spec"]["value"], 24);
+    assert_eq!(list["filters"].as_array().unwrap().len(), 2);
+    let case_counts = plan(r#"in:cases stats:"count() as total by status""#);
+    assert_eq!(case_counts["aggregate"]["group_by"], "status");
+    assert_eq!(case_counts["aggregate"]["alias"], "total");
+    let counts = plan(r#"in:recommendations stats:"count() as total by action""#);
+    assert_eq!(counts["aggregate"]["group_by"], "action");
+    assert_eq!(counts["aggregate"]["alias"], "total");
+}
+
+#[test]
+fn provider_rejects_ambiguous_or_unbounded_queries() {
+    for q in [
+        "in:cases history:true",
+        "in:cases history:true case_id:x case_id:y",
+        "in:cases history:true case_id:(x,y)",
+        "in:cases history:true case_id:0001 revision:0",
+        "in:cases revision:2",
+        "in:cases history:false",
+        "in:cases action:review",
+        "in:cases !status:open",
+        "in:cases status:open%",
+        r#"in:cases case_id:"bad id""#,
+        "in:cases time:last_31d",
+        "in:cases time:last_24h time:last_7d",
+        "in:cases limit:101",
+        "in:cases limit:10 limit:20",
+        "in:cases sort:updated_at:desc",
+        "in:cases order:id:asc",
+        "in:cases mode:raw",
+        "in:cases bucket:1h",
+        "in:cases source_revision:2",
+        "in:cases sources:x",
+        "in:cases in:logs",
+        "in:logs in:recommendations",
+        "in:recommendations confidence:NaN",
+        "in:recommendations confidence:>1.1",
+        "in:cases stats:count() as n by action",
+        "in:cases stats:count() by status",
+        r#"in:cases stats:"count() as status by status""#,
+        "in:recommendations history:true case_id:x stats:count() as n by action",
+    ] {
+        assert!(
+            translate_request(&test_config(), request_for(q)).is_err(),
+            "{q}"
+        );
+    }
+    let mut req = request_for("in:cases");
+    req.direction = QueryDirection::Prev;
+    assert!(translate_request(&test_config(), req).is_err());
+
+    let mut over_limit = request_for("in:cases");
+    over_limit.limit = Some(101);
+    assert!(translate_request(&test_config(), over_limit).is_err());
+
+    let mut zero_limit = request_for("in:cases");
+    zero_limit.limit = Some(0);
+    assert!(translate_request(&test_config(), zero_limit).is_err());
+
+    let mut ast_over_limit = request_for("in:cases limit:101");
+    ast_over_limit.limit = Some(10);
+    assert!(translate_request(&test_config(), ast_over_limit).is_err());
+}
+
+#[test]
+fn resource_context_preserves_source_pages_and_binds() {
+    let config = test_config();
+    for (source, canonical, mode) in [
+        ("activity", "events", None),
+        ("alert", "alerts", None),
+        ("logs", "logs", None),
+        ("events", "events", Some("starrocks")),
+        ("logs", "logs", Some("starrocks_raw")),
+    ] {
+        let base = format!("in:{source} time:[2025-02-10T04:00:00Z,2025-02-10T04:30:00Z]");
+        let mut cursor = None;
+        for page in 0..2 {
+            let translate = |suffix: &str| {
+                let mut req = request_for(&format!("{base} {suffix}"));
+                req.mode = mode.map(str::to_owned);
+                req.cursor = cursor.clone();
+                translate_request(&config, req).unwrap()
+            };
+            let plain = translate("limit:20");
+            let projected = translate("limit:120 CONTEXT:\"Resource\"");
+            assert!(plain.read_model.is_none() && !plain.sql.is_empty());
+            assert!(projected.sql.is_empty() && projected.params.is_empty());
+            assert_eq!(
+                projected.read_model.unwrap(),
+                serde_json::json!({
+                    "kind":"resource_context", "version":1, "entity":canonical,
+                    "source":{"sql":plain.sql, "params":plain.params}
+                })
+            );
+            assert_eq!(projected.pagination.limit, Some(20));
+            assert_eq!(
+                projected.pagination.next_cursor,
+                plain.pagination.next_cursor
+            );
+            assert_eq!(
+                projected.pagination.prev_cursor,
+                plain.pagination.prev_cursor
+            );
+            assert_eq!(projected.pagination.prev_cursor.is_some(), page == 1);
+            cursor = Some(projected.pagination.next_cursor.unwrap());
+        }
+    }
+}
+
+#[test]
+fn resource_context_respects_smaller_limits_and_requires_scoped_execution() {
+    let mut config = test_config();
+    config.default_limit = 8;
+    let mut req = request_for("context:resource in:events");
+    let ast = parser::parse(&req.query).unwrap();
+    assert!(build_query_plan(&config, &req, ast).is_err());
+    for (limit, expected) in [(None, 8), (Some(3), 3), (Some(100), 20)] {
+        req.limit = limit;
+        assert_eq!(
+            translate_request(&config, req.clone())
+                .unwrap()
+                .pagination
+                .limit,
+            Some(expected)
+        );
+    }
+    config.max_limit = 4;
+    assert_eq!(
+        translate_request(&config, req).unwrap().pagination.limit,
+        Some(4)
+    );
+}
+
+#[test]
+fn resource_context_rejects_ambiguous_and_non_row_requests() {
+    let literal = parser::parse(r#"in:logs body:"context:resource""#).unwrap();
+    assert!(literal.context.is_none());
+    assert_eq!(
+        literal.filters[0].value.as_scalar().unwrap(),
+        "context:resource"
+    );
+    for query in [
+        "in:logs context:resource context:resource",
+        "in:events context:unknown",
+        "in:alerts context:(resource)",
+        "in:devices context:resource",
+        "in:logs in:events context:resource",
+        "in:events context:resource stats:count()",
+        "in:logs bucket:1m context:resource",
+        "in:alerts context:resource rollup_stats:severity",
+        "in:logs context:resource fields:id",
+        "in:events mode:stream context:resource",
+    ] {
+        assert!(parser::parse(query).is_err(), "{query}");
+    }
+}
+
+#[test]
+fn resource_context_originating_alerts_use_bounded_uuid_binds() {
+    let config = test_config();
+    let ids: Vec<_> = (1..=21)
+        .map(uuid::Uuid::from_u128)
+        .map(|id| id.to_string())
+        .collect();
+    let translate = |values: &str, suffix: &str| {
+        translate_request(
+            &config,
+            request_for(&format!(
+                "in:alerts status:open event_id:({values}){suffix}"
+            )),
+        )
+    };
+    let event_comparison = r#""alerts"."event_id" = $"#;
+    for suffix in ["", " stats:count() as n by severity"] {
+        for n in [1, 2, 20] {
+            let response = translate(&ids[..n].join(","), suffix).unwrap();
+            let bound: Vec<_> = response
+                .params
+                .iter()
+                .filter_map(|param| match param {
+                    BindParam::Uuid(value) => Some(value.to_string()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(bound, ids[..n]);
+            assert!(!response.sql.contains(&ids[0]));
+
+            let (_, after_where) = response.sql.split_once(" WHERE ").unwrap();
+            let (predicate, _) = after_where.split_once(" ORDER BY ").unwrap();
+            let conjuncts = top_level_operands(strip_outer_parens(predicate), " AND ");
+            assert!(
+                conjuncts
+                    .iter()
+                    .all(|conjunct| top_level_operands(conjunct, " OR ").len() == 1),
+                "{predicate}"
+            );
+            assert!(
+                conjuncts.contains(&r#"("alerts"."status" = $1)"#),
+                "{predicate}"
+            );
+            let event_conjuncts: Vec<_> = conjuncts
+                .iter()
+                .filter(|conjunct| conjunct.contains(event_comparison))
+                .collect();
+            assert_eq!(event_conjuncts.len(), 1, "{predicate}");
+            assert_eq!(
+                event_conjuncts[0].matches(event_comparison).count(),
+                n,
+                "{predicate}"
+            );
+            assert!(!event_conjuncts[0].contains(" AND "), "{predicate}");
+        }
+    }
+    assert!(translate(&ids.join(","), "").is_err());
+    assert!(translate(&format!("{},invalid", ids[0]), "").is_err());
+    assert!(translate("", "").is_err());
+}
+
+fn strip_outer_parens(expr: &str) -> &str {
+    let Some(inner) = expr.strip_prefix('(').and_then(|e| e.strip_suffix(')')) else {
+        return expr;
+    };
+    let mut depth = 0i32;
+    for ch in inner.chars() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+        if depth < 0 {
+            return expr;
+        }
+    }
+    inner
+}
+
+fn top_level_operands<'a>(expr: &'a str, separator: &str) -> Vec<&'a str> {
+    let mut depth = 0i32;
+    let mut start = 0;
+    let mut operands = Vec::new();
+    for (index, ch) in expr.char_indices() {
+        if depth == 0 && index >= start && expr[index..].starts_with(separator) {
+            operands.push(&expr[start..index]);
+            start = index + separator.len();
+        }
+        match ch {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            _ => {}
+        }
+    }
+    operands.push(&expr[start..]);
+    operands
+}
+
+#[test]
+fn linked_events_use_one_bounded_identity_set_on_both_backends() {
+    let config = test_config();
+    let ids = [uuid::Uuid::from_u128(17), uuid::Uuid::from_u128(29)];
+    let mut req = request_for(&format!(
+        "in:events id:({},{}) time:[2026-06-01T12:00:00Z,2026-06-02T12:00:00Z] limit:200",
+        ids[0], ids[1]
+    ));
+    let plain = translate_request(&config, req.clone()).unwrap();
+    let bound: Vec<_> = plain
+        .params
+        .iter()
+        .filter_map(|v| match v {
+            BindParam::Uuid(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bound, ids);
+    assert!(plain.sql.contains(" OR "));
+    for bound in ["2026-06-01T12:00:00+00:00", "2026-06-02T12:00:00+00:00"] {
+        assert!(
+            plain
+                .params
+                .iter()
+                .any(|param| matches!(param, BindParam::Timestamptz(value) if value == bound)),
+            "{bound}: {:?}",
+            plain.params
+        );
+    }
+    req.mode = Some("starrocks".to_string());
+    let warehouse = translate_request(&config, req).unwrap();
+    for id in ids {
+        assert!(warehouse.sql.contains(&id.to_string()), "{}", warehouse.sql);
+    }
+    for bound in ["'2026-06-01T12:00:00Z'", "'2026-06-02T12:00:00Z'"] {
+        assert!(warehouse.sql.contains(bound), "{}", warehouse.sql);
+    }
+    for entity in ["security_findings", "scan_activity", "dns_activity"] {
+        let list = request_for(&format!("in:{entity} id:({},{})", ids[0], ids[1]));
+        assert!(translate_request(&config, list).is_err(), "{entity}");
+        let scalar = request_for(&format!("in:{entity} id:{}", ids[0]));
+        assert!(translate_request(&config, scalar).is_ok(), "{entity}");
+    }
+    let too_many = vec![ids[0].to_string(); 21].join(",");
+    for values in ["invalid", &too_many] {
+        assert!(
+            translate_request(&config, request_for(&format!("in:events id:({values})"))).is_err()
+        );
+    }
 }

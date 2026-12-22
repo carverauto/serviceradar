@@ -362,8 +362,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
             Live CNPG <code class="font-mono">RecordingCatalogEntry</code>
             archive states
             (<code class="font-mono">awaiting_binding</code>, <code class="font-mono">pending</code>, <code class="font-mono">failed_retryable</code>, and <code class="font-mono">failed_terminal</code>). Unarchived local copies stay pinned in
-            <code class="font-mono">P1</code>
-            and are never evicted.
+            <code class="font-mono">P1</code> and are never evicted.
           </p>
         </div>
         <.ui_badge
@@ -630,11 +629,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
             <span :if={is_map(Map.get(member, :reservations))}>
               · Reservations:
               <span class="font-mono text-sr-ink">
-                {Map.get(member.reservations, :unresolved_count, 0)} unresolved / {Map.get(
-                  member.reservations,
-                  :adopted_count,
-                  0
-                )} adopted
+                {Map.get(member.reservations, :unresolved_count, 0)} unresolved
               </span>
             </span>
           </div>
@@ -657,7 +652,12 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
       |> Map.get(:by_reason_24h, %{})
       |> Enum.sort_by(fn {k, _v} -> to_string(k) end)
 
-    reservations = extract_reservations_breakdown(assigns.health_summary)
+    reservations =
+      Map.merge(
+        %{unresolved_count: 0, block_absent_count: 0, unrecoverable_journal_count: 0},
+        Map.get(assigns.health_summary, :reservations, %{})
+      )
+
     quarantined_rows = resolve_quarantined_rows(assigns.health_summary, assigns.backlog)
     missing_rows = resolve_missing_archive_rows(assigns.health_summary, assigns.backlog)
 
@@ -721,14 +721,11 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
       <div id="health-reservations-breakdown" class="space-y-2">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h3 class="text-xs font-semibold text-sr-ink">
-            Core Reservation Resolution Breakdown (<code class="font-mono">RecordingBlock.reconciliation_state</code>)
+            Core Reservations Without a Recording (<code class="font-mono">RecordingBlock.reconciliation_state</code>)
           </h3>
-          <.ui_badge id="health-reservations-total-badge" size="xs" variant="ghost">
-            Total reservations: {@reservations.total_count}
-          </.ui_badge>
         </div>
 
-        <div class="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="grid gap-2.5 sm:grid-cols-3">
           <div
             id="health-reservations-unresolved"
             class="rounded-lg border border-sr-line bg-sr-subtle/30 p-3 space-y-0.5"
@@ -738,17 +735,6 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
               {@reservations.unresolved_count}
             </div>
             <div class="text-[11px] font-mono text-sr-muted">unresolved</div>
-          </div>
-
-          <div
-            id="health-reservations-adopted"
-            class="rounded-lg border border-sr-line bg-sr-subtle/30 p-3 space-y-0.5"
-          >
-            <div class="text-xs text-sr-muted">Adopted (sealed)</div>
-            <div class="text-sm font-semibold font-mono text-sr-ink">
-              {@reservations.adopted_count}
-            </div>
-            <div class="text-[11px] font-mono text-sr-muted">adopted</div>
           </div>
 
           <div
@@ -853,6 +839,11 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
           <h3 class="text-xs font-semibold text-sr-ink">
             Unattributable / Quarantined Blocks
           </h3>
+          <.list_note
+            id="health-quarantined-shown"
+            shown={length(@quarantined_rows)}
+            count={@backlog.quarantined_count}
+          />
           <span
             id="health-quarantine-rbac-note"
             class="text-[11px] text-sr-muted"
@@ -972,8 +963,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
                             />
                             <span>
                               Confirm permanent NVR reclaim and audited
-                              <code class="font-mono">operator_quarantine</code>
-                              disposition
+                              <code class="font-mono">operator_quarantine</code> disposition
                             </span>
                           </label>
                           <input
@@ -1017,6 +1007,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
           <div class="text-xs font-semibold text-sr-ink">
             Missing Archive Copies (<code class="font-mono">archive_state = missing</code>)
           </div>
+          <.list_note id="health-missing-shown" shown={length(@missing_rows)} count={@missing_count} />
           <span
             id="health-missing-archive-rbac-note"
             class="text-[11px] text-sr-muted"
@@ -1226,8 +1217,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
           class="text-xs text-sr-muted"
         >
           No active <code class="font-mono">storage.recordings.*</code>
-          or <code class="font-mono">nvr.*</code>
-          health alerts in CNPG.
+          or <code class="font-mono">nvr.*</code> health alerts in CNPG.
         </p>
 
         <ul :if={@alerts != []} id="health-active-alerts-list" class="space-y-2">
@@ -1542,41 +1532,17 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
     end
   end
 
-  defp extract_reservations_breakdown(health_summary) when is_map(health_summary) do
-    raw = Map.get(health_summary, :reservations, %{})
-    by_state = Map.get(raw, :by_state, %{})
+  attr :id, :string, required: true
+  attr :shown, :integer, required: true
+  attr :count, :integer, required: true
 
-    unresolved =
-      int_or_zero(fetch_val(raw, :unresolved_count) || fetch_val(by_state, :unresolved))
-
-    adopted = int_or_zero(fetch_val(raw, :adopted_count) || fetch_val(by_state, :adopted))
-
-    absent =
-      int_or_zero(fetch_val(raw, :block_absent_count) || fetch_val(by_state, :block_absent))
-
-    unrecoverable =
-      int_or_zero(
-        fetch_val(raw, :unrecoverable_journal_count) ||
-          fetch_val(raw, :unrecoverable_count) ||
-          fetch_val(by_state, :unrecoverable_journal)
-      )
-
-    total =
-      case fetch_val(raw, :total_count) do
-        n when is_integer(n) and n > 0 -> n
-        _ -> unresolved + adopted + absent + unrecoverable
-      end
-
-    %{
-      total_count: total,
-      unresolved_count: unresolved,
-      adopted_count: adopted,
-      block_absent_count: absent,
-      unrecoverable_journal_count: unrecoverable
-    }
+  defp list_note(assigns) do
+    ~H"""
+    <span :if={@shown < @count} id={@id} class="text-[11px] text-sr-muted">
+      The latest {@shown} of {@count} are listed
+    </span>
+    """
   end
-
-  defp extract_reservations_breakdown(_), do: extract_reservations_breakdown(%{})
 
   defp resolve_quarantined_rows(health_summary, backlog) do
     top_q = List.wrap(Map.get(health_summary, :quarantined_entries))

@@ -21,6 +21,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordEndpointInventoryDbTest 
   alias Serviceradar.Edge.V1.EndpointInventoryCycloneDXComponentV1
   alias Serviceradar.Edge.V1.EndpointInventoryCycloneDXPropertyV1
   alias Serviceradar.Edge.V1.EndpointInventoryOSInfoV1
+  alias Serviceradar.Edge.V1.EndpointInventoryPackageOriginV1
   alias Serviceradar.Edge.V1.EndpointInventoryPackageSetDeltaV1
   alias Serviceradar.Edge.V1.EndpointInventoryPackageV1
   alias Serviceradar.Edge.V1.EndpointInventoryScanPayloadV1
@@ -127,12 +128,19 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordEndpointInventoryDbTest 
           "version" => "8.5.0",
           "architecture" => "amd64",
           "manager" => "dpkg",
-          "purl" => "pkg:deb/debian/#{pkg_name_2}@8.5.0?arch=amd64"
+          "purl" => "pkg:deb/debian/#{pkg_name_2}@8.5.0?arch=amd64",
+          "origin" => %{
+            "evidence_version" => 1,
+            "deb_maintainer" => "Example Maintainers <pkg@example.com>",
+            "apt_source" => "deb.example.org/debian/dists/stable/main",
+            "apt_origin" => "Example",
+            "apt_label" => "Example Security"
+          }
         }
       ])
 
-    hash_1 = EndpointInventoryPackageSet.server_package_set_hash(norm_1)
-    hash_2 = EndpointInventoryPackageSet.server_package_set_hash(norm_1 ++ norm_2)
+    hash_1 = EndpointInventoryPackageSet.server_package_set_hash(norm_1, "sha256-v2")
+    hash_2 = EndpointInventoryPackageSet.server_package_set_hash(norm_1 ++ norm_2, "sha256-v2")
 
     scan_1 = %EndpointInventoryScanPayloadV1{
       schema_version: "serviceradar.endpoint_inventory.scan.v1",
@@ -167,7 +175,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordEndpointInventoryDbTest 
       package_count: 1,
       package_set_hash: hash_1,
       artifact_hash: artifact_hash_1,
-      hash_algorithm: "sha256-v1",
+      hash_algorithm: "sha256-v2",
       upload_reason: "changed",
       duration_ms: 35,
       standing_question_result_counts: [
@@ -270,21 +278,28 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordEndpointInventoryDbTest 
       package_count: 2,
       package_set_hash: hash_2,
       artifact_hash: artifact_hash_2,
-      hash_algorithm: "sha256-v1",
+      hash_algorithm: "sha256-v2",
       upload_reason: "changed",
       duration_ms: 20,
       package_delta: %EndpointInventoryPackageSetDeltaV1{
         schema: "serviceradar.endpoint_inventory.package_delta.v1",
         base_package_set_hash: hash_1,
         target_package_set_hash: hash_2,
-        hash_algorithm: "sha256-v1",
+        hash_algorithm: "sha256-v2",
         added: [
           %EndpointInventoryPackageV1{
             name: pkg_name_2,
             version: "8.5.0",
             architecture: "amd64",
             manager: "dpkg",
-            purl: "pkg:deb/debian/#{pkg_name_2}@8.5.0?arch=amd64"
+            purl: "pkg:deb/debian/#{pkg_name_2}@8.5.0?arch=amd64",
+            origin: %EndpointInventoryPackageOriginV1{
+              evidence_version: 1,
+              deb_maintainer: "Example Maintainers <pkg@example.com>",
+              apt_source: "deb.example.org/debian/dists/stable/main",
+              apt_origin: "Example",
+              apt_label: "Example Security"
+            }
           }
         ]
       },
@@ -306,7 +321,30 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordEndpointInventoryDbTest 
         prefix: "platform"
       )
 
+    # The delta reaches its target hash only with the origin evidence it carries.
     assert packages_2 == Enum.sort([pkg_name_1, pkg_name_2])
+
+    assert Repo.one!(
+             from(p in "endpoint_inventory_packages",
+               where: p.agent_id == ^agent_id and p.current == true and p.name == ^pkg_name_2,
+               select: %{
+                 origin_evidence_version: p.origin_evidence_version,
+                 origin_deb_maintainer: p.origin_deb_maintainer,
+                 origin_apt_source: p.origin_apt_source,
+                 origin_apt_origin: p.origin_apt_origin,
+                 origin_apt_label: p.origin_apt_label,
+                 origin_rpm_vendor: p.origin_rpm_vendor
+               }
+             ),
+             prefix: "platform"
+           ) == %{
+             origin_evidence_version: 1,
+             origin_deb_maintainer: "Example Maintainers <pkg@example.com>",
+             origin_apt_source: "deb.example.org/debian/dists/stable/main",
+             origin_apt_origin: "Example",
+             origin_apt_label: "Example Security",
+             origin_rpm_vendor: nil
+           }
   end
 
   defp build_frame(ctx, %EndpointInventoryScanPayloadV1{} = scan) do

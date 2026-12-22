@@ -36,6 +36,17 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
     assert text_of(doc, "#camera-recordings-evidence") =~ "Secured by Integrity"
     assert text_of(doc, "#camera-switcher-active") =~ "Secured by Integrity"
     assert text_of(doc, "#camera-switcher-item-second") =~ "Latest available block secured"
+
+    assert has_selector?(
+             doc,
+             "#camera-switcher-active [data-role='camera-integrity-lock'][data-profile='production']"
+           )
+
+    assert has_selector?(
+             doc,
+             "#camera-switcher-item-second [data-role='camera-integrity-lock'][data-profile='production']"
+           )
+
     assert has_selector?(doc, "#camera-timeline-receipt-track span")
     refute has_selector?(doc, "#camera-timeline-manage-drawer")
     holds = assigns |> Map.put(:timeline_manage_drawer_open?, true) |> render_recordings_doc()
@@ -52,11 +63,150 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
       refute text_of(test_doc, selector) =~ "Secured"
     end
 
+    assert has_selector?(
+             test_doc,
+             "#camera-switcher-active [data-role='camera-integrity-lock'][data-profile='test']"
+           )
+
+    assert has_selector?(
+             test_doc,
+             "#camera-switcher-item-second [data-role='camera-integrity-lock'][data-profile='test']"
+           )
+
     refute has_selector?(test_doc, "#camera-timeline-receipt-track .bg-sr-brand")
     assert text_of(test_doc, "#camera-timeline-holds-coverage") =~ "Test environment"
     live = assigns |> Map.put(:live_mode?, true) |> render_recordings_doc()
     refute has_selector?(live, "#camera-recordings-evidence")
     refute has_selector?(live, "#camera-switcher-evidence")
+
+    assert has_selector?(
+             live,
+             "#camera-switcher-active [data-role='camera-integrity-lock'][data-profile='production']"
+           )
+
+    assert has_selector?(
+             live,
+             "#camera-switcher-item-second [data-role='camera-integrity-lock'][data-profile='production']"
+           )
+  end
+
+  test "event clip cards show lock badges only for receipted catalog entries" do
+    clips = sample_clips()
+
+    secured = %CameraRecordingEvidence{
+      state: :partial,
+      profile: "production",
+      covered: 1,
+      total: 2,
+      entries: MapSet.new(["entry-1"]),
+      latest: MapSet.new(),
+      bands: [%{top: 10.0, height: 20.0}]
+    }
+
+    prod_doc =
+      clips
+      |> page_assigns(%{recording_evidence: secured})
+      |> base_assigns()
+      |> render_recordings_doc()
+
+    assert has_selector?(
+             prod_doc,
+             "#camera-clip-card-evt-person-1 [data-role='clip-integrity-lock'][data-profile='production']"
+           )
+
+    assert has_selector?(
+             prod_doc,
+             "#camera-clip-card-evt-vehicle-1 [data-role='clip-integrity-lock'][data-profile='production']"
+           )
+
+    refute has_selector?(prod_doc, "#camera-clip-card-rec-seg-1 [data-role='clip-integrity-lock']")
+
+    trial = %{secured | state: :test, profile: "test"}
+
+    test_doc =
+      clips
+      |> page_assigns(%{recording_evidence: trial})
+      |> base_assigns()
+      |> render_recordings_doc()
+
+    assert has_selector?(
+             test_doc,
+             "#camera-clip-card-evt-person-1 [data-role='clip-integrity-lock'][data-profile='test']"
+           )
+
+    assert text_of(test_doc, "#camera-clip-card-evt-person-1 [data-role='clip-integrity-lock']") =~ "Test"
+    refute text_of(test_doc, "#camera-clip-card-evt-person-1 [data-role='clip-integrity-lock']") =~ "Secured"
+    refute has_selector?(test_doc, "#camera-clip-card-rec-seg-1 [data-role='clip-integrity-lock']")
+  end
+
+  test "holds drawer shows capability-gated evidence bundle export only for accepted holds with permission" do
+    accepted = %{
+      id: "hold-accepted",
+      state: :accepted,
+      kind: :export,
+      reason: "Incident #123",
+      start_us: @base_us,
+      end_us: @base_us + 60_000_000,
+      pinned_copy: :local,
+      archive_missing?: false,
+      unavailable_blocks: [],
+      release_reason: nil
+    }
+
+    released = %{accepted | id: "hold-released", state: :released, release_reason: "Closed"}
+
+    base =
+      base_assigns(%{
+        timeline_manage_drawer_open?: true,
+        timeline_holds: [accepted, released],
+        can_manage_holds: true
+      })
+
+    # Hidden when capability is false
+    disabled_doc = base |> Map.put(:evidence_export_available?, false) |> render_recordings_doc()
+    refute has_selector?(disabled_doc, "#export-timeline-hold-hold-accepted")
+    refute has_selector?(disabled_doc, "#export-timeline-hold-hold-released")
+
+    # Hidden when operator lacks hold permission
+    unauth_doc =
+      base
+      |> Map.merge(%{can_manage_holds: false, evidence_export_available?: true})
+      |> render_recordings_doc()
+
+    refute has_selector?(unauth_doc, "#export-timeline-hold-hold-accepted")
+
+    # Shown on accepted hold (never released hold), with download link and error rendering
+    bundle = %{
+      hold_id: "hold-accepted",
+      download_url: "https://storage.example.test/hold-accepted_evidence_bundle.zip",
+      filename: "hold-accepted_evidence_bundle.zip",
+      expires_at: "2026-12-22T01:00:00Z",
+      manifest_sha256: String.duplicate("a", 64),
+      missing_facility_attestation_blocks: ["block-1"]
+    }
+
+    enabled_doc =
+      base
+      |> Map.merge(%{
+        evidence_export_available?: true,
+        evidence_export_results: %{"hold-accepted" => {:ok, bundle}}
+      })
+      |> render_recordings_doc()
+
+    assert has_selector?(enabled_doc, "#export-timeline-hold-hold-accepted")
+    refute has_selector?(enabled_doc, "#export-timeline-hold-hold-released")
+    assert text_of(enabled_doc, "#timeline-hold-export-result-hold-accepted") =~ "hold-accepted_evidence_bundle.zip"
+    assert text_of(enabled_doc, "#timeline-hold-export-result-hold-accepted") =~ "1 block(s) lack facility attestations"
+
+    error_doc =
+      base
+      |> Map.merge(%{
+        evidence_export_available?: true,
+        evidence_export_results: %{"hold-accepted" => {:error, "Evidence export timed out"}}
+      })
+      |> render_recordings_doc()
+
+    assert text_of(error_doc, "#timeline-hold-export-error-hold-accepted") =~ "timed out"
   end
 
   test "partial or unknown coverage never earns the full-coverage badge" do

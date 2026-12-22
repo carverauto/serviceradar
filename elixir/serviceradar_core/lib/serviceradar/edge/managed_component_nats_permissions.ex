@@ -1,7 +1,18 @@
 defmodule ServiceRadar.Edge.ManagedComponentNatsPermissions do
   @moduledoc "Canonical subject grants for the fixed managed-service configuration."
 
+  alias ServiceRadar.NATS.MqttClientPermissions
+
   def for_component(%{component_type: "nats-leaf"}), do: %{publish: [">"], subscribe: [">"]}
+
+  def for_component(%{component_type: "mqtt-camera"} = component) do
+    metadata = Map.get(component, :metadata) || %{}
+
+    case MqttClientPermissions.callout_permissions(metadata["vendor"], metadata["site"]) do
+      {:ok, permissions} -> permissions
+      {:error, _reason} -> nil
+    end
+  end
 
   def for_component(%{component_type: type, nats_permissions: permissions})
       when is_map(permissions) do

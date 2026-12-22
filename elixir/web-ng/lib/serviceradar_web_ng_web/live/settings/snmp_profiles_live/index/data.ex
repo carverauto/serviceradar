@@ -2,6 +2,8 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Data do
   @moduledoc false
   use ServiceRadarWebNGWeb, :live_view
 
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.AgentConfig.Compilers.SNMPCompiler
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.SNMPProfiles.MissingOIDs
@@ -23,7 +25,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Data do
     |> assign(:profiles, profiles)
     |> assign(:profile_target_counts, profile_target_counts)
     |> assign_profile_target_refusals(profiles)
-    |> assign_profiles_missing_oids(profiles)
+    |> assign_profile_oid_problems(profiles)
     |> assign(:profile_package_names, Provenance.load_package_names(scope, profiles))
   end
 
@@ -48,20 +50,33 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.Data do
   end
 
   @doc """
-  Assigns the ids of the enabled profiles whose target query selects devices
-  while their OID templates name no OID, judged as the compiler judges them
-  (`ServiceRadar.SNMPProfiles.MissingOIDs`). Nothing is read before the socket
-  connects.
+  Assigns what is wrong with the OID templates of each enabled profile, judged as
+  the compiler judges them: the ids of profiles whose target query selects devices
+  while the templates name no OID (`ServiceRadar.SNMPProfiles.MissingOIDs`), and
+  the message for profiles whose templates conflict. Templates are read once per
+  profile, and a profile whose templates cannot be read is not reported. Nothing
+  is read before the socket connects.
   """
-  def assign_profiles_missing_oids(socket, profiles) do
-    ids =
-      if connected?(socket) do
-        MissingOIDs.profile_ids(profiles)
-      else
-        MapSet.new()
-      end
+  def assign_profile_oid_problems(socket, profiles) do
+    actor = SystemActor.system(:snmp_profile_oids)
 
-    assign(socket, :profiles_missing_oids, ids)
+    loaded =
+      for profile <- profiles,
+          connected?(socket) and profile.enabled,
+          {:ok, oids} <- [SNMPCompiler.load_template_oids(profile.oid_template_ids, actor)],
+          do: {profile, oids}
+
+    missing = for {profile, oids} <- loaded, MissingOIDs.missing?(profile, oids), into: MapSet.new(), do: profile.id
+
+    conflicts =
+      for {profile, oids} <- loaded,
+          message = SNMPCompiler.template_oid_conflict(profile, oids),
+          into: %{},
+          do: {profile.id, message}
+
+    socket
+    |> assign(:profiles_missing_oids, missing)
+    |> assign(:profile_oid_conflicts, conflicts)
   end
 
   def load_profiles_with_counts(scope) do

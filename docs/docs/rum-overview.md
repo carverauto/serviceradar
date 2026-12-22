@@ -69,6 +69,37 @@ embedded in HTML served to browsers. It never grants read access to ServiceRadar
 or OTLP ingestion. Internal OTLP tokens are never exposed to browsers.
 :::
 
+## Read a session summary from a site assistant
+
+With `settings.networks.manage`, open the website's **RUM Session Summary
+Credentials** panel, enter a name and select **Create Credential**. Copy the
+client ID and one-time secret to the assistant's backend. Keep the secret and
+bearer token out of browser code. The credential can read summaries for this
+website only and grants no general API, SRQL or MCP access.
+
+1. Send a form-encoded `POST /oauth/token` with `grant_type=client_credentials`,
+   `client_id`, `client_secret` and `scope=rum.session_summary`. Personal OAuth
+   clients cannot obtain this scope.
+2. Send `POST /api/v1/rum/session-summary` with `Authorization: Bearer <access_token>`,
+   `Content-Type: application/json` and the JSON body `{"session_id":"<rt.si>"}`.
+   Use Boomerang's `rt.si` value (UUID followed by a hyphen and a base-36 suffix).
+   The token selects the website.
+
+The response has a single field, `paths`: up to 50 distinct sanitized paths
+viewed in the last 24 hours, in first-seen order. Duplicate beacons and repeat
+views collapse to their first-seen position. No dwell, device type, referrer,
+timestamps, IP address, geo, ASN, user agent, full URL, query string, trace ID
+or timing fields are returned.
+
+Unknown, cross-property and malformed IDs all return HTTP 200 with
+`{"paths":[]}`. The default limit is 120 requests per minute per client
+(HTTP 429). If the query fails or exceeds its read budget, the endpoint returns
+HTTP 503.
+
+**Rotate Secret** immediately invalidates the previous secret and issued
+tokens. Save the new secret when shown and exchange it for a fresh token.
+**Revoke** disables the client and its tokens immediately.
+
 ## Privacy and security controls at ingress
 
 The Rust collector enforces these protections before any beacon reaches NATS

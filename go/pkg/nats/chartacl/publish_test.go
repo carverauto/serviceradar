@@ -245,6 +245,7 @@ func TestChartNATSRouteAndLeafHybridPolicies(t *testing.T) {
 				"certificateAuthorization": map[string]any{"enabled": true},
 				"leafnodes":                map[string]any{"enabled": true},
 			}
+			var other map[string]any
 			if tc.demoOverlay {
 				chartYAML := runfile(t, chartYAMLEnv)
 				data, err := os.ReadFile(filepath.Join(filepath.Dir(chartYAML), "values-demo.yaml"))
@@ -252,12 +253,15 @@ func TestChartNATSRouteAndLeafHybridPolicies(t *testing.T) {
 					t.Fatalf("read demo overlay: %v", err)
 				}
 				var demo struct {
-					NATS map[string]any `yaml:"nats"`
+					NATS                  map[string]any `yaml:"nats"`
+					CameraRecordingEvents map[string]any `yaml:"cameraRecordingEvents"`
 				}
 				if err := yaml.Unmarshal(data, &demo); err != nil {
 					t.Fatalf("decode demo overlay: %v", err)
 				}
 				values = demo.NATS
+				// The demo forwarder certificate is valid only with its consumer enabled.
+				other = map[string]any{"cameraRecordingEvents": demo.CameraRecordingEvents}
 			} else {
 				if tc.routeCompatible {
 					values["requireHybridRouteKex"] = false
@@ -270,7 +274,7 @@ func TestChartNATSRouteAndLeafHybridPolicies(t *testing.T) {
 				publicKey(t, newKey(t, nkeys.CreateAccount)),
 				publicKey(t, newKey(t, nkeys.CreateUser)),
 				publicKey(t, newKey(t, nkeys.CreateUser)))
-			opts := loadServerOptions(t, renderChart(t, pki, values).conf)
+			opts := loadServerOptions(t, renderChartWith(t, pki, values, other).conf)
 			// This fixture has one broker and no route URLs. JetStream
 			// requires configured peers when cluster routing is enabled.
 			opts.JetStream = false

@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
   @moduledoc false
   use ServiceRadarWebNGWeb, :live_view
 
+  alias ServiceRadar.Camera.ArchiveBinding
   alias ServiceRadar.Camera.NVRStorageSettings
   alias ServiceRadar.Camera.RecordingArchiveSettings
   alias ServiceRadar.Camera.RetentionCalculator
@@ -913,6 +914,14 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
               configure immutable S3-compatible archive destinations and credentials, manage local and
               object retention settings, and review per-camera block locations.
             </p>
+            <.link
+              :if={RBAC.can?(@current_scope, "devices.view")}
+              id="recording-removed-cameras-link"
+              navigate={~p"/cameras/removed"}
+              class="mt-1 inline-block text-sm text-sr-brand hover:underline"
+            >
+              Removed cameras and their recordings
+            </.link>
           </div>
 
           <Components.install_and_gate_banner
@@ -1008,6 +1017,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
             storage_mode={@storage_mode}
             entitlement={@entitlement}
             can_manage?={@can_manage?}
+            active_binding_managed_by_cloud?={@active_binding_managed_by_cloud?}
             settings_record={@settings_record}
             settings_struct={@settings_struct}
             retention_form={@retention_form}
@@ -1144,13 +1154,9 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
       Map.get_lazy(settings_view, :active_binding_managed_by_cloud?, fn ->
         active_id = Map.get(settings_view, :active_binding_id)
 
-        case Enum.find(bindings, &(to_string(Map.get(&1, :id)) == to_string(active_id))) do
-          %{provisioning_ref: ref} when is_binary(ref) ->
-            ref != "" and not String.starts_with?(ref, "operator:")
-
-          _ ->
-            false
-        end
+        bindings
+        |> Enum.find(&(to_string(Map.get(&1, :id)) == to_string(active_id)))
+        |> ArchiveBinding.control_plane?()
       end)
 
     socket

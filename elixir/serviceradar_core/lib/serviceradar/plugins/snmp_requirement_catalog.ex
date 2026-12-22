@@ -221,7 +221,7 @@ defmodule ServiceRadar.Plugins.SNMPRequirementCatalog do
   defp qualified_name(package, name), do: "plugin:#{package.plugin_id}:#{name}"
 
   # The agent rejects duplicate OID *names* within a target
-  # (`errOIDDuplicate`), while `load_template_oids/2` dedupes by OID *string*
+  # (`errOIDDuplicate`), while `compile_oids/1` compares definitions by OID
   # only. A plugin shipping `ifInOctets` alongside an operator template that
   # already has one would otherwise produce a name collision that rejects the
   # entire agent config - taking out every other profile on that agent.

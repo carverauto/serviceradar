@@ -1107,7 +1107,7 @@ defmodule ServiceRadar.EventWriter.HorizonProjectionTest do
       assert {:ok, _json} = Jason.encode(encoded)
     end
 
-    test "projects Horizon rows when events are cut over to the StarRocks warehouse path" do
+    test "projects Horizon rows when events are stored in the warehouse" do
       configure_starrocks_fe!(StreamLoadFE.start!())
 
       parent = self()
@@ -2158,7 +2158,6 @@ defmodule ServiceRadar.EventWriter.HorizonProjectionTest do
 
     Application.put_env(:serviceradar_core, StarRocks,
       enabled: true,
-      cutover_datasets: [:events],
       fe_http: fe_http
     )
   end

@@ -88,13 +88,13 @@ The dashboard SHALL compose operational panels from available ServiceRadar capab
 - **AND** first-class camera inventory remains available for mapped relay-capable camera sources
 
 ### Requirement: Camera Operations Multiview
-The web-ng UI SHALL provide a camera-first operations route that displays live relay-backed camera feeds from existing camera inventory. The route SHALL support selectable viewport counts of 2, 4, 8, 16, and 32 and SHALL show clear unavailable states for empty or failed viewports.
+The web-ng UI SHALL provide a camera-first operations route that displays live relay-backed camera feeds from existing camera inventory. The route SHALL support selectable viewport counts including 2, 4, 8, 16, and 32 and SHALL show clear unavailable states for empty or failed viewports. Which cameras the route shows is governed by camera walls (`add-camera-walls-and-dashboard-catalog`).
 
 #### Scenario: Operator opens camera multiview
 - **GIVEN** an authenticated operator has device view permission
 - **WHEN** they navigate to the Cameras route
 - **THEN** the page displays a camera-focused multiview layout
-- **AND** the default view attempts to open bounded relay-backed streams from available camera sources
+- **AND** the default view opens the operator's default camera wall, or a paged browser of the cameras they may view when they have none
 
 #### Scenario: Operator changes viewport count
 - **GIVEN** the camera multiview route is open

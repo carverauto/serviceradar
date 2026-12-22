@@ -48,4 +48,27 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.VariableComponents do
     </section>
     """
   end
+
+  attr :context, :any, default: nil
+
+  @doc "Where in the dashboard catalog this dashboard renders, and as what."
+  def folder_context_line(assigns) do
+    ~H"""
+    <p
+      :if={@context && @context.path != []}
+      id="dashboard-folder-context"
+      class="flex flex-wrap items-center gap-1 text-xs text-sr-muted"
+    >
+      <span :if={@context.template_at?} class="font-medium text-sr-brand">Folder template at</span>
+      <span :if={!@context.template_at?}>In</span>
+      <.link
+        :for={crumb <- @context.path}
+        navigate={~p"/dashboards?#{%{folder: crumb.id}}"}
+        class="hover:text-sr-brand"
+      >
+        / {crumb.name}
+      </.link>
+    </p>
+    """
+  end
 end

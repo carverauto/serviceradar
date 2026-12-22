@@ -491,14 +491,17 @@ func (x *EndpointInventorySourceSummaryV1) GetTruncated() bool {
 // go/pkg/endpointinventory/types.go and
 // EndpointInventoryPackageSet.normalize_delta_packages/1.
 type EndpointInventoryPackageV1 struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	Version       string                 `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
-	Architecture  string                 `protobuf:"bytes,3,opt,name=architecture,proto3" json:"architecture,omitempty"`
-	Manager       string                 `protobuf:"bytes,4,opt,name=manager,proto3" json:"manager,omitempty"`
-	Ecosystem     string                 `protobuf:"bytes,5,opt,name=ecosystem,proto3" json:"ecosystem,omitempty"`
-	Purl          string                 `protobuf:"bytes,6,opt,name=purl,proto3" json:"purl,omitempty"`
-	Cpes          []string               `protobuf:"bytes,7,rep,name=cpes,proto3" json:"cpes,omitempty"`
+	state        protoimpl.MessageState `protogen:"open.v1"`
+	Name         string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Version      string                 `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
+	Architecture string                 `protobuf:"bytes,3,opt,name=architecture,proto3" json:"architecture,omitempty"`
+	Manager      string                 `protobuf:"bytes,4,opt,name=manager,proto3" json:"manager,omitempty"`
+	Ecosystem    string                 `protobuf:"bytes,5,opt,name=ecosystem,proto3" json:"ecosystem,omitempty"`
+	Purl         string                 `protobuf:"bytes,6,opt,name=purl,proto3" json:"purl,omitempty"`
+	Cpes         []string               `protobuf:"bytes,7,rep,name=cpes,proto3" json:"cpes,omitempty"`
+	Paths        []string               `protobuf:"bytes,8,rep,name=paths,proto3" json:"paths,omitempty"`
+	// Absent when the scanner did not collect origin evidence (older scanners).
+	Origin        *EndpointInventoryPackageOriginV1 `protobuf:"bytes,9,opt,name=origin,proto3" json:"origin,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -582,25 +585,173 @@ func (x *EndpointInventoryPackageV1) GetCpes() []string {
 	return nil
 }
 
-// EndpointInventoryPackageChangeV1 mirrors endpointinventory.PackageChange in
-// go/pkg/endpointinventory/delta.go.
+func (x *EndpointInventoryPackageV1) GetPaths() []string {
+	if x != nil {
+		return x.Paths
+	}
+	return nil
+}
+
+func (x *EndpointInventoryPackageV1) GetOrigin() *EndpointInventoryPackageOriginV1 {
+	if x != nil {
+		return x.Origin
+	}
+	return nil
+}
+
+// EndpointInventoryPackageOriginV1 mirrors endpointinventory.PackageOrigin in
+// go/pkg/endpointinventory/types.go, which describes each field. An
+// evidence_version of 0 means that no evidence was collected; a positive version
+// with every field empty is evidence that was collected and found nothing.
+// apt_source, apt_origin and apt_label hold one value per line when several apt
+// archives have the installed version; apk_repository_tag does the same when a
+// tag names several repositories.
+type EndpointInventoryPackageOriginV1 struct {
+	state                 protoimpl.MessageState `protogen:"open.v1"`
+	EvidenceVersion       int32                  `protobuf:"varint,1,opt,name=evidence_version,json=evidenceVersion,proto3" json:"evidence_version,omitempty"`
+	DebMaintainer         string                 `protobuf:"bytes,2,opt,name=deb_maintainer,json=debMaintainer,proto3" json:"deb_maintainer,omitempty"`
+	DebOrigin             string                 `protobuf:"bytes,3,opt,name=deb_origin,json=debOrigin,proto3" json:"deb_origin,omitempty"`
+	AptSource             string                 `protobuf:"bytes,4,opt,name=apt_source,json=aptSource,proto3" json:"apt_source,omitempty"`
+	AptOrigin             string                 `protobuf:"bytes,5,opt,name=apt_origin,json=aptOrigin,proto3" json:"apt_origin,omitempty"`
+	AptLabel              string                 `protobuf:"bytes,6,opt,name=apt_label,json=aptLabel,proto3" json:"apt_label,omitempty"`
+	RpmVendor             string                 `protobuf:"bytes,7,opt,name=rpm_vendor,json=rpmVendor,proto3" json:"rpm_vendor,omitempty"`
+	RpmPackager           string                 `protobuf:"bytes,8,opt,name=rpm_packager,json=rpmPackager,proto3" json:"rpm_packager,omitempty"`
+	SigningKeyId          string                 `protobuf:"bytes,9,opt,name=signing_key_id,json=signingKeyId,proto3" json:"signing_key_id,omitempty"`
+	SigningKeyFingerprint string                 `protobuf:"bytes,10,opt,name=signing_key_fingerprint,json=signingKeyFingerprint,proto3" json:"signing_key_fingerprint,omitempty"`
+	ApkRepositoryTag      string                 `protobuf:"bytes,11,opt,name=apk_repository_tag,json=apkRepositoryTag,proto3" json:"apk_repository_tag,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
+}
+
+func (x *EndpointInventoryPackageOriginV1) Reset() {
+	*x = EndpointInventoryPackageOriginV1{}
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[4]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *EndpointInventoryPackageOriginV1) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*EndpointInventoryPackageOriginV1) ProtoMessage() {}
+
+func (x *EndpointInventoryPackageOriginV1) ProtoReflect() protoreflect.Message {
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[4]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use EndpointInventoryPackageOriginV1.ProtoReflect.Descriptor instead.
+func (*EndpointInventoryPackageOriginV1) Descriptor() ([]byte, []int) {
+	return file_edge_v1_endpoint_inventory_proto_rawDescGZIP(), []int{4}
+}
+
+func (x *EndpointInventoryPackageOriginV1) GetEvidenceVersion() int32 {
+	if x != nil {
+		return x.EvidenceVersion
+	}
+	return 0
+}
+
+func (x *EndpointInventoryPackageOriginV1) GetDebMaintainer() string {
+	if x != nil {
+		return x.DebMaintainer
+	}
+	return ""
+}
+
+func (x *EndpointInventoryPackageOriginV1) GetDebOrigin() string {
+	if x != nil {
+		return x.DebOrigin
+	}
+	return ""
+}
+
+func (x *EndpointInventoryPackageOriginV1) GetAptSource() string {
+	if x != nil {
+		return x.AptSource
+	}
+	return ""
+}
+
+func (x *EndpointInventoryPackageOriginV1) GetAptOrigin() string {
+	if x != nil {
+		return x.AptOrigin
+	}
+	return ""
+}
+
+func (x *EndpointInventoryPackageOriginV1) GetAptLabel() string {
+	if x != nil {
+		return x.AptLabel
+	}
+	return ""
+}
+
+func (x *EndpointInventoryPackageOriginV1) GetRpmVendor() string {
+	if x != nil {
+		return x.RpmVendor
+	}
+	return ""
+}
+
+func (x *EndpointInventoryPackageOriginV1) GetRpmPackager() string {
+	if x != nil {
+		return x.RpmPackager
+	}
+	return ""
+}
+
+func (x *EndpointInventoryPackageOriginV1) GetSigningKeyId() string {
+	if x != nil {
+		return x.SigningKeyId
+	}
+	return ""
+}
+
+func (x *EndpointInventoryPackageOriginV1) GetSigningKeyFingerprint() string {
+	if x != nil {
+		return x.SigningKeyFingerprint
+	}
+	return ""
+}
+
+func (x *EndpointInventoryPackageOriginV1) GetApkRepositoryTag() string {
+	if x != nil {
+		return x.ApkRepositoryTag
+	}
+	return ""
+}
+
+// EndpointInventoryPackageChangeV1 is a package version whose PURL, paths or
+// origin changed. previous_version comes from agents that aligned packages
+// without their version.
 type EndpointInventoryPackageChangeV1 struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	Name            string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
-	Version         string                 `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
-	Architecture    string                 `protobuf:"bytes,3,opt,name=architecture,proto3" json:"architecture,omitempty"`
-	Manager         string                 `protobuf:"bytes,4,opt,name=manager,proto3" json:"manager,omitempty"`
-	Ecosystem       string                 `protobuf:"bytes,5,opt,name=ecosystem,proto3" json:"ecosystem,omitempty"`
-	Purl            string                 `protobuf:"bytes,6,opt,name=purl,proto3" json:"purl,omitempty"`
-	Cpes            []string               `protobuf:"bytes,7,rep,name=cpes,proto3" json:"cpes,omitempty"`
-	PreviousVersion string                 `protobuf:"bytes,8,opt,name=previous_version,json=previousVersion,proto3" json:"previous_version,omitempty"`
+	state           protoimpl.MessageState            `protogen:"open.v1"`
+	Name            string                            `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Version         string                            `protobuf:"bytes,2,opt,name=version,proto3" json:"version,omitempty"`
+	Architecture    string                            `protobuf:"bytes,3,opt,name=architecture,proto3" json:"architecture,omitempty"`
+	Manager         string                            `protobuf:"bytes,4,opt,name=manager,proto3" json:"manager,omitempty"`
+	Ecosystem       string                            `protobuf:"bytes,5,opt,name=ecosystem,proto3" json:"ecosystem,omitempty"`
+	Purl            string                            `protobuf:"bytes,6,opt,name=purl,proto3" json:"purl,omitempty"`
+	Cpes            []string                          `protobuf:"bytes,7,rep,name=cpes,proto3" json:"cpes,omitempty"`
+	PreviousVersion string                            `protobuf:"bytes,8,opt,name=previous_version,json=previousVersion,proto3" json:"previous_version,omitempty"`
+	Paths           []string                          `protobuf:"bytes,9,rep,name=paths,proto3" json:"paths,omitempty"`
+	Origin          *EndpointInventoryPackageOriginV1 `protobuf:"bytes,10,opt,name=origin,proto3" json:"origin,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
 
 func (x *EndpointInventoryPackageChangeV1) Reset() {
 	*x = EndpointInventoryPackageChangeV1{}
-	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[4]
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -612,7 +763,7 @@ func (x *EndpointInventoryPackageChangeV1) String() string {
 func (*EndpointInventoryPackageChangeV1) ProtoMessage() {}
 
 func (x *EndpointInventoryPackageChangeV1) ProtoReflect() protoreflect.Message {
-	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[4]
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -625,7 +776,7 @@ func (x *EndpointInventoryPackageChangeV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndpointInventoryPackageChangeV1.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryPackageChangeV1) Descriptor() ([]byte, []int) {
-	return file_edge_v1_endpoint_inventory_proto_rawDescGZIP(), []int{4}
+	return file_edge_v1_endpoint_inventory_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *EndpointInventoryPackageChangeV1) GetName() string {
@@ -684,6 +835,20 @@ func (x *EndpointInventoryPackageChangeV1) GetPreviousVersion() string {
 	return ""
 }
 
+func (x *EndpointInventoryPackageChangeV1) GetPaths() []string {
+	if x != nil {
+		return x.Paths
+	}
+	return nil
+}
+
+func (x *EndpointInventoryPackageChangeV1) GetOrigin() *EndpointInventoryPackageOriginV1 {
+	if x != nil {
+		return x.Origin
+	}
+	return nil
+}
+
 // EndpointInventoryPackageSetDeltaV1 mirrors endpointinventory.PackageSetDelta
 // in go/pkg/endpointinventory/delta.go and
 // EndpointInventoryIngestor.maybe_apply_package_delta/3.
@@ -702,7 +867,7 @@ type EndpointInventoryPackageSetDeltaV1 struct {
 
 func (x *EndpointInventoryPackageSetDeltaV1) Reset() {
 	*x = EndpointInventoryPackageSetDeltaV1{}
-	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[5]
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -714,7 +879,7 @@ func (x *EndpointInventoryPackageSetDeltaV1) String() string {
 func (*EndpointInventoryPackageSetDeltaV1) ProtoMessage() {}
 
 func (x *EndpointInventoryPackageSetDeltaV1) ProtoReflect() protoreflect.Message {
-	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[5]
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -727,7 +892,7 @@ func (x *EndpointInventoryPackageSetDeltaV1) ProtoReflect() protoreflect.Message
 
 // Deprecated: Use EndpointInventoryPackageSetDeltaV1.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryPackageSetDeltaV1) Descriptor() ([]byte, []int) {
-	return file_edge_v1_endpoint_inventory_proto_rawDescGZIP(), []int{5}
+	return file_edge_v1_endpoint_inventory_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *EndpointInventoryPackageSetDeltaV1) GetSchema() string {
@@ -803,7 +968,7 @@ type EndpointInventoryStandingQuestionResultCountV1 struct {
 
 func (x *EndpointInventoryStandingQuestionResultCountV1) Reset() {
 	*x = EndpointInventoryStandingQuestionResultCountV1{}
-	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[6]
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -815,7 +980,7 @@ func (x *EndpointInventoryStandingQuestionResultCountV1) String() string {
 func (*EndpointInventoryStandingQuestionResultCountV1) ProtoMessage() {}
 
 func (x *EndpointInventoryStandingQuestionResultCountV1) ProtoReflect() protoreflect.Message {
-	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[6]
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -828,7 +993,7 @@ func (x *EndpointInventoryStandingQuestionResultCountV1) ProtoReflect() protoref
 
 // Deprecated: Use EndpointInventoryStandingQuestionResultCountV1.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryStandingQuestionResultCountV1) Descriptor() ([]byte, []int) {
-	return file_edge_v1_endpoint_inventory_proto_rawDescGZIP(), []int{6}
+	return file_edge_v1_endpoint_inventory_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *EndpointInventoryStandingQuestionResultCountV1) GetSchema() string {
@@ -936,7 +1101,7 @@ type EndpointInventoryFreshnessVerdictV1 struct {
 
 func (x *EndpointInventoryFreshnessVerdictV1) Reset() {
 	*x = EndpointInventoryFreshnessVerdictV1{}
-	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[7]
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -948,7 +1113,7 @@ func (x *EndpointInventoryFreshnessVerdictV1) String() string {
 func (*EndpointInventoryFreshnessVerdictV1) ProtoMessage() {}
 
 func (x *EndpointInventoryFreshnessVerdictV1) ProtoReflect() protoreflect.Message {
-	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[7]
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -961,7 +1126,7 @@ func (x *EndpointInventoryFreshnessVerdictV1) ProtoReflect() protoreflect.Messag
 
 // Deprecated: Use EndpointInventoryFreshnessVerdictV1.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryFreshnessVerdictV1) Descriptor() ([]byte, []int) {
-	return file_edge_v1_endpoint_inventory_proto_rawDescGZIP(), []int{7}
+	return file_edge_v1_endpoint_inventory_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *EndpointInventoryFreshnessVerdictV1) GetVerdict() string {
@@ -1009,7 +1174,7 @@ type EndpointInventoryCycloneDXBOMV1 struct {
 
 func (x *EndpointInventoryCycloneDXBOMV1) Reset() {
 	*x = EndpointInventoryCycloneDXBOMV1{}
-	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[8]
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1021,7 +1186,7 @@ func (x *EndpointInventoryCycloneDXBOMV1) String() string {
 func (*EndpointInventoryCycloneDXBOMV1) ProtoMessage() {}
 
 func (x *EndpointInventoryCycloneDXBOMV1) ProtoReflect() protoreflect.Message {
-	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[8]
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1034,7 +1199,7 @@ func (x *EndpointInventoryCycloneDXBOMV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndpointInventoryCycloneDXBOMV1.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryCycloneDXBOMV1) Descriptor() ([]byte, []int) {
-	return file_edge_v1_endpoint_inventory_proto_rawDescGZIP(), []int{8}
+	return file_edge_v1_endpoint_inventory_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *EndpointInventoryCycloneDXBOMV1) GetBomFormat() string {
@@ -1100,7 +1265,7 @@ type EndpointInventoryCycloneDXMetadataV1 struct {
 
 func (x *EndpointInventoryCycloneDXMetadataV1) Reset() {
 	*x = EndpointInventoryCycloneDXMetadataV1{}
-	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[9]
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1112,7 +1277,7 @@ func (x *EndpointInventoryCycloneDXMetadataV1) String() string {
 func (*EndpointInventoryCycloneDXMetadataV1) ProtoMessage() {}
 
 func (x *EndpointInventoryCycloneDXMetadataV1) ProtoReflect() protoreflect.Message {
-	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[9]
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1125,7 +1290,7 @@ func (x *EndpointInventoryCycloneDXMetadataV1) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use EndpointInventoryCycloneDXMetadataV1.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryCycloneDXMetadataV1) Descriptor() ([]byte, []int) {
-	return file_edge_v1_endpoint_inventory_proto_rawDescGZIP(), []int{9}
+	return file_edge_v1_endpoint_inventory_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *EndpointInventoryCycloneDXMetadataV1) GetTimestamp() string {
@@ -1169,7 +1334,7 @@ type EndpointInventoryCycloneDXToolV1 struct {
 
 func (x *EndpointInventoryCycloneDXToolV1) Reset() {
 	*x = EndpointInventoryCycloneDXToolV1{}
-	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[10]
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1181,7 +1346,7 @@ func (x *EndpointInventoryCycloneDXToolV1) String() string {
 func (*EndpointInventoryCycloneDXToolV1) ProtoMessage() {}
 
 func (x *EndpointInventoryCycloneDXToolV1) ProtoReflect() protoreflect.Message {
-	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[10]
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1194,7 +1359,7 @@ func (x *EndpointInventoryCycloneDXToolV1) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndpointInventoryCycloneDXToolV1.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryCycloneDXToolV1) Descriptor() ([]byte, []int) {
-	return file_edge_v1_endpoint_inventory_proto_rawDescGZIP(), []int{10}
+	return file_edge_v1_endpoint_inventory_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *EndpointInventoryCycloneDXToolV1) GetVendor() string {
@@ -1222,21 +1387,23 @@ func (x *EndpointInventoryCycloneDXToolV1) GetVersion() string {
 // endpointinventory.CycloneDXComponent in go/pkg/endpointinventory/types.go
 // and EndpointInventoryPackageSet.normalize_component/1.
 type EndpointInventoryCycloneDXComponentV1 struct {
-	state         protoimpl.MessageState                  `protogen:"open.v1"`
-	Type          string                                  `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`
-	Name          string                                  `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	Version       string                                  `protobuf:"bytes,3,opt,name=version,proto3" json:"version,omitempty"`
-	Group         string                                  `protobuf:"bytes,4,opt,name=group,proto3" json:"group,omitempty"`
-	Purl          string                                  `protobuf:"bytes,5,opt,name=purl,proto3" json:"purl,omitempty"`
-	Cpe           string                                  `protobuf:"bytes,6,opt,name=cpe,proto3" json:"cpe,omitempty"`
-	Properties    []*EndpointInventoryCycloneDXPropertyV1 `protobuf:"bytes,7,rep,name=properties,proto3" json:"properties,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state      protoimpl.MessageState                  `protogen:"open.v1"`
+	Type       string                                  `protobuf:"bytes,1,opt,name=type,proto3" json:"type,omitempty"`
+	Name       string                                  `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
+	Version    string                                  `protobuf:"bytes,3,opt,name=version,proto3" json:"version,omitempty"`
+	Group      string                                  `protobuf:"bytes,4,opt,name=group,proto3" json:"group,omitempty"`
+	Purl       string                                  `protobuf:"bytes,5,opt,name=purl,proto3" json:"purl,omitempty"`
+	Cpe        string                                  `protobuf:"bytes,6,opt,name=cpe,proto3" json:"cpe,omitempty"`
+	Properties []*EndpointInventoryCycloneDXPropertyV1 `protobuf:"bytes,7,rep,name=properties,proto3" json:"properties,omitempty"`
+	// Locations of the component's evidence occurrences.
+	OccurrenceLocations []string `protobuf:"bytes,8,rep,name=occurrence_locations,json=occurrenceLocations,proto3" json:"occurrence_locations,omitempty"`
+	unknownFields       protoimpl.UnknownFields
+	sizeCache           protoimpl.SizeCache
 }
 
 func (x *EndpointInventoryCycloneDXComponentV1) Reset() {
 	*x = EndpointInventoryCycloneDXComponentV1{}
-	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[11]
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1248,7 +1415,7 @@ func (x *EndpointInventoryCycloneDXComponentV1) String() string {
 func (*EndpointInventoryCycloneDXComponentV1) ProtoMessage() {}
 
 func (x *EndpointInventoryCycloneDXComponentV1) ProtoReflect() protoreflect.Message {
-	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[11]
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1261,7 +1428,7 @@ func (x *EndpointInventoryCycloneDXComponentV1) ProtoReflect() protoreflect.Mess
 
 // Deprecated: Use EndpointInventoryCycloneDXComponentV1.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryCycloneDXComponentV1) Descriptor() ([]byte, []int) {
-	return file_edge_v1_endpoint_inventory_proto_rawDescGZIP(), []int{11}
+	return file_edge_v1_endpoint_inventory_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *EndpointInventoryCycloneDXComponentV1) GetType() string {
@@ -1313,6 +1480,13 @@ func (x *EndpointInventoryCycloneDXComponentV1) GetProperties() []*EndpointInven
 	return nil
 }
 
+func (x *EndpointInventoryCycloneDXComponentV1) GetOccurrenceLocations() []string {
+	if x != nil {
+		return x.OccurrenceLocations
+	}
+	return nil
+}
+
 // EndpointInventoryCycloneDXPropertyV1 mirrors
 // endpointinventory.CycloneDXProperty in go/pkg/endpointinventory/types.go.
 type EndpointInventoryCycloneDXPropertyV1 struct {
@@ -1325,7 +1499,7 @@ type EndpointInventoryCycloneDXPropertyV1 struct {
 
 func (x *EndpointInventoryCycloneDXPropertyV1) Reset() {
 	*x = EndpointInventoryCycloneDXPropertyV1{}
-	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[12]
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1337,7 +1511,7 @@ func (x *EndpointInventoryCycloneDXPropertyV1) String() string {
 func (*EndpointInventoryCycloneDXPropertyV1) ProtoMessage() {}
 
 func (x *EndpointInventoryCycloneDXPropertyV1) ProtoReflect() protoreflect.Message {
-	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[12]
+	mi := &file_edge_v1_endpoint_inventory_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1350,7 +1524,7 @@ func (x *EndpointInventoryCycloneDXPropertyV1) ProtoReflect() protoreflect.Messa
 
 // Deprecated: Use EndpointInventoryCycloneDXPropertyV1.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryCycloneDXPropertyV1) Descriptor() ([]byte, []int) {
-	return file_edge_v1_endpoint_inventory_proto_rawDescGZIP(), []int{12}
+	return file_edge_v1_endpoint_inventory_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *EndpointInventoryCycloneDXPropertyV1) GetName() string {
@@ -1423,7 +1597,7 @@ const file_edge_v1_endpoint_inventory_proto_rawDesc = "" +
 	" \x01(\bR\vhasDetected\x12\x1f\n" +
 	"\vduration_ms\x18\v \x01(\x03R\n" +
 	"durationMs\x12\x1c\n" +
-	"\ttruncated\x18\f \x01(\bR\ttruncated\"\xce\x01\n" +
+	"\ttruncated\x18\f \x01(\bR\ttruncated\"\xb4\x02\n" +
 	"\x1aEndpointInventoryPackageV1\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\"\n" +
@@ -1431,7 +1605,26 @@ const file_edge_v1_endpoint_inventory_proto_rawDesc = "" +
 	"\amanager\x18\x04 \x01(\tR\amanager\x12\x1c\n" +
 	"\tecosystem\x18\x05 \x01(\tR\tecosystem\x12\x12\n" +
 	"\x04purl\x18\x06 \x01(\tR\x04purl\x12\x12\n" +
-	"\x04cpes\x18\a \x03(\tR\x04cpes\"\xff\x01\n" +
+	"\x04cpes\x18\a \x03(\tR\x04cpes\x12\x14\n" +
+	"\x05paths\x18\b \x03(\tR\x05paths\x12N\n" +
+	"\x06origin\x18\t \x01(\v26.serviceradar.edge.v1.EndpointInventoryPackageOriginV1R\x06origin\"\xbc\x03\n" +
+	" EndpointInventoryPackageOriginV1\x12)\n" +
+	"\x10evidence_version\x18\x01 \x01(\x05R\x0fevidenceVersion\x12%\n" +
+	"\x0edeb_maintainer\x18\x02 \x01(\tR\rdebMaintainer\x12\x1d\n" +
+	"\n" +
+	"deb_origin\x18\x03 \x01(\tR\tdebOrigin\x12\x1d\n" +
+	"\n" +
+	"apt_source\x18\x04 \x01(\tR\taptSource\x12\x1d\n" +
+	"\n" +
+	"apt_origin\x18\x05 \x01(\tR\taptOrigin\x12\x1b\n" +
+	"\tapt_label\x18\x06 \x01(\tR\baptLabel\x12\x1d\n" +
+	"\n" +
+	"rpm_vendor\x18\a \x01(\tR\trpmVendor\x12!\n" +
+	"\frpm_packager\x18\b \x01(\tR\vrpmPackager\x12$\n" +
+	"\x0esigning_key_id\x18\t \x01(\tR\fsigningKeyId\x126\n" +
+	"\x17signing_key_fingerprint\x18\n" +
+	" \x01(\tR\x15signingKeyFingerprint\x12,\n" +
+	"\x12apk_repository_tag\x18\v \x01(\tR\x10apkRepositoryTag\"\xe5\x02\n" +
 	" EndpointInventoryPackageChangeV1\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\tR\aversion\x12\"\n" +
@@ -1440,7 +1633,10 @@ const file_edge_v1_endpoint_inventory_proto_rawDesc = "" +
 	"\tecosystem\x18\x05 \x01(\tR\tecosystem\x12\x12\n" +
 	"\x04purl\x18\x06 \x01(\tR\x04purl\x12\x12\n" +
 	"\x04cpes\x18\a \x03(\tR\x04cpes\x12)\n" +
-	"\x10previous_version\x18\b \x01(\tR\x0fpreviousVersion\"\xb3\x03\n" +
+	"\x10previous_version\x18\b \x01(\tR\x0fpreviousVersion\x12\x14\n" +
+	"\x05paths\x18\t \x03(\tR\x05paths\x12N\n" +
+	"\x06origin\x18\n" +
+	" \x01(\v26.serviceradar.edge.v1.EndpointInventoryPackageOriginV1R\x06origin\"\xb3\x03\n" +
 	"\"EndpointInventoryPackageSetDeltaV1\x12\x16\n" +
 	"\x06schema\x18\x01 \x01(\tR\x06schema\x121\n" +
 	"\x15base_package_set_hash\x18\x02 \x01(\tR\x12basePackageSetHash\x125\n" +
@@ -1500,7 +1696,7 @@ const file_edge_v1_endpoint_inventory_proto_rawDesc = "" +
 	" EndpointInventoryCycloneDXToolV1\x12\x16\n" +
 	"\x06vendor\x18\x01 \x01(\tR\x06vendor\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x18\n" +
-	"\aversion\x18\x03 \x01(\tR\aversion\"\x81\x02\n" +
+	"\aversion\x18\x03 \x01(\tR\aversion\"\xb4\x02\n" +
 	"%EndpointInventoryCycloneDXComponentV1\x12\x12\n" +
 	"\x04type\x18\x01 \x01(\tR\x04type\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x18\n" +
@@ -1510,7 +1706,8 @@ const file_edge_v1_endpoint_inventory_proto_rawDesc = "" +
 	"\x03cpe\x18\x06 \x01(\tR\x03cpe\x12Z\n" +
 	"\n" +
 	"properties\x18\a \x03(\v2:.serviceradar.edge.v1.EndpointInventoryCycloneDXPropertyV1R\n" +
-	"properties\"P\n" +
+	"properties\x121\n" +
+	"\x14occurrence_locations\x18\b \x03(\tR\x13occurrenceLocations\"P\n" +
 	"$EndpointInventoryCycloneDXPropertyV1\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05valueB9Z7github.com/carverauto/serviceradar/proto/edge/v1;edgev1b\x06proto3"
@@ -1527,48 +1724,51 @@ func file_edge_v1_endpoint_inventory_proto_rawDescGZIP() []byte {
 	return file_edge_v1_endpoint_inventory_proto_rawDescData
 }
 
-var file_edge_v1_endpoint_inventory_proto_msgTypes = make([]protoimpl.MessageInfo, 15)
+var file_edge_v1_endpoint_inventory_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
 var file_edge_v1_endpoint_inventory_proto_goTypes = []any{
 	(*EndpointInventoryScanPayloadV1)(nil),                 // 0: serviceradar.edge.v1.EndpointInventoryScanPayloadV1
 	(*EndpointInventoryOSInfoV1)(nil),                      // 1: serviceradar.edge.v1.EndpointInventoryOSInfoV1
 	(*EndpointInventorySourceSummaryV1)(nil),               // 2: serviceradar.edge.v1.EndpointInventorySourceSummaryV1
 	(*EndpointInventoryPackageV1)(nil),                     // 3: serviceradar.edge.v1.EndpointInventoryPackageV1
-	(*EndpointInventoryPackageChangeV1)(nil),               // 4: serviceradar.edge.v1.EndpointInventoryPackageChangeV1
-	(*EndpointInventoryPackageSetDeltaV1)(nil),             // 5: serviceradar.edge.v1.EndpointInventoryPackageSetDeltaV1
-	(*EndpointInventoryStandingQuestionResultCountV1)(nil), // 6: serviceradar.edge.v1.EndpointInventoryStandingQuestionResultCountV1
-	(*EndpointInventoryFreshnessVerdictV1)(nil),            // 7: serviceradar.edge.v1.EndpointInventoryFreshnessVerdictV1
-	(*EndpointInventoryCycloneDXBOMV1)(nil),                // 8: serviceradar.edge.v1.EndpointInventoryCycloneDXBOMV1
-	(*EndpointInventoryCycloneDXMetadataV1)(nil),           // 9: serviceradar.edge.v1.EndpointInventoryCycloneDXMetadataV1
-	(*EndpointInventoryCycloneDXToolV1)(nil),               // 10: serviceradar.edge.v1.EndpointInventoryCycloneDXToolV1
-	(*EndpointInventoryCycloneDXComponentV1)(nil),          // 11: serviceradar.edge.v1.EndpointInventoryCycloneDXComponentV1
-	(*EndpointInventoryCycloneDXPropertyV1)(nil),           // 12: serviceradar.edge.v1.EndpointInventoryCycloneDXPropertyV1
-	nil, // 13: serviceradar.edge.v1.EndpointInventoryStandingQuestionResultCountV1.LabelsEntry
-	nil, // 14: serviceradar.edge.v1.EndpointInventoryStandingQuestionResultCountV1.MetadataEntry
+	(*EndpointInventoryPackageOriginV1)(nil),               // 4: serviceradar.edge.v1.EndpointInventoryPackageOriginV1
+	(*EndpointInventoryPackageChangeV1)(nil),               // 5: serviceradar.edge.v1.EndpointInventoryPackageChangeV1
+	(*EndpointInventoryPackageSetDeltaV1)(nil),             // 6: serviceradar.edge.v1.EndpointInventoryPackageSetDeltaV1
+	(*EndpointInventoryStandingQuestionResultCountV1)(nil), // 7: serviceradar.edge.v1.EndpointInventoryStandingQuestionResultCountV1
+	(*EndpointInventoryFreshnessVerdictV1)(nil),            // 8: serviceradar.edge.v1.EndpointInventoryFreshnessVerdictV1
+	(*EndpointInventoryCycloneDXBOMV1)(nil),                // 9: serviceradar.edge.v1.EndpointInventoryCycloneDXBOMV1
+	(*EndpointInventoryCycloneDXMetadataV1)(nil),           // 10: serviceradar.edge.v1.EndpointInventoryCycloneDXMetadataV1
+	(*EndpointInventoryCycloneDXToolV1)(nil),               // 11: serviceradar.edge.v1.EndpointInventoryCycloneDXToolV1
+	(*EndpointInventoryCycloneDXComponentV1)(nil),          // 12: serviceradar.edge.v1.EndpointInventoryCycloneDXComponentV1
+	(*EndpointInventoryCycloneDXPropertyV1)(nil),           // 13: serviceradar.edge.v1.EndpointInventoryCycloneDXPropertyV1
+	nil, // 14: serviceradar.edge.v1.EndpointInventoryStandingQuestionResultCountV1.LabelsEntry
+	nil, // 15: serviceradar.edge.v1.EndpointInventoryStandingQuestionResultCountV1.MetadataEntry
 }
 var file_edge_v1_endpoint_inventory_proto_depIdxs = []int32{
 	1,  // 0: serviceradar.edge.v1.EndpointInventoryScanPayloadV1.os:type_name -> serviceradar.edge.v1.EndpointInventoryOSInfoV1
 	2,  // 1: serviceradar.edge.v1.EndpointInventoryScanPayloadV1.diagnostics:type_name -> serviceradar.edge.v1.EndpointInventorySourceSummaryV1
-	6,  // 2: serviceradar.edge.v1.EndpointInventoryScanPayloadV1.standing_question_result_counts:type_name -> serviceradar.edge.v1.EndpointInventoryStandingQuestionResultCountV1
-	8,  // 3: serviceradar.edge.v1.EndpointInventoryScanPayloadV1.sbom:type_name -> serviceradar.edge.v1.EndpointInventoryCycloneDXBOMV1
-	5,  // 4: serviceradar.edge.v1.EndpointInventoryScanPayloadV1.package_delta:type_name -> serviceradar.edge.v1.EndpointInventoryPackageSetDeltaV1
-	3,  // 5: serviceradar.edge.v1.EndpointInventoryPackageSetDeltaV1.added:type_name -> serviceradar.edge.v1.EndpointInventoryPackageV1
-	3,  // 6: serviceradar.edge.v1.EndpointInventoryPackageSetDeltaV1.removed:type_name -> serviceradar.edge.v1.EndpointInventoryPackageV1
-	4,  // 7: serviceradar.edge.v1.EndpointInventoryPackageSetDeltaV1.changed:type_name -> serviceradar.edge.v1.EndpointInventoryPackageChangeV1
-	7,  // 8: serviceradar.edge.v1.EndpointInventoryStandingQuestionResultCountV1.freshness:type_name -> serviceradar.edge.v1.EndpointInventoryFreshnessVerdictV1
-	13, // 9: serviceradar.edge.v1.EndpointInventoryStandingQuestionResultCountV1.labels:type_name -> serviceradar.edge.v1.EndpointInventoryStandingQuestionResultCountV1.LabelsEntry
-	14, // 10: serviceradar.edge.v1.EndpointInventoryStandingQuestionResultCountV1.metadata:type_name -> serviceradar.edge.v1.EndpointInventoryStandingQuestionResultCountV1.MetadataEntry
-	9,  // 11: serviceradar.edge.v1.EndpointInventoryCycloneDXBOMV1.metadata:type_name -> serviceradar.edge.v1.EndpointInventoryCycloneDXMetadataV1
-	11, // 12: serviceradar.edge.v1.EndpointInventoryCycloneDXBOMV1.components:type_name -> serviceradar.edge.v1.EndpointInventoryCycloneDXComponentV1
-	12, // 13: serviceradar.edge.v1.EndpointInventoryCycloneDXBOMV1.properties:type_name -> serviceradar.edge.v1.EndpointInventoryCycloneDXPropertyV1
-	10, // 14: serviceradar.edge.v1.EndpointInventoryCycloneDXMetadataV1.tools:type_name -> serviceradar.edge.v1.EndpointInventoryCycloneDXToolV1
-	11, // 15: serviceradar.edge.v1.EndpointInventoryCycloneDXMetadataV1.component:type_name -> serviceradar.edge.v1.EndpointInventoryCycloneDXComponentV1
-	12, // 16: serviceradar.edge.v1.EndpointInventoryCycloneDXMetadataV1.properties:type_name -> serviceradar.edge.v1.EndpointInventoryCycloneDXPropertyV1
-	12, // 17: serviceradar.edge.v1.EndpointInventoryCycloneDXComponentV1.properties:type_name -> serviceradar.edge.v1.EndpointInventoryCycloneDXPropertyV1
-	18, // [18:18] is the sub-list for method output_type
-	18, // [18:18] is the sub-list for method input_type
-	18, // [18:18] is the sub-list for extension type_name
-	18, // [18:18] is the sub-list for extension extendee
-	0,  // [0:18] is the sub-list for field type_name
+	7,  // 2: serviceradar.edge.v1.EndpointInventoryScanPayloadV1.standing_question_result_counts:type_name -> serviceradar.edge.v1.EndpointInventoryStandingQuestionResultCountV1
+	9,  // 3: serviceradar.edge.v1.EndpointInventoryScanPayloadV1.sbom:type_name -> serviceradar.edge.v1.EndpointInventoryCycloneDXBOMV1
+	6,  // 4: serviceradar.edge.v1.EndpointInventoryScanPayloadV1.package_delta:type_name -> serviceradar.edge.v1.EndpointInventoryPackageSetDeltaV1
+	4,  // 5: serviceradar.edge.v1.EndpointInventoryPackageV1.origin:type_name -> serviceradar.edge.v1.EndpointInventoryPackageOriginV1
+	4,  // 6: serviceradar.edge.v1.EndpointInventoryPackageChangeV1.origin:type_name -> serviceradar.edge.v1.EndpointInventoryPackageOriginV1
+	3,  // 7: serviceradar.edge.v1.EndpointInventoryPackageSetDeltaV1.added:type_name -> serviceradar.edge.v1.EndpointInventoryPackageV1
+	3,  // 8: serviceradar.edge.v1.EndpointInventoryPackageSetDeltaV1.removed:type_name -> serviceradar.edge.v1.EndpointInventoryPackageV1
+	5,  // 9: serviceradar.edge.v1.EndpointInventoryPackageSetDeltaV1.changed:type_name -> serviceradar.edge.v1.EndpointInventoryPackageChangeV1
+	8,  // 10: serviceradar.edge.v1.EndpointInventoryStandingQuestionResultCountV1.freshness:type_name -> serviceradar.edge.v1.EndpointInventoryFreshnessVerdictV1
+	14, // 11: serviceradar.edge.v1.EndpointInventoryStandingQuestionResultCountV1.labels:type_name -> serviceradar.edge.v1.EndpointInventoryStandingQuestionResultCountV1.LabelsEntry
+	15, // 12: serviceradar.edge.v1.EndpointInventoryStandingQuestionResultCountV1.metadata:type_name -> serviceradar.edge.v1.EndpointInventoryStandingQuestionResultCountV1.MetadataEntry
+	10, // 13: serviceradar.edge.v1.EndpointInventoryCycloneDXBOMV1.metadata:type_name -> serviceradar.edge.v1.EndpointInventoryCycloneDXMetadataV1
+	12, // 14: serviceradar.edge.v1.EndpointInventoryCycloneDXBOMV1.components:type_name -> serviceradar.edge.v1.EndpointInventoryCycloneDXComponentV1
+	13, // 15: serviceradar.edge.v1.EndpointInventoryCycloneDXBOMV1.properties:type_name -> serviceradar.edge.v1.EndpointInventoryCycloneDXPropertyV1
+	11, // 16: serviceradar.edge.v1.EndpointInventoryCycloneDXMetadataV1.tools:type_name -> serviceradar.edge.v1.EndpointInventoryCycloneDXToolV1
+	12, // 17: serviceradar.edge.v1.EndpointInventoryCycloneDXMetadataV1.component:type_name -> serviceradar.edge.v1.EndpointInventoryCycloneDXComponentV1
+	13, // 18: serviceradar.edge.v1.EndpointInventoryCycloneDXMetadataV1.properties:type_name -> serviceradar.edge.v1.EndpointInventoryCycloneDXPropertyV1
+	13, // 19: serviceradar.edge.v1.EndpointInventoryCycloneDXComponentV1.properties:type_name -> serviceradar.edge.v1.EndpointInventoryCycloneDXPropertyV1
+	20, // [20:20] is the sub-list for method output_type
+	20, // [20:20] is the sub-list for method input_type
+	20, // [20:20] is the sub-list for extension type_name
+	20, // [20:20] is the sub-list for extension extendee
+	0,  // [0:20] is the sub-list for field type_name
 }
 
 func init() { file_edge_v1_endpoint_inventory_proto_init() }
@@ -1582,7 +1782,7 @@ func file_edge_v1_endpoint_inventory_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_edge_v1_endpoint_inventory_proto_rawDesc), len(file_edge_v1_endpoint_inventory_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   15,
+			NumMessages:   16,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

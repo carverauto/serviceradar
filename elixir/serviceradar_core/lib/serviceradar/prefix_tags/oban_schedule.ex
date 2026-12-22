@@ -6,10 +6,9 @@ defmodule ServiceRadar.PrefixTags.ObanSchedule do
 
   import Ecto.Query, only: [from: 2]
 
+  alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.Repo
   alias ServiceRadar.SweepJobs.ObanSupport
-
-  @successor_unique [period: :infinity, states: [:available, :scheduled, :retryable]]
 
   @doc "Insert the worker job if none is already incomplete."
   @spec ensure_scheduled(module()) ::
@@ -29,10 +28,7 @@ defmodule ServiceRadar.PrefixTags.ObanSchedule do
   @doc "Schedule a unique successor job after `seconds`."
   @spec schedule_next(module(), pos_integer()) :: :ok
   def schedule_next(worker_mod, seconds) when is_atom(worker_mod) and is_integer(seconds) do
-    _ =
-      %{}
-      |> worker_mod.new(schedule_in: max(seconds, 60), unique: @successor_unique)
-      |> ObanSupport.safe_insert()
+    _ = SelfScheduling.insert_successor(worker_mod, %{}, max(seconds, 60))
 
     :ok
   end

@@ -9,23 +9,23 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   alias ServiceRadar.Monitoring.Alert
   alias ServiceRadar.Observability.StatefulAlertRule
   alias ServiceRadarWebNG.Observability.SignalDisplay
+  alias ServiceRadarWebNG.SRQL.ResourceContext.Reference
   alias ServiceRadarWebNGWeb.AnomalySeriesKey
-  alias ServiceRadarWebNGWeb.Dashboard.Engine
-  alias ServiceRadarWebNGWeb.Dashboard.Plugins.Table, as: TablePlugin
-  alias ServiceRadarWebNGWeb.EventLive.AnomalyMetricQueries
+  alias ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents
+  alias ServiceRadarWebNGWeb.Observability.AnomalyChart
+  alias ServiceRadarWebNGWeb.Observability.AnomalyMetricQueries
   alias ServiceRadarWebNGWeb.Observability.DetailStreamComponents
   alias ServiceRadarWebNGWeb.Observability.EventDeviceReference
+  alias ServiceRadarWebNGWeb.Observability.ResourceDetail
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
 
   require Ash.Query
-  require Logger
 
   # Side stream only — must not drive the main Observability events list limit.
   @stream_page_size 10
   # Matches Observability events tab / SRQL bar defaults when running a query from detail.
   @srql_default_limit 20
-  @anomaly_chart_side_seconds 2 * 60 * 60
 
   @impl true
   def mount(_params, _session, socket) do
@@ -34,6 +34,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
      |> assign(:page_title, "Event Details")
      |> assign(:event_id, nil)
      |> assign(:event, nil)
+     |> assign(:resource_context, nil)
      |> assign(:signal_display, nil)
      |> assign(:device_ref, nil)
      |> assign(:related, %{log_id: nil, alert: nil, triggering_event_id: nil})
@@ -51,35 +52,46 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
      |> assign(:stream_page_size, @stream_page_size)
      |> assign(:show_raw_json, false)
      |> assign(:anomaly_context, nil)
-     |> assign(:anomaly_metric_panels, [])
-     |> assign(:anomaly_metrics_loading, false)
-     |> assign(:anomaly_metrics_error, nil)
      |> assign(:limit, @srql_default_limit)
      |> SRQLPage.init("events", default_limit: @srql_default_limit)}
   end
 
   @impl true
   def handle_params(%{"event_id" => event_id}, uri, socket) do
-    {event, error} = load_event(event_id, socket.assigns.current_scope)
-    stream_query = stream_query_for_event(event)
+    if connected?(socket), do: show_detail(event_id, uri, socket), else: {:noreply, socket}
+  end
+
+  defp show_detail(event_id, uri, socket) do
     detail_query = detail_query_for_event(event_id)
+
+    {result, context} =
+      ResourceDetail.read(
+        "events",
+        detail_query <> " limit:1",
+        socket.assigns.current_scope,
+        &srql_module().query(&1, &2)
+      )
+
+    {event, error} = load_event(result)
+    stream_query = stream_query_for_event(event)
 
     {stream, next_cursor, prev_cursor} =
       load_stream_page(stream_query, event, event_id, nil, socket.assigns.current_scope)
 
-    related = build_related(event, socket.assigns.current_scope)
+    related = build_related(event, socket.assigns.current_scope, context)
 
-    device_lookup_scope =
-      if connected?(socket), do: socket.assigns.current_scope
+    device_lookup_scope = if ResourceDetail.inventory?(socket.assigns.current_scope), do: socket.assigns.current_scope
 
     signal_display = build_signal_display(event, device_lookup_scope)
-    device_ref = build_device_ref(event, socket.assigns.current_scope)
-    anomaly_context = build_anomaly_context(event, device_ref)
+    device_ref = if is_nil(context) && device_lookup_scope, do: legacy_ref(event, device_lookup_scope)
+    affected_ref = if device_ref && is_nil(device_ref.guest), do: device_ref
+    anomaly_context = event |> build_anomaly_context(affected_ref) |> resolve_metric_host(device_lookup_scope)
 
     socket =
       socket
       |> assign(:event_id, event_id)
       |> assign(:event, event)
+      |> assign(:resource_context, context)
       |> assign(:signal_display, signal_display)
       |> assign(:device_ref, device_ref)
       |> assign(:related, related)
@@ -93,51 +105,10 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
       |> assign(:stream_severity, "all")
       |> assign(:show_raw_json, false)
       |> assign(:anomaly_context, anomaly_context)
-      |> assign(:anomaly_metric_panels, [])
-      |> assign(:anomaly_metrics_loading, false)
-      |> assign(:anomaly_metrics_error, nil)
       |> assign(:page_title, page_title_for(event, event_id))
       |> prefill_srql_bar(detail_query, uri, event_id)
 
-    socket =
-      if connected?(socket) and anomaly_metrics_loadable?(anomaly_context) do
-        scope = socket.assigns.current_scope
-
-        socket
-        |> assign(:anomaly_metrics_loading, true)
-        |> start_async(:anomaly_metrics, fn ->
-          load_anomaly_metric_panels(anomaly_context, event, scope)
-        end)
-      else
-        socket
-      end
-
-    {:noreply, socket}
-  end
-
-  @impl true
-  def handle_async(:anomaly_metrics, {:ok, {:ok, panels}}, socket) do
-    {:noreply,
-     socket
-     |> assign(:anomaly_metrics_loading, false)
-     |> assign(:anomaly_metric_panels, panels)
-     |> assign(:anomaly_metrics_error, nil)}
-  end
-
-  def handle_async(:anomaly_metrics, {:ok, {:error, reason}}, socket) do
-    {:noreply,
-     socket
-     |> assign(:anomaly_metrics_loading, false)
-     |> assign(:anomaly_metric_panels, [])
-     |> assign(:anomaly_metrics_error, reason)}
-  end
-
-  def handle_async(:anomaly_metrics, {:exit, reason}, socket) do
-    {:noreply,
-     socket
-     |> assign(:anomaly_metrics_loading, false)
-     |> assign(:anomaly_metric_panels, [])
-     |> assign(:anomaly_metrics_error, "Failed to load metric context: #{inspect(reason)}")}
+    {:noreply, AnomalyChart.assign_chart(socket, anomaly_context, srql_module())}
   end
 
   @impl true
@@ -356,6 +327,11 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
             <div class="min-h-0 min-w-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto px-3 py-5 sm:px-5">
               <.event_message_hero event={@event} />
+              <ResourceDetail.panel
+                :if={@resource_context}
+                context={@resource_context}
+                timezone={@current_scope.user.timezone}
+              />
               <.event_context_panel event={@event} timezone={@current_scope.user.timezone} />
               <.affected_device
                 :if={is_map(@device_ref)}
@@ -372,9 +348,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
                 :if={anomaly_finding?(@event)}
                 event={@event}
                 anomaly_context={@anomaly_context}
-                metric_panels={@anomaly_metric_panels}
-                metrics_loading={@anomaly_metrics_loading}
-                metrics_error={@anomaly_metrics_error}
+                measurement={@measurement}
                 timezone={@current_scope.user.timezone}
               />
               <.capacity_forecast_summary
@@ -404,10 +378,8 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   # -- data loading -----------------------------------------------------------
 
-  defp load_event(event_id, scope) do
-    query = detail_query_for_event(event_id) <> " limit:1"
-
-    case srql_module().query(query, %{scope: scope}) do
+  defp load_event(result) do
+    case result do
       {:ok, %{"results" => [event | _]}} when is_map(event) ->
         {event, nil}
 
@@ -1111,6 +1083,34 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   attr(:device_ref, :map, required: true)
   attr(:anomaly_context, :map, default: nil)
 
+  defp affected_device(%{device_ref: %{guest: guest}} = assigns) when is_binary(guest) do
+    assigns = assign(assigns, :label, device_ref_label(assigns.device_ref))
+
+    ~H"""
+    <div
+      id="event-collection-target"
+      class="overflow-hidden rounded-sr-surface border border-sr-line shadow-sr-surface"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-5">
+        <div class="min-w-0">
+          <span class="font-sans text-xs font-medium uppercase tracking-wide text-sr-muted block mb-1">
+            Collection target
+          </span>
+          <div class="text-sm font-medium text-sr-ink truncate">{@label}</div>
+          <div class="mt-0.5 text-xs font-mono text-sr-muted break-all">{@device_ref.uid}</div>
+          <div class="mt-0.5 text-xs text-sr-muted">
+            Reported for guest <span class="font-mono">{@device_ref.guest}</span>.
+            The affected guest is not verified in current inventory.
+          </div>
+        </div>
+        <.ui_button navigate={~p"/devices/#{@device_ref.uid}"} variant="outline" size="sm">
+          View collection target →
+        </.ui_button>
+      </div>
+    </div>
+    """
+  end
+
   defp affected_device(assigns) do
     ctx = assigns.anomaly_context || %{}
     device_href = Map.get(ctx, :device_href) || ~p"/devices/#{assigns.device_ref.uid}"
@@ -1134,9 +1134,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
             Affected device
           </span>
           <div class="text-sm font-medium text-sr-ink truncate">{@label}</div>
-          <div :if={@device_ref.guest} class="mt-0.5 text-xs font-mono text-sr-muted">
-            Guest {@device_ref.guest}
-          </div>
           <div class="mt-0.5 text-xs font-mono text-sr-muted break-all">
             {@device_ref.uid}
           </div>
@@ -1166,13 +1163,18 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   defp device_ref_label(%{hostname: hostname}) when is_binary(hostname) and hostname != "", do: hostname
 
-  defp device_ref_label(%{guest: guest}) when is_binary(guest) and guest != "", do: "Proxmox guest #{guest}"
-
   defp device_ref_label(%{uid: uid}), do: uid
 
-  defp build_device_ref(event, scope) when is_map(event), do: EventDeviceReference.resolve(event, scope)
+  defp legacy_ref(event, scope) when is_map(event) do
+    case {Reference.extract("events", event), EventDeviceReference.resolve(event, scope)} do
+      {{:guest, {target, _, _}, :plugin}, %{uid: target, guest: guest} = ref} when is_binary(guest) -> ref
+      {{:device, uid}, %{uid: uid} = ref} -> %{ref | guest: nil}
+      {{:unresolved, "missing_reference"}, %{} = ref} -> %{ref | guest: nil}
+      _ -> nil
+    end
+  end
 
-  defp build_device_ref(_event, _scope), do: nil
+  defp legacy_ref(_event, _scope), do: nil
 
   # -- anomaly context / metric panels -----------------------------------------
 
@@ -1209,7 +1211,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
         )
 
       if_index =
-        parse_if_index(
+        AnomalyMetricQueries.parse_if_index(
           first_present([
             map_value(finding, "if_index"),
             map_value(dimensions, "if_index"),
@@ -1239,15 +1241,17 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
             map_value(dimensions, "metric_class"),
             nested_value(event, ["metadata", "service_radar", "metric_class"]),
             nested_value(event, ["metadata", "security_signal", "metric_class"]),
-            anomaly_metric_class(decoded)
+            AnomalyMetricQueries.anomaly_metric_class(decoded)
           ])
         )
 
       interface_label = anomaly_interface_label(decoded, finding, dimensions, if_index)
-      snmp? = snmp_like_anomaly?(metric_class, metric_name, if_index, series_key, interface_label)
+      snmp? = AnomalyMetricQueries.snmp_like_anomaly?(metric_class, metric_name, if_index, series_key, interface_label)
       event_time = event_time_from_event(event)
 
       base = %{
+        tags: Map.merge(nested_map(event, ["unmapped", "source_identity", "tags"]), AnomalySeriesKey.tags(decoded)),
+        reporting_agent: nested_value(event, ["unmapped", "source_identity", "agent_id"]),
         device_uid: device_uid,
         if_index: if_index,
         metric_name: metric_name,
@@ -1259,7 +1263,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
         device_href: nil,
         interfaces_href: nil,
         snmp_metrics_href: nil,
-        chart_focus: anomaly_chart_focus(event, finding, series_key, metric_name, event_time)
+        severity: event["severity"] || event["severity_id"]
       }
 
       if is_binary(device_uid) and device_uid != "" do
@@ -1280,6 +1284,26 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   defp build_anomaly_context(_event, _device_ref), do: nil
 
+  defp resolve_metric_host(%{device_uid: host, snmp?: false} = ctx, scope) when is_binary(host) and not is_nil(scope) do
+    case AnomalyMetricQueries.resolve_device(srql_module(), ctx, scope) do
+      %{device_uid: nil} ->
+        %{ctx | device_uid: nil, device_href: nil, interfaces_href: nil}
+
+      %{device_uid: uid} ->
+        %{
+          ctx
+          | device_uid: uid,
+            device_href: ~p"/devices/#{uid}",
+            interfaces_href: if(is_integer(ctx.if_index), do: ~p"/devices/#{uid}?tab=interfaces")
+        }
+    end
+  end
+
+  defp resolve_metric_host(%{device_uid: host, snmp?: false} = ctx, nil) when is_binary(host),
+    do: %{ctx | device_href: nil, interfaces_href: nil}
+
+  defp resolve_metric_host(ctx, _scope), do: ctx
+
   defp anomaly_dimensions(event, finding) when is_map(event) do
     event
     |> nested_map(["metadata", "finding_info", "dimensions"])
@@ -1288,224 +1312,23 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
     end)
   end
 
-  # Load charts when we have enough identity to query collected metrics.
-  defp anomaly_metrics_loadable?(%{device_uid: device_uid, if_index: if_index, snmp?: true})
-       when is_binary(device_uid) and device_uid != "" and is_integer(if_index) and if_index > 0 do
-    true
+  defp recent_average(finding) do
+    Enum.find_value(List.wrap(finding["signals"]), fn
+      %{"name" => "rolling", "ready" => true, "mean" => mean} when is_number(mean) -> mean
+      _ -> nil
+    end)
   end
 
-  defp anomaly_metrics_loadable?(%{device_uid: device_uid, metric_name: metric_name})
-       when is_binary(device_uid) and device_uid != "" and is_binary(metric_name) and metric_name != "" do
-    true
-  end
-
-  defp anomaly_metrics_loadable?(_), do: false
-
-  defp load_anomaly_metric_panels(ctx, event, scope) when is_map(ctx) do
-    queries = anomaly_metric_queries(ctx, event)
-
-    if queries == [] do
-      {:ok, []}
-    else
-      case try_anomaly_metric_queries(queries, scope, ctx) do
-        {:ok, panels} ->
-          {:ok, panels}
-
-        {:error, reason} ->
-          {:error, reason}
-      end
-    end
-  rescue
-    error ->
-      Logger.warning("anomaly metric panel load crashed: #{Exception.message(error)}")
-      {:error, Exception.message(error)}
-  end
-
-  defp try_anomaly_metric_queries(queries, scope, ctx) do
-    result =
-      Enum.reduce_while(queries, %{panels: [], last_error: nil}, fn query, acc ->
-        case query_anomaly_metric_panels(query, scope, ctx) do
-          {:ok, panels} when is_list(panels) and panels != [] ->
-            {:halt, %{panels: Enum.take(panels, 2), last_error: nil}}
-
-          {:ok, []} ->
-            {:cont, acc}
-
-          {:error, reason} ->
-            Logger.debug("anomaly metric query failed: #{inspect(reason)} query=#{query}")
-            {:cont, %{acc | last_error: format_error(reason)}}
-        end
-      end)
-
-    cond do
-      result.panels != [] -> {:ok, result.panels}
-      is_binary(result.last_error) -> {:error, result.last_error}
-      true -> {:ok, []}
-    end
-  end
-
-  defp query_anomaly_metric_panels(query, scope, ctx) when is_binary(query) do
-    case srql_module().query(query, %{scope: scope}) do
-      {:ok, %{"results" => results} = response} when is_list(results) and results != [] ->
-        panels =
-          response
-          |> Engine.build_panels()
-          |> Enum.reject(&(&1.plugin == TablePlugin))
-          |> Enum.map(&decorate_anomaly_metric_panel(&1, ctx))
-
-        if panels == [] do
-          # Still useful: force a timeseries attempt if Engine only built a table.
-          case Engine.build_panels(response) do
-            [panel | _] -> {:ok, [decorate_anomaly_metric_panel(panel, ctx)]}
-            _ -> {:ok, []}
-          end
-        else
-          {:ok, panels}
-        end
-
-      {:ok, %{"results" => []}} ->
-        {:ok, []}
-
-      {:ok, _other} ->
-        {:ok, []}
-
-      {:error, reason} ->
-        {:error, reason}
-
-      other ->
-        {:error, "Unexpected metric response: #{inspect(other)}"}
-    end
-  end
-
-  defp decorate_anomaly_metric_panel(panel, ctx) when is_map(panel) do
-    title =
-      cond do
-        is_binary(Map.get(ctx, :metric_name)) and is_integer(Map.get(ctx, :if_index)) ->
-          "#{ctx.metric_name} · ifIndex #{ctx.if_index}"
-
-        is_binary(Map.get(ctx, :metric_name)) ->
-          ctx.metric_name
-
-        is_integer(Map.get(ctx, :if_index)) ->
-          "Interface ifIndex #{ctx.if_index}"
-
-        true ->
-          Map.get(panel, :title) || "Metric series"
+  defp event_value(value, ctx) do
+    unit =
+      case AnomalyMetricQueries.measurement_unit(ctx, nil) do
+        {:bytes_per_sec, _} -> "B/s"
+        {:count_per_sec, _} -> if String.contains?(ctx.metric_name, ["Pkts", "packets"]), do: "packets/s", else: "/s"
+        {:hz, _} -> "Hz"
+        _ -> nil
       end
 
-    assigns =
-      panel.assigns
-      |> Map.put(:compact, true)
-      |> Map.put(:chart_mode, :combined)
-      # SRQL already applies agg:rate when used; leave points as-is for display.
-      |> Map.put(:rate_mode, :none)
-      |> maybe_put_interface_label(ctx)
-
-    %{panel | title: title, assigns: assigns}
-  end
-
-  defp maybe_put_interface_label(assigns, %{interface_label: label}) when is_binary(label) do
-    Map.put(assigns, :interface_label, label)
-  end
-
-  defp maybe_put_interface_label(assigns, _ctx), do: assigns
-
-  defp anomaly_metric_queries(ctx, event) do
-    device_uid = Map.get(ctx, :device_uid)
-    if_index = Map.get(ctx, :if_index)
-    metric_name = Map.get(ctx, :metric_name)
-    snmp? = Map.get(ctx, :snmp?, false)
-    absolute = anomaly_metric_time_range(ctx, event)
-
-    # Prefer a wide relative window first (reliable), then absolute event window.
-    time_windows = [absolute, "last_24h", "last_6h"] |> Enum.reject(&is_nil/1) |> Enum.uniq()
-
-    for_result =
-      for time_range <- time_windows,
-          query <-
-            AnomalyMetricQueries.variants(device_uid, if_index, metric_name, snmp?, time_range),
-          is_binary(query) do
-        query
-      end
-
-    Enum.uniq(for_result)
-  end
-
-  defp anomaly_panel_assigns(panel, chart_focus, timezone) when is_map(panel) do
-    assigns =
-      panel
-      |> Map.get(:assigns, %{})
-      |> Map.put(:compact, true)
-      |> Map.put(:timezone, timezone)
-
-    if is_map(chart_focus) do
-      Map.put(assigns, :chart_focus, chart_focus)
-    else
-      assigns
-    end
-  end
-
-  defp anomaly_metric_time_range(ctx, event) do
-    center = Map.get(ctx, :event_time) || event_time_from_event(event)
-
-    case center do
-      %DateTime{} = dt ->
-        start_dt = DateTime.shift(dt, second: -@anomaly_chart_side_seconds)
-        end_dt = DateTime.shift(dt, second: @anomaly_chart_side_seconds)
-        "[#{DateTime.to_iso8601(start_dt)},#{DateTime.to_iso8601(end_dt)}]"
-
-      _ ->
-        "last_24h"
-    end
-  end
-
-  defp anomaly_chart_focus(event, finding, series_key, metric_name, event_time) do
-    case event_time do
-      %DateTime{} = dt ->
-        %{
-          timestamp: dt,
-          label: metric_name || map_value(finding, "state") || "Anomaly event",
-          severity: Map.get(event, "severity") || Map.get(event, "severity_id"),
-          series: metric_name || series_key,
-          series_key: series_key,
-          metric_name: metric_name,
-          before_seconds: @anomaly_chart_side_seconds,
-          after_seconds: @anomaly_chart_side_seconds
-        }
-
-      _ ->
-        nil
-    end
-  end
-
-  defp snmp_like_anomaly?(metric_class, metric_name, if_index, series_key, interface_label) do
-    text =
-      [metric_class, metric_name, series_key, interface_label]
-      |> Enum.reject(&is_nil/1)
-      |> Enum.map_join(" ", &to_string/1)
-      |> String.downcase()
-
-    is_integer(if_index) or
-      String.contains?(text, "snmp") or
-      String.contains?(text, "interface") or
-      String.contains?(text, "if_") or
-      String.contains?(text, "ifhc") or
-      String.contains?(text, "ifinoctets") or
-      String.contains?(text, "ifoutoctets") or
-      String.contains?(text, "ifout") or
-      String.contains?(text, "ifin")
-  end
-
-  defp anomaly_metric_class(decoded) do
-    class = AnomalySeriesKey.component(decoded, "class")
-    family = AnomalySeriesKey.component(decoded, "family")
-
-    cond do
-      is_binary(class) and is_binary(family) -> "#{class}/#{family}"
-      is_binary(class) -> class
-      is_binary(family) -> family
-      true -> nil
-    end
+    AnomalyCapacityComponents.format_metric_value(value, %{"metric_name" => ctx.metric_name, "unit" => unit})
   end
 
   defp anomaly_interface_label(decoded, finding, dimensions, if_index) do
@@ -1514,6 +1337,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
         AnomalySeriesKey.tag(decoded, "label"),
         AnomalySeriesKey.tag(decoded, "if_name"),
         AnomalySeriesKey.tag(decoded, "interface_name"),
+        AnomalySeriesKey.tag(decoded, "interface"),
         map_value(finding, "interface_name"),
         map_value(finding, "if_name"),
         map_value(dimensions, "resource_label"),
@@ -1536,21 +1360,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
     end
   end
 
-  defp parse_if_index(value) when is_integer(value) and value > 0, do: value
-
-  defp parse_if_index(value) when is_float(value) and value > 0 do
-    trunc(value)
-  end
-
-  defp parse_if_index(value) when is_binary(value) do
-    case Integer.parse(String.trim(value)) do
-      {n, ""} when n > 0 -> n
-      _ -> nil
-    end
-  end
-
-  defp parse_if_index(_), do: nil
-
   defp first_present(values) when is_list(values) do
     Enum.find_value(values, fn
       nil -> nil
@@ -1567,13 +1376,11 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   attr(:event, :map, required: true)
   attr(:anomaly_context, :map, default: nil)
-  attr(:metric_panels, :list, default: [])
-  attr(:metrics_loading, :boolean, default: false)
-  attr(:metrics_error, :any, default: nil)
+  attr(:measurement, :any, required: true)
   attr(:timezone, :string, required: true)
 
   defp anomaly_detection_summary(assigns) do
-    finding = anomaly_detection_payload(assigns.event)
+    finding = Map.merge(nested_map(assigns.event, ["unmapped", "anomaly"]), anomaly_detection_payload(assigns.event))
     finding_info = nested_map(assigns.event, ["metadata", "finding_info"])
     series_key = map_value(finding, "series_key")
     ctx = assigns.anomaly_context || %{}
@@ -1585,7 +1392,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
       |> assign(:series_key, series_key)
       |> assign(:series_display, AnomalySeriesKey.display(series_key) || series_key)
       |> assign(:ctx, ctx)
-      |> assign(:chart_focus, Map.get(ctx, :chart_focus))
 
     ~H"""
     <div class="overflow-hidden rounded-sr-surface border border-amber-500/25 bg-amber-500/5 shadow-sr-surface">
@@ -1595,30 +1401,43 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
             Anomaly detection finding
           </span>
           <h2 class="text-base font-semibold leading-tight text-sr-ink sm:text-lg">
-            {map_value(@finding_info, "title") || Map.get(@event, "message") ||
-              "Anomalous metric behavior detected"}
+            {AnomalyCapacityComponents.plain_reason(
+              map_value(@finding_info, "title") || event_message(@event)
+            )}
           </h2>
         </div>
         <.severity_badge value={Map.get(@event, "severity")} />
       </div>
 
-      <div class="grid grid-cols-1 gap-4 p-4 sm:grid-cols-2 sm:p-5">
-        <.finding_fact label="Series" value={@series_display} title={@series_key} />
-        <.finding_fact
-          label="Metric"
-          value={Map.get(@ctx, :metric_name) || map_value(@finding, "metric_name")}
-          mono
-        />
-        <.finding_fact
-          label="Metric class"
-          value={map_value(@finding, "metric_class") || Map.get(@ctx, :metric_class)}
-        />
-        <.finding_fact label="Interface" value={Map.get(@ctx, :interface_label)} mono />
-        <.finding_fact label="State" value={map_value(@finding, "state")} />
-        <.finding_fact label="Score" value={map_value(@finding, "score")} mono />
-        <.finding_fact label="Reason" value={map_value(@finding, "reason")} />
-        <.finding_fact label="Finding UID" value={map_value(@finding_info, "uid")} mono />
-      </div>
+      <p :if={@ctx[:metric_name]} class="px-5 py-2 text-sm">
+        <strong>{AnomalyMetricQueries.measurement_name(@ctx)}</strong>
+        <span :if={is_number(@finding["sample_value"])}>
+          · At this check {event_value(@finding["sample_value"], @ctx)}
+          <span :if={is_number(recent_average(@finding))}>
+            · Recent average {event_value(recent_average(@finding), @ctx)}
+          </span>
+        </span>
+      </p>
+      <details class="px-5 py-2 text-sm">
+        <summary class="cursor-pointer">Technical details</summary>
+        <div class="grid grid-cols-1 gap-4 p-4 sm:grid-cols-2 sm:p-5">
+          <.finding_fact label="Series" value={@series_display} title={@series_key} />
+          <.finding_fact
+            label="Metric"
+            value={Map.get(@ctx, :metric_name) || map_value(@finding, "metric_name")}
+            mono
+          />
+          <.finding_fact
+            label="Metric class"
+            value={map_value(@finding, "metric_class") || Map.get(@ctx, :metric_class)}
+          />
+          <.finding_fact label="Interface" value={Map.get(@ctx, :interface_label)} mono />
+          <.finding_fact label="State" value={map_value(@finding, "state")} />
+          <.finding_fact label="Score" value={map_value(@finding, "score")} mono />
+          <.finding_fact label="Reason" value={map_value(@finding, "reason")} />
+          <.finding_fact label="Finding UID" value={map_value(@finding_info, "uid")} mono />
+        </div>
+      </details>
 
       <div
         :if={
@@ -1654,45 +1473,13 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
       </div>
 
       <div class="border-t border-amber-500/15 px-4 py-4 sm:px-5">
-        <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <div class="text-xs font-semibold uppercase tracking-wide text-sr-muted">
-              Metric context
-            </div>
-            <p class="mt-0.5 text-xs text-sr-muted">
-              Vertical marker is this event time. Chart is scoped to the series (±2h).
-            </p>
-          </div>
-          <span :if={@metrics_loading} class="text-xs text-sr-muted">Loading metrics…</span>
-        </div>
-
-        <div
-          :if={is_binary(@metrics_error)}
-          class="rounded-lg border border-warning/30 bg-warning/10 p-3 text-xs text-warning"
-        >
-          {@metrics_error}
-        </div>
-
-        <div
-          :if={not @metrics_loading and @metric_panels == [] and is_nil(@metrics_error)}
-          class="rounded-lg border border-sr-line/70 bg-sr-surface/50 p-4 text-sm text-sr-muted"
-        >
-          No metric series loaded for this finding yet.
-          <span :if={Map.get(@ctx, :snmp_metrics_href)}>
-            Use the SNMP metrics link above to open the full series.
-          </span>
-        </div>
-
-        <div :if={@metric_panels != []} class="space-y-3">
-          <%= for {panel, idx} <- Enum.with_index(@metric_panels) do %>
-            <.live_component
-              module={panel.plugin}
-              id={"event-anomaly-metric-#{idx}"}
-              title={Map.get(panel, :title) || "Metric series"}
-              panel_assigns={anomaly_panel_assigns(panel, @chart_focus, @timezone)}
-            />
-          <% end %>
-        </div>
+        <AnomalyChart.chart
+          :if={@measurement}
+          measurement={@measurement}
+          ctx={@ctx}
+          timezone={@timezone}
+          source={:event}
+        />
       </div>
     </div>
     """
@@ -2239,7 +2026,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   defp event_message(event) when is_map(event) do
     case Map.get(event, "short_message") || Map.get(event, "message") do
-      v when is_binary(v) -> v
+      v when is_binary(v) -> AnomalyCapacityComponents.plain_reason(v)
       _ -> ""
     end
   end
@@ -3331,12 +3118,12 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   defp parse_group_by(_value), do: []
 
-  defp build_related(nil, _scope), do: %{log_id: nil, alert: nil, triggering_event_id: nil}
+  defp build_related(nil, _scope, _context), do: %{log_id: nil, alert: nil, triggering_event_id: nil}
 
-  defp build_related(event, scope) when is_map(event) do
+  defp build_related(event, scope, context) when is_map(event) do
     %{
       log_id: event |> log_id_from_event() |> existing_log_id(scope),
-      alert: fetch_alert(event, scope),
+      alert: if(is_nil(context), do: fetch_alert(event, scope)),
       triggering_event_id: triggering_event_id(event)
     }
   end

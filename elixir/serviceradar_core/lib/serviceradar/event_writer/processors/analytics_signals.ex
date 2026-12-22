@@ -2950,7 +2950,11 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
     existing = if is_map(payload["finding_info"]), do: payload["finding_info"], else: %{}
     series_key = anomaly_detection_series_key(payload, device_uid)
     metric_class = get_in(payload, ["anomaly", "metric_class"])
-    uid = anomaly_detection_finding_uid(device_uid, series_key, metric_class)
+
+    detector =
+      AnomalyEpisodeRegistry.episode_detector(payload, payload["anomaly"] || %{}, %{}, %{})
+
+    uid = anomaly_detection_finding_uid(device_uid, series_key, metric_class, detector)
 
     existing
     |> Map.put("uid", uid)
@@ -3079,13 +3083,19 @@ defmodule ServiceRadar.EventWriter.Processors.AnalyticsSignals do
 
   defp structured_series_key?(value), do: String.match?(value, @structured_series_key_pattern)
 
-  defp anomaly_detection_finding_uid(device_uid, series_key, metric_class) do
+  defp anomaly_detection_finding_uid(device_uid, series_key, metric_class, detector) do
+    # Preserve historical spike identities while separating independent detectors.
+    namespace =
+      if detector in ["spike", "unknown"],
+        do: "anomaly_detection",
+        else: "anomaly_detection:" <> detector
+
     [
       "anomaly",
       "finding",
       "anomaly",
       @ocsf_detection_finding_class_uid,
-      "anomaly_detection",
+      namespace,
       device_uid,
       series_key,
       metric_class

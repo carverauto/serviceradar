@@ -166,6 +166,9 @@ the 90-day cap. Hourly rollups serve the aggregates that have a stored column.
 - `sort:<field>[:asc|:desc]` — orders results. Direction defaults to `desc`.
   Multiple sort keys are comma-separated: `sort:time:desc,bytes_total`.
   `order:` is an accepted alias for `sort:`.
+- For `in:device_availability_history`, use
+  `sort:changed_at:desc,device_uid:desc,to_state:desc` on CNPG or StarRocks
+  to break ties when a device has multiple transitions at the same time.
 - Device queries support `sort:hostname:asc` and `sort:hostname:desc`,
   including hostname as a secondary sort key. UID ascending is the final
   tie-breaker. Null hostnames appear last in ascending order and first
@@ -202,6 +205,132 @@ the 90-day cap. Hourly rollups serve the aggregates that have a stored column.
   page is full, its `next_cursor` is a key cursor. Any other sort, including
   `sort:uid:asc` after another `sort:` key, and any `stats:`, `rollup_stats:`,
   or `bucket:` query, keeps offset cursors. Cursors stay opaque either way.
+
+## Resource context
+
+Log, event and alert details request resource context automatically when
+you have `devices.view` and the deployment supports it. Without either,
+you can still open records you have permission to read. The context stays
+separate from copied or exported source data, rule drafts and stream queries.
+
+In **Current inventory**, **Checked** shows when ServiceRadar looked for a
+match. See **Later observations for this device** for historical probe
+changes, alerts and anomaly episodes within the displayed intervals. Check
+each list for partial results or conflicting reports. On event details,
+**Alerts originating from this event** can appear even without a device match.
+
+Add `context:resource` to a scoped Web-NG JSON row query for `logs`, `events`
+or `alerts`. Each page requires access to the source and `devices.view`.
+The page limit is capped at 20. Source fields, row order and cursors are
+preserved at that limit. Aggregations, field selection, streaming and Arrow
+output are unsupported.
+
+```srql
+in:events context:resource time:last_1h sort:time:desc limit:10
+```
+
+In the visual builder, choose **Resource context** under **Context**.
+Supported filter edits keep that selection. Switching to an incompatible
+source clears it. To edit a query like the one above in the builder, include
+one supported sort and an explicit limit. Use one value per filter field.
+If a filter edit would lose context, the builder keeps the previous draft.
+Use the text editor for queries the builder cannot preserve, including
+filters with leading or trailing spaces in the value.
+
+MCP clients can call `get_srql_catalog` with `entity` set to the source.
+If the entity advertises `resource_context`, include its `token` in the
+query passed to `execute_srql`. The catalog omits this option when the
+caller lacks either required permission.
+
+Each row includes a version 1 `resource_context`. Check `resolution` before
+using `subject.uid`. A `resolved` row identifies one device UID in
+active inventory at `checked_at`. Its availability, when present, describes
+current state. It can differ from the state at `source_at`. For `unresolved`,
+`ambiguous`, `stale` or `incomplete` rows, inspect `reason`.
+
+For Proxmox guest CPU, memory and disk pressure events, `collection_target.uid`
+identifies the device queried by the plugin. SRQL verifies the VM or container
+against current inventory on that host (`host_guest`) or its cluster
+(`cluster_guest`). `resident_host.uid` identifies the current host. A migration
+can make it different from the collector. The binding describes the time of
+the check and makes no claim about earlier placement.
+
+The event must declare the Proxmox inventory plugin as its source and the
+declaration must match the producer recorded by the platform. When
+that producer is a plugin assignment, SRQL confirms its plugin, agent and
+partition with one read of those assignments per page, which requires `plugins.view`.
+Without that permission, SRQL skips the read and these guests stay unresolved with
+`reason: unsupported_reference`. Other references need no plugin access.
+
+The guest number must be unique within the host or cluster, and the guest
+type must match the event.
+An offline host must have no assigned guests. If the guest lacks a device UID,
+SRQL returns `unresolved` with `reason: no_match` and retains the verified
+`collection_target`.
+
+For resolved rows, the JSON API and MCP `execute_srql` report the earliest
+UTC timestamp used for the match in `resource_context.identity_observed_at`.
+The optional `resource_context.identity_observations` object shows the inputs.
+A direct match includes only `subject_last_seen_at`, the device's last contact.
+For a guest, that field records the guest device's last contact and the
+object also includes the following times.
+
+- `collection_target_last_seen_at` records the collector device's last contact.
+- `host_inventory_at` records the standalone host observation or the earliest
+  observation across the original host lookup and all verified cluster members,
+  even if the member list has a newer observation for the original host.
+- `guest_inventory_at` records the guest inventory observation even when
+  runtime is unknown.
+
+Host and guest inventory observations must be at most five minutes old.
+Older device contact times can make the summary older. Contact times are
+independent of `subject.observed_at`, which dates the availability change.
+
+Rows without a resolved subject omit the breakdown. Older servers also
+omit it on resolved rows. Treat missing times as unknown. Do not infer
+them from the summary or availability.
+
+`subject.available` comes only from the guest device. When inventory reports
+a known state, `subject.runtime` and `subject.runtime_observed_at` describe it
+independently of availability. A stopped guest can have unknown availability.
+
+Guest references never fall back to the collector. When an alert's grouping
+metadata identifies a guest, SRQL leaves the subject unresolved with
+`reason: unsupported_reference` and skips the linked event lookup.
+
+For an alert with no device UID, SRQL can follow its exact `event_id` once
+with events access. The lookup covers the 24 hours ending at `checked_at`
+rounded down to the second, regardless of the alert query's time range.
+
+For an event, `resource_context.source_links.alerts` can contain up to three
+alerts triggered by that event, newest first, even when no device resolves.
+Check `coverage` before treating empty `items` as evidence of no matches.
+Without alerts access, the link family is omitted.
+
+For resolved rows, `resource_context.evidence` reports later observations
+on the exact subject UID. Each authorized family has its own `coverage`,
+`reasons` and up to three newest `items`. The window excludes `from_exclusive`
+and includes `through` (`checked_at`). It starts at the source time or one
+hour before the check, whichever is later.
+
+- `transitions` lists active probe changes by `changed_at`. Its composite
+  ID joins the device UID, UTC time and destination state with slashes.
+  A reachability change alone cannot establish service impact.
+- `alerts` uses `triggered_at`. For event rows it excludes alerts triggered
+  by the source event. Empty results say nothing about older open alerts.
+- `anomaly_episodes` uses `episode_uid` as the ID and `last_seen_at` as the time.
+
+These references carry `correlation: current_identity` for the inventory match.
+Only an empty list with `complete` coverage means no matches in that window.
+Clipping, conflicting transitions and result limits make coverage `partial`.
+The 200-candidate limit applies per family across the page. If the combined
+contexts exceed 64 KiB, SRQL trims references and marks affected lists
+`partial` with `byte_limit`, preserving subject identity.
+
+Missing or future source times make all authorized evidence families
+`unavailable`. A read error or timeout affects only the family whose read
+failed, though all reads share the page deadline. An omitted family gives
+no information about whether matching records exist.
 
 ## Aggregation with `stats`
 
@@ -394,6 +523,8 @@ fields; using a field that the entity does not support returns an
 | `devices` | `device`, `device_inventory` | Device inventory and current state |
 | `device_availability_history` | `device_availability_transitions`, `availability_history` | Merged device availability changes: each row is `from_state` from `from_since` until `changed_at`, then `to_state`. Row listing only; `stats:`, `rollup_stats:` and `bucket:` are refused. Requires `devices.view`. |
 | `events` | `activity` | Normalized OCSF events and activity |
+| `anomaly_episodes` | | Current and closed detector episodes. Requires `observability.events.view`. |
+| `anomaly_transitions` | | Recorded episode changes and detector evidence. Requires `observability.events.view`. |
 | `security_events` | | Control-plane security audit log. Requires `settings.audit.view`. |
 | `logs` | — | Application and system logs (OpenTelemetry) |
 | `threat_intel_matches` | `threat_intel_match`, `ioc_matches`, `ioc_match` | Current IP/CIDR cache-to-indicator memberships. Requires `observability.netflow.view`. |
@@ -431,9 +562,7 @@ fields; using a field that the entity does not support returns an
 | `otel_services` | — | Catalog of OTel `service.name` values that reported logs, traces or metrics (not monitored service checks; see `services`). Requires at least one of `observability.logs.view`, `observability.traces.view`, `observability.metrics.view`. |
 | `composite_results` | `composite_check_results`, `composite_verdicts` | Composite-check evaluations. Row queries return per-device verdicts; `stats:count()` groups by check / verdict / vantage (`input_*`). |
 | `endpoint_packages` | `endpoint_package`, `packages`, `endpoint_inventory` | Current and historical endpoint software inventory (installed packages, CPE arrays) |
-| `vulnerability_advisories` | `advisories`, `cves`, `vulnerability_advisory` | NVD/KEV advisory catalog. Default `current:true`. |
-| `advisory_coordinates` | `advisory_cpes`, `cpe_coordinates` | Per-advisory CPE/PURL rows with version bounds. Not an alias of `cpes`. |
-| `endpoint_vulnerability_assessments` | `endpoint_vulnerability_assessment`, `package_vulnerabilities`, `endpoint_vulnerability_matches`, `vulnerability_matches`, `cve_matches`, `advisory_matches` | Stable device/package/CVE assessments, including candidates and resolved history. |
+| `endpoint_vulnerability_assessments` | `endpoint_vulnerability_assessment`, `package_vulnerabilities`, `vulnerability_matches`, `cve_matches`, `advisory_matches` | Stable device/package/CVE assessments, including candidates and resolved history. |
 
 > The engine also exposes specialized entities — device graph (`device_graph`),
 > topology graph (`graph`, alias `graph_dql`), device updates (`device_updates`),
@@ -459,6 +588,11 @@ fields; using a field that the entity does not support returns an
 >
 > `in:graph_cypher` (openCypher against Apache AGE) was retired with AGE and
 > now returns an error that names `in:graph` as its replacement.
+>
+> Optional `in:cases` and `in:recommendations` are not in the table above.
+> They appear only in a caller's catalog when a provider is enabled and that
+> caller is granted the entity. See
+> [Scoped SRQL read adapters](https://github.com/carverauto/serviceradar/blob/staging/docs/srql-provider-reads.md).
 
 ## Filterable fields by entity
 
@@ -538,7 +672,7 @@ Sortable fields include `availability`, `hostname`, `ip`, `first_seen` /
 0 when absent). `rollup_stats:inventory_summary` reports `available`,
 `unavailable`, and `unknown` from the `device_inventory_counts` keys of those
 names; a missing key is 0. There is no `cpe` filter on
-`in:devices`; query `in:endpoint_packages` or `in:cve_matches`.
+`in:devices`; query `in:endpoint_packages`.
 
 Control tokens: `include_inactive:true` returns devices regardless of lifecycle
 state; `include_deleted:true` includes soft-deleted records and records marked
@@ -554,7 +688,7 @@ is deleted after a grace period, unless the query asks for it with
 
 | Field | Aliases | Description |
 |-------|---------|-------------|
-| `id` | | Event identifier |
+| `id` | | Event UUID. Use `id:(uuid1,uuid2)` to match any of 1 to 20 UUIDs across both telemetry backends. |
 | `device_id` | `uid`, `device_uid`, `source_device_uid` | Associated device |
 | `class_uid` | | OCSF class UID |
 | `category_uid` | | OCSF category UID |
@@ -573,8 +707,29 @@ is deleted after a grace period, unless the query asks for it with
 | `status_detail` | | Status detail |
 | `trace_id` | | OpenTelemetry trace ID |
 | `span_id` | | OpenTelemetry span ID |
+| `episode_uid` | | Anomaly episode UID (`metadata.service_radar.episode_uid`; exact equality and lists only; negation keeps events without the key) |
+| `source_event_id` | | Source event ID on fired alert events (`unmapped.source_event_id` or `metadata.serviceradar.diagnostics.source.source_event_id`; exact equality and lists only; negation keeps events without the key) |
 
 Sortable fields: `time` (aliases `event_timestamp`, `timestamp`).
+
+### anomaly_episodes and anomaly_transitions
+
+```text
+in:anomaly_episodes device_uid:"sr:example" detector:spike status:open time:last_7d limit:25
+in:anomaly_transitions episode_uid:"example-episode" sort:observed_at:asc limit:50
+```
+
+Use the returned `episode_uid` to follow the history of one detector. Both
+entities accept `device_uid`, `episode_uid`, `detector`, `metric_name` and
+numeric `if_index`. Episodes also accept `finding_uid`, `metric_class`,
+`status`, `severity_id` and `peak_severity_id`. Transitions accept
+`transition`. Both are row queries and support pagination.
+
+Time filters apply to `last_seen_at` for episodes and `observed_at` for
+transitions. The default is the last seven days unless an exact episode UID
+is supplied. Newest rows come first. An episode can also sort on `opened_at`,
+`severity_id`, `peak_severity_id` or `peak_score`. Missing transition evidence
+does not imply a normal sample or a recovery.
 
 ### security_events
 
@@ -779,12 +934,19 @@ in:public_endpoints ip:198.51.100.10
 
 ### camera_sources
 
-Camera inventory for relay viewing: each camera's owning device, availability and
-the relay-eligible stream profiles a viewer can open through the dashboard camera
-API. `source_url`, per-profile `source_url_override`, and `metadata` are never
+Camera inventory includes each camera's owning device, availability and
+relay-eligible stream profiles. A retired camera can still match
+`viewable:true` if it has such a profile, but it cannot open a live relay.
+`source_url`, per-profile `source_url_override`, and `metadata` are never
 returned. RTSP URLs often embed credentials, and the relay opens the upstream
 stream on the agent, so a viewer never needs them. Filtering or sorting on those
 fields is rejected. Not a time-series entity; `time:` filters on `updated_at`.
+
+[Removed cameras](./vantage.md#missing-and-removed-cameras) are hidden by
+default. Use `include_retired:true` (or `include_deleted:true`) to include
+them. Filtering on `lifecycle_state` or `retired_reason` also disables the
+default exclusion. Missing cameras stay listed with `availability_status`
+`missing`, so `availability:available` never matches them.
 
 | Field | Aliases | Description |
 |-------|---------|-------------|
@@ -797,6 +959,12 @@ fields is rejected. Not a time-series entity; `time:` filters on `updated_at`.
 | `assigned_gateway_id` | `gateway_id` | Last known gateway on the relay path; a hint, since opening a relay resolves the agent's live gateway |
 | `last_event_type` | | Type of the camera's last event |
 | `viewable` | `relay_eligible`, `has_viewable_profile` | `true` for cameras with at least one relay-eligible profile |
+| `lifecycle_state` | | `active`, `missing` or `retired`; derived (retired wins over missing). Supports `!` and lists |
+| `retired_reason` | | `device_deleted`, `vendor_removed` or `operator_removed` |
+| `include_retired` | | Control token: `true` also returns retired cameras |
+
+Each row also carries `missing_since`, `retired_at`, `retired_reason` and
+`lifecycle_state`, and can be sorted by `missing_since` or `retired_at`.
 
 Each row carries `stream_profiles`: a list of `{id, profile_name, vendor_profile_id,
 codec_hint, container_hint, rtsp_transport, last_seen_at}` for relay-eligible
@@ -806,8 +974,10 @@ Examples:
 
 ```srql
 in:camera_sources viewable:true sort:display_name:asc
-in:camera_sources availability:available vendor:ubiquiti
+in:camera_sources lifecycle_state:active availability:available vendor:ubiquiti
 in:cameras device_uid:(dev-a,dev-b)
+in:cameras lifecycle_state:missing sort:missing_since:asc
+in:cameras include_retired:true retired_reason:operator_removed
 ```
 
 ### services
@@ -1066,13 +1236,16 @@ in:horizon_isp_accountability asn:64512 target_id:tgt-1 first_blame_tier:isp_tra
 | `source_id` | Source identifier |
 | `device_uid` | Associated device |
 | `agent_uid` | Associated agent |
+| `event_id` | Direct triggering event UUID. Use scalar `=` or `!=`, or match any of 1 to 20 UUIDs with `event_id:(uuid1,uuid2)`. Scalar `!=` keeps alerts with no `event_id`. Negated lists are unsupported. |
 | `metric_name` | Metric that triggered the alert |
 | `comparison` | Comparison operator used |
 | `acknowledged_by` | Who acknowledged the alert |
 | `resolved_by` | Who resolved the alert |
 | `escalation_reason` | Escalation reason |
 
-Sortable fields: `triggered_at` / `timestamp`, `severity`, `status`, `title`.
+Sort alerts by `triggered_at` (alias `timestamp`), `severity`, `status`, or `title`.
+To break ties by descending alert ID, use exactly `sort:triggered_at:desc,id:desc`
+or `sort:timestamp:desc,id:desc`. Other sort combinations ignore `id`.
 
 ### cpu_metrics
 
@@ -1345,45 +1518,6 @@ in:rum time:last_24h stats:"p75(lcp_ms) as p75_lcp by metric_path"
 `rollup_stats:current_counts` and `rollup_stats:current_cpe_counts` read
 maintained count tables, not ad hoc `GROUP BY`.
 
-### vulnerability_advisories
-
-| Field | Aliases | Description |
-|-------|---------|-------------|
-| `cve` | `cve_id` | CVE identifier (uppercased on equality) |
-| `advisory_id` | | Source advisory id |
-| `provider` | | Feed provider |
-| `feed_key` | | Feed key (`nist-nvd2`, `cisa-kev`, …) |
-| `severity` | | Severity label |
-| `cvss_score` | | Numeric CVSS (supports `>=`, `>`) |
-| `kev` | | Listed in an enabled KEV feed |
-| `exploit_available` | | Exploit available flag |
-| `current` | | Current generation (default `true`) |
-| `title` | | Advisory title |
-| `cpe` / `cpe_vendor` / `cpe_product` | | EXISTS against `advisory_coordinates` |
-
-`time:` filters `published_at`. Projection omits `raw`,
-`affected_coordinates`, and `nvd_configurations`. `stats:count()` groups by `severity`, `kev`,
-`provider`, `feed_key`, `cve_id`. No `downsample` / `rollup_stats`.
-Positive CPE component filters must match the same coordinate row. Negated CPE
-component filters exclude an advisory when any of its coordinates matches that
-component.
-
-### advisory_coordinates
-
-| Field | Aliases | Description |
-|-------|---------|-------------|
-| `cve` | `cve_id` | Joined advisory CVE |
-| `coordinate_type` | | `cpe`, `purl`, or `vendor_product` |
-| `value` | `cpe`, `cpes` | Coordinate string (`ILIKE` with `%`) |
-| `cpe_vendor` / `cpe_product` / `cpe_part` / `cpe_version` | | Parsed CPE 2.3 components |
-| `advisory_ref` | | Parent advisory UUID |
-| `kev` | | Joined advisory KEV flag |
-| `current` | | Joined advisory is current (default `true`) |
-
-`stats:count()` requires a selective filter (CVE, vendor+product, or CPE
-value). Version-bound columns are returned; they are not evaluated against
-installed versions.
-
 ### endpoint_vulnerability_assessments
 
 | Field | Aliases | Description |
@@ -1404,10 +1538,8 @@ installed versions.
 | `kev` | | KEV overlay |
 | `exploit_available` | | Exploit flag |
 | `cvss_score` / `severity` | | Aggregated advisory priority |
-| `cpe` | `coordinate_value` | Correlated raw match evidence, when present |
-| `advisory_ref` | | Advisory UUID resolved through correlated raw-match or normalized assertion evidence |
 | `epss_score` / `due_date` / `ransomware_use` | | Lifted from assessment metadata |
-| `last_seen_at` | `last_seen`, `time` | When the assessment was last confirmed (sort and `time:`). For an active assessment, the later of its last change and its device's latest matcher evaluation; for an assessment the matcher stopped producing (unconfirmed or resolved), its own time or the last confirmation recorded when it stopped being produced |
+| `last_seen_at` | `last_seen`, `time` | When the assessment was last confirmed (sort and `time:`). For an active assessment, the later of its last change and its device's latest vulnerability evaluation; for an assessment the latest check stopped producing (unconfirmed or resolved), its own time or the last confirmation recorded when it stopped being produced |
 | `last_changed_at` | `last_changed` | When the assessment row was last written: created, changed, resolved, or marked unconfirmed (sort only) |
 
 Row browsing returns confirmed, candidate, and resolved assessments unless
@@ -1415,9 +1547,9 @@ explicitly filtered; it has no implicit active-only predicate. An unqualified
 assessment `stats:count()` counts those persisted audit/state rows and is not an
 exposure count. A row or count is actionable only when `status:active`,
 `assessment:confirmed`, and `disposition:affected` all hold. `time:` filters
-`last_seen_at`. The matcher rewrites an assessment only when its content
-changes and records one evaluation time per device per run, so an unchanged
-active assessment still reports the run that last confirmed it. An active
+`last_seen_at`. Core rewrites an assessment only when its content
+changes and records one evaluation time per device per check, so an unchanged
+active assessment still reports the check that last confirmed it. An active
 assessment the latest run did not produce again but could not resolve (for
 example, it is waiting for a complete inventory scan) keeps its own time.
 Default sort puts actionable rows first, then KEV, exploit, CVSS, and last
@@ -1436,14 +1568,13 @@ seen.
 | `invalid limit` / `limit must be a positive integer` | `limit:` requires a positive integer. |
 | `expected scalar value` / `expected list value` | Operator/value mismatch — e.g. a list value where a scalar is expected. |
 | `InvalidRequest` on `in:composite_results stats:` | Unsupported aggregation (only `count()`) or group field. See [Composite-result stats](#composite-result-stats). |
-| `advisory_coordinates stats require a selective filter` | Add `cve:`, `cpe_vendor`+`cpe_product`, or a CPE `value` before `stats:count()`. |
 
 ## See also
 
 - [SRQL Tutorial](./srql-tutorial.md) — step-by-step introduction for new users.
 - [SRQL Cookbook](./srql-cookbook.md) — task-oriented copy-paste recipes.
-- [Threat Investigation](./threat-investigation.md) — CVE, CPE, KEV, and matcher
-  queries.
+- [Threat Investigation](./threat-investigation.md) — CVE, CPE, KEV, and
+  vulnerability assessment queries.
 
 ## Agent extension fleet queries
 

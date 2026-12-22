@@ -638,6 +638,59 @@ defmodule ServiceRadar.Edge.AgentCommandBusRegistryTest do
     assert_received {:registry_rpc, :select_by_type, [:agent_control]}
   end
 
+  test "unassigned selection takes the first live agent with the partition and capability" do
+    live = self()
+    dead = spawn(fn -> :ok end)
+    monitor = Process.monitor(dead)
+    assert_receive {:DOWN, ^monitor, :process, ^dead, _reason}
+
+    entries =
+      for {agent_id, partition, capability, pid} <- [
+            {"agent-5", "site-a", "mapper", live},
+            {"agent-4", "site-a", "mapper", live},
+            {"agent-3", "site-a", "mapper", dead},
+            {"agent-2", "site-a", "sweep", live},
+            {"agent-1", "site-b", "mapper", live}
+          ] do
+        metadata = control_metadata(agent_id, partition, :gateway@example, [capability])
+        {{:agent_control, partition, agent_id, :gateway@example}, pid, metadata}
+      end
+
+    opts = [registry_present?: true, local_registry_reader: fn :agent_control -> entries end]
+
+    assert {:ok, "agent-4", ^live, _} =
+             AgentCommandBus.pick_online_agent("site-a", "mapper", opts)
+
+    assert {:error, :agent_offline} = AgentCommandBus.pick_online_agent("site-c", "mapper", opts)
+  end
+
+  test "a registry that does not answer is not an offline agent" do
+    for {answer, reason} <- [{[], :agent_offline}, {:unavailable, :registry_unavailable}] do
+      opts = [registry_present?: false, registry_rpc: fn _function, _args -> answer end]
+
+      assert {:error, ^reason} = AgentCommandBus.pick_online_agent("site-a", "mapper", opts)
+      assert AgentCommandBus.list_online_agents_for_assignment("site-a", "mapper", opts) == []
+    end
+
+    assert {:error, :registry_unavailable} =
+             AgentCommandBus.pick_online_agent("site-a", "mapper", registry_present?: false)
+  end
+
+  test "a named agent is found only in its partition and with the capability" do
+    agent_id = "assigned-mapper-#{System.unique_integer([:positive])}"
+    pid = start_session(agent_id, "site-a", :gateway@example, :assigned, ["mapper"])
+    assert eventually(fn -> canonical_session_visible?(agent_id, "site-a") end)
+
+    assert {:ok, ^agent_id, ^pid, %{partition_id: "site-a"}} =
+             AgentCommandBus.lookup_online_agent("site-a", agent_id, "mapper")
+
+    assert {:error, {:agent_capability_missing, ^agent_id, "sweep"}} =
+             AgentCommandBus.lookup_online_agent("site-a", agent_id, "sweep")
+
+    assert {:error, {:agent_offline, ^agent_id}} =
+             AgentCommandBus.lookup_online_agent("site-b", agent_id, "mapper")
+  end
+
   test "registry node discovery includes every core and gateway but excludes web nodes" do
     nodes = [
       :serviceradar_web_ng@web,

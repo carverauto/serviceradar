@@ -60,6 +60,42 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryDbTest do
     assert typeof_after == "object"
   end
 
+  test "spike recovery cannot close a concurrent drift and suppressed updates retain evidence" do
+    series = "sysmon:cpu:sr:parallel-#{System.unique_integer([:positive])}"
+    start = ~U[2025-03-03 03:00:00Z]
+
+    for {source, state, offset} <- [
+          {"edge-spike", "anomaly_open", 0},
+          {"edge-drift", "anomaly_open", 1},
+          {"edge-drift", "anomaly_update", 2},
+          {"edge-spike", "anomaly_clear", 3}
+        ] do
+      row =
+        anomaly_row(series, state,
+          verdict_source: source,
+          agent_id: "sensor",
+          at: DateTime.shift(start, second: offset)
+        )
+
+      AnomalyEpisodeRegistry.transition_rows([row], Repo)
+    end
+
+    assert %{
+             rows: [
+               ["drift", "open", ["open", "update"]],
+               ["spike", "cleared", ["open", "clear"]]
+             ]
+           } =
+             Repo.query!(
+               """
+               SELECT e.detector, e.status, array_agg(t.transition ORDER BY t.observed_at)
+               FROM platform.anomaly_episodes e JOIN platform.anomaly_transitions t USING (episode_uid)
+               WHERE e.series_key = $1 GROUP BY e.detector, e.status ORDER BY e.detector
+               """,
+               [series]
+             )
+  end
+
   test "a folded producer clear preserves another producer's open episode state" do
     series = "sysmon:cpu:sr:episode-fold-#{System.unique_integer([:positive])}"
 
@@ -78,7 +114,7 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryDbTest do
                anomaly_row(series, "anomaly_clear",
                  agent_id: "agent-a",
                  severity_id: 2,
-                 verdict_source: "edge-spike"
+                 verdict_source: "edge-drift"
                )
              ],
              Repo
@@ -282,6 +318,172 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistryDbTest do
       )
 
     assert typeof == "object"
+  end
+
+  test "replay after a restart cannot undo a clear or close a newer alert" do
+    for source <- ["edge-spike", "edge-drift"] do
+      series = "sysmon:cpu:sr:replay-#{Ecto.UUID.generate()}"
+      episode = Ecto.UUID.generate()
+
+      report = fn state, offset ->
+        anomaly_row(series, state,
+          episode_uid: episode,
+          agent_id: "sensor",
+          verdict_source: source,
+          at: DateTime.shift(~U[2025-02-01 00:00:00Z], second: offset)
+        )
+      end
+
+      opened = report.("anomaly_open", 1)
+      update = report.("anomaly_update", 2)
+      cleared = report.("anomaly_clear", 3)
+      reopened = report.("anomaly_open", 4)
+
+      for row <- [opened, update, cleared],
+          do: AnomalyEpisodeRegistry.transition_rows([row], Repo)
+
+      for replay <- [update, opened, cleared] do
+        assert [] == AnomalyEpisodeRegistry.transition_rows([replay], Repo)
+        assert [["cleared", 3, 0]] == episode_counts(series)
+      end
+
+      assert [_] = AnomalyEpisodeRegistry.transition_rows([reopened], Repo)
+
+      for replay <- [cleared, update, reopened] do
+        assert [] == AnomalyEpisodeRegistry.transition_rows([replay], Repo)
+        assert [["open", 4, 1]] == episode_counts(series)
+      end
+    end
+  end
+
+  test "a timeout survives delayed updates until the producer reports a fresh reading" do
+    series = "sysmon:cpu:sr:timeout-#{Ecto.UUID.generate()}"
+    episode = Ecto.UUID.generate()
+    start = ~U[2025-01-02 10:00:00Z]
+
+    report = fn offset ->
+      anomaly_row(series, "anomaly_open",
+        episode_uid: episode,
+        agent_id: "sensor",
+        at: DateTime.shift(start, second: offset)
+      )
+    end
+
+    assert [_] = AnomalyEpisodeRegistry.transition_rows([report.(0)], Repo)
+
+    Repo.query!(
+      """
+      UPDATE platform.anomaly_episodes SET status = 'stale_closed',
+        cleared_at = last_seen_at + interval '1 hour' WHERE series_key = $1
+      """,
+      [series]
+    )
+
+    for offset <- [0, 1800, 3600] do
+      assert [] == AnomalyEpisodeRegistry.transition_rows([report.(offset)], Repo)
+      assert [["stale_closed", 1, 0]] == episode_counts(series)
+    end
+
+    assert [_] = AnomalyEpisodeRegistry.transition_rows([report.(3601)], Repo)
+    assert [["open", 2, 1]] == episode_counts(series)
+  end
+
+  test "reports sharing one sample time keep escalations and clears but drop repeats" do
+    series = "sysmon:cpu:sr:tie-#{Ecto.UUID.generate()}"
+    episode = Ecto.UUID.generate()
+
+    report = fn state, severity_id ->
+      anomaly_row(series, state,
+        episode_uid: episode,
+        agent_id: "sensor",
+        severity_id: severity_id,
+        at: ~U[2025-03-01 00:00:00Z]
+      )
+    end
+
+    steps = [
+      {report.("anomaly_open", 2), ["open", 1, 2]},
+      {report.("anomaly_open", 2), ["open", 1, 2]},
+      {report.("anomaly_open", 4), ["open", 2, 4]},
+      {report.("anomaly_open", 3), ["open", 2, 4]},
+      {report.("anomaly_clear", 4), ["cleared", 3, 4]},
+      {report.("anomaly_open", 5), ["cleared", 3, 4]}
+    ]
+
+    for {row, expected} <- steps do
+      AnomalyEpisodeRegistry.transition_rows([row], Repo)
+
+      assert [expected] ==
+               Repo.query!(
+                 """
+                 SELECT status, occurrence_count, peak_severity_id
+                 FROM platform.anomaly_episodes WHERE series_key = $1
+                 """,
+                 [series]
+               ).rows
+    end
+  end
+
+  test "a replay addressed to an older episode cannot hold another poller's episode open" do
+    series = "sysmon:cpu:sr:cross-#{Ecto.UUID.generate()}"
+    finding_uid = "finding-cross-#{Ecto.UUID.generate()}"
+    older = Ecto.UUID.generate()
+    newer = Ecto.UUID.generate()
+
+    report = fn state, agent_id, episode_uid, offset ->
+      anomaly_row(series, state,
+        agent_id: agent_id,
+        episode_uid: episode_uid,
+        finding_uid: finding_uid,
+        at: DateTime.shift(~U[2025-04-01 00:00:00Z], second: offset)
+      )
+    end
+
+    assert [_] =
+             AnomalyEpisodeRegistry.transition_rows(
+               [report.("anomaly_open", "a", older, 0)],
+               Repo
+             )
+
+    assert [_] =
+             AnomalyEpisodeRegistry.transition_rows(
+               [report.("anomaly_clear", "a", older, 10)],
+               Repo
+             )
+
+    assert [_] =
+             AnomalyEpisodeRegistry.transition_rows(
+               [report.("anomaly_open", "b", newer, 350)],
+               Repo
+             )
+
+    assert [] ==
+             AnomalyEpisodeRegistry.transition_rows(
+               [report.("anomaly_open", "a", older, 5)],
+               Repo
+             )
+
+    assert [_] =
+             AnomalyEpisodeRegistry.transition_rows(
+               [report.("anomaly_clear", "b", newer, 360)],
+               Repo
+             )
+
+    assert [[^older, "cleared"], [^newer, "cleared"]] =
+             Repo.query!(
+               """
+               SELECT episode_uid, status FROM platform.anomaly_episodes
+               WHERE series_key = $1 ORDER BY opened_at
+               """,
+               [series]
+             ).rows
+  end
+
+  defp episode_counts(series) do
+    Repo.query!(
+      "SELECT status, occurrence_count, reopen_count FROM platform.anomaly_episodes WHERE series_key = $1",
+      [series]
+    ).rows
   end
 
   defp anomaly_row(series, state, opts \\ []) do

@@ -6,6 +6,8 @@ use crate::{
 pub(super) fn parse_entity(raw: &str) -> Result<Entity> {
     let normalized = raw.trim_matches('"').trim_matches('\'').to_lowercase();
     match normalized.as_str() {
+        "cases" => Ok(Entity::Cases),
+        "recommendations" => Ok(Entity::Recommendations),
         "agents" | "agent" | "ocsf_agents" => Ok(Entity::Agents),
         "devices" | "device" | "device_inventory" => Ok(Entity::Devices),
         "device_graph" | "devicegraph" => Ok(Entity::DeviceGraph),
@@ -110,6 +112,8 @@ pub(super) fn parse_entity(raw: &str) -> Result<Entity> {
         "memory_metrics" | "memory" => Ok(Entity::MemoryMetrics),
         "disk_metrics" | "disk" => Ok(Entity::DiskMetrics),
         "process_metrics" | "processes" => Ok(Entity::ProcessMetrics),
+        "anomaly_episodes" => Ok(Entity::AnomalyEpisodes),
+        "anomaly_transitions" => Ok(Entity::AnomalyTransitions),
         "capacity_forecasts" | "capacity_forecast" | "forecasts" | "forecast" => {
             Ok(Entity::CapacityForecasts)
         }
@@ -190,16 +194,9 @@ pub(super) fn parse_entity(raw: &str) -> Result<Entity> {
         | "deduplication_task"
         | "dedup_tasks"
         | "identity_deduplication_tasks" => Ok(Entity::DeduplicationTasks),
-        "vulnerability_advisories" | "vulnerability_advisory" | "advisories" | "cves" => {
-            Ok(Entity::VulnerabilityAdvisories)
-        }
-        "advisory_coordinates" | "advisory_cpes" | "cpe_coordinates" => {
-            Ok(Entity::AdvisoryCoordinates)
-        }
         "endpoint_vulnerability_assessments"
         | "endpoint_vulnerability_assessment"
         | "package_vulnerabilities"
-        | "endpoint_vulnerability_matches"
         | "vulnerability_matches"
         | "cve_matches"
         | "advisory_matches" => Ok(Entity::EndpointVulnerabilityAssessments),

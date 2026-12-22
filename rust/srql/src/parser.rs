@@ -12,7 +12,7 @@ mod tokens;
 
 pub use ast::{
     DownsampleAgg, DownsampleSpec, Entity, Filter, FilterOp, FilterValue, OrderClause,
-    OrderDirection, QueryAst, StatsAggType, StatsAggregation, StatsSpec,
+    OrderDirection, QueryAst, QueryContext, StatsAggType, StatsAggregation, StatsSpec,
 };
 
 // Entity stats builders parse their own `by` clause and projection, so they need
@@ -38,6 +38,12 @@ use tokens::{parse_value, split_token, tokenize, unquote};
 
 pub fn parse(input: &str) -> Result<QueryAst> {
     let mut entity = None;
+    // Keep legacy parsing on existing entities. Provider reads must reject
+    // ignored hints and repeated selectors before the AST loses that detail.
+    let mut provider = false;
+    let mut unsupported = false;
+    let mut context = None;
+    let mut unsupported_context = false;
     let mut filters = Vec::new();
     let mut order = Vec::new();
     let mut limit = None;
@@ -56,9 +62,30 @@ pub fn parse(input: &str) -> Result<QueryAst> {
         let key = raw_key.trim().to_lowercase();
         let value = parse_value(raw_value);
 
+        let ambiguous_or_ignored = match key.as_str() {
+            "in" => entity.is_some(),
+            "time" | "timeframe" => time_filter.is_some(),
+            "limit" => limit.is_some(),
+            "agg" | "series" | "value_field" | "value-field" | "other" | "window" | "bounded"
+            | "mode" => true,
+            _ => false,
+        };
+        unsupported |= ambiguous_or_ignored || matches!(key.as_str(), "sort" | "order");
+        unsupported_context |=
+            ambiguous_or_ignored || matches!(key.as_str(), "select" | "fields" | "project");
         match key.as_str() {
+            "context" => {
+                if context.is_some() || !value.as_scalar()?.eq_ignore_ascii_case("resource") {
+                    return Err(ServiceError::InvalidRequest(
+                        "expected a single context:resource".into(),
+                    ));
+                }
+                context = Some(QueryContext::Resource);
+            }
             "in" => {
-                entity = Some(parse_entity(value.as_scalar()?)?);
+                let parsed = parse_entity(value.as_scalar()?)?;
+                provider |= matches!(parsed, Entity::Cases | Entity::Recommendations);
+                entity = Some(parsed);
             }
             "limit" => {
                 let parsed = value
@@ -211,6 +238,22 @@ pub fn parse(input: &str) -> Result<QueryAst> {
         ServiceError::InvalidRequest("queries must include an in:<entity> token".into())
     })?;
 
+    if provider && unsupported {
+        return Err(ServiceError::InvalidRequest(
+            "ambiguous or unsupported provider clause".into(),
+        ));
+    }
+    if context.is_some()
+        && (unsupported_context
+            || !matches!(entity, Entity::Events | Entity::Alerts | Entity::Logs)
+            || stats.is_some()
+            || rollup_stats.is_some()
+            || downsample_bucket_seconds.is_some())
+    {
+        return Err(ServiceError::InvalidRequest(
+            "context:resource requires a logs, events or alerts row query".into(),
+        ));
+    }
     promote_entity_wildcards(&entity, &mut filters);
 
     let downsample = downsample_bucket_seconds.map(|bucket_seconds| DownsampleSpec {
@@ -230,6 +273,7 @@ pub fn parse(input: &str) -> Result<QueryAst> {
         downsample,
         rollup_stats,
         other,
+        context,
     })
 }
 

@@ -82,6 +82,33 @@ defmodule ServiceRadar.Plugins.AddonRolloutArtifact do
   end
 
   @impl true
+  def lock_tracking_source(%resource{id: id}, actor)
+      when resource in [AddonAssignment, AddonProfile] do
+    resource
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(id == ^id)
+    |> Ash.Query.lock("FOR SHARE")
+    |> Ash.read_one(actor: actor)
+    |> case do
+      {:ok, source} when not is_nil(source) ->
+        if managed_source?(source), do: :ok, else: {:error, :source_not_tracking}
+
+      {:ok, nil} ->
+        {:error, :source_not_tracking}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp managed_source?(%AddonAssignment{source: :profile}), do: false
+
+  defp managed_source?(source) do
+    source.enabled == true and source.update_policy == :track_latest_approved and
+      source.explicit_version_pin == false
+  end
+
+  @impl true
   def source_type(%AddonAssignment{}), do: :assignment
   def source_type(%AddonProfile{}), do: :profile
 

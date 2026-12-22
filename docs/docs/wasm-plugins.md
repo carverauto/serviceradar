@@ -364,7 +364,7 @@ agent is restarting is therefore not cleared by the agent. Events without
 ## Gateway-Mediated Artifacts
 
 Wasm plugins can produce more than small health-check results. A plugin that
-needs durable snapshots, advisory feed batches, SBOM evidence, or other large
+needs durable snapshots, SBOM evidence, or other large
 artifacts should use the host SDK artifact APIs. Those calls are logical
 ServiceRadar operations such as opening an artifact, writing chunks, committing
 with metadata, aborting, and reporting the committed object identity in the
@@ -377,14 +377,14 @@ add-ons follow the same boundary. Choose a native add-on only when the producer
 needs OS or runtime capabilities outside the Wasm sandbox, not because it needs
 durable artifact staging.
 
-For vulnerability or threat-intelligence feeds, the producer is responsible for
+For threat-intelligence or dataset feeds, the producer is responsible for
 provider-specific download, schema validation, checksum verification, archive
-handling, and normalization. The result submitted to ServiceRadar should be the
-generic advisory batch contract plus snapshot provenance. Core stores and matches
-that generic contract; it does not own CISA, NVD, VulnCheck, OSV, or other
-provider parsers.
+handling, and normalization. Core no longer stores or matches vulnerability
+advisory batches from plugins or add-ons; submitted advisory batches are
+dropped with a logged reason (see
+[Plugins that publish advisories](./endpoint-software-security.md#plugins-that-publish-advisories)).
 
-Scheduled advisory or diagnostic producers declare `producer_schedules` in the
+Scheduled feed or diagnostic producers declare `producer_schedules` in the
 plugin package manifest. ServiceRadar persists those declarations, renders
 operator-owned settings for cadence, credentials, and assignment, and dispatches
 due runs through the existing agent commandbus with `plugin.run_action`. The
@@ -400,13 +400,12 @@ capabilities:
   - submit_result
   - http_request
   - artifact-staging:v1
-  - advisory-feed:v1
   - producer-schedule:v1
 
 producer_schedules:
-  - schedule_id: daily_advisory_refresh
-    label: Refresh advisory feed
-    action_id: advisory.refresh
+  - schedule_id: daily_dataset_refresh
+    label: Refresh dataset
+    action_id: dataset.refresh
     command_type: plugin.run_action
     default_cadence_seconds: 86400
     min_cadence_seconds: 3600
@@ -427,6 +426,247 @@ Capabilities and permissions are the core of the plugin security model. They are
 Because capabilities and permissions are visible in the manifest, reviewers can see a plugin's full blast radius before approving it. Always confirm them during import review, especially for plugins assigned to customer edge agents or networks that can reach sensitive systems.
 
 The full list of capability names and permission keys lives on the [developer portal](https://developer.serviceradar.cloud).
+
+### Host compatibility in mixed fleets
+
+Core checks the package manifest for `grpc_request`, `get_target_page`,
+`http_request_batch` and `emit_inventory_batch` against the capabilities
+each agent advertises. Agents that advertise `get_target_page` also support
+both batch functions, even if they omit those names. Wasm resolves static
+imports before plugin code runs, so withholding a grant or providing a
+runtime fallback cannot compensate for a missing host function.
+
+Credential rules select the newest compatible approved version per agent.
+If approved versions exist but none are compatible, Core records
+`incompatible_agent_capabilities` for that rule and continues with other
+providers. Keep a compatible version approved until older agents are upgraded.
+
+Automatic rollouts mark agents that cannot run the candidate as
+`missing_required_agent_capability`. Core omits an assignment from the
+agent's configuration if its effective package, including any rollout
+override, fails the compatibility check.
+
+### Concurrent HTTP requests (`http_request_batch`)
+
+Declare `http_request_batch` in `plugin.yaml` and approve it during import
+review. Granting `http_request` alone does not enable batching. Each request
+uses the same domain, network and port allowlists, TLS trust, redirect rules,
+conditional ETag handling and credential broker checks as `http_request`.
+
+Pass a JSON object with a `requests` array of 1 to 128 `http_request` objects.
+The entire input must fit within 2 MiB. Set `max_concurrency` to limit how many
+requests the agent runs at once. The default is 32 for omitted or nonpositive
+values. The agent caps concurrency at 128 or the request count, whichever is lower.
+
+The returned `results` array follows input order. Check each item separately.
+
+- When `ok` is true, inspect `response.status` for the HTTP outcome, including
+  4xx and 5xx responses. Batch responses always use JSON with `body_base64`,
+  even when an item requests `status_body`.
+- When `ok` is false, `error_code` and `error` describe the host failure.
+  An invalid item, denied destination or timeout leaves other results intact.
+
+The 16 MiB response body limit applies per item. Size the guest output buffer
+for the entire JSON response, including base64 expansion. If it does not fit,
+the host returns `-3` without partial results. Requests may already have run.
+
+### Streaming inventory descriptor batches (`emit_inventory_batch`)
+
+Declare `emit_inventory_batch` in `plugin.yaml` and approve it during import
+review. Use this capability for fleet-scale camera discovery so a
+single check run can stream bounded batches of descriptors mid-execution and
+keep the final `submit_result` payload compact (well below the 2 MiB
+`pluginMaxPayloadBytes` ceiling). Existing plugins that return
+`camera_descriptors` inside `submit_result` continue working unchanged.
+
+#### Host ABI contract (`serviceradar-sdk-go`)
+
+```go
+//go:wasmimport env emit_inventory_batch
+func hostEmitInventoryBatch(ptr uint32, size uint32) int32
+```
+
+Pass one UTF-8 JSON object up to 2 MiB. The agent automatically splits a
+batch across `EdgeRecordV1` records at descriptor boundaries to fit the
+durable record size limit. Each descriptor must fit in a single record.
+
+Send only non-secret stream origins. The agent spools descriptor JSON
+before Core reduces stream addresses, so omit credentials, media paths
+and alias tokens from the batch.
+
+```json
+{
+  "schema": "serviceradar.camera_descriptor.v1",
+  "observed_at": "2026-12-21T12:00:00Z",
+  "camera_descriptors": [
+    {
+      "device_uid": "sr:camera-0001",
+      "vendor": "axis",
+      "camera_id": "cam-0001",
+      "display_name": "North Gate",
+      "source_origin": "rtsp://192.0.2.10:554",
+      "availability_status": "available",
+      "stream_profiles": [
+        {
+          "profile_name": "main",
+          "vendor_profile_id": "main-h264",
+          "source_origin": "rtsp://192.0.2.10:554",
+          "rtsp_transport": "tcp",
+          "codec_hint": "h264"
+        }
+      ]
+    }
+  ]
+}
+```
+
+- `camera_descriptors` is required, must contain 1 to 256 JSON objects per
+  call, and `schema` defaults to `serviceradar.camera_descriptor.v1` when
+  omitted. The payload must be exactly one JSON document; trailing data is
+  rejected.
+- Camera availability comes only from each descriptor's `availability_status`
+  for streamed batches. Omitting it preserves stored availability even when
+  the batch succeeds.
+- Return codes follow the standard host ABI: `0` when every durable spool part
+  has been admitted, `-1` for invalid/empty/over-count payloads, `-2` when
+  `emit_inventory_batch` is not granted, `-3` when the payload exceeds 2 MiB
+  or an individual descriptor exceeds the durable edge record bound, and `-5`
+  when the durable spool or standing output grant is unavailable.
+- The contract for `github.com/carverauto/serviceradar-sdk-go/v2/sdk` calls
+  for `sdk.EmitCameraDescriptors(descriptors)` to serialize the slice in an
+  `InventoryBatch` envelope with the camera schema above and call
+  `env.emit_inventory_batch(ptr, size)`. Check that your SDK version provides
+  the helper. The in-tree `build/wasm_plugins/testsdk` package is a test double.
+- **Authoritative provenance and no-secret invariants**: The agent overwrites
+  and stamps authoritative provenance (`assignment_id`, `plugin_id`,
+  `package_id`, `package_version`, `content_hash`, `agent_id`, `partition`,
+  and `generation`) before spooling onto the durable
+  `serviceradar.plugin_results.batch` lane. Any guest-supplied provenance or
+  `discovery_assignment_id` claim is ignored, and Core drops descriptor-level
+  agent and gateway routing claims (`assigned_agent_id`, `agent_id`,
+  `assigned_gateway_id`, `gateway_id` and their camelCase forms), assigning each
+  camera to the authenticated producing agent. See the
+  [data pipeline](./data-pipeline.md) for Core routing.
+
+### Paginated target feeds (`get_target_page`)
+
+Legacy policy-driven assignments deliver inline `serviceradar.plugin_inputs.v1`
+chunks capped at 100 targets per assignment by default (up to 500 targets and
+1 MB per payload). For fleet-scale plugins that manage hundreds or thousands of
+targets per edge agent, declare `get_target_page` in `plugin.yaml`. Import
+review highlights this capability because it grants access to assigned
+targets. A blank approval list accepts all requested capabilities. If you
+specify a list, include `get_target_page` to enable pagination.
+
+Agents that support the host call advertise `get_target_page`. With that
+grant, target policies use 5,000 targets per chunk by default, ignoring
+the policy's inline chunk size. Credential rules can override that default
+with `chunk_size` in rule metadata. The planner limits each input to
+10,000 targets and each assignment payload to 16 MB. It reserves 256 bytes
+of the 2 MiB page for response metadata when checking an individual target.
+Agents without `get_target_page` can receive inline chunks only with a
+[compatible package](#host-compatibility-in-mixed-fleets). Core skips
+paginated assignments for those agents.
+
+The agent keeps the target list outside Wasm memory in the host-only
+`serviceradar.plugin_target_pages.v1` envelope (`host_params_json`).
+The control plane limits the compact configuration to 2 MiB, and the agent
+refuses `get_config` for a plugin granted `get_target_page` when the final
+configuration, including merged run overrides, exceeds 2 MiB. In `get_config`,
+`delivery: "paginated"` and `item_count` describe each input. Its empty
+`items` array does not mean the feed is empty.
+
+The agent compares each compact input with its host block in order, checking
+the name, entity, query, chunk index, chunk total, chunk hash and item count.
+
+TinyGo guests can import the host call with this signature.
+
+```go
+//go:wasmimport env get_target_page
+func hostGetTargetPage(reqPtr, reqLen, respPtr, respLen uint32) int32
+```
+
+Pass a JSON request such as `{"cursor":"","limit":100,"input_name":""}`.
+Set `reqLen` to zero to use the defaults. An empty input name selects all inputs.
+An omitted or zero limit selects 100 items. The host caps positive limits
+at 500 and rejects negative limits.
+
+The return value gives the number of JSON bytes written. The response
+includes `cursor`, `limit`, `items`, `next_cursor`, `total` and `has_more`.
+The host returns as many consecutive items as fit within both `respLen` and
+2 MiB, up to the requested limit. Even a short page can have more results.
+While `has_more` is true, pass `next_cursor` unchanged as the next `cursor`
+and keep the same input selection.
+
+| Return code | Meaning |
+| --- | --- |
+| `-1` | Invalid request, cursor or memory range |
+| `-2` | Capability denied |
+| `-3` | Request too large or insufficient space for even one item or the empty response |
+| `-5` | Target store unavailable, including a missing or rejected host envelope |
+
+The host can also page inline `serviceradar.plugin_inputs.v1` items.
+In the Go test SDK, `Targets.EachPage` uses `FallbackConfigJSON` for inline
+data. Use `NewTargetPageClient(fetch)` to supply a host fetcher. Only an
+unsupported first call triggers inline fallback during iteration. Compact
+metadata alone cannot supply the targets.
+
+### Target ownership across agents
+
+For multi-target credential rules scoped to a gateway or partition, the
+planner distributes targets among connected agents with a live control
+session where the rule wins for that query and the agent can run an
+approved version of the plugin. This applies to both inline and paginated
+delivery. Single-target integrations require agent scope.
+The planner prefers the explicit recording or relay agent, then the longest
+matching recording subnet, site and zone affinity, and finally the native
+owner. Rendezvous hashing selects among equally eligible agents and keeps
+assignments stable across reconciliations.
+
+For an ordinary target policy with the `get_target_page` grant, the planner
+keeps each target's native owner. It distributes unowned targets among agents
+that already own targets in the same policy. It then chooses inline or
+paginated delivery for each agent, so a change in an agent's pagination
+support alone does not move its targets.
+
+### AXIS camera fleets
+
+For an 8,000-camera deployment, split discovery across site edge agents using
+[scoped AXIS credential rules](./credentials.md#axis) and
+[Bulk Import Cameras](./device-configuration.md#bulk-import-cameras).
+Start with 500-2,000 cameras per discovery-only agent or 100-250 per recording
+agent and adjust for site capacity. The edge agent handles continuous
+RTSP/H.264/H.265 recording through `camera_relay_rtsp`.
+
+Before deploying `axis-camera` 0.2.0, check the
+[host requirements and fallback behavior](https://github.com/carverauto/serviceradar/blob/staging/go/cmd/wasm-plugins/axis/README.md#config).
+Grant `get_target_page`, `http_request_batch` and `emit_inventory_batch` for
+paginated discovery, concurrent polling and streamed inventory.
+
+Choose `event_mode` for the assignment:
+
+- `pull_websocket` is the default mode. Set `collect_events: true` to enable
+  collection when cameras cannot connect to a broker. With the default
+  `collect_events: false`, the plugin skips WebSocket connections.
+- `mqtt_push` skips WebSocket polling. Cameras publish directly to a hub or
+  site leaf broker. Configure the [native NATS MQTT listener](./helm-configuration.md#native-nats-mqtt)
+  and use a publish-only credential scoped to the site's
+  [AXIS event topics](./data-pipeline.md#axis-camera-events). For large
+  fleets, use `mqtt_qos: 0`.
+- `disabled` skips WebSocket collection and MQTT checks. It leaves existing
+  camera publishing settings intact.
+
+In `mqtt_push` mode the plugin checks `getClientStatus` without changing
+customer-managed settings by default. To let the plugin reconcile the client
+(`/axis-cgi/mqtt/client.cgi`) and event publication (`/axis-cgi/mqtt/event.cgi`),
+enable `manage_camera_mqtt_config`, supply
+`mqtt_broker_host` and set `mqtt_site_id` to match the credential's site.
+See the [managed configuration example](https://github.com/carverauto/serviceradar/blob/staging/go/cmd/wasm-plugins/axis/README.md#config).
+Firmware responses of HTTP 404, 405 or 501 on the MQTT endpoints produce a
+non-fatal warning and allow inventory discovery to continue.
+
+In the batch summary, compare `details.metadata.mqtt_active` with
+`mqtt_connected`. An active client can still be disconnected from its broker.
 
 ### Host-proxied unary gRPC (`grpc_request`)
 
@@ -656,7 +896,7 @@ A new version of a first-party plugin is approved automatically, and audited as 
 
 The automatic approval grants exactly what the new version requests. Any other package stays staged, and the reason (including which fields widened) is recorded on the package. Set the Helm value `webNg.firstPartyPluginImport.autoApproveWithinGrant` to `false` to require a manual decision for every import.
 
-Approval itself never rewrites an assignment. A manual assignment or target policy whose update policy is `track_latest_approved` (the default for first-party packages) moves to the newest approved stable version of its plugin through a health-gated rollout, whichever way that version was approved; a pinned one stays on its version. The rollout reconcile runs every 30 seconds, so an owner that is already behind starts its rollout on the next pass. Set the Helm value `core.wasmPluginAutomaticRollouts` to `false` to keep tracking owners on their current version until an operator starts a rollout.
+Approval itself never rewrites an assignment. A manual assignment or target policy whose update policy is `track_latest_approved` (the default for first-party packages) targets the newest approved stable version of its plugin through a health-gated rollout subject to [host compatibility](#host-compatibility-in-mixed-fleets). A pinned owner stays on its version. The rollout reconcile runs every 30 seconds, so an owner that is already behind can start a rollout on the next pass. Set the Helm value `core.wasmPluginAutomaticRollouts` to `false` to keep tracking owners on their current version until an operator starts a rollout.
 
 ### Third-party plugin repositories
 
@@ -739,6 +979,10 @@ also re-runs while a package from that release is still awaiting the automatic
 approval it qualifies for. A failed background sync retries twice, after 2 and
 then 10 minutes. If the final attempt also fails, the next hourly sync is still
 scheduled.
+
+The following release-tag and retry rules cover Wasm repositories and the
+primary native add-on catalog. See [additional trusted catalogs](./native-addons.md#additional-trusted-catalogs)
+for other native sources.
 
 Background catalog sync prefers the deployed release tag. If GitHub returns 404
 for that tag, it falls back to recent releases and can import packages from those

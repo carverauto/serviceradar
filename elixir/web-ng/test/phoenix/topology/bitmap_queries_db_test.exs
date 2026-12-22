@@ -632,6 +632,8 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
     assert_receive {:DOWN, ^monitor, :process, _pid, :normal}, 5_000
   end
 
+  # The prefix entry's expiry and the stalled reads below take real seconds.
+  @tag timeout: 120_000
   test "accepted membership follows the built revision and recomputes a named prefix tag without a new publication", %{
     cohort: cohort
   } do
@@ -665,7 +667,7 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
     start_supervised!({WorldCache, task_supervisor: tasks, pubsub: ServiceRadar.PubSub})
     {:ok, snapshot} = await(fn -> BitmapIndex.snapshot() end, &match?({:ok, _}, &1))
     await_catalog(source, ["startup"])
-    _world = install_world([included], snapshot.dictionary_epoch)
+    world = install_world([included], snapshot.dictionary_epoch)
     {:ok, key} = TileKey.new(@version, 16, 0, 0)
     {:ok, tile} = WorldCache.fetch(key)
 
@@ -689,8 +691,7 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
     {sequence, _total, _wire_digest, _revision, _mask, _causal, _availability, _counts} = membership_rows(frame)
     ref = push(socket, "membership:ack", %{"sequence" => Integer.to_string(sequence), "view_digest" => digest})
     assert_reply ref, :ok, %{}, 5_000
-    send(socket.channel_pid, :tile_tick)
-    refute_push "membership:frame", _skipped, 200
+    refute_refreshed(socket)
 
     # Keep periodic ticks from rebuilding the published revision while the test
     # saturates TileWatchTasks and then BitmapQueryAdmission.
@@ -714,8 +715,7 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
 
     try do
       :ok = :sys.resume(socket.channel_pid)
-      send(socket.channel_pid, :tile_tick)
-      refute_push "membership:frame", _reset, 200
+      refute_refreshed(socket)
       :ok = :sys.suspend(socket.channel_pid)
     after
       Enum.each(holders, &Process.exit(&1, :kill))
@@ -725,37 +725,20 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
 
     # Waiting out the whole build deadline in admission is equally transient.
     # The retained binding is rechecked within its own budget, not the spent one.
-    test_pid = self()
-    gate = make_ref()
-
-    slots =
-      for _ <- 1..8 do
-        Task.async(fn ->
-          BitmapQueryAdmission.run(
-            fn ->
-              send(test_pid, {:admission_slot_entered, gate, self()})
-
-              receive do
-                {:release_admission_slot, ^gate} -> :ok
-              after
-                15_000 -> :ok
-              end
-            end,
-            System.monotonic_time(:millisecond) + 15_000
-          )
-        end)
-      end
-
-    worker_pids =
-      for _ <- 1..8 do
-        assert_receive {:admission_slot_entered, ^gate, pid}, 5_000
-        pid
-      end
+    {slots, release} = occupy_admission()
 
     try do
       :ok = :sys.resume(socket.channel_pid)
-      send(socket.channel_pid, :tile_tick)
-      refute_push "membership:frame", _expired_reset, 2_000
+      start_rebuild(socket)
+      # The recheck after the expired wait reads the viewer's authority. A database
+      # too slow to answer it in time says nothing about the retained binding.
+      stall_user_reads()
+      await_rebuild(socket)
+      refute_push "membership:frame", _expired_reset, 0
+      assert stream_identity(socket).index_revision == built.progress.index_revision
+      # Nor does a later tick whose own check goes unanswered.
+      refute_refreshed(socket)
+      resume_user_reads()
       assert stream_identity(socket).index_revision == built.progress.index_revision
     after
       try do
@@ -764,14 +747,23 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
         :exit, _ -> :ok
       end
 
-      Enum.each(worker_pids, &send(&1, {:release_admission_slot, gate}))
+      release.()
     end
 
     Enum.each(slots, &assert({:ok, :ok} = Task.await(&1, 5_000)))
     await(fn -> Task.Supervisor.children(BitmapQueryTasks) end, &(&1 == []))
-    send(socket.channel_pid, :tile_tick)
+
+    # A refresh may itself fail transiently; the frame is kept and a later tick
+    # retries, so the first frame to arrive is the published revision.
+    await(
+      fn ->
+        refresh(socket)
+        stream_identity(socket).index_revision
+      end,
+      &(&1 == published.progress.index_revision)
+    )
+
     assert_push "membership:frame", {:binary, refreshed}, 5_000
-    assert stream_identity(socket).index_revision == published.progress.index_revision
     {sequence, _total, _wire_digest, _revision, _mask, _causal, _availability, _counts} = membership_rows(refreshed)
     {:ok, during} = BitmapIndex.snapshot()
     assert during.progress.index_revision == published.progress.index_revision
@@ -783,6 +775,40 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
       })
 
     assert_reply ref, :ok, %{}, 5_000
+
+    # The frame is not kept indefinitely on unanswered checks alone.
+    stall_user_reads()
+    expire_confirmation(socket)
+    refresh(socket)
+    assert_push "membership:frame", {:binary, <<"SRMO", 1, 1, _::binary>>}, 5_000
+    resume_user_reads()
+
+    # A check that answered with another assignment is not undone by the
+    # unanswered check after its replacement build is refused.
+    ref = push(socket, "membership:watch", params)
+    assert_reply ref, :ok, %{view_digest: digest}, 5_000
+    assert_push "membership:frame", {:binary, frame}, 5_000
+    {sequence, _total, _wire_digest, _revision, _mask, _causal, _availability, _counts} = membership_rows(frame)
+    ref = push(socket, "membership:ack", %{"sequence" => Integer.to_string(sequence), "view_digest" => digest})
+    assert_reply ref, :ok, %{}, 5_000
+    suspend_idle(socket)
+    :ok = WorldCache.install_ordinals(world, seal_mapping(world, [], snapshot.dictionary_epoch))
+    {slots, release} = occupy_admission()
+
+    try do
+      :ok = :sys.resume(socket.channel_pid)
+      start_rebuild(socket)
+      stall_user_reads()
+      await_rebuild(socket)
+      assert_push "membership:frame", {:binary, <<"SRMO", 1, 1, _::binary>>}, 0
+      resume_user_reads()
+    after
+      release.()
+    end
+
+    Enum.each(slots, &assert({:ok, :ok} = Task.await(&1, 5_000)))
+    await(fn -> Task.Supervisor.children(BitmapQueryTasks) end, &(&1 == []))
+    :ok = WorldCache.install_ordinals(world, seal_mapping(world, [included], snapshot.dictionary_epoch))
     ref = push(socket, "membership:unwatch", %{})
     assert_reply ref, :ok, %{}, 5_000
 
@@ -937,13 +963,18 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
   # Suspends the channel with no build running and no frame awaiting an ack. A
   # periodic tick that raced the caller's ack is delivered and acknowledged first.
   defp suspend_idle(socket) do
+    await_rebuild(socket)
     :ok = :sys.suspend(socket.channel_pid)
 
     case :sys.get_state(socket.channel_pid).assigns.bitmap_stream do
       %{task: nil, awaiting: nil} ->
         :ok
 
-      _busy ->
+      %{awaiting: nil} ->
+        :ok = :sys.resume(socket.channel_pid)
+        suspend_idle(socket)
+
+      _unacknowledged ->
         :ok = :sys.resume(socket.channel_pid)
         assert_push "membership:frame", {:binary, frame}, 5_000
         {sequence, _total, digest, _revision, _mask, _causal, _availability, _counts} = membership_rows(frame)
@@ -970,7 +1001,102 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
     socket
   end
 
-  defp stream_task(socket), do: :sys.get_state(socket.channel_pid).assigns.bitmap_stream.task
+  # A tick blocks the channel for its authority reads and identity checks.
+  defp stream(socket), do: :sys.get_state(socket.channel_pid, 15_000).assigns.bitmap_stream
+  defp stream_task(socket), do: stream(socket).task
+
+  # Runs one refresh to its end. Whatever it pushed precedes the state replies, so
+  # the caller can judge the mailbox without waiting for a frame that never comes.
+  defp refresh(socket) do
+    send(socket.channel_pid, :tile_tick)
+    await_rebuild(socket)
+  end
+
+  defp await_rebuild(socket), do: await(fn -> stream_task(socket) end, &is_nil/1)
+
+  # Each state reply follows the tick sent before it, so ticks never accumulate.
+  defp start_rebuild(socket) do
+    await(
+      fn ->
+        send(socket.channel_pid, :tile_tick)
+        stream_task(socket)
+      end,
+      &is_map/1
+    )
+  end
+
+  defp refute_refreshed(socket) do
+    refresh(socket)
+    refute_push "membership:frame", _frame, 0
+  end
+
+  # Makes every user read, and so every authority check, outlast the one-second
+  # identity budget. The sandbox rolls the view back with the test. Each swap is
+  # one transaction because the channel keeps reading users on its own ticks.
+  defp stall_user_reads do
+    swap_users([
+      "ALTER TABLE platform.ng_users RENAME TO ng_users_stalled",
+      """
+      CREATE VIEW platform.ng_users AS
+      SELECT u.* FROM platform.ng_users_stalled u CROSS JOIN LATERAL (SELECT pg_sleep(1.2)) stall
+      """
+    ])
+  end
+
+  defp resume_user_reads do
+    swap_users([
+      "DROP VIEW platform.ng_users",
+      "ALTER TABLE platform.ng_users_stalled RENAME TO ng_users"
+    ])
+  end
+
+  defp swap_users(statements) do
+    {:ok, _} = Repo.transaction(fn -> Enum.each(statements, &Repo.query!/1) end)
+  end
+
+  defp expire_confirmation(socket) do
+    :sys.replace_state(
+      socket.channel_pid,
+      fn channel ->
+        stream = channel.assigns.bitmap_stream
+        Phoenix.Socket.assign(channel, :bitmap_stream, %{stream | confirmed_at: stream.confirmed_at - 15_000})
+      end,
+      15_000
+    )
+  end
+
+  # Fills every admission slot until the returned function releases them, so a
+  # build waits out its whole deadline there.
+  defp occupy_admission do
+    test_pid = self()
+    gate = make_ref()
+
+    slots =
+      for _ <- 1..8 do
+        Task.async(fn ->
+          BitmapQueryAdmission.run(
+            fn ->
+              send(test_pid, {:admission_slot_entered, gate, self()})
+
+              receive do
+                {:release_admission_slot, ^gate} -> :ok
+              after
+                60_000 -> :ok
+              end
+            end,
+            System.monotonic_time(:millisecond) + 60_000
+          )
+        end)
+      end
+
+    worker_pids =
+      for _ <- 1..8 do
+        assert_receive {:admission_slot_entered, ^gate, pid}, 5_000
+        pid
+      end
+
+    {slots, fn -> Enum.each(worker_pids, &send(&1, {:release_admission_slot, gate})) end}
+  end
 
   # Returns with the watch worker finished and its result queued behind a
   # suspended channel; the caller resumes the channel after changing state.
@@ -991,7 +1117,7 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
   end
 
   defp stream_identity(socket) do
-    %{assigns: %{bitmap_stream: %{identity: {:ok, identity}}}} = :sys.get_state(socket.channel_pid)
+    %{identity: {:ok, identity}} = stream(socket)
     identity
   end
 

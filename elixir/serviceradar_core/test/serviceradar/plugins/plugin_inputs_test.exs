@@ -171,4 +171,185 @@ defmodule ServiceRadar.Plugins.PluginInputsTest do
     assert message =~ "above the 1200 byte limit"
     assert message =~ "narrow the target query"
   end
+
+  test "paginated_targets delivers 2,400 synthetic targets in one payload and externalizes compactly" do
+    base = %{
+      "policy_id" => "policy-fleet-cam",
+      "policy_version" => 2,
+      "agent_id" => "agent-site-01",
+      "generated_at" => "2026-12-21T16:00:00Z",
+      "template" => %{"event_mode" => "mqtt_push"}
+    }
+
+    input = %{
+      "name" => "targets",
+      "entity" => "devices",
+      "query" => "in:devices vendor:AXIS"
+    }
+
+    items =
+      Enum.map(1..2_400, fn idx ->
+        octet = rem(idx - 1, 250) + 1
+        prefix = Enum.at(["192.0.2", "198.51.100", "203.0.113"], rem(div(idx - 1, 250), 3))
+
+        %{
+          "uid" => "sr:device:cam-#{String.pad_leading(to_string(idx), 4, "0")}",
+          "ip" => "#{prefix}.#{octet}",
+          "vendor" => "AXIS"
+        }
+      end)
+
+    # Legacy mode chunks into 24 payloads of 100 items without paginated delivery metadata.
+    assert {:ok, legacy_payloads} = PluginInputs.chunk_single_input_payloads(base, input, items)
+    assert length(legacy_payloads) == 24
+    refute Map.has_key?(hd(hd(legacy_payloads)["inputs"]), "delivery")
+
+    # Paginated mode keeps all 2,400 items in a single assignment payload.
+    assert {:ok, [paginated]} =
+             PluginInputs.chunk_single_input_payloads(base, input, items, paginated_targets: true)
+
+    assert PluginInputs.paginated_payload?(paginated)
+    assert :ok == PluginInputs.validate(paginated)
+
+    assert [%{"delivery" => "paginated", "item_count" => 2_400, "items" => delivered}] =
+             paginated["inputs"]
+
+    assert length(delivered) == 2_400
+
+    # Externalizing strips items out of wasm_params into the host-only target-pages envelope.
+    {wasm_params, host_params} = PluginInputs.externalize_paginated_targets(paginated)
+    assert :ok == PluginInputs.validate(wasm_params)
+    assert PluginInputs.payload_size_bytes(wasm_params) < 2_048
+
+    assert [%{"delivery" => "paginated", "item_count" => 2_400, "items" => []}] =
+             wasm_params["inputs"]
+
+    assert host_params["schema"] == PluginInputs.target_pages_schema_id()
+    assert [%{"items" => host_items}] = host_params["inputs"]
+    assert length(host_items) == 2_400
+  end
+
+  test "legacy validate still rejects inline payloads exceeding 500 items" do
+    oversized_legacy = %{
+      "schema" => PluginInputs.schema_id(),
+      "policy_id" => "policy-legacy",
+      "policy_version" => 1,
+      "agent_id" => "agent-1",
+      "generated_at" => "2026-12-21T16:00:00Z",
+      "inputs" => [
+        %{
+          "name" => "targets",
+          "entity" => "devices",
+          "query" => "in:devices",
+          "chunk_index" => 0,
+          "chunk_total" => 1,
+          "chunk_hash" => String.duplicate("a", 64),
+          "items" => Enum.map(1..501, &%{"uid" => "sr:device:#{&1}", "ip" => "192.0.2.1"})
+        }
+      ]
+    }
+
+    assert {:error, _errors} = PluginInputs.validate(oversized_legacy)
+  end
+
+  test "paginated validation rejects mixed-mode payloads, explicit inline delivery, and mismatched item_count" do
+    base = %{
+      "schema" => PluginInputs.schema_id(),
+      "policy_id" => "policy-1",
+      "policy_version" => 1,
+      "agent_id" => "agent-1",
+      "generated_at" => "2026-12-21T16:00:00Z"
+    }
+
+    paginated_input = %{
+      "name" => "targets",
+      "entity" => "devices",
+      "query" => "in:devices",
+      "chunk_index" => 0,
+      "chunk_total" => 1,
+      "chunk_hash" => String.duplicate("a", 64),
+      "delivery" => "paginated",
+      "item_count" => 1,
+      "items" => [%{"uid" => "sr:device:1", "ip" => "192.0.2.1"}]
+    }
+
+    inline_input = %{
+      "name" => "other",
+      "entity" => "devices",
+      "query" => "in:devices",
+      "chunk_index" => 0,
+      "chunk_total" => 1,
+      "chunk_hash" => String.duplicate("b", 64),
+      "items" => [%{"uid" => "sr:device:2", "ip" => "192.0.2.2"}]
+    }
+
+    # Mixed-mode payload cannot use one paginated block to relax inline limits.
+    mixed = Map.put(base, "inputs", [paginated_input, inline_input])
+    refute PluginInputs.paginated_payload?(mixed)
+    assert {:error, _errors} = PluginInputs.validate(mixed)
+
+    # Explicit "delivery" => "inline" is not accepted.
+    explicit_inline =
+      Map.put(base, "inputs", [Map.put(inline_input, "delivery", "inline")])
+
+    assert {:error, _errors} = PluginInputs.validate(explicit_inline)
+
+    # Mismatched item_count against non-empty items is rejected.
+    mismatched_count =
+      Map.put(base, "inputs", [Map.put(paginated_input, "item_count", 5)])
+
+    assert {:error, errors} = PluginInputs.validate(mismatched_count)
+    assert Enum.any?(errors, &(&1 =~ "item_count"))
+  end
+
+  test "paginated mode enforces the 2 MiB Wasm limit on compact config and single target items" do
+    input = %{
+      "name" => "targets",
+      "entity" => "devices",
+      "query" => "in:devices"
+    }
+
+    # A 3 MiB template exceeds Wasm get_config bounds even after externalizing targets.
+    oversized_template_base = %{
+      "policy_id" => "policy-big-template",
+      "policy_version" => 1,
+      "agent_id" => "agent-1",
+      "generated_at" => "2026-12-21T16:00:00Z",
+      "template" => %{"blob" => String.duplicate("t", 2_200_000)}
+    }
+
+    assert {:error, template_errors} =
+             PluginInputs.chunk_single_input_payloads(
+               oversized_template_base,
+               input,
+               [%{"uid" => "sr:device:1", "ip" => "192.0.2.1"}],
+               paginated_targets: true
+             )
+
+    assert Enum.any?(template_errors, &(&1 =~ "Wasm payload limit"))
+
+    # A single >2 MiB target cannot be fetched even with limit=1 and must be rejected.
+    normal_base = %{
+      "policy_id" => "policy-big-item",
+      "policy_version" => 1,
+      "agent_id" => "agent-1",
+      "generated_at" => "2026-12-21T16:00:00Z"
+    }
+
+    oversized_item = %{
+      "uid" => "sr:device:huge",
+      "ip" => "198.51.100.1",
+      "blob" => String.duplicate("x", 2_200_000)
+    }
+
+    assert {:error, item_errors} =
+             PluginInputs.chunk_single_input_payloads(
+               normal_base,
+               input,
+               [oversized_item],
+               paginated_targets: true
+             )
+
+    assert Enum.any?(item_errors, &(&1 =~ "Wasm page payload limit"))
+  end
 end

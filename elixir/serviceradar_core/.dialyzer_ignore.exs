@@ -155,9 +155,6 @@
   # Verified (#222): settings.modes || [] guards a nilable Ash attribute Dialyzer narrowed from call sites.
   {"lib/serviceradar/composite_checks/validation/orchestrator.ex", :guard_fail},
 
-  # Verified (#222): metadata || %{} guards nil metadata; defensive.
-  {"lib/serviceradar/inventory/advisory_feeds/cve_priority.ex", :guard_fail},
-
   # Verified (#222): changeset.params || %{} guards a nilable field; defensive.
   {"lib/serviceradar/notifications/changes/apply_provider_contract.ex", :guard_fail},
 
@@ -364,8 +361,6 @@
    "The pattern can never match the type {:ok, :ok, :ok, :ok, :ok}."},
   {"lib/serviceradar/inventory/sync_ingestor_queue.ex",
    "The pattern can never match the type {:ok, pid()}."},
-  {"lib/serviceradar/inventory/vulnerability_advisory_ingestor.ex",
-   "The pattern variable __payload@1 can never match the type, because it is covered by previous clauses."},
   {"lib/serviceradar/jobs/schedule_health_check.ex",
    "The pattern variable _other@1 can never match the type, because it is covered by previous clauses."},
   {"lib/serviceradar/network_discovery/mapper_results_ingestor.ex",

@@ -40,14 +40,14 @@ defmodule ServiceRadar.NATS.CertificateAuthorizationToken do
            "aud" => @audience,
            "iat" => issued_at,
            "exp" => expires_at,
-           "nats" => %{
-             "type" => "authorization_request",
-             "version" => 2,
-             "server_id" => %{"id" => server_id},
-             "client_info" => %{"id" => connection_id},
-             "user_nkey" => "U" <> _ = user_nkey,
-             "client_tls" => %{"verified_chains" => [[leaf_pem | _] | _]}
-           }
+           "nats" =>
+             %{
+               "type" => "authorization_request",
+               "version" => 2,
+               "server_id" => %{"id" => server_id},
+               "client_info" => %{"id" => connection_id} = client_info,
+               "user_nkey" => "U" <> _ = user_nkey
+             } = nats_claims
          } <- claims,
          true <- is_integer(issued_at) and is_integer(expires_at),
          true <- issued_at <= now + 1 and expires_at > now and expires_at <= now + 60,
@@ -57,15 +57,18 @@ defmodule ServiceRadar.NATS.CertificateAuthorizationToken do
          {:ok, signature} <- Base.url_decode64(signature, padding: false),
          true <-
            :crypto.verify(:eddsa, :none, header <> "." <> body, signature, [server_key, :ed25519]),
-         [{:Certificate, der, :not_encrypted}] <- :public_key.pem_decode(leaf_pem) do
+         {:ok, auth_fields} <- extract_request_identity(nats_claims, client_info) do
       {:ok,
-       %{
-         user_nkey: user_nkey,
-         server_id: server_id,
-         connection_id: connection_id,
-         fingerprint: Base.encode16(:crypto.hash(:sha256, der), case: :lower),
-         certificate_der: der
-       }}
+       Map.merge(
+         %{
+           user_nkey: user_nkey,
+           server_id: server_id,
+           connection_id: connection_id,
+           mqtt_client_id: optional_non_empty(client_info["mqtt_id"]),
+           tls_version: optional_non_empty(get_in(nats_claims, ["client_tls", "version"]))
+         },
+         auth_fields
+       )}
     else
       _ -> {:error, :invalid_authorization_request}
     end
@@ -74,6 +77,46 @@ defmodule ServiceRadar.NATS.CertificateAuthorizationToken do
   end
 
   def decode_request(_, _, _), do: {:error, :invalid_authorization_request}
+
+  defp extract_request_identity(
+         %{"client_tls" => %{"verified_chains" => [[leaf_pem | _] | _]}},
+         _client_info
+       )
+       when is_binary(leaf_pem) do
+    case :public_key.pem_decode(leaf_pem) do
+      [{:Certificate, der, :not_encrypted}] ->
+        {:ok,
+         %{
+           auth_method: :mtls,
+           fingerprint: Base.encode16(:crypto.hash(:sha256, der), case: :lower),
+           certificate_der: der
+         }}
+
+      _ ->
+        {:error, :invalid_certificate}
+    end
+  end
+
+  defp extract_request_identity(%{"connect_opts" => %{"user" => username, "pass" => password}}, %{
+         "mqtt_id" => mqtt_id
+       })
+       when is_binary(mqtt_id) and mqtt_id != "" and is_binary(username) and username != "" and
+              is_binary(password) and
+              password != "" do
+    {:ok,
+     %{
+       auth_method: :mqtt_credentials,
+       fingerprint: nil,
+       certificate_der: nil,
+       username: username,
+       password: password
+     }}
+  end
+
+  defp extract_request_identity(_nats_claims, _client_info), do: {:error, :missing_identity}
+
+  defp optional_non_empty(value) when is_binary(value) and value != "", do: value
+  defp optional_non_empty(_), do: nil
 
   @doc "Verify a user JWT's issuer signature and return the user NKEY it authorizes."
   @spec verify_user_jwt(String.t()) :: {:ok, String.t()} | {:error, :invalid_user_jwt}
@@ -116,22 +159,23 @@ defmodule ServiceRadar.NATS.CertificateAuthorizationToken do
       case decision do
         {:allow, %{expires_at: expires_at} = permissions} ->
           {publish, subscribe} = user_permissions(permissions)
+          subject_id = grant_subject_id(request)
 
           user =
             encode(
               %{
                 "sub" => request.user_nkey,
                 "aud" => account,
-                "name" => grant_name(request.fingerprint, permissions),
+                "name" => grant_name(subject_id, permissions),
                 "exp" => expires_at,
                 "nats" => %{
                   "type" => "user",
                   "version" => 2,
                   "pub" => publish,
                   "sub" => subscribe,
-                  "subs" => -1,
+                  "subs" => Map.get(permissions, :subs, -1),
                   "data" => -1,
-                  "payload" => -1
+                  "payload" => Map.get(permissions, :payload, -1)
                 }
               },
               signer,
@@ -185,8 +229,16 @@ defmodule ServiceRadar.NATS.CertificateAuthorizationToken do
 
   # An empty JWT allow list means unrestricted access to NATS, while the
   # managed policy uses an empty list to grant no subjects.
-  defp subject_permissions([], deny), do: %{"deny" => [">" | deny]}
+  defp subject_permissions([], deny), do: %{"deny" => Enum.uniq([">" | deny])}
   defp subject_permissions(allow, deny), do: %{"allow" => allow, "deny" => deny}
+
+  defp grant_subject_id(%{fingerprint: fp}) when is_binary(fp) and fp != "", do: fp
+
+  defp grant_subject_id(%{username: username}) when is_binary(username) and username != "" do
+    "mqtt:" <> Base.encode16(:crypto.hash(:sha256, username), case: :lower)
+  end
+
+  defp grant_subject_id(%{user_nkey: user_nkey}) when is_binary(user_nkey), do: user_nkey
 
   defp grant_permission(permission) do
     ["allow", "deny"]

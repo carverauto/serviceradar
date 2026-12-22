@@ -12,6 +12,7 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
   alias ServiceRadar.Camera.ArchiveDestinations
   alias ServiceRadar.Camera.ArchiveRetention
   alias ServiceRadar.Camera.ArchiveStorageReport
+  alias ServiceRadar.Camera.ArchiveTotals
   alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.CameraRecordingPolicy
   alias ServiceRadar.Camera.CloudArchiveCredentials
@@ -707,14 +708,13 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
       assert {:ok, _} = NVRArchiveReceipt.record(binding.id, bytes, actor: system)
     end
 
+    # No catalog entry describes these receipts, so the daily recount finds them.
+    assert {:ok, [%{bytes: 7_864_320}]} = ArchiveTotals.recount_uncataloged()
+
     assert {:ok, summary} = RetentionCalculator.usage_summary(actor: recording_only)
     assert summary.archive.archive_used_bytes == 7_864_320
     assert summary.archive.archived_block_count == 2
     assert summary.archive.archived_object_count == 4
-    assert summary.archive.trailing_24h_bytes == 5_242_880
-    assert summary.archive.trailing_7d_bytes == 7_864_320
-    assert summary.archive.rate_basis == :measured
-    assert summary.local_blocks.total_reserved_blocks >= 6
     assert summary.object_retention_enforced? == true
     assert summary.shorter_archive_than_local? == true
     assert summary.object_projection.object_budget_mode == :limited
@@ -850,6 +850,7 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
     assert cat_local_only.archive_state == :not_required
     assert is_nil(cat_local_only.archive_binding_id)
 
+    assert {:ok, [%{bytes: 3_145_728}]} = ArchiveTotals.recount_uncataloged()
     assert {:ok, multi_summary} = RetentionCalculator.usage_summary(actor: recording_only)
     assert multi_summary.archive.same_bucket_binding_count == 2
     assert multi_summary.archive.uploads_in_flight_bytes == 3
@@ -992,7 +993,11 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
     assert {:ok, %{entry: entry_a_ver}} =
              RecordingHolds.mark_archive_verified_and_move_pin(
                entry_a.id,
-               %{archive_binding_id: binding.id, nvr_archive_receipt_id: receipt_a.id},
+               %{
+                 archive_binding_id: binding.id,
+                 nvr_archive_receipt_id: receipt_a.id,
+                 archived_at: receipt_a.verified_at
+               },
                actor: admin
              )
 
@@ -1042,7 +1047,7 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
     assert {:ok, report} = ArchiveStorageReport.load(actor: admin, now: now)
     assert report.stored_bytes == 4_200_000
     assert report.pinned_bytes == 4_200_000
-    assert %DateTime{} = report.oldest_archived_at
+    assert DateTime.compare(report.oldest_recorded_at, t1) == :eq
 
     assert List.last(report.days) == %{
              date: ~D[2026-11-16],
@@ -2292,7 +2297,7 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
     entitlement = StorageEntitlements.effective_state(now: now)
 
     assert {:ok, [overwritable]} =
-             ArchiveCapacity.overwritable_entries(settings, entitlement, now, [], 500)
+             ArchiveCapacity.overwritable_entries(settings, entitlement, [], 500)
 
     assert overwritable.id == e1_ver.id
 

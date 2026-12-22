@@ -23,6 +23,7 @@ defmodule ServiceRadar.NetworkDiscovery.WorldWorker do
   @delta_operations [
     :insert_positions,
     :update_positions,
+    :relocate_positions,
     :activate_device_ids,
     :deactivate_device_ids,
     :upsert_relations,
@@ -209,7 +210,8 @@ defmodule ServiceRadar.NetworkDiscovery.WorldWorker do
   end
 
   defp publish_candidate(%{mode: :incremental, manifest: previous} = state, candidate, info) do
-    if publication_identity(previous) == publication_identity(info) do
+    if publication_identity(previous) == publication_identity(info) and
+         Enum.empty?(pages(candidate, :relocate_positions)) do
       :ok
     else
       delta =

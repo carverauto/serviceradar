@@ -2,14 +2,15 @@ defmodule ServiceRadar.Inventory.Changes.ScheduleThresholdEvaluator do
   @moduledoc """
   Ash change that schedules the interface threshold worker when thresholds are enabled.
 
-  When an interface setting is created or updated with `threshold_enabled: true`,
-  this change ensures that the InterfaceThresholdWorker is scheduled to evaluate
-  threshold conditions.
+  When an interface setting is saved with a per-metric threshold that the worker
+  evaluates, or with `threshold_enabled: true`, this change ensures that the
+  InterfaceThresholdWorker is scheduled to evaluate threshold conditions.
   """
 
   use Ash.Resource.Change
 
   alias ServiceRadar.Changes.AfterAction
+  alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Inventory.InterfaceThresholdWorker
 
   require Logger
@@ -30,18 +31,12 @@ defmodule ServiceRadar.Inventory.Changes.ScheduleThresholdEvaluator do
   end
 
   defp thresholds_enabled?(record) do
-    metric_thresholds = Map.get(record, :metric_thresholds) || %{}
-
-    Enum.any?(metric_thresholds, fn {_metric, config} ->
-      enabled = config_value(config, :enabled, true)
-      comparison = config_value(config, :comparison)
-      value = config_value(config, :value)
-      enabled and not is_nil(comparison) and not is_nil(value)
-    end) || record.threshold_enabled
-  end
-
-  defp config_value(config, key, default \\ nil) when is_map(config) do
-    Map.get(config, key) || Map.get(config, Atom.to_string(key)) || default
+    record.threshold_enabled ||
+      record
+      |> InterfaceMetrics.stored_thresholds()
+      |> Enum.any?(fn {metric, config} ->
+        InterfaceMetrics.evaluated_threshold?(record.metrics_selected, metric, config)
+      end)
   end
 
   defp schedule_threshold_evaluator(record) do

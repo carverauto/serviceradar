@@ -193,7 +193,7 @@ a wrong query rather than a wrong help string. Two failure modes, both silent:
   default entirely. When the Rust side has a compound default that is
   load-bearing -- `device_sweep_overlap` lifting `declared_not_observed` rows
   ahead of rows that would otherwise bury them past `max_cursor_offset`,
-  `vulnerability_advisories` ordering by `published_at` then `cve_id` -- leave
+  `endpoint_vulnerability_assessments` putting actionable rows first -- leave
   `default_sort_field` blank and say why in a comment.
 
 ## Authentication

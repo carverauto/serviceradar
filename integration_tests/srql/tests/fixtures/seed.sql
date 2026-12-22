@@ -1,12 +1,9 @@
 -- Canonical SRQL device fixture rows (OCSF v1.7.0 aligned).
--- Assessments, matches, and inventory packages reference endpoint_packages;
--- assertions, matches, and coordinates reference vulnerability_advisories.
+-- Assessments and inventory packages reference endpoint_packages.
 -- Postgres requires every referencing table in the same TRUNCATE statement,
 -- even when a referencing table is already empty. ocsf_devices is referenced
 -- by device_agent_availability and the virtualization_* tables, so CASCADE.
-TRUNCATE endpoint_vulnerability_assessments, endpoint_vulnerability_matches,
-    advisory_package_assertions, advisory_coordinates, vulnerability_advisories,
-    endpoint_inventory_packages, endpoint_packages;
+TRUNCATE endpoint_vulnerability_assessments, endpoint_inventory_packages, endpoint_packages;
 TRUNCATE endpoint_inventory_scans;
 TRUNCATE endpoint_vulnerability_device_evaluations;
 TRUNCATE endpoint_inventory_current_package_counts;
@@ -514,274 +511,6 @@ FROM base;
 WITH base AS (
     SELECT NOW() AS now_ts
 )
-INSERT INTO vulnerability_advisories (
-    id,
-    provider,
-    feed_key,
-    source_object_id,
-    advisory_id,
-    cve_id,
-    title,
-    description,
-    severity,
-    cvss_score,
-    cvss_vector,
-    published_at,
-    modified_at,
-    kev,
-    exploit_available,
-    affected_coordinates,
-    "references",
-    metadata,
-    raw,
-    generation,
-    current
-)
-SELECT
-    'bbbbbbbb-1111-4111-8111-111111111111'::uuid,
-    'vulncheck',
-    'nist-nvd2',
-    'CVE-2026-0001',
-    'CVE-2026-0001',
-    'CVE-2026-0001',
-    'nginx HTTP/2 memory corruption',
-    'A memory corruption issue in nginx 1.24.',
-    'critical',
-    9.8,
-    'CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H',
-    base.now_ts - INTERVAL '10 days',
-    base.now_ts - INTERVAL '2 days',
-    TRUE,
-    TRUE,
-    ARRAY[]::jsonb[],
-    ARRAY['https://nvd.nist.gov/vuln/detail/CVE-2026-0001'],
-    '{"due_date":"2026-02-01","epss_score":0.84,"ransomware_use":"unknown"}'::jsonb,
-    '{"nvd":"omitted-from-srql"}'::jsonb,
-    1,
-    TRUE
-FROM base
-UNION ALL
-SELECT
-    'bbbbbbbb-2222-4222-8222-222222222222'::uuid,
-    'vulncheck',
-    'nist-nvd2',
-    'CVE-2026-0001-stale',
-    'CVE-2026-0001',
-    'CVE-2026-0001',
-    'stale generation',
-    'Should be hidden by current:true default.',
-    'critical',
-    9.8,
-    NULL,
-    base.now_ts - INTERVAL '40 days',
-    base.now_ts - INTERVAL '40 days',
-    FALSE,
-    FALSE,
-    ARRAY[]::jsonb[],
-    ARRAY[]::text[],
-    '{}'::jsonb,
-    '{"stale":true}'::jsonb,
-    0,
-    FALSE
-FROM base;
-
-INSERT INTO advisory_package_assertions (
-    id,
-    assertion_key,
-    advisory_ref,
-    provider,
-    feed_key,
-    generation,
-    cve_id,
-    authority,
-    source_kind,
-    package_type,
-    namespace,
-    release,
-    source_package,
-    disposition,
-    fixed_version
-)
-VALUES (
-    'ffffffff-1111-4111-8111-111111111111'::uuid,
-    'ubuntu:noble:openssl:CVE-2026-0001',
-    'bbbbbbbb-1111-4111-8111-111111111111'::uuid,
-    'ubuntu',
-    'ubuntu-osv-vex',
-    7,
-    'CVE-2026-0001',
-    'Ubuntu',
-    'osv',
-    'deb',
-    'ubuntu',
-    'noble',
-    'openssl',
-    'affected',
-    '3.0.13-0ubuntu3.6'
-);
-
-INSERT INTO advisory_coordinates (
-    id,
-    advisory_ref,
-    provider,
-    feed_key,
-    generation,
-    coordinate_type,
-    value,
-    cpe_part,
-    cpe_vendor,
-    cpe_product,
-    cpe_version,
-    version_start,
-    version_start_inclusive,
-    version_end,
-    version_end_inclusive
-)
-VALUES
-    (
-        'cccccccc-1111-4111-8111-111111111111'::uuid,
-        'bbbbbbbb-1111-4111-8111-111111111111'::uuid,
-        'vulncheck',
-        'nist-nvd2',
-        1,
-        'cpe',
-        'cpe:2.3:a:nginx:nginx:*:*:*:*:*:*:*:*',
-        'a',
-        'nginx',
-        'nginx',
-        '*',
-        '1.24.0',
-        TRUE,
-        '1.25.0',
-        FALSE
-    ),
-    (
-        'cccccccc-2222-4222-8222-222222222222'::uuid,
-        'bbbbbbbb-1111-4111-8111-111111111111'::uuid,
-        'vulncheck',
-        'nist-nvd2',
-        1,
-        'cpe',
-        'cpe:2.3:a:nginx:nginx:1.24.0:*:*:*:*:*:*:*',
-        'a',
-        'nginx',
-        'nginx',
-        '1.24.0',
-        NULL,
-        NULL,
-        NULL,
-        NULL
-    );
-
-WITH base AS (
-    SELECT NOW() AS now_ts
-)
-INSERT INTO endpoint_vulnerability_matches (
-    id,
-    device_uid,
-    agent_id,
-    inventory_package_ref,
-    endpoint_package_ref,
-    advisory_ref,
-    provider,
-    feed_key,
-    advisory_id,
-    cve_id,
-    coordinate_type,
-    coordinate_value,
-    version_evidence,
-    confidence,
-    status,
-    severity,
-    cvss_score,
-    kev,
-    exploit_available,
-    evidence,
-    first_seen_at,
-    last_seen_at,
-    metadata
-)
-SELECT
-    'dddddddd-1111-4111-8111-111111111111'::uuid,
-    'device-alpha',
-    'agent-1',
-    '11111111-1111-4111-8111-111111111111'::uuid,
-    'aaaaaaaa-1111-4111-8111-111111111111'::uuid,
-    'bbbbbbbb-1111-4111-8111-111111111111'::uuid,
-    'vulncheck',
-    'nist-nvd2',
-    'CVE-2026-0001',
-    'CVE-2026-0001',
-    'cpe',
-    'cpe:2.3:a:nginx:nginx:1.24.0:*:*:*:*:*:*:*',
-    '{"installed":"1.24.0-2ubuntu7"}'::jsonb,
-    'high',
-    'active',
-    'critical',
-    9.8,
-    TRUE,
-    TRUE,
-    '{"matcher":"cpe"}'::jsonb,
-    base.now_ts - INTERVAL '1 day',
-    base.now_ts - INTERVAL '20 minutes',
-    '{"due_date":"2026-02-01","epss_score":0.84,"ransomware_use":"unknown"}'::jsonb
-FROM base
-UNION ALL
-SELECT
-    'dddddddd-2222-4222-8222-222222222222'::uuid,
-    'device-gamma',
-    'agent-3',
-    NULL::uuid,
-    'aaaaaaaa-2222-4222-8222-222222222222'::uuid,
-    'bbbbbbbb-2222-4222-8222-222222222222'::uuid,
-    'vulncheck',
-    'nist-nvd2',
-    'CVE-2026-0001',
-    'CVE-2026-0001',
-    'cpe',
-    'cpe:2.3:a:openssl:openssl:3.0.13:*:*:*:*:*:*:*',
-    '{"installed":"3.0.13-0ubuntu3.5"}'::jsonb,
-    'high',
-    'active',
-    'critical',
-    9.8,
-    TRUE,
-    TRUE,
-    '{"matcher":"cpe","regression_child":1}'::jsonb,
-    base.now_ts - INTERVAL '3 hours',
-    base.now_ts - INTERVAL '3 hours',
-    '{}'::jsonb
-FROM base
-UNION ALL
-SELECT
-    'dddddddd-3333-4333-8333-333333333333'::uuid,
-    'device-gamma',
-    'agent-3',
-    NULL::uuid,
-    'aaaaaaaa-2222-4222-8222-222222222222'::uuid,
-    'bbbbbbbb-2222-4222-8222-222222222222'::uuid,
-    'vulncheck',
-    'nist-nvd2',
-    'CVE-2026-0001',
-    'CVE-2026-0001',
-    'purl',
-    'pkg:generic/curl@8.5.0',
-    '{"installed":"3.0.13-0ubuntu3.5"}'::jsonb,
-    'medium',
-    'active',
-    'critical',
-    9.8,
-    TRUE,
-    TRUE,
-    '{"matcher":"purl","regression_child":2}'::jsonb,
-    base.now_ts - INTERVAL '3 hours',
-    base.now_ts - INTERVAL '3 hours',
-    '{}'::jsonb
-FROM base;
-
-WITH base AS (
-    SELECT NOW() AS now_ts
-)
 INSERT INTO endpoint_vulnerability_assessments (
     id,
     device_uid,
@@ -820,8 +549,6 @@ INSERT INTO endpoint_vulnerability_assessments (
     cvss_score,
     kev,
     exploit_available,
-    supporting_match_ids,
-    supporting_assertion_ids,
     evidence,
     transition_reason,
     metadata,
@@ -868,8 +595,6 @@ SELECT
     9.8,
     TRUE,
     TRUE,
-    ARRAY['dddddddd-1111-4111-8111-111111111111'::uuid],
-    ARRAY[]::uuid[],
     '{"authority":"ubuntu"}'::jsonb,
     'assessment_created',
     '{"due_date":"2026-02-01","epss_score":0.84,"ransomware_use":"unknown"}'::jsonb,
@@ -917,11 +642,6 @@ SELECT
     9.8,
     TRUE,
     TRUE,
-    ARRAY[
-        'dddddddd-2222-4222-8222-222222222222'::uuid,
-        'dddddddd-3333-4333-8333-333333333333'::uuid
-    ],
-    ARRAY['ffffffff-1111-4111-8111-111111111111'::uuid],
     '{}'::jsonb,
     'assessment_created',
     '{"epss_score":0.72}'::jsonb,
@@ -969,8 +689,6 @@ SELECT
     5.0,
     FALSE,
     FALSE,
-    ARRAY[]::uuid[],
-    ARRAY[]::uuid[],
     '{}'::jsonb,
     'active:confirmed:affected:to:resolved:confirmed:fixed',
     '{}'::jsonb,
@@ -2630,3 +2348,17 @@ VALUES
     ('device-alpha', NOW() - INTERVAL '1 minute'),
     ('device-beta', NOW() - INTERVAL '1 minute'),
     ('device-gamma', NOW() - INTERVAL '5 hours');
+
+TRUNCATE public.anomaly_episodes, public.anomaly_transitions;
+INSERT INTO public.anomaly_episodes
+    (episode_uid, device_uid, detector, status, severity_id, peak_severity_id, last_seen_at, last_payload)
+VALUES
+    ('step-example', 'sample-counter', 'drift', 'open', 1, 4, now() AT TIME ZONE 'UTC', '{"internal":true}'),
+    ('pulse-example', 'sample-counter', 'spike', 'open', 1, 4, now() AT TIME ZONE 'UTC', '{}');
+
+INSERT INTO public.anomaly_transitions
+    (id, episode_uid, device_uid, detector, transition, observed_at, evidence)
+VALUES
+    (1, 'step-example', 'sample-counter', 'drift', 'open', '2024-02-05 11:55', '{"score":3.25,"internal":true}'),
+    (2, 'step-example', 'sample-counter', 'drift', 'update', '2024-02-05 11:55', '{"score":4.5}'),
+    (3, 'pulse-example', 'sample-counter', 'spike', 'open', '2024-02-05 11:55', '{}');

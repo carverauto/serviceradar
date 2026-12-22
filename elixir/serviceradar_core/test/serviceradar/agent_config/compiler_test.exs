@@ -6,6 +6,8 @@ defmodule ServiceRadar.AgentConfig.CompilerTest do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.AgentConfig.Compiler
   alias ServiceRadar.AgentConfig.Compilers.SNMPCompiler
+  alias ServiceRadar.SNMPProfiles.BuiltinTemplates
+  alias ServiceRadar.SNMPProfiles.SNMPOIDConfig
   alias ServiceRadar.SNMPProfiles.SNMPProfile
 
   test "content_hash is stable across map key ordering" do
@@ -83,6 +85,41 @@ defmodule ServiceRadar.AgentConfig.CompilerTest do
 
     refute log =~ "SNMPCompiler"
     refute log =~ "SNMP ownership lookup failed"
+  end
+
+  test "an SNMP OID compiles once, and conflicting definitions of it are refused" do
+    dotted = ".1.3.6.1.2.1.2.2.1.14.7"
+    bare = "1.3.6.1.2.1.2.2.1.14.7"
+    errors = %{"oid" => dotted, "name" => "ifInErrors", "data_type" => "counter", "scale" => 1}
+
+    row = %SNMPOIDConfig{oid: bare, name: "ifInErrors", data_type: :counter, scale: 1.0}
+    unused = Map.merge(errors, %{"oid" => bare, "mode" => "get", "max_rows" => 5})
+
+    for same <- [%{errors | "oid" => bare}, row, unused] do
+      assert {:ok, [%{"oid" => ^dotted, "name" => "ifInErrors"}]} =
+               SNMPCompiler.compile_oids([same, errors])
+    end
+
+    for change <- [
+          %{"name" => "Uplink errors"},
+          %{"data_type" => "gauge"},
+          %{"scale" => 8},
+          %{"delta" => true},
+          %{"mode" => "walk"}
+        ],
+        oid <- [bare, dotted] do
+      other = errors |> Map.merge(change) |> Map.put("oid", oid)
+      assert {:error, {^dotted, names}} = SNMPCompiler.compile_oids([errors, other])
+      assert Enum.sort(names) == Enum.sort(Enum.uniq(["ifInErrors", other["name"]]))
+    end
+
+    walk = Map.merge(errors, %{"mode" => "walk", "max_rows" => 5})
+    assert {:error, _} = SNMPCompiler.compile_oids([walk, %{walk | "max_rows" => 6}])
+  end
+
+  test "built-in SNMP templates that share an OID can be attached together" do
+    assert {:ok, [_ | _]} =
+             BuiltinTemplates.all() |> Enum.flat_map(& &1.oids) |> SNMPCompiler.compile_oids()
   end
 
   defp collect_page(page, devices), do: {:cont, devices ++ page}

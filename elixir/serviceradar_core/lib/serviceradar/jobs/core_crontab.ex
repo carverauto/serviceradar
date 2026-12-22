@@ -8,6 +8,7 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
   """
 
   alias ServiceRadar.Camera.RelaySessionReaperWorker
+  alias ServiceRadar.Camera.SnapshotPruneWorker
   alias ServiceRadar.CompositeChecks.TickWorker
   alias ServiceRadar.Credentials.BrokerRetentionWorker
   alias ServiceRadar.DeclarativeChecks.TickWorker, as: DeclarativeCheckTickWorker
@@ -22,14 +23,13 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
   alias ServiceRadar.Inventory.Availability.ExpiryWorker
   alias ServiceRadar.Inventory.Availability.PinSilenceWorker
   alias ServiceRadar.Inventory.Availability.ResolverWorker
+  alias ServiceRadar.Inventory.EndpointPackageSetBuildWorker
   alias ServiceRadar.Inventory.ExposureDeviceRefreshWorker
-  alias ServiceRadar.Inventory.ExposureDimensionRefreshWorker
   alias ServiceRadar.Inventory.ExposurePublicationPrepareWorker
   alias ServiceRadar.Inventory.ExposureReconciliationWorker
   alias ServiceRadar.Inventory.WebPropertyDiscoveryWorker
   alias ServiceRadar.Jobs.AlertsRetentionWorker
   alias ServiceRadar.Jobs.PruneStaleAgentsWorker
-  alias ServiceRadar.Jobs.ReapStalePeriodicJobsWorker
   alias ServiceRadar.Jobs.RefreshLogsSeverityStatsWorker
   alias ServiceRadar.Jobs.RefreshTraceSummariesWorker
   alias ServiceRadar.Jobs.RootSpanRatioWorker
@@ -41,6 +41,7 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
   alias ServiceRadar.NetworkDiscovery.BmpSessions.MaintenanceWorker,
     as: BmpSessionMaintenanceWorker
 
+  alias ServiceRadar.NetworkDiscovery.MapperScheduleWorker
   alias ServiceRadar.Notifications.DispatchSchedule
   alias ServiceRadar.ObjectStore.RetentionWorker, as: ObjectStoreRetentionWorker
   alias ServiceRadar.Observability.ApiEventsRetentionWorker
@@ -70,15 +71,14 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
       {env_or_default(fetch, "TRACE_SUMMARIES_REFRESH_CRON", "*/2 * * * *"),
        RefreshTraceSummariesWorker, queue: :maintenance},
       {"*/5 * * * *", RootSpanRatioWorker, queue: :maintenance},
-      {"*/2 * * * *", ReapStalePeriodicJobsWorker, queue: :maintenance},
       {"17 * * * *", PruneStaleAgentsWorker, queue: :maintenance},
+      {"27 * * * *", EndpointPackageSetBuildWorker, queue: :maintenance},
       {"*/2 * * * *", RefreshLogsSeverityStatsWorker, queue: :maintenance},
       {"* * * * *", ExposureDeviceRefreshWorker, queue: :maintenance},
       {"* * * * *", ExposureSnapshotMaintenanceWorker, queue: :maintenance},
       {"17 5 * * *", ExposureTerminalCompactionWorker, queue: :maintenance},
-      {"17 * * * *", ExposurePublicationPrepareWorker, queue: :maintenance},
-      {"7 4 * * *", ExposureDimensionRefreshWorker, queue: :maintenance},
-      {"37 4 * * *", ExposureReconciliationWorker, queue: :maintenance},
+      {"17 * * * *", ExposurePublicationPrepareWorker, []},
+      {"37 4 * * *", ExposureReconciliationWorker, []},
       {env_or_default(fetch, "SERVICERADAR_OBSERVABILITY_RETENTION_CRON", "17 3 * * *"),
        DataRetentionWorker, queue: :maintenance},
       {env_or_default(fetch, "ALERT_RETENTION_CRON", "15 * * * *"), AlertsRetentionWorker,
@@ -96,6 +96,7 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
       {"31 3 * * *", RemoteAccessVersionRetentionWorker, queue: :maintenance},
       {"41 * * * *", EdgeLedgerRetentionWorker, queue: :maintenance},
       {"*/2 * * * *", RelaySessionReaperWorker, queue: :maintenance},
+      {"27 * * * *", SnapshotPruneWorker, queue: :maintenance},
       {"*/5 * * * *", ExecutionReaperWorker, queue: :maintenance},
       {"*/5 * * * *", PluginServiceStateReconcileWorker, queue: :maintenance},
       {"* * * * *", ResolverWorker, queue: :maintenance},
@@ -105,6 +106,7 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
       {"* * * * *", BmpSessionMaintenanceWorker, queue: :maintenance},
       {"* * * * *", TickWorker, queue: :monitoring},
       {"* * * * *", DeclarativeCheckTickWorker, queue: :monitoring},
+      {"* * * * *", MapperScheduleWorker, queue: :monitoring},
       {"*/5 * * * *", LeasePassWorker, queue: :maintenance},
       {"*/5 * * * *", WebPropertyDiscoveryWorker, queue: :maintenance},
       {"* * * * *", SettingsBackupExportScheduler,
@@ -112,10 +114,19 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
        priority: 0,
        unique: [period: :infinity, states: [:available, :scheduled]]}
     ] ++
+      recovery_entries(fetch) ++
       object_store_retention_entries(fetch) ++
       capacity_forecasting_entries(fetch) ++
       ProductionSchedule.cron_entries(fetch) ++
       DispatchSchedule.cron_entries(fetch)
+  end
+
+  defp recovery_entries(fetch) do
+    if fetch.("EXPOSURE_RECOVERY_MODE", "legacy") == "isolated" do
+      [{"* * * * *", ServiceRadar.Inventory.ExposureRecoveryWorker, queue: :exposure_preparation}]
+    else
+      []
+    end
   end
 
   defp object_store_retention_entries(fetch) do

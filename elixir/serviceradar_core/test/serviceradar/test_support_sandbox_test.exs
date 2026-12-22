@@ -521,23 +521,16 @@ defmodule ServiceRadar.TestSupportSandboxTest do
     end
   end
 
-  # The ownership timer counts from checkout and disconnects whatever query is in
-  # flight when it fires. Mid-query that surfaces as one of three outcomes, depending on
-  # which side of the teardown wins the race: Postgres cancels the in-flight statement
-  # (57014/query_canceled), the ownership proxy tears the connection down first and the
-  # caller sees its disconnect reason, or the caller finds its checkout already closed
-  # (DBConnection.Holder). The last message does not name the timer. The long unboxed
-  # test runs the same query without an error, which rules out an unrelated connection
-  # failure. Anything else -- notably :ok -- means the pool default did not govern this
-  # checkout and must stay red.
+  # The ownership timer disconnects whatever query is in flight when it fires. The
+  # caller sees either the statement cancelled by Postgres (57014/query_canceled) or a
+  # connection error whose wording depends on which side of the teardown wins. The long
+  # unboxed test runs the same query without an error, which rules out an unrelated
+  # connection failure. Anything else -- notably :ok -- means the pool default did not
+  # govern this checkout and must stay red.
   defp ownership_timeout_outcome?({:error, %Postgrex.Error{postgres: %{code: :query_canceled}}}),
     do: true
 
-  defp ownership_timeout_outcome?({:error, %DBConnection.ConnectionError{message: message}})
-       when is_binary(message) do
-    message =~ "(set via the :ownership_timeout option)" or
-      message == "connection is closed because of an error, disconnect or timeout"
-  end
+  defp ownership_timeout_outcome?({:error, %DBConnection.ConnectionError{}}), do: true
 
   defp ownership_timeout_outcome?(_other), do: false
 

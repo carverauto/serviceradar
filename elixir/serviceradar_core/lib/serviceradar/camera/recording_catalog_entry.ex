@@ -107,6 +107,10 @@ defmodule ServiceRadar.Camera.RecordingCatalogEntry do
         name: "camera_recording_catalog_archive_verified_index",
         where: "archive_state = 'verified'"
 
+      index [:archived_at],
+        name: "camera_recording_catalog_archive_replay_index",
+        where: "archive_state = 'verified' OR nvr_archive_receipt_id IS NOT NULL"
+
       index [:archive_binding_id],
         name: "camera_recording_catalog_archive_binding_index",
         where: "archive_binding_id IS NOT NULL"
@@ -118,6 +122,40 @@ defmodule ServiceRadar.Camera.RecordingCatalogEntry do
       index [:nvr_archive_receipt_id],
         name: "camera_recording_catalog_receipt_index",
         where: "nvr_archive_receipt_id IS NOT NULL"
+
+      # The oldest footage in a destination, for overwriting.
+      index [:archive_binding_id, :timeline_start_us, :id],
+        name: "camera_recording_catalog_oldest_footage_index",
+        where: "archive_state = 'verified' AND local_state <> 'quarantined'"
+
+      # The oldest copies of one stream. Retention differs per stream.
+      index [:camera_source_id, :stream_profile_id, :archived_at],
+        name: "camera_recording_catalog_stream_age_index",
+        where: "archive_state = 'verified' AND local_state <> 'quarantined'"
+
+      index [:sealed_at],
+        name: "camera_recording_catalog_sealed_index",
+        where: "local_state <> 'quarantined'"
+
+      # Copies that need attention. Few, unless something is wrong.
+      index [:archive_state, :archive_state_at],
+        name: "camera_recording_catalog_attention_index",
+        where: "archive_state IN ('deleting', 'missing', 'failed_terminal')"
+
+      index [:archive_state],
+        name: "camera_recording_catalog_refused_index",
+        where: "archive_last_error_class = 'blocked_by_provider'"
+
+      # Quarantined blocks, and blocks a recorder is deleting.
+      index [:local_state, :local_state_at],
+        name: "camera_recording_catalog_local_exception_index",
+        where: "local_state IN ('quarantined', 'reclaiming')"
+
+      # A block covers seconds or minutes. A hold finds its blocks by start time
+      # from ten minutes before it, and any longer block through this index.
+      index [:camera_source_id],
+        name: "camera_recording_catalog_long_block_index",
+        where: "timeline_end_us - timeline_start_us > 600000000"
     end
 
     custom_statements do

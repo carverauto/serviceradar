@@ -629,3 +629,207 @@ func TestActivateStagedReleaseRejectsInvalidCommandMetadata(t *testing.T) {
 		t.Fatalf("expected errReleaseActivationCommandIDInvalid, got %v", err)
 	}
 }
+
+func TestActivateStagedReleaseDoesNotFollowSymlinks(t *testing.T) {
+	outside := t.TempDir()
+	protectedContent := "protected-root-content\n"
+	protectedTmpTarget := filepath.Join(outside, "protected-tmp-target")
+	protectedStateTarget := filepath.Join(outside, "protected-state-target")
+	protectedLinkTarget := filepath.Join(outside, "protected-link-target")
+	for _, target := range []string{protectedTmpTarget, protectedStateTarget, protectedLinkTarget} {
+		if err := os.WriteFile(target, []byte(protectedContent), 0o600); err != nil {
+			t.Fatalf("WriteFile(%q) error = %v", target, err)
+		}
+	}
+
+	runtimeRoot := t.TempDir()
+	seedDir := filepath.Join(runtimeRoot, releaseVersionsDirName, releaseSeedVersionDir)
+	nextDir := filepath.Join(runtimeRoot, releaseVersionsDirName, "1.2.3")
+	for _, dir := range []string{seedDir, nextDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("MkdirAll(%q) error = %v", dir, err)
+		}
+	}
+	seedTarget := filepath.Join(releaseVersionsDirName, releaseSeedVersionDir)
+	if err := os.Symlink(seedTarget, filepath.Join(runtimeRoot, releaseCurrentLinkName)); err != nil {
+		t.Fatalf("Symlink(current) error = %v", err)
+	}
+	if err := os.Symlink(protectedTmpTarget, filepath.Join(runtimeRoot, releaseActivationState+".tmp")); err != nil {
+		t.Fatalf("Symlink(activation.json.tmp) error = %v", err)
+	}
+	if err := os.Symlink(protectedStateTarget, filepath.Join(runtimeRoot, releaseActivationState)); err != nil {
+		t.Fatalf("Symlink(activation.json) error = %v", err)
+	}
+	if err := os.Symlink(protectedLinkTarget, filepath.Join(runtimeRoot, releaseCurrentLinkName+".new")); err != nil {
+		t.Fatalf("Symlink(current.new) error = %v", err)
+	}
+
+	if err := ActivateStagedRelease(ReleaseActivationConfig{
+		RuntimeRoot:      runtimeRoot,
+		Version:          "1.2.3",
+		CommandID:        "00000000-0000-4000-8000-000000000001",
+		CommandType:      commandTypeAgentUpdate,
+		RollbackDeadline: time.Minute,
+	}); err != nil {
+		t.Fatalf("ActivateStagedRelease() error = %v", err)
+	}
+
+	for _, target := range []string{protectedTmpTarget, protectedStateTarget, protectedLinkTarget} {
+		got, err := os.ReadFile(target)
+		if err != nil {
+			t.Fatalf("ReadFile(%q) error = %v", target, err)
+		}
+		if string(got) != protectedContent {
+			t.Fatalf("symlink target %q was modified: got %q, want %q", target, string(got), protectedContent)
+		}
+	}
+
+	stateInfo, err := os.Lstat(filepath.Join(runtimeRoot, releaseActivationState))
+	if err != nil {
+		t.Fatalf("Lstat(activation.json) error = %v", err)
+	}
+	if stateInfo.Mode()&os.ModeSymlink != 0 {
+		t.Fatalf("activation.json remained a symlink after atomic replacement")
+	}
+
+	state, err := LoadReleaseActivationState(runtimeRoot)
+	if err != nil || state == nil {
+		t.Fatalf("LoadReleaseActivationState() = %v, %v; want populated state", state, err)
+	}
+	if state.TargetVersion != "1.2.3" || state.CommandID != "00000000-0000-4000-8000-000000000001" {
+		t.Fatalf("unexpected activation state: %#v", state)
+	}
+	currentTarget, err := os.Readlink(filepath.Join(runtimeRoot, releaseCurrentLinkName))
+	if err != nil {
+		t.Fatalf("Readlink(current) error = %v", err)
+	}
+	if want := filepath.Join(releaseVersionsDirName, "1.2.3"); currentTarget != want {
+		t.Fatalf("current symlink = %q, want %q", currentTarget, want)
+	}
+}
+
+func TestActivateStagedReleaseRejectsSymlinkedRuntimePaths(t *testing.T) {
+	t.Run("symlinked runtime root", func(t *testing.T) {
+		outside := t.TempDir()
+		seedDir := filepath.Join(outside, releaseVersionsDirName, releaseSeedVersionDir)
+		nextDir := filepath.Join(outside, releaseVersionsDirName, "1.2.3")
+		for _, dir := range []string{seedDir, nextDir} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatalf("MkdirAll(%q) error = %v", dir, err)
+			}
+		}
+		seedTarget := filepath.Join(releaseVersionsDirName, releaseSeedVersionDir)
+		if err := os.Symlink(seedTarget, filepath.Join(outside, releaseCurrentLinkName)); err != nil {
+			t.Fatalf("Symlink(current) error = %v", err)
+		}
+
+		rootLink := filepath.Join(t.TempDir(), "agent-link")
+		if err := os.Symlink(outside, rootLink); err != nil {
+			t.Fatalf("Symlink(rootLink) error = %v", err)
+		}
+
+		err := ActivateStagedRelease(ReleaseActivationConfig{
+			RuntimeRoot:      rootLink,
+			Version:          "1.2.3",
+			CommandID:        "00000000-0000-4000-8000-000000000001",
+			CommandType:      commandTypeAgentUpdate,
+			RollbackDeadline: time.Minute,
+		})
+		if !errors.Is(err, errReleaseRuntimeRootUnsafe) {
+			t.Fatalf("ActivateStagedRelease(symlinked root) error = %v, want errReleaseRuntimeRootUnsafe", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(outside, releaseActivationState)); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("activation.json was written through symlinked runtime root: %v", statErr)
+		}
+	})
+
+	t.Run("symlinked versions dir", func(t *testing.T) {
+		outsideVersions := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(outsideVersions, "1.2.3"), 0o755); err != nil {
+			t.Fatalf("MkdirAll() error = %v", err)
+		}
+
+		runtimeRoot := t.TempDir()
+		if err := os.Symlink(outsideVersions, filepath.Join(runtimeRoot, releaseVersionsDirName)); err != nil {
+			t.Fatalf("Symlink(versions) error = %v", err)
+		}
+		seedTarget := filepath.Join(releaseVersionsDirName, releaseSeedVersionDir)
+		if err := os.Symlink(seedTarget, filepath.Join(runtimeRoot, releaseCurrentLinkName)); err != nil {
+			t.Fatalf("Symlink(current) error = %v", err)
+		}
+
+		err := ActivateStagedRelease(ReleaseActivationConfig{
+			RuntimeRoot:      runtimeRoot,
+			Version:          "1.2.3",
+			CommandID:        "00000000-0000-4000-8000-000000000001",
+			CommandType:      commandTypeAgentUpdate,
+			RollbackDeadline: time.Minute,
+		})
+		if err == nil {
+			t.Fatal("ActivateStagedRelease(symlinked versions dir) succeeded, want error")
+		}
+		if _, statErr := os.Stat(filepath.Join(runtimeRoot, releaseActivationState)); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("activation.json was written despite symlinked versions dir: %v", statErr)
+		}
+	})
+
+	t.Run("symlinked target version dir", func(t *testing.T) {
+		outsideVersion := t.TempDir()
+		runtimeRoot := t.TempDir()
+		versionsDir := filepath.Join(runtimeRoot, releaseVersionsDirName)
+		if err := os.MkdirAll(filepath.Join(versionsDir, releaseSeedVersionDir), 0o755); err != nil {
+			t.Fatalf("MkdirAll() error = %v", err)
+		}
+		if err := os.Symlink(outsideVersion, filepath.Join(versionsDir, "1.2.3")); err != nil {
+			t.Fatalf("Symlink(version) error = %v", err)
+		}
+		seedTarget := filepath.Join(releaseVersionsDirName, releaseSeedVersionDir)
+		if err := os.Symlink(seedTarget, filepath.Join(runtimeRoot, releaseCurrentLinkName)); err != nil {
+			t.Fatalf("Symlink(current) error = %v", err)
+		}
+
+		err := ActivateStagedRelease(ReleaseActivationConfig{
+			RuntimeRoot:      runtimeRoot,
+			Version:          "1.2.3",
+			CommandID:        "00000000-0000-4000-8000-000000000001",
+			CommandType:      commandTypeAgentUpdate,
+			RollbackDeadline: time.Minute,
+		})
+		if err == nil {
+			t.Fatal("ActivateStagedRelease(symlinked version dir) succeeded, want error")
+		}
+		if _, statErr := os.Stat(filepath.Join(runtimeRoot, releaseActivationState)); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("activation.json was written despite symlinked version dir: %v", statErr)
+		}
+	})
+}
+
+func TestWriteJSONAtomicallyRejectsSymlinkedDirectory(t *testing.T) {
+	outside := t.TempDir()
+	parent := t.TempDir()
+
+	existingLink := filepath.Join(parent, "existing-link")
+	if err := os.Symlink(outside, existingLink); err != nil {
+		t.Fatalf("Symlink(existing) error = %v", err)
+	}
+	existingState := filepath.Join(existingLink, releaseActivationState)
+	if err := writeJSONAtomically(existingState, map[string]string{"k": "v"}); err == nil {
+		t.Fatal("writeJSONAtomically followed symlinked directory")
+	}
+	if _, err := os.Stat(filepath.Join(outside, releaseActivationState)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("writeJSONAtomically created file inside symlink target: %v", err)
+	}
+
+	danglingLink := filepath.Join(parent, "dangling-link")
+	danglingTarget := filepath.Join(outside, "nonexistent")
+	if err := os.Symlink(danglingTarget, danglingLink); err != nil {
+		t.Fatalf("Symlink(dangling) error = %v", err)
+	}
+	danglingState := filepath.Join(danglingLink, releaseActivationState)
+	if err := writeJSONAtomically(danglingState, map[string]string{"k": "v"}); err == nil {
+		t.Fatal("writeJSONAtomically followed dangling symlinked directory")
+	}
+	if _, err := os.Stat(danglingTarget); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("writeJSONAtomically created dangling symlink target: %v", err)
+	}
+}

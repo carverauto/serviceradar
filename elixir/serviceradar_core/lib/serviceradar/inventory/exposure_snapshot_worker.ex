@@ -51,27 +51,38 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotWorker do
     scope = args["device_ord"]
 
     DirectSession.run(fn session ->
-      case publish_scope(session, scope) do
-        {:ok, _generation_id} ->
-          :ok
+      try do
+        case publish_scope(session, scope) do
+          {:ok, _generation_id} ->
+            :ok
 
-        {:defer, :preparing} ->
-          %{} |> ExposurePublicationPrepareWorker.new() |> Oban.insert()
-          {:snooze, 30}
+          {:defer, :preparing} ->
+            %{} |> ExposurePublicationPrepareWorker.new() |> Oban.insert()
+            {:snooze, 30}
 
-        {:defer, :wait} ->
-          {:snooze, 5}
+          {:defer, :wait} ->
+            {:snooze, 5}
 
-        {:error, :exposure_snapshot_lock_held} ->
-          {:snooze, 5}
+          {:error, :exposure_snapshot_lock_held} ->
+            {:snooze, 5}
 
-        {:error, :invalid_exposure_snapshot_scope} ->
-          {:cancel, :invalid_exposure_snapshot_scope}
+          {:error, :invalid_exposure_snapshot_scope} ->
+            {:cancel, :invalid_exposure_snapshot_scope}
 
-        {:error, reason} ->
-          {:error, reason}
+          {:error, reason} ->
+            {:error, reason}
+        end
+      after
+        release_session_lock(session)
       end
     end)
+  end
+
+  defp release_session_lock(session) do
+    Postgrex.query(session, "SELECT pg_advisory_unlock_all()", [])
+    :ok
+  catch
+    :exit, _ -> :ok
   end
 
   @doc false
@@ -239,41 +250,84 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotWorker do
 
   defp control_subject(generation, kind), do: "exposure.snapshots.#{generation["id"]}.#{kind}"
 
-  defp publish_source(reader, generation, stage, cursor) do
+  # UUID-ordered fleet reads interleave device lanes. Keep one partial
+  # envelope per lane so a database page boundary does not force a receipt.
+  # Leave space for the envelope header. split/5 still checks the wire size.
+  @fact_bytes 511 * 1024
+
+  defp publish_source(reader, generation, stage, cursor, buffers \\ %{}) do
     with :ok <- alive(reader, generation),
          {:ok, rows} <- source_page(reader, stage, generation["scope"], cursor) do
       case rows do
         [] ->
-          :ok
+          publish_groups(generation, stage, flush_facts(buffers))
 
         _ ->
-          with :ok <- publish_rows(generation, stage, rows) do
+          {groups, remaining} = groups(stage, rows, buffers)
+
+          with :ok <- publish_groups(generation, stage, groups) do
             [next, _payload] = List.last(rows)
-            publish_source(reader, generation, stage, next)
+            publish_source(reader, generation, stage, next, remaining)
           end
       end
     end
   end
 
-  defp publish_rows(generation, stage, rows) do
+  defp groups(stage, rows, buffers) when stage in ["assessments", "watermarks"] do
+    pack_facts(rows, buffers)
+  end
+
+  defp groups(stage, rows, _) do
+    key = if stage == "dimensions", do: & &1["dimension"], else: &device_lane/1
+    {rows |> Enum.map(&List.last/1) |> Enum.group_by(key), %{}}
+  end
+
+  defp device_lane(payload) do
+    bucket =
+      payload["device_uid"]
+      |> ExposureTransitionRelay.subject()
+      |> String.split(".")
+      |> List.last()
+
+    "device-#{bucket}"
+  end
+
+  @doc false
+  def pack_facts(rows, buffers) do
+    {ready, rest} =
+      Enum.reduce(rows, {[], buffers}, fn [_, payload], {ready, buffers} ->
+        lane = device_lane(payload)
+        size = byte_size(Envelope.canonical(payload)) + 1
+        {records, count, bytes} = Map.get(buffers, lane, {[], 0, 0})
+
+        {ready, batch} =
+          if count > 0 and bytes + size > @fact_bytes do
+            {[{lane, Enum.reverse(records)} | ready], {[payload], 1, size}}
+          else
+            {ready, {[payload | records], count + 1, bytes + size}}
+          end
+
+        case batch do
+          {full, n, used} when n == @page_size or used >= @fact_bytes ->
+            {[{lane, Enum.reverse(full)} | ready], Map.delete(buffers, lane)}
+
+          partial ->
+            {ready, Map.put(buffers, lane, partial)}
+        end
+      end)
+
+    {Enum.reverse(ready), rest}
+  end
+
+  @doc false
+  def flush_facts(buffers) do
+    for {lane, {records, _, _}} <- buffers, do: {lane, Enum.reverse(records)}
+  end
+
+  defp publish_groups(generation, stage, groups) do
     phase = if stage in ["assessments", "watermarks"], do: "facts", else: stage
 
-    rows
-    |> Enum.map(fn [_cursor, payload] -> payload end)
-    |> Enum.group_by(fn payload ->
-      if stage == "dimensions" do
-        payload["dimension"]
-      else
-        bucket =
-          payload["device_uid"]
-          |> ExposureTransitionRelay.subject()
-          |> String.split(".")
-          |> List.last()
-
-        "device-#{bucket}"
-      end
-    end)
-    |> Enum.reduce_while(:ok, fn {lane, records}, :ok ->
+    Enum.reduce_while(groups, :ok, fn {lane, records}, :ok ->
       with :ok <- await(generation, &is_nil(&1["pending"][lane])),
            {:ok, current} <- State.get(generation["id"]),
            {:ok, pages} <-

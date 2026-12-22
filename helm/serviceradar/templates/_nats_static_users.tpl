@@ -125,6 +125,9 @@ _INBOX.media-worker
       {{- if eq (include "serviceradar.recordingEvidenceEnabled" .) "true" }}
       - "integrity.rpc.evidence.capabilities.v1"
       {{- end }}
+      {{- if eq (include "serviceradar.recordingEvidenceExportEnabled" .) "true" }}
+      - "integrity.rpc.evidence.bundle.v1"
+      {{- end }}
       {{- /* Zen rule bundles (Zen.RuleBucket). Saving a rule in web-ng writes
            its subject's bundle from web-ng, as core's reconcile does. */}}
       - "$KV.{{ $zenRuleBucket }}.>"
@@ -292,6 +295,7 @@ _INBOX.media-worker
       - "pdns.ocsf.>"
       - "signals.analytics.>"
       - "events.>"
+      - "mqtt.events.>"
       - "config.>"
       - "inventory.k8s.>"
       - "trivy.report.>"
@@ -300,6 +304,12 @@ _INBOX.media-worker
       - "exposure.dimensions.package"
       - "falco.>"
       - "serviceradar.horizon.>"
+      {{- /* Recording event replay requests
+           (Camera.RecordingEventReplay). Core answers on the requester's
+           inbox; only the recording-event forwarder may send them. */}}
+      {{- if eq (include "serviceradar.cameraRecordingEventsEnabled" .) "true" }}
+      - "camera.rpc.recording.replay.v1"
+      {{- end }}
       - "$JS.API.>"
       - "$JS.ACK.>"
       - "_INBOX.>"

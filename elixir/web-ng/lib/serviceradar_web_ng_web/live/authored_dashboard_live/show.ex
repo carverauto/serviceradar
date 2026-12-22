@@ -18,6 +18,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.ReportSchedules
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries
+  alias ServiceRadarWebNGWeb.AuthoredDashboardLive.VisibilityControls
 
   @impl true
   def mount(_params, _session, socket) do
@@ -28,11 +29,15 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
       |> assign(:route_param, nil)
       |> assign(:dashboard, nil)
       |> assign(:access_grants, [])
+      |> assign(:selected_visibility, nil)
+      |> assign(:grants_unknown?, false)
       |> assign(:user_groups, [])
       |> assign(:users, [])
       |> assign(:panel_results, %{})
       |> assign(:trend_results, %{})
       |> assign(:variable_values, %{})
+      |> assign(:folder_context, nil)
+      |> assign(:load_request, nil)
       |> assign(:expanded_srql_panel_ids, MapSet.new())
       |> assign(:clone_targets, [])
       |> assign(:clone_target_id, "")
@@ -65,15 +70,17 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
   end
 
   @impl true
-  def handle_params(%{"dashboard_id" => dashboard_id}, _uri, socket) do
+  def handle_params(%{"dashboard_id" => dashboard_id} = params, _uri, socket) do
     scope = socket.assigns.current_scope
     access_assigns = AccessControls.assigns(socket.assigns)
+    folder_id = params["folder"]
+    socket = clear_stale_rendering(socket, {dashboard_id, folder_id})
     current_variable_values = socket.assigns.variable_values
 
     socket =
       if connected?(socket) do
         start_async(socket, {:load_dashboard, dashboard_id}, fn ->
-          RuntimeData.load_dashboard(scope, dashboard_id, current_variable_values, access_assigns)
+          RuntimeData.load_dashboard(scope, dashboard_id, current_variable_values, access_assigns, folder_id)
         end)
       else
         socket
@@ -89,10 +96,30 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
     {:noreply, push_navigate(socket, to: ~p"/analytics")}
   end
 
+  defp clear_stale_rendering(%{assigns: %{load_request: request}} = socket, request), do: socket
+
+  defp clear_stale_rendering(socket, request) do
+    socket
+    |> assign(:load_request, request)
+    |> assign(:dashboard, nil)
+    |> assign(:loading?, connected?(socket))
+    |> assign(:clone_targets, [])
+    |> assign(:settings_open?, false)
+    |> assign(:editing_panel_id, nil)
+    |> assign(:panel_preview, nil)
+    |> assign(:source_query_preview, nil)
+    |> assign(:pending_panel_save_params, nil)
+    |> assign(:dashboard_fork_prompt_open?, false)
+    |> assign(:panel_results, %{})
+    |> assign(:trend_results, %{})
+    |> assign(:variable_values, %{})
+    |> assign(:folder_context, nil)
+  end
+
   @impl true
   def handle_async(
         {:load_dashboard, _dashboard_id},
-        {:ok, {:ok, dashboard, panels, results, trends, variable_values, access, clone_targets}},
+        {:ok, {:ok, dashboard, panels, results, trends, variable_values, access, clone_targets, folder_context}},
         socket
       ) do
     dashboard = Map.put(dashboard, :panels, panels)
@@ -106,6 +133,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
        |> assign(:panel_results, results)
        |> assign(:trend_results, trends)
        |> assign(:variable_values, variable_values)
+       |> assign(:folder_context, folder_context)
        |> assign(:clone_targets, clone_targets)
        |> assign(:clone_target_id, RuntimeData.default_clone_target_id(clone_targets))
        |> assign(access)
@@ -589,6 +617,14 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
     end
   end
 
+  def handle_event("validate_visibility", %{"dashboard" => params}, socket) do
+    {:noreply, VisibilityControls.select(socket, params)}
+  end
+
+  def handle_event("update_visibility", %{"dashboard" => params}, socket) do
+    {:noreply, VisibilityControls.save(socket, params)}
+  end
+
   def handle_event("validate_group_grant", %{"grant" => params}, socket) do
     {:noreply,
      socket
@@ -607,7 +643,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
            ) do
       {:noreply,
        socket
-       |> put_flash(:info, "User access updated")
+       |> VisibilityControls.granted("User access updated")
        |> assign(:user_grant_params, AccessControls.default_user_grant_params())
        |> reload_access_controls()}
     else
@@ -631,7 +667,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
            ) do
       {:noreply,
        socket
-       |> put_flash(:info, "Group access updated")
+       |> VisibilityControls.granted("Group access updated")
        |> assign(:group_grant_params, AccessControls.default_group_grant_params())
        |> reload_access_controls()}
     else
@@ -750,6 +786,19 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
   end
 
   @impl true
+  def handle_info({:folder_template_changed, updated}, socket) do
+    dashboard = %{socket.assigns.dashboard | folder_template: updated.folder_template}
+    message = if updated.folder_template, do: "Now a folder template", else: "No longer a folder template"
+    socket = socket |> assign(:dashboard, dashboard) |> put_flash(:info, message)
+
+    if not updated.folder_template and match?(%{template_at?: true}, socket.assigns.folder_context) do
+      {:noreply, push_patch(socket, to: ~p"/dashboard/#{socket.assigns.route_param}")}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  @impl true
   def render(assigns) do
     ~H"""
     <Layouts.app
@@ -784,6 +833,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
           on_cancel="cancel_dashboard_fork"
         />
 
+        <.folder_context_line :if={@dashboard} context={@folder_context} />
+
         <.variable_bar
           :if={@dashboard && DashboardVariables.list(@dashboard) != []}
           dashboard={@dashboard}
@@ -798,6 +849,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
           panel_results={@panel_results}
           editing_panel_id={@editing_panel_id}
           access_grants={@access_grants}
+          selected_visibility={@selected_visibility}
+          grants_unknown?={@grants_unknown?}
           user_grant_form={@user_grant_form}
           group_grant_form={@group_grant_form}
           users={@users}
@@ -846,7 +899,9 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
             style={entry.style}
             expanded_srql?={MapSet.member?(@expanded_srql_panel_ids, entry.panel.id)}
             can_manage?={AccessControls.can_manage?(@dashboard, assigns)}
-            csv_data_url={panel_csv_export_url(@dashboard, entry.panel, @variable_values)}
+            csv_data_url={
+              panel_csv_export_url(@dashboard, entry.panel, @variable_values, @folder_context)
+            }
             timezone={@current_scope.user.timezone || "Etc/UTC"}
           />
         </section>
@@ -892,9 +947,15 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
       Map.get(dashboard.metadata || %{}, "report_kind") == "new_devices"
   end
 
-  defp panel_csv_export_url(dashboard, panel, variable_values) do
+  defp panel_csv_export_url(dashboard, panel, variable_values, folder_context) do
     dashboard_ref = Dashboards.authored_dashboard_route_ref(dashboard)
     query = %{vars: Jason.encode!(variable_values || %{})}
+
+    query =
+      case folder_context do
+        %{template_at?: true, folder_id: folder_id} -> Map.put(query, :folder, folder_id)
+        _ -> query
+      end
 
     ~p"/dashboard/#{dashboard_ref}/panels/#{panel.id}/export.csv?#{query}"
   end

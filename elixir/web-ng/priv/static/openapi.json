@@ -14542,9 +14542,6 @@
           "desc": {
             "$ref": "#/components/schemas/device-group-filter-desc"
           },
-          "device_count": {
-            "$ref": "#/components/schemas/device-group-filter-device_count"
-          },
           "devices": {
             "$ref": "#/components/schemas/device-filter"
           },
@@ -15156,55 +15153,6 @@
           "less_than": {},
           "less_than_or_equal": {},
           "not_eq": {}
-        },
-        "type": "object"
-      },
-      "device-filter-group_id": {
-        "additionalProperties": false,
-        "description": "Device group this device belongs to",
-        "properties": {
-          "eq": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "greater_than": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "greater_than_or_equal": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "in": {
-            "items": {
-              "format": "uuid",
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "is_distinct_from": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "is_nil": {
-            "type": "boolean"
-          },
-          "is_not_distinct_from": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "less_than": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "less_than_or_equal": {
-            "format": "uuid",
-            "type": "string"
-          },
-          "not_eq": {
-            "format": "uuid",
-            "type": "string"
-          }
         },
         "type": "object"
       },
@@ -15929,46 +15877,6 @@
           },
           "string_starts_with": {
             "type": "string"
-          }
-        },
-        "type": "object"
-      },
-      "device-group-filter-device_count": {
-        "additionalProperties": false,
-        "description": "Number of devices in this group",
-        "properties": {
-          "eq": {
-            "type": "integer"
-          },
-          "greater_than": {
-            "type": "integer"
-          },
-          "greater_than_or_equal": {
-            "type": "integer"
-          },
-          "in": {
-            "items": {
-              "type": "integer"
-            },
-            "type": "array"
-          },
-          "is_distinct_from": {
-            "type": "integer"
-          },
-          "is_nil": {
-            "type": "boolean"
-          },
-          "is_not_distinct_from": {
-            "type": "integer"
-          },
-          "less_than": {
-            "type": "integer"
-          },
-          "less_than_or_equal": {
-            "type": "integer"
-          },
-          "not_eq": {
-            "type": "integer"
           }
         },
         "type": "object"
@@ -17558,6 +17466,46 @@
         },
         "type": "object"
       },
+      "device_cleanup_settings-filter-camera_missing_grace_hours": {
+        "additionalProperties": false,
+        "description": "Hours a camera that complete vendor snapshots omit stays missing before it is retired as vendor_removed (ServiceRadar.Camera.InventoryReconciliation)",
+        "properties": {
+          "eq": {
+            "type": "integer"
+          },
+          "greater_than": {
+            "type": "integer"
+          },
+          "greater_than_or_equal": {
+            "type": "integer"
+          },
+          "in": {
+            "items": {
+              "type": "integer"
+            },
+            "type": "array"
+          },
+          "is_distinct_from": {
+            "type": "integer"
+          },
+          "is_nil": {
+            "type": "boolean"
+          },
+          "is_not_distinct_from": {
+            "type": "integer"
+          },
+          "less_than": {
+            "type": "integer"
+          },
+          "less_than_or_equal": {
+            "type": "integer"
+          },
+          "not_eq": {
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
       "notification_route-filter-dedupe_key_template": {
         "additionalProperties": false,
         "description": "OPTIONAL override. When nil the engine uses the existing {rule_id, group_key} incident identity; deduplication is not re-authored here. Set this only for cases the rule grouping does not cover.",
@@ -18162,18 +18110,6 @@
                   }
                 ],
                 "description": "Group description. Field included by default."
-              },
-              "device_count": {
-                "anyOf": [
-                  {
-                    "nullable": true,
-                    "type": "integer"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "Number of devices in this group. Field included by default."
               },
               "metadata": {
                 "anyOf": [
@@ -23666,6 +23602,9 @@
           "max_successions_per_run": {
             "$ref": "#/components/schemas/device_cleanup_settings-filter-max_successions_per_run"
           },
+          "camera_missing_grace_hours": {
+            "$ref": "#/components/schemas/device_cleanup_settings-filter-camera_missing_grace_hours"
+          },
           "not": {
             "$ref": "#/components/schemas/device_cleanup_settings-filter"
           },
@@ -28959,19 +28898,6 @@
                 ],
                 "description": "Gateway that discovered this device. Field included by default."
               },
-              "group_id": {
-                "anyOf": [
-                  {
-                    "format": "uuid",
-                    "nullable": true,
-                    "type": "string"
-                  },
-                  {
-                    "type": "null"
-                  }
-                ],
-                "description": "Device group this device belongs to. Field included by default."
-              },
               "modified_time": {
                 "anyOf": [
                   {
@@ -29580,32 +29506,6 @@
             "additionalProperties": false,
             "description": "A relationships object for a device",
             "properties": {
-              "group": {
-                "properties": {
-                  "data": {
-                    "additionalProperties": false,
-                    "description": "An identifier for group",
-                    "nullable": true,
-                    "properties": {
-                      "id": {
-                        "type": "string"
-                      },
-                      "meta": {
-                        "additionalProperties": true,
-                        "type": "object"
-                      },
-                      "type": {
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "type",
-                      "id"
-                    ],
-                    "type": "object"
-                  }
-                }
-              },
               "interfaces": {
                 "properties": {
                   "data": {
@@ -30410,6 +30310,10 @@
                 "description": "Most source succession merges one reconciliation run may perform. Field included by default.",
                 "type": "integer"
               },
+              "camera_missing_grace_hours": {
+                "description": "Hours a camera that complete vendor snapshots omit stays missing before it is retired as vendor_removed (ServiceRadar.Camera.InventoryReconciliation). Field included by default.",
+                "type": "integer"
+              },
               "retention_days": {
                 "description": "Number of days to keep soft-deleted devices before purging. Field included by default.",
                 "type": "integer"
@@ -30455,7 +30359,8 @@
               "source_retirement_max_fraction",
               "source_retirement_guard_override",
               "source_retired_grace_days",
-              "max_successions_per_run"
+              "max_successions_per_run",
+              "camera_missing_grace_hours"
             ],
             "type": "object"
           },
@@ -32286,9 +32191,6 @@
           "gateway_id": {
             "$ref": "#/components/schemas/device-filter-gateway_id"
           },
-          "group_id": {
-            "$ref": "#/components/schemas/device-filter-group_id"
-          },
           "uid": {
             "$ref": "#/components/schemas/device-filter-uid"
           },
@@ -32403,9 +32305,6 @@
           },
           "availability_agents": {
             "$ref": "#/components/schemas/device-filter-availability_agents"
-          },
-          "group": {
-            "$ref": "#/components/schemas/device-group-filter"
           },
           "is_trusted": {
             "$ref": "#/components/schemas/device-filter-is_trusted"
@@ -36990,7 +36889,7 @@
             "name": "sort",
             "required": false,
             "schema": {
-              "pattern": "^(uid|-uid|\\+\\+uid|--uid|type_id|-type_id|\\+\\+type_id|--type_id|type|-type|\\+\\+type|--type|name|-name|\\+\\+name|--name|hostname|-hostname|\\+\\+hostname|--hostname|ip|-ip|\\+\\+ip|--ip|ip_source|-ip_source|\\+\\+ip_source|--ip_source|ip_seen_at|-ip_seen_at|\\+\\+ip_seen_at|--ip_seen_at|partition|-partition|\\+\\+partition|--partition|mac|-mac|\\+\\+mac|--mac|uid_alt|-uid_alt|\\+\\+uid_alt|--uid_alt|vendor_name|-vendor_name|\\+\\+vendor_name|--vendor_name|model|-model|\\+\\+model|--model|domain|-domain|\\+\\+domain|--domain|zone|-zone|\\+\\+zone|--zone|subnet_uid|-subnet_uid|\\+\\+subnet_uid|--subnet_uid|vlan_uid|-vlan_uid|\\+\\+vlan_uid|--vlan_uid|switch_port_attachment|-switch_port_attachment|\\+\\+switch_port_attachment|--switch_port_attachment|region|-region|\\+\\+region|--region|first_seen_time|-first_seen_time|\\+\\+first_seen_time|--first_seen_time|last_seen_time|-last_seen_time|\\+\\+last_seen_time|--last_seen_time|created_time|-created_time|\\+\\+created_time|--created_time|modified_time|-modified_time|\\+\\+modified_time|--modified_time|risk_level_id|-risk_level_id|\\+\\+risk_level_id|--risk_level_id|risk_level|-risk_level|\\+\\+risk_level|--risk_level|risk_score|-risk_score|\\+\\+risk_score|--risk_score|is_managed|-is_managed|\\+\\+is_managed|--is_managed|is_compliant|-is_compliant|\\+\\+is_compliant|--is_compliant|is_trusted|-is_trusted|\\+\\+is_trusted|--is_trusted|is_active|-is_active|\\+\\+is_active|--is_active|os|-os|\\+\\+os|--os|hw_info|-hw_info|\\+\\+hw_info|--hw_info|owner|-owner|\\+\\+owner|--owner|org|-org|\\+\\+org|--org|gateway_id|-gateway_id|\\+\\+gateway_id|--gateway_id|agent_id|-agent_id|\\+\\+agent_id|--agent_id|management_device_id|-management_device_id|\\+\\+management_device_id|--management_device_id|deleted_at|-deleted_at|\\+\\+deleted_at|--deleted_at|deleted_by|-deleted_by|\\+\\+deleted_by|--deleted_by|deleted_reason|-deleted_reason|\\+\\+deleted_reason|--deleted_reason|source_retired_at|-source_retired_at|\\+\\+source_retired_at|--source_retired_at|identity_observed_at|-identity_observed_at|\\+\\+identity_observed_at|--identity_observed_at|tags|-tags|\\+\\+tags|--tags|attribute_provenance|-attribute_provenance|\\+\\+attribute_provenance|--attribute_provenance|is_available|-is_available|\\+\\+is_available|--is_available|availability_source_agent_id|-availability_source_agent_id|\\+\\+availability_source_agent_id|--availability_source_agent_id|availability_source_profile_id|-availability_source_profile_id|\\+\\+availability_source_profile_id|--availability_source_profile_id|availability_state|-availability_state|\\+\\+availability_state|--availability_state|availability_decided_by|-availability_decided_by|\\+\\+availability_decided_by|--availability_decided_by|availability_changed_at|-availability_changed_at|\\+\\+availability_changed_at|--availability_changed_at|availability_conflict|-availability_conflict|\\+\\+availability_conflict|--availability_conflict|availability_agents|-availability_agents|\\+\\+availability_agents|--availability_agents|availability_last_resolved_at|-availability_last_resolved_at|\\+\\+availability_last_resolved_at|--availability_last_resolved_at|metadata|-metadata|\\+\\+metadata|--metadata|group_id|-group_id|\\+\\+group_id|--group_id)(,(uid|-uid|\\+\\+uid|--uid|type_id|-type_id|\\+\\+type_id|--type_id|type|-type|\\+\\+type|--type|name|-name|\\+\\+name|--name|hostname|-hostname|\\+\\+hostname|--hostname|ip|-ip|\\+\\+ip|--ip|ip_source|-ip_source|\\+\\+ip_source|--ip_source|ip_seen_at|-ip_seen_at|\\+\\+ip_seen_at|--ip_seen_at|partition|-partition|\\+\\+partition|--partition|mac|-mac|\\+\\+mac|--mac|uid_alt|-uid_alt|\\+\\+uid_alt|--uid_alt|vendor_name|-vendor_name|\\+\\+vendor_name|--vendor_name|model|-model|\\+\\+model|--model|domain|-domain|\\+\\+domain|--domain|zone|-zone|\\+\\+zone|--zone|subnet_uid|-subnet_uid|\\+\\+subnet_uid|--subnet_uid|vlan_uid|-vlan_uid|\\+\\+vlan_uid|--vlan_uid|switch_port_attachment|-switch_port_attachment|\\+\\+switch_port_attachment|--switch_port_attachment|region|-region|\\+\\+region|--region|first_seen_time|-first_seen_time|\\+\\+first_seen_time|--first_seen_time|last_seen_time|-last_seen_time|\\+\\+last_seen_time|--last_seen_time|created_time|-created_time|\\+\\+created_time|--created_time|modified_time|-modified_time|\\+\\+modified_time|--modified_time|risk_level_id|-risk_level_id|\\+\\+risk_level_id|--risk_level_id|risk_level|-risk_level|\\+\\+risk_level|--risk_level|risk_score|-risk_score|\\+\\+risk_score|--risk_score|is_managed|-is_managed|\\+\\+is_managed|--is_managed|is_compliant|-is_compliant|\\+\\+is_compliant|--is_compliant|is_trusted|-is_trusted|\\+\\+is_trusted|--is_trusted|is_active|-is_active|\\+\\+is_active|--is_active|os|-os|\\+\\+os|--os|hw_info|-hw_info|\\+\\+hw_info|--hw_info|owner|-owner|\\+\\+owner|--owner|org|-org|\\+\\+org|--org|gateway_id|-gateway_id|\\+\\+gateway_id|--gateway_id|agent_id|-agent_id|\\+\\+agent_id|--agent_id|management_device_id|-management_device_id|\\+\\+management_device_id|--management_device_id|deleted_at|-deleted_at|\\+\\+deleted_at|--deleted_at|deleted_by|-deleted_by|\\+\\+deleted_by|--deleted_by|deleted_reason|-deleted_reason|\\+\\+deleted_reason|--deleted_reason|source_retired_at|-source_retired_at|\\+\\+source_retired_at|--source_retired_at|identity_observed_at|-identity_observed_at|\\+\\+identity_observed_at|--identity_observed_at|tags|-tags|\\+\\+tags|--tags|attribute_provenance|-attribute_provenance|\\+\\+attribute_provenance|--attribute_provenance|is_available|-is_available|\\+\\+is_available|--is_available|availability_source_agent_id|-availability_source_agent_id|\\+\\+availability_source_agent_id|--availability_source_agent_id|availability_source_profile_id|-availability_source_profile_id|\\+\\+availability_source_profile_id|--availability_source_profile_id|availability_state|-availability_state|\\+\\+availability_state|--availability_state|availability_decided_by|-availability_decided_by|\\+\\+availability_decided_by|--availability_decided_by|availability_changed_at|-availability_changed_at|\\+\\+availability_changed_at|--availability_changed_at|availability_conflict|-availability_conflict|\\+\\+availability_conflict|--availability_conflict|availability_agents|-availability_agents|\\+\\+availability_agents|--availability_agents|availability_last_resolved_at|-availability_last_resolved_at|\\+\\+availability_last_resolved_at|--availability_last_resolved_at|metadata|-metadata|\\+\\+metadata|--metadata|group_id|-group_id|\\+\\+group_id|--group_id))*$",
+              "pattern": "^(uid|-uid|\\+\\+uid|--uid|type_id|-type_id|\\+\\+type_id|--type_id|type|-type|\\+\\+type|--type|name|-name|\\+\\+name|--name|hostname|-hostname|\\+\\+hostname|--hostname|ip|-ip|\\+\\+ip|--ip|ip_source|-ip_source|\\+\\+ip_source|--ip_source|ip_seen_at|-ip_seen_at|\\+\\+ip_seen_at|--ip_seen_at|partition|-partition|\\+\\+partition|--partition|mac|-mac|\\+\\+mac|--mac|uid_alt|-uid_alt|\\+\\+uid_alt|--uid_alt|vendor_name|-vendor_name|\\+\\+vendor_name|--vendor_name|model|-model|\\+\\+model|--model|domain|-domain|\\+\\+domain|--domain|zone|-zone|\\+\\+zone|--zone|subnet_uid|-subnet_uid|\\+\\+subnet_uid|--subnet_uid|vlan_uid|-vlan_uid|\\+\\+vlan_uid|--vlan_uid|switch_port_attachment|-switch_port_attachment|\\+\\+switch_port_attachment|--switch_port_attachment|region|-region|\\+\\+region|--region|first_seen_time|-first_seen_time|\\+\\+first_seen_time|--first_seen_time|last_seen_time|-last_seen_time|\\+\\+last_seen_time|--last_seen_time|created_time|-created_time|\\+\\+created_time|--created_time|modified_time|-modified_time|\\+\\+modified_time|--modified_time|risk_level_id|-risk_level_id|\\+\\+risk_level_id|--risk_level_id|risk_level|-risk_level|\\+\\+risk_level|--risk_level|risk_score|-risk_score|\\+\\+risk_score|--risk_score|is_managed|-is_managed|\\+\\+is_managed|--is_managed|is_compliant|-is_compliant|\\+\\+is_compliant|--is_compliant|is_trusted|-is_trusted|\\+\\+is_trusted|--is_trusted|is_active|-is_active|\\+\\+is_active|--is_active|os|-os|\\+\\+os|--os|hw_info|-hw_info|\\+\\+hw_info|--hw_info|owner|-owner|\\+\\+owner|--owner|org|-org|\\+\\+org|--org|gateway_id|-gateway_id|\\+\\+gateway_id|--gateway_id|agent_id|-agent_id|\\+\\+agent_id|--agent_id|management_device_id|-management_device_id|\\+\\+management_device_id|--management_device_id|deleted_at|-deleted_at|\\+\\+deleted_at|--deleted_at|deleted_by|-deleted_by|\\+\\+deleted_by|--deleted_by|deleted_reason|-deleted_reason|\\+\\+deleted_reason|--deleted_reason|source_retired_at|-source_retired_at|\\+\\+source_retired_at|--source_retired_at|identity_observed_at|-identity_observed_at|\\+\\+identity_observed_at|--identity_observed_at|tags|-tags|\\+\\+tags|--tags|attribute_provenance|-attribute_provenance|\\+\\+attribute_provenance|--attribute_provenance|is_available|-is_available|\\+\\+is_available|--is_available|availability_source_agent_id|-availability_source_agent_id|\\+\\+availability_source_agent_id|--availability_source_agent_id|availability_source_profile_id|-availability_source_profile_id|\\+\\+availability_source_profile_id|--availability_source_profile_id|availability_state|-availability_state|\\+\\+availability_state|--availability_state|availability_decided_by|-availability_decided_by|\\+\\+availability_decided_by|--availability_decided_by|availability_changed_at|-availability_changed_at|\\+\\+availability_changed_at|--availability_changed_at|availability_conflict|-availability_conflict|\\+\\+availability_conflict|--availability_conflict|availability_agents|-availability_agents|\\+\\+availability_agents|--availability_agents|availability_last_resolved_at|-availability_last_resolved_at|\\+\\+availability_last_resolved_at|--availability_last_resolved_at|metadata|-metadata|\\+\\+metadata|--metadata)(,(uid|-uid|\\+\\+uid|--uid|type_id|-type_id|\\+\\+type_id|--type_id|type|-type|\\+\\+type|--type|name|-name|\\+\\+name|--name|hostname|-hostname|\\+\\+hostname|--hostname|ip|-ip|\\+\\+ip|--ip|ip_source|-ip_source|\\+\\+ip_source|--ip_source|ip_seen_at|-ip_seen_at|\\+\\+ip_seen_at|--ip_seen_at|partition|-partition|\\+\\+partition|--partition|mac|-mac|\\+\\+mac|--mac|uid_alt|-uid_alt|\\+\\+uid_alt|--uid_alt|vendor_name|-vendor_name|\\+\\+vendor_name|--vendor_name|model|-model|\\+\\+model|--model|domain|-domain|\\+\\+domain|--domain|zone|-zone|\\+\\+zone|--zone|subnet_uid|-subnet_uid|\\+\\+subnet_uid|--subnet_uid|vlan_uid|-vlan_uid|\\+\\+vlan_uid|--vlan_uid|switch_port_attachment|-switch_port_attachment|\\+\\+switch_port_attachment|--switch_port_attachment|region|-region|\\+\\+region|--region|first_seen_time|-first_seen_time|\\+\\+first_seen_time|--first_seen_time|last_seen_time|-last_seen_time|\\+\\+last_seen_time|--last_seen_time|created_time|-created_time|\\+\\+created_time|--created_time|modified_time|-modified_time|\\+\\+modified_time|--modified_time|risk_level_id|-risk_level_id|\\+\\+risk_level_id|--risk_level_id|risk_level|-risk_level|\\+\\+risk_level|--risk_level|risk_score|-risk_score|\\+\\+risk_score|--risk_score|is_managed|-is_managed|\\+\\+is_managed|--is_managed|is_compliant|-is_compliant|\\+\\+is_compliant|--is_compliant|is_trusted|-is_trusted|\\+\\+is_trusted|--is_trusted|is_active|-is_active|\\+\\+is_active|--is_active|os|-os|\\+\\+os|--os|hw_info|-hw_info|\\+\\+hw_info|--hw_info|owner|-owner|\\+\\+owner|--owner|org|-org|\\+\\+org|--org|gateway_id|-gateway_id|\\+\\+gateway_id|--gateway_id|agent_id|-agent_id|\\+\\+agent_id|--agent_id|management_device_id|-management_device_id|\\+\\+management_device_id|--management_device_id|deleted_at|-deleted_at|\\+\\+deleted_at|--deleted_at|deleted_by|-deleted_by|\\+\\+deleted_by|--deleted_by|deleted_reason|-deleted_reason|\\+\\+deleted_reason|--deleted_reason|source_retired_at|-source_retired_at|\\+\\+source_retired_at|--source_retired_at|identity_observed_at|-identity_observed_at|\\+\\+identity_observed_at|--identity_observed_at|tags|-tags|\\+\\+tags|--tags|attribute_provenance|-attribute_provenance|\\+\\+attribute_provenance|--attribute_provenance|is_available|-is_available|\\+\\+is_available|--is_available|availability_source_agent_id|-availability_source_agent_id|\\+\\+availability_source_agent_id|--availability_source_agent_id|availability_source_profile_id|-availability_source_profile_id|\\+\\+availability_source_profile_id|--availability_source_profile_id|availability_state|-availability_state|\\+\\+availability_state|--availability_state|availability_decided_by|-availability_decided_by|\\+\\+availability_decided_by|--availability_decided_by|availability_changed_at|-availability_changed_at|\\+\\+availability_changed_at|--availability_changed_at|availability_conflict|-availability_conflict|\\+\\+availability_conflict|--availability_conflict|availability_agents|-availability_agents|\\+\\+availability_agents|--availability_agents|availability_last_resolved_at|-availability_last_resolved_at|\\+\\+availability_last_resolved_at|--availability_last_resolved_at|metadata|-metadata|\\+\\+metadata|--metadata))*$",
               "type": "string"
             },
             "style": "form"
@@ -37044,12 +36943,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "device": "uid,type_id,type,name,hostname,ip,ip_source,ip_seen_at,partition,mac,uid_alt,vendor_name,model,domain,zone,subnet_uid,vlan_uid,switch_port_attachment,region,first_seen_time,last_seen_time,created_time,modified_time,risk_level_id,risk_level,risk_score,is_managed,is_compliant,is_trusted,is_active,os,hw_info,network_interfaces,owner,org,groups,agent_list,gateway_id,agent_id,management_device_id,discovery_sources,deleted_at,deleted_by,deleted_reason,source_retired_at,identity_observed_at,tags,attribute_provenance,is_available,availability_source_agent_id,availability_source_profile_id,availability_state,availability_decided_by,availability_changed_at,availability_conflict,availability_agents,availability_last_resolved_at,metadata,group_id"
+                "device": "uid,type_id,type,name,hostname,ip,ip_source,ip_seen_at,partition,mac,uid_alt,vendor_name,model,domain,zone,subnet_uid,vlan_uid,switch_port_attachment,region,first_seen_time,last_seen_time,created_time,modified_time,risk_level_id,risk_level,risk_score,is_managed,is_compliant,is_trusted,is_active,os,hw_info,network_interfaces,owner,org,groups,agent_list,gateway_id,agent_id,management_device_id,discovery_sources,deleted_at,deleted_by,deleted_reason,source_retired_at,identity_observed_at,tags,attribute_provenance,is_available,availability_source_agent_id,availability_source_profile_id,availability_state,availability_decided_by,availability_changed_at,availability_conflict,availability_agents,availability_last_resolved_at,metadata"
               },
               "properties": {
                 "device": {
                   "description": "Comma separated field names for device",
-                  "example": "uid,type_id,type,name,hostname,ip,ip_source,ip_seen_at,partition,mac,uid_alt,vendor_name,model,domain,zone,subnet_uid,vlan_uid,switch_port_attachment,region,first_seen_time,last_seen_time,created_time,modified_time,risk_level_id,risk_level,risk_score,is_managed,is_compliant,is_trusted,is_active,os,hw_info,network_interfaces,owner,org,groups,agent_list,gateway_id,agent_id,management_device_id,discovery_sources,deleted_at,deleted_by,deleted_reason,source_retired_at,identity_observed_at,tags,attribute_provenance,is_available,availability_source_agent_id,availability_source_profile_id,availability_state,availability_decided_by,availability_changed_at,availability_conflict,availability_agents,availability_last_resolved_at,metadata,group_id",
+                  "example": "uid,type_id,type,name,hostname,ip,ip_source,ip_seen_at,partition,mac,uid_alt,vendor_name,model,domain,zone,subnet_uid,vlan_uid,switch_port_attachment,region,first_seen_time,last_seen_time,created_time,modified_time,risk_level_id,risk_level,risk_score,is_managed,is_compliant,is_trusted,is_active,os,hw_info,network_interfaces,owner,org,groups,agent_list,gateway_id,agent_id,management_device_id,discovery_sources,deleted_at,deleted_by,deleted_reason,source_retired_at,identity_observed_at,tags,attribute_provenance,is_available,availability_source_agent_id,availability_source_profile_id,availability_state,availability_decided_by,availability_changed_at,availability_conflict,availability_agents,availability_last_resolved_at,metadata",
                   "type": "string"
                 }
               },
@@ -38956,6 +38855,21 @@
                             ],
                             "description": "Selected interface metrics to collect"
                           },
+                          "sysmon_metrics_selected": {
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "description": "Sysmon counters charted for an agent-reported port. Unset inherits the stored\nmetrics selection; an empty list hides the charts. Never changes SNMP polling.\n",
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Sysmon counters charted for an agent-reported port. Unset inherits the stored\nmetrics selection; an empty list hides the charts. Never changes SNMP polling.\n"
+                          },
                           "tags": {
                             "anyOf": [
                               {
@@ -40154,12 +40068,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "device_cleanup_settings": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run"
+                "device_cleanup_settings": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run,camera_missing_grace_hours"
               },
               "properties": {
                 "device_cleanup_settings": {
                   "description": "Comma separated field names for device_cleanup_settings",
-                  "example": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run",
+                  "example": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run,camera_missing_grace_hours",
                   "type": "string"
                 }
               },
@@ -40279,6 +40193,17 @@
                               }
                             ],
                             "description": "Most source succession merges one reconciliation run may perform"
+                          },
+                          "camera_missing_grace_hours": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Hours a camera that complete vendor snapshots omit stays missing before it is retired as vendor_removed (ServiceRadar.Camera.InventoryReconciliation)"
                           },
                           "retention_days": {
                             "anyOf": [
@@ -41468,12 +41393,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "device_cleanup_settings": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run"
+                "device_cleanup_settings": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run,camera_missing_grace_hours"
               },
               "properties": {
                 "device_cleanup_settings": {
                   "description": "Comma separated field names for device_cleanup_settings",
-                  "example": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run",
+                  "example": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run,camera_missing_grace_hours",
                   "type": "string"
                 }
               },
@@ -41542,12 +41467,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "device_cleanup_settings": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run"
+                "device_cleanup_settings": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run,camera_missing_grace_hours"
               },
               "properties": {
                 "device_cleanup_settings": {
                   "description": "Comma separated field names for device_cleanup_settings",
-                  "example": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run",
+                  "example": "retention_days,cleanup_interval_minutes,batch_size,enabled,ephemeral_expiry_enabled,ephemeral_expiry_days,ephemeral_expiry_exclusion_query,ephemeral_expiry_max_fraction,ephemeral_expiry_guard_override,source_retirement_enabled,source_retirement_absent_collections,source_retirement_min_absence_hours,source_retirement_max_fraction,source_retirement_guard_override,source_retired_grace_days,max_successions_per_run,camera_missing_grace_hours",
                   "type": "string"
                 }
               },
@@ -41667,6 +41592,17 @@
                               }
                             ],
                             "description": "Most source succession merges one reconciliation run may perform"
+                          },
+                          "camera_missing_grace_hours": {
+                            "anyOf": [
+                              {
+                                "type": "integer"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Hours a camera that complete vendor snapshots omit stays missing before it is retired as vendor_removed (ServiceRadar.Camera.InventoryReconciliation)"
                           },
                           "retention_days": {
                             "anyOf": [
@@ -44793,12 +44729,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "device-group": "id,name,desc,type,parent_id,metadata,device_count"
+                "device-group": "id,name,desc,type,parent_id,metadata"
               },
               "properties": {
                 "device-group": {
                   "description": "Comma separated field names for device-group",
-                  "example": "id,name,desc,type,parent_id,metadata,device_count",
+                  "example": "id,name,desc,type,parent_id,metadata",
                   "type": "string"
                 }
               },
@@ -44854,12 +44790,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "device-group": "id,name,desc,type,parent_id,metadata,device_count"
+                "device-group": "id,name,desc,type,parent_id,metadata"
               },
               "properties": {
                 "device-group": {
                   "description": "Comma separated field names for device-group",
-                  "example": "id,name,desc,type,parent_id,metadata,device_count",
+                  "example": "id,name,desc,type,parent_id,metadata",
                   "type": "string"
                 }
               },
@@ -44906,7 +44842,7 @@
       "patch": {
         "callbacks": {},
         "deprecated": false,
-        "description": "/device-groups/:id operation on device-group resource",
+        "description": "Rename, retype or move a group (parent_id)",
         "parameters": [
           {
             "in": "path",
@@ -44937,12 +44873,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "device-group": "id,name,desc,type,parent_id,metadata,device_count"
+                "device-group": "id,name,desc,type,parent_id,metadata"
               },
               "properties": {
                 "device-group": {
                   "description": "Comma separated field names for device-group",
-                  "example": "id,name,desc,type,parent_id,metadata,device_count",
+                  "example": "id,name,desc,type,parent_id,metadata",
                   "type": "string"
                 }
               },
@@ -45118,7 +45054,7 @@
             "name": "sort",
             "required": false,
             "schema": {
-              "pattern": "^(id|-id|\\+\\+id|--id|name|-name|\\+\\+name|--name|desc|-desc|\\+\\+desc|--desc|type|-type|\\+\\+type|--type|parent_id|-parent_id|\\+\\+parent_id|--parent_id|metadata|-metadata|\\+\\+metadata|--metadata|device_count|-device_count|\\+\\+device_count|--device_count)(,(id|-id|\\+\\+id|--id|name|-name|\\+\\+name|--name|desc|-desc|\\+\\+desc|--desc|type|-type|\\+\\+type|--type|parent_id|-parent_id|\\+\\+parent_id|--parent_id|metadata|-metadata|\\+\\+metadata|--metadata|device_count|-device_count|\\+\\+device_count|--device_count))*$",
+              "pattern": "^(id|-id|\\+\\+id|--id|name|-name|\\+\\+name|--name|desc|-desc|\\+\\+desc|--desc|type|-type|\\+\\+type|--type|parent_id|-parent_id|\\+\\+parent_id|--parent_id|metadata|-metadata|\\+\\+metadata|--metadata)(,(id|-id|\\+\\+id|--id|name|-name|\\+\\+name|--name|desc|-desc|\\+\\+desc|--desc|type|-type|\\+\\+type|--type|parent_id|-parent_id|\\+\\+parent_id|--parent_id|metadata|-metadata|\\+\\+metadata|--metadata))*$",
               "type": "string"
             },
             "style": "form"
@@ -45176,12 +45112,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "device-group": "id,name,desc,type,parent_id,metadata,device_count"
+                "device-group": "id,name,desc,type,parent_id,metadata"
               },
               "properties": {
                 "device-group": {
                   "description": "Comma separated field names for device-group",
-                  "example": "id,name,desc,type,parent_id,metadata,device_count",
+                  "example": "id,name,desc,type,parent_id,metadata",
                   "type": "string"
                 }
               },
@@ -45256,12 +45192,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "device-group": "id,name,desc,type,parent_id,metadata,device_count"
+                "device-group": "id,name,desc,type,parent_id,metadata"
               },
               "properties": {
                 "device-group": {
                   "description": "Comma separated field names for device-group",
-                  "example": "id,name,desc,type,parent_id,metadata,device_count",
+                  "example": "id,name,desc,type,parent_id,metadata",
                   "type": "string"
                 }
               },
@@ -46084,6 +46020,21 @@
                               }
                             ],
                             "description": "Selected interface metrics to collect"
+                          },
+                          "sysmon_metrics_selected": {
+                            "anyOf": [
+                              {
+                                "items": {
+                                  "description": "Sysmon counters charted for an agent-reported port. Unset inherits the stored\nmetrics selection; an empty list hides the charts. Never changes SNMP polling.\n",
+                                  "type": "string"
+                                },
+                                "type": "array"
+                              },
+                              {
+                                "type": "null"
+                              }
+                            ],
+                            "description": "Sysmon counters charted for an agent-reported port. Unset inherits the stored\nmetrics selection; an empty list hides the charts. Never changes SNMP polling.\n"
                           },
                           "tags": {
                             "anyOf": [
@@ -48707,12 +48658,12 @@
             "schema": {
               "additionalProperties": true,
               "example": {
-                "device": "uid,type_id,type,name,hostname,ip,ip_source,ip_seen_at,partition,mac,uid_alt,vendor_name,model,domain,zone,subnet_uid,vlan_uid,switch_port_attachment,region,first_seen_time,last_seen_time,created_time,modified_time,risk_level_id,risk_level,risk_score,is_managed,is_compliant,is_trusted,is_active,os,hw_info,network_interfaces,owner,org,groups,agent_list,gateway_id,agent_id,management_device_id,discovery_sources,deleted_at,deleted_by,deleted_reason,source_retired_at,identity_observed_at,tags,attribute_provenance,is_available,availability_source_agent_id,availability_source_profile_id,availability_state,availability_decided_by,availability_changed_at,availability_conflict,availability_agents,availability_last_resolved_at,metadata,group_id"
+                "device": "uid,type_id,type,name,hostname,ip,ip_source,ip_seen_at,partition,mac,uid_alt,vendor_name,model,domain,zone,subnet_uid,vlan_uid,switch_port_attachment,region,first_seen_time,last_seen_time,created_time,modified_time,risk_level_id,risk_level,risk_score,is_managed,is_compliant,is_trusted,is_active,os,hw_info,network_interfaces,owner,org,groups,agent_list,gateway_id,agent_id,management_device_id,discovery_sources,deleted_at,deleted_by,deleted_reason,source_retired_at,identity_observed_at,tags,attribute_provenance,is_available,availability_source_agent_id,availability_source_profile_id,availability_state,availability_decided_by,availability_changed_at,availability_conflict,availability_agents,availability_last_resolved_at,metadata"
               },
               "properties": {
                 "device": {
                   "description": "Comma separated field names for device",
-                  "example": "uid,type_id,type,name,hostname,ip,ip_source,ip_seen_at,partition,mac,uid_alt,vendor_name,model,domain,zone,subnet_uid,vlan_uid,switch_port_attachment,region,first_seen_time,last_seen_time,created_time,modified_time,risk_level_id,risk_level,risk_score,is_managed,is_compliant,is_trusted,is_active,os,hw_info,network_interfaces,owner,org,groups,agent_list,gateway_id,agent_id,management_device_id,discovery_sources,deleted_at,deleted_by,deleted_reason,source_retired_at,identity_observed_at,tags,attribute_provenance,is_available,availability_source_agent_id,availability_source_profile_id,availability_state,availability_decided_by,availability_changed_at,availability_conflict,availability_agents,availability_last_resolved_at,metadata,group_id",
+                  "example": "uid,type_id,type,name,hostname,ip,ip_source,ip_seen_at,partition,mac,uid_alt,vendor_name,model,domain,zone,subnet_uid,vlan_uid,switch_port_attachment,region,first_seen_time,last_seen_time,created_time,modified_time,risk_level_id,risk_level,risk_score,is_managed,is_compliant,is_trusted,is_active,os,hw_info,network_interfaces,owner,org,groups,agent_list,gateway_id,agent_id,management_device_id,discovery_sources,deleted_at,deleted_by,deleted_reason,source_retired_at,identity_observed_at,tags,attribute_provenance,is_available,availability_source_agent_id,availability_source_profile_id,availability_state,availability_decided_by,availability_changed_at,availability_conflict,availability_agents,availability_last_resolved_at,metadata",
                   "type": "string"
                 }
               },

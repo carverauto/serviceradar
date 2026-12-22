@@ -15,6 +15,14 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotFinalizer do
   of reporting the finished generation as incomplete.
   """
   def step(id) do
+    case step_with_progress(id) do
+      :advanced -> {:error, :exposure_snapshot_finalization_pending}
+      result -> result
+    end
+  end
+
+  @doc "Reports a committed scan page separately from blocked finalization."
+  def step_with_progress(id) do
     case State.get(id) do
       {:ok, %{"status" => "complete"}} -> :ok
       {:ok, generation} -> advance(generation)
@@ -60,26 +68,39 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotFinalizer do
                  repair_requests(
                    Enum.reject(candidates, &MapSet.member?(covered, Warehouse.key(&1)))
                  ),
-               {:ok, :ok} <-
+               {:ok, result} <-
                  State.change(generation["id"], fn current ->
-                   if current["status"] == "finalizing" and
-                        current["cursor"] == generation["cursor"] and
-                        current["repairs"] == [] do
-                     next =
-                       current
-                       |> Map.put("cursor", Warehouse.key(List.last(rows)))
-                       |> Map.put("repairs", repairs)
-
-                     {:ok, next, :ok}
-                   else
-                     {:error, :exposure_snapshot_finalizer_changed}
-                   end
+                   advance_cursor(
+                     current,
+                     generation["cursor"],
+                     Warehouse.key(List.last(rows)),
+                     repairs
+                   )
                  end) do
-            {:error, :exposure_snapshot_finalization_pending}
+            result
           end
       end
     end
   end
+
+  @doc false
+  def advance_cursor(
+        %{"status" => "finalizing", "cursor" => cursor, "repairs" => [], "pending" => pending} =
+          current,
+        cursor,
+        next,
+        repairs
+      )
+      when map_size(pending) == 0 and next > cursor do
+    updated = %{current | "cursor" => next, "repairs" => repairs}
+
+    result =
+      if repairs == [], do: :advanced, else: {:error, :exposure_snapshot_finalization_pending}
+
+    {:ok, updated, result}
+  end
+
+  def advance_cursor(_, _, _, _), do: {:error, :exposure_snapshot_finalizer_changed}
 
   defp repair_requests(rows) do
     Enum.reduce_while(rows, {:ok, []}, fn row, {:ok, repairs} ->

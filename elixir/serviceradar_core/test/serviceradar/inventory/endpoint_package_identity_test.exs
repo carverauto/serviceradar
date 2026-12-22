@@ -75,10 +75,36 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentityTest do
              EndpointPackageIdentity.from_package(package, nil)
   end
 
-  test "does not invent a source version for a distinct explicit source package" do
+  # Source and version pairs as Ubuntu and Debian write them for signed images.
+  test "a signed kernel image belongs to the kernel source it was built from" do
+    for {namespace, release, purl_version, source, expected_source, expected_version} <- [
+          {"ubuntu", "noble", "6.8.0-99.99", "linux-signed", "linux", "6.8.0-99.99"},
+          {"ubuntu", "noble", "7.0.0-9.9~24.04.1", "linux-signed-hwe-7.0", "linux-hwe-7.0",
+           "7.0.0-9.9~24.04.1"},
+          {"debian", "bookworm", "6.1.999-1", "linux-signed-amd64&sourceversion=6.1.999%2B1",
+           "linux", "6.1.999-1"}
+        ] do
+      package = %{
+        purl:
+          "pkg:deb/#{namespace}/linux-image-fixture@#{purl_version}?arch=amd64&distro=#{release}&source=#{source}",
+        package_manager: "dpkg",
+        name: "linux-image-fixture"
+      }
+
+      assert %{
+               source_package: ^expected_source,
+               source_version: ^expected_version,
+               source_package_explicit: true
+             } = EndpointPackageIdentity.from_package(package, nil)
+    end
+  end
+
+  # deb-control(5), "Source": the version is given in parentheses only when it
+  # differs from the binary package's version.
+  test "a deb source package without a version has the installed version" do
     package = %{
       purl:
-        "pkg:deb/ubuntu/libexample42@#{@encoded_version}?arch=amd64&distro=noble&source=example-source",
+        "pkg:deb/debian/libexample42@#{@encoded_version}?arch=amd64&distro=bookworm&source=example-source",
       name: "libexample42",
       version: @version
     }
@@ -86,8 +112,94 @@ defmodule ServiceRadar.Inventory.EndpointPackageIdentityTest do
     assert %{
              source_package: "example-source",
              source_package_explicit: true,
+             source_version: @version
+           } = EndpointPackageIdentity.from_package(package, nil)
+  end
+
+  # deb-control(5), "Source": the field is omitted when the source and binary
+  # package names are the same.
+  test "a dpkg package of a known release without a source qualifier is its own source" do
+    package = %{
+      purl: "pkg:deb/debian/example-agent@#{@encoded_version}?arch=amd64&distro=bookworm",
+      package_manager: "dpkg",
+      name: "example-agent",
+      version: @version
+    }
+
+    assert %{
+             source_package: "example-agent",
+             source_package_explicit: true,
+             source_version: @version
+           } = EndpointPackageIdentity.from_package(package, nil)
+
+    unknown_release = %{package | purl: "pkg:deb/debian/example-agent@#{@encoded_version}"}
+
+    assert %{source_package_explicit: false} =
+             EndpointPackageIdentity.from_package(unknown_release, nil)
+  end
+
+  test "does not invent a source version for a distinct source package of another type" do
+    package = %{
+      purl: "pkg:rpm/fedora/libexample@42.0?arch=x86_64&distro=fedora-42&source=example-source",
+      name: "libexample",
+      version: "42.0"
+    }
+
+    assert %{
+             source_package: "example-source",
+             source_package_explicit: true,
              source_version: nil
            } = EndpointPackageIdentity.from_package(package, nil)
+  end
+
+  describe "a package read from the rpm database" do
+    defp rpm_identity(purl, os \\ nil),
+      do: EndpointPackageIdentity.from_package(%{purl: purl, package_manager: "rpm"}, os)
+
+    test "takes the epoch, the release and the source package from the PURL" do
+      purl =
+        "pkg:rpm/rhel/libstarforge@3.0.7-27.el9_4?arch=x86_64&distro=rhel-9.4&epoch=1" <>
+          "&sourcerpm=star-forge-3.0.7-27.el9_4.src.rpm"
+
+      assert %{
+               package_type: "rpm",
+               namespace: "rhel",
+               release: "9.4",
+               binary_package: "libstarforge",
+               installed_version: "1:3.0.7-27.el9_4",
+               source_package: "star-forge",
+               source_version: "1:3.0.7-27.el9_4",
+               source_package_explicit: true,
+               architecture: "x86_64",
+               authority: :qualified_purl,
+               conflicts: []
+             } = rpm_identity(purl, %{"id" => "rhel", "version_id" => "9.4"})
+    end
+
+    test "does not add a second epoch" do
+      purl =
+        "pkg:rpm/rhel/starforge@1:1.0-1?distro=rhel-9.4&epoch=1&sourcerpm=starforge-1.0-1.src.rpm"
+
+      assert %{installed_version: "1:1.0-1", source_version: "1:1.0-1"} = rpm_identity(purl)
+    end
+
+    test "agrees with a host whose os-release uses another name" do
+      for {namespace, distro, os_id} <- [
+            {"suse", "sles-15.6", "sles"},
+            {"azurelinux", "mariner-2.0", "mariner"}
+          ] do
+        purl =
+          "pkg:rpm/#{namespace}/starforge@1.0-1?distro=#{distro}&sourcerpm=starforge-1.0-1.src.rpm"
+
+        assert %{authority: :qualified_purl, conflicts: []} =
+                 rpm_identity(purl, %{"id" => os_id})
+      end
+    end
+
+    test "does not count as the distribution's package without its release" do
+      assert %{authority: :purl} =
+               rpm_identity("pkg:rpm/rhel/starforge@1.0-1?sourcerpm=starforge-1.0-1.src.rpm")
+    end
   end
 
   test "does not grant Ubuntu distro authority to a cross-ecosystem PURL" do

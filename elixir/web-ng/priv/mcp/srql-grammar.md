@@ -14,6 +14,9 @@ Copy-paste recipes live at `serviceradar://srql/cookbook`. Entity ids live at
 3. Call `get_srql_catalog` with `entity` set to that id (the unfiltered catalog
    is ~50 entities — do not dump it unless you truly need every field).
 4. Call `execute_srql` with a complete query string.
+5. If `pagination.next_cursor` is present, repeat the same query and limit
+   with that value in the tool's separate `cursor` argument. Stop when no
+   next cursor is returned. Keep the cursor out of the query text.
 
 ## Shape
 
@@ -151,3 +154,20 @@ row-query entities. They support `time:`, equality/list/numeric/boolean filters,
 `list_devices`, `get_device`, `horizon_intel_lookup`, and `topology_blast_radius`
 are bound-identifier shortcuts. Logs, events, flows, metrics, Horizon telemetry,
 and everything else go through `execute_srql`.
+
+## Optional cases and recommendations
+
+Check the caller's entity index and `get_srql_catalog` first. For these
+entities, use the entity's own `control_tokens`, `operators` and
+`field_operators`. Only `fields.filter` accepts predicates. The
+`result_fields` list includes output-only columns. Each filter may appear
+once. Use exact values except for numeric comparisons on confidence (0 to 1).
+When offered, source_kind and source_id match source references.
+
+Latest visible results use the newest revision of each record. Lists and
+history default to 24 hours. Exact latest id or case_id lookups omit that
+default. Explicit windows span at most 30 days. Only when history is enabled,
+use `history:true` with one exact `case_id` and optionally a positive
+`revision`. Only latest mode accepts grouped count by a field in `count_by`.
+Ordering is fixed. Request 1 to 100 rows and pass the returned next_cursor as
+the cursor argument of execute_srql with the same query to continue forward.

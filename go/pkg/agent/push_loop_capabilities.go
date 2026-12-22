@@ -66,6 +66,9 @@ const (
 	// source_resolver instead of source_url, and this agent derives the
 	// stream address from the discovering plugin assignment.
 	cameraSourceResolutionCapability = "camera_source_resolution"
+	// cameraSnapshotCapability: this agent handles camera.capture_snapshot,
+	// fetching one still through the camera's discovering plugin assignment.
+	cameraSnapshotCapability = "camera_snapshot"
 	// capabilityConfigPushChunks: this agent reassembles a control-stream config
 	// push sent as AgentConfigChunks, so the gateway can push configs larger than
 	// one gRPC message.
@@ -664,9 +667,16 @@ func agentCapabilities(options agentCapabilityOptions) []string {
 		proxmoxIdentityCapabilityV3,
 		credentialBrokerResolveByBindingCapability,
 		cameraSourceResolutionCapability,
+		cameraSnapshotCapability,
 		// grpc_request: the Wasm runtime provides the grpc_unary host
 		// function, so core can admit packages that declare it.
 		pluginCapabilityGRPCRequest,
+		// get_target_page, http_request_batch, emit_inventory_batch: the Wasm
+		// runtime provides the fleet-scale host functions, so core can admit
+		// packages whose static Wasm imports require them.
+		pluginCapabilityGetTargetPage,
+		pluginCapabilityHTTPRequestBatch,
+		pluginCapabilityEmitInventoryBatch,
 	)
 	if options.hostNetworkVisibilitySupported {
 		capabilities = append(capabilities, capabilityHostNetworkVisibility)

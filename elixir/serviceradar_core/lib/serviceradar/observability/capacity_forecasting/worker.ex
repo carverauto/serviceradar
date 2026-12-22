@@ -140,12 +140,12 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
           end
         end)
 
-      # A warehouse-only dataset that has not been cut over has nothing to
-      # forecast from. That is a configured state, so the source is skipped
+      # A warehouse-only dataset has nothing to forecast from while StarRocks
+      # is off. That is a configured state, so the source is skipped
       # instead of failing the whole run and taking the other sources with it.
       {:error, :starrocks_required} ->
         Logger.info(
-          "Capacity forecast source skipped; its dataset is not cut over to StarRocks " <>
+          "Capacity forecast source skipped; its dataset requires StarRocks " <>
             "source=#{source.name}",
           source: source.name
         )
@@ -266,6 +266,18 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
       |> option_value("minimum_history_points", Keyword.get(opts, :min_points))
       |> positive_integer(@default_min_points)
 
+    # Allow the last complete hourly bucket and one delayed refresh.
+    last = last_point_at(forecast_points)
+
+    if last && length(forecast_points) >= min_points &&
+         DateTime.diff(common.forecasted_at, last) > 3 * 3600 do
+      skipped_attrs(source, forecast_points, common, "stale_history")
+    else
+      fit_forecast(source, forecast_points, common, min_points, opts)
+    end
+  end
+
+  defp fit_forecast(source, forecast_points, common, min_points, opts) do
     seasonal_period =
       positive_integer(Keyword.get(opts, :seasonal_period), @default_seasonal_period)
 
@@ -294,7 +306,15 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
             forecast.diagnostics
             |> Map.put("threshold_already_crossed", true)
             |> Map.put("projected_exhaustion_source", "current_value")
+            |> Map.put(
+              "raw_projected_exhaustion_at",
+              iso8601_or_nil(forecast.raw_projected_exhaustion_at)
+            )
         )
+
+      match?(%DateTime{}, forecast.projected_exhaustion_at) and
+          DateTime.compare(forecast.projected_exhaustion_at, common.forecasted_at) != :gt ->
+        skipped_attrs(source, forecast_points, common, "expired_projection", forecast.diagnostics)
 
       # The kernel withheld the ETA only because the crossing lies beyond what
       # the observed history supports (twice its span), and the crossing is
@@ -624,6 +644,7 @@ defmodule ServiceRadar.Observability.CapacityForecasting.Worker do
   end
 
   defp iso8601_or_nil(%DateTime{} = datetime), do: DateTime.to_iso8601(datetime)
+  defp iso8601_or_nil(nil), do: nil
 
   defp no_projected_exhaustion?(forecast, threshold)
        when is_number(threshold) and threshold > 0 do

@@ -162,8 +162,7 @@ defmodule ServiceRadarWebNGWeb.CliPkceAuthorizeLive do
                 <h2 class="font-semibold">This CLI scope is not allowed.</h2>
                 <p class="text-sm">
                   Ask an admin to allow it under Settings, then run
-                  <code class="font-mono">serviceradar-cli auth login --web</code>
-                  again.
+                  <code class="font-mono">serviceradar-cli auth login --web</code> again.
                 </p>
               </div>
             </div>
@@ -173,8 +172,7 @@ defmodule ServiceRadarWebNGWeb.CliPkceAuthorizeLive do
                 <h2 class="font-semibold">This authorization request is not valid.</h2>
                 <p class="text-sm">
                   The CLI can only return to its own loopback callback. Run
-                  <code class="font-mono">serviceradar-cli auth login --web</code>
-                  again.
+                  <code class="font-mono">serviceradar-cli auth login --web</code> again.
                 </p>
               </div>
             </div>

@@ -103,20 +103,60 @@ defmodule ServiceRadar.Camera.Thumbnail do
     end
   end
 
+  @doc """
+  The newest playable thumbnail of a camera whose block started between
+  `since` and `until`, with the block's start as its capture time. The keyframe is from
+  that block, so the stated time is never later than the real one.
+  """
+  @spec latest_for_camera(Ecto.UUID.t(), DateTime.t(), DateTime.t()) ::
+          {:ok, %{image: binary(), captured_at: DateTime.t()}} | {:error, term()}
+  def latest_for_camera(camera_source_id, %DateTime{} = since, %DateTime{} = until) do
+    since_us = DateTime.to_unix(since, :microsecond)
+    until_us = DateTime.to_unix(until, :microsecond)
+
+    camera_source_id
+    |> playable_query()
+    |> Ash.Query.filter(
+      timeline_start_us >= ^since_us and timeline_start_us <= ^until_us and
+        not is_nil(thumbnail_jpeg)
+    )
+    |> Ash.Query.select([:id, :thumbnail_jpeg, :timeline_start_us])
+    |> Ash.Query.sort(timeline_start_us: :desc, id: :desc)
+    |> Ash.Query.limit(1)
+    |> Ash.read_one(actor: @system_actor)
+    |> case do
+      {:ok, %{thumbnail_jpeg: bytes, timeline_start_us: start_us}} ->
+        if valid_jpeg?(bytes),
+          do: {:ok, %{image: bytes, captured_at: DateTime.from_unix!(start_us, :microsecond)}},
+          else: {:error, :thumbnail_not_found}
+
+      {:ok, nil} ->
+        {:error, :thumbnail_not_found}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
   defp load_from_repo(camera_uuid, :block, record_uuid) do
+    camera_uuid
+    |> playable_query()
+    |> Ash.Query.filter(id == ^record_uuid)
+    |> Ash.Query.select([:id, :thumbnail_jpeg])
+    |> Ash.read_one(actor: @system_actor)
+    |> unwrap_thumbnail_row()
+  end
+
+  defp playable_query(camera_uuid) do
     RecordingCatalogEntry
     |> Ash.Query.for_read(:read, %{}, actor: @system_actor)
     |> Ash.Query.filter(
-      id == ^record_uuid and
-        camera_source_id == ^camera_uuid and
+      camera_source_id == ^camera_uuid and
         local_state != :quarantined and
         is_nil(quarantine_reason) and
         not is_nil(recording_block_id) and
         (local_state == :present or archive_state == :verified)
     )
-    |> Ash.Query.select([:id, :thumbnail_jpeg])
-    |> Ash.read_one(actor: @system_actor)
-    |> unwrap_thumbnail_row()
   end
 
   defp unwrap_thumbnail_row({:ok, %{thumbnail_jpeg: bytes}}) when is_binary(bytes),

@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.ProfilesPane
   attr :profile_target_counts, :map, default: %{}
   attr :profile_target_refusals, :map, default: %{}
   attr :profiles_missing_oids, :any, default: MapSet.new()
+  attr :profile_oid_conflicts, :map, default: %{}
   attr :profile_package_names, :map, default: %{}
 
   def profiles_panel(assigns) do
@@ -127,6 +128,15 @@ defmodule ServiceRadarWebNGWeb.Settings.SNMPProfilesLive.Index.View.ProfilesPane
                       title={MissingOIDs.message(profile)}
                     >
                       No OIDs
+                    </.ui_badge>
+                    <.ui_badge
+                      :if={Map.has_key?(@profile_oid_conflicts, profile.id)}
+                      id={"snmp-profile-#{profile.id}-oid-conflict"}
+                      variant="error"
+                      size="xs"
+                      title={Map.get(@profile_oid_conflicts, profile.id)}
+                    >
+                      Conflicting OIDs
                     </.ui_badge>
                   </div>
                   <p :if={profile.description} class="text-xs text-sr-muted truncate max-w-xs">

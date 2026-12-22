@@ -46,6 +46,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.Load do
           alert_feed: [],
           alert_evaluation_mode: ServiceRadar.Cluster.ClusterStatus.alert_evaluation_mode(),
           vulnerable_assets: [],
+          vulnerability_service: ServiceRadarWebNGWeb.VulnerabilityCheckComponents.pending(),
           virtualization_summary: empty_virtualization_summary(),
           kpi_loading: default_kpi_loading(),
           loaded: %{}
@@ -255,7 +256,10 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.Load do
 
       @spec load_vulnerable_assets() :: map()
       def load_vulnerable_assets do
-        %{vulnerable_assets: ServiceRadarWebNGWeb.DashboardLive.Data.VulnerableAssets.load()}
+        %{
+          vulnerable_assets: ServiceRadarWebNGWeb.DashboardLive.Data.VulnerableAssets.load(),
+          vulnerability_service: ServiceRadar.VulnerabilityService.status()
+        }
       rescue
         _ -> %{vulnerable_assets: []}
       end

@@ -7,8 +7,8 @@ import {Model} from "@luma.gl/engine"
 // numbered by `vertex_index`. The vertex shader derives particle j of the edge exactly as the
 // per-particle layer this replaced did on the CPU -- its seed, speed variation, color, jitter and
 // size from the edge index and j -- and places it by the time uniform. Vertices past the edge's
-// own particle count collapse to nothing. So the look is that layer's, particle for particle:
-// the same positions, the same clumping into beads as their speeds drift apart, the same colors.
+// own particle count collapse to nothing. A long clipped world edge uses a repeating train so
+// zooming into a short fraction of a busy route cannot leave the viewport between particles.
 //
 // Nothing per particle exists on the CPU, animation only advances `time`, and the pipeline needs
 // at most 5 vertex buffers (the per-edge attributes) whatever the traffic.
@@ -80,6 +80,7 @@ const packetFlowUniforms = {
     zoomDensity: "f32",
     spreadScale: "f32",
     alphaScale: "f32",
+    periodsPerUnit: "f32",
   },
 }
 
@@ -91,6 +92,7 @@ struct PacketFlowUniforms {
   zoomDensity: f32,
   spreadScale: f32,
   alphaScale: f32,
+  periodsPerUnit: f32,
 };
 
 @group(0) @binding(0) var<uniform> packetFlow: PacketFlowUniforms;
@@ -107,6 +109,10 @@ const MAGENTA_BIAS_MIN: f32 = ${wgslFloat(PACKET_FLOW_STYLE.magentaBiasMin)};
 const MAGENTA_BIAS_MAX: f32 = ${wgslFloat(PACKET_FLOW_STYLE.magentaBiasMax)};
 const MIN_ALPHA: f32 = ${wgslFloat(PACKET_FLOW_STYLE.minAlpha)};
 const REVERSE_LANE_EDGE_OFFSET: i32 = ${REVERSE_LANE_EDGE_OFFSET};
+// Each tile tests its own quantized span, so both cutoffs avoid ratios that real
+// routes share: a 45 degree slope, and power-of-two tile lengths.
+const LONG_ROUTE_PERIODS: f32 = 0.9;
+const STEEP_SLOPE_SQUARED: f32 = 1.5;
 
 struct Attributes {
   @builtin(vertex_index) vertexIndex: u32,
@@ -182,12 +188,34 @@ fn vertexMain(attributes: Attributes) -> Varyings {
   if (dot(span, span) <= 0.0) {
     return collapsed();
   }
-  let progress = fract(seed + packetFlow.time * speed);
   let interval = select(attributes.instancePhase, vec2<f32>(1.0 - attributes.instancePhase.y, 1.0 - attributes.instancePhase.x), reverse);
-  if (progress < interval.x || progress >= interval.y || interval.y <= interval.x) {
+  if (interval.y <= interval.x) {
     return collapsed();
   }
-  let localProgress = (progress - interval.x) / (interval.y - interval.x);
+  var progress = fract(seed + packetFlow.time * speed);
+  var localProgress = (progress - interval.x) / (interval.y - interval.x);
+  var fadeWidth = 0.18;
+  if (packetFlow.periodsPerUnit > 0.0 && (interval.x > 0.0 || interval.y < 1.0)) {
+    let routePeriods = length(span) * packetFlow.periodsPerUnit / (interval.y - interval.x);
+    if (routePeriods > LONG_ROUTE_PERIODS) {
+      // Long routes repeat along one absolute world axis, the same for the whole
+      // lane. One period spans two tile widths, so any clipped segment fits within it.
+      let steep = span.y * span.y > STEEP_SLOPE_SQUARED * span.x * span.x;
+      let axis = select(vec2<f32>(sign(span.x), 0.0), vec2<f32>(0.0, sign(span.y)), steep);
+      let periodStart = fract(dot(fromPosition * packetFlow.periodsPerUnit, axis));
+      let periodLength = dot(span * packetFlow.periodsPerUnit, axis);
+      let laneCount = select(abCount, baCount, reverse);
+      let offset = f32((edgeIndex * 17) % 997) / 997.0;
+      let phase = (f32(j) + offset) / laneCount + fract(packetFlow.time * laneSpeed);
+      localProgress = fract(phase - periodStart) / periodLength;
+      progress = mix(interval.x, interval.y, localProgress);
+      // Fade over a fixed number of tile pixels, and only at true route endpoints.
+      fadeWidth = (14.0 / 1024.0) / routePeriods;
+    }
+  }
+  if (localProgress < 0.0 || localProgress >= 1.0) {
+    return collapsed();
+  }
   let direction = normalize(span);
   let normal = vec2<f32>(-direction.y, direction.x);
   // The B->A lane keeps the same signed offset: its normal is flipped, so it lands opposite.
@@ -206,7 +234,7 @@ fn vertexMain(attributes: Attributes) -> Varyings {
   varyings.position = clip;
   varyings.corner = corner;
   // Fade out near both endpoints so node areas stay clean.
-  let fade = smoothstep(0.0, 0.18, progress) * (1.0 - smoothstep(0.82, 1.0, progress));
+  let fade = smoothstep(0.0, fadeWidth, progress) * smoothstep(0.0, fadeWidth, 1.0 - progress);
   varyings.color = vec4<f32>(tint, baseAlpha * fade);
   return varyings;
 }
@@ -294,7 +322,8 @@ export default class PacketFlowLayer extends Layer {
       packetFlow: {
         cyan: unitColor(cyan, DEFAULT_CYAN),
         magenta: unitColor(magenta, DEFAULT_MAGENTA),
-        time: this.props.animate ? performance.now() / 1000 : Number(time) || 0,
+        time: this.props.animate ? this.context.timeline.getTime() / 1000 : Number(time) || 0,
+        periodsPerUnit: Number(this.props.periodsPerUnit) || 0,
         zoomDensity: Number(zoomDensity) || 1,
         spreadScale: Number(spreadScale) || 1,
         alphaScale: Number(alphaScale) || 1,
@@ -313,6 +342,7 @@ PacketFlowLayer.defaultProps = {
   getPhase: {type: "accessor", value: [0, 1]},
   time: 0,
   animate: false,
+  periodsPerUnit: 0,
   zoomDensity: 1,
   spreadScale: 1,
   alphaScale: 1,

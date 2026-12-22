@@ -3,7 +3,12 @@ defmodule ServiceRadar.Observability.Log do
   Log entry resource for observability (OpenTelemetry-aligned).
 
   Maps to the `logs` TimescaleDB hypertable. This table has a composite
-  primary key (timestamp, id) and is managed by raw SQL migrations.
+  primary key (timestamp, id) and is managed by raw SQL migrations. Every read
+  is served from the store logs are written to: the warehouse `logs` table when
+  StarRocks is enabled, the hypertable otherwise
+  (`ServiceRadar.Observability.TelemetryIndexRead`). The warehouse table carries
+  every attribute here (`priv/starrocks/0048`); a row loaded before 0048 has nil
+  for the fields that file added.
 
   Promotion metadata is stored in `attributes["serviceradar.ingest"]`,
   including NATS subject, received_at, and source_kind.
@@ -27,6 +32,8 @@ defmodule ServiceRadar.Observability.Log do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer],
     extensions: [AshJsonApi.Resource]
+
+  alias ServiceRadar.Observability.TelemetryIndexRead
 
   postgres do
     table "logs"
@@ -52,10 +59,13 @@ defmodule ServiceRadar.Observability.Log do
   end
 
   actions do
-    defaults [:read]
+    read :read do
+      primary? true
+      manual {TelemetryIndexRead, table: "logs"}
+    end
 
     read :api_index do
-      manual {ServiceRadar.Observability.TelemetryIndexRead, table: "logs"}
+      manual {TelemetryIndexRead, table: "logs"}
       prepare ServiceRadar.Observability.JsonApiCompositeId
 
       pagination do
@@ -64,26 +74,6 @@ defmodule ServiceRadar.Observability.Log do
         max_page_size 1000
         required? true
       end
-    end
-
-    read :by_trace do
-      argument :trace_id, :string, allow_nil?: false
-      filter expr(trace_id == ^arg(:trace_id))
-    end
-
-    read :by_service do
-      argument :service_name, :string, allow_nil?: false
-      filter expr(service_name == ^arg(:service_name))
-    end
-
-    read :by_severity do
-      argument :min_severity, :integer, allow_nil?: false
-      filter expr(severity_number >= ^arg(:min_severity))
-    end
-
-    read :recent do
-      description "Logs from the last 24 hours"
-      filter expr(timestamp > ago(24, :hour))
     end
   end
 

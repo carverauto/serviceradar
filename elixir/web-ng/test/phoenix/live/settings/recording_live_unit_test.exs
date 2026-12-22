@@ -17,7 +17,9 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
   alias ServiceRadar.Camera.RecordingGap
   alias ServiceRadar.Camera.RecordingHealth
   alias ServiceRadar.Camera.RecordingHold
+  alias ServiceRadar.Camera.RecordingUsage
   alias ServiceRadar.Camera.RetentionCalculator
+  alias ServiceRadar.Identity.RBAC.AuthorizationContext
   alias ServiceRadar.Identity.RBAC.Cache
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.CameraRecordingSettings
@@ -85,6 +87,22 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
         assert html =~ "docs/nvr-runtime.md"
       end
     end
+  end
+
+  test "links to the removed cameras for users who may see cameras" do
+    link = fn permissions ->
+      scope = scope_with_permissions(permissions)
+      assert {:ok, mounted} = RecordingLive.mount(%{}, %{}, base_socket(scope))
+
+      mounted
+      |> render_mounted()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#recording-removed-cameras-link")
+      |> LazyHTML.attribute("href")
+    end
+
+    assert link.(["settings.recording.view", "devices.view"]) == ["/cameras/removed"]
+    assert link.(["settings.recording.view"]) == []
   end
 
   describe "explicit runtime, archive, and Stage B states" do
@@ -220,7 +238,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
     test "archive tab renders unqualified bindings, split-permission disabled credential selectors across all 3 slots, unenforced retention notice, and zero secret inputs" do
       runtime = installed_open_runtime()
       user_id = "00000000-0000-4000-8000-000000000022"
-      Cache.put(user_id, MapSet.new(["settings.recording.manage"]))
+      Cache.put(user_id, %AuthorizationContext{permissions: MapSet.new(["settings.recording.manage"])})
       on_exit(fn -> Cache.invalidate(user_id) end)
 
       binding = %ArchiveBinding{
@@ -610,7 +628,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
         stored_bytes: 150 * @gib,
         pinned_bytes: 0,
         queued_bytes: 0,
-        oldest_archived_at: ~U[2026-11-20 00:00:00Z],
+        oldest_recorded_at: ~U[2026-11-20 00:00:00Z],
         limit_bytes: 200 * @gib,
         free_bytes: 50 * @gib,
         policy: :reap_oldest,
@@ -1010,56 +1028,26 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
         }
       ]
 
-      key_1 = String.duplicate("1", 64)
-      key_2 = String.duplicate("2", 64)
-      key_3 = String.duplicate("3", 64)
-      key_reaped = String.duplicate("4", 64)
-
-      catalog_entries = [
-        %{
-          id: "00000000-0000-4000-8000-000000000081",
-          storage_id: storage_id,
-          block_key: key_1,
-          local_state: :present,
-          archive_state: :verified,
-          archive_binding_id: binding_gen1_id,
-          media_bytes: 52_428_800,
-          sealed_at: ~U[2026-11-15 10:00:00Z],
-          archived_at: ~U[2026-11-15 10:01:00Z]
-        },
-        %{
-          id: "00000000-0000-4000-8000-000000000082",
-          storage_id: storage_id,
-          block_key: key_2,
-          local_state: :present,
-          archive_state: :pending,
-          archive_binding_id: binding_gen2_id,
-          media_bytes: 26_214_400,
-          sealed_at: ~U[2026-11-16 13:55:00Z]
-        },
-        %{
-          id: "00000000-0000-4000-8000-000000000083",
-          storage_id: storage_id,
-          block_key: key_3,
-          local_state: :reclaimed,
-          archive_state: :verified,
-          archive_binding_id: other_binding_id,
-          media_bytes: 67_108_864,
-          sealed_at: ~U[2026-11-14 08:00:00Z],
-          archived_at: ~U[2026-11-14 08:02:00Z]
-        },
-        %{
-          id: "00000000-0000-4000-8000-000000000084",
-          storage_id: storage_id,
-          block_key: key_reaped,
-          local_state: :present,
-          archive_state: :deleted,
-          archive_deleted_reason: :object_capacity,
-          archive_binding_id: binding_gen1_id,
-          media_bytes: 16_777_216,
-          sealed_at: ~U[2026-11-10 06:00:00Z]
-        }
-      ]
+      usage =
+        RecordingUsage.new(
+          archive: [
+            %{archive_binding_id: binding_gen1_id, stored_bytes: 52_428_800, stored_copies: 1},
+            %{archive_binding_id: binding_gen2_id, queued_bytes: 26_214_400, queued_copies: 1},
+            %{archive_binding_id: other_binding_id, stored_bytes: 67_108_864, stored_copies: 1}
+          ],
+          local: [
+            %{
+              storage_id: storage_id,
+              present_blocks: 3,
+              present_bytes: 95_420_416,
+              unarchived_blocks: 1,
+              unarchived_bytes: 26_214_400,
+              after_archive_blocks: 1,
+              after_archive_bytes: 16_777_216,
+              oldest_after_archive_at: ~U[2026-11-10 06:00:00Z]
+            }
+          ]
+        )
 
       {:ok, summary} =
         RetentionCalculator.usage_summary(
@@ -1068,9 +1056,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
           settings: settings,
           loaders: %{
             bindings_loader: fn -> {:ok, bindings} end,
-            all_receipts_loader: fn -> {:ok, []} end,
-            catalog_loader: fn -> {:ok, catalog_entries} end,
-            blocks_loader: fn -> {:ok, []} end
+            usage_loader: fn -> {:ok, usage} end
           }
         )
 
@@ -1163,51 +1149,34 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
         }
       ]
 
-      # Entry 1: archive-verified (1,000 MiB >= 921.6 MiB high water) covered by Hold 1
-      # -> PD5 pins archive copy, NOT local copy
-      # Entry 2: in-flight pending (200 MiB) -> not in the bucket yet, so not non-reapable
-      # Entry 3: local-only not_required (64 MiB) covered by Hold 2 -> PD5 pins local copy
-      catalog_entries = [
-        %{
-          id: "00000000-0000-4000-8000-000000000111",
-          camera_source_id: camera_id,
-          storage_id: storage_id,
-          block_key: String.duplicate("5", 64),
-          timeline_start_us: 1_763_290_000_000_000,
-          timeline_end_us: 1_763_290_060_000_000,
-          local_state: :present,
-          archive_state: :verified,
-          archive_binding_id: binding_id,
-          media_bytes: 1_048_576_000,
-          sealed_at: ~U[2026-11-16 12:33:20Z],
-          archived_at: ~U[2026-11-16 12:34:00Z]
-        },
-        %{
-          id: "00000000-0000-4000-8000-000000000112",
-          camera_source_id: camera_id,
-          storage_id: storage_id,
-          block_key: String.duplicate("6", 64),
-          timeline_start_us: 1_763_290_120_000_000,
-          timeline_end_us: 1_763_290_180_000_000,
-          local_state: :present,
-          archive_state: :pending,
-          archive_binding_id: binding_id,
-          media_bytes: 209_715_200,
-          sealed_at: ~U[2026-11-16 13:55:00Z]
-        },
-        %{
-          id: "00000000-0000-4000-8000-000000000113",
-          camera_source_id: camera_id,
-          storage_id: storage_id,
-          block_key: String.duplicate("7", 64),
-          timeline_start_us: 1_763_290_300_000_000,
-          timeline_end_us: 1_763_290_360_000_000,
-          local_state: :present,
-          archive_state: :not_required,
-          media_bytes: 67_108_864,
-          sealed_at: ~U[2026-11-16 13:58:00Z]
-        }
-      ]
+      # On hold: an archived block (1,000 MiB, over the 921.6 MiB high water) whose local
+      # copy stays evictable, and a local-only block (64 MiB) whose local copy is pinned.
+      # An upload in flight (200 MiB) is not in the bucket yet.
+      archived = %{
+        archive_binding_id: binding_id,
+        camera_source_id: camera_id,
+        stored_bytes: 1_048_576_000,
+        stored_copies: 1,
+        pinned_bytes: 1_048_576_000,
+        held_bytes: 1_048_576_000,
+        held_copies: 1,
+        queued_bytes: 209_715_200,
+        queued_copies: 1
+      }
+
+      on_disk = %{
+        storage_id: storage_id,
+        present_blocks: 3,
+        present_bytes: 1_325_400_064,
+        unarchived_blocks: 1,
+        unarchived_bytes: 209_715_200,
+        local_only_bytes: 67_108_864,
+        held_blocks: 1,
+        held_bytes: 67_108_864,
+        held_local_only_bytes: 67_108_864
+      }
+
+      usage = RecordingUsage.new(archive: [archived], local: [on_disk])
 
       accepted_holds = [
         %RecordingHold{
@@ -1239,10 +1208,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
           settings: settings,
           loaders: %{
             bindings_loader: fn -> {:ok, bindings} end,
-            all_receipts_loader: fn -> {:ok, []} end,
-            catalog_loader: fn -> {:ok, catalog_entries} end,
-            holds_loader: fn -> {:ok, accepted_holds} end,
-            blocks_loader: fn -> {:ok, []} end
+            usage_loader: fn -> {:ok, usage} end,
+            holds_loader: fn -> {:ok, accepted_holds} end
           }
         )
 
@@ -1325,8 +1292,19 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       assert raised_doc |> LazyHTML.query("#retention-non-reapable-high-water-alert") |> Enum.count() == 0
 
       # When a held entry's archive copy is missing, held_archive_missing_count > 0 surfaces the critical alert
-      missing_entries =
-        List.update_at(catalog_entries, 0, &Map.put(&1, :archive_state, :missing))
+      missing_usage =
+        RecordingUsage.new(
+          archive: [%{archive_binding_id: binding_id, queued_bytes: 209_715_200, queued_copies: 1}],
+          local: [
+            Map.merge(on_disk, %{
+              held_blocks: 2,
+              held_bytes: 1_115_684_864,
+              unarchived_blocks: 2,
+              unarchived_bytes: 1_258_291_200,
+              held_missing: 1
+            })
+          ]
+        )
 
       {:ok, missing_summary} =
         RetentionCalculator.usage_summary(
@@ -1335,10 +1313,8 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
           settings: settings,
           loaders: %{
             bindings_loader: fn -> {:ok, bindings} end,
-            all_receipts_loader: fn -> {:ok, []} end,
-            catalog_loader: fn -> {:ok, missing_entries} end,
-            holds_loader: fn -> {:ok, accepted_holds} end,
-            blocks_loader: fn -> {:ok, []} end
+            usage_loader: fn -> {:ok, missing_usage} end,
+            holds_loader: fn -> {:ok, accepted_holds} end
           }
         )
 
@@ -1361,7 +1337,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
     test "register_destination creates immutable generations and surfaces field-level errors on invalid inputs" do
       user_id = "00000000-0000-4000-8000-000000000023"
       perms = ["settings.recording.manage"]
-      Cache.put(user_id, MapSet.new(perms))
+      Cache.put(user_id, %AuthorizationContext{permissions: MapSet.new(perms)})
       on_exit(fn -> Cache.invalidate(user_id) end)
 
       scope = scope_with_permissions(perms, user_id)
@@ -2471,9 +2447,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
                 loaders: %{
                   settings_loader: fn -> {:ok, archive_settings} end,
                   policies_loader: fn -> {:ok, existing_16} end,
-                  catalog_loader: fn -> {:ok, []} end,
                   holds_loader: fn -> {:ok, []} end,
-                  all_receipts_loader: fn -> {:ok, []} end,
                   storage_settings_loader: fn -> {:ok, []} end
                 }
               ]
@@ -2723,7 +2697,6 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
                   pinned_bytes: pinned_bytes,
                   loaders: %{
                     settings_loader: fn -> {:ok, RecordingArchiveSettings.default_settings()} end,
-                    catalog_loader: fn -> {:ok, []} end,
                     holds_loader: fn -> {:ok, []} end
                   }
                 )
@@ -2839,49 +2812,28 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
           archive_enabled: true
         )
 
-      catalog_entries = [
-        %RecordingCatalogEntry{
-          id: "00000000-0000-4000-8000-000000000611",
-          camera_source_id: camera_id,
-          storage_id: storage_id,
-          block_key: String.duplicate("a", 64),
-          local_state: :present,
-          archive_state: :awaiting_binding,
-          media_bytes: 16_777_216,
-          sealed_at: ~U[2026-11-16 18:00:00Z]
-        },
-        %RecordingCatalogEntry{
-          id: "00000000-0000-4000-8000-000000000612",
-          camera_source_id: camera_id,
-          storage_id: storage_id,
-          block_key: String.duplicate("b", 64),
-          local_state: :present,
-          archive_state: :failed_retryable,
-          media_bytes: 8_388_608,
-          sealed_at: ~U[2026-11-16 19:30:00Z]
-        },
-        %RecordingCatalogEntry{
-          id: "00000000-0000-4000-8000-000000000613",
-          camera_source_id: camera_id,
-          storage_id: storage_id,
-          block_key: String.duplicate("c", 64),
-          local_state: :present,
-          archive_state: :failed_terminal,
-          archive_last_error_class: "archive_receipt_conflict",
-          media_bytes: 8_388_608,
-          sealed_at: ~U[2026-11-16 19:45:00Z]
-        },
-        %RecordingCatalogEntry{
-          id: "00000000-0000-4000-8000-000000000614",
-          storage_id: storage_id,
-          block_key: String.duplicate("d", 64),
-          local_state: :quarantined,
-          quarantine_reason: :unattributable,
-          quarantined_bytes: 4_194_304,
-          archive_state: :not_required,
-          local_state_at: ~U[2026-11-16 19:50:00Z]
-        }
-      ]
+      backlog =
+        Map.merge(RecordingHealth.default_summary().archive_backlog, %{
+          unarchived_count: 3,
+          unarchived_bytes: 33_554_432,
+          oldest_unarchived_at: ~U[2026-11-16 18:00:00Z],
+          awaiting_binding_count: 1,
+          failed_retryable_count: 1,
+          failed_terminal_count: 1,
+          quarantined_count: 1,
+          quarantined_bytes: 4_194_304
+        })
+
+      quarantined = %RecordingCatalogEntry{
+        id: "00000000-0000-4000-8000-000000000614",
+        storage_id: storage_id,
+        block_key: String.duplicate("d", 64),
+        local_state: :quarantined,
+        quarantine_reason: :unattributable,
+        quarantined_bytes: 4_194_304,
+        archive_state: :not_required,
+        local_state_at: ~U[2026-11-16 19:50:00Z]
+      }
 
       gaps = [
         %RecordingGap{
@@ -2945,10 +2897,9 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
           loaders: %{
             settings_loader: fn -> {:ok, settings} end,
             bindings_loader: fn -> {:ok, []} end,
-            all_receipts_loader: fn -> {:ok, []} end,
-            catalog_loader: fn -> {:ok, catalog_entries} end,
+            backlog_loader: fn -> {:ok, backlog} end,
+            quarantined_loader: fn -> {:ok, [quarantined]} end,
             holds_loader: fn -> {:ok, []} end,
-            blocks_loader: fn -> {:ok, []} end,
             policies_loader: fn ->
               {:ok,
                [
@@ -3095,10 +3046,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
                     loaders: %{
                       settings_loader: fn -> {:ok, %RecordingArchiveSettings{archive_enabled: false}} end,
                       bindings_loader: fn -> {:ok, []} end,
-                      all_receipts_loader: fn -> {:ok, []} end,
-                      catalog_loader: fn -> {:ok, []} end,
                       holds_loader: fn -> {:ok, []} end,
-                      blocks_loader: fn -> {:ok, []} end,
                       policies_loader: fn -> {:ok, []} end,
                       storage_settings_loader: fn -> {:ok, []} end,
                       local_storage_bindings_loader: fn -> {:ok, []} end,
@@ -3204,36 +3152,17 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
         reason: "Synthetic legal hold covering missing archive entry"
       }
 
-      blocks = [
-        %RecordingBlock{
-          id: "00000000-0000-4000-8000-000000000711",
-          storage_id: storage_id,
-          block_key: String.duplicate("11", 32),
-          state: :open_local,
-          reconciliation_state: :unresolved
-        },
-        %RecordingBlock{
-          id: "00000000-0000-4000-8000-000000000712",
-          storage_id: storage_id,
-          block_key: String.duplicate("22", 32),
-          state: :open_local,
-          reconciliation_state: :adopted
-        },
-        %RecordingBlock{
-          id: "00000000-0000-4000-8000-000000000713",
-          storage_id: storage_id,
-          block_key: String.duplicate("33", 32),
-          state: :open_local,
-          reconciliation_state: :block_absent
-        },
-        %RecordingBlock{
-          id: "00000000-0000-4000-8000-000000000714",
-          storage_id: storage_id,
-          block_key: String.duplicate("44", 32),
-          state: :open_local,
-          reconciliation_state: :unrecoverable_journal
-        }
-      ]
+      reservations =
+        for state <- ~w(unresolved block_absent unrecoverable_journal) do
+          %{storage_id: storage_id, reconciliation_state: state, count: 1}
+        end
+
+      # More entries than the page lists.
+      backlog =
+        Map.merge(RecordingHealth.default_summary().archive_backlog, %{
+          missing_count: 150,
+          quarantined_count: 130
+        })
 
       {:ok, health_summary} =
         RecordingHealth.summary(
@@ -3255,10 +3184,11 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
                  }
                ]}
             end,
-            all_receipts_loader: fn -> {:ok, []} end,
-            catalog_loader: fn -> {:ok, [quarantined_entry, missing_held_entry]} end,
+            backlog_loader: fn -> {:ok, backlog} end,
+            quarantined_loader: fn -> {:ok, [quarantined_entry]} end,
+            missing_loader: fn -> {:ok, [missing_held_entry]} end,
             holds_loader: fn -> {:ok, [active_hold]} end,
-            blocks_loader: fn -> {:ok, blocks} end,
+            reservations_loader: fn -> {:ok, reservations} end,
             policies_loader: fn -> {:ok, []} end,
             storage_settings_loader: fn -> {:ok, []} end,
             local_storage_bindings_loader: fn -> {:ok, []} end,
@@ -3309,9 +3239,15 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       manager_doc = manager_socket |> render_mounted() |> LazyHTML.from_fragment()
 
       assert manager_doc |> LazyHTML.query("#health-reservations-unresolved") |> LazyHTML.text() =~ "1"
-      assert manager_doc |> LazyHTML.query("#health-reservations-adopted") |> LazyHTML.text() =~ "1"
       assert manager_doc |> LazyHTML.query("#health-reservations-block-absent") |> LazyHTML.text() =~ "1"
       assert manager_doc |> LazyHTML.query("#health-reservations-unrecoverable-journal") |> LazyHTML.text() =~ "1"
+
+      for {id, note} <- [
+            {"#health-quarantined-shown", "The latest 1 of 130 are listed"},
+            {"#health-missing-shown", "The latest 1 of 150 are listed"}
+          ] do
+        assert manager_doc |> LazyHTML.query(id) |> LazyHTML.text() |> normalize_ws() =~ note
+      end
 
       q_row_text =
         manager_doc
@@ -3683,7 +3619,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       assert Enum.count(banner) == 1
 
       assert LazyHTML.text(banner) =~
-               "Waiting for a storage entitlement — archive jobs are held while recording continues locally"
+               "Cloud storage for your recordings is being set up."
 
       {:noreply, ret_socket} =
         RecordingLive.handle_params(
@@ -3997,6 +3933,12 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
         mounted_with_runtime(scope, installed_open_runtime(), %{
           load_archive_settings_view: fn _ -> overview end,
           list_archive_bindings: fn _ -> [cloud_binding] end,
+          load_retention_usage_summary: fn _ ->
+            put_in(CameraRecordingSettings.default_usage_summary(), [:archive, :active_bucket], %{
+              endpoint: cloud_binding.endpoint,
+              bucket: cloud_binding.bucket
+            })
+          end,
           list_enabled_s3_credentials: fn _ -> [cloud_cred] end,
           list_policies: fn _ -> [existing_pol] end,
           save_policy: fn s, params ->
@@ -4025,6 +3967,63 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
                LazyHTML.query(arch_doc, "#active-archive-binding-select"),
                "disabled"
              ) == [""]
+
+      # The customer has one cloud storage, whichever buckets it is made of.
+      assert arch_doc
+             |> LazyHTML.query("#active-archive-binding-select option[selected]")
+             |> LazyHTML.text()
+             |> normalize_ws() == "ServiceRadar Cloud storage"
+
+      refute LazyHTML.text(arch_doc) =~ cloud_binding.bucket
+
+      # A delivered bucket is not offered while the operator's own one is active.
+      operator_binding = %{
+        cloud_binding
+        | id: "00000000-0000-4000-8000-000000000093",
+          provisioning_ref: "operator:primary",
+          bucket: "synthetic-operator-bucket"
+      }
+
+      operator_doc =
+        arch_socket
+        |> assign(:bindings, [cloud_binding, operator_binding])
+        |> assign(:active_binding_id, operator_binding.id)
+        |> assign(:active_binding_managed_by_cloud?, false)
+        |> assign(
+          :settings_form,
+          Map.put(overview.form, "active_archive_binding_id", operator_binding.id)
+        )
+        |> render_mounted()
+        |> LazyHTML.from_fragment()
+
+      assert operator_doc
+             |> LazyHTML.query("#active-archive-binding-select option")
+             |> LazyHTML.attribute("value") == ["", operator_binding.id]
+
+      assert operator_doc
+             |> LazyHTML.query("#active-archive-binding-select option[selected]")
+             |> LazyHTML.attribute("value") == [operator_binding.id]
+
+      assert operator_doc
+             |> LazyHTML.query("#archive-destinations-list tbody tr")
+             |> LazyHTML.attribute("id") == ["archive-binding-#{operator_binding.id}"]
+
+      {:noreply, ret_socket} =
+        RecordingLive.handle_params(
+          %{"tab" => "retention"},
+          "/settings/recording?tab=retention",
+          socket
+        )
+
+      scope_text =
+        ret_socket
+        |> render_mounted()
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query("#retention-same-bucket-scope")
+        |> LazyHTML.text()
+        |> normalize_ws()
+
+      assert scope_text == "Everything in your ServiceRadar Cloud storage"
 
       assert arch_doc
              |> LazyHTML.query("#writer-credential-cloud-managed-badge")
@@ -4299,9 +4298,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
           loaders: %{
             settings_loader: fn -> {:ok, settings} end,
             policies_loader: fn -> {:ok, []} end,
-            catalog_loader: fn -> {:ok, []} end,
             holds_loader: fn -> {:ok, []} end,
-            all_receipts_loader: fn -> {:ok, []} end,
             storage_settings_loader: fn -> {:ok, []} end
           }
         ]

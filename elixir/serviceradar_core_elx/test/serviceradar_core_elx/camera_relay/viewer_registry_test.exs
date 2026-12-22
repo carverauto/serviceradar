@@ -146,6 +146,48 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistryTest do
     :ok
   end
 
+  test "viewers join other relays while an idle relay's close is stuck" do
+    test_pid = self()
+
+    :sys.replace_state(ViewerRegistry, fn state ->
+      %{
+        state
+        | session_closer: ScriptedRelaySessionCloserStub,
+          session_closer_opts: [
+            test_pid: test_pid,
+            close_result: fn relay_session_id ->
+              send(test_pid, {:close_blocked, self()})
+
+              receive do
+                :release -> {:ok, %{id: relay_session_id, status: :closing}}
+              end
+            end
+          ]
+      }
+    end)
+
+    idle = "relay-idle-#{System.unique_integer([:positive])}"
+    other = "relay-other-#{System.unique_integer([:positive])}"
+    :ok = RelayPubSub.viewer_join(idle, "viewer-gone")
+    :ok = RelayPubSub.viewer_leave(idle, "viewer-gone")
+    assert_receive {:close_blocked, closer}
+
+    on_exit(fn ->
+      ref = Process.monitor(closer)
+      Process.exit(closer, :kill)
+
+      receive do
+        {:DOWN, ^ref, :process, _pid, _reason} -> :ok
+      end
+    end)
+
+    :ok = RelayPubSub.viewer_join(other, "viewer-new")
+    assert_receive {:sync_viewer_count, ^other, 1}
+
+    send(closer, :release)
+    assert_receive {:mark_closing, ^idle, %{viewer_count: 0}}
+  end
+
   test "fans chunks out and reports viewer counts while the registry process is busy" do
     relay_session_id = "relay-viewers-busy-#{System.unique_integer([:positive])}"
     viewer_id = "viewer-busy"

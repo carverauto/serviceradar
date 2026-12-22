@@ -83,11 +83,11 @@ export function ensureSrqlLanguage(monaco, completions = []) {
 
   // Kick off (or reuse) the catalog fetch so the completion provider can be
   // entity-aware. Until it resolves the provider falls back to the flat list.
-  loadSrqlCatalog()
+  loadSrqlCatalog({force: true})
     .then(catalog => {
       state.catalog = catalog
     })
-    .catch(() => {})
+    .catch(() => { state.catalog = null })
 
   if (state.languageRegistered) return
   state.languageRegistered = true
@@ -179,7 +179,7 @@ function entityItems(catalog, {bare = false} = {}) {
 }
 
 function controlItems(catalog, state) {
-  const controls = (catalog.control_tokens || []).map(token => ({
+  const controls = (catalog.entities[state.entity]?.control_tokens || catalog.control_tokens || []).map(token => ({
     label: token,
     insert: token === "where" ? "where " : token,
     kind: "control",
@@ -218,7 +218,9 @@ function fieldItems(catalog, state) {
 }
 
 function operatorItems(catalog, state) {
-  const operators = (catalog.operators || []).map(op => ({
+  const entity = catalog.entities[state.entity]
+  const field = nearestField(state.tokens, state.activeRange?.start ?? 0)
+  const operators = (entity?.field_operators?.[field?.text] || entity?.operators || catalog.operators || []).map(op => ({
     label: op,
     insert: op,
     kind: "operator",

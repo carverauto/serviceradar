@@ -57,7 +57,7 @@ wait is cancelled by Postgres `statement_timeout`.
   reading a CNPG table that stopped receiving rows. CNPG stays a complete, supported backend for
   installations without StarRocks for every dataset except flows: NetFlow requires StarRocks,
   and flows are never written to or read from CNPG (see
-  [NetFlow](../../../docs/docs/netflow.md#flow-cutover-and-delivery)).
+  [NetFlow](../../../docs/docs/netflow.md#flow-storage-and-delivery)).
   Other writers and readers keep their CNPG implementation, and no CNPG telemetry table is dropped.
 - **MTR moves onto JetStream.** Core publishes every MTR trace result to a JetStream subject and
   EventWriter persists traces and hops (warehouse when enabled, CNPG otherwise), removing the

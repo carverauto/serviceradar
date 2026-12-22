@@ -1,0 +1,36 @@
+{{- /* Lets the Integrity connector reach web-ng's private read-grant endpoint
+     (POST /v1/media/workers/read-grants) on the control-plane port when this chart's
+     network policies and the dedicated integrity read-grant credential are enabled. */ -}}
+{{- $webNg := default (dict) .Values.webNg -}}
+{{- $controlPlaneRuntime := default (dict) $webNg.controlPlaneRuntime -}}
+{{- $controlPlaneIntegrity := default (dict) $controlPlaneRuntime.integrity -}}
+{{- $ingress := default (dict) $controlPlaneIntegrity.ingress -}}
+{{- $podSelector := default (dict "matchLabels" (dict "app" "serviceradar-integrity-connector")) $ingress.podSelector -}}
+{{- if and (eq (include "serviceradar.integrityReadGrantEnabled" .) "true") (default (dict) .Values.networkPolicy).enabled }}
+{{- $controlPlanePort := int (default 4001 $controlPlaneRuntime.port) }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: serviceradar-integrity-read-grant-control-ingress
+  labels:
+    app.kubernetes.io/name: serviceradar-integrity-connector
+    app.kubernetes.io/component: connector
+    app.kubernetes.io/part-of: serviceradar-integrity
+spec:
+  podSelector:
+    matchLabels:
+      app: serviceradar-web-ng
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            {{- toYaml $podSelector | nindent 12 }}
+          {{- with $ingress.namespaceSelector }}
+          namespaceSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ $controlPlanePort }}
+{{- end }}

@@ -5,8 +5,8 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
   A source is a manual `PluginAssignment` or a `PluginTargetPolicy`, and its
   members are the enabled assignments it owns: the manual assignment itself, or
   the assignments the policy materialized. Credential-rule owners are not
-  sources yet (step F, task 3.6): they are `source: :policy` assignment rows
-  that still resolve the latest approved package on their own reconcile.
+  rollout sources. `ServiceRadar.Credentials.PluginAssignmentMaterializer`
+  reconciles their `source: :policy` assignments separately.
 
   ## Automatic rollouts
 
@@ -15,9 +15,9 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
   `:track_latest_approved` and whose stable package is behind the newest
   eligible package of its plugin. The periodic reconcile
   (`ServiceRadar.Plugins.AddonRolloutWorker`) starts a `:track_latest` rollout
-  for each, so a newer package reaches tracking owners whichever way it was
-  approved (an operator, or first-party auto-approval) without a hook on the
-  approval itself. Pinned owners are never returned.
+  for each owner with eligible targets, regardless of how the package was
+  approved. The coordinator checks each agent against the selected candidate
+  using `incompatibility/2`. Pinned owners are never returned.
 
   The newest eligible package is an approved package of the same plugin that
   is a stable release, ordered by `ServiceRadar.Plugins.LatestApprovedPluginPackage`
@@ -171,8 +171,8 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
   Whether the reconcile starts rollouts for owners that track the latest
   approved package.
 
-  On by default: an owner that tracks the latest approved package moves to it
-  without an operator. The `#{@automatic_rollouts_env}` environment variable
+  Automatic rollouts are on by default. The `#{@automatic_rollouts_env}`
+  environment variable
   (chart value `core.wasmPluginAutomaticRollouts`) overrides the
   `:wasm_plugin_automatic_rollouts` application setting, and only an explicit
   `false` setting turns them off. Rollouts an operator starts run either way.
@@ -225,6 +225,32 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
 
   @impl true
   def restore_managed_sources(_packages, _actor), do: {:ok, 0}
+
+  @impl true
+  def lock_tracking_source(%resource{id: id}, actor)
+      when resource in [PluginAssignment, PluginTargetPolicy] do
+    resource
+    |> Ash.Query.for_read(:read)
+    |> Ash.Query.filter(id == ^id)
+    |> Ash.Query.lock("FOR SHARE")
+    |> Ash.read_one(actor: actor)
+    |> case do
+      {:ok, source} when not is_nil(source) ->
+        if tracking_source?(source), do: :ok, else: {:error, :source_not_tracking}
+
+      {:ok, nil} ->
+        {:error, :source_not_tracking}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  defp tracking_source?(%PluginAssignment{source: source}) when source != :manual, do: false
+
+  defp tracking_source?(source) do
+    source.enabled == true and source.update_policy == :track_latest_approved
+  end
 
   @impl true
   def source_type(%PluginAssignment{}), do: :assignment
@@ -328,6 +354,15 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
   def within_capability_ceiling?(_package, _source), do: true
 
   @impl true
+  def incompatibility(%PluginPackage{} = package, agent) do
+    agent_capabilities = Map.get(agent, :capabilities) || Map.get(agent, "capabilities") || []
+
+    case PluginPackage.missing_agent_capabilities(package, agent_capabilities) do
+      [] -> nil
+      _missing -> "missing_required_agent_capability"
+    end
+  end
+
   def incompatibility(_package, _agent), do: nil
 
   # Target materialization.

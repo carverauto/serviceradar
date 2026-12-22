@@ -55,9 +55,10 @@ misses out-of-band changes.
     attributes; values of those attributes are replaced with `"[redacted]"`.
   - Payloads never contain media, credentials, bucket names, endpoints or object keys.
   - Payloads over 32 KiB carry a digest of the full change instead of the change itself.
-- **NATS identity.** Add a static NATS user `CN=serviceradar-integrity-forwarder` that may only
+- **NATS identity.** Add a static NATS user `CN=serviceradar-integrity-forwarder` that may
   consume `CAMERA_RECORDING_EVENTS` and `AUDIT_CHANGE_EVENTS`, read the capture status, and serve
-  `integrity.rpc.evidence.>`. Core gains publish rights on `camera.recording.>` and `audit.>`.
+  `integrity.rpc.evidence.>`. See `add-recording-event-replay` for the replay grant.
+  Core gains publish rights on `camera.recording.>` and `audit.>`.
 - **web-ng export action.**
   - **Gating:** when a provider answers `integrity.rpc.evidence.capabilities.v1` with
     `evidence_bundle_export`, web-ng shows an "Export evidence bundle" action on accepted holds.
@@ -84,5 +85,6 @@ misses out-of-band changes.
   - `elixir/web-ng`: provider export action and the new access-audit kind.
   - `helm/serviceradar`: `auditEvents.*` and `cameraRecordingEvents.*` values, stream sizes in the
     render-time budget, `_nats_static_users.tpl`, and `nats_static_user_permissions_test`.
-- **Storage:** a few hundred bytes per block and per audited change. Both streams have finite
-  `max_bytes`, and retention defaults to 7 days.
+- **Storage:** Both streams have finite `max_bytes`. See the stream requirements for retention
+  and the [recording block event contract](../../../docs/nvr-runtime.md#recording-block-events)
+  for recording stream sizing.

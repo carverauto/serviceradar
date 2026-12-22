@@ -4,6 +4,7 @@ alias Geolix.Adapter.MMDB2
 alias Oban.Plugins.Cron
 alias ServiceRadar.Automation.Ansible.FileCallbackResponsePolicyProvider
 alias ServiceRadar.Automation.CallbackGrants.RuntimeConfig
+alias ServiceRadar.Camera.RecordingEventRelay
 alias ServiceRadar.Edge.AddonRecordsStream
 alias ServiceRadar.EventWriter.Config
 alias ServiceRadar.EventWriter.Processors.AnalyticsSignals
@@ -253,6 +254,22 @@ config :serviceradar,
 config :serviceradar,
        :nats_leaf_listener_enabled,
        System.get_env("SERVICERADAR_NATS_LEAF_LISTENER_ENABLED") == "true"
+
+config :serviceradar,
+       :nats_mqtt_allow_insecure_plaintext,
+       System.get_env("SERVICERADAR_NATS_MQTT_ALLOW_INSECURE_PLAINTEXT") == "true"
+
+config :serviceradar,
+       :nats_mqtt_enabled,
+       System.get_env("SERVICERADAR_NATS_MQTT_ENABLED") == "true"
+
+case Integer.parse(System.get_env("SERVICERADAR_NATS_MQTT_MAX_PAYLOAD", "65536")) do
+  {bytes, ""} when bytes > 0 ->
+    config :serviceradar, :nats_mqtt_max_payload, bytes
+
+  _ ->
+    raise "SERVICERADAR_NATS_MQTT_MAX_PAYLOAD must be a positive integer"
+end
 
 # The chart's built-in NATS identities (serviceradar-nats-static-users ConfigMap).
 # Unset, or a missing file, leaves every adopted component on its stored grant.
@@ -654,6 +671,26 @@ config :serviceradar_core, ExposureTransitionRelay,
       ExposureTransitionRelay.default_max_bytes()
     )
 
+config :serviceradar_core, RecordingEventRelay,
+  enabled:
+    System.get_env(
+      "SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED",
+      System.get_env("SERVICERADAR_CAMERA_RECORDING_ENABLED", "false")
+    ) == "true",
+  max_bytes:
+    StateBucketSizing.bytes_from_env!(
+      "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES",
+      67_108_864
+    ),
+  replicas:
+    StateBucketSizing.replicas_from_env!(
+      "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS",
+      1
+    ),
+  # Event retention: whole seconds, or days with a d suffix. Unset or blank
+  # means 30 days; an invalid value fails boot naming the variable.
+  max_age_seconds: RecordingEventRelay.max_age_seconds_from_env!()
+
 # The NATS bucket collectors read Zen rule bundles from. Unset or blank means a
 # 1 MiB cap and one replica (the chart sets the datasvc bucket's replica count);
 # an invalid value fails boot naming the variable.
@@ -703,23 +740,6 @@ config :serviceradar_core, RuleBucket,
 config :serviceradar_core,
        ServiceRadar.Analytics.StarRocks,
        ServiceRadar.Analytics.StarRocks.Env.config()
-
-config :serviceradar_core, ServiceRadar.Camera.RecordingEventRelay,
-  enabled:
-    System.get_env(
-      "SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED",
-      System.get_env("SERVICERADAR_CAMERA_RECORDING_ENABLED", "false")
-    ) == "true",
-  max_bytes:
-    StateBucketSizing.bytes_from_env!(
-      "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES",
-      67_108_864
-    ),
-  replicas:
-    StateBucketSizing.replicas_from_env!(
-      "SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS",
-      1
-    )
 
 config :serviceradar_core, ServiceRadar.Edge.AddonReturns,
   max_bytes:
@@ -1049,6 +1069,8 @@ if config_env() == :prod do
     vault_enabled: System.get_env("SERVICERADAR_CORE_VAULT_ENABLED", "true") in ~w(true 1 yes),
     registries_enabled: System.get_env("SERVICERADAR_CORE_REGISTRIES_ENABLED", "true") in ~w(true 1 yes),
     run_startup_migrations: System.get_env("SERVICERADAR_CORE_RUN_MIGRATIONS", "false") in ~w(true 1 yes),
+    docs_bundle_loader_enabled: System.get_env("SERVICERADAR_DOCS_BUNDLE_LOADER_ENABLED", "true") in ~w(true 1 yes),
+    docs_bundle_dir: System.get_env("SERVICERADAR_DOCS_BUNDLE_DIR"),
     cluster_enabled: cluster_enabled,
     cluster_coordinator: cluster_coordinator,
     # StatusHandler processes agent-gateway push results (sync ingestor, DIRE)
@@ -1265,9 +1287,6 @@ if config_env() == :prod do
       _ -> Oban.Notifiers.Postgres
     end
 
-  periodic_job_stale_threshold_minutes =
-    parse_int_env.("OBAN_PERIODIC_JOB_STALE_MINUTES", 240)
-
   alerts_retention_days = parse_int_env.("ALERT_RETENTION_DAYS", 3)
   alerts_retention_batch_size = parse_int_env.("ALERT_RETENTION_BATCH_SIZE", 10_000)
   alerts_retention_max_batches = parse_int_env.("ALERT_RETENTION_MAX_BATCHES", 100)
@@ -1388,17 +1407,19 @@ if config_env() == :prod do
     |> String.downcase()
     |> Kernel.in(["1", "true", "yes", "on"])
 
-  # Mirrors serviceradar_core's runtime.exs. A job is only rescued once it has
-  # been executing longer than any legitimate run, so this is deliberately far
-  # above the slowest maintenance job rather than a tight timeout.
+  # Mirrors serviceradar_core's runtime.exs.
+  # Lifeline rescues by age alone. It is the last resort, for jobs whose server has
+  # no heartbeat (ServiceRadar.Jobs.OrphanRescue), and must never take a live job
+  # away, so it waits longer than any job may run.
   oban_lifeline_rescue_after_ms =
     "OBAN_LIFELINE_RESCUE_AFTER_MS"
-    |> System.get_env(Integer.to_string(to_timeout(hour: 4)))
+    |> System.get_env("0")
     |> String.to_integer()
+    |> max(ServiceRadar.Jobs.TimeLimit.rescue_after())
 
   # How long a stopping node waits for executing jobs before killing them. A job
-  # killed here is left `executing` for a rescuer to find, so this is what keeps
-  # a routine rollout from orphaning in-flight jobs. The chart renders it from
+  # killed here starts over on another node (ServiceRadar.Jobs.ServerHeartbeat),
+  # so this is what keeps a routine rollout from throwing work away. The chart renders it from
   # core.obanShutdownGracePeriodSeconds and keeps the pod's
   # terminationGracePeriodSeconds above it. Mirrors serviceradar_core's
   # runtime.exs.
@@ -1415,6 +1436,9 @@ if config_env() == :prod do
     shutdown_grace_period: oban_shutdown_grace_period_ms,
     queues: [
       default: String.to_integer(System.get_env("OBAN_QUEUE_DEFAULT") || "10"),
+      exposure_preparation: 1,
+      exposure_publication: 1,
+      exposure_reconciliation: 1,
       maintenance: String.to_integer(System.get_env("OBAN_QUEUE_MAINTENANCE") || "2"),
       # StatefulAlertEngine.RecoveryWorker's queue. Kept in step with
       # serviceradar_core's runtime.exs; without it the recovery scan never runs here.
@@ -1447,13 +1471,8 @@ if config_env() == :prod do
     ],
     plugins: [
       Oban.Plugins.Pruner,
-      # Rescues jobs left `executing` by a node that died without releasing them.
-      # Without this the row is never reclaimed: demo carried an
-      # IdentityReconciliationWorker stuck executing for 13 days, claimed by a pod
-      # that no longer existed. With `unique: [states: :incomplete]` such an orphan
-      # also blocks every future insert of that worker, so one dead node
-      # permanently stalls its pipeline. serviceradar_core's runtime.exs has always
-      # configured this; the release config did not.
+      # An orphaned `executing` row blocks every insert of a worker that is unique
+      # over it, so one must never stay for good.
       {Oban.Plugins.Lifeline, rescue_after: oban_lifeline_rescue_after_ms},
       {Cron, crontab: []}
     ],
@@ -1499,7 +1518,8 @@ if config_env() == :prod do
         {"* * * * *", ServiceRadarCoreElx.CameraRecording.LocalRetentionJob, queue: :maintenance},
         {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.NVRReconcileJob, queue: :maintenance},
         {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.ArchiveRetentionJob, queue: :nvr_archive},
-        {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.ArchiveCapacityAlertsJob, queue: :maintenance}
+        {"*/5 * * * *", ServiceRadarCoreElx.CameraRecording.ArchiveCapacityAlertsJob, queue: :maintenance},
+        {"27 2 * * *", ServiceRadarCoreElx.CameraRecording.ArchiveTotalsRecountJob, queue: :maintenance}
       ]
 
   add_cron_entries = fn config, entries ->
@@ -1650,10 +1670,7 @@ if config_env() == :prod do
          DispatchSchedule.silence_expiry_worker_config()
 
   config :serviceradar_core, Oban, if(oban_enabled, do: oban_config, else: false)
-
-  config :serviceradar_core, RefreshTraceSummariesWorker,
-    retention_days: trace_summary_retention_days,
-    orphan_grace_seconds: "TRACE_SUMMARIES_ORPHAN_GRACE_SECONDS" |> parse_int_env.(60) |> max(1)
+  config :serviceradar_core, RefreshTraceSummariesWorker, retention_days: trace_summary_retention_days
 
   config :serviceradar_core,
          SeasonalDispositionWorker,
@@ -1685,10 +1702,6 @@ if config_env() == :prod do
     native_addon_orphan_grace_seconds:
       String.to_integer(System.get_env("OBJECT_STORE_RETENTION_NATIVE_ADDON_ORPHAN_GRACE_SECONDS") || "604800"),
     datasvc_timeout_ms: String.to_integer(System.get_env("OBJECT_STORE_RETENTION_DATASVC_TIMEOUT_MS") || "30000")
-
-  config :serviceradar_core,
-         :periodic_job_stale_threshold_minutes,
-         periodic_job_stale_threshold_minutes
 
   config :serviceradar_core, :platform_sync_component_id, platform_sync_component_id
   config :serviceradar_core, :start_ash_oban_scheduler, ash_oban_scheduler_enabled
@@ -1943,6 +1956,7 @@ if config_env() == :prod do
         # entry missing here refuses every publish to its subject.
         Config.scan_results_stream(),
         Config.mtr_results_stream(),
+        Config.mqtt_events_stream(),
         Config.availability_transitions_stream(),
         Config.rum_beacons_stream(),
         Config.exposure_transitions_stream(),
@@ -1988,10 +2002,12 @@ if config_env() == :prod do
           batch_size: 100,
           batch_timeout: 1_000
         },
-        # Dedicated anomaly/capacity verdict stream (restore-anomaly-alerting
-        # design D9); definition shared with Config.default_streams/0 so the
-        # retention stanza cannot drift.
+        # Anomaly/capacity verdicts and inventory signals share the
+        # `analytics_predictions` stream (restore-anomaly-alerting design D9);
+        # definitions shared with Config.default_streams/0 so the retention
+        # stanza cannot drift.
         Config.analytics_predictions_stream(),
+        Config.analytics_inventory_stream(),
         # Durable edge records the agent gateway publishes with PubAck, their
         # audit and security-quarantine routes, and EventWriter's dead-letter
         # for records whose projection kept failing; shared with

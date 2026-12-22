@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,11 +21,33 @@ type Config struct {
 	EventTopicFilters string `json:"event_topic_filters"`
 	PasswordSecretRef string `json:"password_secret_ref"`
 	StreamAuthMode    string `json:"stream_auth_mode"`
+	HTTPPort          int    `json:"http_port"`
 	RTSPPort          int    `json:"rtsp_port"`
 	// TimeoutMS is the canonical request timeout in milliseconds emitted by the
 	// credential materializer (params_template). It takes precedence over the
 	// legacy string Timeout when set. See config_envelope.go normalizeTimeout.
 	TimeoutMS int `json:"timeout_ms"`
+
+	// EventMode selects camera event collection: pull_websocket (default),
+	// mqtt_push, or disabled.
+	EventMode string `json:"event_mode"`
+
+	// Opt-in declarative VAPIX MQTT client provisioning (only active when
+	// EventMode == "mqtt_push").
+	ManageCameraMQTTConfig bool   `json:"manage_camera_mqtt_config"`
+	MQTTBrokerHost         string `json:"mqtt_broker_host"`
+	MQTTBrokerPort         int    `json:"mqtt_broker_port"`
+	MQTTUseTLS             *bool  `json:"mqtt_use_tls"`
+	MQTTUsername           string `json:"mqtt_username"`
+	MQTTPassword           string `json:"mqtt_password"`
+	MQTTPasswordSecretRef  string `json:"mqtt_password_secret_ref"`
+	MQTTSiteID             string `json:"mqtt_site_id"`
+	MQTTQoS                int    `json:"mqtt_qos"`
+	MQTTValidateServerCert *bool  `json:"mqtt_validate_server_cert"`
+
+	// Fleet batching controls (bounded by host runtime limits).
+	BatchSize            int `json:"batch_size"`
+	HTTPBatchConcurrency int `json:"http_batch_concurrency"`
 }
 
 type EndpointResult struct {
@@ -50,13 +74,15 @@ type StreamInfo struct {
 }
 
 type CameraDescriptor struct {
-	DeviceUID      string                 `json:"device_uid"`
-	Vendor         string                 `json:"vendor"`
-	CameraID       string                 `json:"camera_id"`
-	DisplayName    string                 `json:"display_name,omitempty"`
-	SourceURL      string                 `json:"source_url,omitempty"`
-	StreamProfiles []CameraStreamProfile  `json:"stream_profiles,omitempty"`
-	Metadata       map[string]interface{} `json:"metadata,omitempty"`
+	DeviceUID          string                 `json:"device_uid"`
+	Vendor             string                 `json:"vendor"`
+	CameraID           string                 `json:"camera_id"`
+	DisplayName        string                 `json:"display_name,omitempty"`
+	SourceURL          string                 `json:"source_url,omitempty"`
+	SourceOrigin       string                 `json:"source_origin,omitempty"`
+	StreamProfiles     []CameraStreamProfile  `json:"stream_profiles,omitempty"`
+	Metadata           map[string]interface{} `json:"metadata,omitempty"`
+	AvailabilityStatus string                 `json:"availability_status,omitempty"`
 }
 
 type CameraStreamProfile struct {
@@ -70,7 +96,7 @@ type CameraStreamProfile struct {
 }
 
 type ResultDetails struct {
-	CameraHost        string                 `json:"camera_host"`
+	CameraHost        string                 `json:"camera_host,omitempty"`
 	DeviceInfo        map[string]string      `json:"device_info,omitempty"`
 	DiscoveredAPIs    map[string]any         `json:"discovered_apis,omitempty"`
 	Streams           []StreamInfo           `json:"streams,omitempty"`
@@ -78,8 +104,9 @@ type ResultDetails struct {
 	StreamAuthMode    string                 `json:"stream_auth_mode,omitempty"`
 	CredentialRefID   string                 `json:"credential_reference_id,omitempty"`
 	Health            map[string]float64     `json:"health,omitempty"`
-	Endpoints         []EndpointResult       `json:"endpoints"`
+	Endpoints         []EndpointResult       `json:"endpoints,omitempty"`
 	CollectionError   string                 `json:"collection_error,omitempty"`
+	InventoryComplete bool                   `json:"inventory_complete,omitempty"`
 	Enrichment        map[string]any         `json:"device_enrichment,omitempty"`
 	Metadata          map[string]interface{} `json:"metadata,omitempty"`
 }
@@ -99,8 +126,8 @@ type axisEventWebSocket interface {
 	Close() error
 }
 
-var axisEventWebSocketConnect = func(rawURL string, headers map[string]string, timeout time.Duration) (axisEventWebSocket, error) {
-	return webSocketConnect(rawURL, headers, timeout)
+var axisEventWebSocketConnect = func(rawURL string, headers map[string]string, timeout time.Duration, insecureSkipVerify bool) (axisEventWebSocket, error) {
+	return webSocketConnect(rawURL, headers, timeout, insecureSkipVerify)
 }
 
 func getEndpoint(ctx context.Context, client cameraHTTPGetter, path string) EndpointResult {
@@ -122,7 +149,7 @@ func getEndpoint(ctx context.Context, client cameraHTTPGetter, path string) Endp
 //export run_check
 func run_check() {
 	raw, rawErr := loadRawConfigBytes()
-	if handleAxisSourceResolution(raw) {
+	if handleAxisSourceResolution(raw) || handleAxisSnapshot(raw) {
 		return
 	}
 
@@ -132,9 +159,10 @@ func run_check() {
 		_ = json.Unmarshal([]byte(`{"host":"x"}`), &initCfg)
 
 		cfg := defaultConfig()
+		var batch axisTargetBatch
 		err := rawErr
 		if err == nil {
-			cfg, err = decodeConfig(raw)
+			cfg, batch, err = decodeTargets(raw)
 		}
 		if err != nil {
 			sdk.Log.Warn("failed to load config: " + err.Error())
@@ -147,105 +175,233 @@ func run_check() {
 			sdk.Log.Warn("unreadable " + sdk.CameraStreamAddressesConfigKey + "; omitting stream addresses")
 		}
 
-		cfg.Host = strings.TrimSpace(cfg.Host)
-		if cfg.Host == "" {
-			return sdk.Unknown("configuration error: host is required"), nil
-		}
-
-		client, err := sdk.NewCameraHTTPClient(cfg.CameraPluginConfig, 10*1e9)
-		if err != nil {
-			return sdk.Unknown("configuration error: " + err.Error()), nil
-		}
-		scheme, _ := cfg.NormalizedScheme()
-
 		ctx := context.Background()
-		details := ResultDetails{
-			CameraHost: cfg.Host,
-			Endpoints:  make([]EndpointResult, 0, 6),
-			StreamAuthMode: normalizeStreamAuthMode(
-				cfg.StreamAuthMode,
-				cfg.PasswordSecretRef,
-			),
-			CredentialRefID: strings.TrimSpace(cfg.PasswordSecretRef),
-			Metadata: map[string]interface{}{
-				"plugin":             "axis-camera",
-				"base_url":           client.BaseURL,
-				"discover_streams":   cfg.DiscoverStreams,
-				"collect_events":     cfg.CollectEvents,
-				"auth_configured":    client.AuthHeader != "",
-				"collection_timeout": client.Timeout.String(),
-			},
-		}
-		resultEvents := make([]sdk.OCSFEvent, 0, 4)
+		return runFleetOrSingleCheck(ctx, raw, cfg, batch, omitAddresses)
+	})
+}
 
-		basicInfo, basicRes := collectBasicDeviceInfo(ctx, client)
-		details.Endpoints = append(details.Endpoints, basicRes...)
-		if len(basicInfo) > 0 {
-			details.DeviceInfo = basicInfo
-		}
+func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.OCSFEvent, map[string]metricPoint, sdk.Status, error) {
+	client, err := newAxisHTTPClient(cfg, 10*time.Second)
+	if err != nil {
+		return ResultDetails{}, nil, nil, sdk.StatusUnknown, err
+	}
+	scheme, _ := cfg.NormalizedScheme()
+	eventMode := effectiveEventMode(cfg)
 
-		apis, apiRes := collectAPIDiscovery(ctx, client)
-		details.Endpoints = append(details.Endpoints, apiRes...)
-		if len(apis) > 0 {
-			details.DiscoveredAPIs = apis
-		}
+	details := ResultDetails{
+		CameraHost: cfg.Host,
+		Endpoints:  make([]EndpointResult, 0, 6),
+		StreamAuthMode: normalizeStreamAuthMode(
+			cfg.StreamAuthMode,
+			cfg.PasswordSecretRef,
+		),
+		CredentialRefID: strings.TrimSpace(cfg.PasswordSecretRef),
+		Metadata: map[string]interface{}{
+			"plugin":             "axis-camera",
+			"base_url":           client.BaseURL(),
+			"discover_streams":   cfg.DiscoverStreams,
+			"collect_events":     cfg.CollectEvents,
+			"event_mode":         eventMode,
+			"auth_configured":    client.HasCredentials(),
+			"collection_timeout": client.Timeout().String(),
+		},
+	}
+	resultEvents := make([]sdk.OCSFEvent, 0, 4)
 
-		if cfg.DiscoverStreams {
-			streams, streamRes :=
-				collectStreamInfo(
-					ctx,
-					client,
-					axisRTSPHost(cfg),
-					details.StreamAuthMode,
-					details.CredentialRefID,
-				)
-			details.Endpoints = append(details.Endpoints, streamRes...)
-			details.Streams = streams
-		}
-		if cfg.CollectEvents {
+	basicInfo, basicRes := collectBasicDeviceInfo(ctx, client)
+	details.Endpoints = append(details.Endpoints, basicRes...)
+	if len(basicInfo) > 0 {
+		details.DeviceInfo = basicInfo
+	}
+
+	apis, apiRes := collectAPIDiscovery(ctx, client)
+	details.Endpoints = append(details.Endpoints, apiRes...)
+	if len(apis) > 0 {
+		details.DiscoveredAPIs = apis
+	}
+
+	if cfg.DiscoverStreams {
+		streams, streamRes :=
+			collectStreamInfo(
+				ctx,
+				client,
+				axisRTSPHost(cfg),
+				details.StreamAuthMode,
+				details.CredentialRefID,
+			)
+		details.Endpoints = append(details.Endpoints, streamRes...)
+		details.Streams = streams
+	}
+
+	var mqttStatus axisMQTTStatus
+	switch eventMode {
+	case axisEventModePullWebSocket:
+		if cfg.CollectEvents && ctx.Err() == nil {
+			wsPath := axisEventsWSPath(cfg.EventSources)
+			authHeader := client.BuildWebSocketAuthHeader(ctx, wsPath)
 			events, eventRes :=
 				collectAxisEvents(
+					ctx,
 					scheme,
-					cfg.Host,
-					cfg.BasicAuthHeader(),
+					axisHTTPBaseHost(cfg),
+					authHeader,
 					cfg.EventSources,
 					cfg.EventTopicFilters,
-					client.Timeout,
+					client.Timeout(),
+					cfg.InsecureSkipVerify,
 				)
 			details.Endpoints = append(details.Endpoints, eventRes)
 			resultEvents = append(resultEvents, events...)
 		}
-
-		details.Enrichment = buildEnrichment(details)
-		details.CameraDescriptors = buildCameraDescriptors(details)
-		healthMetrics := buildHealthMetrics(details, len(resultEvents))
-		details.Health = healthMetricSnapshot(healthMetrics)
-		summary := buildSummary(details)
-		status := deriveStatus(details, healthMetrics)
-		if omitAddresses {
-			omitAxisStreamAddresses(&details)
+	case axisEventModeMQTTPush:
+		if ctx.Err() == nil && len(details.DeviceInfo) > 0 {
+			camID := firstNonEmpty(details.DeviceInfo, "S.Nbr", "SerialNumber", "Serial")
+			if camID == "" {
+				camID = strings.TrimSpace(cfg.Host)
+			}
+			var mqttEndpoints []EndpointResult
+			mqttStatus, mqttEndpoints = reconcileAxisMQTTSingle(ctx, client, cfg, camID)
+			details.Endpoints = append(details.Endpoints, mqttEndpoints...)
+			if mqttStatus.State != "" {
+				details.Metadata["mqtt_client_state"] = mqttStatus.State
+			}
+			if mqttStatus.ConnectionStatus != "" {
+				details.Metadata["mqtt_connection_status"] = mqttStatus.ConnectionStatus
+			}
+			if mqttStatus.Unsupported {
+				details.Metadata["mqtt_api_supported"] = false
+			} else if mqttStatus.Supported {
+				details.Metadata["mqtt_api_supported"] = true
+			}
+			if mqttStatus.Reconciled || mqttStatus.EventReconciled {
+				details.Metadata["mqtt_reconciled"] = true
+			}
+			if mqttStatus.Warning != "" {
+				details.Metadata["mqtt_warning"] = sanitizeAxisSecretText(mqttStatus.Warning, cfg.Password, cfg.MQTTPassword)
+			}
+			if mqttStatus.Error != "" {
+				details.Metadata["mqtt_error"] = sanitizeAxisSecretText(mqttStatus.Error, cfg.Password, cfg.MQTTPassword)
+			}
 		}
+	case axisEventModeDisabled:
+		// Intentionally suppress event collection.
+	}
 
-		detailsJSON, err := json.Marshal(details)
-		if err != nil {
-			return nil, fmt.Errorf("marshal details: %w", err)
+	if client.UsedDigestAuth() {
+		details.Metadata["auth_scheme"] = "digest"
+	}
+
+	details.Enrichment = buildEnrichment(details)
+	details.CameraDescriptors = buildCameraDescriptors(details)
+	attachMQTTDescriptorMetadata(details.CameraDescriptors, eventMode, mqttStatus)
+	healthMetrics := buildHealthMetrics(details, len(resultEvents))
+	addMQTTHealthMetrics(healthMetrics, eventMode, mqttStatus)
+	details.Health = healthMetricSnapshot(healthMetrics)
+	status := deriveStatus(details, healthMetrics)
+	if status == sdk.StatusCritical {
+		details.CollectionError = sanitizeAxisSecretText(firstCollectionError(details.Endpoints), cfg.Password, cfg.MQTTPassword)
+		if details.CollectionError == "" {
+			details.CollectionError = axisDeviceInfoUnavailable
 		}
+	}
 
-		result := sdk.NewResult().
-			WithStatus(status).
-			WithSummary(summary).
-			WithDetails(string(detailsJSON)).
-			WithLabel("camera_host", cfg.Host).
-			WithLabel("camera_scheme", scheme)
+	return details, resultEvents, healthMetrics, status, nil
+}
 
-		if model := firstNonEmpty(details.DeviceInfo, "ProdNbr", "ProductFullName", "Brand"); model != "" {
-			result.WithLabel("camera_model", model)
-		}
-		emitAxisTelemetry(resultEvents, cfg.Host)
-		emitAxisMetricTelemetry(cfg.Host, healthMetrics)
+func runSingleCameraCheck(ctx context.Context, cfg Config, omitAddresses bool) (*sdk.Result, error) {
+	details, resultEvents, healthMetrics, status, err := collectSingleCamera(ctx, cfg)
+	if err != nil {
+		return sdk.Unknown("configuration error: " + err.Error()), nil
+	}
+	scheme, _ := cfg.NormalizedScheme()
+	details.InventoryComplete = (status == sdk.StatusOK || status == sdk.StatusWarning) && len(details.CameraDescriptors) > 0
+	summary := buildSummary(details)
+	if omitAddresses {
+		omitAxisStreamAddresses(&details)
+	}
 
-		return result, nil
-	})
+	detailsJSON, err := json.Marshal(details)
+	if err != nil {
+		return nil, fmt.Errorf("marshal details: %w", err)
+	}
+
+	result := sdk.NewResult().
+		WithStatus(status).
+		WithSummary(summary).
+		WithDetails(string(detailsJSON)).
+		WithLabel("camera_host", cfg.Host).
+		WithLabel("camera_scheme", scheme)
+
+	if model := firstNonEmpty(details.DeviceInfo, "ProdNbr", "ProdFullName", "ProductFullName", "Brand"); model != "" {
+		result.WithLabel("camera_model", model)
+	}
+	emitAxisTelemetry(resultEvents, cfg.Host)
+	emitAxisMetricTelemetry(cfg.Host, healthMetrics)
+
+	return result, nil
+}
+
+// Sequential polling and batched WebSocket collection use this budget to
+// leave time for submission within the agent's default 10s run timeout.
+const axisFleetRunBudget = 8 * time.Second
+
+const axisFleetBudgetExhausted = "fleet run budget exhausted before this camera was polled"
+
+type axisFleetBudget struct {
+	deadline time.Time
+}
+
+func newAxisFleetBudget() axisFleetBudget {
+	return axisFleetBudget{deadline: time.Now().Add(axisFleetRunBudget)}
+}
+
+// cameraWindow gives the next camera an equal share of the remaining budget
+// across the cameras still to contact and caps its request timeout to that
+// share, so one unreachable camera cannot consume the whole run. ok is false
+// once the budget is spent.
+func (b axisFleetBudget) cameraWindow(parent context.Context, cfg Config, camerasLeft int) (context.Context, Config, bool) {
+	left := time.Until(b.deadline)
+	if left <= 0 || camerasLeft <= 0 {
+		return nil, cfg, false
+	}
+	share := left / time.Duration(camerasLeft)
+	if timeout := cfg.ParsedTimeout(10 * time.Second); timeout < share {
+		share = timeout
+	}
+	share = share.Truncate(time.Millisecond)
+	if share <= 0 {
+		return nil, cfg, false
+	}
+	cfg.TimeoutMS = 0
+	cfg.Timeout = share.String()
+	return axisDeadlineContext{Context: parent, deadline: time.Now().Add(share)}, cfg, true
+}
+
+// axisDeadlineContext reports its deadline through Err without the timer
+// goroutine context.WithDeadline starts, which TinyGo's wasm target cannot
+// schedule. Every request checks Err before it is sent.
+type axisDeadlineContext struct {
+	context.Context
+	deadline time.Time
+}
+
+func axisSnapshotContext(parent context.Context) context.Context {
+	deadline := time.Now().Add(cameraSnapshotTimeout)
+	if earlier, ok := parent.Deadline(); ok && earlier.Before(deadline) {
+		return parent
+	}
+	return axisDeadlineContext{Context: parent, deadline: deadline}
+}
+
+func (c axisDeadlineContext) Deadline() (time.Time, bool) {
+	return c.deadline, true
+}
+
+func (c axisDeadlineContext) Err() error {
+	if !time.Now().Before(c.deadline) {
+		return context.DeadlineExceeded
+	}
+	return c.Context.Err()
 }
 
 //export stream_camera
@@ -261,16 +417,14 @@ func stream_camera() {
 		return
 	}
 
-	client, clientErr := sdk.NewCameraHTTPClient(cfg.Config.CameraPluginConfig, 10*1e9)
+	client, clientErr := newAxisHTTPClient(cfg.Config, 10*time.Second)
 	if clientErr != nil {
 		sdk.Log.Error("stream_camera configuration error: " + clientErr.Error())
 		return
 	}
-	timeout := client.Timeout
+	timeout := client.Timeout()
 
-	// Validate camera reachability/auth with the same lightweight probe used by discovery.
-	probe := getEndpoint(context.Background(), client, "/axis-cgi/basicdeviceinfo.cgi")
-	if probe.Status != 200 || probe.Error != "" {
+	if deviceInfo, _ := collectBasicDeviceInfo(context.Background(), client); len(deviceInfo) == 0 {
 		sdk.Log.Error("stream_camera probe failed")
 		return
 	}
@@ -282,41 +436,144 @@ func stream_camera() {
 }
 
 func collectBasicDeviceInfo(ctx context.Context, client cameraHTTPGetter) (map[string]string, []EndpointResult) {
-	paths := []string{
-		"/axis-cgi/basicdeviceinfo.cgi",
-		"/axis-cgi/basicdeviceinfo.cgi?method=getAllProperties",
-	}
+	var deviceInfo map[string]string
+	var basicRes *EndpointResult
 
-	results := make([]EndpointResult, 0, len(paths))
-	for _, p := range paths {
-		res := getEndpoint(ctx, client, p)
-		if res.Status == 200 {
-			if kv, err := axisref.ParseKeyValueBody(res.Body); err == nil {
-				res.KVCount = len(kv)
-				res.KVSample = sampleKeys(kv, 8)
-				results = append(results, trimBody(res))
-				return kv, results
+	if res, supported := postJSONEndpoint(ctx, client, axisBasicDeviceInfoPath, basicDeviceInfoAllPropsBody); supported {
+		if res.Error == "" && res.Status == http.StatusOK {
+			if props, ok := parseBasicDeviceInfoJSON(res.Body); ok {
+				res.KVCount = len(props)
+				res.KVSample = sampleKeys(props, 8)
+				trimmed := trimBody(res)
+				basicRes = &trimmed
+				deviceInfo = props
 			}
 		}
-		results = append(results, trimBody(res))
+
+		if len(deviceInfo) == 0 && res.Error == "" &&
+			(res.Status == http.StatusUnauthorized || res.Status == http.StatusForbidden || res.Status == http.StatusOK) {
+			if unrestricted, ok := postJSONEndpoint(ctx, client, axisBasicDeviceInfoPath, basicDeviceInfoUnrestrictedPropsBody); ok {
+				if unrestricted.Error == "" && unrestricted.Status == http.StatusOK {
+					if props, parsed := parseBasicDeviceInfoJSON(unrestricted.Body); parsed {
+						unrestricted.KVCount = len(props)
+						unrestricted.KVSample = sampleKeys(props, 8)
+						trimmed := trimBody(unrestricted)
+						basicRes = &trimmed
+						deviceInfo = props
+					}
+				}
+				if basicRes == nil {
+					trimmed := trimBody(unrestricted)
+					basicRes = &trimmed
+				}
+			}
+		}
+
+		if basicRes == nil {
+			trimmed := trimBody(res)
+			basicRes = &trimmed
+		}
 	}
 
-	return nil, results
+	if len(deviceInfo) > 0 {
+		// Enrich with MACAddress / SoC / Architecture from param.cgi when available.
+		paramRes := getEndpoint(ctx, client, axisParamDeviceInfoPath)
+		if paramRes.Error == "" && paramRes.Status == http.StatusOK {
+			if kv, err := axisref.ParseKeyValueBody(paramRes.Body); err == nil && len(kv) > 0 {
+				normalized := normalizeParamDeviceInfo(kv)
+				deviceInfo = mergeDeviceInfo(deviceInfo, normalized)
+				paramRes.KVCount = len(kv)
+				paramRes.KVSample = sampleKeys(kv, 8)
+				return deviceInfo, []EndpointResult{*basicRes, trimBody(paramRes)}
+			}
+		}
+		return deviceInfo, []EndpointResult{*basicRes}
+	}
+
+	// Legacy GET fallback for older AXIS firmware and simple test stubs.
+	legacyPaths := []string{
+		axisBasicDeviceInfoPath,
+		"/axis-cgi/basicdeviceinfo.cgi?method=getAllProperties",
+	}
+	legacyResults := make([]EndpointResult, 0, len(legacyPaths)+1)
+	for _, p := range legacyPaths {
+		res := getEndpoint(ctx, client, p)
+		if res.Error == "" && res.Status == http.StatusOK {
+			if props, ok := parseBasicDeviceInfoJSON(res.Body); ok {
+				res.KVCount = len(props)
+				res.KVSample = sampleKeys(props, 8)
+				legacyResults = append(legacyResults, trimBody(res))
+				return props, legacyResults
+			}
+			if kv, err := axisref.ParseKeyValueBody(res.Body); err == nil && len(kv) > 0 {
+				res.KVCount = len(kv)
+				res.KVSample = sampleKeys(kv, 8)
+				legacyResults = append(legacyResults, trimBody(res))
+				return kv, legacyResults
+			}
+		}
+		legacyResults = append(legacyResults, trimBody(res))
+	}
+
+	// Final fallback: classic param.cgi Brand/Properties/Network.
+	paramRes := getEndpoint(ctx, client, axisParamDeviceInfoPath)
+	if paramRes.Error == "" && paramRes.Status == http.StatusOK {
+		if kv, err := axisref.ParseKeyValueBody(paramRes.Body); err == nil && len(kv) > 0 {
+			normalized := normalizeParamDeviceInfo(kv)
+			paramRes.KVCount = len(kv)
+			paramRes.KVSample = sampleKeys(kv, 8)
+			return normalized, []EndpointResult{trimBody(paramRes)}
+		}
+	}
+
+	if basicRes != nil {
+		return nil, []EndpointResult{markDeviceInfoUnusable(*basicRes)}
+	}
+	for i := range legacyResults {
+		legacyResults[i] = markDeviceInfoUnusable(legacyResults[i])
+	}
+	return nil, legacyResults
+}
+
+const axisDeviceInfoUnavailable = "no usable device information was collected"
+
+func markDeviceInfoUnusable(res EndpointResult) EndpointResult {
+	if res.Error == "" && res.Status == http.StatusOK {
+		res.Error = "response did not contain usable device information"
+	}
+	return res
 }
 
 func collectAPIDiscovery(ctx context.Context, client cameraHTTPGetter) (map[string]any, []EndpointResult) {
-	res := getEndpoint(ctx, client, "/axis-cgi/apidiscovery.cgi")
-	if res.Status != 200 {
+	var res EndpointResult
+	if postRes, supported := postJSONEndpoint(ctx, client, axisAPIDiscoveryPath, apiDiscoveryListBody); supported {
+		if postRes.Error == "" && postRes.Status == http.StatusOK {
+			res = postRes
+		} else if postRes.Status == http.StatusBadRequest || postRes.Status == http.StatusMethodNotAllowed ||
+			postRes.Status == http.StatusNotFound {
+			res = getEndpoint(ctx, client, axisAPIDiscoveryPath)
+		} else {
+			res = postRes
+		}
+	} else {
+		res = getEndpoint(ctx, client, axisAPIDiscoveryPath)
+	}
+
+	if res.Status != http.StatusOK || res.Error != "" {
 		return nil, []EndpointResult{trimBody(res)}
 	}
 
-	var payload map[string]any
-	if err := json.Unmarshal([]byte(res.Body), &payload); err != nil {
+	payload, err := normalizeAPIDiscoveryPayload([]byte(res.Body))
+	if err != nil {
 		res.Error = "invalid JSON: " + err.Error()
 		return nil, []EndpointResult{trimBody(res)}
 	}
 
-	res.KVCount = len(payload)
+	if apis, ok := payload["apis"].(map[string]string); ok {
+		res.KVCount = len(apis)
+	} else {
+		res.KVCount = len(payload)
+	}
 	return payload, []EndpointResult{trimBody(res)}
 }
 
@@ -325,26 +582,26 @@ func collectStreamInfo(
 	client cameraHTTPGetter,
 	host, authMode, credentialReferenceID string,
 ) ([]StreamInfo, []EndpointResult) {
-	profileRes := trimBody(getEndpoint(ctx, client, axisStreamProfileListPath))
-	statusRes := trimBody(getEndpoint(ctx, client, "/axis-cgi/streamstatus.cgi"))
-	results := []EndpointResult{profileRes, statusRes}
+	profiles, profileRes, failure := fetchAxisStreamProfiles(ctx, client)
+	results := []EndpointResult{profileRes}
 
-	if profileRes.Status != 200 || strings.TrimSpace(profileRes.Body) == "" {
+	// streamstatus.cgi is optional and returns 405 on modern AXIS OS 11+. Only
+	// include it in endpoint results when the camera supports GET 200.
+	if profileRes.Error == "" && profileRes.Status != http.StatusUnauthorized && profileRes.Status != http.StatusForbidden {
+		statusRes := getEndpoint(ctx, client, "/axis-cgi/streamstatus.cgi")
+		if statusRes.Error == "" && statusRes.Status == http.StatusOK {
+			results = append(results, trimBody(statusRes))
+		}
+	}
+
+	if failure != nil {
 		return nil, results
 	}
 
-	kv, err := axisref.ParseKeyValueBody(profileRes.Body)
-	if err != nil {
-		results[0].Error = "stream profile parse failed: " + err.Error()
-		return nil, results
-	}
-
-	results[0].KVCount = len(kv)
-	results[0].KVSample = sampleKeys(kv, 8)
-
-	profiles := axisref.ParseStreamProfiles(kv)
+	source := "streamprofile.cgi"
 	if len(profiles) == 0 {
-		return nil, results
+		profiles = []axisref.StreamProfile{defaultAxisStreamProfile()}
+		source = "default"
 	}
 
 	streams := make([]StreamInfo, 0, len(profiles))
@@ -355,7 +612,7 @@ func collectStreamInfo(
 			URL:                   buildRTSPURL(host, profile.Parameters),
 			AuthMode:              authMode,
 			CredentialReferenceID: strings.TrimSpace(credentialReferenceID),
-			Source:                "streamprofile.cgi",
+			Source:                source,
 		})
 	}
 
@@ -371,29 +628,35 @@ func axisStreamProfileID(profile axisref.StreamProfile) string {
 	return profile.ID
 }
 
+func axisEventsWSPath(sources string) string {
+	sources = strings.TrimSpace(sources)
+	if sources == "" {
+		sources = "events"
+	}
+	return "/vapix/ws-data-stream?sources=" + sources
+}
+
 func collectAxisEvents(
+	ctx context.Context,
 	scheme,
 	host,
 	authHeader,
 	sources,
 	topicFiltersRaw string,
 	timeout time.Duration,
+	insecureSkipVerify bool,
 ) ([]sdk.OCSFEvent, EndpointResult) {
-	sources = strings.TrimSpace(sources)
-	if sources == "" {
-		sources = "events"
-	}
-
 	wsScheme := "ws"
 	if scheme == "https" {
 		wsScheme = "wss"
 	}
 
-	wsURL := fmt.Sprintf("%s://%s/vapix/ws-data-stream?sources=%s", wsScheme, host, sources)
+	wsPath := axisEventsWSPath(sources)
+	wsURL := fmt.Sprintf("%s://%s%s", wsScheme, host, wsPath)
 	headers := axisEventHeaders(authHeader)
 
 	result := EndpointResult{Path: "/vapix/ws-data-stream"}
-	conn, err := axisEventWebSocketConnect(wsURL, headers, timeout)
+	conn, err := axisEventWebSocketConnect(wsURL, headers, timeout, insecureSkipVerify)
 	if err != nil {
 		result.Error = "websocket connect failed: " + err.Error()
 		return nil, result
@@ -418,10 +681,14 @@ func collectAxisEvents(
 
 	events := make([]sdk.OCSFEvent, 0, 4)
 	buf := make([]byte, 16384)
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 8 && len(events) < 4 && ctx.Err() == nil; i++ {
 		n, recvErr := conn.Recv(buf, 800*time.Millisecond)
 		if recvErr != nil || n <= 0 {
 			break
+		}
+		if configErr := axisConfigureError(buf[:n]); configErr != "" {
+			result.Error = "websocket configure rejected: " + configErr
+			return nil, result
 		}
 		if evt := mapAxisWSEvent(buf[:n]); evt != nil {
 			events = append(events, *evt)
@@ -480,27 +747,101 @@ func parseAxisTopicFilters(raw string) []string {
 	return filters
 }
 
+func axisConfigureError(data []byte) string {
+	var payload struct {
+		Error *struct {
+			Code    int    `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(data, &payload); err != nil || payload.Error == nil {
+		return ""
+	}
+	return fmt.Sprintf("error %d: %s", payload.Error.Code, strings.TrimSpace(payload.Error.Message))
+}
+
 func mapAxisWSEvent(data []byte) *sdk.OCSFEvent {
 	var payload map[string]interface{}
 	if err := json.Unmarshal(data, &payload); err != nil {
 		return nil
 	}
 
+	// Skip control responses such as {"apiVersion":"1.0","method":"events:configure","data":{}}.
+	method, _ := payload["method"].(string)
+	params, hasParams := payload["params"].(map[string]interface{})
+	var notification map[string]interface{}
+	if hasParams {
+		notification, _ = params["notification"].(map[string]interface{})
+	}
+	if strings.EqualFold(strings.TrimSpace(method), "events:configure") {
+		return nil
+	}
+	if method != "" && notification == nil {
+		return nil
+	}
+
 	message := "AXIS event received"
-	if params, ok := payload["params"].(map[string]interface{}); ok {
-		if notification, ok := params["notification"].(map[string]interface{}); ok {
-			if topic, ok := notification["topic"].(string); ok && strings.TrimSpace(topic) != "" {
-				message = "AXIS event: " + topic
+	var eventTime time.Time
+	var hasEventTime bool
+	if notification != nil {
+		if topic, ok := notification["topic"].(string); ok && strings.TrimSpace(topic) != "" {
+			message = "AXIS event: " + topic
+		}
+		if ts, ok := parseAxisEventTimestamp(notification["timestamp"]); ok {
+			eventTime = ts
+			hasEventTime = true
+		}
+		// Surface message.source onto notification.source when absent so the
+		// display contract's notification.source fact renders AXIS OS 11 events.
+		if _, hasSource := notification["source"]; !hasSource {
+			if msgMap, ok := notification["message"].(map[string]interface{}); ok {
+				if src, ok := msgMap["source"]; ok {
+					notification["source"] = src
+				}
 			}
 		}
 	}
 
 	event := sdk.NewOCSFEventLogActivity(message, sdk.SeverityInfo)
+	event.LogProvider = axisSignalSchemaProducerID
+	event.LogName = "vapix_events"
+	if hasEventTime {
+		event.Time = eventTime
+	}
 	if event.Unmapped == nil {
 		event.Unmapped = map[string]interface{}{}
 	}
 	event.Unmapped["axis_ws_payload"] = payload
 	return &event
+}
+
+func parseAxisEventTimestamp(raw interface{}) (time.Time, bool) {
+	switch v := raw.(type) {
+	case float64:
+		if v <= 0 {
+			return time.Time{}, false
+		}
+		return time.UnixMilli(int64(v)).UTC(), true
+	case int64:
+		if v <= 0 {
+			return time.Time{}, false
+		}
+		return time.UnixMilli(v).UTC(), true
+	case string:
+		trimmed := strings.TrimSpace(v)
+		if trimmed == "" {
+			return time.Time{}, false
+		}
+		if parsed, err := strconv.ParseInt(trimmed, 10, 64); err == nil && parsed > 0 {
+			return time.UnixMilli(parsed).UTC(), true
+		}
+		if parsed, err := time.Parse(time.RFC3339, trimmed); err == nil {
+			return parsed.UTC(), true
+		}
+		return time.Time{}, false
+	default:
+		return time.Time{}, false
+	}
 }
 
 func buildEnrichment(details ResultDetails) map[string]any {
@@ -512,14 +853,14 @@ func buildEnrichment(details ResultDetails) map[string]any {
 	if serial := firstNonEmpty(details.DeviceInfo, "S.Nbr", "SerialNumber", "Serial"); serial != "" {
 		identity["serial"] = serial
 	}
-	if mac := firstNonEmpty(details.DeviceInfo, "MACAddress", "Network.HWaddress", "root.Network.HWaddress"); mac != "" {
+	if mac := firstNonEmpty(details.DeviceInfo, "MACAddress", "root.Network.eth0.MACAddress", "Network.HWaddress", "root.Network.HWaddress"); mac != "" {
 		identity["mac"] = mac
 	}
 
 	enrichment := map[string]any{
 		"identity": identity,
 		"camera": map[string]any{
-			"model":    firstNonEmpty(details.DeviceInfo, "ProdNbr", "ProductFullName"),
+			"model":    firstNonEmpty(details.DeviceInfo, "ProdNbr", "ProdFullName", "ProductFullName"),
 			"firmware": firstNonEmpty(details.DeviceInfo, "Version", "FirmwareVersion"),
 			"vendor":   "AXIS",
 		},
@@ -539,6 +880,7 @@ func buildCameraDescriptors(details ResultDetails) []CameraDescriptor {
 		"SerialNumber",
 		"Serial",
 		"MACAddress",
+		"root.Network.eth0.MACAddress",
 		"Network.HWaddress",
 		"root.Network.HWaddress",
 	)
@@ -559,7 +901,7 @@ func buildCameraDescriptors(details ResultDetails) []CameraDescriptor {
 		DeviceUID:   deviceUID,
 		Vendor:      "axis",
 		CameraID:    cameraID,
-		DisplayName: firstNonEmpty(details.DeviceInfo, "ProductFullName", "ProdNbr", "Brand", "ProdShortName"),
+		DisplayName: firstNonEmpty(details.DeviceInfo, "ProdFullName", "ProductFullName", "ProdNbr", "Brand", "ProdShortName"),
 		SourceURL:   firstStreamURL(details.Streams),
 		Metadata: map[string]interface{}{
 			"camera_host": details.CameraHost,
@@ -585,7 +927,7 @@ func buildCameraDescriptors(details ResultDetails) []CameraDescriptor {
 			},
 		}
 		if profile.ProfileName == "" {
-			profile.ProfileName = "default"
+			profile.ProfileName = axisDefaultProfileID
 		}
 		descriptor.StreamProfiles = append(descriptor.StreamProfiles, profile)
 	}
@@ -593,14 +935,30 @@ func buildCameraDescriptors(details ResultDetails) []CameraDescriptor {
 	return []CameraDescriptor{descriptor}
 }
 
+func firstCollectionError(endpoints []EndpointResult) string {
+	for _, ep := range endpoints {
+		if strings.TrimSpace(ep.Error) != "" {
+			return fmt.Sprintf("%s: %s", ep.Path, strings.TrimSpace(ep.Error))
+		}
+		if ep.Status >= 400 {
+			return fmt.Sprintf("%s: HTTP %d", ep.Path, ep.Status)
+		}
+	}
+	return ""
+}
+
 func buildSummary(details ResultDetails) string {
 	success := countSuccessfulEndpoints(details.Endpoints)
-	model := firstNonEmpty(details.DeviceInfo, "ProdNbr", "ProductFullName")
+	model := firstNonEmpty(details.DeviceInfo, "ProdNbr", "ProdFullName", "ProductFullName")
 	if model == "" {
 		model = "unknown-model"
 	}
 
-	return fmt.Sprintf("AXIS %s: %d/%d endpoint checks ok, %d streams", model, success, len(details.Endpoints), len(details.Streams))
+	summary := fmt.Sprintf("AXIS %s: %d/%d endpoint checks ok, %d streams", model, success, len(details.Endpoints), len(details.Streams))
+	if errText := strings.TrimSpace(details.CollectionError); errText != "" {
+		summary += " (" + errText + ")"
+	}
+	return summary
 }
 
 func deriveStatus(details ResultDetails, metrics map[string]metricPoint) sdk.Status {
@@ -721,7 +1079,9 @@ func countSuccessfulEndpoints(results []EndpointResult) int {
 
 func requestedStreamDiscovery(details ResultDetails) bool {
 	for _, endpoint := range details.Endpoints {
-		if endpoint.Path == axisStreamProfileListPath ||
+		if endpoint.Path == axisStreamProfilePath ||
+			endpoint.Path == axisStreamProfileListPath ||
+			endpoint.Path == axisParamStreamPath ||
 			endpoint.Path == "/axis-cgi/streamstatus.cgi" {
 			return true
 		}
@@ -843,17 +1203,11 @@ func buildRTSPURL(host string, params map[string]string) string {
 	if len(params) == 0 {
 		return base
 	}
-	keys := make([]string, 0, len(params))
-	for key := range params {
-		keys = append(keys, key)
+	query := url.Values{}
+	for key, value := range params {
+		query.Set(key, value)
 	}
-	sort.Strings(keys)
-
-	parts := make([]string, 0, len(keys))
-	for _, key := range keys {
-		parts = append(parts, key+"="+params[key])
-	}
-	return base + "?" + strings.Join(parts, "&")
+	return base + "?" + query.Encode()
 }
 
 func firstStreamURL(streams []StreamInfo) string {

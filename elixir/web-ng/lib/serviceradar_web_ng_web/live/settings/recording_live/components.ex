@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
   @moduledoc false
   use ServiceRadarWebNGWeb, :html
 
+  alias ServiceRadar.Camera.ArchiveBinding
   alias ServiceRadar.Camera.RetentionCalculator
   alias ServiceRadarWebNG.CameraRecordingSettings
   alias ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents
@@ -31,8 +32,9 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         role="status"
         class="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-sr-ink"
       >
-        <p class="font-semibold">
-          Waiting for a storage entitlement — archive jobs are held while recording continues locally
+        <p class="font-semibold">Cloud storage for your recordings is being set up.</p>
+        <p class="mt-1 text-sr-muted">
+          Your cameras keep recording to the recorders. Uploads start when it is ready.
         </p>
       </div>
 
@@ -314,6 +316,10 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
   attr :retention_managed_by_cloud?, :boolean, default: false
 
   def archive_panel(assigns) do
+    # Which buckets ServiceRadar Cloud stores the video in is its own business.
+    operator_bindings = Enum.reject(assigns.bindings, &ArchiveBinding.control_plane?/1)
+    assigns = assign(assigns, :operator_bindings, operator_bindings)
+
     ~H"""
     <div id="recording-tab-panel-archive" class="space-y-6">
       <div
@@ -355,13 +361,12 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         <h2 class="text-base font-semibold text-sr-ink">NVR is not installed</h2>
         <p class="text-sm text-sr-muted">
           No NVR client configuration is installed on <code class="font-mono">core-elx</code>. See
-          <code class="font-mono">docs/nvr-runtime.md</code>
-          for installation instructions.
+          <code class="font-mono">docs/nvr-runtime.md</code> for installation instructions.
         </p>
       </section>
 
       <.archive_settings_card
-        bindings={@bindings}
+        bindings={@operator_bindings}
         credentials={@credentials}
         can_manage?={@can_manage?}
         can_manage_credentials?={@can_manage_credentials?}
@@ -392,8 +397,12 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
       />
 
       <.archive_bindings_card
-        :if={@runtime.core_elx.nvr_installation != :not_installed or @bindings != []}
-        bindings={@bindings}
+        :if={
+          @operator_bindings != [] or
+            (@runtime.core_elx.nvr_installation != :not_installed and
+               not @active_binding_managed_by_cloud?)
+        }
+        bindings={@operator_bindings}
         active_binding_id={@active_binding_id}
       />
     </div>
@@ -493,8 +502,12 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
               <option value="" selected={@settings_form["active_archive_binding_id"] in [nil, ""]}>
                 None (local-only mode)
               </option>
+              <option :if={@active_binding_managed_by_cloud?} selected>
+                ServiceRadar Cloud storage
+              </option>
               <option
                 :for={binding <- @bindings}
+                :if={not @active_binding_managed_by_cloud?}
                 value={binding.id}
                 selected={@settings_form["active_archive_binding_id"] == to_string(binding.id)}
               >
@@ -982,14 +995,6 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
                   >
                     Active
                   </.ui_badge>
-                  <.ui_badge
-                    :if={binding_managed_by_cloud?(binding)}
-                    id={"archive-binding-cloud-badge-#{binding.id}"}
-                    size="xs"
-                    variant="info"
-                  >
-                    Managed by ServiceRadar Cloud
-                  </.ui_badge>
                 </div>
               </td>
               <td class="py-2.5 pr-3 font-mono text-sr-ink">{binding.endpoint}</td>
@@ -1083,7 +1088,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
                 value={source.id}
                 selected={@selected_camera_id == to_string(source.id)}
               >
-                {source.display_name || source.vendor_camera_id} ({source.device_uid})
+                {CameraRecordingSettings.camera_source_option_label(source)}
               </option>
             </select>
           </div>
@@ -1133,8 +1138,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
               timeline basis with unmeasured uncertainty. Uncataloged
               <code class="font-mono">open_local</code>
               rows represent Core block reservations, with local copy state shown as
-              <strong>unknown</strong>
-              when NVR lookup is unavailable.
+              <strong>unknown</strong> when NVR lookup is unavailable.
             </p>
             <p id="camera-recording-holds-timeline-note" class="text-xs text-sr-muted">
               Investigation and export holds pin one verified copy (the archive copy once verified so
@@ -1366,8 +1370,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         <h2 class="text-base font-semibold text-sr-ink">NVR is not installed</h2>
         <p class="text-sm text-sr-muted">
           No NVR client configuration is installed on <code class="font-mono">core-elx</code>. See
-          <code class="font-mono">docs/nvr-runtime.md</code>
-          for installation instructions.
+          <code class="font-mono">docs/nvr-runtime.md</code> for installation instructions.
         </p>
       </section>
 
@@ -1416,6 +1419,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
   attr :usage_summary, :map, required: true
   attr :projection, :map, required: true
   attr :object_retention_enforced?, :boolean, default: false
+  attr :active_binding_managed_by_cloud?, :boolean, default: false
   attr :selected_retention_label, :string, default: "None selected (object retention not enforced)"
   attr :timezone, :string, default: "Etc/UTC"
 
@@ -1461,6 +1465,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         holds_view={@holds_view}
         retention_form={@retention_form}
         settings_struct={@settings_struct}
+        active_binding_managed_by_cloud?={@active_binding_managed_by_cloud?}
         timezone={@timezone}
       />
 
@@ -1536,8 +1541,9 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         role="status"
         class="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-sm text-sr-ink"
       >
-        <p class="font-semibold">
-          Waiting for a storage entitlement — archive jobs are held while recording continues locally
+        <p class="font-semibold">Cloud storage for your recordings is being set up.</p>
+        <p class="mt-1 text-sr-muted">
+          Your cameras keep recording to the recorders. Uploads start when it is ready.
         </p>
       </div>
 
@@ -1680,6 +1686,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
   attr :holds_view, :map, required: true
   attr :retention_form, :map, required: true
   attr :settings_struct, :map, required: true
+  attr :active_binding_managed_by_cloud?, :boolean, required: true
   attr :timezone, :string, default: "Etc/UTC"
 
   defp retention_usage_and_projection_card(assigns) do
@@ -1695,7 +1702,6 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
       |> assign(:other_used_bytes, Map.get(archive, :other_buckets_used_bytes, 0))
       |> assign(:other_buckets_count, Map.get(archive, :other_buckets_count, 0))
       |> assign(:other_buckets, Map.get(archive, :other_buckets, []))
-      |> assign(:cataloged_block_count, Map.get(local_blocks, :cataloged_block_count, 0))
       |> assign(:kind_b_bytes, Map.get(local_blocks, :kind_b_local_only_bytes, 0))
       |> assign(:after_archive_bytes, Map.get(local_blocks, :local_only_after_archive_bytes, 0))
       |> assign(
@@ -1714,13 +1720,10 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
             CNPG Usage &amp; Calculated Retention Summary
           </h2>
           <p class="mt-1 text-xs text-sr-muted">
-            Computed from <code class="font-mono">RecordingCatalogEntry</code>
-            copy states, verified <code class="font-mono">NVRArchiveReceipt</code>
-            object lengths across all retained
-            bindings sharing the active <code class="font-mono">&#123;endpoint, bucket&#125;</code>,
-            Core <code class="font-mono">RecordingBlock</code>
-            reservations, and your current draft
-            inputs below (updates live before saving).
+            Counts what every retained binding on the active
+            <code class="font-mono">&#123;endpoint, bucket&#125;</code>
+            holds and what is on the recorders, with your current draft inputs below (updates live
+            before saving).
           </p>
         </div>
         <.ui_badge size="xs" variant="ghost">
@@ -1748,15 +1751,18 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
             id="retention-same-bucket-scope"
             class="text-[11px] text-sr-muted"
           >
-            <%= if @same_bucket_count > 1 do %>
-              Counts all <strong class="text-sr-ink">{@same_bucket_count} retained bindings</strong>
-              on <span class="font-mono text-sr-ink">{@active_bucket.endpoint}</span>
-              / <span class="font-mono text-sr-ink">{@active_bucket.bucket}</span>
-              (any prefix)
+            <%= if @active_binding_managed_by_cloud? do %>
+              Everything in your ServiceRadar Cloud storage
             <% else %>
-              Active bucket <span class="font-mono">{@active_bucket.endpoint}</span>
-              / <span class="font-mono">{@active_bucket.bucket}</span>
-              (all retained bindings on same bucket)
+              <%= if @same_bucket_count > 1 do %>
+                Counts all <strong class="text-sr-ink">{@same_bucket_count} retained bindings</strong>
+                on <span class="font-mono text-sr-ink">{@active_bucket.endpoint}</span>
+                / <span class="font-mono text-sr-ink">{@active_bucket.bucket}</span> (any prefix)
+              <% else %>
+                Active bucket <span class="font-mono">{@active_bucket.endpoint}</span>
+                / <span class="font-mono">{@active_bucket.bucket}</span>
+                (all retained bindings on same bucket)
+              <% end %>
             <% end %>
           </div>
         </div>
@@ -1775,18 +1781,15 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         </div>
 
         <div
-          id="retention-metric-reserved-blocks"
+          id="retention-metric-local-blocks"
           class="rounded-lg border border-sr-line bg-sr-subtle/30 p-3 space-y-1"
         >
-          <div class="text-xs text-sr-muted">Core reserved &amp; cataloged blocks</div>
+          <div class="text-xs text-sr-muted">Blocks on the recorders</div>
           <div class="text-sm font-semibold font-mono text-sr-ink">
-            {@usage_summary.local_blocks.total_reserved_blocks} blocks
-            <span :if={@cataloged_block_count > 0} class="text-xs font-normal text-sr-muted">
-              ({@cataloged_block_count} cataloged)
-            </span>
+            {@usage_summary.local_blocks.local_present_blocks} blocks
           </div>
           <div class="text-[11px] text-sr-muted">
-            15m: {@usage_summary.local_blocks.trailing_15m_blocks} · 6h: {@usage_summary.local_blocks.trailing_6h_blocks}
+            New in 15m: {@usage_summary.local_blocks.trailing_15m_blocks} · 6h: {@usage_summary.local_blocks.trailing_6h_blocks}
           </div>
         </div>
 
@@ -2035,8 +2038,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
           Space eviction starts at high water (<code class="font-mono">50..95%</code>) and stops at
           low water (<code class="font-mono">40..high-5%</code>). Maximum local age is an upper
           ceiling (<code class="font-mono">1h..10y</code>, default
-          <code class="font-mono">86,400</code>
-          s)
+          <code class="font-mono">86,400</code> s)
           or unlimited; unarchived and unreconciled blocks are never evicted.
         </p>
       </div>
@@ -2941,8 +2943,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
         <h2 class="text-base font-semibold text-sr-ink">NVR is not installed</h2>
         <p class="text-sm text-sr-muted">
           No NVR client configuration is installed on <code class="font-mono">core-elx</code>. See
-          <code class="font-mono">docs/nvr-runtime.md</code>
-          for installation instructions.
+          <code class="font-mono">docs/nvr-runtime.md</code> for installation instructions.
         </p>
       </section>
 
@@ -3329,13 +3330,6 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
   end
 
   defp credential_managed_by_cloud?(_), do: false
-
-  defp binding_managed_by_cloud?(binding) when is_map(binding) do
-    ref = to_string(Map.get(binding, :provisioning_ref) || Map.get(binding, "provisioning_ref") || "")
-    ref != "" and not String.starts_with?(ref, "operator:")
-  end
-
-  defp binding_managed_by_cloud?(_), do: false
 
   defp build_pending_consequence_view(entitlement, usage_summary, settings_struct, projection, holds_view) do
     pending = is_map(entitlement) && Map.get(entitlement, :pending)

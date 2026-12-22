@@ -5,13 +5,12 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumers do
   device any flows?" probes.
 
   They used to read `platform.ocsf_network_activity` and its CNPG aggregates
-  directly, so cutting the `flows` dataset over moved every NetFlow page to the
-  warehouse and left these behind on a copy that a deployment is free to stop
-  writing. Flows are warehouse-only: a caller routes through
-  `ServiceRadar.Analytics.StarRocks.Readers` (`Readers.backend(:flows)` or
-  `Readers.fetch/2`), reads the warehouse when the dataset is cut over, and
-  renders empty or unavailable on `{:error, :starrocks_required}` -- never a
-  CNPG fallback. `cut_over?/0` is the boolean form of that routing decision.
+  directly, so moving flows to the warehouse moved every NetFlow page and left
+  these behind on a copy nothing writes any more. Flows are warehouse-only: a
+  caller routes through `ServiceRadar.Analytics.StarRocks.Readers`
+  (`Readers.backend(:flows)` or `Readers.fetch/2`), reads the warehouse when
+  StarRocks is enabled, and renders empty or unavailable on
+  `{:error, :starrocks_required}` -- never a CNPG fallback.
 
   Values reach the Frontend as literals, because it is queried over the text
   protocol. Every interpolated value is therefore validated here first: an
@@ -27,7 +26,6 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumers do
 
   alias ServiceRadar.Analytics.StarRocks.Env
   alias ServiceRadar.Analytics.StarRocks.Query
-  alias ServiceRadar.Analytics.StarRocks.Readers
   alias ServiceRadar.Analytics.StarRocks.RollupFreshness
 
   @hour 3_600
@@ -38,10 +36,6 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumers do
   @weight "GREATEST(COALESCE(sampling_rate, 1), 1)"
   @raw_bytes "SUM(COALESCE(bytes_total, COALESCE(bytes_in, 0) + COALESCE(bytes_out, 0)) * #{@weight})"
   @raw_packets "SUM(COALESCE(packets_total, COALESCE(packets_in, 0) + COALESCE(packets_out, 0)) * #{@weight})"
-
-  @doc "Whether flow reads belong to the warehouse in this deployment."
-  @spec cut_over?() :: boolean()
-  def cut_over?, do: Readers.backend(:flows) == :starrocks
 
   @doc """
   The newest `limit` traffic buckets at or after `cutoff`, oldest first, as

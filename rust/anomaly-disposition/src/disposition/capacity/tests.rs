@@ -720,3 +720,39 @@ fn bounded_projection_clamps_non_finite_raw_outputs() {
     assert_eq!(upper, 0.0);
     assert!(bounded);
 }
+
+#[test]
+fn linear_fit_eta_is_strictly_after_the_last_observation() {
+    for step in [0.125, 0.5, 1.0] {
+        for seconds_until_limit in [-1.0, 0.0, 0.25, 1.0, 3600.0] {
+            let mut points: Vec<_> = (0..48).map(|h| point(h, 5.0 + h as f64 * step)).collect();
+            let limit = 5.0 + (47.0 + seconds_until_limit / 3600.0) * step;
+            for raised_last in [false, true] {
+                if raised_last {
+                    points[47].value = limit + 0.5;
+                }
+                let cfg = config(Some(limit), 86400, CapacityModelKind::Linear);
+                let row = CapacityRow {
+                    series_key: "disk".into(),
+                    points: points.clone(),
+                };
+                let Disposition::Projected(f) = dispose_capacity(row, &cfg).disposition else {
+                    panic!("expected a fit for a positive trend");
+                };
+                for eta in [
+                    f.projected_exhaustion_at_unix_micros,
+                    f.raw_projected_exhaustion_at_unix_micros,
+                ] {
+                    if let Some(at) = eta {
+                        assert!(
+                            at > f.window_ended_at_unix_micros,
+                            "step={step} offset={seconds_until_limit} raised={raised_last}"
+                        );
+                    } else {
+                        assert!(raised_last || seconds_until_limit <= 0.0);
+                    }
+                }
+            }
+        }
+    }
+}

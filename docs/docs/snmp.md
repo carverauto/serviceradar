@@ -236,8 +236,10 @@ The profile with the highest priority that matches a device is used. If no targe
 ### Target Limit Per Profile
 
 One SNMP profile may give one agent at most 10,000 targets. The count is the
-devices the profile's target query matches plus its explicit targets; it is not
-the number of targets a compile would build from them.
+devices the profile's target query matches plus its explicit targets that have
+at least one OID; it is not the number of targets a compile would build from
+them. An explicit target without an OID is kept but not polled, so it does not
+count.
 
 A profile over the limit is refused, not cut down to the limit:
 
@@ -258,7 +260,8 @@ put a profile over the limit:
 
 - inventory growing after the profile was saved;
 - making a profile the default profile;
-- adding or editing an explicit target on a profile.
+- adding or editing an explicit target on a profile, or giving one its first
+  OID.
 
 After any of these, the next compile contributes no targets for that profile
 until it is back under the limit. The **Too many targets** badge and the core
@@ -297,6 +300,27 @@ OID compiles no target for those devices. It is reported, not refused:
 Saving such a profile is allowed, because a template can be deleted or emptied
 after the profile is saved. To fix it, attach an OID template, such as the
 built-in Interface Counters.
+
+### Conflicting OID Definitions
+
+An OID is the same with or without its leading dot. Several definitions of one
+OID that agree in name, data type, scale, delta and walk settings are polled
+once. Definitions that differ in any of these are refused, because picking one
+would silently drop the other. Nothing is changed or deleted:
+
+- **In an explicit target.** That target is not polled until one definition of
+  the OID is left. The profile's other targets are polled as usual.
+- **In the templates attached to a profile.** The devices its target query
+  selects are not polled through it. Its explicit targets are. The profile list
+  marks the profile **Conflicting OIDs**, with the OID and the counter names.
+- **On the interface page.** A metric selection on such a target is rejected
+  with the same message. Turning collection off still works.
+
+When compiling for an agent, core emits the
+`[:serviceradar, :snmp, :ambiguous_oid]` telemetry event and logs a warning
+when the conflict starts or changes.
+
+### Default Profile Templates
 
 The default profile references System Uptime and Interface Counters. An
 upgrade attaches them to a default profile that lists no template, and leaves

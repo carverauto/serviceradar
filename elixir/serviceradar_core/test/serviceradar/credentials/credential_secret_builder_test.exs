@@ -429,12 +429,12 @@ defmodule ServiceRadar.Credentials.CredentialSecretBuilderTest do
     end
   end
 
-  describe "native VulnCheck descriptor" do
+  describe "native API token descriptors" do
     alias ServiceRadar.Credentials.NativeDescriptors
 
-    test "core feed descriptors build scalar inventory tokens with native provenance" do
+    test "the descriptors build scalar inventory tokens with native provenance" do
       for {profile, provider} <- [
-            {NativeDescriptors.vulncheck(), "vulncheck"},
+            {NativeDescriptors.vulnerability_service(), "vulnerability-service"},
             {NativeDescriptors.otx(), "alienvault-otx-core"}
           ] do
         assert {:ok, attrs} =
@@ -460,7 +460,7 @@ defmodule ServiceRadar.Credentials.CredentialSecretBuilderTest do
     test "rejects an empty token" do
       assert {:error, {:missing_credential_field, "api_token"}} =
                CredentialSecretBuilder.build(
-                 NativeDescriptors.vulncheck(),
+                 NativeDescriptors.vulnerability_service(),
                  "api_token",
                  %{"api_token" => ""},
                  %{name: "Blank", description: nil}

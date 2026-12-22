@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.MapperJobForm do
 
   attr :form, :any, required: true
   attr :seeds_text, :string, default: ""
+  attr :seed_preview, :any, default: nil
   attr :agents, :list, default: []
   attr :unifi_form, :any, required: true
   attr :unifi_present, :boolean, default: false
@@ -54,7 +55,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.MapperJobForm do
         <.input
           field={@form[:agent_id]}
           type="select"
-          label="Agent"
+          label="Collector agent"
           options={@agent_options}
           prompt="Any agent in partition"
         />
@@ -109,16 +110,109 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.MapperJobForm do
         </div>
       </div>
 
-      <div>
-        <label class="text-sm font-medium text-sr-ink">Seed Targets</label>
-        <.input
-          name="seeds"
-          type="textarea"
-          value={@seeds_text}
-          label="Seeds (one per line or comma-separated)"
-          placeholder="10.0.0.0/24\n10.0.1.10\nhost.example.com"
-        />
-      </div>
+      <section
+        aria-labelledby="mapper-targets-heading"
+        class="min-w-0 space-y-4 rounded-xl border border-sr-line p-4"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h3 id="mapper-targets-heading" class="text-sm font-semibold">Discovery targets</h3>
+            <p class="mt-1 text-xs text-sr-muted">
+              Use either source or combine both. Each run starts with the distinct seeds in this partition.
+            </p>
+          </div>
+          <.ui_button
+            id="preview-mapper-seeds"
+            type="button"
+            variant="outline"
+            phx-click="preview_mapper_seeds"
+            disabled={match?({:loading, _}, @seed_preview)}
+          >
+            <.icon name="hero-magnifying-glass" class="size-4" /> Preview targets
+          </.ui_button>
+        </div>
+        <div class="grid min-w-0 gap-4 lg:grid-cols-2">
+          <div class="min-w-0">
+            <.input
+              id="mapper-manual-seeds"
+              name="seeds"
+              type="textarea"
+              value={@seeds_text}
+              label="Manual seeds"
+              rows="3"
+              placeholder="192.0.2.8\n198.51.100.0/28"
+            />
+            <p class="mt-1 text-xs text-sr-muted">
+              Separate IPs or networks with commas or line breaks. The collector skips hostnames.
+            </p>
+          </div>
+          <div class="min-w-0">
+            <.input
+              field={@form[:seed_query]}
+              type="textarea"
+              label="SRQL query"
+              rows="3"
+              placeholder="in:agents status:connected"
+              spellcheck="false"
+            />
+            <p class="mt-1 text-xs text-sr-muted">
+              Core refreshes <code>in:devices</code> or <code>in:agents</code> before each run.
+              Agents select their linked hosts. The collector stays the same.
+            </p>
+          </div>
+        </div>
+        <div id="mapper-seed-preview" aria-live="polite" aria-atomic="true" class="min-w-0 text-sm">
+          <%= case @seed_preview do %>
+            <% {:loading, _} -> %>
+              <p class="flex items-center gap-2 text-sr-muted">
+                <span class="loading loading-spinner loading-xs"></span> Checking inventory…
+              </p>
+            <% {:error, message} -> %>
+              <p role="alert" class="break-words text-error">{message}</p>
+            <% {:ok, preview} -> %>
+              <div class="space-y-3 border-t border-sr-line pt-3">
+                <div class="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-xs text-sr-muted">
+                  <strong class="text-sm text-sr-ink">
+                    {preview.total} {if preview.total == 1, do: "seed", else: "seeds"}
+                  </strong>
+                  <span>{preview.manual} manual</span>
+                  <span>{preview.matched} matched by SRQL</span>
+                  <span>{preview.duplicates} {if preview.duplicates == 1,
+                    do: "duplicate",
+                    else: "duplicates"}</span>
+                  <span>{Enum.sum(Map.values(preview.skipped))} skipped</span>
+                </div>
+                <p :if={preview.total == 0} class="text-sm">
+                  No eligible targets. With this query, an empty list skips the run.
+                </p>
+                <ul
+                  :if={preview.sample != []}
+                  class="flex min-w-0 flex-wrap gap-2"
+                  aria-label="Sample seeds"
+                >
+                  <li
+                    :for={seed <- preview.sample}
+                    class="max-w-full break-all rounded-md bg-sr-surface px-2 py-1 font-mono text-xs"
+                  >
+                    {seed}
+                  </li>
+                </ul>
+                <p :if={length(preview.sample) < preview.total} class="text-xs text-sr-muted">
+                  Showing the first {length(preview.sample)} seeds.
+                </p>
+                <ul :if={map_size(preview.skipped) > 0} class="space-y-1 text-xs">
+                  <li :for={{reason, count} <- Enum.sort(preview.skipped)}>
+                    {count} &middot; {skip_reason(reason)}
+                  </li>
+                </ul>
+                <p class="text-xs text-sr-muted">
+                  Counts are before network expansion and recursive discovery. Preview does not start a scan.
+                </p>
+              </div>
+            <% nil -> %>
+          <% end %>
+        </div>
+      </section>
 
       <div :if={@show_api} class="rounded-xl border border-sr-line p-4 space-y-4">
         <div class="grid gap-4 xl:grid-cols-2">
@@ -230,4 +324,13 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworksLive.Index.View.MapperJobForm do
     </.form>
     """
   end
+
+  defp skip_reason(:unlinked), do: "Agent has no linked host"
+  defp skip_reason(:superseded), do: "Agent has been replaced"
+  defp skip_reason(:missing_agent), do: "Agent no longer in inventory"
+  defp skip_reason(:missing_device), do: "Device no longer in inventory"
+  defp skip_reason(:other_partition), do: "Device belongs to another partition"
+  defp skip_reason(:inactive_device), do: "Device is marked inactive"
+  defp skip_reason(:unusable_ip), do: "No usable primary IP"
+  defp skip_reason(:ambiguous_ip), do: "Conflicting address ownership"
 end

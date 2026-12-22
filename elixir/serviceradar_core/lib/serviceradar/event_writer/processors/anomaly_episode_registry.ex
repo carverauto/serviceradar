@@ -77,15 +77,17 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
 
   @upsert_sql """
   WITH existing AS MATERIALIZED (
-    SELECT episode_uid, status, peak_severity_id, last_payload
+    SELECT episode_uid, status, peak_severity_id, last_payload, last_seen_at, cleared_at
     FROM platform.anomaly_episodes
-    WHERE episode_uid = $1::text
+    WHERE detector = $8::text AND (episode_uid = $1::text
+       OR (status = 'open' AND device_uid = $3::text AND series_key = $4::text AND metric_class = $7::text)
        OR (finding_uid = $2::text AND status = 'open')
        OR (
          finding_uid = $2::text
          AND status <> 'open'
          AND last_seen_at >= $15::timestamp(6) - make_interval(secs => $23::integer)
        )
+    )
     ORDER BY
       CASE
         -- Never resurrect an exact-but-cleared row while another producer has
@@ -101,7 +103,11 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
   ),
   resolved AS (
     SELECT
-      COALESCE((SELECT episode_uid FROM existing), $1::text) AS episode_uid,
+      COALESCE((SELECT episode_uid FROM existing),
+        CASE WHEN EXISTS (SELECT 1 FROM platform.anomaly_episodes
+                          WHERE episode_uid = $1::text AND detector <> $8::text)
+          THEN md5($8::text || ':' || $1::text)::uuid::text
+          ELSE $1::text END) AS episode_uid,
       COALESCE((SELECT status FROM existing), '') AS previous_status,
       COALESCE((SELECT peak_severity_id FROM existing), -1) AS previous_peak_severity_id,
       CASE jsonb_typeof((SELECT last_payload FROM existing))
@@ -109,9 +115,30 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
         ELSE '{}'::jsonb
       END AS previous_payload
   ),
+  -- This producer's reports on every episode of the finding, so a replay
+  -- addressed to an older episode is still ordered against its newest report.
+  -- Rows last touched before this report cannot hold a newer one.
+  history AS (
+    SELECT e.episode_uid, e.status, e.cleared_at,
+      e.last_payload #> ARRAY['episode_registry', 'producer_states', $22::text] AS state
+    FROM platform.anomaly_episodes e, resolved
+    WHERE e.detector = $8::text
+      AND (e.episode_uid IN ($1::text, resolved.episode_uid) OR e.finding_uid = $2::text)
+      AND (e.last_seen_at >= $15::timestamp(6) OR e.cleared_at >= $15::timestamp(6))
+  ),
+  incoming AS (
+    SELECT resolved.*,
+      (SELECT state FROM history
+       WHERE jsonb_typeof(state) = 'object'
+       ORDER BY NULLIF(state ->> 'last_seen_at', '')::timestamp(6) DESC NULLS LAST,
+         state ->> 'status' = 'open',
+         COALESCE((state ->> 'severity_id')::bigint, -1) DESC
+       LIMIT 1) AS prior
+    FROM resolved
+  ),
   producer_state AS (
     SELECT
-      resolved.*,
+      incoming.*,
       COALESCE((
         SELECT jsonb_object_agg(key, state)
         FROM jsonb_each(
@@ -126,10 +153,30 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
           $22::text,
           jsonb_build_object(
             'status', CASE WHEN $9::text = 'open' THEN 'open' ELSE 'cleared' END,
-            'last_seen_at', $15::timestamp(6)
+            'last_seen_at', $15::timestamp(6),
+            'severity_id', $10::bigint
           )
         ) AS producer_states
-    FROM resolved
+    FROM incoming
+    -- Order each producer independently. At the same sample time a clear wins
+    -- over an open, an escalation is kept, and a repeated report is dropped.
+    WHERE (
+      prior IS NULL
+      OR (prior ->> 'last_seen_at')::timestamp(6) < $15
+      OR ((prior ->> 'last_seen_at')::timestamp(6) = $15
+          AND prior ->> 'status' = 'open'
+          AND ($9 <> 'open' OR $10::bigint > COALESCE((prior ->> 'severity_id')::bigint, $10::bigint)))
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM history
+      WHERE history.status = 'stale_closed'
+        AND history.cleared_at >= $15
+        AND (history.episode_uid = incoming.episode_uid OR history.state IS NOT NULL)
+    )
+    AND NOT EXISTS (
+      SELECT 1 FROM existing
+      WHERE last_seen_at > $15::timestamp(6) + make_interval(secs => $24::integer)
+    )
   ),
   aggregate AS (
     SELECT
@@ -263,7 +310,26 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
       last_transition = EXCLUDED.last_transition,
       last_payload = EXCLUDED.last_payload,
       updated_at = (now() AT TIME ZONE 'utc')
-    RETURNING episode_uid, status, severity_id, peak_severity_id
+    RETURNING episode_uid, status, severity_id, peak_severity_id, last_transition
+  ),
+  recorded AS (
+    INSERT INTO platform.anomaly_transitions
+      (episode_uid, device_uid, detector, metric_name, if_index, observed_at,
+       transition, reason, evidence, producer_uid)
+    SELECT episode_uid, $3, $8, $5, $6, $15, last_transition,
+      COALESCE($21 #>> '{anomaly,update_reason}', $21 #>> '{anomaly,clear_reason}',
+               $21 #>> '{anomaly,reason}', $21 ->> 'message'),
+      COALESCE($21 -> 'anomaly', '{}'::jsonb), $22
+    FROM upserted
+    WHERE last_transition = 'clear'
+       OR (SELECT previous_status FROM aggregate) <> 'open'
+       OR (
+         (last_transition = 'update' OR $10 > (SELECT previous_peak_severity_id FROM aggregate))
+         AND (SELECT count(*) FROM platform.anomaly_transitions t
+              WHERE t.episode_uid = upserted.episode_uid
+                AND t.observed_at > $15 - interval '1 hour') < $25::integer
+       )
+    ON CONFLICT DO NOTHING
   )
   SELECT
     (SELECT previous_status FROM aggregate) AS previous_status,
@@ -582,7 +648,8 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
       end
   end
 
-  defp episode_detector(payload, anomaly, service_radar, detection) do
+  @doc false
+  def episode_detector(payload, anomaly, service_radar, detection) do
     verdict_source =
       first_non_blank([
         payload["verdict_source"],
@@ -640,7 +707,8 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
       attrs.last_payload,
       attrs.producer_uid,
       flap_window_seconds(),
-      producer_stale_seconds()
+      producer_stale_seconds(),
+      rate_limit_per_hour()
     ]
 
     case repo.query(@upsert_sql, params) do
@@ -676,6 +744,8 @@ defmodule ServiceRadar.EventWriter.Processors.AnomalyEpisodeRegistry do
         {:error, reason}
     end
   end
+
+  defp emit_transition?(_attrs, %{current_status: nil}), do: false
 
   defp emit_transition?(%{last_transition: "clear"}, %{
          previous_status: "open",

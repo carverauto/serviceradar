@@ -16,12 +16,14 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   alias ServiceRadar.TimeZone
   alias ServiceRadarWebNG.CameraArchiveWindow
   alias ServiceRadarWebNG.CameraRecordingEvidence
+  alias ServiceRadarWebNG.CameraRecordingEvidenceExport
   alias ServiceRadarWebNG.CameraRecordingSettings
   alias ServiceRadarWebNG.CameraRelayWebRTC
   alias ServiceRadarWebNG.CameraTimelineReader
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNG.Vantage.Client, as: VantageClient
   alias ServiceRadarWebNGWeb.CameraArchiveAccess
+  alias ServiceRadarWebNGWeb.CameraLifecycleView
   alias ServiceRadarWebNGWeb.CameraLive.RecordingsComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.CameraSemanticSearch
@@ -100,6 +102,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         timeline_coverage: nil,
         recording_evidence: nil,
         recording_evidence_token: nil,
+        evidence_export_available?: false,
+        evidence_export_capabilities_token: nil,
+        evidence_export_in_progress_hold_id: nil,
+        evidence_export_token: nil,
+        evidence_export_results: %{},
         timeline_playlist_path: nil,
         timeline_play_from_us: nil,
         timeline_play_to_us: nil,
@@ -236,6 +243,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       requested_mode: inferred_mode,
       recording_evidence: nil,
       recording_evidence_token: nil,
+      evidence_export_available?: false,
+      evidence_export_capabilities_token: nil,
+      evidence_export_in_progress_hold_id: nil,
+      evidence_export_token: nil,
+      evidence_export_results: %{},
       mode: inferred_mode || socket.assigns.mode,
       timeline_span: span,
       timeline_source: source_mode,
@@ -340,6 +352,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         }
         timeline_coverage={@timeline_coverage}
         recording_evidence={@recording_evidence}
+        evidence_export_available?={@evidence_export_available?}
+        evidence_export_in_progress_hold_id={@evidence_export_in_progress_hold_id}
+        evidence_export_results={@evidence_export_results}
         archive_playback_available={CameraTimelineReader.archive_reader_installed?()}
         timeline_playlist_path={@timeline_playlist_path}
         timeline_play_from_us={@timeline_play_from_us}
@@ -1339,6 +1354,53 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
     end
   end
 
+  def handle_event("export_hold_evidence_bundle", %{"hold_id" => hold_id}, socket) do
+    export_fn = deps(socket).evidence_bundle_export
+
+    with true <- socket.assigns.evidence_export_available? || {:error, :export_unavailable},
+         true <- is_function(export_fn, 4) || {:error, :export_unavailable},
+         {:ok, scope, source} <- authorize_timeline_hold(socket),
+         hold when not is_nil(hold) <-
+           Enum.find(socket.assigns.timeline_holds, &(&1.id == hold_id and &1.state == :accepted)) ||
+             {:error, :invalid_hold_state} do
+      actor_id = audit_actor_id(scope)
+      token = make_ref()
+
+      socket =
+        socket
+        |> cancel_async(:evidence_bundle_export)
+        |> assign(
+          current_scope: scope,
+          source: source,
+          evidence_export_in_progress_hold_id: hold.id,
+          evidence_export_token: token,
+          evidence_export_results: Map.delete(socket.assigns.evidence_export_results, hold.id)
+        )
+        |> start_async(:evidence_bundle_export, fn ->
+          {token, hold.id, export_fn.(hold, [source.id], actor_id, scope: scope)}
+        end)
+
+      {:noreply, socket}
+    else
+      {:error, reason}
+      when reason in [:unauthorized, :permission_revoked, :recording_block_not_found, :invalid_id] ->
+        {:noreply, unavailable(socket, reason)}
+
+      {:error, %Forbidden{}} ->
+        {:noreply, unavailable(socket, :permission_revoked)}
+
+      {:error, reason} ->
+        results =
+          Map.put(
+            socket.assigns.evidence_export_results,
+            hold_id,
+            {:error, CameraRecordingEvidenceExport.format_error(reason)}
+          )
+
+        {:noreply, assign(socket, evidence_export_results: results)}
+    end
+  end
+
   @impl true
   def handle_async(:recording_evidence, {:ok, {token, result}}, socket) do
     if socket.assigns[:recording_evidence_token] == token and socket.assigns.mode == :timeline do
@@ -1351,6 +1413,77 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   def handle_async(:recording_evidence, {:exit, _reason}, socket) do
     if socket.assigns[:recording_evidence_token] do
       {:noreply, assign(socket, recording_evidence: %CameraRecordingEvidence{}, recording_evidence_token: nil)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_async(:evidence_export_capabilities, {:ok, {token, result}}, socket) do
+    if socket.assigns[:evidence_export_capabilities_token] == token and socket.assigns.mode == :timeline do
+      available? = match?({:ok, %{export_available?: true}}, result)
+
+      {:noreply,
+       assign(socket,
+         evidence_export_available?: available?,
+         evidence_export_capabilities_token: nil
+       )}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_async(:evidence_export_capabilities, {:exit, _reason}, socket) do
+    if socket.assigns[:evidence_export_capabilities_token] do
+      {:noreply,
+       assign(socket,
+         evidence_export_available?: false,
+         evidence_export_capabilities_token: nil
+       )}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_async(:evidence_bundle_export, {:ok, {token, hold_id, result}}, socket) do
+    if socket.assigns[:evidence_export_token] == token and socket.assigns.mode == :timeline do
+      formatted =
+        case result do
+          {:ok, bundle} -> {:ok, bundle}
+          {:error, reason} -> {:error, CameraRecordingEvidenceExport.format_error(reason)}
+        end
+
+      {:noreply,
+       assign(socket,
+         evidence_export_in_progress_hold_id: nil,
+         evidence_export_token: nil,
+         evidence_export_results: Map.put(socket.assigns.evidence_export_results, hold_id, formatted)
+       )}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_async(:evidence_bundle_export, {:exit, _reason}, socket) do
+    if socket.assigns[:evidence_export_token] do
+      hold_id = socket.assigns.evidence_export_in_progress_hold_id
+
+      results =
+        if is_binary(hold_id) do
+          Map.put(
+            socket.assigns.evidence_export_results,
+            hold_id,
+            {:error, CameraRecordingEvidenceExport.format_error(:export_failed)}
+          )
+        else
+          socket.assigns.evidence_export_results
+        end
+
+      {:noreply,
+       assign(socket,
+         evidence_export_in_progress_hold_id: nil,
+         evidence_export_token: nil,
+         evidence_export_results: results
+       )}
     else
       {:noreply, socket}
     end
@@ -1479,7 +1612,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
     case authorize_timeline_view(socket) do
       {:ok, scope, source} ->
         profiles = deps(socket).list_relay_profiles.(scope, source.id)
-        defer_until_live_open? = RBAC.can?(scope, "devices.cameras.view")
+        # A retired camera opens no relay, so nothing defers the timeline load.
+        defer_until_live_open? =
+          RBAC.can?(scope, "devices.cameras.view") and not CameraLifecycleView.retired?(source)
 
         socket =
           socket
@@ -2289,6 +2424,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       timeline_coverage: nil,
       recording_evidence: nil,
       recording_evidence_token: nil,
+      evidence_export_available?: false,
+      evidence_export_capabilities_token: nil,
+      evidence_export_in_progress_hold_id: nil,
+      evidence_export_token: nil,
+      evidence_export_results: %{},
       timeline_playlist_path: nil,
       timeline_playlist_origin_us: nil,
       timeline_seek_offset_seconds: 0.0,
@@ -2726,6 +2866,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
     %{
       authorize_timeline_view: &default_authorize_timeline_view/1,
       recording_evidence: if(CameraRecordingEvidence.enabled?(), do: &CameraRecordingEvidence.fetch/3),
+      evidence_export_capabilities:
+        if(CameraRecordingEvidenceExport.enabled?(), do: &CameraRecordingEvidenceExport.probe_capabilities/0),
+      evidence_bundle_export:
+        if(CameraRecordingEvidenceExport.enabled?(), do: &CameraRecordingEvidenceExport.export_bundle/4),
       has_timeline_data?: fn source_id, scope ->
         RecordingTimeline.has_timeline_data?(source_id, scope: scope)
       end,
@@ -3369,10 +3513,30 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       |> cancel_async(:recording_evidence)
       |> assign(recording_evidence: pending, recording_evidence_token: token)
       |> start_async(:recording_evidence, fn -> {token, fetch.(window, others, scope)} end)
+      |> load_evidence_export_capabilities()
     else
       _ -> socket
     end
   end
+
+  defp load_evidence_export_capabilities(socket) do
+    with probe when is_function(probe, 0) <- deps(socket).evidence_export_capabilities,
+         true <- connected?(socket),
+         :timeline <- socket.assigns.mode do
+      token = make_ref()
+
+      socket
+      |> cancel_async(:evidence_export_capabilities)
+      |> assign(evidence_export_capabilities_token: token)
+      |> start_async(:evidence_export_capabilities, fn -> {token, probe.()} end)
+    else
+      _ -> assign(socket, evidence_export_available?: false, evidence_export_capabilities_token: nil)
+    end
+  end
+
+  defp audit_actor_id(%{user: %{id: id}}) when is_binary(id) and id != "", do: id
+  defp audit_actor_id(%{user: %{email: email}}) when is_binary(email) and email != "", do: email
+  defp audit_actor_id(_scope), do: "unknown"
 
   defp load_camera_switcher(socket) do
     case authorize_timeline_view(socket) do
@@ -3427,7 +3591,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
 
     base_query =
       Source
-      |> Ash.Query.for_read(:read, %{})
+      |> Ash.Query.for_read(:viewable, %{})
       |> maybe_filter_cameras_search(search)
 
     with {:ok, total_count} <- Ash.count(base_query, scope: scope) do
@@ -3469,7 +3633,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       fragment("coalesce(?, '') ILIKE ? ESCAPE '!'", display_name, ^pattern) or
         fragment("coalesce(?, '') ILIKE ? ESCAPE '!'", vendor, ^pattern) or
         fragment("coalesce(?, '') ILIKE ? ESCAPE '!'", vendor_camera_id, ^pattern) or
-        fragment("coalesce(?, '') ILIKE ? ESCAPE '!'", availability_status, ^pattern) or
+        fragment(
+          "(CASE WHEN ? IS NOT NULL THEN 'missing' ELSE coalesce(?, '') END) ILIKE ? ESCAPE '!'",
+          missing_since,
+          availability_status,
+          ^pattern
+        ) or
         fragment("coalesce(?, '') ILIKE ? ESCAPE '!'", assigned_agent_id, ^pattern) or
         fragment("coalesce(?->>'site', '') ILIKE ? ESCAPE '!'", metadata, ^pattern)
     )
@@ -4011,33 +4180,44 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   defp start_live_stream(socket) do
     scope = socket.assigns.current_scope
     source_id = current_source_id(socket)
-    source_label = (socket.assigns.source && socket.assigns.source.display_name) || "Camera Feed"
+    source = socket.assigns.source
+    source_label = (source && source.display_name) || "Camera Feed"
 
-    if RBAC.can?(scope, "devices.cameras.view") do
-      profile_id = blank_to_nil(socket.assigns.timeline_profile_id)
-      open_fn = deps(socket).open_source_preview
-      create_webrtc_fn = deps(socket).create_webrtc_session
+    cond do
+      CameraLifecycleView.retired?(source) ->
+        # A stale live link to a removed camera: no relay is requested.
+        assign(socket, :live_tile, CameraLifecycleView.retired_tile(source))
 
-      socket
-      |> assign(:live_tile, %{
-        label: source_label,
-        detail: "Opening live camera relay...",
-        session: nil,
-        error: "Opening camera relay"
-      })
-      |> start_async(:camera_live_open, fn ->
-        tile = open_fn.(scope, source_id, quality: "high", stream_profile_id: profile_id)
-        preloaded_webrtc = maybe_preload_webrtc_session(tile, scope, create_webrtc_fn)
-        {tile, preloaded_webrtc}
-      end)
-    else
-      assign(socket, :live_tile, %{
-        label: source_label,
-        detail: "Live stream",
-        session: nil,
-        error: "Not authorized to view live camera streams"
-      })
+      RBAC.can?(scope, "devices.cameras.view") ->
+        open_live_stream(socket, scope, source_id, source_label)
+
+      true ->
+        assign(socket, :live_tile, %{
+          label: source_label,
+          detail: "Live stream",
+          session: nil,
+          error: "Not authorized to view live camera streams"
+        })
     end
+  end
+
+  defp open_live_stream(socket, scope, source_id, source_label) do
+    profile_id = blank_to_nil(socket.assigns.timeline_profile_id)
+    open_fn = deps(socket).open_source_preview
+    create_webrtc_fn = deps(socket).create_webrtc_session
+
+    socket
+    |> assign(:live_tile, %{
+      label: source_label,
+      detail: "Opening live camera relay...",
+      session: nil,
+      error: "Opening camera relay"
+    })
+    |> start_async(:camera_live_open, fn ->
+      tile = open_fn.(scope, source_id, quality: "high", stream_profile_id: profile_id)
+      preloaded_webrtc = maybe_preload_webrtc_session(tile, scope, create_webrtc_fn)
+      {tile, preloaded_webrtc}
+    end)
   end
 
   defp handle_camera_live_open_ok(socket, tile, preloaded_webrtc) do

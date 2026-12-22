@@ -5,8 +5,263 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
 
   alias ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries
   alias ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents
+  alias ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityData
 
   @moduletag :db_free
+
+  defmodule DiskQuery do
+    @moduledoc false
+    def query("in:timeseries_metrics " <> query, %{scope: :reader}) do
+      send(self(), {:memory_query, query})
+
+      rows =
+        for id <- ["example", "another"], hour <- ["02", "03"] do
+          %{"timestamp" => "2025-05-01T#{hour}:00:00Z", "series" => id, "value" => 48.0}
+        end
+
+      {:ok, %{"results" => rows}}
+    end
+
+    def query(query, %{scope: :reader, limit: 5000}) do
+      send(self(), {:disk_query, query})
+
+      row = %{
+        "device_id" => "example",
+        "mount_point" => "/archive:a",
+        "avg_value" => 52.0,
+        "bucket" => "2025-05-01T03:00:00Z"
+      }
+
+      {:ok,
+       %{
+         "results" => [
+           row,
+           %{row | "mount_point" => "/", "avg_value" => 11.0},
+           %{row | "device_id" => "other"},
+           %{row | "bucket" => "2025-05-01T02:00:00Z", "avg_value" => 51.0}
+         ]
+       }}
+    end
+  end
+
+  test "memory history selects the same device and hourly averages as the forecast" do
+    row = %{
+      "resource_id" => "example",
+      "metric_class" => "memory",
+      "window_started_at" => "2025-05-01T02:00:00Z",
+      "window_ended_at" => "2025-05-01T03:00:00Z"
+    }
+
+    assert [%{panels: [%{assigns: chart}]}] = AnomalyCapacityData.forecast_history(DiskQuery, row, :reader)
+    assert_received {:memory_query, query}
+    assert query =~ ~s|metric_name:"memory.used_percent" device_id:"example"|
+    assert query =~ "bucket:1h agg:avg series:uid"
+    assert [{"Hourly memory usage", [{_, 48.0}, {_, 48.0}]}] = chart.series_points
+  end
+
+  test "disk forecast uses the selected mount and the full hourly window without a device fallback" do
+    row = %{
+      "resource_id" => "example",
+      "resource_key" => "disk_usage:example:/archive:a",
+      "resource_label" => "example / /archive:a",
+      "metric_class" => "disk",
+      "status" => "projected",
+      "value_unit" => "%",
+      "current_value" => 52.0,
+      "exhaustion_threshold" => 75.0,
+      "lower_bound" => 100.0,
+      "upper_bound" => 100.0,
+      "forecasted_at" => "2025-05-01T03:10:00Z",
+      "projected_exhaustion_at" => "2025-05-09T03:10:00Z",
+      "window_started_at" => "2025-05-01T02:00:00Z",
+      "window_ended_at" => "2025-05-01T03:00:00Z"
+    }
+
+    sections = AnomalyCapacityData.forecast_history(DiskQuery, row, :reader)
+    assert_received {:disk_query, query}
+
+    assert query =~
+             ~s|in:timeseries_metric_disk_hourly metric_type:"sysmon.disk" metric_name:"disk.used_percent" device_id:"example" mount_point:"/archive:a"|
+
+    assert query =~ "time:[2025-05-01T02:00:00Z,2025-05-01T03:00:01Z]"
+
+    assert [%{panels: [%{assigns: chart}]}] = sections
+    assert [{_, [{_, 51.0}, {_, 52.0}]}] = chart.series_points
+    assert [%{value: 75.0}] = chart.reference_lines
+
+    assert [] == AnomalyCapacityData.forecast_history(DiskQuery, Map.delete(row, "resource_key"), :reader)
+    refute_received {:disk_query, _}
+
+    html =
+      render_component(&AnomalyCapacityComponents.anomaly_capacity_section/1,
+        overview: %{AnomalyCapacityData.empty() | capacity_rows: [row]},
+        metric_sections: sections,
+        detail: %{kind: "capacity", row: row},
+        timezone: "Etc/UTC"
+      )
+
+    assert html =~ "Hourly disk usage"
+    assert html =~ "52.0%"
+    assert html =~ "Warning at 75.00%"
+    assert html =~ "in about 8 days"
+    refute html =~ "100.00% to 100.00%"
+  end
+
+  test "shows the mount and memory without an empty forecast table or a device identifier" do
+    row = %{
+      "status" => "skipped",
+      "resource_id" => "sr:example",
+      "resource_label" => "sr:example",
+      "resource_type" => "memory",
+      "skip_reason" => "exhaustion_beyond_history_cap"
+    }
+
+    disk = %{
+      row
+      | "resource_type" => "disk",
+        "resource_label" => "sr:example / /archive",
+        "skip_reason" => "no_projected_exhaustion"
+    }
+
+    overview = %{AnomalyCapacityData.empty() | status: :ok, capacity_rows: [row, disk]}
+
+    html =
+      render_component(&AnomalyCapacityComponents.anomaly_capacity_section/1, overview: overview, timezone: "Etc/UTC")
+
+    assert html =~ "/archive"
+    assert html =~ "Too far ahead to estimate reliably"
+    assert html =~ "Current trend stays below the limit"
+    refute html =~ "sr:example"
+    refute html =~ "No projected capacity"
+  end
+
+  test "separates insufficient seasonal history from a missing evaluation" do
+    html =
+      render_component(&AnomalyCapacityComponents.seasonal_coverage/1,
+        delivery: %{
+          recorded_at: ~U[2025-03-09 12:05:00Z],
+          metadata: %{
+            "assignments" => 3,
+            "assignments_with_baselines" => 0,
+            "incompatible_assignments" => 3,
+            "series" => 0
+          }
+        },
+        coverage: [%{source: "cpu_seasonal", total: 6, insufficient: 4, last_evaluated_at: ~N[2025-03-09 12:00:00]}],
+        timezone: "Etc/UTC"
+      )
+
+    assert html =~ "0 of 3 agents"
+    assert html =~ "Upgrade the anomaly add-on"
+    assert html =~ "more history"
+    assert html =~ "6 series checked"
+    assert html =~ "4 with insufficient history"
+    assert html =~ "No recent evaluations available"
+    assert html =~ "coverage-cpu_seasonal"
+    refute html =~ "coverage-memory_seasonal"
+  end
+
+  @weekly_messages %{
+    unavailable: "Agent coverage is unavailable",
+    no_agents: "No agents run the anomaly add-on",
+    upgrade: "Upgrade the anomaly add-on",
+    failed: "Some measurements could not be loaded",
+    no_history: "No measurements qualified",
+    check_agents: "Check which agents monitor these devices",
+    refresh: "Last refresh"
+  }
+
+  defp render_weekly(metadata) do
+    delivery = if metadata, do: %{recorded_at: ~U[2025-03-09 12:05:00Z], metadata: metadata}
+
+    render_component(&AnomalyCapacityComponents.seasonal_coverage/1,
+      delivery: delivery,
+      coverage: [],
+      timezone: "Etc/UTC"
+    )
+  end
+
+  defp heartbeat(overrides) do
+    Map.merge(
+      %{
+        "assignments" => 2,
+        "assignments_with_baselines" => 0,
+        "incompatible_assignments" => 0,
+        "series" => 0,
+        "qualified_series" => 0,
+        "failed_sources" => []
+      },
+      overrides
+    )
+  end
+
+  # Each case names the operator situation and the only advice that is true for it.
+  test "weekly comparison advice matches the recorded delivery outcome" do
+    cases = [
+      {"no heartbeat yet", nil, [:unavailable]},
+      {"heartbeat without coverage counts", %{"series" => 4}, [:unavailable]},
+      {"non-integer assignment count", heartbeat(%{"assignments" => nil}), [:unavailable]},
+      {"no agents run the add-on", heartbeat(%{"assignments" => 0, "qualified_series" => 3}), [:no_agents, :refresh]},
+      {"no agents and every source failed",
+       heartbeat(%{"assignments" => 0, "failed_sources" => ["interface_if_in_octets_seasonal"]}),
+       [:no_agents, :failed, :refresh]},
+      {"valid but empty history", heartbeat(%{}), [:no_history, :refresh]},
+      {"failed source with nothing qualified", heartbeat(%{"failed_sources" => ["cpu_seasonal"]}), [:failed, :refresh]},
+      {"every agent runs an old add-on", heartbeat(%{"incompatible_assignments" => 2, "qualified_series" => 5}),
+       [:upgrade, :refresh]},
+      {"some agents run an old add-on", heartbeat(%{"incompatible_assignments" => 1, "qualified_series" => 5}),
+       [:upgrade, :check_agents, :refresh]},
+      {"qualified interfaces no agent polls", heartbeat(%{"series" => 0, "qualified_series" => 7}),
+       [:check_agents, :refresh]},
+      {"older heartbeat without a qualified count", Map.delete(heartbeat(%{"series" => 2}), "qualified_series"),
+       [:check_agents, :refresh]},
+      {"partial coverage", heartbeat(%{"assignments_with_baselines" => 1, "series" => 3, "qualified_series" => 3}),
+       [:refresh]},
+      {"full coverage", heartbeat(%{"assignments_with_baselines" => 2, "series" => 3, "qualified_series" => 3}),
+       [:refresh]}
+    ]
+
+    for {name, metadata, expected} <- cases do
+      html = render_weekly(metadata)
+
+      for {key, text} <- @weekly_messages do
+        if key in expected,
+          do: assert(html =~ text, "#{name}: expected #{key}"),
+          else: refute(html =~ text, "#{name}: unexpected #{key}")
+      end
+    end
+  end
+
+  test "weekly comparison advice never contradicts itself across delivery states" do
+    for total <- [0, 1, 3],
+        covered <- [0, 1, 3],
+        covered <= total,
+        incompatible <- [0, 1, 3],
+        incompatible + covered <= total,
+        qualified <- [0, 2],
+        failed <- [[], ["memory_seasonal"]] do
+      html =
+        render_weekly(
+          heartbeat(%{
+            "assignments" => total,
+            "assignments_with_baselines" => covered,
+            "incompatible_assignments" => incompatible,
+            "series" => min(qualified, covered),
+            "qualified_series" => qualified,
+            "failed_sources" => failed
+          })
+        )
+
+      scenario = inspect({total, covered, incompatible, qualified, failed})
+      assert html =~ @weekly_messages.refresh, scenario
+      refute html =~ @weekly_messages.unavailable, scenario
+      refute html =~ @weekly_messages.no_history and html =~ @weekly_messages.check_agents, scenario
+      refute html =~ @weekly_messages.no_history and html =~ @weekly_messages.failed, scenario
+      assert html =~ @weekly_messages.failed == (failed != []), scenario
+      assert html =~ @weekly_messages.upgrade == incompatible > 0, scenario
+      if covered > 0, do: refute(html =~ @weekly_messages.check_agents, scenario)
+    end
+  end
 
   test "renders actionable anomaly and capacity rows with operator detail" do
     anomaly = %{
@@ -108,6 +363,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
     assert capacity_html =~ "Forecasted"
     assert capacity_html =~ "Projected crossing"
     assert capacity_html =~ "Confidence"
+    assert capacity_html =~ "168 observations"
+    assert capacity_html =~ "88.10% to 93.40%"
     refute capacity_html =~ "PI coverage"
   end
 
@@ -294,6 +551,116 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
     refute html =~ "value partition:agent:cpu0"
   end
 
+  test "each recovery reading appears once with the comparison that was actually available" do
+    checks = [
+      %{"name" => "rolling", "ready" => true, "mean" => 88.0, "breached" => false},
+      %{"name" => "seasonal", "enabled" => true, "ready" => false}
+    ]
+
+    row = %{
+      "episode_uid" => "fixture",
+      "time" => "2025-04-01T11:00:00Z",
+      "status" => "cleared",
+      "metric_name" => "ifOutUcastPkts",
+      "detector" => "spike",
+      "signals" => checks,
+      "resolution_reason" => "recovered",
+      "episode_peak_value" => 720.0,
+      "sample_value" => 91.0
+    }
+
+    events =
+      for {at, sample} <- [{~N[2025-04-01 10:57:00], 85.0}, {~N[2025-04-01 11:00:00], 91.0}] do
+        %{
+          transition: "clear",
+          reason: "recovered",
+          observed_at: at,
+          evidence: %{"signals" => checks, "sample_value" => sample}
+        }
+      end
+
+    html =
+      render_component(&AnomalyCapacityComponents.anomaly_capacity_section/1,
+        overview: AnomalyCapacityData.empty(),
+        detail: %{kind: "anomaly", row: row, transitions: events},
+        timezone: "Etc/UTC"
+      )
+
+    assert html =~ "peaked at 720.00 packets/s"
+    assert length(String.split(html, "Measured 91.00 packets/s")) == 2
+    assert html =~ "Measured 85.00 packets/s"
+    assert html =~ "No reopening was recorded"
+    doc = LazyHTML.from_fragment(html)
+    assert LazyHTML.text(LazyHTML.query(doc, "details:not([open]) > summary")) =~ "Episode history"
+    assert LazyHTML.text(LazyHTML.query(doc, "details")) =~ "Measured 85.00 packets/s"
+    assert html =~ "Recent average (rolling)"
+    assert html =~ "Same hour in previous weeks (seasonal)"
+    assert html =~ "No comparison available"
+  end
+
+  test "shows suppression at recovery separately from the original trigger" do
+    evidence = %{
+      "name" => "seasonal",
+      "ready" => true,
+      "score" => 4.5,
+      "threshold" => 2.5,
+      "mean" => 800,
+      "breached" => false,
+      "reason" => "within recent burst envelope"
+    }
+
+    row = %{
+      "episode_uid" => "example-episode",
+      "status" => "cleared",
+      "state" => "cleared",
+      "metric_name" => "ifInOctets",
+      "metric_class" => "snmp",
+      "detector" => "spike",
+      "resolution_reason" => "recovered",
+      "opening_reason" => "Four elevated readings",
+      "signals" => [evidence]
+    }
+
+    detail = %{
+      kind: "anomaly",
+      row: row,
+      transitions: [
+        %{
+          transition: "open",
+          reason: "Four elevated readings",
+          observed_at: ~N[2025-01-01 03:00:00],
+          evidence: %{"signals" => [%{evidence | "breached" => true}]}
+        },
+        %{
+          transition: "clear",
+          reason: "recovered",
+          observed_at: ~N[2025-01-01 04:00:00],
+          evidence: %{"signals" => [evidence]}
+        }
+      ]
+    }
+
+    html =
+      render_component(&AnomalyCapacityComponents.anomaly_capacity_section/1,
+        overview: AnomalyCapacityData.empty(),
+        detail: detail,
+        timezone: "Etc/UTC"
+      )
+
+    assert html =~ "Four elevated readings"
+    assert html =~ "similar bursts occurred recently"
+    assert html =~ "800.00 B/s"
+    assert html =~ "4.50σ"
+    assert html |> LazyHTML.from_fragment() |> LazyHTML.query("details") |> LazyHTML.text() =~ "4.50σ"
+    refute html =~ "width: 90.909"
+    assert html =~ "2.50σ"
+    assert html =~ "Episode history"
+    assert html =~ "episode-transition-1"
+    assert html =~ "/observability/anomalies?q=in%3Aanomaly_transitions"
+    refute html =~ "returned to its expected range"
+    refute html =~ "Projected crossing"
+  end
+
   test "explains a cleared flap-merged episode without presenting the opening breach as active" do
     anomaly = %{
       "id" => "episode-cleared-1",
@@ -332,13 +699,42 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
         timezone: "Etc/UTC"
       )
 
-    assert html =~ "Resolved: ifOutUcastPkts"
+    assert html =~ "Resolved: outbound unicast packets per second"
     assert html =~ "This episode is now resolved."
-    assert html =~ "briefly cleared and reopened inside the flap window"
-    assert html =~ "Original detection trigger"
-    assert html =~ "breach confirmed after 5/5 consecutive anomalous slots"
+    assert html =~ "grouped both occurrences into one incident"
+    assert html =~ "Why it opened"
+    assert html =~ "5 readings in a row were outside the expected range."
     assert html =~ "How anomaly episode lifecycle works"
     assert html =~ "anomaly-detection#episode-lifecycle"
+  end
+
+  test "a timeout separates the last alert report from closure and never claims recovery" do
+    row = %{
+      "episode_uid" => "example-timeout",
+      "status" => "stale_closed",
+      "state" => "cleared",
+      "metric_name" => "ifInOctets",
+      "resolution_reason" => "stale",
+      "time" => "2025-05-03T11:45:00Z",
+      "window_ended_at" => "2025-05-03T13:02:00Z",
+      "sample_value" => 850,
+      "signals" => [%{"name" => "trend", "enabled" => false}]
+    }
+
+    html =
+      render_component(&AnomalyCapacityComponents.anomaly_capacity_detail_modal/1,
+        detail: %{kind: "anomaly", row: row, transitions: []},
+        timezone: "Etc/UTC"
+      )
+
+    assert html =~ "Recovery unconfirmed"
+    assert html =~ "Timed out · inbound traffic"
+    assert html =~ "Last alert report"
+    assert html =~ "Closed automatically"
+    assert html =~ ~r/id="anomaly-capacity-detail-observed-time"[^>]*datetime="2025-05-03T11:45:00Z"/
+    assert html =~ ~r/id="anomaly-capacity-detail-timeout"[^>]*datetime="2025-05-03T13:02:00Z"/
+    refute html =~ "hero-check-circle"
+    refute html =~ "No comparison available"
   end
 
   test "renders bounded percent forecast values with current headroom" do
@@ -441,7 +837,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
 
     document = LazyHTML.from_fragment(html)
 
-    assert html =~ "Metric context"
+    assert html =~ "Measurements over time"
 
     panel_selector = "#panel-anomaly-capacity-detail-memory-memory-context-0"
 
@@ -524,10 +920,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
 
     document = LazyHTML.from_fragment(html)
     modal = LazyHTML.query(document, "#anomaly-capacity-detail-modal")
-    assert LazyHTML.text(modal) =~ "hourly mean 8.25%"
+    assert LazyHTML.text(modal) =~ "hourly average of 8.25%"
     assert LazyHTML.text(modal) =~ "host01.example.com"
     assert LazyHTML.text(modal) =~ "Evaluated"
-    assert LazyHTML.text(modal) =~ "above or below"
+    assert LazyHTML.text(modal) =~ "this hour in previous weeks"
 
     for {id, timestamp} <- [
           {"observed-time", "2026-01-08T10:20:00Z"},
@@ -639,7 +1035,28 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
              "data-overlay-label"
            ) == ["Drift episode"]
 
-    assert html =~ "shaded band is the drift episode"
+    assert html =~ "Shading marks the time the change lasted"
+
+    legacy =
+      Map.merge(anomaly, %{
+        "episode_uid" => "sample",
+        "status" => "open",
+        "last_transition" => "update",
+        "detector" => "drift"
+      })
+
+    legacy_html =
+      render_component(&AnomalyCapacityComponents.anomaly_capacity_section/1,
+        overview: overview,
+        detail: %{kind: "anomaly", row: legacy, transitions: []},
+        metric_sections: metric_sections,
+        timezone: "Etc/UTC"
+      )
+
+    assert legacy_html =~ "No alert history is available"
+    assert legacy_html =~ ~s(data-marker-label="Last alert update")
+    refute legacy_html =~ "View reports"
+    refute legacy_html =~ "timeseries-reference-line"
   end
 
   # The add-on reports the sustained level it measured, in metric units. The
@@ -817,7 +1234,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
              "data-overlay-label"
            ) == ["Drift episode"]
 
-    assert html =~ "shaded band is the drift episode"
+    assert html =~ "Shading marks the time the change lasted"
   end
 
   test "renders an explicit note when the detail marker is outside the metric context window" do
@@ -948,6 +1365,24 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
     refute html =~ "Recent Anomaly Findings"
     refute html =~ "Capacity Runway"
     refute html =~ "Open findings"
+  end
+
+  test "same-device refresh keeps the current finding and controls visible" do
+    row = confirmed_finding("Inbound traffic changed", "Medium", "2025-03-04T10:00:00Z")
+    overview = %{AnomalyCapacityData.empty() | anomaly_rows: [row], anomaly_query: "in:events"}
+
+    html =
+      render_component(&AnomalyCapacityComponents.anomaly_capacity_section/1,
+        loading: true,
+        load_mode: :refresh,
+        overview: overview,
+        timezone: "Etc/UTC"
+      )
+
+    assert html =~ "Inbound traffic changed"
+    assert html =~ "Open findings"
+    assert html =~ "Capacity Runway"
+    refute html =~ "anomaly-capacity-skeleton"
   end
 
   test "renders loaded content and hides skeleton when loading is false" do

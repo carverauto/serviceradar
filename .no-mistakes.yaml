@@ -4,11 +4,8 @@
 # at an operator gate. Author commits are not checked. Renaming a migration
 # is never mechanical: a version a database has recorded must not change,
 # and a new one must be coordinated across in-flight PRs (#5287).
-# helm/serviceradar/values.yaml carries core.migrations.expectedVersion,
-# which must move with the migration it names, by hand.
 protected_paths:
   - "elixir/serviceradar_core/priv/repo/migrations/**"
-  - "helm/serviceradar/values.yaml"
 commands:
   # Run worktrees start with tracked files only, so the gitignored Bazel rc
   # files that carry the BuildBuddy key and remote-execution settings are
@@ -27,7 +24,14 @@ commands:
   # Format Elixir on the remote executors before the gate commits its own
   # fixes, so an agent fix can never introduce a Styler diff. Mix and Hex come
   # from Bazel; nothing depends on a local deps/ directory.
-  format: bazel run --config=remote //build/elixir_quality:format
+  # It runs before every push, and Bazel refreshes MODULE.bazel.lock, which the
+  # push step then commits. That one file made docs-only PRs run all of CI, so a
+  # docs-only change is not formatted and drops a refreshed lock file.
+  format: >-
+    if python3 build/ci/detect_docs_only.py --check --base-branch staging;
+    then git checkout HEAD -- MODULE.bazel.lock;
+    else bazel run --config=remote //build/elixir_quality:format;
+    fi
 # The document step also runs the lint pass. Its agent once spent 35 minutes
 # running `mix deps.get` and a cold compile of serviceradar_core's dependency
 # tree on the operator's machine to re-check a two-line format change, because
@@ -155,9 +159,8 @@ gates:
   # Test-routing contracts that otherwise fail only in BazelCI: every new
   # serviceradar_core test file needs a row in INTEGRATION_SOURCE_DISPOSITIONS.tsv,
   # and DB-backed ones must also appear in build/integration_test_dispositions.bzl.
-  # The web-ng contracts and the chart's expectedVersion test are the same kind
-  # of check: a hand-kept list or value that a new test file or migration must
-  # move with. Each cost a BazelCI fix round when it ran only there.
+  # The web-ng contracts are the same kind of check: a hand-kept list that a new
+  # test file must move with. Each cost a BazelCI fix round when it ran only there.
   - name: test-registration
     after: lint
     command: >-
@@ -166,7 +169,6 @@ gates:
       //build/contracts:ci_heavy_gate_contract_test
       //build/contracts:web_ng_db_runner_contract_test
       //build/contracts:web_ng_test_lane_routing_contract_test
-      //helm/serviceradar:migrations_expected_version_test
   # Same checks as CI's "Elixir Quality (<project>)" jobs: mix format
   # --check-formatted and mix credo --strict for every linted Elixir project,
   # hermetic on RBE. A failure parks the run for a decision before push.

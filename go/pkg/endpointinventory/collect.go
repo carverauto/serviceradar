@@ -59,6 +59,7 @@ const (
 	metadataReasonServerReconcileFloor = "server_reconcile_floor"
 	redactionStateCollected            = "collected_when_available"
 	redactionStateOmitted              = "omitted"
+	redactionStateUserNamesMasked      = "user_names_masked"
 )
 
 var (
@@ -90,7 +91,7 @@ func (r *Runner) Run(ctx context.Context) (*ScanPayload, error) {
 	ctx, cancel := context.WithTimeout(ctx, ScanTimeout(r.cfg))
 	defer cancel()
 
-	osInfo, _ := ReadOSRelease(r.cfg.OSReleasePath)
+	osInfo := readOSInfo(r.cfg)
 	sourceMTimes := CollectSourceMTimes(r.cfg)
 	cache, err := ReadCacheManifest(r.cfg)
 	if err != nil {
@@ -264,6 +265,7 @@ func (r *Runner) collectPackages(ctx context.Context) ([]Package, []SourceSummar
 			collected []Package
 			err       error
 			path      string
+			reason    string
 			truncated bool
 		)
 
@@ -276,6 +278,24 @@ func (r *Runner) collectPackages(ctx context.Context) ([]Package, []SourceSummar
 			collected, err = CollectAPKPackages(r.cfg.APKInstalledPath)
 		case PackageSourceRPM:
 			collected, path, truncated, err = CollectRPMPackages(ctx, r.cfg.RPMPath, r.cfg.MaxOutputBytes)
+		case PackageSourceWindows:
+			collected, err = collectWindowsPackages()
+		case PackageSourceMacOS:
+			path = macOSVersionPath
+			collected, err = collectMacOSPackages(r.cfg.root)
+		case PackageSourceHomebrew:
+			unreadable := 0
+			collected, unreadable, path, err = collectHomebrewPackages(r.cfg.root, r.cfg.CollectPaths)
+			if unreadable > 0 {
+				reason = fmt.Sprintf("%d formulas could not be read", unreadable)
+			}
+		case PackageSourceApplications:
+			unreadable := 0
+			path = "/" + applicationsDirName
+			collected, unreadable, err = collectApplications(ctx, r.cfg.root, r.cfg.CollectPaths)
+			if unreadable > 0 {
+				reason = fmt.Sprintf("%d applications or folders could not be read", unreadable)
+			}
 		default:
 			err = fmt.Errorf("%w: %s", ErrUnsupportedSource, source)
 		}
@@ -287,6 +307,7 @@ func (r *Runner) collectPackages(ctx context.Context) ([]Package, []SourceSummar
 			State:          "scanned",
 			PackageCount:   len(collected),
 			Path:           path,
+			Reason:         reason,
 			Detected:       sourceDetected(source, path, err),
 			DurationMillis: time.Since(started).Milliseconds(),
 			Truncated:      truncated,

@@ -16,6 +16,7 @@ defmodule ServiceRadar.Camera.RelayOwnership do
   alias ServiceRadar.Camera.ConsumerLease
   alias ServiceRadar.Camera.IngestOwnership
   alias ServiceRadar.Camera.RelaySession
+  alias ServiceRadar.Camera.Source
 
   require Ash.Query
 
@@ -26,7 +27,8 @@ defmodule ServiceRadar.Camera.RelayOwnership do
       source.id,
       profile_id,
       fn owner ->
-        with {:ok, sessions} <- live_sessions(owner, opts),
+        with :ok <- lock_unretired_source(source.id, opts),
+             {:ok, sessions} <- live_sessions(owner, opts),
              {:ok, selected} <- select_relay(owner, sessions),
              :ok <-
                assignment_matches(selected, source.assigned_agent_id, source.assigned_gateway_id) do
@@ -35,6 +37,22 @@ defmodule ServiceRadar.Camera.RelayOwnership do
       end,
       opts
     )
+  end
+
+  # Holds the source row until the reservation commits, so a retirement either
+  # commits first and is seen here, or waits and its relay sweep then finds the
+  # reserved session.
+  defp lock_unretired_source(source_id, opts) do
+    Source
+    |> Ash.Query.filter(id == ^source_id)
+    |> Ash.Query.lock("FOR SHARE")
+    |> Ash.read_one(opts)
+    |> case do
+      {:ok, %Source{retired_at: nil}} -> :ok
+      {:ok, %Source{}} -> {:error, :camera_retired}
+      {:ok, nil} -> {:error, :not_found}
+      {:error, _} = error -> error
+    end
   end
 
   def with_session(session_id, fun, opts) when is_function(fun, 2) do

@@ -163,7 +163,7 @@ func TestScanActivityReportsEffectiveSkipUnion(t *testing.T) {
 			Name:   "os/dpkg",
 			Status: &plugin.ScanStatus{Status: plugin.ScanStatusSucceeded},
 		}},
-	})
+	}, hostKernels{}, nil, applicationScan{})
 	activity, ok := payload.Metadata[metadataScannerActivityKey].(addon.ScannerScanActivity)
 	if !ok {
 		t.Fatalf("missing scanner activity: %#v", payload.Metadata)

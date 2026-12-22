@@ -29,6 +29,27 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
     end
   end
 
+  test "trigger lookup fields build as exact matches, never wildcard scans" do
+    for {entity, field} <- [
+          {"events", "episode_uid"},
+          {"events", "source_event_id"},
+          {"alerts", "event_id"}
+        ] do
+      assert Catalog.default_filter_op(entity, field) == "equals"
+
+      for {op, prefix} <- [{"contains", ""}, {"equals", ""}, {"not_contains", "!"}] do
+        state =
+          entity
+          |> Builder.default_state(25)
+          |> Map.put("filters", [%{"field" => field, "op" => op, "value" => "invented-id"}])
+
+        built = Builder.build(state)
+        assert built =~ "#{prefix}#{field}:invented-id"
+        refute built =~ "%invented-id%"
+      end
+    end
+  end
+
   test "parse supports quoted filter values with spaces" do
     query = ~s|in:devices type:"Access Point" sort:last_seen:desc limit:20|
 
@@ -498,16 +519,13 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
     assert rebuilt =~ "limit:20"
   end
 
-  @new_entity_alias_families [
-    {"vulnerability_advisories", "Vulnerability Advisories",
-     ~w(vulnerability_advisories vulnerability_advisory advisories cves)},
-    {"advisory_coordinates", "Advisory Coordinates", ~w(advisory_coordinates advisory_cpes cpe_coordinates)},
+  @assessment_alias_families [
     {"endpoint_vulnerability_assessments", "Vulnerability Assessments",
-     ~w(endpoint_vulnerability_assessments endpoint_vulnerability_assessment package_vulnerabilities endpoint_vulnerability_matches vulnerability_matches cve_matches advisory_matches)}
+     ~w(endpoint_vulnerability_assessments endpoint_vulnerability_assessment package_vulnerabilities vulnerability_matches cve_matches advisory_matches)}
   ]
 
-  test "every advisory entity alias parses and rebuilds with its canonical catalog entry" do
-    for {canonical_id, label, aliases} <- @new_entity_alias_families,
+  test "every assessment entity alias parses and rebuilds with its canonical catalog entry" do
+    for {canonical_id, label, aliases} <- @assessment_alias_families,
         alias_name <- aliases do
       assert %{id: ^canonical_id, label: ^label, default_sort_field: ""} =
                Catalog.entity(alias_name)
@@ -523,8 +541,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
     end
   end
 
-  test "advisory entities leave their compound engine ordering implicit" do
-    for {entity, _label, _aliases} <- @new_entity_alias_families do
+  test "assessment entities leave their compound engine ordering implicit" do
+    for {entity, _label, _aliases} <- @assessment_alias_families do
       state = Builder.default_state(entity, 25)
 
       assert state["sort_field"] == "", entity
@@ -546,7 +564,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
     package_ref = "62508706-cf2f-4ca5-8446-b18b2b96e3a5"
 
     query =
-      "in:endpoint_vulnerability_matches package_name:%curl% assessment:confirmed " <>
+      "in:vulnerability_matches package_name:%curl% assessment:confirmed " <>
         "endpoint_package_ref:#{package_ref} limit:25"
 
     assert {:ok, parsed} = Builder.parse(query)
@@ -574,25 +592,8 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
     refute rebuilt =~ "%#{package_ref}%"
   end
 
-  test "advisory filters default text to contains and structured values to exact matching" do
+  test "assessment filters default text to contains and structured values to exact matching" do
     package_ref = "62508706-cf2f-4ca5-8446-b18b2b96e3a5"
-
-    for {entity, field} <- [
-          {"vulnerability_advisories", "title"},
-          {"vulnerability_advisories", "description"},
-          {"advisory_coordinates", "cpe_vendor"},
-          {"advisory_coordinates", "cpe_version"}
-        ] do
-      assert Catalog.default_filter_op(entity, field) == "contains", "#{entity}.#{field}"
-    end
-
-    for {entity, field} <- [
-          {"vulnerability_advisories", "severity"},
-          {"advisory_coordinates", "coordinate_type"},
-          {"advisory_coordinates", "cpe_part"}
-        ] do
-      assert Catalog.default_filter_op(entity, field) == "equals", "#{entity}.#{field}"
-    end
 
     for field <-
           ~w(name package_name version package_version installed_version source_package source_version binary_package fixed_version purl package_purl purl_canonical) do
@@ -602,7 +603,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
     end
 
     for field <-
-          ~w(assessment disposition package_namespace namespace package_release release distro device_uid device_id agent_id advisory_ref package_id endpoint_package_ref inventory_package_ref scan_ref) do
+          ~w(assessment disposition package_namespace namespace package_release release distro device_uid device_id agent_id package_id endpoint_package_ref inventory_package_ref scan_ref) do
       assert Catalog.default_filter_op("endpoint_vulnerability_assessments", field) == "equals",
              field
     end
@@ -624,52 +625,45 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
     refute query =~ "%#{package_ref}%"
   end
 
-  test "advisory UUID filters cannot rebuild wildcard operators" do
+  test "assessment UUID filters cannot rebuild wildcard operators" do
     package_ref = "62508706-cf2f-4ca5-8446-b18b2b96e3a5"
 
-    uuid_fields_by_entity = [
-      {"vulnerability_advisories", ~w(id)},
-      {"advisory_coordinates", ~w(id advisory_ref)},
-      {"endpoint_vulnerability_assessments",
-       ~w(id advisory_ref package_id endpoint_package_ref inventory_package_ref scan_ref)}
-    ]
+    uuid_fields = ~w(id package_id endpoint_package_ref inventory_package_ref scan_ref)
 
-    for {entity, uuid_fields} <- uuid_fields_by_entity do
-      query =
-        Builder.build(%{
-          "entity" => entity,
-          "filters" =>
-            Enum.map(uuid_fields, fn field ->
-              %{"field" => field, "op" => "contains", "value" => package_ref}
-            end)
-        })
+    query =
+      Builder.build(%{
+        "entity" => "endpoint_vulnerability_assessments",
+        "filters" =>
+          Enum.map(uuid_fields, fn field ->
+            %{"field" => field, "op" => "contains", "value" => package_ref}
+          end)
+      })
 
-      for field <- uuid_fields do
-        assert query =~ "#{field}:#{package_ref}", field
-      end
-
-      refute query =~ "%#{package_ref}%", entity
+    for field <- uuid_fields do
+      assert query =~ "#{field}:#{package_ref}", field
     end
+
+    refute query =~ "%#{package_ref}%"
 
     negative_query =
       Builder.build(%{
         "entity" => "endpoint_vulnerability_assessments",
         "filters" => [
-          %{"field" => "advisory_ref", "op" => "not_contains", "value" => package_ref}
+          %{"field" => "scan_ref", "op" => "not_contains", "value" => package_ref}
         ]
       })
 
-    assert negative_query =~ "!advisory_ref:#{package_ref}"
+    assert negative_query =~ "!scan_ref:#{package_ref}"
     refute negative_query =~ "%#{package_ref}%"
 
     assert {:ok, parsed} =
-             Builder.parse("in:endpoint_vulnerability_matches advisory_ref:%#{package_ref}% limit:25")
+             Builder.parse("in:vulnerability_matches scan_ref:%#{package_ref}% limit:25")
 
-    assert [%{"field" => "advisory_ref", "op" => "equals", "value" => ^package_ref}] =
+    assert [%{"field" => "scan_ref", "op" => "equals", "value" => ^package_ref}] =
              parsed["filters"]
 
     parsed_query = Builder.build(parsed)
-    assert parsed_query =~ "advisory_ref:#{package_ref}"
+    assert parsed_query =~ "scan_ref:#{package_ref}"
     refute parsed_query =~ "%#{package_ref}%"
   end
 
@@ -684,7 +678,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
     assert Catalog.default_filter_op(entity, "authority_as_of") == "equals"
 
     query =
-      "in:endpoint_vulnerability_matches authority_generation:>=7 " <>
+      "in:vulnerability_matches authority_generation:>=7 " <>
         "authority_as_of:<2026-09-02T12:30:00Z limit:25"
 
     assert {:ok, parsed} = Builder.parse(query)
@@ -709,23 +703,11 @@ defmodule ServiceRadarWebNGWeb.SRQL.BuilderTest do
     assert "authority_as_of" in structured["entities"]["endpoint_vulnerability_assessments"]["fields"]["timestamp"]
   end
 
-  test "advisory catalogs expose every filter field supported by their Rust queries" do
-    advisories = Catalog.entity("vulnerability_advisories")
-
-    for field <- ~w(id description cpe_version) do
-      assert field in advisories.filter_fields, field
-    end
-
-    coordinates = Catalog.entity("advisory_coordinates")
-
-    for field <- ~w(id cpes cvss_score) do
-      assert field in coordinates.filter_fields, field
-    end
-
+  test "the assessment catalog exposes every filter field supported by its Rust query" do
     assessments = Catalog.entity("endpoint_vulnerability_assessments")
 
     for field <-
-          ~w(id advisory_ref inventory_package_ref scan_ref namespace release distro name package_version version purl purl_canonical cpes) do
+          ~w(id inventory_package_ref scan_ref namespace release distro name package_version version purl purl_canonical) do
       assert field in assessments.filter_fields, field
     end
   end

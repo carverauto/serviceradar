@@ -9,6 +9,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneRuntimeAuth do
 
   Media, storage entitlement, and media-worker routes each require a domain-separated
   installed credential and an exact deployment reference and purpose generation.
+  The read-grant route also accepts the integrity credential. Its generation header
+  excludes every other purpose's generation header.
   """
 
   @behaviour Plug
@@ -22,6 +24,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneRuntimeAuth do
   @media_generation_header "x-serviceradar-media-generation"
   @entitlement_generation_header "x-serviceradar-entitlement-generation"
   @media_worker_generation_header "x-serviceradar-media-worker-generation"
+  @integrity_generation_header "x-serviceradar-integrity-generation"
 
   @impl Plug
   def init(opts), do: opts
@@ -32,7 +35,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneRuntimeAuth do
     # the same purpose for encoded and literal spellings of a route.
     path = Enum.map(conn.path_info, &URI.decode/1)
 
-    with ["Bearer " <> presented_token] <- get_req_header(conn, @authorization_header),
+    with true <- exclusive_integrity_generation?(conn),
+         ["Bearer " <> presented_token] <- get_req_header(conn, @authorization_header),
          {:ok, private_key, installation} <- authenticate(conn, path, presented_token) do
       put_private(conn, private_key, installation)
     else
@@ -51,15 +55,15 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneRuntimeAuth do
     end
   end
 
-  defp authenticate(conn, ["v1", "media", "workers" | _rest], token) do
-    with [reference] <- get_req_header(conn, @deployment_header),
-         [generation] <- get_req_header(conn, @media_worker_generation_header),
-         {:ok, installation} <-
-           ControlPlaneRuntimeAccess.authenticate(:media_worker, token, {reference, generation}) do
-      {:ok, :control_plane_media_worker_installation, installation}
-    else
-      _invalid_installation -> :error
+  defp authenticate(conn, ["v1", "media", "workers", "read-grants"], token) do
+    case get_req_header(conn, @integrity_generation_header) do
+      [] -> authenticate_worker(conn, :media_worker, @media_worker_generation_header, token)
+      _present -> authenticate_worker(conn, :integrity, @integrity_generation_header, token)
     end
+  end
+
+  defp authenticate(conn, ["v1", "media", "workers" | _rest], token) do
+    authenticate_worker(conn, :media_worker, @media_worker_generation_header, token)
   end
 
   defp authenticate(conn, ["v1", scope | _rest], token) when scope == "media" or scope == "archive-bindings" do
@@ -78,6 +82,24 @@ defmodule ServiceRadarWebNGWeb.Plugs.ControlPlaneRuntimeAuth do
       {:ok, installation} -> {:ok, :control_plane_media_installation, installation}
       :error -> :error
     end
+  end
+
+  defp authenticate_worker(conn, purpose, generation_header, token) do
+    with [reference] <- get_req_header(conn, @deployment_header),
+         [generation] <- get_req_header(conn, generation_header),
+         {:ok, installation} <- ControlPlaneRuntimeAccess.authenticate(purpose, token, {reference, generation}) do
+      {:ok, :control_plane_media_worker_installation, installation}
+    else
+      _invalid_installation -> :error
+    end
+  end
+
+  defp exclusive_integrity_generation?(conn) do
+    get_req_header(conn, @integrity_generation_header) == [] or
+      Enum.all?(
+        [@media_generation_header, @entitlement_generation_header, @media_worker_generation_header],
+        &(get_req_header(conn, &1) == [])
+      )
   end
 
   defp reject(conn) do

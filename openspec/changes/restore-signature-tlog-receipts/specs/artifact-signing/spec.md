@@ -203,6 +203,38 @@ It SHALL alert on every matching entry that is not explained. An entry is pendin
 - **WHEN** the monitor runs
 - **THEN** the blindness canary SHALL NOT raise an alert for that line
 
+### Requirement: Signing ledgers from other repositories
+The transparency-log monitor SHALL also treat as release-key signing runs the runs of signing workflows in other repositories, possibly private, that are listed in the `SIGNING_LEDGER_EXTRA_SOURCES` or `SIGNING_LEDGER_ADDITIONAL_SOURCES` repository secrets as `owner/repo:workflow.yml@branch` entries, one per line, each naming a repository other than this one, and SHALL read them only with the token in the `SIGNING_LEDGER_READ_TOKEN` repository secret, which SHALL be sent to no other repository and to no redirect target. Such a source's runs SHALL be judged with the same pending, explanation, retention and blindness-canary rules as this repository's own signing runs, and a run SHALL explain an entry only when its head branch is the configured branch, its head repository is the configured repository (compared case-insensitively), and its event is neither `pull_request` nor `pull_request_target`; and only through ledger lines whose recorded workflow ref is the configured workflow on `refs/heads/<branch>`, which SHALL also be the only lines of such a source the blindness canary checks. A run of such a source still in progress SHALL keep an entry pending only when it meets the same branch, head repository and event conditions. Because a run's head branch can name a tag of the same name, each such source repository SHALL forbid creating a tag named like its configured branch. The monitor's logs, issues, Discord posts and checkpoint artifact SHALL NOT contain such a source's repository name, workflow name, run URLs, run IDs or ledger subjects; they SHALL refer to it only as `external source #N`, its position across both lists with the additional entries last. A duplicate within or across lists, a malformed entry, an entry naming this repository, a non-empty secret with no entry, a configured source without a token, or a token that cannot read a source SHALL fail the monitor run and alert, without echoing the entry. A configured branch the source does not use SHALL NOT be checked against the repository's branches, which the token cannot read; such a source's signatures SHALL then be reported as unexplained, and no misconfiguration SHALL cause an entry to be treated as explained.
+
+#### Scenario: Entry explained by an external source's ledger
+- **GIVEN** a release-key entry whose payload hash is in the ledger of an ended push run of a configured external source on its configured branch
+- **WHEN** the monitor runs
+- **THEN** the entry SHALL be explained
+- **AND** no output SHALL name the external repository
+
+#### Scenario: Pull request run in an external source
+- **GIVEN** a release-key entry whose payload hash is only in the ledger of a `pull_request` run, or a run from another head repository, whose head branch has the configured name
+- **WHEN** the monitor runs
+- **THEN** that run SHALL NOT explain the entry
+
+#### Scenario: Tag run named like the configured branch
+- **GIVEN** a release-key entry whose payload hash is only in the ledger of an ended run of a configured external source whose head branch has the configured name but whose recorded workflow ref is `refs/tags/<branch>`
+- **WHEN** the monitor runs
+- **THEN** that run SHALL NOT explain the entry
+
+#### Scenario: Misnamed external branch
+- **GIVEN** either source list names a branch other than the one the source's signing runs use
+- **AND** a release-key entry whose payload hash is in the ledger of an ended run of that source on its real branch
+- **WHEN** the monitor runs
+- **THEN** the entry SHALL be reported as unexplained
+
+#### Scenario: External source cannot be read
+- **GIVEN** at least one external source is listed
+- **AND** `SIGNING_LEDGER_READ_TOKEN` is missing, rejected, or cannot read a listed source
+- **WHEN** the monitor runs
+- **THEN** the run SHALL fail and alert
+- **AND** SHALL NOT write a checkpoint
+
 ### Requirement: Signer and verifier Cosign versions move together
 The Cosign version installed by the release signer and the Cosign version shipped in the web-ng image SHALL be the same release, and that release SHALL include the fixes for GHSA-whqx-f9j3-ch6m and GHSA-fx35-mq7g-6g98.
 

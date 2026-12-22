@@ -122,6 +122,8 @@ pub fn starrocks_add_column(statement: &str) -> Option<(String, String)> {
 
 /// Async materialized views the StarRocks dialect reads; refreshed synchronously after seeding.
 pub const STARROCKS_MATERIALIZED_VIEWS: &[&str] = &[
+    "timeseries_metrics_interface_hourly",
+    "timeseries_metrics_disk_hourly",
     "timeseries_metrics_hourly",
     "ocsf_network_activity_hourly",
     "events_hourly",
@@ -468,6 +470,37 @@ pub const CNPG_TIMESCALE_DDL: &[&str] = &[
      create_default_indexes => false, if_not_exists => true)",
     "SELECT create_hypertable('platform.logs', 'timestamp', if_not_exists => true)",
     "SELECT create_hypertable('platform.otel_traces', 'timestamp', if_not_exists => true)",
+    // 20260619090000_rebuild_interface_hourly_with_partition.exs
+    "CREATE MATERIALIZED VIEW platform.timeseries_metrics_interface_hourly
+    WITH (timescaledb.continuous) AS
+    SELECT
+      time_bucket('1 hour', timestamp) AS bucket,
+      partition,
+      device_id,
+      target_device_ip,
+      if_index,
+      metric_type,
+      metric_name,
+      series_key,
+      AVG(value)::float8 AS avg_value,
+      MIN(value)::float8 AS min_value,
+      MAX(value)::float8 AS max_value,
+      GREATEST(MAX(value) - MIN(value), 0)::float8 AS delta_value,
+      EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp)))::float8 AS duration_seconds,
+      CASE
+        WHEN MAX(timestamp) > MIN(timestamp) AND MAX(value) >= MIN(value)
+        THEN ((MAX(value) - MIN(value)) / EXTRACT(EPOCH FROM (MAX(timestamp) - MIN(timestamp))))::float8
+        ELSE NULL
+      END AS avg_rate_per_second,
+      COUNT(*)::bigint AS sample_count
+    FROM platform.timeseries_metrics
+    WHERE if_index IS NOT NULL
+      AND COALESCE(metadata->>'kind', metadata->>'metric_type') IN ('sum', 'counter')
+      AND metadata->>'temporality' = 'cumulative'
+      AND LOWER(COALESCE(metadata->>'is_monotonic', 'false')) IN ('true', '1')
+      AND metadata ? 'raw_value'
+    GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
+    WITH NO DATA",
     "CREATE MATERIALIZED VIEW platform.timeseries_metrics_disk_hourly
      WITH (timescaledb.continuous) AS
      SELECT
@@ -560,6 +593,7 @@ pub const CNPG_TIMESCALE_DDL: &[&str] = &[
 /// until refreshed, and the CNPG dialect reads closed buckets only from them.
 pub const CNPG_CONTINUOUS_AGGREGATES: &[&str] = &[
     "platform.timeseries_metrics_hourly",
+    "platform.timeseries_metrics_interface_hourly",
     "platform.timeseries_metrics_disk_hourly",
     "platform.logs_severity_stats_5m",
     "platform.traces_stats_5m",

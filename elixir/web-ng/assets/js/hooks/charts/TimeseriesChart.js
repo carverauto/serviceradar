@@ -88,13 +88,30 @@ export default {
         case "hz":
           return formatHz(value)
         case "count_per_sec":
+        case "errors_per_sec":
           return formatCountPerSec(value)
         default:
           return value.toFixed(2)
       }
     }
 
+    const showMarker = (e) => {
+      const marker = e.target?.dataset
+      if (!marker?.markerLabel) return false
+      const time = marker.markerTime ? dashboardUserTimeHtml(marker.markerTime, {timeZone: timezone, style: "tooltip"}) : ""
+      const outside = marker.markerPosition === "before_window" || marker.markerPosition === "after_window"
+      tooltip.innerHTML = escapeHtml(marker.markerLabel) + (outside ? " (outside chart)" : "") + (time ? "<br>" + time : "")
+      tooltip.classList.remove("hidden")
+      hoverLine.classList.add("hidden")
+      const rect = svg.getBoundingClientRect()
+      const x = e.target.getBoundingClientRect().left - rect.left
+      tooltip.style.left = Math.max(0, Math.min(rect.width - tooltip.offsetWidth, x - tooltip.offsetWidth / 2)) + "px"
+      tooltip.style.top = -tooltip.offsetHeight + "px"
+      return true
+    }
+
     const showTooltip = (e) => {
+      if (showMarker(e)) return
       const rect = svg.getBoundingClientRect()
       const geometry = plotGeometryFromDataset(el, svg, rect)
       const position = hoverPosition(e.clientX, rect, geometry)
@@ -136,11 +153,17 @@ export default {
 
     svgContainer.addEventListener("mousemove", showTooltip)
     svgContainer.addEventListener("mouseleave", hideTooltip)
+    svgContainer.addEventListener("focusin", showMarker)
+    svgContainer.addEventListener("focusout", hideTooltip)
+    svgContainer.addEventListener("click", showMarker)
 
     // Store cleanup function
     this.cleanup = () => {
       svgContainer.removeEventListener("mousemove", showTooltip)
       svgContainer.removeEventListener("mouseleave", hideTooltip)
+      svgContainer.removeEventListener("focusin", showMarker)
+      svgContainer.removeEventListener("focusout", hideTooltip)
+      svgContainer.removeEventListener("click", showMarker)
     }
   },
   destroyed() {

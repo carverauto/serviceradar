@@ -21,6 +21,12 @@ defmodule ServiceRadar.Inventory.ExposurePublicationPrepareWorker do
   @outbox_limit 10_000
 
   @impl Oban.Worker
+  def new(args, opts) do
+    queue = ServiceRadar.Inventory.ExposureRecoveryWorker.queue(:exposure_preparation)
+    super(args, Keyword.put(opts, :queue, queue))
+  end
+
+  @impl Oban.Worker
   def perform(%Oban.Job{id: id}) when is_integer(id) do
     case Repo.transaction(fn -> prepare_page(id) end) do
       {:ok, result} -> result

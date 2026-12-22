@@ -201,7 +201,7 @@ The system SHALL authorize authored dashboard view, edit, delete, sharing, and r
 - **AND** the dashboard SHALL NOT appear in that user's dashboard library.
 
 #### Scenario: Shared dashboard is visible through grants
-- **GIVEN** a dashboard has a user or user-group access grant
+- **GIVEN** a dashboard that is not private has a user or user-group access grant
 - **WHEN** a granted user opens the dashboard URL
 - **THEN** the system SHALL render the dashboard according to the grant access level.
 

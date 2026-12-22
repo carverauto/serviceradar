@@ -245,6 +245,40 @@ defmodule ServiceRadarWebNG.Observability.SignalDisplayTest do
     assert summary.message == "tns1:Device/IO/VirtualInput"
   end
 
+  test "resolves AXIS MQTT events through the axis-camera 0.2.0 display contract" do
+    event = %{
+      "message" => "AXIS event: tns1:VideoSource/Motion",
+      "severity" => "Low",
+      "log_provider" => "axis-camera",
+      "log_name" => "mqtt_events",
+      "metadata" => %{
+        "mqtt_subject" => "mqtt.events.axis.site-alpha.02005E100011.motion",
+        "service_radar" => %{
+          "source_type" => "axis-camera",
+          "ingest_transport" => "nats_mqtt"
+        }
+      },
+      "unmapped" => %{
+        "axis_mqtt_payload" => %{
+          "topic" => "tns1:VideoSource/Motion",
+          "serial" => "02005E100011"
+        },
+        "notification" => %{
+          "topic" => "tns1:VideoSource/Motion",
+          "source" => %{"VideoSource" => "1"}
+        }
+      }
+    }
+
+    assert {:ok, _contract, :built_in} = SignalDisplay.resolve_contract_with_source(event)
+    assert {:ok, widgets} = SignalDisplay.render_record(event)
+    facts = Enum.find(widgets, &(&1.type == :facts))
+    assert Enum.any?(facts.fields, &(&1.label == "MQTT Topic" and &1.value == "tns1:VideoSource/Motion"))
+    assert Enum.any?(facts.fields, &(&1.label == "MQTT Subject" and &1.value =~ "site-alpha"))
+    json_section = Enum.find(widgets, &(&1.type == :json_section))
+    assert Enum.any?(json_section.sections, &(&1.path == "unmapped.axis_mqtt_payload"))
+  end
+
   test "falls back when contract is missing" do
     event = put_in(@event, ["metadata", "service_radar", "signal_schema", "schema_id"], "missing")
     assert :error = SignalDisplay.render_record(event)

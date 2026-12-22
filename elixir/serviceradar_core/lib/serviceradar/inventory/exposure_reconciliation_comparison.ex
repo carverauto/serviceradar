@@ -4,6 +4,7 @@ defmodule ServiceRadar.Inventory.ExposureReconciliationComparison do
   alias ServiceRadar.EventWriter.Processors.ExposureDimensions
   alias ServiceRadar.EventWriter.Processors.ExposureTransitions
   alias ServiceRadar.Inventory.ExposureReconciliationDigest, as: Digest
+  alias ServiceRadar.Inventory.ExposureRecoveryWorker
   alias ServiceRadar.Inventory.ExposureSnapshotWorker, as: Publisher
 
   @timeout 60_000
@@ -39,6 +40,10 @@ defmodule ServiceRadar.Inventory.ExposureReconciliationComparison do
                   "warehouse" => Digest.export(stored),
                   "snapshot" => snapshot,
                   "started_at" => NaiveDateTime.to_iso8601(started_at),
+                  "recovery_version" =>
+                    if(source == stored and ExposureRecoveryWorker.isolated?(),
+                      do: ExposureRecoveryWorker.version(reader, ordinal)
+                    ),
                   "matches" => source == stored
                 }}
              end

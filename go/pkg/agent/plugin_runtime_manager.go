@@ -138,6 +138,7 @@ func NewPluginManager(ctx context.Context, cfg PluginManagerConfig) *PluginManag
 		results:                       make(chan PluginResult, 1024),
 		conditions:                    newPluginConditionDebouncer(time.Now),
 		runOverrides:                  newRunOverrideStore(),
+		cameraSnapshots:               newCameraSnapshotGate(),
 		states:                        make(map[string]*assignmentState),
 		stateNow:                      time.Now,
 	}

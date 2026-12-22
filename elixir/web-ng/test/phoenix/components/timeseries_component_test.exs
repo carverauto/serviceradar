@@ -103,6 +103,28 @@ defmodule ServiceRadarWebNGWeb.Components.TimeseriesComponentTest do
            ]
   end
 
+  test "a busy chart keeps all markers behind one collapsed summary" do
+    start = ~U[2025-04-01 00:00:00Z]
+    points = for i <- 0..12, do: {DateTime.shift(start, minute: i), i * 1.0}
+
+    annotations = for {dt, _} <- points, do: %{dt: dt, label: "Unusual activity", severity: "warning"}
+
+    html =
+      render_component(Timeseries, %{
+        id: "busy-chart",
+        title: "Activity",
+        panel_assigns: %{chart_mode: :single, rate_mode: :none, annotations: annotations},
+        series_points: [{"activity", points}]
+      })
+
+    doc = LazyHTML.from_fragment(html)
+    assert Enum.count(LazyHTML.query(doc, ~s([data-testid="timeseries-annotation"]))) == 13
+    summary = LazyHTML.query(doc, "details:not([open]) > summary")
+    assert Enum.count(summary) == 1
+    assert LazyHTML.text(summary) =~ "13 markers"
+    assert Enum.count(LazyHTML.query(doc, "details li")) == 13
+  end
+
   test "renders timestamp annotations as SVG markers" do
     points = [
       {~U[2025-01-01 00:00:00Z], 10.0},
@@ -439,6 +461,33 @@ defmodule ServiceRadarWebNGWeb.Components.TimeseriesComponentTest do
     assert html =~ ~s(id="combined-chart-ts-compact-combined")
     assert html =~ "CPU cores"
     refute html =~ "lg:grid-cols-2 xl:grid-cols-3"
+  end
+
+  test "combined rates keep a separate chart and hook id per unit" do
+    points = [{~U[2025-01-01 00:00:00Z], 10.0}, {~U[2025-01-01 00:05:00Z], 20.0}]
+    names = ~w(network.bytes_recv network.bytes_sent network.packets_recv network.packets_sent)
+
+    for compact <- [true, false] do
+      html =
+        render_component(Timeseries, %{
+          id: "ts-interface",
+          title: "Rates",
+          panel_assigns: %{compact: compact, rate_mode: :rate, combine_all_series: true, combined_title: "Rates"},
+          series_points: Enum.map(names, &{&1, points})
+        })
+
+      charts = html |> LazyHTML.from_fragment() |> LazyHTML.query("[phx-hook=TimeseriesCombinedChart]")
+      ids = LazyHTML.attribute(charts, "id")
+      assert length(Enum.uniq(ids)) == 2
+
+      units =
+        charts
+        |> LazyHTML.attribute("data-series")
+        |> Enum.map(fn data -> data |> Jason.decode!() |> Enum.map(& &1["unit"]) end)
+        |> Enum.sort()
+
+      assert units == [["bytes_per_sec", "bytes_per_sec"], ["count_per_sec", "count_per_sec"]]
+    end
   end
 
   test "renders a compact title above individual series grids" do

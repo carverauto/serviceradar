@@ -630,7 +630,7 @@ core:
 ## Discovery
 
 - **Empty results**: Confirm discovery jobs exist and are scoped correctly in the admin UI or API. Reconcile job ownership using the [Discovery guide](./discovery.md).
-- **Mapper stalled**: Tail `serviceradar-agent` logs for mapper scheduler messages. Confirm the discovery job is enabled, scoped to the right partition/agent, and that credentials cover the target CIDRs.
+- **Mapper stalled**: Confirm the job is enabled and check its last run status in the Discovery list. For scheduler ownership and query errors, see [Select discovery targets](./discovery.md#select-discovery-targets).
 - **Missing interfaces/topology**: Confirm the mapper job `discovery_type` includes interfaces/topology and that results are flowing through agent-gateway into core.
 - **Duplicate devices**: Enable canonical matching in the embedded sync runtime so NetBox and Armis merges succeed.
 - **Sweep failures**: Check gateway network reachability and throttling limits.

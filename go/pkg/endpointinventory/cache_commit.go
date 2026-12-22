@@ -112,7 +112,7 @@ func ReplayCachedReconcileUpload(
 		return nil, ErrCacheRefreshRequired
 	}
 
-	osInfo, _ := ReadOSRelease(cfg.OSReleasePath)
+	osInfo := readOSInfo(cfg)
 	sbom := BuildCycloneDX(cfg, scannedAt, osInfo, cache.Packages)
 	enabled := append([]string(nil), opts.EnabledPlugins...)
 	if len(enabled) == 0 {

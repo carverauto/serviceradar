@@ -13,9 +13,8 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
   - Disjoint pinned-bytes partition (`P1..P5`, `calculate_pinned_bytes/1`),
     local-tier effective window with block-cap detection, and pinned-growth
     `time_to_full_seconds` (`C1a`, `C5`).
-  - Authorized CNPG usage summary (`usage_summary/1`) over `NVRArchiveReceipt`
-    and `RecordingBlock` plus pure `project_settings/2` for LiveView what-if
-    previews.
+  - Authorized usage summary (`usage_summary/1`) over `RecordingUsage` plus pure
+    `project_settings/2` for LiveView what-if previews.
   """
 
   alias ServiceRadar.Actors.SystemActor
@@ -23,12 +22,9 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
   alias ServiceRadar.Camera.ArchiveCapacity
   alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.CameraRecordingPolicy
-  alias ServiceRadar.Camera.NVRArchiveReceipt
   alias ServiceRadar.Camera.RecordingArchiveSettings
-  alias ServiceRadar.Camera.RecordingBlock
-  alias ServiceRadar.Camera.RecordingCatalogEntry
   alias ServiceRadar.Camera.RecordingHold
-  alias ServiceRadar.Camera.RecordingHolds
+  alias ServiceRadar.Camera.RecordingUsage
   alias ServiceRadar.Storage.StorageEntitlements
 
   require Ash.Query
@@ -40,7 +36,6 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
   @window_15m_seconds 900
   @window_6h_seconds 21_600
   @window_24h_seconds 86_400
-  @window_7d_seconds 604_800
   @system_actor SystemActor.system(:camera_retention_calculator)
 
   @type retention_limit :: number() | :unlimited | :infinity
@@ -1065,12 +1060,13 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
   end
 
   @doc """
-  Reads live CNPG `ArchiveBinding`, `RecordingCatalogEntry`, `NVRArchiveReceipt`,
-  and `RecordingBlock` rows under `settings.recording.view | manage | operate`
-  authorization and returns usage totals (grouped across all retained bindings
-  sharing `{endpoint, bucket}` with the active binding per `C3a`, with other
-  buckets reported separately) together with calculated object and local
-  retention projections.
+  Usage totals with the object and local retention they lead to, under
+  `settings.recording.view | manage | operate` authorization.
+
+  Totals cover every retained binding in the active storage
+  (`ArchiveBinding.same_storage?/2`); other destinations are reported
+  separately. The figures come from
+  `RecordingUsage.load/1`, or from `:usage` or `loaders.usage_loader` in its shape.
   """
   @spec usage_summary(keyword()) :: {:ok, map()} | {:error, term()}
   def usage_summary(opts \\ []) when is_list(opts) do
@@ -1081,11 +1077,9 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
          {:ok, base_settings} <- load_settings_for_summary(opts, loaders),
          {:ok, bindings} <-
            load_bindings_for_summary(base_settings.active_archive_binding_id, loaders),
-         {:ok, receipts} <- load_all_receipts(base_settings.active_archive_binding_id, loaders),
-         {:ok, catalog_entries} <- load_catalog_entries(loaders),
+         {:ok, usage} <- load_usage(opts, loaders, now),
          {:ok, accepted_holds} <- load_accepted_holds(loaders),
-         {:ok, policies} <- load_policies_for_summary(loaders),
-         {:ok, blocks} <- load_reserved_blocks(loaders) do
+         {:ok, policies} <- load_policies_for_summary(loaders) do
       base_entitlement = StorageEntitlements.effective_state(opts)
 
       settings =
@@ -1095,16 +1089,9 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
         RecordingArchiveSettings.effective_archive_retention(base_settings, base_entitlement)
 
       archive_stats =
-        aggregate_object_usage(
-          bindings,
-          catalog_entries,
-          receipts,
-          accepted_holds,
-          settings.active_archive_binding_id,
-          now
-        )
+        summarize_archive(usage.archive, bindings, settings.active_archive_binding_id, now)
 
-      block_stats = aggregate_blocks_and_catalog(blocks, catalog_entries, accepted_holds, now)
+      block_stats = summarize_local(usage.local, usage.recent, now)
       avg_block_bytes = estimate_avg_block_bytes(archive_stats, block_stats)
 
       policy_summary =
@@ -1112,13 +1099,9 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
           policies,
           settings,
           base_entitlement,
-          catalog_entries,
-          receipts,
+          usage.archive,
           now
         )
-
-      {r15m_bps, r6h_bps, local_history_sec} =
-        resolve_summary_local_rates(block_stats, avg_block_bytes)
 
       default_pinned =
         calculate_pinned_bytes(%{
@@ -1131,7 +1114,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
         }).total_pinned_bytes
 
       holds_summary = %{
-        active_hold_count: count_accepted_holds(accepted_holds),
+        active_hold_count: length(accepted_holds),
         held_archive_bytes: archive_stats.held_archive_bytes,
         held_local_pinned_bytes: block_stats.held_local_pinned_bytes,
         held_archive_missing_count: block_stats.held_archive_missing_count
@@ -1139,8 +1122,8 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
 
       has_activity? =
         policy_summary.continuous_count > 0 or
-          block_stats.total_reserved_blocks > 0 or
-          block_stats.cataloged_block_count > 0 or
+          block_stats.local_present_blocks > 0 or
+          block_stats.trailing_6h_blocks > 0 or
           archive_stats.archived_block_count > 0 or
           archive_stats.uploads_in_flight_count > 0
 
@@ -1163,9 +1146,9 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
         trailing_7d_bytes: archive_stats.trailing_7d_bytes,
         trailing_7d_daily_mean_bytes: archive_stats.trailing_7d_daily_mean_bytes,
         history_seconds: archive_stats.history_seconds,
-        local_history_seconds: local_history_sec,
-        r15m_bytes_per_sec: r15m_bps,
-        r6h_bytes_per_sec: r6h_bps,
+        local_history_seconds: block_stats.history_seconds,
+        r15m_bytes_per_sec: block_stats.r15m_bytes_per_sec,
+        r6h_bytes_per_sec: block_stats.r6h_bytes_per_sec,
         camera_count: Keyword.get(opts, :camera_count, default_cameras),
         nominal_bitrate_bps: Keyword.get(opts, :nominal_bitrate_bps, default_per_camera_bps),
         local_budget_bytes: Keyword.get(opts, :local_budget_bytes, @default_local_budget_bytes),
@@ -1308,87 +1291,12 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
     end
   end
 
-  defp load_all_receipts(active_binding_id, loaders) do
-    cond do
-      is_function(Map.get(loaders, :all_receipts_loader), 0) ->
-        loaders.all_receipts_loader.()
-
-      is_function(Map.get(loaders, :receipts_loader), 0) ->
-        loaders.receipts_loader.()
-
-      is_function(Map.get(loaders, :receipts_loader), 1) ->
-        if is_nil(active_binding_id) do
-          {:ok, []}
-        else
-          case loaders.receipts_loader.(active_binding_id) do
-            {:ok, rows} when is_list(rows) ->
-              {:ok, Enum.map(rows, &ensure_receipt_binding(&1, active_binding_id))}
-
-            other ->
-              other
-          end
-        end
-
-      map_size(loaders) > 0 ->
-        {:ok, []}
-
-      true ->
-        NVRArchiveReceipt
-        |> Ash.Query.for_read(:read, %{}, actor: @system_actor)
-        |> Ash.Query.select([
-          :id,
-          :storage_id,
-          :block_key,
-          :archive_binding_id,
-          :recording_block_id,
-          :objects,
-          :verified_at
-        ])
-        |> Ash.read(actor: @system_actor)
-    end
-  end
-
-  defp ensure_receipt_binding(receipt, active_binding_id) when is_map(receipt) do
-    if is_nil(fetch_val(receipt, :archive_binding_id)) do
-      Map.put(receipt, :archive_binding_id, active_binding_id)
-    else
-      receipt
-    end
-  end
-
-  defp load_catalog_entries(loaders) do
-    case Map.get(loaders, :catalog_loader) do
-      loader when is_function(loader, 0) ->
-        loader.()
-
-      _ when map_size(loaders) > 0 ->
-        {:ok, []}
-
-      _ ->
-        RecordingCatalogEntry
-        |> Ash.Query.for_read(:read, %{}, actor: @system_actor)
-        |> Ash.Query.select([
-          :id,
-          :recording_block_id,
-          :camera_source_id,
-          :stream_profile_id,
-          :storage_id,
-          :block_key,
-          :timeline_start_us,
-          :timeline_end_us,
-          :local_state,
-          :archive_state,
-          :archive_deleted_reason,
-          :archive_binding_id,
-          :quarantine_binding_id,
-          :nvr_archive_receipt_id,
-          :media_bytes,
-          :quarantined_bytes,
-          :archive_last_error_class,
-          :sealed_at,
-          :archived_at
-        ])
-        |> Ash.read(actor: @system_actor)
+  defp load_usage(opts, loaders, now) do
+    case {Keyword.get(opts, :usage), loaders} do
+      {%{} = usage, _loaders} -> {:ok, usage}
+      {nil, %{usage_loader: loader}} -> loader.()
+      {nil, loaders} when map_size(loaders) > 0 -> {:ok, RecordingUsage.new(%{})}
+      _ -> RecordingUsage.load(now)
     end
   end
 
@@ -1418,28 +1326,6 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
     end
   end
 
-  defp count_accepted_holds(holds) when is_list(holds) do
-    Enum.count(holds, fn hold ->
-      is_map(hold) and fetch_val(hold, :state) in [:accepted, "accepted", nil]
-    end)
-  end
-
-  defp load_reserved_blocks(loaders) do
-    case Map.get(loaders, :blocks_loader) do
-      loader when is_function(loader, 0) ->
-        loader.()
-
-      _ when map_size(loaders) > 0 ->
-        {:ok, []}
-
-      _ ->
-        RecordingBlock
-        |> Ash.Query.for_read(:read, %{}, actor: @system_actor)
-        |> Ash.Query.select([:id, :storage_id, :state, :inserted_at])
-        |> Ash.read(actor: @system_actor)
-    end
-  end
-
   defp load_policies_for_summary(loaders) do
     case Map.get(loaders, :policies_loader) do
       loader when is_function(loader, 0) ->
@@ -1458,14 +1344,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
     end
   end
 
-  defp summarize_policies_for_usage(
-         policies,
-         settings,
-         entitlement,
-         catalog_entries,
-         receipts,
-         now
-       ) do
+  defp summarize_policies_for_usage(policies, settings, entitlement, archive_rows, now) do
     continuous =
       Enum.filter(policies, &(fetch_val(&1, :mode) in [:continuous, "continuous"]))
 
@@ -1492,19 +1371,12 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
       |> Enum.group_by(&(fetch_val(&1, :nvr_member) || "unassigned"))
       |> Map.new(fn {member, rows} -> {member, length(rows)} end)
 
-    receipts_by_id =
-      for r <- receipts,
-          id = fetch_val(r, :id),
-          not is_nil(id),
-          into: %{},
-          do: {to_string(id), r}
+    by_stream = RecordingUsage.by_stream(archive_rows)
 
     archiving_specs =
       Enum.map(archiving, fn pol ->
         est = policy_nominal_estimate(pol)
-
-        rate_info =
-          compute_policy_archive_rate(pol, est.bitrate_bps, catalog_entries, receipts_by_id, now)
+        rate_info = archive_rate(by_stream, pol, est.bitrate_bps, now)
 
         ret_details =
           CameraRecordingPolicies.effective_policy_retention_details(pol, settings, entitlement)
@@ -1547,59 +1419,28 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
     end
   end
 
-  defp compute_policy_archive_rate(pol, nominal_bps, catalog_entries, receipts_by_id, now) do
-    cam_id = to_string(fetch_val(pol, :camera_source_id) || "")
-    prof_id = to_string(fetch_val(pol, :stream_profile_id) || "")
-    cutoff_24h = DateTime.shift(now, second: -@window_24h_seconds)
-    cutoff_7d = DateTime.shift(now, second: -@window_7d_seconds)
-
-    matching =
-      Enum.filter(catalog_entries, fn entry ->
-        normalize_atom_state(fetch_val(entry, :local_state)) != :quarantined and
-          counts_in_archive_rate?(entry, cutoff_7d) and
-          to_string(fetch_val(entry, :camera_source_id) || "") == cam_id and
-          to_string(fetch_val(entry, :stream_profile_id) || "") == prof_id
-      end)
-
-    {oldest, b24, b7} =
-      Enum.reduce(matching, {nil, 0, 0}, fn entry, {old_acc, s24, s7} ->
-        rid = fetch_val(entry, :nvr_archive_receipt_id)
-        receipt = rid && Map.get(receipts_by_id, to_string(rid))
-        {bytes, _} = receipt_or_media_bytes(receipt, fetch_val(entry, :media_bytes), 3)
-        ts = fetch_val(entry, :archived_at) || fetch_val(entry, :sealed_at)
-        in_24? = match?(%DateTime{}, ts) and DateTime.compare(ts, cutoff_24h) != :lt
-        in_7? = match?(%DateTime{}, ts) and DateTime.compare(ts, cutoff_7d) != :lt
-
-        {min_datetime(old_acc, ts), s24 + if(in_24?, do: bytes, else: 0),
-         s7 + if(in_7?, do: bytes, else: 0)}
-      end)
-
-    history_sec =
-      case oldest do
-        %DateTime{} = dt -> max(0, DateTime.diff(now, dt, :second))
-        _ -> 0
-      end
+  @doc """
+  What the camera stream of `policy` uploads per day, from its row in `by_stream`
+  (`RecordingUsage.by_stream/1`) or else from its nominal bitrate.
+  """
+  @spec archive_rate(map(), map(), number() | nil, DateTime.t()) :: %{
+          bytes_per_day: float(),
+          basis: rate_basis()
+        }
+  def archive_rate(by_stream, policy, nominal_bps, now) do
+    stream = {fetch_val(policy, :camera_source_id), fetch_val(policy, :stream_profile_id)}
+    uploaded = Map.get(by_stream, stream, %{})
 
     rate_from_history_or_nominal(%{
-      history_seconds: history_sec,
-      trailing_24h_bytes: b24,
-      trailing_7d_bytes: b7,
+      history_seconds: seconds_since(uploaded[:measured_since], now),
+      trailing_24h_bytes: uploaded[:trailing_24h_bytes],
+      trailing_7d_bytes: uploaded[:trailing_7d_bytes],
       nominal_bitrate_bps: nominal_bps
     })
   end
 
-  @doc false
-  @spec counts_in_archive_rate?(map(), DateTime.t()) :: boolean()
-  def counts_in_archive_rate?(entry, cutoff_7d) do
-    case normalize_atom_state(fetch_val(entry, :archive_state)) do
-      state when state in [:verified, :deleting] -> true
-      :deleted -> on_or_after?(fetch_val(entry, :archived_at), cutoff_7d)
-      _ -> false
-    end
-  end
-
-  defp on_or_after?(%DateTime{} = at, cutoff), do: DateTime.compare(at, cutoff) != :lt
-  defp on_or_after?(_at, _cutoff), do: false
+  defp seconds_since(nil, _now), do: 0
+  defp seconds_since(%DateTime{} = since, now), do: max(0, DateTime.diff(now, since))
 
   defp maybe_apply_policy_object_projection(
          %{archiving_specs: specs},
@@ -1669,41 +1510,86 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
     {projected.object_projection, projected.rate.bytes_per_day, projected.rate.basis}
   end
 
-  defp aggregate_object_usage(
-         bindings,
-         catalog_entries,
-         receipts,
-         accepted_holds,
-         active_binding_id,
-         now
-       ) do
-    bindings_by_id =
-      Map.new(bindings, fn b ->
-        {to_string(fetch_val(b, :id)), b}
-      end)
+  defp summarize_archive(rows, bindings, active_binding_id, now) do
+    bindings_by_id = Map.new(bindings, &{to_string(fetch_val(&1, :id)), &1})
 
     {active_bucket, same_bucket_ids} =
       resolve_same_bucket_bindings(bindings, bindings_by_id, active_binding_id)
 
-    items = build_object_usage_items(catalog_entries, receipts, accepted_holds)
+    {active, others} =
+      Enum.split_with(rows, &MapSet.member?(same_bucket_ids, &1.archive_binding_id))
 
-    {same_items, other_items} =
-      Enum.split_with(items, &MapSet.member?(same_bucket_ids, &1.binding_id))
+    other_buckets = summarize_other_buckets(others, bindings_by_id)
 
-    same_acc = summarize_same_bucket_items(same_items, now)
-    other_buckets = summarize_other_bucket_items(other_items, bindings_by_id)
-    other_used_bytes = Enum.reduce(other_buckets, 0, &(&1.used_bytes + &2))
+    measured_since =
+      active
+      |> Enum.map(& &1.measured_since)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.min(DateTime, fn -> nil end)
 
-    Map.merge(same_acc, %{
+    trailing_7d = sum(active, :trailing_7d_bytes)
+
+    active
+    |> stored_totals()
+    |> Map.merge(%{
+      archive_used_bytes: sum(active, :stored_bytes),
+      uploads_in_flight_count: sum(active, :queued_copies),
+      blocked_by_provider_bytes: sum(active, :blocked_bytes),
+      held_archive_bytes: sum(active, :held_bytes),
+      held_archive_block_count: sum(active, :held_copies),
+      catalog_non_reapable_bytes: sum(active, :pinned_bytes),
+      history_seconds: seconds_since(measured_since, now),
+      trailing_24h_bytes: sum(active, :trailing_24h_bytes),
+      trailing_7d_bytes: trailing_7d,
+      trailing_7d_daily_mean_bytes: trailing_7d / 7.0,
       active_archive_binding_id: active_binding_id,
       active_bucket: active_bucket,
       same_bucket_binding_ids: same_bucket_ids |> MapSet.to_list() |> Enum.sort(),
       same_bucket_binding_count: MapSet.size(same_bucket_ids),
       other_buckets: other_buckets,
       other_buckets_count: length(other_buckets),
-      other_buckets_used_bytes: other_used_bytes
+      other_buckets_used_bytes: sum(other_buckets, :used_bytes)
     })
   end
+
+  defp stored_totals(rows) do
+    quarantined = sum(rows, :quarantined_bytes)
+
+    %{
+      verified_and_deleting_bytes: sum(rows, :stored_bytes) - quarantined,
+      uploads_in_flight_bytes: sum(rows, :queued_bytes),
+      quarantine_object_bytes: quarantined,
+      archived_block_count: sum(rows, :stored_copies) - sum(rows, :quarantined_copies),
+      archived_object_count: sum(rows, :stored_objects)
+    }
+  end
+
+  defp summarize_other_buckets(rows, bindings_by_id) do
+    by_bucket =
+      Enum.group_by(rows, fn %{archive_binding_id: id} ->
+        binding = Map.get(bindings_by_id, id, %{})
+        {fetch_val(binding, :endpoint) || "unknown", fetch_val(binding, :bucket) || id}
+      end)
+
+    buckets =
+      for {{endpoint, bucket}, rows} <- by_bucket, sum(rows, :stored_bytes) > 0 do
+        ids = rows |> Enum.map(& &1.archive_binding_id) |> Enum.uniq() |> Enum.sort()
+
+        rows
+        |> stored_totals()
+        |> Map.merge(%{
+          endpoint: endpoint,
+          bucket: bucket,
+          binding_ids: ids,
+          binding_count: length(ids),
+          used_bytes: sum(rows, :stored_bytes)
+        })
+      end
+
+    Enum.sort_by(buckets, &{&1.endpoint, &1.bucket})
+  end
+
+  defp sum(rows, key), do: Enum.sum_by(rows, &Map.fetch!(&1, key))
 
   defp resolve_same_bucket_bindings(_bindings, _bindings_by_id, nil) do
     {nil, MapSet.new()}
@@ -1723,7 +1609,7 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
         if is_binary(endpoint) and is_binary(bucket) do
           matching_ids =
             for b <- bindings,
-                fetch_val(b, :endpoint) == endpoint and fetch_val(b, :bucket) == bucket,
+                ArchiveBinding.same_storage?(active_b, b),
                 into: MapSet.new([active_id_str]),
                 do: to_string(fetch_val(b, :id))
 
@@ -1734,722 +1620,75 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
     end
   end
 
-  defp build_object_usage_items(catalog_entries, receipts, accepted_holds) do
-    receipts_by_id =
-      for r <- receipts,
-          id = fetch_val(r, :id),
-          not is_nil(id),
-          into: %{},
-          do: {to_string(id), r}
+  defp summarize_local(local, recent, now) do
+    recent_by_storage = Enum.group_by(recent, & &1.storage_id)
+    local_by_storage = Map.new(local, &{&1.storage_id, &1})
+    storage_ids = Enum.uniq(Map.keys(local_by_storage) ++ Map.keys(recent_by_storage))
 
-    receipts_by_copy =
-      for r <- receipts,
-          sid = fetch_val(r, :storage_id),
-          bkey = fetch_val(r, :block_key),
-          bid = fetch_val(r, :archive_binding_id),
-          not is_nil(sid) and not is_nil(bkey) and not is_nil(bid),
-          into: %{},
-          do: {{to_string(sid), to_string(bkey), to_string(bid)}, r}
+    by_storage =
+      Map.new(storage_ids, fn id ->
+        recorded = Map.get(recent_by_storage, id, [])
+        {oldest, newest} = recorded_between(recorded)
+        present = List.wrap(local_by_storage[id])
 
-    cataloged_pairs =
-      for entry <- catalog_entries,
-          sid = fetch_val(entry, :storage_id),
-          bkey = fetch_val(entry, :block_key),
-          not is_nil(sid) and not is_nil(bkey),
-          into: MapSet.new(),
-          do: {to_string(sid), to_string(bkey)}
-
-    catalog_items =
-      Enum.flat_map(
-        catalog_entries,
-        &catalog_entry_object_items(&1, receipts_by_id, receipts_by_copy, accepted_holds)
-      )
-
-    fallback_items =
-      for r <- receipts,
-          not receipt_covered_by_catalog?(r, cataloged_pairs),
-          bid = fetch_val(r, :archive_binding_id),
-          not is_nil(bid) do
-        objects = List.wrap(fetch_val(r, :objects))
-
-        %{
-          kind: :verified_or_deleting,
-          binding_id: to_string(bid),
-          bytes: sum_receipt_object_bytes(objects),
-          object_count: length(objects),
-          timestamp: fetch_val(r, :verified_at),
-          blocked_by_provider?: false,
-          held_archive?: false,
-          uncataloged?: true
-        }
-      end
-
-    catalog_items ++ fallback_items
-  end
-
-  defp receipt_covered_by_catalog?(receipt, cataloged_pairs) do
-    sid = fetch_val(receipt, :storage_id)
-    bkey = fetch_val(receipt, :block_key)
-
-    not is_nil(sid) and not is_nil(bkey) and
-      MapSet.member?(cataloged_pairs, {to_string(sid), to_string(bkey)})
-  end
-
-  defp catalog_entry_object_items(entry, receipts_by_id, receipts_by_copy, accepted_holds) do
-    local_state = normalize_atom_state(fetch_val(entry, :local_state))
-    archive_state = normalize_atom_state(fetch_val(entry, :archive_state))
-
-    if local_state == :quarantined do
-      quarantine_entry_object_items(entry, archive_state, receipts_by_id, receipts_by_copy)
-    else
-      sealed_entry_object_items(
-        entry,
-        archive_state,
-        receipts_by_id,
-        receipts_by_copy,
-        accepted_holds
-      )
-    end
-  end
-
-  defp sealed_entry_object_items(
-         entry,
-         archive_state,
-         receipts_by_id,
-         receipts_by_copy,
-         accepted_holds
-       ) do
-    binding_id = fetch_val(entry, :archive_binding_id)
-
-    cond do
-      is_nil(binding_id) ->
-        []
-
-      archive_state in [:verified, :deleting] ->
-        receipt = lookup_entry_receipt(entry, binding_id, receipts_by_id, receipts_by_copy)
-        {bytes, obj_count} = receipt_or_media_bytes(receipt, fetch_val(entry, :media_bytes), 3)
-
-        ts =
-          fetch_val(entry, :archived_at) ||
-            (receipt && fetch_val(receipt, :verified_at)) ||
-            fetch_val(entry, :sealed_at)
-
-        held_archive? =
-          archive_state == :verified and
-            Enum.any?(accepted_holds, &entity_protected_by_hold?(&1, entry))
-
-        [
-          %{
-            kind: :verified_or_deleting,
-            binding_id: to_string(binding_id),
-            bytes: bytes,
-            object_count: obj_count,
-            timestamp: ts,
-            blocked_by_provider?:
-              fetch_val(entry, :archive_last_error_class) == "blocked_by_provider",
-            held_archive?: held_archive?
-          }
-        ]
-
-      archive_state == :deleted ->
-        receipt = lookup_entry_receipt(entry, binding_id, receipts_by_id, receipts_by_copy)
-        {bytes, _} = receipt_or_media_bytes(receipt, fetch_val(entry, :media_bytes), 3)
-
-        [
-          %{
-            kind: :deleted,
-            binding_id: to_string(binding_id),
-            bytes: bytes,
-            timestamp: fetch_val(entry, :archived_at)
-          }
-        ]
-
-      archive_state in [:pending, :failed_retryable] ->
-        bytes = max(0, trunc(number_or_zero(fetch_val(entry, :media_bytes))))
-
-        [
-          %{
-            kind: :in_flight,
-            binding_id: to_string(binding_id),
-            bytes: bytes,
-            object_count: 0,
-            timestamp: nil,
-            blocked_by_provider?: false,
-            held_archive?: false
-          }
-        ]
-
-      true ->
-        []
-    end
-  end
-
-  defp quarantine_entry_object_items(entry, archive_state, receipts_by_id, receipts_by_copy) do
-    q_binding_id = fetch_val(entry, :quarantine_binding_id)
-    fallback_bytes = fetch_val(entry, :quarantined_bytes) || fetch_val(entry, :media_bytes)
-
-    cond do
-      is_nil(q_binding_id) ->
-        []
-
-      archive_state in [:verified, :deleting] ->
-        receipt = lookup_entry_receipt(entry, q_binding_id, receipts_by_id, receipts_by_copy)
-        {bytes, obj_count} = receipt_or_media_bytes(receipt, fallback_bytes, 1)
-
-        [
-          %{
-            kind: :quarantine,
-            binding_id: to_string(q_binding_id),
-            bytes: bytes,
-            object_count: obj_count,
-            timestamp: fetch_val(entry, :archived_at),
-            blocked_by_provider?: false,
-            held_archive?: false
-          }
-        ]
-
-      archive_state in [:pending, :failed_retryable] ->
-        bytes = max(0, trunc(number_or_zero(fallback_bytes)))
-
-        [
-          %{
-            kind: :in_flight,
-            binding_id: to_string(q_binding_id),
-            bytes: bytes,
-            object_count: 0,
-            timestamp: nil,
-            blocked_by_provider?: false,
-            held_archive?: false
-          }
-        ]
-
-      true ->
-        []
-    end
-  end
-
-  defp lookup_entry_receipt(entry, binding_id, receipts_by_id, receipts_by_copy) do
-    rid = fetch_val(entry, :nvr_archive_receipt_id)
-    sid = fetch_val(entry, :storage_id)
-    bkey = fetch_val(entry, :block_key)
-
-    cond do
-      not is_nil(rid) and Map.has_key?(receipts_by_id, to_string(rid)) ->
-        Map.get(receipts_by_id, to_string(rid))
-
-      not is_nil(sid) and not is_nil(bkey) ->
-        Map.get(receipts_by_copy, {to_string(sid), to_string(bkey), to_string(binding_id)})
-
-      true ->
-        nil
-    end
-  end
-
-  defp receipt_or_media_bytes(nil, fallback_bytes, default_objects) do
-    {max(0, trunc(number_or_zero(fallback_bytes))), default_objects}
-  end
-
-  defp receipt_or_media_bytes(receipt, _fallback_bytes, _default_objects) do
-    objects = List.wrap(fetch_val(receipt, :objects))
-    {sum_receipt_object_bytes(objects), length(objects)}
-  end
-
-  defp summarize_same_bucket_items(items, now) do
-    cutoff_24h = DateTime.shift(now, second: -@window_24h_seconds)
-    cutoff_7d = DateTime.shift(now, second: -@window_7d_seconds)
-
-    acc =
-      Enum.reduce(
-        items,
-        %{
-          verified_bytes: 0,
-          in_flight_bytes: 0,
-          in_flight_count: 0,
-          quarantine_bytes: 0,
-          blocked_bytes: 0,
-          held_archive_bytes: 0,
-          held_archive_count: 0,
-          non_reapable_verified_bytes: 0,
-          block_count: 0,
-          object_count: 0,
-          oldest: nil,
-          newest: nil,
-          measured_since: nil,
-          b24: 0,
-          b7: 0
-        },
-        fn item, st ->
-          accumulate_same_bucket_item(item, st, cutoff_24h, cutoff_7d)
-        end
-      )
-
-    history_seconds =
-      case acc.measured_since do
-        %DateTime{} = since -> max(0, DateTime.diff(now, since, :second))
-        _ -> 0
-      end
-
-    total_used = acc.verified_bytes + acc.quarantine_bytes
-    non_reapable = acc.non_reapable_verified_bytes + acc.quarantine_bytes
-
-    %{
-      archive_used_bytes: total_used,
-      verified_and_deleting_bytes: acc.verified_bytes,
-      uploads_in_flight_bytes: acc.in_flight_bytes,
-      uploads_in_flight_count: acc.in_flight_count,
-      quarantine_object_bytes: acc.quarantine_bytes,
-      blocked_by_provider_bytes: acc.blocked_bytes,
-      held_archive_bytes: acc.held_archive_bytes,
-      held_archive_block_count: acc.held_archive_count,
-      catalog_non_reapable_bytes: non_reapable,
-      archived_block_count: acc.block_count,
-      archived_object_count: acc.object_count,
-      oldest_verified_at: acc.oldest,
-      newest_verified_at: acc.newest,
-      history_seconds: history_seconds,
-      trailing_24h_bytes: acc.b24,
-      trailing_7d_bytes: acc.b7,
-      trailing_7d_daily_mean_bytes: acc.b7 / 7.0
-    }
-  end
-
-  defp accumulate_same_bucket_item(
-         %{kind: :verified_or_deleting} = item,
-         st,
-         cutoff_24h,
-         cutoff_7d
-       ) do
-    ts = item.timestamp
-    in_24h? = match?(%DateTime{}, ts) and DateTime.compare(ts, cutoff_24h) != :lt
-    in_7d? = match?(%DateTime{}, ts) and DateTime.compare(ts, cutoff_7d) != :lt
-
-    non_reapable_item? =
-      item.blocked_by_provider? or item.held_archive? or Map.get(item, :uncataloged?, false)
-
-    %{
-      st
-      | verified_bytes: st.verified_bytes + item.bytes,
-        blocked_bytes: st.blocked_bytes + if(item.blocked_by_provider?, do: item.bytes, else: 0),
-        held_archive_bytes:
-          st.held_archive_bytes + if(item.held_archive?, do: item.bytes, else: 0),
-        held_archive_count: st.held_archive_count + if(item.held_archive?, do: 1, else: 0),
-        non_reapable_verified_bytes:
-          st.non_reapable_verified_bytes + if(non_reapable_item?, do: item.bytes, else: 0),
-        block_count: st.block_count + 1,
-        object_count: st.object_count + item.object_count,
-        oldest: min_datetime(st.oldest, ts),
-        newest: max_datetime(st.newest, ts),
-        measured_since: min_datetime(st.measured_since, ts),
-        b24: st.b24 + if(in_24h?, do: item.bytes, else: 0),
-        b7: st.b7 + if(in_7d?, do: item.bytes, else: 0)
-    }
-  end
-
-  defp accumulate_same_bucket_item(%{kind: :deleted} = item, st, cutoff_24h, cutoff_7d) do
-    if on_or_after?(item.timestamp, cutoff_7d) do
-      in_24h? = on_or_after?(item.timestamp, cutoff_24h)
-
-      %{
-        st
-        | measured_since: min_datetime(st.measured_since, item.timestamp),
-          b24: st.b24 + if(in_24h?, do: item.bytes, else: 0),
-          b7: st.b7 + item.bytes
-      }
-    else
-      st
-    end
-  end
-
-  defp accumulate_same_bucket_item(%{kind: :in_flight} = item, st, _cutoff_24h, _cutoff_7d) do
-    %{
-      st
-      | in_flight_bytes: st.in_flight_bytes + item.bytes,
-        in_flight_count: st.in_flight_count + 1
-    }
-  end
-
-  defp accumulate_same_bucket_item(%{kind: :quarantine} = item, st, _cutoff_24h, _cutoff_7d) do
-    %{
-      st
-      | quarantine_bytes: st.quarantine_bytes + item.bytes,
-        object_count: st.object_count + item.object_count
-    }
-  end
-
-  defp summarize_other_bucket_items([], _bindings_by_id), do: []
-
-  defp summarize_other_bucket_items(other_items, bindings_by_id) do
-    other_items
-    |> Enum.reject(&(&1.kind == :deleted))
-    |> Enum.group_by(fn item ->
-      case Map.get(bindings_by_id, item.binding_id) do
-        nil ->
-          {"unknown", item.binding_id}
-
-        b ->
-          {fetch_val(b, :endpoint) || "unknown", fetch_val(b, :bucket) || item.binding_id}
-      end
-    end)
-    |> Enum.map(fn {{endpoint, bucket}, bucket_items} ->
-      acc =
-        Enum.reduce(
-          bucket_items,
-          %{
-            binding_ids: MapSet.new(),
-            verified_bytes: 0,
-            in_flight_bytes: 0,
-            quarantine_bytes: 0,
-            block_count: 0,
-            object_count: 0
-          },
-          fn item, st ->
-            accumulate_other_bucket_item(item, st)
-          end
-        )
-
-      used = acc.verified_bytes + acc.quarantine_bytes
-
-      %{
-        endpoint: endpoint,
-        bucket: bucket,
-        binding_ids: acc.binding_ids |> MapSet.to_list() |> Enum.sort(),
-        binding_count: MapSet.size(acc.binding_ids),
-        used_bytes: used,
-        verified_and_deleting_bytes: acc.verified_bytes,
-        uploads_in_flight_bytes: acc.in_flight_bytes,
-        quarantine_object_bytes: acc.quarantine_bytes,
-        archived_block_count: acc.block_count,
-        archived_object_count: acc.object_count
-      }
-    end)
-    |> Enum.filter(&(&1.used_bytes > 0 or &1.archived_block_count > 0))
-    |> Enum.sort_by(&{&1.endpoint, &1.bucket})
-  end
-
-  defp accumulate_other_bucket_item(item, st) do
-    next_ids = MapSet.put(st.binding_ids, item.binding_id)
-
-    case item.kind do
-      :verified_or_deleting ->
-        %{
-          st
-          | binding_ids: next_ids,
-            verified_bytes: st.verified_bytes + item.bytes,
-            block_count: st.block_count + 1,
-            object_count: st.object_count + item.object_count
-        }
-
-      :in_flight ->
-        %{st | binding_ids: next_ids, in_flight_bytes: st.in_flight_bytes + item.bytes}
-
-      :quarantine ->
-        %{
-          st
-          | binding_ids: next_ids,
-            quarantine_bytes: st.quarantine_bytes + item.bytes,
-            object_count: st.object_count + item.object_count
-        }
-    end
-  end
-
-  defp sum_receipt_object_bytes(objects) do
-    Enum.reduce(objects, 0, fn obj, acc ->
-      len = if is_map(obj), do: fetch_val(obj, :length) || 0, else: 0
-      if is_integer(len) and len > 0, do: acc + len, else: acc
-    end)
-  end
-
-  defp aggregate_blocks_and_catalog(blocks, catalog_entries, accepted_holds, now) do
-    base = aggregate_blocks(blocks, now)
-    catalog = aggregate_catalog_local(catalog_entries, accepted_holds, now)
-
-    merged_by_storage =
-      Map.merge(base.by_storage, catalog.by_storage, fn _sid, b_info, c_info ->
-        Map.merge(b_info, c_info)
+        {id,
+         present
+         |> local_totals()
+         |> Map.merge(recent_totals(recorded))
+         |> Map.put(:history_seconds, if(oldest, do: seconds_since(oldest, newest), else: 0))}
       end)
 
-    Map.merge(base, %{
-      by_storage: merged_by_storage,
-      cataloged_block_count: catalog.cataloged_block_count,
-      local_present_blocks: catalog.local_present_blocks,
-      local_present_bytes: catalog.local_present_bytes,
-      unarchived_local_count: catalog.unarchived_local_count,
-      unarchived_local_bytes: catalog.unarchived_local_bytes,
-      kind_b_local_only_bytes: catalog.kind_b_local_only_bytes,
-      held_local_pinned_count: catalog.held_local_pinned_count,
-      held_local_pinned_bytes: catalog.held_local_pinned_bytes,
-      held_kind_b_bytes: catalog.held_kind_b_bytes,
-      held_kind_a_local_only_bytes: catalog.held_kind_a_local_only_bytes,
-      held_archive_missing_count: catalog.held_archive_missing_count,
-      quarantined_local_count: catalog.quarantined_local_count,
-      quarantined_local_bytes: catalog.quarantined_local_bytes,
-      local_only_after_archive_count: catalog.local_only_after_archive_count,
-      local_only_after_archive_bytes: catalog.local_only_after_archive_bytes,
-      oldest_local_only_after_archive_at: catalog.oldest_local_only_after_archive_at,
-      trailing_15m_catalog_bytes: catalog.trailing_15m_bytes,
-      trailing_6h_catalog_bytes: catalog.trailing_6h_bytes,
-      catalog_r15m_bytes_per_sec: catalog.trailing_15m_bytes / @window_15m_seconds,
-      catalog_r6h_bytes_per_sec: catalog.trailing_6h_bytes / @window_6h_seconds,
-      catalog_history_seconds: catalog.history_seconds
+    {oldest, _newest} = recorded_between(recent)
+
+    oldest_after_archive =
+      local
+      |> Enum.map(& &1.oldest_after_archive_at)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.min(DateTime, fn -> nil end)
+
+    local
+    |> local_totals()
+    |> Map.merge(recent_totals(recent))
+    |> Map.merge(%{
+      unarchived_local_count: sum(local, :unarchived_blocks),
+      kind_b_local_only_bytes: sum(local, :local_only_bytes),
+      held_local_pinned_count: sum(local, :held_blocks),
+      held_kind_b_bytes: sum(local, :held_local_only_bytes),
+      held_kind_a_local_only_bytes: sum(local, :held_after_archive_bytes),
+      held_archive_missing_count: sum(local, :held_missing),
+      quarantined_local_count: sum(local, :quarantined_blocks),
+      local_only_after_archive_count: sum(local, :after_archive_blocks),
+      local_only_after_archive_bytes: sum(local, :after_archive_bytes),
+      oldest_local_only_after_archive_at: oldest_after_archive,
+      history_seconds: seconds_since(oldest, now),
+      by_storage: by_storage
     })
   end
 
-  defp aggregate_catalog_local(catalog_entries, accepted_holds, now) do
-    cutoff_15m = DateTime.shift(now, second: -@window_15m_seconds)
-    cutoff_6h = DateTime.shift(now, second: -@window_6h_seconds)
-
-    acc =
-      Enum.reduce(
-        catalog_entries,
-        %{
-          count: 0,
-          present_blocks: 0,
-          present_bytes: 0,
-          unarchived_count: 0,
-          unarchived_bytes: 0,
-          kind_b_bytes: 0,
-          held_local_count: 0,
-          held_local_bytes: 0,
-          held_kind_b_bytes: 0,
-          held_kind_a_bytes: 0,
-          held_archive_missing_count: 0,
-          quarantined_count: 0,
-          quarantined_bytes: 0,
-          after_archive_count: 0,
-          after_archive_bytes: 0,
-          oldest_after_archive: nil,
-          oldest_sealed: nil,
-          b15m: 0,
-          b6h: 0,
-          by_storage: %{}
-        },
-        fn entry, st ->
-          accumulate_catalog_local_entry(entry, st, accepted_holds, cutoff_15m, cutoff_6h)
-        end
-      )
-
-    history_seconds =
-      case acc.oldest_sealed do
-        %DateTime{} = oldest -> max(0, DateTime.diff(now, oldest, :second))
-        _ -> 0
-      end
-
-    by_storage =
-      Map.new(acc.by_storage, fn {sid, s} ->
-        {sid,
-         Map.merge(s, %{
-           catalog_r15m_bytes_per_sec: s.trailing_15m_catalog_bytes / @window_15m_seconds,
-           catalog_r6h_bytes_per_sec: s.trailing_6h_catalog_bytes / @window_6h_seconds
-         })}
-      end)
-
+  defp local_totals(rows) do
     %{
-      cataloged_block_count: acc.count,
-      local_present_blocks: acc.present_blocks,
-      local_present_bytes: acc.present_bytes,
-      unarchived_local_count: acc.unarchived_count,
-      unarchived_local_bytes: acc.unarchived_bytes,
-      kind_b_local_only_bytes: acc.kind_b_bytes,
-      held_local_pinned_count: acc.held_local_count,
-      held_local_pinned_bytes: acc.held_local_bytes,
-      held_kind_b_bytes: acc.held_kind_b_bytes,
-      held_kind_a_local_only_bytes: acc.held_kind_a_bytes,
-      held_archive_missing_count: acc.held_archive_missing_count,
-      quarantined_local_count: acc.quarantined_count,
-      quarantined_local_bytes: acc.quarantined_bytes,
-      local_only_after_archive_count: acc.after_archive_count,
-      local_only_after_archive_bytes: acc.after_archive_bytes,
-      oldest_local_only_after_archive_at: acc.oldest_after_archive,
-      trailing_15m_bytes: acc.b15m,
-      trailing_6h_bytes: acc.b6h,
-      history_seconds: history_seconds,
-      by_storage: by_storage
+      local_present_blocks: sum(rows, :present_blocks),
+      local_present_bytes: sum(rows, :present_bytes),
+      unarchived_local_bytes: sum(rows, :unarchived_bytes),
+      held_local_pinned_bytes: sum(rows, :held_bytes),
+      quarantined_local_bytes: sum(rows, :quarantined_bytes)
     }
   end
 
-  defp accumulate_catalog_local_entry(entry, st, accepted_holds, cutoff_15m, cutoff_6h) do
-    local_state = normalize_atom_state(fetch_val(entry, :local_state))
-    archive_state = normalize_atom_state(fetch_val(entry, :archive_state))
-    media_bytes = max(0, trunc(number_or_zero(fetch_val(entry, :media_bytes))))
-    q_bytes = max(0, trunc(number_or_zero(fetch_val(entry, :quarantined_bytes))))
-    sealed_at = fetch_val(entry, :sealed_at)
-    sid = to_string(fetch_val(entry, :storage_id) || "unknown")
-
-    in_15m? =
-      local_state != :quarantined and match?(%DateTime{}, sealed_at) and
-        DateTime.compare(sealed_at, cutoff_15m) != :lt
-
-    in_6h? =
-      local_state != :quarantined and match?(%DateTime{}, sealed_at) and
-        DateTime.compare(sealed_at, cutoff_6h) != :lt
-
-    present? = local_state == :present
-    quarantined? = local_state == :quarantined
-    held? = not quarantined? and Enum.any?(accepted_holds, &entity_protected_by_hold?(&1, entry))
-    pinned_copy = if held?, do: RecordingHolds.pinned_copy_for_entry(entry)
-    held_local_pinned? = present? and pinned_copy == :local
-    held_kind_b? = held_local_pinned? and archive_state == :not_required
-    held_kind_a_deleted? = held_local_pinned? and archive_state == :deleted
-    held_archive_missing? = held? and archive_state == :missing
-
-    pinned_kind_c? =
-      present? and
-        archive_state in [
-          :awaiting_binding,
-          :pending,
-          :failed_retryable,
-          :failed_terminal,
-          :deleting,
-          :missing
-        ]
-
-    kind_b? = present? and archive_state == :not_required
-    after_archive? = present? and archive_state == :deleted
-
-    prev_s =
-      Map.get(st.by_storage, sid, %{
-        total_blocks: 0,
-        trailing_15m_blocks: 0,
-        trailing_6h_blocks: 0,
-        cataloged_blocks: 0,
-        local_present_bytes: 0,
-        unarchived_local_bytes: 0,
-        held_local_pinned_bytes: 0,
-        quarantined_local_bytes: 0,
-        trailing_15m_catalog_bytes: 0,
-        trailing_6h_catalog_bytes: 0
-      })
-
-    next_s =
-      Map.merge(prev_s, %{
-        cataloged_blocks: Map.get(prev_s, :cataloged_blocks, 0) + 1,
-        local_present_bytes:
-          Map.get(prev_s, :local_present_bytes, 0) + if(present?, do: media_bytes, else: 0),
-        unarchived_local_bytes:
-          Map.get(prev_s, :unarchived_local_bytes, 0) +
-            if(pinned_kind_c?, do: media_bytes, else: 0),
-        held_local_pinned_bytes:
-          Map.get(prev_s, :held_local_pinned_bytes, 0) +
-            if(held_local_pinned?, do: media_bytes, else: 0),
-        quarantined_local_bytes:
-          Map.get(prev_s, :quarantined_local_bytes, 0) + if(quarantined?, do: q_bytes, else: 0),
-        trailing_15m_catalog_bytes:
-          Map.get(prev_s, :trailing_15m_catalog_bytes, 0) + if(in_15m?, do: media_bytes, else: 0),
-        trailing_6h_catalog_bytes:
-          Map.get(prev_s, :trailing_6h_catalog_bytes, 0) + if(in_6h?, do: media_bytes, else: 0)
-      })
-
+  defp recent_totals(rows) do
     %{
-      count: st.count + 1,
-      present_blocks: st.present_blocks + if(present?, do: 1, else: 0),
-      present_bytes: st.present_bytes + if(present?, do: media_bytes, else: 0),
-      unarchived_count: st.unarchived_count + if(pinned_kind_c?, do: 1, else: 0),
-      unarchived_bytes: st.unarchived_bytes + if(pinned_kind_c?, do: media_bytes, else: 0),
-      kind_b_bytes: st.kind_b_bytes + if(kind_b?, do: media_bytes, else: 0),
-      held_local_count: st.held_local_count + if(held_local_pinned?, do: 1, else: 0),
-      held_local_bytes: st.held_local_bytes + if(held_local_pinned?, do: media_bytes, else: 0),
-      held_kind_b_bytes: st.held_kind_b_bytes + if(held_kind_b?, do: media_bytes, else: 0),
-      held_kind_a_bytes:
-        st.held_kind_a_bytes + if(held_kind_a_deleted?, do: media_bytes, else: 0),
-      held_archive_missing_count:
-        st.held_archive_missing_count + if(held_archive_missing?, do: 1, else: 0),
-      quarantined_count: st.quarantined_count + if(quarantined?, do: 1, else: 0),
-      quarantined_bytes: st.quarantined_bytes + if(quarantined?, do: q_bytes, else: 0),
-      after_archive_count: st.after_archive_count + if(after_archive?, do: 1, else: 0),
-      after_archive_bytes: st.after_archive_bytes + if(after_archive?, do: media_bytes, else: 0),
-      oldest_after_archive:
-        if(after_archive?,
-          do: min_datetime(st.oldest_after_archive, sealed_at),
-          else: st.oldest_after_archive
-        ),
-      oldest_sealed:
-        if(quarantined?, do: st.oldest_sealed, else: min_datetime(st.oldest_sealed, sealed_at)),
-      b15m: st.b15m + if(in_15m?, do: media_bytes, else: 0),
-      b6h: st.b6h + if(in_6h?, do: media_bytes, else: 0),
-      by_storage: Map.put(st.by_storage, sid, next_s)
+      trailing_15m_blocks: sum(rows, :blocks_15m),
+      trailing_6h_blocks: sum(rows, :blocks_6h),
+      r15m_bytes_per_sec: sum(rows, :bytes_15m) / @window_15m_seconds,
+      r6h_bytes_per_sec: sum(rows, :bytes_6h) / @window_6h_seconds
     }
   end
 
-  defp entity_protected_by_hold?(hold, entry) when is_map(hold) and is_map(entry) do
-    normalized_hold =
-      if is_nil(fetch_val(hold, :state)),
-        do: Map.put(hold, :state, :accepted),
-        else: hold
+  defp recorded_between([]), do: {nil, nil}
 
-    RecordingHolds.hold_protects_entry?(normalized_hold, entry)
-  end
-
-  defp resolve_summary_local_rates(%{cataloged_block_count: c_count} = stats, _avg_block_bytes)
-       when c_count > 0 do
-    {
-      stats.catalog_r15m_bytes_per_sec,
-      stats.catalog_r6h_bytes_per_sec,
-      max(stats.history_seconds, stats.catalog_history_seconds)
-    }
-  end
-
-  defp resolve_summary_local_rates(stats, avg_block_bytes) do
-    {
-      stats.trailing_15m_blocks * avg_block_bytes / @window_15m_seconds,
-      stats.trailing_6h_blocks * avg_block_bytes / @window_6h_seconds,
-      stats.history_seconds
-    }
-  end
-
-  defp aggregate_blocks(blocks, now) do
-    cutoff_15m = DateTime.shift(now, second: -@window_15m_seconds)
-    cutoff_6h = DateTime.shift(now, second: -@window_6h_seconds)
-
-    acc =
-      Enum.reduce(
-        blocks,
-        %{total: 0, c15m: 0, c6h: 0, oldest: nil, by_storage: %{}},
-        fn block, st ->
-          inserted_at = fetch_val(block, :inserted_at)
-          sid = to_string(fetch_val(block, :storage_id) || "unknown")
-
-          in_15m? =
-            match?(%DateTime{}, inserted_at) and DateTime.compare(inserted_at, cutoff_15m) != :lt
-
-          in_6h? =
-            match?(%DateTime{}, inserted_at) and DateTime.compare(inserted_at, cutoff_6h) != :lt
-
-          prev_s =
-            Map.get(st.by_storage, sid, %{
-              total_blocks: 0,
-              trailing_15m_blocks: 0,
-              trailing_6h_blocks: 0
-            })
-
-          next_s = %{
-            total_blocks: prev_s.total_blocks + 1,
-            trailing_15m_blocks: prev_s.trailing_15m_blocks + if(in_15m?, do: 1, else: 0),
-            trailing_6h_blocks: prev_s.trailing_6h_blocks + if(in_6h?, do: 1, else: 0)
-          }
-
-          %{
-            total: st.total + 1,
-            c15m: st.c15m + if(in_15m?, do: 1, else: 0),
-            c6h: st.c6h + if(in_6h?, do: 1, else: 0),
-            oldest: min_datetime(st.oldest, inserted_at),
-            by_storage: Map.put(st.by_storage, sid, next_s)
-          }
-        end
-      )
-
-    history_seconds =
-      case acc.oldest do
-        %DateTime{} = oldest -> max(0, DateTime.diff(now, oldest, :second))
-        _ -> 0
-      end
-
-    %{
-      total_reserved_blocks: acc.total,
-      trailing_15m_blocks: acc.c15m,
-      trailing_6h_blocks: acc.c6h,
-      history_seconds: history_seconds,
-      by_storage: acc.by_storage
-    }
+  defp recorded_between(rows) do
+    {rows |> Enum.map(& &1.oldest_sealed_at) |> Enum.min(DateTime),
+     rows |> Enum.map(& &1.newest_sealed_at) |> Enum.max(DateTime)}
   end
 
   defp estimate_avg_block_bytes(_archive_stats, %{
@@ -2469,35 +1708,6 @@ defmodule ServiceRadar.Camera.RetentionCalculator do
   end
 
   defp estimate_avg_block_bytes(_, _), do: @default_avg_block_bytes
-
-  defp normalize_atom_state(val) when is_atom(val), do: val
-
-  defp normalize_atom_state(val) when is_binary(val) do
-    Enum.find(
-      RecordingCatalogEntry.local_states() ++ RecordingCatalogEntry.archive_states(),
-      &(Atom.to_string(&1) == val)
-    )
-  end
-
-  defp normalize_atom_state(_), do: nil
-
-  defp min_datetime(nil, %DateTime{} = dt), do: dt
-  defp min_datetime(%DateTime{} = dt, nil), do: dt
-
-  defp min_datetime(%DateTime{} = a, %DateTime{} = b) do
-    if DateTime.after?(a, b), do: b, else: a
-  end
-
-  defp min_datetime(a, _b), do: a
-
-  defp max_datetime(nil, %DateTime{} = dt), do: dt
-  defp max_datetime(%DateTime{} = dt, nil), do: dt
-
-  defp max_datetime(%DateTime{} = a, %DateTime{} = b) do
-    if DateTime.before?(a, b), do: b, else: a
-  end
-
-  defp max_datetime(a, _b), do: a
 
   defp normalize_object_policies(policies) do
     policies

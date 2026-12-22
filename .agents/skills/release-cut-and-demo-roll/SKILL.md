@@ -155,7 +155,7 @@ branch, which agents must never do: run the checks below, then hand the user the
 exact command and let them run it. `scripts/cut-release.sh` already
 wrote `global.imageTag: v<version>` into that file at the release commit, and
 that commit is also the only tree carrying the matching `Chart.yaml` version and
-migration `expectedVersion`. Adding a tag-only commit on top of the stale branch
+migrations. Adding a tag-only commit on top of the stale branch
 would run new images against the old chart.
 
 Verify all of these BEFORE pushing, because the push is what rolls `demo`:

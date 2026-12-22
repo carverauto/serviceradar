@@ -153,6 +153,9 @@ defmodule ServiceRadar.Camera.RecordingBlocks do
   as live `freeze_and_catalog/6`, freezes the canonical descriptor, marks the
   reservation `:adopted`, and inserts the `RecordingCatalogEntry` in one CNPG
   transaction with zero network I/O.
+
+  Unless the caller supplies one, the entry's `run_id` is the descriptor's clock
+  epoch, as on the live path. No first unit was observed, so `anchor_id` stays nil.
   """
   @spec freeze_historical(
           RecordingBlock.t() | String.t(),
@@ -684,7 +687,7 @@ defmodule ServiceRadar.Camera.RecordingBlocks do
          {:ok, uncertainty_us} <-
            resolve_time_uncertainty_us(attrs, time_basis, clock),
          {:ok, policy_id} <- parse_optional_uuid(fetch_catalog_val(attrs, :policy_id)),
-         {:ok, run_id} <- parse_optional_tag(fetch_catalog_val(attrs, :run_id)),
+         {:ok, run_id} <- parse_optional_tag(catalog_run_id(attrs, clock)),
          {:ok, anchor_id} <- parse_optional_tag(fetch_catalog_val(attrs, :anchor_id)),
          {:ok, policy_storage} <- parse_policy_storage(attrs) do
       {:ok,
@@ -713,6 +716,11 @@ defmodule ServiceRadar.Camera.RecordingBlocks do
   end
 
   defp prepare_catalog_params(_, _, _), do: {:error, :invalid_catalog_attributes}
+
+  # A run is one recorder claim epoch, so a sealed block's run is its clock epoch
+  # (`design.md`, "Run and anchor identity"). The reconciler adopts a block without
+  # observing its first unit: it gets the run but no anchor.
+  defp catalog_run_id(attrs, clock), do: fetch_catalog_val(attrs, :run_id) || clock["clock_epoch"]
 
   defp parse_time_basis(nil), do: {:ok, :received}
   defp parse_time_basis(val) when val in [:received, "received"], do: {:ok, :received}

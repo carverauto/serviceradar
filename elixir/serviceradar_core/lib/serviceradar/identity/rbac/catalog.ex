@@ -156,6 +156,17 @@ defmodule ServiceRadar.Identity.RBAC.Catalog do
           default_roles: @operator_roles
         },
         %{
+          key: "devices.groups.assign",
+          section: "devices",
+          resource: "devices.groups",
+          action: "assign",
+          label: "Assign devices to groups",
+          description:
+            "Add devices to and remove them from device groups. Fleet-wide only: a device " <>
+              "group grant cannot confer it, so a scoped writer cannot change its own scope.",
+          default_roles: @operator_roles
+        },
+        %{
           key: "devices.bulk_edit",
           section: "devices",
           resource: "devices",
@@ -579,6 +590,24 @@ defmodule ServiceRadar.Identity.RBAC.Catalog do
       section: "observability",
       label: "Observability",
       permissions: [
+        %{
+          key: "observability.cases.view",
+          section: "observability",
+          resource: "observability.cases",
+          action: "view",
+          label: "View cases",
+          description: "Read cases and their available evidence through SRQL",
+          default_roles: []
+        },
+        %{
+          key: "observability.recommendations.view",
+          section: "observability",
+          resource: "observability.recommendations",
+          action: "view",
+          label: "View recommendations",
+          description: "Read recommendations and their available evidence through SRQL",
+          default_roles: []
+        },
         %{
           key: "observability.logs.view",
           section: "observability",

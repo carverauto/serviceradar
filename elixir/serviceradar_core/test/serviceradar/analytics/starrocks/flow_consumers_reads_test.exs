@@ -49,24 +49,6 @@ defmodule ServiceRadar.Analytics.StarRocks.FlowConsumersReadsTest do
   defp mark({:error, _reason} = error), do: error
   defp mark(value), do: {:ok, %{rows: [[value]]}}
 
-  test "cut_over?/0 follows the flows dataset, not StarRocks being enabled", %{prev: prev} do
-    Application.put_env(
-      :serviceradar_core,
-      StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:metrics])
-    )
-
-    refute FlowConsumers.cut_over?()
-
-    Application.put_env(
-      :serviceradar_core,
-      StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:flows])
-    )
-
-    assert FlowConsumers.cut_over?()
-  end
-
   test "a whole-hour bucket reads the hourly rollup while it is fresh, oldest bucket first" do
     query =
       recording_with_marks(~N[2025-01-02 10:20:00], ~N[2025-01-02 10:00:00], [[:b, 1, 2, 3]])

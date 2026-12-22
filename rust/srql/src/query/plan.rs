@@ -13,6 +13,13 @@ pub(crate) fn build_query_plan(
     request: &QueryRequest,
     ast: QueryAst,
 ) -> Result<QueryPlan> {
+    // Only the scoped translator can consume a projection. Direct execution
+    // must never satisfy it with an ordinary source page.
+    if ast.context.is_some() {
+        return Err(ServiceError::InvalidRequest(
+            "resource context requires a scoped JSON executor".into(),
+        ));
+    }
     let requested_limit = request.limit.or(ast.limit);
     if ast.other {
         validate_other_rollup_request(&ast, requested_limit, request.cursor.as_deref())?;
@@ -216,6 +223,18 @@ fn default_time_range_for_entity(
     filters: &[Filter],
 ) -> Option<TimeRange> {
     match (entity, time_range) {
+        (Entity::AnomalyEpisodes | Entity::AnomalyTransitions, None)
+            if !filters.iter().any(|f| {
+                f.field == "episode_uid"
+                    && matches!(f.op, crate::parser::FilterOp::Eq)
+                    && f.value.as_scalar().is_ok_and(|v| !v.contains('%'))
+            }) =>
+        {
+            Some(TimeRange {
+                start: now - ChronoDuration::days(7),
+                end: now,
+            })
+        }
         (Entity::Logs | Entity::SecurityEvents, None) => Some(TimeRange {
             start: now - ChronoDuration::hours(24),
             end: now,

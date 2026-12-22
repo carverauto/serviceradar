@@ -14,8 +14,8 @@ Discovery keeps the registry aligned with real-world infrastructure. Use Mapper 
 - Supports provider API discovery alongside SNMP for selected platforms, including UniFi and MikroTik RouterOS.
 
 Each job's discovery mode is delivered to the agent: SNMP (`snmp`), API (`api`),
-or both (`snmp_api`). For target selection, scoped SNMP credentials, and handling
-credential failures, see [Mapper target credentials](./credentials.md#mapper-target-credentials).
+or both (`snmp_api`). For scoped SNMP credentials and credential failures, see
+[Mapper target credentials](./credentials.md#mapper-target-credentials).
 
 ### Polling a Mapper job
 
@@ -40,6 +40,56 @@ observations.
 1. Configure integrations in the UI.
 2. Onboard a sync-capable agent.
 3. Verify updates flow through DIRE into inventory.
+
+## Select discovery targets
+
+In **Settings > Networks > Discovery**, create or edit a mapper job. Choose
+the partition and collector that can reach your targets. Under **Discovery
+targets**, use either input or combine them.
+
+- **Manual seeds** accepts IP addresses and networks separated by commas or
+  newlines. For example, enter `192.0.2.8` and `198.51.100.0/28`. The collector
+  does not resolve hostnames. It skips them and runs the remaining seeds.
+- **SRQL query** selects inventory records. Use `in:devices` to select devices
+  or `in:agents status:connected` to select the hosts of connected agents.
+  Filters without an entity select devices. Result limits and aggregations
+  are unsupported because discovery evaluates every matching page.
+
+The query adds only usable, unambiguous primary IP addresses of active devices
+in the job's partition. Agent matches use their linked devices and exclude
+superseded agents. The job runs on its configured collector or an eligible
+collector in the partition.
+
+Choose **Preview targets** to see the combined seed count, a sample of seeds,
+and counts for SRQL matches, duplicates, and skipped matches. Preview uses the
+unsaved inputs and lists reasons for exclusions without saving or starting a
+scan. Counts are before network expansion and recursive discovery. For
+example, preview can exclude a device whose primary IP is a broadcast address
+for a subnet recorded on that device.
+
+Core schedules query-driven jobs and evaluates the selector again at each
+scheduled run and when you choose **Run now**. The collector needs an active
+connection to receive the run. A successful query with no eligible matches
+uses the manual seeds alone. If the combined list is empty, core skips the
+run. If any page fails or the combined list is too large, core sends no run
+command. Preview, save, and dispatch check that the encoded JSON result,
+including the seeds, job name, and identifiers, fits in 64 KiB. Check the job
+error in the Discovery list.
+For a size error, narrow the query or split the job. The next scheduled run
+tries again.
+
+The selection determines where discovery starts. The existing recursion
+settings determine how far it continues. Sweep promotions continue to use
+only the addresses they promote.
+
+Clearing the query returns the job to its collector schedule. An enabled job
+needs at least one manual IP address or network before you can clear its query.
+The same requirement applies when enabling a paused job without a query.
+Use positive durations such as `24h` or `15m`. Query-driven jobs require an
+interval equal to a whole number of seconds.
+
+If the editor reports that the job changed after you opened it, reload it and
+reapply your edits to the current settings, seeds, and controller bindings.
 
 ## Supported Devices for Enriched Discovery
 

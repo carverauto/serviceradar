@@ -14,15 +14,12 @@ defmodule ServiceRadarWebNGWeb.EventLive.AnomalySummaryTimezoneTest do
   test "anomaly_detection_summary takes timezone explicitly and does not read current_scope" do
     source = File.read!(@show_ex)
 
-    assert source =~
-             ~r/attr\(:metrics_error, :any, default: nil\)\n\s+attr\(:timezone, :string, required: true\)\n\n\s+defp anomaly_detection_summary/
-
     [callsite] = Regex.run(~r/<\.anomaly_detection_summary\b.*?\/>/s, source)
     assert callsite =~ "timezone={@current_scope.user.timezone}"
 
-    refute source =~
-             "panel_assigns={anomaly_panel_assigns(panel, @chart_focus, @current_scope.user.timezone)}"
-
-    assert source =~ "panel_assigns={anomaly_panel_assigns(panel, @chart_focus, @timezone)}"
+    [summary] = Regex.run(~r/defp anomaly_detection_summary.*?\n  end/s, source)
+    refute summary =~ "@current_scope"
+    [chart] = Regex.run(~r/<AnomalyChart\.chart\b.*?\/>/s, summary)
+    assert chart =~ "timezone={@timezone}"
   end
 end

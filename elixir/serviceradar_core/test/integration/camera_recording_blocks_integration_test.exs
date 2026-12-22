@@ -8,6 +8,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
   alias ServiceRadar.Camera.ArchiveCapacityAlerts
   alias ServiceRadar.Camera.ArchiveRetention
   alias ServiceRadar.Camera.ArchiveStorageReport
+  alias ServiceRadar.Camera.ArchiveTotals
   alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadar.Camera.LocalPublicationIntent
   alias ServiceRadar.Camera.LocalPublicationIntents
@@ -22,6 +23,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
   alias ServiceRadar.Camera.RecordingCatalogEntry
   alias ServiceRadar.Camera.RecordingDisposition
   alias ServiceRadar.Camera.RecordingEventRelay
+  alias ServiceRadar.Camera.RecordingEventReplay
   alias ServiceRadar.Camera.RecordingGap
   alias ServiceRadar.Camera.RecordingHealth
   alias ServiceRadar.Camera.RecordingHold
@@ -29,9 +31,11 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
   alias ServiceRadar.Camera.RecordingOperation
   alias ServiceRadar.Camera.RecordingTimeline
   alias ServiceRadar.Camera.RecordingTimeline.RedactedCredential
+  alias ServiceRadar.Camera.RecordingUsage
   alias ServiceRadar.Camera.Source
   alias ServiceRadar.Camera.StreamProfile
   alias ServiceRadar.Repo
+  alias ServiceRadar.Repo.Migrations.BackfillRecordingCatalogRunIds
   alias ServiceRadar.Test.CameraRelayFixtures, as: Fixtures
   alias ServiceRadarRecordingMetadata.Descriptor
 
@@ -44,6 +48,13 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
   @moduletag :integration
   @moduletag sandbox: :unboxed
   @moduletag :tmp_dir
+
+  @run_id_backfill_path Path.expand(
+                          "../../priv/repo/migrations/20261219120000_backfill_recording_catalog_run_ids.exs",
+                          __DIR__
+                        )
+  @external_resource @run_id_backfill_path
+  Code.require_file(@run_id_backfill_path)
 
   setup %{tmp_dir: directory} do
     recovery = Fixtures.recording_recovery_gate(directory)
@@ -687,6 +698,297 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
 
     assert {:ok, 1} = RecordingEventRelay.deliver(fetch.(), request: accept)
     assert [] = fetch.()
+  end
+
+  test "the run_id backfill repairs a reconciler adoption and announces it again exactly once",
+       ctx do
+    %{rows: [[previous]]} =
+      Repo.query!("SELECT enabled FROM platform.camera_recording_event_settings")
+
+    block_id = ctx.block.id
+
+    on_exit(fn ->
+      Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = $1", [previous])
+
+      Repo.query!(
+        "DELETE FROM platform.camera_recording_event_outbox WHERE payload->>'block_id' = $1",
+        [block_id]
+      )
+    end)
+
+    Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = true")
+    assert {:ok, :released} = RecorderOwnership.release(ctx.owner, ctx.claim, ctx.opts)
+
+    assert {:ok, entry} =
+             RecordingBlocks.freeze_historical(
+               ctx.block,
+               Fixtures.recording_descriptor(ctx.block),
+               %{policy_storage: :local_only},
+               ctx.opts
+             )
+
+    events = fn ->
+      Repo.query!(
+        "SELECT payload FROM platform.camera_recording_event_outbox WHERE payload->>'block_id' = $1 ORDER BY id",
+        [block_id]
+      ).rows
+    end
+
+    # The catalog trigger's own event for this entry is the expected payload.
+    assert [[cataloged]] = events.()
+    assert cataloged["run_id"] == @clock["clock_epoch"]
+
+    # Recreate what the reconciler wrote before the fix: no run, and its event
+    # already relayed out of the outbox.
+    Repo.query!("UPDATE platform.camera_recording_catalog SET run_id = NULL WHERE id = $1", [
+      Ecto.UUID.dump!(entry.id)
+    ])
+
+    Repo.query!(
+      "DELETE FROM platform.camera_recording_event_outbox WHERE payload->>'block_id' = $1",
+      [block_id]
+    )
+
+    # A batch of one makes the run take a second, empty batch before it stops.
+    assert :ok = BackfillRecordingCatalogRunIds.repair(Repo, 1)
+
+    {:ok, repaired} = Ash.get(RecordingCatalogEntry, entry.id, ctx.opts)
+    assert repaired.run_id == @clock["clock_epoch"]
+    assert is_nil(repaired.anchor_id)
+    assert [[^cataloged]] = events.()
+
+    # Running it again repairs nothing and announces nothing twice.
+    assert :ok = BackfillRecordingCatalogRunIds.repair(Repo, 1)
+    assert [[^cataloged]] = events.()
+  end
+
+  test "replay re-queues the events the catalog trigger emitted, marked as replays, and leaves the catalog unchanged",
+       ctx do
+    capture_recording_events(ctx)
+    binding = register_binding(ctx)
+    archived_at = DateTime.truncate(DateTime.utc_now(), :microsecond)
+    entries = for index <- 0..1, do: archived_entry(ctx, binding, archived_at, index)
+
+    # The trigger's own events are the oracle: a block.cataloged and a
+    # block.archive_verified for each entry. Then the relay has delivered them.
+    originals = queued_events(ctx)
+    assert length(originals) == 4
+    clear_queued_events(ctx)
+    catalog = catalog_rows(entries)
+
+    refute Enum.any?(originals, &Map.has_key?(&1, "replay_request_id"))
+    sealed = Enum.map(entries, & &1.sealed_at)
+
+    windows = [
+      {"block.cataloged", Enum.min(sealed, DateTime), Enum.max(sealed, DateTime)},
+      {"block.archive_verified", archived_at, archived_at}
+    ]
+
+    # Each run queues the same events again under its own request id, kept
+    # exactly as sent; consumers deduplicate them.
+    replays =
+      for case_of <- [&String.downcase/1, &String.upcase/1],
+          {event_type, first, last} <- windows do
+        id = case_of.(Ecto.UUID.generate())
+        request = window(event_type, first, last, %{"request_id" => id})
+
+        assert %{"request_id" => ^id, "queued" => 2, "next_cursor" => nil} =
+                 RecordingEventReplay.replay(request)
+
+        for %{"event_type" => ^event_type} = original <- originals,
+            do: Map.merge(original, %{"replay" => true, "replay_request_id" => id})
+      end
+
+    assert Enum.sort(queued_events(ctx)) == Enum.sort(List.flatten(replays))
+    assert catalog_rows(entries) == catalog
+  end
+
+  test "replay rebuilds the verification of a deleted or lost archive copy from its receipt",
+       ctx do
+    capture_recording_events(ctx)
+    binding = register_binding(ctx)
+    verified_at = ~U[2026-11-18 04:00:00.123000Z]
+
+    later_states = [
+      deleted:
+        "archive_state = 'deleted', archive_deleted_reason = 'object_retention', " <>
+          "archive_state_at = '2026-12-01 00:00:00'",
+      missing: "archive_state = 'missing', archive_state_at = '2026-12-01 00:00:00'"
+    ]
+
+    for {{state, assignments}, offset} <- Enum.with_index(later_states) do
+      archived_at =
+        DateTime.utc_now() |> DateTime.shift(second: offset) |> DateTime.truncate(:microsecond)
+
+      [kept, unreceipted] =
+        for index <- [2 * offset, 2 * offset + 1],
+            do: archived_entry(ctx, binding, archived_at, index)
+
+      receipt(ctx, binding, kept, verified_at, 700)
+
+      %{rows: [[digest]]} =
+        Repo.query!(
+          "SELECT receipt_sha256 FROM platform.camera_nvr_archive_receipts r JOIN platform.camera_recording_catalog c ON c.nvr_archive_receipt_id = r.id WHERE c.id = $1",
+          [Ecto.UUID.dump!(kept.id)]
+        )
+
+      for entry <- [kept, unreceipted], do: change_row(entry, assignments)
+
+      clear_queued_events(ctx)
+      sealed = Enum.map([kept, unreceipted], & &1.sealed_at)
+
+      assert %{"queued" => 2} =
+               RecordingEventReplay.replay(
+                 window("block.cataloged", Enum.min(sealed, DateTime), Enum.max(sealed, DateTime))
+               )
+
+      cataloged =
+        Map.new(
+          queued_events(ctx),
+          &{&1["catalog_entry_id"], Map.drop(&1, ["event_type", "replay_request_id"])}
+        )
+
+      clear_queued_events(ctx)
+      request_id = Ecto.UUID.generate()
+
+      # Without a receipt the verification cannot be rebuilt.
+      assert %{"queued" => 1, "next_cursor" => nil} =
+               RecordingEventReplay.replay(
+                 window("block.archive_verified", archived_at, archived_at, %{
+                   "request_id" => request_id
+                 })
+               ),
+             "#{state}"
+
+      # The later transition is not when the copy was verified; the receipt is.
+      assert [event] = queued_events(ctx)
+
+      assert event ==
+               Map.merge(cataloged[kept.id], %{
+                 "event_type" => "block.archive_verified",
+                 "replay_request_id" => request_id,
+                 "receipt_sha256" => digest,
+                 "occurred_at" => "2026-11-18T04:00:00.123000Z",
+                 "verified_at" => "2026-11-18T04:00:00.123000Z"
+               }),
+             "#{state}"
+
+      clear_queued_events(ctx)
+    end
+  end
+
+  test "replay pages by cursor and skips quarantined entries, disabled capture and a full outbox",
+       ctx do
+    capture_recording_events(ctx)
+    binding = register_binding(ctx)
+    archived_at = DateTime.truncate(DateTime.utc_now(), :microsecond)
+
+    [first, quarantined, last] =
+      for index <- 0..2, do: archived_entry(ctx, binding, archived_at, index)
+
+    change_row(
+      quarantined,
+      "local_state = 'quarantined', quarantine_reason = 'unattributable', " <>
+        "quarantine_receipt = '{}'::jsonb, quarantined_bytes = 7, archive_state = 'failed_terminal'"
+    )
+
+    clear_queued_events(ctx)
+    request = window("block.cataloged", first.sealed_at, last.sealed_at, %{"limit" => 1})
+
+    assert %{"queued" => 1, "next_cursor" => cursor} = RecordingEventReplay.replay(request)
+    assert [%{"catalog_entry_id" => first_id}] = queued_events(ctx)
+    assert first_id == first.id
+
+    # A cursor belongs to its window.
+    assert %{"error" => "invalid_cursor"} =
+             request
+             |> Jason.decode!()
+             |> Map.merge(%{"cursor" => cursor, "from" => DateTime.to_iso8601(last.sealed_at)})
+             |> Jason.encode!()
+             |> RecordingEventReplay.replay()
+
+    continue = fn cursor ->
+      request |> Jason.decode!() |> Map.put("cursor", cursor) |> Jason.encode!()
+    end
+
+    assert %{"queued" => 1, "next_cursor" => cursor} =
+             RecordingEventReplay.replay(continue.(cursor))
+
+    assert %{"queued" => 0, "next_cursor" => nil} = RecordingEventReplay.replay(continue.(cursor))
+    assert Enum.map(queued_events(ctx), & &1["catalog_entry_id"]) == [first.id, last.id]
+
+    Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = false")
+
+    assert %{"error" => "recording_events_disabled"} =
+             RecordingEventReplay.replay(
+               window("block.cataloged", first.sealed_at, last.sealed_at)
+             )
+
+    Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = true")
+
+    Repo.query!(
+      """
+      INSERT INTO platform.camera_recording_event_outbox(payload)
+      SELECT jsonb_build_object('camera_source_id', $1::text, 'filler', n)
+      FROM generate_series(1, 500) AS n
+      """,
+      [ctx.source.id]
+    )
+
+    assert %{"error" => "busy"} = RecordingEventReplay.replay(request)
+    assert length(queued_events(ctx)) == 502
+  end
+
+  test "pausing capture while a replay page is being queued waits for the page instead of emptying it",
+       ctx do
+    capture_recording_events(ctx)
+    binding = register_binding(ctx)
+    archived_at = DateTime.truncate(DateTime.utc_now(), :microsecond)
+    [first, last] = for index <- 0..1, do: archived_entry(ctx, binding, archived_at, index)
+    clear_queued_events(ctx)
+
+    handler = {__MODULE__, make_ref()}
+    parent = self()
+    event = Repo.config() |> Keyword.fetch!(:telemetry_prefix) |> Kernel.++([:query])
+    on_exit(fn -> :telemetry.detach(handler) end)
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        event,
+        fn _event, _measurements, metadata, _config ->
+          if self() == parent and metadata.query =~ "camera_recording_event_settings AS s" do
+            spawn(fn ->
+              Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = false")
+              send(parent, :capture_paused)
+            end)
+
+            receive do
+              :capture_paused -> send(parent, :capture_paused)
+            after
+              1_000 -> :ok
+            end
+          end
+        end,
+        nil
+      )
+
+    reply =
+      RecordingEventReplay.replay(window("block.cataloged", first.sealed_at, last.sealed_at))
+
+    :ok = :telemetry.detach(handler)
+
+    assert %{"queued" => 2, "next_cursor" => nil} = reply
+
+    assert Enum.sort(Enum.map(queued_events(ctx), & &1["catalog_entry_id"])) ==
+             Enum.sort([first.id, last.id])
+
+    assert_receive :capture_paused, 5_000
+
+    assert %{"error" => "recording_events_disabled"} =
+             RecordingEventReplay.replay(
+               window("block.cataloged", first.sealed_at, last.sealed_at)
+             )
   end
 
   test "freeze_and_catalog seals and catalogs in one transaction, retries idempotently, refuses conflicts and missing Core authority, and quarantines unattributable blocks",
@@ -1619,6 +1921,11 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert %DateTime{} = sealed_block.reconciled_at
     assert sealed_block.reconciliation_detail["source"] == "historical_freeze"
     assert adopted_entry.recording_block_id == sealed_block.id
+    # The reconciler supplies no run: the block's run is its clock epoch, as on the
+    # live path, but no first unit was observed to anchor at.
+    assert adopted_entry.run_id == @clock["clock_epoch"]
+    assert is_nil(adopted_entry.anchor_id)
+    refute adopted_entry.contiguous_with_previous
     assert adopted_entry.local_state == :present
     assert adopted_entry.archive_state == :not_required
     assert RecordingCatalogEntry.playable?(adopted_entry) == true
@@ -1660,20 +1967,30 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
              )
 
     # 3. Also prove lease-expired (not explicitly released) claim satisfies writer retirement!
-    {:ok, short_claim} =
+    # The claim holds a long lease while the block is reserved, so the database
+    # calls before reserve_block cannot outlast it; the lease then runs out by
+    # moving its end before the database clock rather than by sleeping.
+    {:ok, expiring_claim} =
       RecorderOwnership.acquire(
         ctx.owner,
         Ecto.UUID.generate(),
         ctx.relay.media_ingest_id,
         Ecto.UUID.generate(),
-        1_500,
+        60_000,
         ctx.opts
       )
 
     {:ok, expired_block} =
-      RecorderOwnership.reserve_block(ctx.owner, short_claim, @clock, ctx.opts)
+      RecorderOwnership.reserve_block(ctx.owner, expiring_claim, @clock, ctx.opts)
 
-    Process.sleep(1_650)
+    assert {:error, :writer_not_retired} =
+             RecordingBlocks.freeze_historical(
+               expired_block,
+               Fixtures.recording_descriptor(expired_block),
+               ctx.opts
+             )
+
+    expire_recorder_lease!(expiring_claim)
 
     assert {:ok, expired_entry} =
              RecordingBlocks.freeze_historical(
@@ -1933,6 +2250,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
 
     assert adopted_rotated.block_key == next_key
     assert adopted_rotated.storage_id == pred.storage_id
+    assert adopted_rotated.run_id == @clock["clock_epoch"]
     assert adopted_rotated.local_state == :present
     assert RecordingCatalogEntry.playable?(adopted_rotated) == true
 
@@ -2224,12 +2542,11 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
 
     # Live RecordingHealth.summary/1 against Postgres reports reservations, quarantine, and held missing copy:
     assert {:ok, live_health} = RecordingHealth.summary(actor: operate_only)
-    assert live_health.reservations.by_storage[to_string(ctx.claim.storage_id)].adopted_count >= 1
 
     assert live_health.reservations.by_storage[to_string(ctx.claim.storage_id)].block_absent_count >=
              1
 
-    assert live_health.reservations.by_storage[to_string(ctx.claim.storage_id)].unrecoverable_count >=
+    assert live_health.reservations.by_storage[to_string(ctx.claim.storage_id)].unrecoverable_journal_count >=
              2
 
     assert live_health.reservations.by_storage[to_string(ctx.claim.storage_id)].unresolved_count >=
@@ -2404,7 +2721,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
 
                assert event["event_type"] == "block.archive_verified"
                assert event["receipt_sha256"] == receipt_0.receipt_sha256
-               assert Map.fetch!(event, "run_id") == nil
+               assert Map.fetch!(event, "run_id") == @clock["clock_epoch"]
                assert event["occurred_at"] != DateTime.to_iso8601(entry_0.sealed_at)
                assert wire_bytes <= 4096
                refute event["run_id_oversized"]
@@ -2919,8 +3236,9 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert {:ok, usage} = ArchiveCapacity.usage(binding.id, now)
     assert %{stored_bytes: stored, pinned_bytes: ^size, queued_bytes: 0} = usage
     assert stored == 4 * size
-    assert [%{camera_source_id: camera, trailing_24h_bytes: ^stored}] = usage.cameras
+    assert [%{camera_source_id: camera, trailing_24h_bytes: ^stored} = measured] = usage.cameras
     assert camera == ctx.source.id
+    assert DateTime.compare(measured.measured_since, newest.archived_at) == :eq
 
     settings = fn limit, policy ->
       %{
@@ -2934,11 +3252,11 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
       }
     end
 
-    read_usage = fn binding_id, _budget, _bytes -> ArchiveCapacity.usage(binding_id, now) end
+    read_pinned = &ArchiveCapacity.pinned_bytes/1
 
     overwritable = fn settings, entitlement, selected ->
       assert {:ok, entries} =
-               ArchiveCapacity.overwritable_entries(settings, entitlement, now, selected, 10)
+               ArchiveCapacity.overwritable_entries(settings, entitlement, selected, 10)
 
       Enum.map(entries, & &1.id)
     end
@@ -2973,10 +3291,10 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert overwritable.(roomy, put_in(plan.recordings.hard_limit_bytes, 0), []) == []
     assert overwritable.(full, %{hosted?: true, applied?: false, recordings: nil}, []) == []
 
-    assert {:ok, true} = ArchiveCapacity.upload_held?(full, nil, binding.id, size, read_usage)
+    assert {:ok, true} = ArchiveCapacity.upload_held?(full, nil, binding.id, size, read_pinned)
 
     # An upload still owed to another bucket does not wait for this one.
-    assert {:ok, false} = ArchiveCapacity.upload_held?(full, nil, elsewhere.id, size, read_usage)
+    assert {:ok, false} = ArchiveCapacity.upload_held?(full, nil, elsewhere.id, size, read_pinned)
 
     assert {:ok, false} =
              ArchiveCapacity.upload_held?(
@@ -2984,7 +3302,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
                nil,
                binding.id,
                size,
-               read_usage
+               read_pinned
              )
 
     # Held footage at high water holds uploads even where the next one would fit.
@@ -2994,13 +3312,13 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
                nil,
                binding.id,
                size,
-               read_usage
+               read_pinned
              )
 
     unlimited = %{full | object_budget_mode: :unlimited, object_budget_bytes: nil}
 
     assert {:ok, false} =
-             ArchiveCapacity.upload_held?(unlimited, nil, binding.id, size, read_usage)
+             ArchiveCapacity.upload_held?(unlimited, nil, binding.id, size, read_pinned)
 
     # A plan always has a limit. Without one that applies, its uploads wait.
     for {entitlement, held?} <- [
@@ -3009,7 +3327,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
           {put_in(plan.recordings.hard_limit_bytes, 0), true}
         ] do
       assert {:ok, held?} ==
-               ArchiveCapacity.upload_held?(unlimited, entitlement, binding.id, size, read_usage)
+               ArchiveCapacity.upload_held?(unlimited, entitlement, binding.id, size, read_pinned)
     end
 
     # The decision records why the copy went, and frees the space once it is gone.
@@ -3037,8 +3355,8 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     assert %{stored_bytes: ^left, pinned_bytes: ^size, queued_bytes: 0, pinned_7d_bytes: ^size} =
              after_overwriting
 
-    assert DateTime.compare(measured.oldest_archived_at, newest.archived_at) == :eq
-    assert DateTime.compare(measured.measured_since, day_ago.archived_at) == :eq
+    # There was footage before these 7 days, so the camera recorded during all of them.
+    assert measured.measured_since == DateTime.shift(now, week: -1)
     assert measured.trailing_24h_bytes == 4 * size
     assert measured.trailing_7d_bytes == 5 * size
 
@@ -3047,6 +3365,86 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
 
     assert {:ok, %{stored_bytes: ^size}} = ArchiveCapacity.usage(elsewhere.id, now)
     assert other_bucket.archive_binding_id == elsewhere.id
+  end
+
+  test "buckets a control plane adds to one storage share its limit", ctx do
+    now = ~U[2026-12-20 00:00:00.000000Z]
+
+    two_buckets = fn reference ->
+      for generation <- 1..2 do
+        destination = %{
+          Fixtures.archive_destination(reference)
+          | "generation" => generation,
+            "bucket" => "example-#{generation}-#{Ecto.UUID.generate()}"
+        }
+
+        register_binding(ctx, destination)
+      end
+    end
+
+    [earlier, active] = two_buckets.(Ecto.UUID.generate())
+    [moved_from, moved_to] = two_buckets.("operator:#{Ecto.UUID.generate()}")
+
+    oldest = archived_entry(ctx, earlier, DateTime.shift(now, hour: -4), 0)
+    archived_entry(ctx, active, DateTime.shift(now, hour: -3), 1)
+    archived_entry(ctx, active, DateTime.shift(now, hour: -2), 2)
+    size = oldest.media_bytes
+    total = 3 * size
+
+    # The operator's buckets hold older footage, which must stay out of it.
+    archived_entry(ctx, moved_from, DateTime.shift(now, hour: -6), 3)
+    archived_entry(ctx, moved_to, DateTime.shift(now, hour: -5), 4)
+
+    for binding <- [earlier, active] do
+      assert {:ok, %{stored_bytes: ^total}} = ArchiveCapacity.usage(binding.id, now)
+    end
+
+    full = %{
+      RecordingArchiveSettings.default_settings()
+      | active_archive_binding_id: active.id,
+        object_budget_mode: :limited,
+        object_budget_bytes: total,
+        object_high_water_percent: 90,
+        object_low_water_percent: 70,
+        object_capacity_policy: :reap_oldest
+    }
+
+    assert {:ok, [entry]} = ArchiveCapacity.overwritable_entries(full, nil, [], 10)
+    assert entry.id == oldest.id
+
+    # An upload still owed to the earlier bucket takes space from the same limit.
+    read_pinned = &ArchiveCapacity.pinned_bytes/1
+    assert {:ok, true} = ArchiveCapacity.upload_held?(full, nil, earlier.id, size, read_pinned)
+
+    # An operator who moved to another bucket only counts the one in use.
+    assert {:ok, %{stored_bytes: ^size}} = ArchiveCapacity.usage(moved_to.id, now)
+
+    operator = %{full | active_archive_binding_id: moved_to.id, object_budget_bytes: size}
+    assert {:ok, [entry]} = ArchiveCapacity.overwritable_entries(operator, nil, [], 10)
+    assert entry.archive_binding_id == moved_to.id
+
+    assert {:ok, false} =
+             ArchiveCapacity.upload_held?(operator, nil, moved_from.id, size, read_pinned)
+
+    # The policy preview counts the same storage.
+    change_row(oldest, "archive_last_error_class = 'blocked_by_provider'")
+
+    for {settings, stored_bytes, pinned_bytes} <- [{full, total, size}, {operator, size, 0}] do
+      assert {:ok, %{object_projection: projection}} =
+               CameraRecordingPolicies.what_if_preview(
+                 %{
+                   camera_source_id: ctx.source.id,
+                   stream_profile_id: ctx.profile.id,
+                   mode: :continuous,
+                   nvr_member: "nvr-0",
+                   storage: :local_and_archive
+                 },
+                 Keyword.merge(ctx.opts, settings: settings, now: now)
+               )
+
+      assert projection.usage_bytes == stored_bytes
+      assert projection.non_reapable_bytes == pinned_bytes
+    end
   end
 
   test "warns that archived footage will not last as long as the chosen days", ctx do
@@ -3135,8 +3533,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
         })
       end
 
-    entry = archived_entry(ctx, binding, uploaded_at, 0)
-    receipt(ctx, binding, entry, uploaded_at, 700)
+    entry = receipt(ctx, binding, archived_entry(ctx, binding, uploaded_at, 0), uploaded_at, 700)
     receipt(ctx, elsewhere, archived_entry(ctx, elsewhere, now, 1), now, 5_000)
 
     long_ago = ~U[2026-10-01 00:00:00.000000Z]
@@ -3145,8 +3542,9 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
     {:ok, begun} = ArchiveRetention.begin(entry, %{reason: :object_retention}, now)
     {:ok, _deleted} = ArchiveRetention.complete(begun.entry, begun.disposition, now)
 
-    assert {:ok, %{days: days, first_upload_on: ~D[2026-10-01]}} =
-             ArchiveStorageReport.history(binding.id, ~D[2026-12-20])
+    # Footage from before these days is still stored, so all of them count.
+    assert {:ok, %{days: days, first_upload_on: ~D[2026-11-21]}} =
+             ArchiveStorageReport.history(binding.id, ~D[2026-12-20], 300)
 
     assert hd(days).date == ~D[2026-11-21]
     assert List.last(days).date == ~D[2026-12-20]
@@ -3155,14 +3553,428 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
 
     assert moved == [
              %{date: ~D[2026-12-17], added_bytes: 700, removed_bytes: 0},
-             %{date: ~D[2026-12-20], added_bytes: 0, removed_bytes: entry.media_bytes}
+             %{date: ~D[2026-12-20], added_bytes: 0, removed_bytes: 700}
            ]
 
-    assert {:ok, %{days: idle, first_upload_on: ~D[2026-10-01]}} =
-             ArchiveStorageReport.history(binding.id, ~D[2027-03-01])
+    # Without earlier footage the first upload starts the count.
+    assert {:ok, %{first_upload_on: ~D[2026-12-17]}} =
+             ArchiveStorageReport.history(binding.id, ~D[2026-12-20], 0)
+
+    assert {:ok, %{days: idle, first_upload_on: ~D[2027-01-31]}} =
+             ArchiveStorageReport.history(binding.id, ~D[2027-03-01], 300)
 
     assert length(idle) == 30
     assert Enum.all?(idle, &(&1.added_bytes == 0 and &1.removed_bytes == 0))
+  end
+
+  test "the kept totals follow every way a recording enters or leaves an archive", ctx do
+    [binding, elsewhere] = separate_bindings(ctx, 2)
+    uploaded = ~U[2026-12-17 10:20:30.000000Z]
+    entry = archived_entry(ctx, binding, uploaded, 0)
+    size = entry.media_bytes
+    quarantine_receipt = ~s('{"partition_path":"example"}'::jsonb)
+
+    quarantined =
+      "local_state = 'quarantined', quarantine_reason = 'binding_compromised', " <>
+        "quarantine_receipt = #{quarantine_receipt}, quarantined_bytes = 50, " <>
+        "quarantine_binding_id = '#{elsewhere.id}'"
+
+    released =
+      "local_state = 'present', quarantine_reason = NULL, quarantine_receipt = NULL, " <>
+        "quarantined_bytes = NULL, quarantine_binding_id = NULL"
+
+    other_stream = {Ecto.UUID.generate(), Ecto.UUID.generate()}
+    {other_camera, other_profile} = other_stream
+    stream = {ctx.source.id, ctx.profile.id}
+
+    assert kept_total(binding) == %{stream => {size, 3, 1}}
+    assert kept_uploads(binding) == %{{stream, ~N[2026-12-17 10:00:00.000000]} => {size, 3, 1}}
+
+    # A deleted recording cannot go back, so that comes last.
+    for {change, at_binding, at_elsewhere} <- [
+          {"archive_state = 'pending', archived_at = NULL", %{}, %{}},
+          {"archive_state = 'verified', archived_at = '#{uploaded}'", {size, 3, 1}, %{}},
+          {"media_bytes = 900", {900, 3, 1}, %{}},
+          {:receipt, {700, 1, 1}, %{}},
+          {"media_bytes = 950", {700, 1, 1}, %{}},
+          {"archive_state = 'deleting'", {700, 1, 1}, %{}},
+          {"archive_state = 'missing'", %{}, %{}},
+          {"archive_state = 'verified'", {700, 1, 1}, %{}},
+          {"archive_binding_id = '#{elsewhere.id}'", %{}, {700, 1, 1}},
+          {"archive_binding_id = '#{binding.id}'", {700, 1, 1}, %{}},
+          {quarantined, %{}, {700, 1, 1}},
+          {"nvr_archive_receipt_id = NULL", %{}, {50, 1, 1}},
+          {"quarantined_bytes = 60", %{}, {60, 1, 1}},
+          {released, {950, 3, 1}, %{}}
+        ] do
+      case change do
+        :receipt -> receipt(ctx, binding, entry, uploaded, 700)
+        assignments -> change_row(entry, assignments)
+      end
+
+      for {kept, expected} <- [{binding, at_binding}, {elsewhere, at_elsewhere}] do
+        expected = if expected == %{}, do: %{}, else: %{stream => expected}
+        assert {change, kept_total(kept)} == {change, expected}
+
+        assert {change, kept_uploads(kept)} ==
+                 {change,
+                  Map.new(expected, fn {stream, figures} ->
+                    {{stream, ~N[2026-12-17 10:00:00.000000]}, figures}
+                  end)}
+      end
+    end
+
+    change_row(
+      entry,
+      "camera_source_id = '#{other_camera}', stream_profile_id = '#{other_profile}'"
+    )
+
+    assert kept_total(binding) == %{other_stream => {950, 3, 1}}
+
+    change_row(
+      entry,
+      "camera_source_id = '#{ctx.source.id}', stream_profile_id = '#{ctx.profile.id}'"
+    )
+
+    # The upload happened all the same, so its hour keeps it.
+    change_row(
+      entry,
+      "archive_state = 'deleted', archive_deleted_reason = 'operator', archive_state_at = '2026-12-18 04:05:06'"
+    )
+
+    assert kept_total(binding) == %{}
+    assert kept_uploads(binding) == %{{stream, ~N[2026-12-17 10:00:00.000000]} => {950, 3, 1}}
+
+    assert {:ok,
+            [
+              %{date: ~D[2026-12-17], uploaded_bytes: 950, removed_bytes: 0},
+              %{
+                date: ~D[2026-12-18],
+                uploaded_bytes: 0,
+                removed_bytes: 950,
+                removed_objects: 3,
+                removed_by_operator_bytes: 950,
+                removed_for_space_bytes: 0
+              }
+            ]} = sorted_days(binding, ~D[2026-12-17], ~D[2026-12-18])
+
+    # A row that goes away takes its figures along.
+    second = archived_entry(ctx, binding, uploaded, 1)
+    assert kept_total(binding) == %{stream => {second.media_bytes, 3, 1}}
+
+    Repo.query!("DELETE FROM platform.camera_recording_catalog WHERE id = ANY($1)", [
+      Enum.map([entry, second], &Ecto.UUID.dump!(&1.id))
+    ])
+
+    assert kept_total(binding) == %{}
+    assert kept_uploads(binding) == %{}
+    assert {:ok, []} = sorted_days(binding, ~D[2026-12-17], ~D[2026-12-18])
+  end
+
+  test "the recount corrects totals that no longer match the recordings", ctx do
+    [binding] = separate_bindings(ctx, 1)
+    uploaded = ~U[2026-12-17 10:20:30.000000Z]
+    stream = {ctx.source.id, ctx.profile.id}
+    [first, _second] = for index <- 0..1, do: archived_entry(ctx, binding, uploaded, index)
+    size = first.media_bytes
+    total = %{stream => {2 * size, 6, 2}}
+
+    assert {:ok, streams} = ArchiveTotals.streams()
+    assert stream in streams
+    assert ArchiveTotals.recount(stream) == {:ok, []}
+
+    Repo.query!(
+      "UPDATE platform.camera_archive_totals SET bytes = bytes + 1000, copies = 5 WHERE archive_binding_id = $1",
+      [Ecto.UUID.dump!(binding.id)]
+    )
+
+    assert ArchiveTotals.recount(stream) ==
+             {:ok, [%{archive_binding_id: binding.id, bytes: -1000, objects: 0, copies: -3}]}
+
+    assert kept_total(binding) == total
+
+    Repo.query!("DELETE FROM platform.camera_archive_totals WHERE archive_binding_id = $1", [
+      Ecto.UUID.dump!(binding.id)
+    ])
+
+    assert {:ok, [%{bytes: missing, copies: 2}]} = ArchiveTotals.recount(stream)
+    assert missing == 2 * size
+    assert kept_total(binding) == total
+
+    # A receipt whose recording has no catalog entry still takes space.
+    receipt(
+      ctx,
+      binding,
+      %{
+        first
+        | id: Ecto.UUID.generate(),
+          block_key: digest("uncataloged"),
+          recording_block_id: nil
+      },
+      uploaded,
+      400
+    )
+
+    assert {:ok, changed} = ArchiveTotals.recount_uncataloged()
+
+    assert %{bytes: 400, objects: 1, copies: 1} =
+             Enum.find(changed, &(&1.archive_binding_id == binding.id))
+
+    assert {:ok, usage} = ArchiveCapacity.usage(binding.id, ~U[2026-12-18 00:00:00.000000Z])
+    assert usage.stored_bytes == 2 * size + 400
+    assert usage.pinned_bytes == 400
+  end
+
+  test "usage tells apart footage that cannot be overwritten, and goes back to an earlier hour",
+       ctx do
+    [binding] = separate_bindings(ctx, 1)
+    now = ~U[2026-12-18 00:00:00.000000Z]
+    at = fn hours -> DateTime.shift(now, hour: -hours) end
+
+    [quarantined, refused, held, deleted, queued, after_hold] =
+      for {hours, index} <- Enum.with_index([30, 29, 28, 27, 26, 25]),
+          do: archived_entry(ctx, binding, at.(hours), index)
+
+    size = held.media_bytes
+
+    change_row(
+      quarantined,
+      "local_state = 'quarantined', quarantine_reason = 'binding_compromised', " <>
+        "quarantine_receipt = '{}'::jsonb, quarantined_bytes = 50, quarantine_binding_id = '#{binding.id}'"
+    )
+
+    change_row(refused, "archive_last_error_class = 'blocked_by_provider'")
+
+    # A block that starts well over ten minutes before the hold still belongs to it.
+    change_row(
+      held,
+      "timeline_start_us = timeline_start_us - 7200000000"
+    )
+
+    {:ok, hold} =
+      RecordingHolds.place_hold(
+        %{
+          camera_source_id: ctx.source.id,
+          start_us: held.timeline_start_us,
+          end_us: held.timeline_end_us,
+          kind: :investigation,
+          reason: "invented incident"
+        },
+        Keyword.put(ctx.opts, :now, at.(20))
+      )
+
+    assert hold.state == :accepted
+
+    change_row(
+      deleted,
+      "archive_state = 'deleted', archive_deleted_reason = 'object_capacity', archive_state_at = '#{at.(3)}'"
+    )
+
+    change_row(queued, "archive_state = 'pending', archived_at = NULL")
+
+    assert {:ok, [row]} = RecordingUsage.archive(binding.id, now)
+
+    assert %{
+             stored_bytes: stored,
+             stored_copies: 4,
+             quarantined_bytes: 50,
+             quarantined_copies: 1,
+             blocked_bytes: ^size,
+             held_bytes: ^size,
+             held_copies: 1,
+             queued_bytes: ^size,
+             queued_copies: 1,
+             pinned_bytes: pinned
+           } = row
+
+    assert stored == 50 + 3 * size
+    assert pinned == 50 + 2 * size
+
+    # Four hours ago the deleted copy was there. A day ago nothing was held, and
+    # 26 hours ago the last copy was not uploaded yet.
+    for {hours, copies, held_copies} <- [{4, 5, 1}, {24, 5, 0}, {26, 4, 0}] do
+      assert {:ok, [then]} = RecordingUsage.archive(binding.id, at.(hours), at.(hours))
+      assert {hours, then.stored_copies, then.held_copies} == {hours, copies, held_copies}
+    end
+
+    assert after_hold.archive_state == :verified
+
+    # A hold that is released, and a deletion that starts, do not change what was
+    # held before them.
+    {:ok, _} =
+      RecordingHolds.release_hold(
+        hold.id,
+        %{reason: "invented"},
+        Keyword.put(ctx.opts, :now, at.(2))
+      )
+
+    {:ok, %{entry: %{archive_state: :deleting}}} =
+      ArchiveRetention.begin(held, %{reason: :object_capacity}, at.(1))
+
+    for {hours, copies, held_bytes, pinned_bytes} <- [
+          {4, 5, size, pinned},
+          {1, 4, 0, pinned - size}
+        ] do
+      assert {:ok, [then]} = RecordingUsage.archive(binding.id, at.(hours), at.(hours))
+
+      assert {hours, then.stored_copies, then.held_bytes, then.pinned_bytes} ==
+               {hours, copies, held_bytes, pinned_bytes}
+    end
+  end
+
+  test "usage of a recorder and the backlog count each block by what still keeps it", ctx do
+    [binding] = separate_bindings(ctx, 1)
+    storage_id = ctx.claim.storage_id
+    now = DateTime.utc_now()
+    {:ok, backlog_before} = RecordingUsage.backlog()
+
+    sealed_at = DateTime.shift(now, hour: -1)
+
+    [archived, queued, local_only, deleted, missing, gone, elsewhere, quarantined] =
+      for index <- 0..7 do
+        ctx
+        |> archived_entry(binding, sealed_at, index)
+        |> change_row("sealed_at = '#{sealed_at}', media_bytes = #{100 * Integer.pow(2, index)}")
+      end
+
+    # Both copies of `gone` were being deleted when the hold was placed, so it cannot
+    # keep that block.
+    change_row(gone, "local_state = 'reclaiming', archive_state = 'deleting'")
+
+    {:ok, _hold} =
+      RecordingHolds.place_hold(
+        %{
+          camera_source_id: ctx.source.id,
+          start_us: archived.timeline_start_us,
+          end_us: gone.timeline_end_us,
+          kind: :investigation,
+          reason: "invented incident"
+        },
+        ctx.opts
+      )
+
+    change_row(gone, "local_state = 'present', archive_state = 'not_required'")
+
+    change_row(
+      queued,
+      "archive_state = 'pending', sealed_at = '#{DateTime.shift(now, minute: -5)}'"
+    )
+
+    change_row(local_only, "archive_state = 'not_required'")
+    change_row(deleted, "archive_state = 'deleted', archive_deleted_reason = 'object_retention'")
+    change_row(missing, "archive_state = 'missing'")
+    change_row(elsewhere, "local_state = 'reclaimed'")
+
+    change_row(
+      quarantined,
+      "local_state = 'quarantined', quarantine_reason = 'unattributable', " <>
+        "quarantine_receipt = '{}'::jsonb, quarantined_bytes = 7, archive_state = 'failed_terminal'"
+    )
+
+    assert {:ok, [local]} = RecordingUsage.local(storage_id)
+
+    assert local == %{
+             storage_id: storage_id,
+             present_blocks: 6,
+             present_bytes: 100 + 200 + 400 + 800 + 1600 + 3200,
+             unarchived_blocks: 2,
+             unarchived_bytes: 200 + 1600,
+             local_only_bytes: 400 + 3200,
+             after_archive_blocks: 1,
+             after_archive_bytes: 800,
+             oldest_after_archive_at: sealed_at,
+             quarantined_blocks: 1,
+             quarantined_bytes: 7,
+             held_blocks: 4,
+             held_bytes: 200 + 400 + 800 + 1600,
+             held_local_only_bytes: 400,
+             held_after_archive_bytes: 800,
+             held_missing: 1
+           }
+
+    assert {:ok, recent} = RecordingUsage.recent(now)
+
+    assert [%{blocks_15m: 1, bytes_15m: 200, blocks_6h: 7, bytes_6h: 12_700} = recorded] =
+             Enum.filter(recent, &(&1.storage_id == storage_id))
+
+    assert recorded.oldest_sealed_at == sealed_at
+
+    {:ok, backlog} = RecordingUsage.backlog()
+    added = fn key -> Map.fetch!(backlog, key) - Map.fetch!(backlog_before, key) end
+
+    assert %{
+             unarchived_count: 2,
+             unarchived_bytes: 207,
+             pending_count: 1,
+             failed_terminal_count: 1,
+             missing_count: 1,
+             quarantined_count: 1,
+             quarantined_bytes: 7,
+             unattributable_count: 1
+           } =
+             Map.new(
+               ~w(unarchived_count unarchived_bytes pending_count failed_terminal_count
+                  missing_count quarantined_count quarantined_bytes unattributable_count)a,
+               &{&1, added.(&1)}
+             )
+
+    assert {:ok, health} = RecordingHealth.summary(actor: ctx.opts[:actor])
+    assert missing.id in Enum.map(health.missing_archive_entries, & &1.id)
+    assert quarantined.id in Enum.map(health.quarantined_entries, & &1.id)
+
+    assert {:ok, uploaded} =
+             RecordingUsage.archived_since(storage_id, DateTime.shift(now, hour: -2))
+
+    assert uploaded == archived.media_bytes + elsewhere.media_bytes
+    assert {:ok, 0} = RecordingUsage.archived_since(storage_id, now)
+  end
+
+  defp separate_bindings(ctx, count) do
+    for _ <- 1..count do
+      reference = Ecto.UUID.generate()
+
+      register_binding(ctx, %{
+        Fixtures.archive_destination(reference)
+        | "bucket" => "example-#{reference}"
+      })
+    end
+  end
+
+  # {bytes, objects, copies} per camera stream, without the ones that hold nothing.
+  defp kept_total(binding) do
+    for [camera, profile | figures] <-
+          Repo.query!(
+            """
+            SELECT camera_source_id::text, stream_profile_id::text, bytes, objects, copies
+            FROM platform.camera_archive_totals WHERE archive_binding_id = $1
+            """,
+            [Ecto.UUID.dump!(binding.id)]
+          ).rows,
+        figures != [0, 0, 0],
+        into: %{},
+        do: {{camera, profile}, List.to_tuple(figures)}
+  end
+
+  defp kept_uploads(binding) do
+    for [camera, profile, hour | figures] <-
+          Repo.query!(
+            """
+            SELECT camera_source_id::text, stream_profile_id::text, hour,
+                   uploaded_bytes, uploaded_objects, uploaded_copies
+            FROM platform.camera_archive_hours WHERE archive_binding_id = $1
+            """,
+            [Ecto.UUID.dump!(binding.id)]
+          ).rows,
+        figures != [0, 0, 0],
+        into: %{},
+        do: {{{camera, profile}, hour}, List.to_tuple(figures)}
+  end
+
+  defp sorted_days(binding, from, to) do
+    with {:ok, days} <- RecordingUsage.days(binding.id, from, to) do
+      moved = Enum.filter(days, &(&1.uploaded_bytes + &1.removed_bytes > 0))
+      {:ok, Enum.sort_by(moved, & &1.date, Date)}
+    end
   end
 
   defp receipt(ctx, binding, entry, verified_at, length) do
@@ -3193,10 +4005,84 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
       )
 
     on_exit(fn ->
-      Repo.query!("DELETE FROM platform.camera_nvr_archive_receipts WHERE id = $1", [
-        Ecto.UUID.dump!(receipt.id)
-      ])
+      id = Ecto.UUID.dump!(receipt.id)
+
+      Repo.query!(
+        "UPDATE platform.camera_recording_catalog SET nvr_archive_receipt_id = NULL WHERE nvr_archive_receipt_id = $1",
+        [id]
+      )
+
+      Repo.query!("DELETE FROM platform.camera_nvr_archive_receipts WHERE id = $1", [id])
     end)
+
+    change_row(entry, "nvr_archive_receipt_id = '#{receipt.id}'")
+  end
+
+  # Turns event capture on for one test and removes the events it queues.
+  defp capture_recording_events(ctx) do
+    %{rows: [[previous]]} =
+      Repo.query!("SELECT enabled FROM platform.camera_recording_event_settings")
+
+    source = ctx.source.id
+
+    on_exit(fn ->
+      Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = $1", [previous])
+
+      Repo.query!(
+        "DELETE FROM platform.camera_recording_event_outbox WHERE payload->>'camera_source_id' = $1",
+        [source]
+      )
+    end)
+
+    Repo.query!("UPDATE platform.camera_recording_event_settings SET enabled = true")
+  end
+
+  defp queued_events(ctx) do
+    List.flatten(
+      Repo.query!(
+        "SELECT payload FROM platform.camera_recording_event_outbox WHERE payload->>'camera_source_id' = $1 ORDER BY id",
+        [ctx.source.id]
+      ).rows
+    )
+  end
+
+  defp clear_queued_events(ctx) do
+    Repo.query!(
+      "DELETE FROM platform.camera_recording_event_outbox WHERE payload->>'camera_source_id' = $1",
+      [ctx.source.id]
+    )
+  end
+
+  defp catalog_rows(entries) do
+    Repo.query!(
+      "SELECT to_jsonb(c) FROM platform.camera_recording_catalog c WHERE id = ANY($1) ORDER BY id",
+      [Enum.map(entries, &Ecto.UUID.dump!(&1.id))]
+    ).rows
+  end
+
+  # A replay request whose window holds exactly the instants first..last.
+  defp window(event_type, first, last, fields \\ %{}) do
+    %{"request_id" => Ecto.UUID.generate()}
+    |> Map.merge(fields)
+    |> Map.merge(%{
+      "event_type" => event_type,
+      "from" => DateTime.to_iso8601(first),
+      "to" => last |> DateTime.add(1, :microsecond) |> DateTime.to_iso8601()
+    })
+    |> Jason.encode!()
+  end
+
+  # Changes a catalog entry without the actions, which do not allow every change.
+  defp change_row(entry, assignments) do
+    Repo.query!(
+      "UPDATE platform.camera_recording_catalog SET #{assignments} WHERE id = $1",
+      [Ecto.UUID.dump!(entry.id)]
+    )
+
+    Ash.get!(RecordingCatalogEntry, entry.id,
+      actor: SystemActor.system(:camera_archive_totals_test),
+      not_found_error?: false
+    )
   end
 
   defp archived_entry(ctx, binding, archived_at, index) do
@@ -3311,4 +4197,15 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
       )
 
   defp digest(bytes), do: :sha256 |> :crypto.hash(bytes) |> Base.encode16(case: :lower)
+
+  # The lease ends where the claim's lease_expires_at says, judged against the
+  # database clock; ending it a second ago is the clock passing that bound.
+  defp expire_recorder_lease!(claim) do
+    assert %{num_rows: 1} =
+             Repo.query!(
+               "UPDATE platform.camera_recorder_claims " <>
+                 "SET lease_expires_at = clock_timestamp() - interval '1 second' WHERE id = $1",
+               [Ecto.UUID.dump!(claim.id)]
+             )
+  end
 end

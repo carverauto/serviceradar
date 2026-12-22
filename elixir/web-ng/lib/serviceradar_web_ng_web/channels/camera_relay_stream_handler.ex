@@ -4,6 +4,11 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
 
   This is the session-backed browser contract for camera viewers until the
   Membrane media fan-out path is attached to the same relay session.
+
+  Media starts with everything since the last keyframe, so the browser can show
+  it at once. A browser that then plays over WebRTC sends `media:stop`, and the
+  socket carries only state from there on. The browser also reports when its
+  picture appeared, which is the only measure of a start as the user saw it.
   """
 
   @behaviour WebSock
@@ -12,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
   alias ServiceRadar.Camera.RelayPubSub
   alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Camera.RelaySourceFailure
+  alias ServiceRadar.Telemetry
   alias ServiceRadarWebNG.CameraRelayWebRTC
 
   require Logger
@@ -20,6 +26,9 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
   @media_frame_magic "SRCM"
   @media_frame_version 1
   @media_frame_keyframe_flag 0x01
+  @browser_transports ~w(membrane_webrtc websocket_h264_annexb_webcodecs websocket_h264_annexb_jmuxer_mse)
+  @slow_start_ms 1_000
+  @longest_start_ms 600_000
 
   @impl true
   def init(options) do
@@ -32,6 +41,8 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
       viewer_id: viewer_id,
       scope: scope,
       last_snapshot: nil,
+      receiving_media?: true,
+      pictured: [],
       fetcher:
         Keyword.get(
           options,
@@ -79,8 +90,11 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
       "ping" ->
         {:push, {:text, Jason.encode!(%{type: "camera_relay_pong", relay_session_id: state.relay_session_id})}, state}
 
-      _other ->
-        {:ok, state}
+      "media:stop" ->
+        {:ok, stop_media(state)}
+
+      other ->
+        {:ok, record_picture(Jason.decode(other), state)}
     end
   end
 
@@ -180,6 +194,8 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
     end
   end
 
+  def handle_info({:camera_relay_viewer_chunk, _payload}, %{receiving_media?: false} = state), do: {:ok, state}
+
   def handle_info({:camera_relay_viewer_chunk, payload}, state) when is_map(payload) do
     cond do
       Map.get(payload, :relay_session_id) != state.relay_session_id ->
@@ -209,7 +225,7 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
 
   @impl true
   def terminate(reason, state) do
-    :ok = RelayPubSub.viewer_leave(state.relay_session_id, state.viewer_id)
+    _state = stop_media(state)
 
     Logger.info("Camera relay websocket closed",
       relay_session_id: state.relay_session_id,
@@ -219,6 +235,38 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
 
     :ok
   end
+
+  defp stop_media(%{receiving_media?: false} = state), do: state
+
+  defp stop_media(state) do
+    :ok = RelayPubSub.viewer_leave(state.relay_session_id, state.viewer_id)
+    %{state | receiving_media?: false}
+  end
+
+  # Each transport counts once per socket, so a browser cannot flood the log.
+  defp record_picture({:ok, %{"type" => "viewer_picture", "transport" => transport, "elapsed_ms" => elapsed_ms}}, state)
+       when transport in @browser_transports and elapsed_ms in 0..@longest_start_ms do
+    if transport in state.pictured do
+      state
+    else
+      :ok =
+        Telemetry.emit_camera_viewer_start(:picture, elapsed_ms, %{
+          transport: transport,
+          relay_session_id: state.relay_session_id
+        })
+
+      if state.pictured == [] and elapsed_ms > @slow_start_ms do
+        Logger.warning(
+          "Slow camera picture transport=#{transport} relay_session_id=#{state.relay_session_id} " <>
+            "viewer_id=#{state.viewer_id} picture_ms=#{elapsed_ms}"
+        )
+      end
+
+      %{state | pictured: [transport | state.pictured]}
+    end
+  end
+
+  defp record_picture(_message, state), do: state
 
   defp current_snapshot(state) do
     case state.fetcher.(state.relay_session_id, scope: state.scope) do

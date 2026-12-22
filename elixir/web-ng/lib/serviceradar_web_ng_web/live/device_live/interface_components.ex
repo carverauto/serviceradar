@@ -3,6 +3,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
 
   use ServiceRadarWebNGWeb, :html
 
+  alias ServiceRadar.Inventory.InterfaceMetrics
+  alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
   alias ServiceRadarWebNGWeb.Helpers.InterfaceTypes
 
   # ---------------------------------------------------------------------------
@@ -97,6 +99,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
       class="mb-4 rounded-xl border border-sr-line bg-sr-surface px-4 py-3 text-xs text-sr-muted"
     >
       Interfaces listed from SNMP metrics in the last 24 hours. No inventory snapshot was found.
+      Check SNMP access and run interface discovery to change their collection.
     </div>
 
     <%= if !@loading && @interfaces == [] and is_nil(@error) do %>
@@ -272,19 +275,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
                     </td>
                     <td class="w-8 text-center">
                       <% metrics_enabled = Map.get(iface, "metrics_enabled", false) %>
+                      <% metrics_editable =
+                        InterfaceData.metrics_editable?(iface, not metrics_enabled) %>
                       <.ui_button
-                        :if={iface_uid}
+                        :if={iface_uid && metrics_editable}
                         id={"interface-metrics-toggle-#{iface_uid}"}
                         type="button"
                         phx-click="toggle_interface_metrics"
                         phx-value-uid={iface_uid}
                         phx-disable-with="Saving..."
-                        disabled={@interface_metrics_busy}
-                        title={
-                          if metrics_enabled,
-                            do: "Disable SNMP collection for this interface",
-                            else: "Enable SNMP collection for this interface"
-                        }
+                        disabled={@interface_metrics_busy or iface["settings_unread"] == true}
+                        title={metric_toggle_title(iface, metrics_enabled)}
                         size="xs"
                         variant="ghost"
                         class="p-0"
@@ -302,6 +303,16 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
                           ]}
                         />
                       </.ui_button>
+                      <span
+                        :if={iface_uid && !metrics_editable}
+                        id={"interface-metrics-undiscovered-#{iface_uid}"}
+                      >
+                        <.icon
+                          name="hero-question-mark-circle"
+                          class="size-4 text-sr-muted"
+                          title={InterfaceData.discovery_guidance()}
+                        />
+                      </span>
                       <.icon
                         :if={!iface_uid and metrics_enabled}
                         name="hero-chart-bar-solid"
@@ -420,17 +431,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
           :if={Map.get(@metrics, :action) == :enable_favorited_metrics}
           class="text-xs text-sr-muted mt-1"
         >
-          Starring an interface does not start SNMP polling. Enable collection to write
-          ifInOctets/ifOutOctets for these interfaces.
+          Starring an interface does not start SNMP polling. Enable collection to poll the
+          counters saved for each SNMP interface, or its discovered defaults if none are saved.
         </p>
         <p
-          :if={Map.get(@metrics, :action) != :enable_favorited_metrics}
+          :if={Map.get(@metrics, :action) not in [:enable_favorited_metrics, :sysmon, :discover]}
           class="text-xs text-sr-muted mt-1"
         >
           Samples appear after the assigned SNMP agent polls this device.
         </p>
         <p
-          :if={is_map(@snmp_polling_source) and @snmp_polling_source.source != :none}
+          :if={
+            Map.get(@metrics, :action) != :sysmon and is_map(@snmp_polling_source) and
+              @snmp_polling_source.source != :none
+          }
           class="text-xs text-sr-muted mt-1"
         >
           Polling source: {@snmp_polling_source.source_label}
@@ -489,6 +503,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
   attr(:form, :any, required: true)
   attr(:selected_count, :integer, required: true)
   attr(:interface_metrics_busy, :boolean, default: false)
+  attr(:can_enable_metrics, :boolean, default: true)
+  attr(:can_disable_metrics, :boolean, default: true)
 
   def interfaces_bulk_edit_modal(assigns) do
     ~H"""
@@ -553,6 +569,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
                 name="bulk[action]"
                 value="enable_metrics"
                 class="radio radio-primary radio-sm"
+                disabled={!@can_enable_metrics}
               />
               <div>
                 <div class="flex items-center gap-2">
@@ -560,7 +577,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
                   <span class="font-medium text-sr-ink">Enable Metrics Collection</span>
                 </div>
                 <p class="mt-1 text-xs text-sr-muted">
-                  Start collecting metrics for selected interfaces
+                  Enable SNMP polling or show charts for Sysmon interfaces.
+                </p>
+                <p :if={!@can_enable_metrics} class="mt-1 text-xs text-warning">
+                  No SNMP counters were reported for the selection. Check SNMP access and run interface discovery.
                 </p>
               </div>
             </label>
@@ -571,6 +591,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
                 name="bulk[action]"
                 value="disable_metrics"
                 class="radio radio-primary radio-sm"
+                disabled={!@can_disable_metrics}
               />
               <div>
                 <div class="flex items-center gap-2">
@@ -578,7 +599,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
                   <span class="font-medium text-sr-ink">Disable Metrics Collection</span>
                 </div>
                 <p class="mt-1 text-xs text-sr-muted">
-                  Stop collecting metrics for selected interfaces
+                  Disable SNMP polling or hide charts for Sysmon interfaces.
                 </p>
               </div>
             </label>
@@ -677,6 +698,17 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceComponents do
       </.form>
     </.ui_modal>
     """
+  end
+
+  defp metric_toggle_title(%{"settings_unread" => true}, _enabled),
+    do: "Interface settings could not be loaded. Reload the page to change metrics."
+
+  defp metric_toggle_title(iface, enabled) do
+    if InterfaceMetrics.sysmon?(iface) do
+      if enabled, do: "Hide Sysmon charts for this interface", else: "Show Sysmon charts for this interface"
+    else
+      if enabled, do: "Disable SNMP collection for this interface", else: "Enable SNMP collection for this interface"
+    end
   end
 
   defp inferred_metrics_interfaces?(interfaces) when is_list(interfaces) do

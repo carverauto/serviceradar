@@ -61,25 +61,6 @@ analytics:
   starrocks:
     enabled: true
     profile: sharedData
-    # Demo charts read the warehouse, not CNPG. A dataset belongs here once the
-    # StarRocks SRQL dialect answers every query the UI sends for it the way
-    # CNPG does. The dialect answers `logs` and `events` (the parity run is
-    # recorded in k8s/starrocks/README.md). `events` is listed now that every
-    # event reaches the warehouse through EventWriter -- core no longer writes
-    # events straight to CNPG -- and Trivy rescans replace their row there as
-    # they do in CNPG instead of adding one. Events core wrote directly before
-    # that release exist only in CNPG; demo does not backfill them. `logs` is
-    # still a separate, deliberate change.
-    # A listed dataset is written to the warehouse only, so CNPG holds none of
-    # its rows from then on. Removing `events` (or `logs` once listed) moves its
-    # writes and reads back to CNPG, which lacks everything written while it
-    # was listed. `flows` is warehouse-only, written and read nowhere else:
-    # removing it does not fall back, it refuses every flow read and blanks
-    # the NetFlow pages.
-    cutoverDatasets:
-      - flows
-      - metrics
-      - events
     # Seed for the stored retention setting (Settings -> System -> Data
     # retention wins once core has stored it). Demo keeps one day of process
     # attribution observations; the applier still keeps two daily partitions.
@@ -122,6 +103,9 @@ natsCreds:
   autoGenerate: true
 
 cnpg:
+  # Keep this restriction across releases. Drain and disable member logins
+  # before removing it. The database administrator owns group membership.
+  databaseRestrictedGroup: sr_database_scoped_services
   # THE CLUSTER-INTERNAL DIRECT ENDPOINT. NOT the one most demo workloads use -- see
   # `pooler.host` below, and read both before changing either.
   #
@@ -182,6 +166,14 @@ cnpg:
   storageSize: 500Gi
   # Pin the WAL retention cap explicitly. (NEVER -1/unbounded — the 2026-06-17 outage.)
   maxSlotWalKeepSize: "250GB"
+  # 18.4.0-sr5 adds pg_textsearch (BM25 docs search). Demo runs it ahead of the chart
+  # default. Keep the image and the preload entry together: PostgreSQL does not start
+  # when it preloads a library the image lacks.
+  imageName: registry.carverauto.dev/serviceradar/serviceradar-cnpg:18.4.0-sr5@sha256:793324c6b3b08d742b46bcc4aa37a51027364c3d3230093848841ececd63af03
+  sharedPreloadLibraries:
+    - timescaledb
+    - pg_stat_statements
+    - pg_textsearch
   localDevAccess:
     enabled: true
     # Allow local web-ng testing from the workstation LANs used for demo
@@ -490,15 +482,6 @@ networkPolicy:
       # 2026-08-13 to 162.159.128.233-138.232. Re-resolve if test-sends start
       # timing out again.
       - "162.159.128.0/18"
-      # VulnCheck backup index currently lands on CloudFront 99.84.203.0/24
-      # (already listed above). The archive host is serve.vulncheck.com; the
-      # FQDN list is networkPolicy.egress.advisoryFeedsFQDNs in values.yaml.
-      # These CIDRs are the former S3 Global MRAP
-      # (*.mrap.accesspoint.s3-global.amazonaws.com), resolved 2026-08-15 to
-      # 13.248.232.82 and 76.223.103.50. They do not cover serve.vulncheck.com.
-      # Re-resolve that host before relying on this CIDR list for archives.
-      - "13.248.232.0/24"
-      - "76.223.103.0/24"
   calicoLogDenied:
     enabled: true
     selector: "all()"
@@ -513,6 +496,9 @@ geoipMmdb:
 
 webNg:
   replicas: 3
+  recordingEvidence:
+    enabled: true
+    profile: test
   database:
     poolSize: 20
     queueTargetMs: 2000
@@ -670,10 +656,15 @@ webNg:
 # docs/nvr-runtime.md has not been run here.
 # Operator-owned objects that must exist in the namespace before this renders
 # (never created by Helm): ConfigMap serviceradar-nvr-recovery and the five
+# Publish sealed catalog metadata from the existing recorder.
+cameraRecordingEvents:
+  enabled: true
+
 # Secrets named below. See docs/nvr-ingest.md and docs/nvr-runtime.md.
 nvr:
   enabled: true
   replicas: 2
+  maxSessions: 8
   maxSpoolBytes: 17179869184
   nodeSelector:
     kubernetes.io/arch: amd64
@@ -862,14 +853,6 @@ core:
   # so the dashboard would report no alerts.
   alertEvaluation:
     mode: active
-  # Core advisory feed ingestion. nist-nvd2 is the CPE catalog; core prunes
-  # leftover extracts every scheduler tick so a killed load cannot refill the node.
-  advisoryFeeds:
-    enabled: true
-    nistNvd2Enabled: true
-    # Per-replica scratch staging (emptyDir); the bulk load into CNPG is the
-    # durable copy. Never a shared ReadWriteOnce PVC across replicas.
-    emptyDir: true
   database:
     poolSize: 10
   controlDatabase:
@@ -1298,6 +1281,10 @@ nats:
     requireHybridKex: false
   certificateAuthorization:
     enabled: true
+    addonCertificates:
+      - identity: serviceradar-integrity-forwarder
+        secretName: integrity-forwarder-tls
+        certificateKey: integrity-forwarder.pem
   jetstream:
     maxMemoryStore: 1G
     # Matches the small JetStream profile (36G / 36Gi) with headroom for

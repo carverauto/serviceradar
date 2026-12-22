@@ -11,6 +11,7 @@ defmodule ServiceRadar.Integrations do
 
   resources do
     resource ServiceRadar.Integrations.HorizonSettings
+    resource ServiceRadar.VulnerabilityService.Settings
     resource ServiceRadar.Integrations.IntegrationSource
     resource ServiceRadar.Integrations.IntegrationUpdateRun
     resource ServiceRadar.Integrations.IntegrationUpdateRunTarget

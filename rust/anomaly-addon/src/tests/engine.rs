@@ -3510,3 +3510,57 @@ fn cusum_anchor_waits_for_a_mature_window_before_arming() {
         );
     }
 }
+
+#[test]
+fn delayed_pre_reset_readings_cannot_poison_a_rate_across_restart() {
+    const SECOND: u64 = 1_000_000_000;
+    for width in [32, 64] {
+        for delay in [0, 1, 9] {
+            for restart in [false, true] {
+                let mut engine = DetectorEngine::new(EngineConfig::default());
+                assert_eq!(
+                    engine.normalize_counter("sample", 900.0, SECOND, "old", width),
+                    None
+                );
+                assert_eq!(
+                    engine.normalize_counter("sample", 8.0, 12 * SECOND, "new", width),
+                    None
+                );
+                assert_eq!(
+                    engine.normalize_counter("sample", 950.0, (12 - delay) * SECOND, "old", width),
+                    None
+                );
+                if restart {
+                    let saved = engine.export_checkpoint();
+                    engine = DetectorEngine::new(EngineConfig::default());
+                    engine.restore_checkpoint(saved, 13 * SECOND, 30 * SECOND);
+                }
+                assert_eq!(
+                    engine.normalize_counter("sample", 18.0, 14 * SECOND, "new", width),
+                    Some(5.0),
+                    "width={width}, delay={delay}, restart={restart}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn checkpoint_age_is_bounded_in_both_time_directions() {
+    for timestamp in [1, 49, 50, 100, 150, 151, 1000] {
+        let mut engine = DetectorEngine::new(EngineConfig::default());
+        engine.evaluate("gauge", 8.0, timestamp, SeriesProfile::default());
+        engine.normalize_counter("counter", 8.0, timestamp, "boot", 64);
+        let mut restored = DetectorEngine::new(EngineConfig::default());
+        let count = restored.restore_checkpoint(engine.export_checkpoint(), 100, 50);
+        let valid = (50..=150).contains(&timestamp);
+        assert_eq!(count, usize::from(valid), "timestamp={timestamp}");
+        assert_eq!(
+            restored
+                .normalize_counter("counter", 10.0, 2000, "boot", 64)
+                .is_some(),
+            valid,
+            "timestamp={timestamp}"
+        );
+    }
+}

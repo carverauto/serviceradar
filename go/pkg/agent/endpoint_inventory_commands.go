@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/carverauto/serviceradar/go/pkg/endpointinventory"
@@ -171,15 +172,26 @@ func (p *PushLoop) handleEndpointInventoryForceFreshScan(
 	sendEndpointInventoryCommandResult(sender, cmd, scan.State != "scan_failed", "endpoint inventory force-fresh scan completed", response)
 }
 
+// endpointInventoryCommandConfig returns the configuration of the scans that
+// this agent runs itself. Where the agent is the collector, the platform decides
+// what is read: the sources in the server's configuration are Linux package
+// databases.
 func (p *PushLoop) endpointInventoryCommandConfig() (endpointinventory.Config, error) {
+	cfg, err := p.loadEndpointInventoryConfig()
+	if sources := endpointinventory.PlatformSources(runtime.GOOS); len(sources) > 0 {
+		cfg.Sources = sources
+	}
+
+	return cfg, err
+}
+
+func (p *PushLoop) loadEndpointInventoryConfig() (endpointinventory.Config, error) {
 	cfg := endpointinventory.DefaultConfig()
 	serverConfig := p.endpointInventoryServerConfig()
-	if serverConfig != nil {
-		cfg.ProfilePath = serverConfig.effectiveProfilePath()
-		cfg.SpoolDir = filepath.Dir(serverConfig.effectiveSpoolPath())
-		cfg.CacheDir = serverConfig.effectiveCacheDir()
-		cfg.TmpDir = serverConfig.effectiveTmpDir()
-	}
+	cfg.ProfilePath = serverConfig.effectiveProfilePath()
+	cfg.SpoolDir = filepath.Dir(serverConfig.effectiveSpoolPath())
+	cfg.CacheDir = serverConfig.effectiveCacheDir()
+	cfg.TmpDir = serverConfig.effectiveTmpDir()
 	if agentID := p.agentID(); agentID != "" {
 		cfg.AgentID = agentID
 	}

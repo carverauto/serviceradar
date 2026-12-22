@@ -21,6 +21,10 @@ defmodule ServiceRadar.Inventory.InterfaceSettings do
   alias ServiceRadar.Inventory.Changes.NormalizeInterfaceEgressConfig
   alias ServiceRadar.Inventory.Changes.NormalizeInterfaceMetricsConfig
   alias ServiceRadar.Inventory.Changes.ScheduleEgressProjection
+  alias ServiceRadar.Inventory.Changes.ScheduleThresholdEvaluator
+  alias ServiceRadar.Inventory.Changes.SyncMetricEventRules
+  alias ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig
+  alias ServiceRadar.Inventory.InterfaceMetrics
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @devices_update_check {ActorHasPermission, permission: "devices.update"}
@@ -29,6 +33,7 @@ defmodule ServiceRadar.Inventory.InterfaceSettings do
     :favorited,
     :metrics_enabled,
     :metrics_selected,
+    :sysmon_metrics_selected,
     :metric_thresholds,
     :metric_groups,
     :metrics_interval_seconds,
@@ -84,14 +89,21 @@ defmodule ServiceRadar.Inventory.InterfaceSettings do
 
       change NormalizeInterfaceMetricsConfig
       change NormalizeInterfaceEgressConfig
+      change ScheduleThresholdEvaluator
+      change SyncMetricEventRules
+      change SyncSnmpInterfaceConfig
       change ScheduleEgressProjection
     end
 
     update :update do
       accept @interface_settings_fields
+      require_atomic? false
 
       change NormalizeInterfaceMetricsConfig
       change NormalizeInterfaceEgressConfig
+      change ScheduleThresholdEvaluator
+      change SyncMetricEventRules
+      change SyncSnmpInterfaceConfig
       change ScheduleEgressProjection
     end
 
@@ -109,9 +121,9 @@ defmodule ServiceRadar.Inventory.InterfaceSettings do
       change set_attribute(:interface_uid, arg(:interface_uid))
       change NormalizeInterfaceMetricsConfig
       change NormalizeInterfaceEgressConfig
-      change ServiceRadar.Inventory.Changes.ScheduleThresholdEvaluator
-      change ServiceRadar.Inventory.Changes.SyncMetricEventRules
-      change ServiceRadar.Inventory.Changes.SyncSnmpInterfaceConfig
+      change ScheduleThresholdEvaluator
+      change SyncMetricEventRules
+      change SyncSnmpInterfaceConfig
       change ScheduleEgressProjection
     end
 
@@ -134,8 +146,12 @@ defmodule ServiceRadar.Inventory.InterfaceSettings do
     update :set_metrics_enabled do
       description "Enable or disable metrics collection"
       argument :enabled, :boolean, allow_nil?: false
+      require_atomic? false
       change set_attribute(:metrics_enabled, arg(:enabled))
       change NormalizeInterfaceMetricsConfig
+      change ScheduleThresholdEvaluator
+      change SyncMetricEventRules
+      change SyncSnmpInterfaceConfig
     end
 
     update :set_tags do
@@ -239,6 +255,20 @@ defmodule ServiceRadar.Inventory.InterfaceSettings do
     attribute :metrics_selected, {:array, :string} do
       default []
       description "Selected interface metrics to collect"
+    end
+
+    attribute :sysmon_metrics_selected, {:array, :string} do
+      constraints items: [
+                    match:
+                      Regex.compile!(
+                        "\\A(?:#{Enum.map_join(InterfaceMetrics.agent_counters(), "|", &Regex.escape/1)})\\z"
+                      )
+                  ]
+
+      description """
+      Sysmon counters charted for an agent-reported port. Unset inherits the stored
+      metrics selection; an empty list hides the charts. Never changes SNMP polling.
+      """
     end
 
     attribute :metric_thresholds, :map do

@@ -1,7 +1,9 @@
 defmodule ServiceRadarWebNG.Plugins.BlobRetentionTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadar.Plugins.PluginPackage
+  alias ServiceRadar.Plugins.PluginTargetPolicy
   alias ServiceRadarWebNG.Plugins.BlobRetention
 
   @moduletag :db_free
@@ -29,7 +31,7 @@ defmodule ServiceRadarWebNG.Plugins.BlobRetentionTest do
       plan =
         BlobRetention.plan(
           [approved, referenced],
-          MapSet.new(["pkg-referenced"]),
+          [%PluginTargetPolicy{plugin_package_id: "pkg-referenced"}],
           [
             blob("plugins/unifi/1.0.0/plugin.wasm"),
             blob("plugins/alienvault/1.0.0/plugin.wasm")
@@ -46,6 +48,28 @@ defmodule ServiceRadarWebNG.Plugins.BlobRetentionTest do
       assert plan.eligible == []
     end
 
+    test "protects the candidate and the stable package of a rollout" do
+      old = ~U[2000-01-01 00:00:00Z]
+      stable = package("pkg-stable", :revoked, "plugins/probe/1.0.0/plugin.wasm", old)
+      candidate = package("pkg-candidate", :revoked, "plugins/probe/1.1.0/plugin.wasm", old)
+
+      plan =
+        BlobRetention.plan(
+          [stable, candidate],
+          [
+            %PluginAssignment{
+              plugin_package_id: "pkg-stable",
+              rollout_plugin_package_id: "pkg-candidate"
+            }
+          ],
+          [blob("plugins/probe/1.0.0/plugin.wasm"), blob("plugins/probe/1.1.0/plugin.wasm")],
+          60
+        )
+
+      assert Enum.map(plan.protected, & &1.reason) == [:referenced_package, :referenced_package]
+      assert plan.eligible == []
+    end
+
     test "deletes inactive packages outside grace and aged orphaned blobs" do
       stale =
         package("pkg-stale", :denied, "plugins/old/1.0.0/plugin.wasm", ~U[2000-01-01 00:00:00Z])
@@ -53,7 +77,7 @@ defmodule ServiceRadarWebNG.Plugins.BlobRetentionTest do
       plan =
         BlobRetention.plan(
           [stale],
-          MapSet.new(),
+          [],
           [
             blob("plugins/old/1.0.0/plugin.wasm"),
             blob("plugins/orphan/1.0.0/plugin.wasm", @old_unix)
@@ -80,7 +104,7 @@ defmodule ServiceRadarWebNG.Plugins.BlobRetentionTest do
       plan =
         BlobRetention.plan(
           [recent],
-          MapSet.new(),
+          [],
           [blob("plugins/recent/1.0.0/plugin.wasm")],
           604_800
         )
@@ -95,7 +119,7 @@ defmodule ServiceRadarWebNG.Plugins.BlobRetentionTest do
       plan =
         BlobRetention.plan(
           [],
-          MapSet.new(["pkg-ghost"]),
+          [%PluginAssignment{plugin_package_id: "pkg-ghost"}],
           [blob("plugins/ghost/1.0.0/pkg-ghost.wasm", @old_unix)],
           60
         )
@@ -112,7 +136,7 @@ defmodule ServiceRadarWebNG.Plugins.BlobRetentionTest do
       plan =
         BlobRetention.plan(
           [],
-          MapSet.new(),
+          [],
           [
             blob("plugins/unknown/1.0.0/plugin.wasm"),
             blob("plugins/fresh/1.0.0/plugin.wasm", now_unix)

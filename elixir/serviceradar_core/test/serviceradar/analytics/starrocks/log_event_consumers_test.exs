@@ -10,17 +10,16 @@ defmodule ServiceRadar.Analytics.StarRocks.LogEventConsumersTest do
 
   @moduletag :db_free
 
-  defmodule EventsCutoverRepoStub do
+  defmodule NoTelemetryRepoStub do
     @moduledoc false
 
     import ExUnit.Assertions
 
     def query(sql, [_cutoff]) do
       cond do
-        sql =~ "timeseries_metrics" -> {:ok, %{rows: [[true]]}}
         sql =~ "anomaly_episodes" -> {:ok, %{rows: [[false]]}}
         sql =~ "addon_statuses" -> {:ok, %{rows: [[false]]}}
-        sql =~ "ocsf_events" -> flunk("events cutover must not query platform.ocsf_events")
+        true -> flunk("the warehouse path must not query CNPG telemetry: #{sql}")
       end
     end
   end
@@ -152,7 +151,7 @@ defmodule ServiceRadar.Analytics.StarRocks.LogEventConsumersTest do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:events])
+      Keyword.put(prev, :enabled, true)
     )
 
     query = fn sql ->
@@ -353,11 +352,11 @@ defmodule ServiceRadar.Analytics.StarRocks.LogEventConsumersTest do
              )
   end
 
-  test "dns-policy reload reads StarRocks when events are cut over", %{prev: prev} do
+  test "dns-policy reload reads StarRocks when it is enabled", %{prev: prev} do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:events])
+      Keyword.put(prev, :enabled, true)
     )
 
     query = fn sql ->
@@ -377,19 +376,21 @@ defmodule ServiceRadar.Analytics.StarRocks.LogEventConsumersTest do
     assert "dns-policy:hagezi-pro" in tags
   end
 
-  test "anomaly ingest silence uses StarRocks for 2004 rows when events are cut over",
+  test "anomaly ingest silence uses StarRocks for 2004 rows when it is enabled",
        %{prev: prev} do
     Application.put_env(
       :serviceradar_core,
       StarRocks,
-      Keyword.put(prev, :cutover_datasets, [:events])
+      Keyword.put(prev, :enabled, true)
     )
 
     query = fn sql ->
-      assert sql =~ "serviceradar.events"
-      refute sql =~ "platform.ocsf_events"
-      refute sql =~ "events_hourly"
-      send(self(), {:silence_event_sql, sql})
+      if sql =~ "FROM serviceradar.events " do
+        send(self(), {:silence_event_sql, sql})
+      else
+        assert sql =~ "FROM serviceradar.timeseries_metrics "
+      end
+
       {:ok, %{rows: [[1]], num_rows: 1}}
     end
 
@@ -397,7 +398,7 @@ defmodule ServiceRadar.Analytics.StarRocks.LogEventConsumersTest do
              AnomalyIngestSilenceWorker.run(
                query: query,
                now: ~U[1999-06-15 12:00:00Z],
-               repo: EventsCutoverRepoStub,
+               repo: NoTelemetryRepoStub,
                health_recorder: fn check, healthy?, _ ->
                  send(self(), {:health, check, healthy?})
                  :ok

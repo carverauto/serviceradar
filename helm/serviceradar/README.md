@@ -37,8 +37,8 @@ To deliberately replace a component image, set its `image.digests.<service>` to
 the desired digest. Changing its tag alone does not override a packaged digest;
 clear that specific digest explicitly when a development tag override is intended.
 Leave `global.imageTag` unset; if you do set it, it must be `v<chart-version>`,
-or the core migrations `expectedVersion` and the templates drift from the
-images. To upgrade, rerun the same command with the new `--version`.
+or the templates drift from the images. To upgrade, rerun the same command with
+the new `--version`.
 
 ### From Repository Checkout (Development)
 
@@ -57,9 +57,8 @@ helm upgrade --install serviceradar ./helm/serviceradar \
   --set global.imagePullPolicy="Always"
 ```
 
-`latest` is not tied to the checkout's chart version, so the migrations
-`expectedVersion` and templates can drift from the images. Never use it for an
-operator install.
+`latest` is not tied to the checkout's chart version, so the templates can
+drift from the images. Never use it for an operator install.
 
 ### Hosted Tenant Runtime Baseline
 
@@ -78,7 +77,7 @@ The chart deploys the following components:
 | Web-NG | Phoenix LiveView dashboard | 4000 |
 | Agent | In-cluster Go agent | 50051 (gRPC) |
 | Datasvc | KV store service | - |
-| NATS | JetStream messaging | 4222 |
+| NATS | JetStream messaging | 4222, plus [optional MQTT](../../docs/docs/helm-configuration.md#native-nats-mqtt) |
 | CNPG | App database cluster | 5432 |
 | CNPG PgBouncer Pooler | Optional CNPG-managed connection pooler | 5432 |
 | Dgraph | Topology graph (Zero + Alpha). Disable with `dgraph.enabled=false` and set `dgraph.external.host` to reuse an existing cluster. | 9080 (gRPC), 8080 (HTTP) |
@@ -119,14 +118,16 @@ for optional add-on certificate enrollment and the projection metadata.
 The enabled capabilities are advertised as `addon-records: "v1"`,
 `camera-recording-events: "v1"`, and `recording-evidence: "v1"`.
 
-Set `cameraRecordingEvents.enabled`, `cameraRecordingEvents.maxBytes`, and
-`cameraRecordingEvents.replicas` to configure the publisher and its JetStream
-reservation. The chart ignores these environment variables in both
+Set `cameraRecordingEvents.enabled`, `cameraRecordingEvents.maxBytes`,
+`cameraRecordingEvents.replicas` and `cameraRecordingEvents.maxAge` to configure
+the publisher, its JetStream reservation and how long the stream keeps an event
+(30 days unless set). The chart ignores these environment variables in both
 `core.extraEnv` and `core.extraEnvValueFrom`:
 
 - `SERVICERADAR_CAMERA_RECORDING_EVENTS_ENABLED`
 - `SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_BYTES`
 - `SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_REPLICAS`
+- `SERVICERADAR_JS_CAMERA_RECORDING_EVENTS_MAX_AGE`
 
 See the [JetStream profile runbook](../../docs/nats-jetstream-profile-runbook.md#recording-stream-reservation)
 for reservation defaults and decommissioning instructions.
@@ -342,7 +343,7 @@ The control-plane and ingest workers above rely on shared JetStream durable cons
 | `objectStoreRetention.dryRun` | Logs retention decisions without deleting eligible objects | `false` |
 | `objectStoreRetention.agentReleaseKeepLatest` | Imported agent releases to retain when not protected by rollout state | `1` |
 | `objectStoreRetention.nativeAddonOrphanGraceSeconds` | Grace period before deleting unreferenced native add-on objects | `604800` |
-| `webNg.nativeAddonImport.autoSyncEnabled` | Import newly published first-party add-on releases automatically (staged, not approved); required for `track_latest_approved` profiles to see newer packages | `true` |
+| `webNg.nativeAddonImport.autoSyncEnabled` | Sync the primary and [additional trusted catalogs](../../docs/docs/native-addons.md#additional-trusted-catalogs) so tracking profiles can see newer packages | `true` |
 | `webNg.nativeAddonImport.syncIntervalSeconds` | Seconds between add-on catalog syncs | `3600` |
 | `webNg.nativeAddonImport.autoApproveAddonIds` | Add-on ids whose imports are approved automatically; approval is the security boundary, so this is empty by default. It does not cover device access: a build declaring a device the add-on's newest other approved package did not stays pending explicit approval | `[]` |
 | `webNg.firstPartyPluginImport.autoApproveWithinGrant` | Approve a verified first-party Wasm plugin package automatically (audited) when it requests nothing beyond its plugin's latest approved grant; first versions, widened grants and non-first-party packages stay staged | `true` |
@@ -428,6 +429,44 @@ for ServiceRadar chart pods. For Dgraph pods, including the backup CronJobs,
 set `global.imagePullSecrets` to a non-empty list of secret names or
 `{name: ...}` entries. If that list is empty or unset, Dgraph uses
 `dgraph.image.pullSecrets`, a list of secret names.
+
+### Restrict service logins to the application database
+
+On a shared Helm-managed CNPG cluster, other databases may allow connections
+through PUBLIC. Set `cnpg.databaseRestrictedGroup` to limit ordinary network
+connections by members of one dedicated group to `cnpg.database`. The chart
+uses the default authentication rules when the effective group is unset or
+empty. The [demo overlay](values-demo.yaml) enables the restriction, so
+omitting the key from a later values file keeps it enabled.
+Both names must match `^[A-Za-z_][A-Za-z0-9_-]{0,62}$` when enabled.
+
+```yaml
+cnpg:
+  database: example_app
+  databaseRestrictedGroup: example_services
+```
+
+1. Use the existing application database name. Create an empty NOLOGIN group
+   without object grants. The database administrator owns the group, logins
+   and privileges. The chart manages only the connection rules.
+2. Apply the setting. After reconciliation, check `pg_hba_file_rules` on the
+   primary and each replica for errors and earlier matching rules. The
+   group-specific TLS rule must require SCRAM and the configured client
+   certificate policy. The group rejection must precede general TLS access.
+3. Test with a disposable member using fresh connections and verified TLS.
+   Confirm success on the application database and refusal on a second
+   database with PUBLIC CONNECT. Check that an authorized nonmember still
+   connects. Repeat for each available route, including poolers. A proxy
+   that substitutes a shared backend identity needs its own restriction.
+   Keep unverified routes closed. Local sockets and privileged operator
+   identities are outside this policy.
+4. Provision logins with membership before enabling them. Keep membership
+   during rotation and drain existing sessions when changing scope.
+   PostgreSQL checks these rules only when a connection starts.
+5. Removing membership, renaming the group or rolling back the setting can
+   widen access. First disable every affected login, including indirect
+   members, and drain sessions. Remove those logins or verify equivalent
+   restrictions before allowing connections again.
 
 ### CNPG telemetry retention
 
@@ -621,6 +660,33 @@ A successful deployment is proved by fresh scheduled executions, committed
 edge-record ledger entries and normal host results from the same execution
 after the rollout, followed by a check that the agent's spool stays within its
 budget. Pod readiness alone does not prove this path.
+
+### Hosted control plane credentials
+
+`webNg.controlPlaneRuntime` installs the tokens a hosted control plane uses on
+web-ng's private control-plane port. Self-hosted installs leave it off.
+
+- `media` delivers recording storage: the destination, its keys, and which
+  destination is active.
+- `entitlements` applies the storage plan (space and retention). The plan is
+  never a chart value.
+- `mediaWorker` provides the [Vantage read-grant hook](#serviceradar-vantage-addon-hooks).
+- `integrity.enabled` is off by default. Enable it independently to authorize
+  the Integrity connector only for `POST /v1/media/workers/read-grants`.
+  Point `integrity.existingSecret` and `integrity.secretKey` at a token of
+  32 to 512 bytes. Send it as a bearer token in
+  `x-serviceradar-control-plane-authorization`, with the deployment UUID in
+  `x-serviceradar-deployment-ref` and the generation in
+  `x-serviceradar-integrity-generation`. Web-ng rejects requests that also
+  carry a generation header for another purpose.
+  With `networkPolicy.enabled`, use `integrity.ingress.podSelector` and
+  `integrity.ingress.namespaceSelector` together to admit connector pods
+  from another namespace. See [values.yaml](values.yaml) for selector defaults.
+
+These four purposes share one `deploymentRef`. Each needs its own `generation`
+to raise on rotation. Use distinct Secret keys and token values across all
+four purposes and the runtime credential. Helm checks Secret references,
+and web-ng checks token values.
 
 ### ServiceRadar Vantage addon hooks
 

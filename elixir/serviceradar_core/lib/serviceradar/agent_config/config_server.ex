@@ -73,6 +73,15 @@ defmodule ServiceRadar.AgentConfig.ConfigServer do
     end
   end
 
+  @doc "Compiles one collector's configuration for a resolved discovery run without caching it."
+  def compile_mapper_run(partition, agent_id, selection, opts) do
+    opts = Keyword.put(opts, :mapper_selection, selection)
+
+    with {:ok, compiled} <- compile(:mapper, partition, agent_id, opts) do
+      {:ok, build_cache_entry(compiled)}
+    end
+  end
+
   @doc """
   Gets a compiled config only if it has changed from the given hash.
 
@@ -122,6 +131,7 @@ defmodule ServiceRadar.AgentConfig.ConfigServer do
 
   Scope defaults to `:all_online`. A `{:device, uid}` scope resolves the device's
   consumers in the worker; a list of agent IDs is used when pollers are already known.
+  A `MapSet` of `{:device, uid}` and `{:agent, id}` entries combines both.
   """
   @spec invalidate(atom()) :: :ok
   @spec invalidate(
@@ -130,6 +140,7 @@ defmodule ServiceRadar.AgentConfig.ConfigServer do
           | {:device, String.t()}
           | {:partition, String.t(), DependencyResolvers.agent_selection()}
           | [String.t()]
+          | MapSet.t({:device | :agent, String.t()})
         ) :: :ok
   def invalidate(config_type, scope \\ :all_online)
 

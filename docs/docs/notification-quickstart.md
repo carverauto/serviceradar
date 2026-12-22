@@ -55,7 +55,7 @@ Notification messages include an **Open in ServiceRadar** link to
 `/alerts/<id>`. That link needs the deployment's public origin.
 
 On Helm, set `webNg.publicUrl` to the HTTPS origin operators actually open
-(for example `https://demo.serviceradar.cloud`). Recent charts copy that value
+(for example `https://demo.serviceradar.cloud` for authorized demo operators). Recent charts copy that value
 to `SERVICERADAR_NOTIFICATION_ACTION_BASE_URL` on `web-ng` and `core`. If
 links are missing after a send, check that env on both deployments.
 

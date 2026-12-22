@@ -233,6 +233,75 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
       assert opts[:quality] == "high"
       assert opts[:layout_count] == 4
     end
+
+    test "a camera whose relay open blocks does not hold back another viewport" do
+      parent = self()
+      put_candidates(["slow-camera", "fast-camera"])
+
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_session_manager_open_result,
+        fn
+          "slow-camera", _stream_profile_id, _opts ->
+            send(parent, {:open_blocked, self()})
+
+            receive do
+              :go -> {:ok, %{id: "session-slow-camera", status: :opening}}
+            end
+
+          camera_source_id, _stream_profile_id, _opts ->
+            {:ok, %{id: "session-#{camera_source_id}", status: :active}}
+        end
+      )
+
+      layout =
+        Task.async(fn ->
+          CameraMultiview.open_preview_tiles(nil, 2, on_tile: &send(parent, {:tile_opened, &1}))
+        end)
+
+      assert_receive {:open_blocked, slow}
+      assert_receive {:tile_opened, {1, %{camera_source_id: "fast-camera", session: %{id: "session-fast-camera"}}}}
+      refute_received {:tile_opened, {0, _tile}}
+
+      send(slow, :go)
+
+      assert [%{camera_source_id: "slow-camera"}, %{camera_source_id: "fast-camera"}] = Task.await(layout)
+      assert_received {:tile_opened, {0, %{camera_source_id: "slow-camera"}}}
+    end
+
+    test "a viewport whose camera fails is filled from the next unused camera, in its own slot" do
+      put_candidates(["offline-camera", "online-camera", "spare-camera"])
+
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_session_manager_open_result,
+        fn
+          "offline-camera", _stream_profile_id, _opts -> {:error, {:agent_offline, "agent-test-01"}}
+          camera_source_id, _stream_profile_id, _opts -> {:ok, %{id: "session-#{camera_source_id}", status: :active}}
+        end
+      )
+
+      assert ["spare-camera", "online-camera"] =
+               nil |> CameraMultiview.open_preview_tiles(2) |> Enum.map(& &1.camera_source_id)
+    end
+
+    test "an open that does not finish in time becomes a failed viewport without failing the others" do
+      put_candidates(["stuck-camera", "fast-camera"])
+
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_session_manager_open_result,
+        fn
+          "stuck-camera", _stream_profile_id, _opts -> Process.sleep(:infinity)
+          camera_source_id, _stream_profile_id, _opts -> {:ok, %{id: "session-#{camera_source_id}", status: :active}}
+        end
+      )
+
+      assert [
+               %{camera_source_id: "stuck-camera", session: nil, error: "Relay open timed out"},
+               %{camera_source_id: "fast-camera", session: %{id: "session-fast-camera"}}
+             ] = CameraMultiview.open_preview_tiles(nil, 2, open_timeout_ms: 100)
+    end
   end
 
   describe "select_profile_for_quality/4" do
@@ -257,6 +326,11 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
 
   defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)
   defp restore_env(key, value), do: Application.put_env(:serviceradar_web_ng, key, value)
+
+  defp put_candidates(camera_source_ids) do
+    candidates = Enum.map(camera_source_ids, &preview_candidate(&1, &1))
+    Application.put_env(:serviceradar_web_ng, :camera_relay_candidate_loader, fn _scope, _limit -> candidates end)
+  end
 
   defp preview_candidate(camera_source_id, label) do
     %{
