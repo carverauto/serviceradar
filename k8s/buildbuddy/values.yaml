@@ -50,10 +50,14 @@ resources:
 # with 329G free of 589G on that node. Leaving it excluded only stranded a 1.2T
 # cache disk. Do not put caches back on root.
 
-# Preferred placement: one executor per node, and away from the three k8s-cp2 workers. Those VMs
-# share one Proxmox host whose assigned vCPUs are about 3.5 times its CPU threads; CPU steal on
+# Placement: at most one executor per node (required), preferably away from the three k8s-cp2
+# workers. Those VMs share one Proxmox host whose assigned vCPUs are about 3.5 times its CPU threads; CPU steal on
 # them reached 47 to 55% on 2026-12-22 while a PR test timed out, with two of these three
-# executors there. Preferred, not required, so KEDA can still scale to its maximum on any node.
+# executors there. The node rule is only preferred, so KEDA can still scale out onto them.
+# One per node is required because the node preference outweighs a preferred spread: with both
+# preferred, two executors landed on k8s-cp3-worker3 and took its CPU requests to 99%. Five
+# workers have room for one executor each, which is KEDA's live maxReplicaCount; an executor
+# beyond the nodes with room stays Pending.
 # matchLabelKeys compares only pods of one revision, so the outgoing pods of a rollout do not
 # push the new ones onto the wrong nodes.
 affinity:
@@ -69,15 +73,13 @@ affinity:
                 - k8s-cp2-worker2
                 - k8s-cp2-worker3
   podAntiAffinity:
-    preferredDuringSchedulingIgnoredDuringExecution:
-      - weight: 100
-        podAffinityTerm:
-          labelSelector:
-            matchLabels:
-              app.kubernetes.io/instance: buildbuddy
-          matchLabelKeys:
-            - pod-template-hash
-          topologyKey: kubernetes.io/hostname
+    requiredDuringSchedulingIgnoredDuringExecution:
+      - labelSelector:
+          matchLabels:
+            app.kubernetes.io/instance: buildbuddy
+        matchLabelKeys:
+          - pod-template-hash
+        topologyKey: kubernetes.io/hostname
 
 extraVolumes:
   # Per-pod bounded emptyDir instead of a hostPath (/mnt/buildbuddy/cache). Each executor pod
