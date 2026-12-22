@@ -32,7 +32,10 @@ final class MapTests: XCTestCase {
         phone.scroll(to: phone.element("host08.example.com"))
         phone.swipe(from: 0.7, to: 0.2)
         XCTAssertFalse(map.exists && map.isHittable)
-        for _ in 0..<10 where !(map.exists && map.isHittable) { phone.swipe(from: 0.4, to: 0.8) }
+        // Its middle must come out from under the title bar.
+        for _ in 0..<10 where !(map.exists && map.frame.midY > 0.2 * phone.app.frame.height) {
+            phone.swipe(from: 0.4, to: 0.8)
+        }
         // The map was closed meanwhile, and starts again.
         phone.waitUntil("the map is drawn again") { phone.shows(.critical, inMiddleOf: map) }
 
