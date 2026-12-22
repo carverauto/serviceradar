@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Homepage
+  alias ServiceRadarWebNG.OAuth.IdP
   alias ServiceRadarWebNGWeb.Plugs.ApiAuth
   alias ServiceRadarWebNGWeb.Plugs.RejectDocsSearchToken
   alias ServiceRadarWebNGWeb.Plugs.RejectRumSessionSummaryToken
@@ -786,17 +787,9 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
 
   defp params_identity_claims(_params), do: %{}
 
-  defp put_mcp_idp_refresh_session(conn, params) when is_map(params) do
-    case Map.get(params, "mcp_idp_refresh", Map.get(params, :mcp_idp_refresh)) do
-      token when is_binary(token) and token != "" ->
-        put_session(conn, "mcp_idp_refresh", token)
-
-      _ ->
-        conn
-    end
+  defp put_mcp_idp_refresh_session(conn, params) do
+    IdP.put_login_token(conn, Map.get(params, "mcp_idp_refresh", Map.get(params, :mcp_idp_refresh)))
   end
-
-  defp put_mcp_idp_refresh_session(conn, _params), do: conn
 
   defp get_session_identity_claims(conn) do
     conn

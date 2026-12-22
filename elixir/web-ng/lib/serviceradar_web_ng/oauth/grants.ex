@@ -16,6 +16,9 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   alias ServiceRadarWebNG.OAuth.Client
 
   @actor SystemActor.system(:oauth_token)
+  # Longer than the identity provider request can take. It only matters when the
+  # process holding the lease dies.
+  @idp_check_seconds 60
   @idp_keys [:auth_method, :idp_iss, :idp_sid, :idp_refresh_token]
 
   @spec active?(User.t(), String.t()) :: boolean()
@@ -61,6 +64,41 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
     |> Ash.Query.for_read(:by_id, %{id: grant_id}, actor: @actor)
     |> Ash.Query.lock(:for_update)
     |> Ash.read_one(actor: @actor)
+  end
+
+  @doc """
+  Reserves the grant's identity provider check for the caller.
+
+  The lease ends when the caller binds a new IdP token or releases it. The row
+  lock is not held meanwhile, because the provider may be slow.
+  """
+  @spec lease_idp_check(Ash.UUID.t()) :: {:ok, {:leased, McpOAuthGrant.t()} | :busy | :ended} | {:error, term()}
+  def lease_idp_check(grant_id) do
+    transact(fn ->
+      now = DateTime.utc_now()
+
+      case lock(grant_id) do
+        {:ok, %McpOAuthGrant{revoked_at: nil} = grant} ->
+          if idp_check_running?(grant, now), do: :busy, else: start_idp_check(grant, now)
+
+        {:ok, _} ->
+          :ended
+
+        {:error, _} = error ->
+          error
+      end
+    end)
+  end
+
+  defp idp_check_running?(%McpOAuthGrant{idp_check_until: nil}, _now), do: false
+  defp idp_check_running?(%McpOAuthGrant{idp_check_until: until}, now), do: DateTime.after?(until, now)
+
+  defp start_idp_check(grant, now) do
+    until = DateTime.shift(now, second: @idp_check_seconds)
+
+    with {:ok, _} <- McpOAuthGrant.lease_idp_check(grant, until, actor: @actor) do
+      {:leased, %{grant | idp_check_until: until}}
+    end
   end
 
   @doc "Revokes the grant and every refresh token issued under it."

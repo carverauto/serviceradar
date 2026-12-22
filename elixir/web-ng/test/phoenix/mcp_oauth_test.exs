@@ -244,6 +244,20 @@ defmodule ServiceRadarWebNGWeb.McpOAuthTest do
     refute Map.has_key?(tokens, "refresh_token")
   end
 
+  test "a refresh token from a password grant stops working once SSO without an IdP token takes the grant over", %{
+    user: user
+  } do
+    {challenge, verifier} = pkce()
+    {grant, code} = issue_code!(user, challenge, %{auth_method: :password})
+    tokens = exchange_code(code, verifier)
+
+    {rebound, _code} = issue_code!(user, challenge, %{auth_method: :oidc, idp_iss: "https://idp.example"})
+    assert rebound.id == grant.id
+
+    conn = token_conn(%{"grant_type" => "refresh_token", "refresh_token" => tokens["refresh_token"]})
+    assert json_response(conn, 400)["error"] == "invalid_grant"
+  end
+
   test "refresh succeeds while the IdP session checker returns true", %{user: user} do
     Application.put_env(:serviceradar_web_ng, :mcp_idp_session_checker, fn _ -> true end)
 
@@ -295,9 +309,12 @@ defmodule ServiceRadarWebNGWeb.McpOAuthTest do
       })
 
     tokens = exchange_code(code, verifier)
-    _rotated = refresh(tokens["refresh_token"])
-    conn = token_conn(%{"grant_type" => "refresh_token", "refresh_token" => tokens["refresh_token"]})
-    assert json_response(conn, 400)["error"] == "invalid_grant"
+    rotated = refresh(tokens["refresh_token"])
+
+    for token <- [tokens["refresh_token"], rotated["refresh_token"]] do
+      conn = token_conn(%{"grant_type" => "refresh_token", "refresh_token" => token})
+      assert json_response(conn, 400)["error"] == "invalid_grant"
+    end
   end
 
   test "back-channel logout revokes grants for the IdP session", %{user: user} do

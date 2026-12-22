@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeController do
   alias ServiceRadarWebNG.OAuth.IdP
   alias ServiceRadarWebNG.OAuth.RedirectURI
   alias ServiceRadarWebNG.OAuth.Server
+  alias ServiceRadarWebNGWeb.Auth.OIDCStrategy
   alias ServiceRadarWebNGWeb.ClientIP
 
   def new(conn, params) do
@@ -35,18 +36,13 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeController do
 
         cond do
           is_nil(user) ->
-            conn
-            |> put_session(:user_return_to, "/oauth/consent")
-            |> redirect(to: ~p"/users/log-in")
+            log_in_then_consent(conn, ~p"/users/log-in")
 
           not Server.permitted?(user, client) ->
             deny(conn, request)
 
-          client.remember_consent? and Grants.active?(user, client.id) ->
-            skip_consent(conn, user, request)
-
           true ->
-            redirect(conn, to: ~p"/oauth/consent")
+            conn |> IdP.hand_over() |> continue(user, client, request)
         end
 
       {:error, :client_disabled} ->
@@ -62,6 +58,30 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeController do
         |> put_status(:bad_request)
         |> json(%{error: "invalid_request", error_description: description})
     end
+  end
+
+  defp continue(conn, user, client, request) do
+    cond do
+      client.remember_consent? and Grants.active?(user, client.id) ->
+        skip_consent(conn, user, request)
+
+      idp_token_spent?(conn) and OIDCStrategy.enabled?() ->
+        log_in_then_consent(conn, ~p"/auth/oidc")
+
+      true ->
+        redirect(conn, to: ~p"/oauth/consent")
+    end
+  end
+
+  # An earlier authorization from this SSO login took its IdP refresh token. A new
+  # IdP login, silent while the IdP session lives, supplies one of its own. It
+  # returns to consent and not here, so an IdP that issues none cannot loop.
+  defp idp_token_spent?(conn), do: match?(%{auth_method: :oidc, idp_refresh_token: nil}, IdP.from_conn(conn))
+
+  defp log_in_then_consent(conn, path) do
+    conn
+    |> put_session(:user_return_to, "/oauth/consent")
+    |> redirect(to: path)
   end
 
   defp deny(conn, request) do

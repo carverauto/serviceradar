@@ -32,7 +32,8 @@ defmodule ServiceRadarWebNG.OAuth.AuthorizationRequestTest do
           {%{"device_name" => nil}, "invalid_request"},
           {%{"device_name" => "   "}, "invalid_request"},
           {%{"device_name" => "bad\u0000name"}, "invalid_request"},
-          {%{"device_name" => String.duplicate("x", 121)}, "invalid_request"}
+          {%{"device_name" => String.duplicate("x", 121)}, "invalid_request"},
+          {%{"device_name" => "x" <> String.duplicate("\u0301", 120)}, "invalid_request"}
         ] do
       assert {:error, :redirect, @redirect_uri, ^error, _} = AuthorizationRequest.validate(params(change)),
              "expected #{inspect(change)} to be refused with #{error}"
