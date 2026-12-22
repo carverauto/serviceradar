@@ -80,6 +80,7 @@ defmodule ServiceRadar.Camera.AccessDbTest do
     refute Access.allowed?(ctx.member, @view, ctx.in_other.id)
 
     ids = Enum.map([ctx.in_gate, ctx.in_both, ctx.in_other, ctx.ungrouped], & &1.id)
+
     assert Access.allowed_ids(ctx.member, @recordings, ids) ==
              MapSet.new([ctx.in_both.id, ctx.in_other.id])
   end

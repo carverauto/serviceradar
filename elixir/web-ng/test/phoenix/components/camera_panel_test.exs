@@ -21,11 +21,12 @@ defmodule ServiceRadarWebNGWeb.Components.CameraPanelTest do
     :ok
   end
 
-  defp render_panel(camera_summary, camera_preview_tiles) do
+  defp render_panel(camera_summary, camera_preview_tiles, recording_ids \\ []) do
     render_component(&CameraPanel.render/1, %{
       dashboard: %{
         camera_summary: camera_summary,
-        camera_preview_tiles: camera_preview_tiles
+        camera_preview_tiles: camera_preview_tiles,
+        camera_recording_ids: MapSet.new(recording_ids)
       }
     })
   end
@@ -109,7 +110,9 @@ defmodule ServiceRadarWebNGWeb.Components.CameraPanelTest do
       assert html =~ "1 unchecked"
       # No relay resolution failed, so nothing is contradicted.
       refute html =~ "tone-warning"
-      assert html =~ ~s(href="/cameras/cam-side/recordings?mode=live")
+      # Without recordings access the tile opens the live camera page.
+      assert html =~ ~s(href="/cameras/cam-side")
+      refute html =~ "/cameras/cam-side/recordings"
     end
   end
 
@@ -154,7 +157,8 @@ defmodule ServiceRadarWebNGWeb.Components.CameraPanelTest do
               detail: "Low",
               session: %{id: session_id, status: :active, media_ingest_id: "ingest-1"}
             })
-          ]
+          ],
+          ["cam-front"]
         )
 
       assert row_value(html, "Available") == "1"

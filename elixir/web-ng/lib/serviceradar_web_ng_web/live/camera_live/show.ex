@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
 
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.CameraAccess
+  alias ServiceRadarWebNGWeb.CameraAccessRecheck
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.CameraRelayComponents
@@ -30,6 +31,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
 
     socket =
       if connected?(socket) do
+        CameraAccessRecheck.schedule()
+
         socket
         |> assign(
           :can_view_recordings?,
@@ -116,6 +119,21 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
   end
 
   def handle_info({:camera_relay_state, _payload}, socket), do: {:noreply, socket}
+
+  def handle_info(:recheck_camera_access, socket) do
+    CameraAccessRecheck.schedule()
+    %{current_scope: scope, camera_source_id: camera_source_id} = socket.assigns
+
+    case CameraAccessRecheck.viewable(scope, [camera_source_id]) do
+      {:ok, allowed} ->
+        if MapSet.member?(allowed, camera_source_id),
+          do: {:noreply, socket},
+          else: {:noreply, assign(socket, :camera_tile, CameraMultiview.unreadable_tile())}
+
+      :error ->
+        {:noreply, socket}
+    end
+  end
 
   # Player channels consume these events from the shared relay topic.
   def handle_info({:camera_relay_webrtc_candidate, _payload}, socket), do: {:noreply, socket}

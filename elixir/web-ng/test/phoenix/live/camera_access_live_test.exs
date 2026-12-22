@@ -14,6 +14,8 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
 
   alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Identity.RBAC
+  alias ServiceRadar.Identity.RBAC.AuthorizationContext
+  alias ServiceRadar.Identity.RBAC.Cache
   alias ServiceRadar.Inventory.Device
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.CameraFleetSummary
@@ -87,6 +89,111 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
     send(view.pid, {:camera_relay_state, %{relay_session_id: session.id}})
     refute has_element?(view, link)
     refute render(view) =~ ctx.granted.source.display_name
+  end
+
+  describe "the periodic access check" do
+    test "takes a /cameras tile without a relay session off the page once its grant is revoked",
+         %{conn: conn} = ctx do
+      grant = grant!(ctx.member, ctx.region, [@view])
+      put_env!(:camera_relay_session_manager_open_result, fn _, _, _ -> {:error, "camera unreachable"} end)
+
+      {:ok, view, _html} = live(log_in_user(conn, ctx.member), ~p"/cameras")
+      render_async(view)
+      link = "#camera-multiview-tile-link-#{ctx.granted.id}"
+
+      send(view.pid, :recheck_camera_access)
+      assert has_element?(view, link)
+
+      revoke!(ctx.member, grant)
+      send(view.pid, :recheck_camera_access)
+      refute has_element?(view, link)
+      refute render(view) =~ ctx.granted.source.display_name
+    end
+
+    test "keeps the /cameras tiles when the access read fails", %{conn: conn} = ctx do
+      grant!(ctx.member, ctx.region, [@view])
+
+      {:ok, view, _html} = live(log_in_user(conn, ctx.member), ~p"/cameras")
+      render_async(view)
+      link = "#camera-multiview-tile-link-#{ctx.granted.id}"
+
+      Cache.put(ctx.member.id, %AuthorizationContext{device_group_ids: %{@view => ["not-a-group-id"]}})
+      send(view.pid, :recheck_camera_access)
+      assert has_element?(view, link)
+
+      Cache.put(ctx.member.id, %AuthorizationContext{device_group_ids: %{@view => []}})
+      send(view.pid, :recheck_camera_access)
+      refute has_element?(view, link)
+    end
+
+    test "takes a dashboard summary tile and its count off once the grant is revoked, and links by grant",
+         %{conn: conn} = ctx do
+      recorded = group!()
+      both = camera!([ctx.gate, recorded])
+      grant = grant!(ctx.member, ctx.region, [@view])
+      grant!(ctx.member, recorded, [@recordings])
+      put_env!(:camera_relay_candidate_loader, fn _scope, _limit, _opts -> [] end)
+
+      {:ok, view, _html} = live(log_in_user(conn, ctx.member), ~p"/dashboard")
+      render_async(view)
+      live_only = ~s([data-testid="camera-operations"] a[href="/cameras/#{ctx.granted.id}"])
+      recordings = ~s([data-testid="camera-operations"] a[href="/cameras/#{both.id}/recordings?mode=live"])
+
+      assert has_element?(view, live_only)
+      assert has_element?(view, recordings)
+
+      revoke!(ctx.member, grant)
+      send(view.pid, :recheck_camera_access)
+      refute has_element?(view, live_only)
+      refute has_element?(view, recordings)
+
+      render_async(view)
+      refute has_element?(view, ~s([data-testid="camera-operations"]))
+    end
+
+    test "takes topology cluster tiles, opened and failed, off once the grant is revoked",
+         %{conn: conn} = ctx do
+      grant = grant!(ctx.member, ctx.region, [@view])
+      failing = camera!([ctx.gate])
+      failing_id = failing.id
+      put_env!(:god_view_enabled, true)
+      put_env!(:camera_relay_poll_interval_ms, 600_000)
+
+      put_env!(:camera_relay_session_manager_open_result, fn
+        ^failing_id, _profile_id, _opts -> {:error, "camera unreachable"}
+        _source_id, _profile_id, _opts -> {:ok, %RelaySession{id: Ecto.UUID.generate(), status: :opening}}
+      end)
+
+      previous_gate = System.get_env("SERVICERADAR_MIGRATIONS_GATE")
+      System.put_env("SERVICERADAR_MIGRATIONS_GATE", "false")
+
+      on_exit(fn ->
+        if previous_gate,
+          do: System.put_env("SERVICERADAR_MIGRATIONS_GATE", previous_gate),
+          else: System.delete_env("SERVICERADAR_MIGRATIONS_GATE")
+      end)
+
+      {:ok, view, _html} = live(log_in_user(conn, ctx.member), ~p"/topology")
+
+      render_hook(view, "god_view_open_camera_relay_cluster", %{
+        "cluster_label" => "2 endpoints",
+        "camera_tiles" => [
+          cluster_tile(ctx.granted, "Invented Lobby"),
+          cluster_tile(failing, "Invented Dock")
+        ]
+      })
+
+      send(view.pid, :recheck_camera_access)
+      html = render(view)
+      assert html =~ "Invented Lobby"
+      assert html =~ "Invented Dock"
+
+      revoke!(ctx.member, grant)
+      send(view.pid, :recheck_camera_access)
+      html = render(view)
+      refute html =~ "Invented Lobby"
+      refute html =~ "Invented Dock"
+    end
   end
 
   test "a tile opens the recordings workspace only for a camera whose recordings the viewer may open",
@@ -203,26 +310,34 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
     device |> Ash.Changeset.for_update(:update, attrs, actor: system()) |> Ash.update!()
   end
 
+  defp cluster_tile(camera, label) do
+    %{
+      "camera_source_id" => camera.id,
+      "stream_profile_id" => camera.profile.id,
+      "device_uid" => camera.device_uid,
+      "camera_label" => label
+    }
+  end
+
   # Records every relay the page asks for and answers with an opening session.
   defp route_relays_to_stub do
-    settings = [
-      camera_relay_session_manager: CameraRelaySessionManagerStub,
-      camera_relay_session_manager_test_pid: self(),
-      camera_relay_session_manager_open_result: fn _source_id, _profile_id, _opts ->
-        {:ok, %RelaySession{id: Ecto.UUID.generate(), status: :opening}}
+    put_env!(:camera_relay_session_manager, CameraRelaySessionManagerStub)
+    put_env!(:camera_relay_session_manager_test_pid, self())
+
+    put_env!(:camera_relay_session_manager_open_result, fn _source_id, _profile_id, _opts ->
+      {:ok, %RelaySession{id: Ecto.UUID.generate(), status: :opening}}
+    end)
+  end
+
+  defp put_env!(key, value) do
+    previous = Application.fetch_env(:serviceradar_web_ng, key)
+    Application.put_env(:serviceradar_web_ng, key, value)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, previous} -> Application.put_env(:serviceradar_web_ng, key, previous)
+        :error -> Application.delete_env(:serviceradar_web_ng, key)
       end
-    ]
-
-    for {key, value} <- settings do
-      previous = Application.fetch_env(:serviceradar_web_ng, key)
-      Application.put_env(:serviceradar_web_ng, key, value)
-
-      on_exit(fn ->
-        case previous do
-          {:ok, previous} -> Application.put_env(:serviceradar_web_ng, key, previous)
-          :error -> Application.delete_env(:serviceradar_web_ng, key)
-        end
-      end)
-    end
+    end)
   end
 end

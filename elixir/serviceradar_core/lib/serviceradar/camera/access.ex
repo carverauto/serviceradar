@@ -82,10 +82,23 @@ defmodule ServiceRadar.Camera.Access do
   `allowed?/3` for a page of cameras.
   """
   @spec allowed_ids(term(), String.t(), [String.t()]) :: MapSet.t(String.t())
-  def allowed_ids(actor, permission, camera_source_ids) when is_list(camera_source_ids) do
+  def allowed_ids(actor, permission, camera_source_ids) do
+    case fetch_allowed_ids(actor, permission, camera_source_ids) do
+      {:ok, allowed} -> allowed
+      {:error, _reason} -> MapSet.new()
+    end
+  end
+
+  @doc """
+  `allowed_ids/3`, telling a failed read apart from no access: for a page that
+  keeps what it shows when the check itself could not run.
+  """
+  @spec fetch_allowed_ids(term(), String.t(), [String.t()]) ::
+          {:ok, MapSet.t(String.t())} | {:error, term()}
+  def fetch_allowed_ids(actor, permission, camera_source_ids) when is_list(camera_source_ids) do
     case scope(actor, permission) do
-      :all -> MapSet.new(camera_source_ids)
-      {:device_groups, []} -> MapSet.new()
+      :all -> {:ok, MapSet.new(camera_source_ids)}
+      {:device_groups, []} -> {:ok, MapSet.new()}
       {:device_groups, ids} -> in_groups(camera_source_ids, ids)
     end
   end
@@ -115,11 +128,13 @@ defmodule ServiceRadar.Camera.Access do
   end
 
   defp user_currently_holds?(%{role: :system}, _permission), do: true
+
   defp user_currently_holds?(%{id: user_id}, permission) when is_binary(user_id),
     do: RBAC.currently_holds?(user_id, permission)
+
   defp user_currently_holds?(_actor, _permission), do: true
 
-  defp in_groups([], _ids), do: MapSet.new()
+  defp in_groups([], _ids), do: {:ok, MapSet.new()}
 
   defp in_groups(camera_source_ids, ids) do
     Source
@@ -131,8 +146,8 @@ defmodule ServiceRadar.Camera.Access do
     |> Ash.Query.select([:id])
     |> Ash.read()
     |> case do
-      {:ok, sources} -> MapSet.new(sources, & &1.id)
-      {:error, _reason} -> MapSet.new()
+      {:ok, sources} -> {:ok, MapSet.new(sources, & &1.id)}
+      {:error, _reason} = error -> error
     end
   end
 end

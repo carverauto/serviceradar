@@ -6,8 +6,10 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
 
   alias ServiceRadar.Camera.RelaySourceFailure
   alias ServiceRadarWebNGWeb.CameraAccess
+  alias ServiceRadarWebNGWeb.CameraAccessRecheck
   alias ServiceRadarWebNGWeb.CameraLifecycleView
   alias ServiceRadarWebNGWeb.CameraMultiview
+  alias ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelayComponents
 
   require Logger
 
@@ -137,6 +139,52 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
     else
       refresh_camera_relay_tile_session(socket, relay_session_id)
     end
+  end
+
+  def recheck_access(socket) do
+    single_id = selected_camera_source_id(socket.assigns)
+    tile_ids = Enum.map(socket.assigns.camera_relay_tiles, &Map.get(&1, :camera_source_id))
+
+    case CameraAccessRecheck.viewable(socket.assigns.current_scope, [single_id | tile_ids]) do
+      {:ok, allowed} ->
+        socket
+        |> update(:camera_relay_tiles, fn tiles -> Enum.filter(tiles, &tile_viewable?(&1, allowed)) end)
+        |> drop_lost_selected_camera(single_id, allowed)
+
+      :error ->
+        socket
+    end
+  end
+
+  defp tile_viewable?(tile, allowed) do
+    case Map.get(tile, :camera_source_id) do
+      id when is_binary(id) -> MapSet.member?(allowed, id)
+      _ -> true
+    end
+  end
+
+  defp drop_lost_selected_camera(socket, id, allowed) when is_binary(id) do
+    if MapSet.member?(allowed, id) do
+      socket
+    else
+      socket
+      |> assign(:selected_camera_context, nil)
+      |> assign(:active_camera_relay_session, nil)
+      |> assign(:last_camera_relay_session, nil)
+      |> assign(:camera_relay_viewer_state, nil)
+    end
+  end
+
+  defp drop_lost_selected_camera(socket, _id, _allowed), do: socket
+
+  defp selected_camera_source_id(assigns) do
+    Enum.find_value(
+      [assigns.active_camera_relay_session, assigns.last_camera_relay_session, assigns.selected_camera_context],
+      fn
+        %{camera_source_id: id} when is_binary(id) -> id
+        _ -> nil
+      end
+    )
   end
 
   defp relay_session_terminal?(%{status: status}), do: status in [:closed, :failed, "closed", "failed"]
@@ -364,6 +412,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
           do: relay_session.id,
           else: "tile-" <> Ecto.UUID.generate()
         ),
+      camera_source_id: Map.get(tile, :camera_source_id),
       relay_session: relay_session,
       viewer_state: viewer_state,
       device_uid: Map.get(tile, :device_uid),
@@ -382,7 +431,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
   defp maybe_close_camera_relay_tiles(camera_relay_tiles, scope, reason)
        when is_list(camera_relay_tiles) and is_binary(reason) do
     Enum.each(camera_relay_tiles, fn tile ->
-      case camera_relay_tile_session_id(tile) do
+      case GodViewCameraRelayComponents.camera_relay_tile_session_id(tile) do
         relay_session_id when is_binary(relay_session_id) ->
           _ =
             relay_session_manager().request_close(
@@ -453,7 +502,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
 
   defp fetch_camera_relay_tile_session(camera_relay_tiles, relay_session_id)
        when is_list(camera_relay_tiles) and is_binary(relay_session_id) do
-    Enum.find(camera_relay_tiles, &(camera_relay_tile_session_id(&1) == relay_session_id))
+    Enum.find(camera_relay_tiles, &(GodViewCameraRelayComponents.camera_relay_tile_session_id(&1) == relay_session_id))
   end
 
   defp fetch_camera_relay_tile_session(_camera_relay_tiles, _relay_session_id), do: nil
@@ -570,6 +619,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
 
       {:error, reason} ->
         Logger.warning("Topology camera relay refresh failed for #{relay_session_id}: #{inspect(reason)}")
+        schedule_camera_relay_refresh(relay_session_id)
 
         assign(socket, :camera_relay_viewer_state, viewer_state_from_error(reason))
     end
@@ -591,11 +641,13 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
 
   defp apply_camera_relay_tile_refresh(socket, relay_session_id, :unreadable) do
     update(socket, :camera_relay_tiles, fn tiles ->
-      Enum.reject(tiles, &(camera_relay_tile_session_id(&1) == relay_session_id))
+      Enum.reject(tiles, &(GodViewCameraRelayComponents.camera_relay_tile_session_id(&1) == relay_session_id))
     end)
   end
 
   defp apply_camera_relay_tile_refresh(socket, relay_session_id, {:ok, session}) do
+    if not relay_session_terminal?(session), do: schedule_camera_relay_refresh(session.id)
+
     update_camera_relay_tile(socket, relay_session_id, fn tile ->
       tile
       |> Map.put(:relay_session, session)
@@ -605,6 +657,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
 
   defp apply_camera_relay_tile_refresh(socket, relay_session_id, {:error, reason}) do
     Logger.warning("Topology camera relay tile refresh failed for #{relay_session_id}: #{inspect(reason)}")
+    schedule_camera_relay_refresh(relay_session_id)
 
     update_camera_relay_tile(socket, relay_session_id, fn tile ->
       Map.put(tile, :viewer_state, viewer_state_from_error(reason))
@@ -612,17 +665,11 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
   end
 
   defp maybe_update_camera_relay_tile(tile, relay_session_id, updater) do
-    if camera_relay_tile_session_id(tile) == relay_session_id do
+    if GodViewCameraRelayComponents.camera_relay_tile_session_id(tile) == relay_session_id do
       updater.(tile)
     else
       tile
     end
-  end
-
-  defp camera_relay_tile_session_id(tile) do
-    tile
-    |> Map.get(:relay_session, %{})
-    |> Map.get(:id)
   end
 
   defp camera_relay_tile_active?(tile) do
@@ -632,6 +679,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
 
   defp selected_camera_context(params) when is_map(params) do
     %{
+      camera_source_id: normalize_presence(Map.get(params, "camera_source_id")),
       device_uid: normalize_presence(Map.get(params, "device_uid")),
       camera_label: normalize_presence(Map.get(params, "camera_label")),
       profile_label: normalize_presence(Map.get(params, "profile_label"))

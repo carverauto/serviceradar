@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.CameraAccess
+  alias ServiceRadarWebNGWeb.CameraAccessRecheck
   alias ServiceRadarWebNGWeb.CameraLive.CameraRemoval
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
@@ -61,6 +62,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       |> assign(:semantic_search_error, nil)
       |> assign(:semantic_embedder_unavailable?, false)
       |> stream(:semantic_search_results, [], reset: true)
+
+    if connected?(socket), do: CameraAccessRecheck.schedule()
 
     {:ok, socket}
   end
@@ -668,6 +671,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
   def handle_info({:camera_relay_state, _payload}, socket), do: {:noreply, socket}
 
+  def handle_info(:recheck_camera_access, socket) do
+    CameraAccessRecheck.schedule()
+    {:noreply, recheck_camera_access(socket)}
+  end
+
   # Player channels consume these events from the shared relay topic.
   def handle_info({:camera_relay_webrtc_candidate, _payload}, socket), do: {:noreply, socket}
   def handle_info({:camera_relay_webrtc_closed, _payload}, socket), do: {:noreply, socket}
@@ -810,6 +818,20 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     socket
     |> assign(:camera_tiles, pad_camera_tiles(tiles, socket.assigns.layout_count))
     |> subscribe_camera_tiles(tiles)
+  end
+
+  defp recheck_camera_access(socket) do
+    case CameraAccessRecheck.retain_viewable(socket.assigns.current_scope, socket.assigns.camera_tiles) do
+      {:ok, tiles} ->
+        count = socket.assigns.layout_count
+
+        socket
+        |> assign(:camera_tiles, pad_camera_tiles(tiles, count))
+        |> refresh_relay_notice(tiles, count)
+
+      :error ->
+        socket
+    end
   end
 
   defp subscribe_camera_tiles(socket, tiles) do

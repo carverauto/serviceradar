@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
 
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNGWeb.CameraAccess
+  alias ServiceRadarWebNGWeb.CameraAccessRecheck
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.DashboardLive.Data
   alias ServiceRadarWebNGWeb.DashboardLive.Data.RumSummary
@@ -29,6 +30,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
       |> assign(:current_path, "/dashboard")
       |> assign(:camera_preview_tiles, [])
       |> assign(:camera_relay_subscriptions, MapSet.new())
+      |> assign(:camera_recording_ids, MapSet.new())
       |> assign(:dashboard_package_instances, [])
       |> assign(:rum_summary, RumSummary.empty())
       |> assign(:query_results, nil)
@@ -42,6 +44,8 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
       else
         socket
       end
+
+    if connected?(socket), do: CameraAccessRecheck.schedule()
 
     {:ok, socket}
   end
@@ -73,7 +77,10 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
   end
 
   def handle_async(:camera_summary_load, {:ok, slice}, socket) do
-    {:noreply, put_sources(socket, slice, loaded: [camera: true], kpi_loading: [camera: false])}
+    {:noreply,
+     socket
+     |> put_sources(slice, loaded: [camera: true], kpi_loading: [camera: false])
+     |> assign_camera_recording_ids()}
   end
 
   def handle_async(:alerts_summary_load, {:ok, slice}, socket) do
@@ -145,7 +152,8 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
     {:noreply,
      socket
      |> assign(:camera_preview_tiles, tiles)
-     |> subscribe_camera_previews(tiles)}
+     |> subscribe_camera_previews(tiles)
+     |> assign_camera_recording_ids()}
   end
 
   def handle_async(:camera_previews_open, {:ok, result}, socket) do
@@ -247,6 +255,11 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
   end
 
   def handle_info({:camera_relay_state, _payload}, socket), do: {:noreply, socket}
+
+  def handle_info(:recheck_camera_access, socket) do
+    CameraAccessRecheck.schedule()
+    {:noreply, recheck_camera_access(socket)}
+  end
 
   # Player channels consume these events from the shared relay topic.
   def handle_info({:camera_relay_webrtc_candidate, _payload}, socket), do: {:noreply, socket}
@@ -429,6 +442,47 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
     socket
     |> assign(:camera_preview_tiles, tiles)
     |> subscribe_camera_previews(tiles)
+  end
+
+  defp recheck_camera_access(socket) do
+    ids = displayed_camera_ids(socket.assigns)
+
+    case CameraAccessRecheck.viewable(socket.assigns.current_scope, ids) do
+      {:ok, allowed} ->
+        if Enum.all?(ids, &MapSet.member?(allowed, &1)),
+          do: socket,
+          else: drop_lost_cameras(socket, allowed)
+
+      :error ->
+        socket
+    end
+  end
+
+  defp drop_lost_cameras(socket, allowed) do
+    scope = socket.assigns.current_scope
+    summary = socket.assigns.camera_summary
+
+    previews =
+      Enum.filter(socket.assigns.camera_preview_tiles, &MapSet.member?(allowed, &1.camera_source_id))
+
+    summary_tiles = Enum.filter(Map.get(summary, :tiles, []), &MapSet.member?(allowed, &1.id))
+
+    socket
+    |> assign(:camera_preview_tiles, previews)
+    |> put_sources(%{camera_summary: Map.put(summary, :tiles, summary_tiles)})
+    |> assign_camera_recording_ids()
+    |> start_async(:camera_summary_load, fn -> Data.load_camera_summary(scope) end)
+  end
+
+  defp assign_camera_recording_ids(socket) do
+    ids = displayed_camera_ids(socket.assigns)
+    assign(socket, :camera_recording_ids, CameraAccess.recording_camera_ids(socket.assigns.current_scope, ids))
+  end
+
+  defp displayed_camera_ids(assigns) do
+    preview_ids = for %{camera_source_id: id} <- assigns.camera_preview_tiles, is_binary(id), do: id
+    summary_ids = for %{id: id} <- Map.get(assigns.camera_summary || %{}, :tiles, []), is_binary(id), do: id
+    Enum.uniq(preview_ids ++ summary_ids)
   end
 
   defp subscribe_camera_previews(socket, tiles) do

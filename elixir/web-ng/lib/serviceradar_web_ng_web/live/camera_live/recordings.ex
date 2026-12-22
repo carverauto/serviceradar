@@ -23,6 +23,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNG.Vantage.Client, as: VantageClient
   alias ServiceRadarWebNGWeb.CameraAccess
+  alias ServiceRadarWebNGWeb.CameraAccessRecheck
   alias ServiceRadarWebNGWeb.CameraArchiveAccess
   alias ServiceRadarWebNGWeb.CameraLifecycleView
   alias ServiceRadarWebNGWeb.CameraLive.RecordingsComponents
@@ -170,6 +171,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       |> assign_new(:recording_refresh_interval_ms, fn -> @default_refresh_interval_ms end)
       |> assign_new(:recording_debounce_ms, fn -> @default_debounce_ms end)
       |> assign_new(:deferred_timeline_fallback_ms, fn -> @default_deferred_timeline_fallback_ms end)
+
+    if connected?(socket), do: CameraAccessRecheck.schedule()
 
     {:ok, socket}
   end
@@ -1561,6 +1564,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   end
 
   def handle_info({:camera_relay_state, _payload}, socket), do: {:noreply, socket}
+
+  def handle_info(:recheck_camera_access, socket) do
+    CameraAccessRecheck.schedule()
+    {:noreply, recheck_live_access(socket)}
+  end
+
   def handle_info({:camera_relay_webrtc_candidate, _payload}, socket), do: {:noreply, socket}
   def handle_info({:camera_relay_webrtc_closed, _payload}, socket), do: {:noreply, socket}
   def handle_info({:camera_relay_chunk, _payload}, socket), do: {:noreply, socket}
@@ -4417,6 +4426,22 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   end
 
   defp maybe_release_preloaded_webrtc_offer(_offer, _scope), do: :ok
+
+  defp recheck_live_access(%{assigns: %{live_mode?: true}} = socket) do
+    source_id = current_source_id(socket)
+
+    case CameraAccessRecheck.viewable(socket.assigns.current_scope, [source_id]) do
+      {:ok, allowed} ->
+        if MapSet.member?(allowed, source_id),
+          do: socket,
+          else: assign(socket, can_view_live?: false, live_tile: CameraMultiview.unreadable_tile())
+
+      :error ->
+        socket
+    end
+  end
+
+  defp recheck_live_access(socket), do: socket
 
   defp refresh_live_tile(socket, relay_session_id, rearm: rearm?) do
     tile = socket.assigns[:live_tile]

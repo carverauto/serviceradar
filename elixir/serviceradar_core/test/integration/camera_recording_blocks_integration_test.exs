@@ -1481,6 +1481,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
       role: :viewer,
       permissions: MapSet.new(["devices.view", "devices.cameras.recordings.view"])
     }
+
     cache_actor!(view_only)
 
     assert {:error, %Forbidden{}} =
@@ -1506,6 +1507,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
           "settings.recording.operate"
         ])
     }
+
     cache_actor!(hold_actor)
 
     # Place accepted hold covering entry1: pins :local because archive_state == :not_required.
@@ -2334,6 +2336,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
       role: :operator,
       permissions: MapSet.new(["settings.recording.operate", "settings.recording.view"])
     }
+
     cache_actor!(operate_only)
 
     operate_and_hold = %{
@@ -2348,6 +2351,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
           "settings.recording.view"
         ])
     }
+
     cache_actor!(operate_and_hold)
 
     manager_only = %{
@@ -2355,6 +2359,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
       role: :operator,
       permissions: MapSet.new(["settings.recording.manage", "settings.recording.view"])
     }
+
     cache_actor!(manager_only)
 
     assert {:ok, %{entry: _verified}} =
@@ -2617,6 +2622,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
       role: :viewer,
       permissions: MapSet.new(["devices.view", "devices.cameras.recordings.view"])
     }
+
     cache_actor!(viewer_actor)
 
     hold_and_operate_actor = %{
@@ -2631,6 +2637,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
           "settings.recording.view"
         ])
     }
+
     cache_actor!(hold_and_operate_actor)
 
     # 1. Freeze and catalog block 0 (dual-copy: local present + archive verified with receipt):
