@@ -10,28 +10,35 @@ import (
 )
 
 // axisHostCall is one blocking call the plugin handed the host: the timeout it
-// asked for and the time left before the event deadline when the call began.
+// asked for and the maximum budget available when the plugin chose that timeout.
 type axisHostCall struct {
 	step    string
 	timeout time.Duration
-	left    time.Duration
+	budget  time.Duration
 }
 
 // recordingAxisEventWebSocket answers every read with a configure
 // acknowledgement, which is not an event, so the plugin keeps reading.
 type recordingAxisEventWebSocket struct {
 	deadline  time.Time
+	remaining time.Duration
 	readDelay time.Duration
 	calls     *[]axisHostCall
 }
 
+func (s *recordingAxisEventWebSocket) finish() {
+	s.remaining = time.Until(s.deadline)
+}
+
 func (s *recordingAxisEventWebSocket) Send(_ []byte, timeout time.Duration) error {
-	*s.calls = append(*s.calls, axisHostCall{step: "send", timeout: timeout, left: time.Until(s.deadline)})
+	defer s.finish()
+	*s.calls = append(*s.calls, axisHostCall{step: "send", timeout: timeout, budget: s.remaining})
 	return nil
 }
 
 func (s *recordingAxisEventWebSocket) Recv(buf []byte, timeout time.Duration) (int, error) {
-	*s.calls = append(*s.calls, axisHostCall{step: "read", timeout: timeout, left: time.Until(s.deadline)})
+	defer s.finish()
+	*s.calls = append(*s.calls, axisHostCall{step: "read", timeout: timeout, budget: s.remaining})
 	wait := s.readDelay
 	if timeout < wait {
 		wait = timeout
@@ -68,16 +75,21 @@ func TestAxisPTZEventStepsStayWithinTheEventDeadline(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls []axisHostCall
 			deadline := time.Now().Add(tc.window)
+			// SDK dispatch and executor scheduling can delay the host callback.
+			// Bound the request by the time left when the preceding step
+			// returned, before the plugin calculates its next timeout.
+			socket := &recordingAxisEventWebSocket{deadline: deadline, remaining: tc.window, readDelay: tc.readDelay, calls: &calls}
 			ctx := axisDeadlineContext{Context: context.Background(), deadline: deadline}
 
 			origDial := axisEventWebSocketConnect
 			t.Cleanup(func() { axisEventWebSocketConnect = origDial })
 			axisEventWebSocketConnect = func(_ string, _ map[string]string, timeout time.Duration, _ bool) (axisEventWebSocket, error) {
-				calls = append(calls, axisHostCall{step: "connect", timeout: timeout, left: time.Until(deadline)})
+				defer socket.finish()
+				calls = append(calls, axisHostCall{step: "connect", timeout: timeout, budget: socket.remaining})
 				if tc.dialLeaves > 0 {
 					time.Sleep(time.Until(deadline) - tc.dialLeaves)
 				}
-				return &recordingAxisEventWebSocket{deadline: deadline, readDelay: tc.readDelay, calls: &calls}, nil
+				return socket, nil
 			}
 
 			cfg := defaultConfig()
@@ -93,10 +105,11 @@ func TestAxisPTZEventStepsStayWithinTheEventDeadline(t *testing.T) {
 			_, err = sdk.RunLocalHost(sdk.LocalHostOptions{
 				ConfigJSON: []byte(`{}`),
 				HTTPHandler: func(_ context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+					defer socket.finish()
 					calls = append(calls, axisHostCall{
 						step:    "authentication probe",
 						timeout: time.Duration(req.TimeoutMS) * time.Millisecond,
-						left:    time.Until(deadline),
+						budget:  socket.remaining,
 					})
 					time.Sleep(tc.probeDelay)
 					return &sdk.HTTPResponse{Status: http.StatusOK}, nil
@@ -118,10 +131,8 @@ func TestAxisPTZEventStepsStayWithinTheEventDeadline(t *testing.T) {
 				if call.timeout < time.Millisecond {
 					t.Fatalf("%s asked the host for %v, under a whole millisecond (calls %+v)", call.step, call.timeout, calls)
 				}
-				// A few milliseconds of slack: the plugin reads the clock
-				// before the host hands the call to the fake.
-				if call.timeout > call.left+5*time.Millisecond {
-					t.Fatalf("%s asked the host for %v with %v left before the deadline (calls %+v)", call.step, call.timeout, call.left, calls)
+				if call.timeout > call.budget {
+					t.Fatalf("%s asked the host for %v with at most %v available (calls %+v)", call.step, call.timeout, call.budget, calls)
 				}
 			}
 		})
