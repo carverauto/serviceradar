@@ -60,7 +60,8 @@ func streamAxisRTSP(cfg StreamConfig, timeout time.Duration) error {
 	}
 	client.Session = session
 
-	if _, err := client.DoRequest("PLAY", client.Endpoint.RequestURI, nil); err != nil {
+	play, err := client.DoRequest("PLAY", client.Endpoint.RequestURI, nil)
+	if err != nil {
 		return err
 	}
 
@@ -75,14 +76,33 @@ func streamAxisRTSP(cfg StreamConfig, timeout time.Duration) error {
 	defer func() { _ = closeAxisMedia(stream, closeReason) }()
 
 	depacketizer := &sdk.RTSPH264Depacketizer{}
-	buf := make([]byte, 64*1024)
+	// TCP can split a frame or deliver several together. Keep the unread
+	// suffix and allow for a four-byte header plus a full uint16 payload.
+	buf := make([]byte, 4+65535)
+	pending := buf[:0]
+	// For a bodyless PLAY the SDK returns any interleaved bytes read
+	// alongside the response headers in Body.
+	if play.ContentLength == 0 {
+		pending = append(pending, play.Body...)
+	}
 	idleReads := 0
 	lastHeartbeat := time.Now()
 	var sequence uint64
 
 	for {
-		n, err := conn.Read(buf, 1500*time.Millisecond)
+		frame, err := sdk.ParseInterleavedFrame(pending)
 		if err != nil {
+			if len(pending) > 0 && pending[0] != '$' {
+				return err
+			}
+			copy(buf, pending)
+			pending = buf[:len(pending)]
+			n, readErr := conn.Read(buf[len(pending):], 1500*time.Millisecond)
+			if readErr == nil && n > 0 {
+				pending = buf[:len(pending)+n]
+				idleReads = 0
+				continue
+			}
 			idleReads++
 			if idleReads >= 5 {
 				closeReason = "rtsp stream idle"
@@ -100,12 +120,7 @@ func streamAxisRTSP(cfg StreamConfig, timeout time.Duration) error {
 			}
 			continue
 		}
-		idleReads = 0
-
-		frame, err := sdk.ParseInterleavedFrame(buf[:n])
-		if err != nil {
-			continue
-		}
+		pending = pending[4+len(frame.Payload):]
 		if frame.Channel != 0 {
 			continue
 		}

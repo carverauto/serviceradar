@@ -12,9 +12,17 @@ export interface AdminSession {
   user?: string
 }
 
+export interface AdminRequestOptions {
+  // Non-2xx statuses whose JSON body is a result the caller interprets itself.
+  acceptStatuses?: number[]
+  // Replaces the default plugin-permission hint on 401/403 responses.
+  accessHint?: string
+}
+
 export async function requireAdminSession(
   options: Record<string, any>,
   scopeHint = "plugins.manage",
+  missingTokenHint?: string,
 ): Promise<AdminSession> {
   const instance = normalizeInstanceUrl(options.instance)
   if (!instance) {
@@ -27,7 +35,10 @@ export async function requireAdminSession(
   const credential = resolveCredentialToken(instance, {token: options.token})
   if (!credential) {
     throw new Error(
-      `no token resolved for ${instance}\n→ run \`serviceradar-cli auth login --instance ${instance} --scope ${scopeHint}\` first, or pass --token / set SERVICERADAR_TOKEN`,
+      `no token resolved for ${instance}\n→ ${
+        missingTokenHint ??
+        `run \`serviceradar-cli auth login --instance ${instance} --scope ${scopeHint}\` first, or pass --token / set SERVICERADAR_TOKEN`
+      }`,
     )
   }
 
@@ -44,6 +55,7 @@ export async function adminRequest(
   method: string,
   path: string,
   body?: unknown,
+  requestOptions: AdminRequestOptions = {},
 ): Promise<{status: number; payload: any}> {
   const url = `${session.instance}${path.startsWith("/") ? path : `/${path}`}`
   const headers: Record<string, string> = {
@@ -66,16 +78,16 @@ export async function adminRequest(
   }
 
   const payload = await response.json().catch(() => null)
-  if (!response.ok) {
-    throw adminError(method, path, response.status, payload)
+  if (!response.ok && !(payload && requestOptions.acceptStatuses?.includes(response.status))) {
+    throw adminError(method, path, response.status, payload, requestOptions.accessHint)
   }
   return {status: response.status, payload}
 }
 
-function adminError(method: string, path: string, status: number, body: any): Error {
+function adminError(method: string, path: string, status: number, body: any, accessHint?: string): Error {
   const code = typeof body?.error === "string" ? body.error : ""
   const message = typeof body?.message === "string" ? body.message : ""
-  const hint = errorHint(code, body)
+  const hint = accessHint && (status === 401 || status === 403) ? accessHint : errorHint(code, body)
   const detail = hint || message || (body ? JSON.stringify(body).slice(0, 800) : "")
   return new Error(
     `${method} ${path} failed: HTTP ${status}${code ? ` ${code}` : ""}${detail ? ` — ${detail}` : ""}`,

@@ -7,7 +7,9 @@ defmodule ServiceRadar.Inventory.DeviceCleanupSettings do
   which ephemeral devices (no strong identifier) are expired
   (`ServiceRadar.Inventory.EphemeralDeviceExpiry`), and the rules that retire
   a source-authoritative identifier its source stopped reporting
-  (`ServiceRadar.Inventory.Identity.SourceRetirement`).
+  (`ServiceRadar.Inventory.Identity.SourceRetirement`), and how long a camera
+  that complete vendor snapshots omit stays missing before it retires
+  (`ServiceRadar.Camera.InventoryReconciliation`).
   """
 
   use Ash.Resource,
@@ -34,7 +36,8 @@ defmodule ServiceRadar.Inventory.DeviceCleanupSettings do
     :source_retirement_max_fraction,
     :source_retirement_guard_override,
     :source_retired_grace_days,
-    :max_successions_per_run
+    :max_successions_per_run,
+    :camera_missing_grace_hours
   ]
 
   postgres do
@@ -251,6 +254,16 @@ defmodule ServiceRadar.Inventory.DeviceCleanupSettings do
       public? true
       constraints min: 0, max: 10_000
       description "Most source succession merges one reconciliation run may perform"
+    end
+
+    attribute :camera_missing_grace_hours, :integer do
+      allow_nil? false
+      default 24
+      public? true
+      constraints min: 1, max: 8_760
+
+      description "Hours a camera that complete vendor snapshots omit stays missing before " <>
+                    "it is retired as vendor_removed (ServiceRadar.Camera.InventoryReconciliation)"
     end
 
     timestamps()

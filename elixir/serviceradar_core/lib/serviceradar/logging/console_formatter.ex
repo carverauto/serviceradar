@@ -65,7 +65,7 @@ defmodule ServiceRadar.Logging.ConsoleFormatter do
     applied_days args assessment_id assignment_id attempt attempt_id attempted_at attempts
     awx_job_id awx_template_id batch_count batch_index batch_number batch_run_count batch_size
     batcher batches binding_id block_key body_partition bytes caller caller_pid cancelled_jobs
-    candidate_assignment_ids cap_dropped cause certificate_partition_id check check_id
+    camera_source_id candidate_assignment_ids cap_dropped cause certificate_partition_id check check_id
     checker_id chunk chunk_hours chunks cluster_id cn cnpg_export_enabled collection_id column
     command_id command_type compress_after_hours config_version configured_days constraint
     consumer consumer_name contract_id controller_id controller_index count count_per_minute
@@ -75,7 +75,7 @@ defmodule ServiceRadar.Logging.ConsoleFormatter do
     dropped_chunks dropped_total durable endpoint_key endpoint_role ensure_reason episode_uid error
     error_count errors event_id event_type exception execution_id expected_agent_id
     expected_command_type expected_gateway_node expired_inflight expired_sequences failed
-    failed_occurrences failed_since failure_arity failure_code failure_kind failure_module
+    failed_cameras failed_occurrences failed_since failure_arity failure_code failure_kind failure_module
     failures filter_subject frame_type gateway_id grant_id handler handler_id hazards health_condition
     healthy held host id identity_component_id identity_component_type identity_partition_id
     if_index integration_source_id interface_uid interval invocation_id ip job_id jti key kind
@@ -89,7 +89,7 @@ defmodule ServiceRadar.Logging.ConsoleFormatter do
     plugin_package_id policy_id port producer_id producer_type profile_id profile_name
     progress_percent protocols provider_id provider_key pull_subjects
     query queue reason reason_class reasons received_agent_id received_gateway_node recorded recovered
-    recovery_errors registry_epoch relay_session_id release_tag released_stream remote_ip
+    recovery_errors refused_cameras registry_epoch relay_session_id release_tag released_stream remote_ip
     repo_url reported_command_type repository_id request_id requested_stream rescued_count
     resource resource_key response result results retention_days retried retry_in_ms
     retrying rollout_id root_span_ratio root_spans route_id route_ids row_count rows rule_id

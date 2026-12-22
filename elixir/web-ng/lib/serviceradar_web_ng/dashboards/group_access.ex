@@ -5,6 +5,9 @@ defmodule ServiceRadarWebNG.Dashboards.GroupAccess do
   The boundary reconstructs the initiating human's authority, owns the
   transaction, and locks one `(source, target, group)` key before it rereads
   canonical target and grant state.
+
+  A group grant cannot open a private target, so adding one also makes the
+  target shared in the same transaction. Revoking never changes visibility.
   """
 
   alias Ash.Page.Keyset
@@ -158,7 +161,7 @@ defmodule ServiceRadarWebNG.Dashboards.GroupAccess do
 
   defp mutate_visible_target(actor, entrypoint, source, target, group_id, operation, opts) do
     with {:ok, target, visibility_changed?} <-
-           maybe_share_package(actor, entrypoint, source, target, operation),
+           maybe_share_private(actor, entrypoint, target, operation),
          :ok <- run_hook(Keyword.get(opts, :before_grant)),
          {:ok, grant, changed?} <-
            mutate_grant(actor, entrypoint, source, target, group_id, operation, opts) do
@@ -198,15 +201,13 @@ defmodule ServiceRadarWebNG.Dashboards.GroupAccess do
     if fingerprint(target) == expected, do: :ok, else: {:error, :stale}
   end
 
-  defp maybe_share_package(_actor, _entrypoint, :authored, target, _operation), do: {:ok, target, false}
+  defp maybe_share_private(_actor, _entrypoint, target, operation) when operation in [:revoke_view, :revoke_access],
+    do: {:ok, target, false}
 
-  defp maybe_share_package(_actor, _entrypoint, :package, target, operation)
-       when operation in [:revoke_view, :revoke_access], do: {:ok, target, false}
-
-  defp maybe_share_package(_actor, _entrypoint, :package, %{visibility: visibility} = target, _operation)
+  defp maybe_share_private(_actor, _entrypoint, %{visibility: visibility} = target, _operation)
        when visibility != :private, do: {:ok, target, false}
 
-  defp maybe_share_package(actor, entrypoint, :package, target, _operation) do
+  defp maybe_share_private(actor, entrypoint, target, _operation) do
     action =
       case entrypoint do
         :policy_editor -> :set_shared_for_policy_editor

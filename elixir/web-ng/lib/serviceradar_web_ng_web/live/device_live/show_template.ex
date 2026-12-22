@@ -36,6 +36,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
 
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Dashboard.Plugins.Table, as: TablePlugin
+  alias ServiceRadarWebNGWeb.DeviceLive.DeviceEditAccess
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceStateData
   alias ServiceRadarWebNGWeb.DeviceLive.DeviceTabRuntime
   alias ServiceRadarWebNGWeb.DeviceLive.InterfaceData
@@ -50,11 +51,14 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
     device_row = List.first(Enum.filter(assigns.results, &is_map/1))
     rdp_desktop_target = Map.get(assigns, :rdp_desktop_target)
 
+    edit_access = Map.get(assigns, :edit_access) || DeviceEditAccess.fleet_wide(assigns.current_scope)
+
     assigns =
       assigns
       |> assign(:device_row, device_row)
       |> assign(:rdp_desktop_target, rdp_desktop_target)
-      |> assign(:can_edit, can_edit_device?(assigns.current_scope))
+      |> assign(:can_edit, edit_access.can_edit)
+      |> assign(:edit_disabled_reason, if(edit_access.show_disabled, do: edit_access.reason))
       |> assign(:can_manage, can_manage_device?(assigns.current_scope))
       |> assign(:can_console, can_console_device?(assigns.current_scope))
       |> assign(:can_remote_access, RemoteAccessData.can_ssh?(assigns.current_scope, device_row))
@@ -141,6 +145,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
           can_remote_access_app={@can_remote_access_app}
           can_manage_rdp_targets={@can_manage_rdp_targets}
           can_edit={@can_edit}
+          edit_disabled_reason={@edit_disabled_reason}
           can_manage={@can_manage}
           editing={@editing}
           proxmox_console_target={@proxmox_console_target}
@@ -172,6 +177,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
             device_form={@device_form}
             device_snmp_credential={@device_snmp_credential}
             snmp_credential_form={@snmp_credential_form}
+            can_save_snmp={@current_scope.user.role in [:operator, :admin]}
+            can_clear_snmp={@current_scope.user.role == :admin}
           />
 
           <.device_tabs
@@ -420,7 +427,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
               northbound_actions={@northbound_interface_actions}
               northbound_actions_loading={@northbound_interface_actions_loading}
               can_launch_northbound={can_launch_northbound_actions?(@current_scope)}
-              can_edit={@can_edit}
+              can_edit={@can_manage}
               snmp_polling_source={@snmp_polling_source}
               interface_metrics_busy={@interface_metrics_busy}
             />
@@ -750,7 +757,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.ShowTemplate do
   defp format_value(v) when is_binary(v), do: v
   defp format_value(v), do: to_string(v)
 
-  defp can_edit_device?(scope), do: RBAC.can?(scope, "devices.update")
   defp can_manage_device?(scope), do: RBAC.can?(scope, "devices.update")
 
   defp can_console_device?(scope) do

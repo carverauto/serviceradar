@@ -3,10 +3,328 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
 
   import Phoenix.LiveViewTest
 
+  alias Phoenix.LiveView.Socket
+  alias ServiceRadarSRQL.Native
+  alias ServiceRadarWebNGWeb.Layouts
   alias ServiceRadarWebNGWeb.SRQL.Builder
+  alias ServiceRadarWebNGWeb.SRQL.Page
   alias ServiceRadarWebNGWeb.SRQLComponents
 
   @moduletag :db_free
+
+  test "resource context survives filter edits and is offered only with both permissions" do
+    scope = %{permissions: MapSet.new(~w(devices.view observability.events.view))}
+    assert {:ok, state} = Builder.parse("in:events context:resource time:last_1h sort:time:asc limit:7")
+    filters = [%{"field" => "severity", "op" => "equals", "value" => "High"}]
+    updated = Builder.update(state, %{"filters" => filters})
+    query = Builder.build(updated)
+    assert query =~ "in:events context:resource time:last_1h"
+    assert query =~ "severity:"
+    assert query =~ "sort:time:asc limit:7"
+    assert {:ok, ^updated} = Builder.parse(query)
+
+    render = fn current ->
+      render_component(&SRQLComponents.srql_query_builder/1, builder: updated, current_scope: current)
+    end
+
+    assert render.(scope) =~ "Resource context"
+    refute render.(%{permissions: MapSet.new(["observability.events.view"])}) =~ "Resource context"
+    refute render.(nil) =~ "Resource context"
+    refute Builder.build(Builder.update(updated, %{"entity" => "devices"})) =~ "context:"
+    refute Builder.build(Builder.update(updated, %{"context" => ""})) =~ "context:"
+  end
+
+  test "unsupported projections stay in the text editor" do
+    for suffix <-
+          ~w[context:resource fields:id stats:count() mode:stream bucket:1m agg:avg rollup_stats:severity in:logs time:last_13h] do
+      assert {:error, _} = Builder.parse("in:events context:resource sort:time:desc limit:5 " <> suffix)
+    end
+
+    for query <- [
+          "in:events context:resource time:last_1h time:last_7d sort:time:desc limit:5",
+          "in:events context:resource sort:time:desc limit:5 limit:10",
+          "in:logs context:resource sort:timestamp:asc sort:severity_number:desc limit:5",
+          "in:logs context:resource sort:timestamp:asc,severity_number:desc limit:5",
+          ~s(in:logs context:resource message:"disk,full" sort:timestamp:desc limit:5),
+          ~s(in:logs context:resource !message:"disk,full" sort:timestamp:desc limit:5),
+          "in:logs context:resource limit:1",
+          "in:events context:resource sort:time:desc",
+          "in:activity context:resource sort:time:desc limit:5",
+          "in:events CONTEXT:resource sort:time:desc limit:5",
+          "in:events context:Resource sort:time:desc limit:5",
+          ~s(in:events context:"resource" sort:time:desc limit:5)
+        ] do
+      assert {:error, _} = Builder.parse(query)
+    end
+
+    assert {:ok, %{"context" => "resource"}} =
+             Builder.parse(~s(in:logs context:resource message:"disk full" sort:timestamp:asc limit:5))
+
+    assert {:error, _} = Builder.parse("in:devices context:resource")
+    assert {:error, _} = Builder.parse("in:logs context:other")
+    assert {:ok, state} = Builder.parse(~s(in:events message:"context:resource"))
+    refute Map.has_key?(state, "context")
+  end
+
+  test "resource context edits only filters and sorts that native SRQL supports" do
+    logs_scope = %{permissions: MapSet.new(~w(devices.view observability.logs.view))}
+
+    source_sql = fn query ->
+      assert {:ok, json} = Native.translate(query, nil, nil, nil, "legacy")
+      json |> Jason.decode!() |> get_in(["read_model", "source", "sql"])
+    end
+
+    for query <- [
+          "in:logs context:resource message:%disk% sort:timestamp:desc limit:5",
+          "in:events context:resource !severity:%low% sort:time:asc limit:5",
+          "in:alerts context:resource title:%disk% sort:title:asc limit:5"
+        ] do
+      assert {:ok, state} = Builder.parse(query)
+      assert source_sql.(Builder.build(state)) =~ ~r/ilike/i
+    end
+
+    assert source_sql.("in:logs context:resource severity_text:%ERR% sort:timestamp:desc limit:5") =~ "= "
+    refute source_sql.("in:logs context:resource severity_text:%ERR% sort:timestamp:desc limit:5") =~ ~r/ilike/i
+
+    for query <- [
+          "in:logs context:resource severity_text:%ERR% sort:timestamp:desc limit:5",
+          "in:events context:resource event_id:abc sort:time:desc limit:5",
+          "in:logs context:resource severity_number:>=4 sort:timestamp:desc limit:5",
+          "in:events context:resource severity_id:4 sort:time:desc limit:5",
+          "in:alerts context:resource !event_id:abc sort:timestamp:desc limit:5",
+          "in:logs context:resource sort:time:asc limit:5"
+        ] do
+      assert {:error, _} = Builder.parse(query)
+    end
+
+    assert {:ok, state} = Builder.parse("in:logs context:resource message:%4% sort:timestamp:desc limit:5")
+    assert Builder.update(state, %{"filters" => [%{"field" => "severity", "op" => "gte", "value" => "4"}]}) == state
+
+    assert {:ok, %{"filters" => [%{"op" => "gte"}]} = compared} =
+             Builder.parse("in:logs message:>=4 sort:timestamp:desc limit:5")
+
+    kept = Builder.update(compared, %{"context" => "resource"})
+    refute Map.has_key?(kept, "context")
+    assert Builder.build(kept) =~ " message:>=4 "
+
+    edited = Builder.update(state, %{"filters" => [%{"field" => "message", "op" => "contains", "value" => "disk"}]})
+    assert {:ok, json} = Native.translate(Builder.build(edited), nil, nil, nil, "legacy")
+    translated = Jason.decode!(json)
+    assert translated["pagination"]["limit"] == 5
+    assert translated["read_model"]["source"]["sql"] =~ ~r/ilike/i
+    assert translated["read_model"]["source"]["sql"] =~ ~r/order by[^)]*timestamp/i
+    assert Jason.encode!(translated["read_model"]["source"]["params"]) =~ "%disk%"
+
+    assert {:ok, plain_json} = Native.translate("in:logs message:100% limit:5", nil, nil, nil, "legacy")
+    assert Jason.decode!(plain_json)["sql"] =~ ~r/ilike/i
+    assert {:error, _} = Builder.parse("in:logs context:resource sort:timestamp:asc limit:5 message:%can't%")
+
+    assert {:ok, ascending} = Builder.parse("in:alerts sort:triggered_at:asc limit:5")
+    enabled = Builder.update(ascending, %{"context" => "resource"})
+    assert Builder.build(enabled) =~ "context:resource"
+    assert Builder.build(enabled) =~ "sort:triggered_at:asc"
+    assert source_sql.(Builder.build(enabled)) =~ ~r/order by[^)]*triggered_at"? asc/i
+
+    assert {:ok, unsorted} = Builder.parse("in:logs sort:observed_timestamp:asc limit:5")
+    refute Map.has_key?(Builder.update(unsorted, %{"context" => "resource"}), "context")
+
+    assert {:ok, events} = Builder.parse("in:events context:resource sort:time:asc limit:5")
+    logs = Builder.update(events, %{"entity" => "logs"})
+    assert logs["sort_field"] == "timestamp"
+    assert source_sql.(Builder.build(logs)) =~ ~r/order by[^)]*timestamp/i
+    assert {:ok, alerts} = Builder.parse("in:alerts context:resource sort:title:asc limit:5")
+    assert %{"context" => "resource", "sort_field" => "time"} = Builder.update(alerts, %{"entity" => "events"})
+    refute Builder.build(Builder.update(alerts, %{"entity" => "devices"})) =~ "context:"
+
+    html = render_component(&SRQLComponents.srql_query_builder/1, builder: state, current_scope: nil)
+    assert html =~ ~s(value="service_name")
+    refute html =~ ~s(value="body")
+
+    assert {:ok, plain} = Builder.parse("in:logs severity_number:4 sort:timestamp:desc limit:5")
+    html = render_component(&SRQLComponents.srql_query_builder/1, builder: plain, current_scope: logs_scope)
+    assert html =~ "need the query editor for context:resource"
+    requested = Builder.update(plain, %{"context" => "resource"})
+    assert requested["filters"] == plain["filters"]
+    refute Map.has_key?(requested, "context")
+  end
+
+  test "builder edits that resource context cannot represent leave the projected draft intact" do
+    change = fn socket, filters, context ->
+      Page.handle_event(socket, "srql_builder_change", %{"builder" => %{"context" => context, "filters" => filters}}, [])
+    end
+
+    socket =
+      %Socket{}
+      |> Page.init("logs", default_limit: 20)
+      |> change.(%{"0" => %{"field" => "message", "op" => "contains", "value" => "disk"}}, "resource")
+
+    projected = socket.assigns.srql
+    assert projected.draft =~ "context:resource"
+    assert projected.draft =~ "message:%disk%"
+    assert projected.builder_mode_notice == nil
+
+    for filters <- [
+          %{"0" => %{"field" => "message", "op" => "equals", "value" => "100%"}},
+          %{"0" => %{"field" => "message", "op" => "equals", "value" => "can't"}},
+          %{"0" => %{"field" => "message", "op" => "equals", "value" => "disk,full"}},
+          %{"0" => %{"field" => "message", "op" => "equals", "value" => ">4"}},
+          %{
+            "0" => %{"field" => "message", "op" => "equals", "value" => "disk"},
+            "1" => %{"field" => "message", "op" => "equals", "value" => "full"}
+          },
+          %{"0" => %{"field" => "message", "op" => "contains", "value" => "api_gateway"}},
+          %{"0" => %{"field" => "message", "op" => "not_contains", "value" => "api_gateway"}},
+          %{"0" => %{"field" => "message", "op" => "contains", "value" => " err "}},
+          %{"0" => %{"field" => "message", "op" => "equals", "value" => "   "}}
+        ] do
+      rejected = change.(socket, filters, "resource").assigns.srql
+      assert rejected.draft == projected.draft
+      assert rejected.builder == projected.builder
+      assert rejected.builder_mode_notice =~ "Edit this query in the text editor"
+    end
+
+    assert {:ok, json} =
+             Native.translate(
+               "in:logs context:resource message:%api_gateway% sort:timestamp:desc limit:5",
+               nil,
+               nil,
+               nil,
+               "legacy"
+             )
+
+    pattern = Jason.decode!(json)["read_model"]["source"]
+    assert pattern["sql"] =~ ~r/ilike/i
+    assert Jason.encode!(pattern["params"]) =~ "%api_gateway%"
+
+    spaced = change.(socket, %{"0" => %{"field" => "message", "op" => "contains", "value" => "disk full"}}, "resource")
+    assert {:ok, spaced_json} = Native.translate(spaced.assigns.srql.draft, nil, nil, nil, "legacy")
+    assert Jason.encode!(Jason.decode!(spaced_json)["read_model"]["source"]["params"]) =~ "%disk full%"
+
+    literal = change.(socket, %{"0" => %{"field" => "message", "op" => "equals", "value" => "api_gateway"}}, "resource")
+    assert literal.assigns.srql.draft =~ "context:resource"
+    assert literal.assigns.srql.draft =~ "message:api_gateway"
+
+    unrepresentable = %{
+      "context" => "resource",
+      "filters" => [%{"field" => "message", "op" => "equals", "value" => "can't"}]
+    }
+
+    assert Builder.update(projected.builder, unrepresentable) == projected.builder
+    refute Map.has_key?(Builder.update(projected.builder, %{unrepresentable | "context" => ""}), "context")
+
+    source_only = change.(socket, %{"0" => %{"field" => "message", "op" => "equals", "value" => "100%"}}, "").assigns.srql
+    refute source_only.draft =~ "context:"
+    assert source_only.draft =~ "message:100%"
+  end
+
+  test "resource context is not offered for a plain draft the builder would rewrite" do
+    scope = %{permissions: MapSet.new(~w(devices.view observability.logs.view))}
+
+    open = fn draft ->
+      socket = Page.init(%Socket{}, "logs", default_limit: 20)
+
+      socket
+      |> Phoenix.Component.assign(:srql, %{socket.assigns.srql | draft: draft})
+      |> Page.handle_event("srql_builder_toggle", %{}, [])
+    end
+
+    selector_disabled = fn srql ->
+      (&SRQLComponents.srql_query_builder/1)
+      |> render_component(builder: srql.builder, draft: srql.draft, current_scope: scope)
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query(~s(select[name="builder[context]"][disabled]))
+      |> Enum.count()
+    end
+
+    enable = &Page.handle_event(&1, "srql_builder_change", %{"builder" => %{"context" => "resource"}}, [])
+
+    windowed = "in:logs time:last_15m sort:timestamp:desc limit:5"
+    lossy = open.(windowed)
+    assert lossy.assigns.srql.builder_supported
+    assert selector_disabled.(lossy.assigns.srql) == 1
+    rejected = enable.(lossy).assigns.srql
+    assert rejected.draft == windowed
+    refute Map.has_key?(rejected.builder, "context")
+    assert rejected.builder_mode_notice =~ "Edit this query in the text editor"
+
+    typed =
+      "in:logs sort:timestamp:desc limit:5"
+      |> open.()
+      |> Page.handle_event("srql_change", %{"q" => windowed}, [])
+      |> enable.()
+
+    assert typed.assigns.srql.draft == windowed
+
+    lossless = open.("in:logs time:last_1h sort:timestamp:desc limit:5")
+    assert selector_disabled.(lossless.assigns.srql) == 0
+    assert enable.(lossless).assigns.srql.draft == "in:logs context:resource time:last_1h sort:timestamp:desc limit:5"
+  end
+
+  test "dashboard searches cannot opt in by switching the builder to alerts" do
+    scope = %{permissions: MapSet.new(~w(devices.view observability.alerts.view))}
+    assert {:ok, builder} = Builder.parse("in:alerts sort:title:asc limit:5")
+
+    for shell <- [:standard, :operations] do
+      render = fn entity ->
+        render_component(&Layouts.app/1,
+          flash: %{},
+          current_scope: scope,
+          shell: shell,
+          srql: %{enabled: true, entity: entity, builder_open: true, builder_available: true, builder: builder},
+          inner_block: [%{__slot__: :inner_block, inner_block: fn _, _ -> "body" end}]
+        )
+      end
+
+      assert render.("alerts") =~ "Resource context"
+      refute render.("dashboards") =~ "Resource context"
+    end
+  end
+
+  test "an open builder cannot overwrite or run past an unsupported text edit" do
+    draft = "in:logs context:resource message:%disk% limit:5"
+
+    socket =
+      %Socket{}
+      |> Page.init("logs", default_limit: 20)
+      |> Page.handle_event("srql_builder_toggle", %{}, [])
+      |> Page.handle_event("srql_change", %{"q" => draft}, [])
+      |> Page.handle_event("srql_builder_change", %{"builder" => %{"limit" => "8"}}, [])
+
+    refute socket.assigns.srql.builder_sync
+    assert socket.assigns.srql.draft == draft
+    assert Page.handle_event(socket, "srql_builder_run", %{}, fallback_path: "/observability").redirected == nil
+
+    query = "in:logs context:resource sort:timestamp:desc limit:7"
+    restored = Page.handle_event(socket, "srql_change", %{"q" => query}, [])
+    assert restored.assigns.srql.builder_sync
+    assert Builder.build(restored.assigns.srql.builder) == query
+  end
+
+  test "an unsupported builder cannot run a replacement query" do
+    socket = Page.init(%Socket{}, "logs", default_limit: 20)
+
+    text_mode =
+      socket
+      |> Phoenix.Component.assign(:srql, %{socket.assigns.srql | draft: "in:logs context:resource message:%disk% limit:5"})
+      |> Page.handle_event("srql_builder_toggle", %{}, [])
+
+    refute text_mode.assigns.srql.builder_supported
+    assert Page.handle_event(text_mode, "srql_builder_run", %{}, fallback_path: "/observability").redirected == nil
+
+    applied = Page.handle_event(text_mode, "srql_builder_apply", %{}, [])
+    assert Page.handle_event(applied, "srql_builder_run", %{}, fallback_path: "/observability").redirected
+
+    run_disabled = fn supported ->
+      (&SRQLComponents.srql_query_builder/1)
+      |> render_component(builder: Builder.default_state("logs", 20), supported: supported)
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query(~s(button[phx-click="srql_builder_run"][disabled]))
+      |> Enum.count()
+    end
+
+    assert run_disabled.(false) == 1
+    assert run_disabled.(true) == 0
+  end
 
   test "literal audit search offers only the operators it can emit" do
     builder =

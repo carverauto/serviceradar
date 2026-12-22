@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.CameraRelayWebRTC
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.CameraLifecycleView
 
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
@@ -32,6 +33,11 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
         conn
         |> put_status(:bad_request)
         |> json(%{error: "invalid_request", message: message})
+
+      {:error, :camera_retired} ->
+        conn
+        |> put_status(:conflict)
+        |> json(%{error: "camera_retired", message: CameraLifecycleView.relay_refused_message()})
 
       {:error, reason} when is_binary(reason) ->
         conn

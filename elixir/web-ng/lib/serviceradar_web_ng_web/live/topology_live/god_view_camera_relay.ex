@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
   alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Camera.RelaySourceFailure
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.CameraLifecycleView
 
   require Logger
 
@@ -215,6 +216,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
   defp format_camera_relay_error({:agent_offline, _agent_id}), do: "Assigned agent is offline for this camera source"
   defp format_camera_relay_error(:forbidden), do: "You are not authorized for camera relay access"
   defp format_camera_relay_error(:invalid_uuid), do: "Invalid camera relay request"
+  defp format_camera_relay_error(:camera_retired), do: CameraLifecycleView.relay_refused_message()
   defp format_camera_relay_error(reason) when is_binary(reason), do: RelaySourceFailure.describe(reason) || reason
   defp format_camera_relay_error(reason), do: inspect(reason)
 
@@ -240,6 +242,15 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
       title: "Invalid Camera Request",
       detail: "The selected topology camera action did not include a valid relay identifier.",
       hint: "Refresh topology data and retry from the camera node details panel."
+    }
+  end
+
+  defp viewer_state_from_error(:camera_retired) do
+    %{
+      kind: :unavailable,
+      title: "Camera Removed",
+      detail: CameraLifecycleView.relay_refused_message(),
+      hint: "Open the camera's recordings to review its retained footage."
     }
   end
 

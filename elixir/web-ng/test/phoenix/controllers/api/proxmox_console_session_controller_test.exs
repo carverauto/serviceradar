@@ -231,7 +231,9 @@ defmodule ServiceRadarWebNGWeb.Api.ProxmoxConsoleSessionControllerTest do
   defp put_test_permissions(user, permissions) do
     # The legacy process-dict injection this replaced is dead: permissions
     # resolve through the shared ETS cache, so narrow them there.
-    ServiceRadar.Identity.RBAC.Cache.put(user.id, MapSet.new(permissions))
+    ServiceRadar.Identity.RBAC.Cache.put(user.id, %ServiceRadar.Identity.RBAC.AuthorizationContext{
+      permissions: MapSet.new(permissions)
+    })
   end
 
   defp persist_role_profile!(user, permissions) do

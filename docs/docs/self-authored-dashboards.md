@@ -125,13 +125,35 @@ intentional layout choice.
 
 ## Sharing and access
 
-Dashboard access is permission-aware:
+A dashboard's visibility decides who can open it:
 
-- owners and users with edit permission can change dashboard settings;
-- dashboards can be shared with individual users or reusable user groups;
-- users only see dashboards they own or have access to;
-- administrators can manage broader dashboard and user-group access according to
-  RBAC policy.
+| Visibility | Who can open it |
+| --- | --- |
+| Private | The owner, and users with `analytics.dashboards.view_all`. |
+| Shared | The same people, plus the users and groups it is shared with. |
+| Public | Everyone with analytics access. |
+
+The owner can edit a private dashboard and its panels. Other users need both
+`analytics.dashboards.view_all` and `analytics.dashboards.edit`. Anyone who
+can open a private dashboard also needs `analytics.dashboards.delete` to
+archive or delete it, including the owner.
+
+Owners and editors with `analytics.dashboards.share` can change visibility under
+**Settings > Sharing**. Granting a user or group access to a private dashboard
+changes it to Shared. Removing the last grant leaves it Shared.
+
+Selecting Private warns you if the dashboard has grants. Saving keeps those
+grants but suspends both view and edit access through them. Sharing again
+reactivates **all** retained grants, even if you add just one new recipient.
+
+Scheduled emails continue while a dashboard is private. Remove any schedule
+whose recipients should no longer receive the report.
+
+Earlier versions let the people a private dashboard was shared with keep opening
+it. The upgrade changes those dashboards to Shared, so nobody loses access.
+Private dashboards without grants stay private. After conversion, users with
+a view grant and `analytics.reports.schedule` can schedule reports without
+edit access.
 
 Use groups for reusable access boundaries. Groups are not dashboard-specific;
 other ServiceRadar features can use the same user groups over time.

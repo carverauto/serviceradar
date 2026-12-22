@@ -6,6 +6,10 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Catalog
 
+  @resource_context_edit_notice "Resource context accepts one plain value per listed field (letters, digits, spaces, . / @ -, and _ only with equals). Edit this query in the text editor."
+
+  @resource_context_draft_notice "The builder cannot show every part of this query, so resource context stays off. Edit this query in the text editor."
+
   def init(socket, entity, opts \\ []) when is_binary(entity) do
     default_limit = Keyword.get(opts, :default_limit, 100)
     builder_available = Keyword.get(opts, :builder_available, true)
@@ -220,7 +224,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
         socket
 
       query ->
-        srql = update_srql(socket, &Map.put(&1, :draft, query))
+        srql = update_srql(socket, &edit_draft(&1, query))
         Phoenix.Component.assign(socket, :srql, srql)
     end
   end
@@ -292,16 +296,29 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
           _ -> %{}
         end
 
-      {builder, stripped} =
-        Builder.update_meta(Map.get(srql, :builder, %{}), builder_params)
+      previous = Map.get(srql, :builder, %{})
+      {builder, stripped} = Builder.update_meta(previous, builder_params)
+
+      {builder, notice, accepted} =
+        cond do
+          Builder.drops_resource_context?(previous, builder, builder_params) ->
+            {previous, @resource_context_edit_notice, false}
+
+          builder["context"] == "resource" and previous["context"] != "resource" and
+              not Builder.represents?(previous, srql[:draft]) ->
+            {previous, @resource_context_draft_notice, false}
+
+          true ->
+            {builder, mode_strip_notice(stripped, Builder.mode(builder)), true}
+        end
 
       updated =
         srql
         |> Map.put(:builder, builder)
-        |> Map.put(:builder_mode_notice, mode_strip_notice(stripped, Builder.mode(builder)))
+        |> Map.put(:builder_mode_notice, notice)
 
       updated =
-        if updated[:builder_supported] and updated[:builder_sync] do
+        if accepted and updated[:builder_supported] and updated[:builder_sync] do
           Map.put(updated, :draft, Builder.build(builder))
         else
           updated
@@ -419,7 +436,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
     fallback_path = Keyword.get(opts, :fallback_path) || "/"
     extra_params = normalize_extra_params(Keyword.get(opts, :extra_params, %{}))
 
-    if builder_available?(srql) do
+    if builder_available?(srql) and Map.get(srql, :builder_supported, true) and Map.get(srql, :builder_sync, true) do
       # Build query from current builder state
       builder = Map.get(srql, :builder, %{})
       query = builder |> Builder.build() |> sanitize_query()
@@ -860,6 +877,24 @@ defmodule ServiceRadarWebNGWeb.SRQL.Page do
       _ -> nil
     end
   end
+
+  defp edit_draft(%{builder_open: true} = srql, query) do
+    case Builder.parse(query) do
+      {:ok, builder} ->
+        Map.merge(srql, %{
+          draft: query,
+          builder: builder,
+          builder_supported: true,
+          builder_sync: true,
+          builder_mode_notice: nil
+        })
+
+      {:error, _} ->
+        Map.merge(srql, %{draft: query, builder_supported: false, builder_sync: false, builder_mode_notice: nil})
+    end
+  end
+
+  defp edit_draft(srql, query), do: Map.put(srql, :draft, query)
 
   defp toggle_builder(socket, srql, opts) do
     if Map.get(srql, :builder_open, false) do

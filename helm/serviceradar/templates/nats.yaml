@@ -15,6 +15,29 @@
 {{- $leafnodes := default (dict) $nats.leafnodes -}}
 {{- $leafnodesEnabled := default false $leafnodes.enabled -}}
 {{- $leafnodesPort := int (default 7422 $leafnodes.port) -}}
+{{- $mqtt := default (dict) $nats.mqtt -}}
+{{- $mqttEnabled := eq (include "serviceradar.natsMqttEnabled" .) "true" -}}
+{{- $mqttPort := int (default 8883 $mqtt.port) -}}
+{{- $mqttTls := default (dict) $mqtt.tls -}}
+{{- $mqttTlsEnabled := eq (include "serviceradar.strictBool" (dict "name" "nats.mqtt.tls.enabled" "value" $mqttTls.enabled "default" true)) "true" -}}
+{{- $mqttAllowInsecure := eq (include "serviceradar.strictBool" (dict "name" "nats.mqtt.tls.allowInsecurePlaintext" "value" $mqttTls.allowInsecurePlaintext "default" false)) "true" -}}
+{{- $mqttTlsVerify := eq (include "serviceradar.strictBool" (dict "name" "nats.mqtt.tls.verify" "value" $mqttTls.verify "default" false)) "true" -}}
+{{- $mqttCertFile := default "/etc/serviceradar/certs/nats.pem" $mqttTls.certFile -}}
+{{- $mqttKeyFile := default "/etc/serviceradar/certs/nats-key.pem" $mqttTls.keyFile -}}
+{{- $mqttCaFile := default "/etc/serviceradar/certs/root.pem" $mqttTls.caFile -}}
+{{- $mqttMaxPayload := "" -}}
+{{- if $mqttEnabled -}}
+{{- if or (lt $mqttPort 1) (gt $mqttPort 65535) -}}
+  {{- fail (printf "nats.mqtt.port must be between 1 and 65535, got %d" $mqttPort) -}}
+{{- end -}}
+{{- $mqttMaxPayload = include "serviceradar.natsMqttMaxPayload" . -}}
+{{- if and (not $mqttTlsEnabled) (not $mqttAllowInsecure) -}}
+  {{- fail "nats.mqtt.tls.enabled=false requires explicit nats.mqtt.tls.allowInsecurePlaintext=true (lab-only); TLS is required by default for MQTT" -}}
+{{- end -}}
+{{- if and (not $mqttTlsEnabled) $mqttTlsVerify -}}
+  {{- fail "nats.mqtt.tls.verify cannot be enabled when nats.mqtt.tls.enabled=false" -}}
+{{- end -}}
+{{- end -}}
 {{- $clusterName := default "serviceradar" $nats.clusterName -}}
 {{- /* Server debug/trace logging (issue #5635). Off by default: debug makes every
      server write [DBG] RAFT and ping-timer lines continuously. Rendered as a strict
@@ -106,6 +129,11 @@ spec:
   - name: leafnodes
     port: {{ $leafnodesPort }}
     targetPort: leafnodes
+  {{- end }}
+  {{- if $mqttEnabled }}
+  - name: mqtt
+    port: {{ $mqttPort }}
+    targetPort: mqtt
   {{- end }}
 ---
 apiVersion: v1
@@ -207,6 +235,32 @@ spec:
           }
           {{- if $certAuthEnabled }}
           $(cat /etc/serviceradar/certs/nats-callout-authorization.conf)
+          {{- end }}
+          {{- if $mqttEnabled }}
+
+          # Native MQTT 3.1.1 listener backed by JetStream. Per-client payload
+          # ceiling ({{ $mqttMaxPayload }} bytes) is enforced on issued MQTT user JWTs.
+          mqtt {
+            port: {{ $mqttPort }}
+            {{- if $mqttTlsEnabled }}
+            tls {
+              cert_file: {{ $mqttCertFile | quote }}
+              key_file: {{ $mqttKeyFile | quote }}
+              ca_file: {{ $mqttCaFile | quote }}
+              {{- if $mqttTlsVerify }}
+              verify: true
+              verify_and_map: true
+              {{- else }}
+              verify: false
+              {{- end }}
+            }
+            {{- end }}
+            {{- if gt $replicas 1 }}
+            {{- $mqttQos1Cfg := default (dict) $mqtt.qos1 }}
+            {{- $mqttQos1Rep := int (default (min $replicas 3) $mqttQos1Cfg.replicas) }}
+            stream_replicas: {{ min $replicas $mqttQos1Rep }}
+            {{- end }}
+          }
           {{- end }}
           {{- if and $leafnodesEnabled $certAuthEnabled }}
 
@@ -321,6 +375,10 @@ spec:
         {{- if $leafnodesEnabled }}
         - containerPort: {{ $leafnodesPort }}
           name: leafnodes
+        {{- end }}
+        {{- if $mqttEnabled }}
+        - containerPort: {{ $mqttPort }}
+          name: mqtt
         {{- end }}
         volumeMounts:
         - name: tmp

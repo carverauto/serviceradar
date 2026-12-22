@@ -344,6 +344,45 @@ nats:
     requireHybridKex: true
     tls:
       extraDnsNames: []
+  # Native NATS MQTT 3.1.1 listener (opt-in; requires JetStream and
+  # nats.certificateAuthorization.enabled, whose callout authenticates clients).
+  # Cameras and edge devices publish JSON events over TLS (default port 8883)
+  # onto mqtt/events/<vendor>/<site>/<device>/<topic> -> NATS subject
+  # mqtt.events.<vendor>.<site>.<device>.<topic>.
+  # Plaintext MQTT is refused unless tls.enabled=false AND
+  # tls.allowInsecurePlaintext=true (explicit lab-only escape hatch).
+  mqtt:
+    enabled: false
+    port: 8883
+    # Per-client MQTT payload cap enforced by NATS auth callout (64 KiB default).
+    maxPayload: 65536
+    tls:
+      enabled: true
+      # Explicit lab-only opt-in required when tls.enabled is false.
+      allowInsecurePlaintext: false
+      # Client certificate policy on the MQTT listener:
+      #   false - username/password over TLS backed by CNPG credentials (default)
+      #   true  - require verified mTLS client certificates (high-assurance mode)
+      verify: false
+      # Optional certificate path overrides inside the NATS pod (defaults to the
+      # runtime NATS certificate under /etc/serviceradar/certs).
+      certFile: ""
+      keyFile: ""
+      caFile: ""
+      # Extra DNS SANs to add to the runtime NATS server certificate.
+      extraDnsNames: []
+    # JetStream storage budget hooks (counted only when nats.mqtt.enabled=true).
+    stream:
+      maxBytes: 256Mi
+      replicas: 1
+    qos1:
+      enabled: false
+      maxBytes: 256Mi
+      replicas: 3
+    # Optional NetworkPolicy ingress rules when networkPolicy.enabled=true.
+    networkPolicy:
+      allowedCIDRs: []
+      allowedNamespaces: []
   # NATS certificate authorization: with it on, the broker admits a client
   # only when core has recorded its certificate, and edge leaf servers can
   # connect (see leafnodes above). Core adopts the chart's own client
@@ -1624,6 +1663,15 @@ webNg:
     # listing an id here auto-approves its imports, which is a policy choice
     # to make deliberately, not a default to inherit.
     autoApproveAddonIds: []
+    # Additional trusted native add-on catalog sources (OCI index artifacts,
+    # GitHub repositories, or HTTPS index URLs). Every artifact still undergoes
+    # Cosign + Rekor verification and agent-release Ed25519 verification.
+    extraSources: []
+    # Optional Kubernetes Secret supplying SERVICERADAR_NATIVE_ADDON_EXTRA_SOURCES_JSON
+    # when extra catalog sources carry credentials or are managed out of band.
+    extraSourcesSecret: ""
+    extraSourcesSecretKey: "sources.json"
+    extraSourcesFile: ""
   host: ""
   # Canonical externally reachable HTTPS origin for web-ng (for example,
   # https://serviceradar.example.com). A trailing root slash is accepted and

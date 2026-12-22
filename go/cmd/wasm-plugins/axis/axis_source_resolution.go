@@ -3,10 +3,10 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
-	"net/http"
 	"net/url"
+	"runtime"
 	"strings"
+	"time"
 
 	"github.com/carverauto/serviceradar-sdk-go/v2/sdk"
 
@@ -60,63 +60,224 @@ func handleAxisSourceResolution(raw []byte) bool {
 }
 
 func resolveAxisCameraSource(ctx context.Context, raw []byte, request sdk.CameraSourceResolutionRequest) (string, *axisSourceFailure) {
-	cfg, err := decodeConfig(raw)
+	cfg, batch, err := decodeTargets(raw)
 	if err != nil {
 		return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration is not readable"}
 	}
-	cfg.Host = strings.TrimSpace(cfg.Host)
-	client, err := sdk.NewCameraHTTPClient(cfg.CameraPluginConfig, 10*1e9)
-	if err != nil {
+	if len(batch.Targets) == 0 {
+		layout := inspectPluginInputsLayout(raw)
+		if layout.isEnvelope {
+			return resolveAxisSourceFromPaginatedFleet(ctx, cfg, layout, request)
+		}
 		return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
 	}
 
-	return resolveAxisSourceFromCamera(ctx, client, cfg, request.VendorProfileID)
+	if len(batch.Targets) == 1 {
+		return resolveAxisSourceFromTarget(ctx, cfg, request.VendorProfileID)
+	}
+
+	return resolveAxisSourceFromFleet(ctx, cfg, batch, request)
+}
+
+// resolveAxisSourceFromPaginatedFleet scans get_target_page pages without
+// loading an entire fleet manifest into Wasm memory at once, matching
+// vendor_camera_id by direct identifier lookup on each page first and only
+// collecting MAC-less candidates if no direct match is found.
+func resolveAxisSourceFromPaginatedFleet(
+	ctx context.Context,
+	baseCfg Config,
+	layout parsedInputLayout,
+	request sdk.CameraSourceResolutionRequest,
+) (string, *axisSourceFailure) {
+	notFound := &axisSourceFailure{sdk.CameraSourceFailureNotFound, "no camera in this assignment matches the requested camera id"}
+	vendorCameraID := strings.TrimSpace(request.VendorCameraID)
+	if vendorCameraID == "" {
+		return "", notFound
+	}
+
+	pager := newHostTargetPager(layout, clampTargetPageSize(baseCfg.BatchSize))
+	var maclessCandidates []axisTarget
+	var sawAnyTarget bool
+
+	for {
+		page, ok, err := pager.Next()
+		if err != nil {
+			return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin target pages are not readable"}
+		}
+		if !ok {
+			break
+		}
+		if len(page.Targets) == 0 {
+			continue
+		}
+		sawAnyTarget = true
+		pageBatch := newAxisTargetBatch(page.Targets)
+		if target, found := pageBatch.lookup(vendorCameraID); found {
+			targetCfg := baseCfg
+			targetCfg.Host = target.Host
+			return resolveAxisSourceFromTarget(ctx, targetCfg, request.VendorProfileID)
+		}
+		for _, target := range page.Targets {
+			if target.MAC == "" {
+				maclessCandidates = append(maclessCandidates, target)
+			}
+		}
+		runtime.GC()
+	}
+
+	if !sawAnyTarget {
+		return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
+	}
+	if len(maclessCandidates) == 0 {
+		return "", notFound
+	}
+	return resolveAxisSourceFromFleet(ctx, baseCfg, newAxisTargetBatch(maclessCandidates), request)
+}
+
+func resolveAxisSourceFromTarget(ctx context.Context, cfg Config, profileID string) (string, *axisSourceFailure) {
+	client, err := newAxisHTTPClient(cfg, 10*time.Second)
+	if err != nil {
+		return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
+	}
+	return resolveAxisSourceFromCamera(ctx, client, cfg, profileID)
+}
+
+// resolveAxisSourceFromFleet locates the camera matching request.VendorCameraID
+// inside a multi-camera assignment by direct identifier lookup. Only targets
+// the assignment carries no MAC for are probed for their device identity, within
+// the fleet run budget.
+func resolveAxisSourceFromFleet(
+	ctx context.Context,
+	baseCfg Config,
+	batch axisTargetBatch,
+	request sdk.CameraSourceResolutionRequest,
+) (string, *axisSourceFailure) {
+	notFound := &axisSourceFailure{sdk.CameraSourceFailureNotFound, "no camera in this assignment matches the requested camera id"}
+	vendorCameraID := strings.TrimSpace(request.VendorCameraID)
+	if vendorCameraID == "" {
+		return "", notFound
+	}
+	if target, ok := batch.lookup(vendorCameraID); ok {
+		targetCfg := baseCfg
+		targetCfg.Host = target.Host
+		return resolveAxisSourceFromTarget(ctx, targetCfg, request.VendorProfileID)
+	}
+
+	candidates := make([]axisTarget, 0, len(batch.Targets))
+	for _, target := range batch.Targets {
+		if target.MAC == "" {
+			candidates = append(candidates, target)
+		}
+	}
+
+	var anyContacted bool
+	var firstFailure *axisSourceFailure
+	normNeedle := normalizeHexIdentifier(vendorCameraID)
+	budget := newAxisFleetBudget()
+
+	for i, target := range candidates {
+		// As in fleet polling, release the previous probe's HTTP buffers.
+		if i > 0 {
+			runtime.GC()
+		}
+		targetCfg := baseCfg
+		targetCfg.Host = target.Host
+		probeCtx, probeCfg, ok := budget.cameraWindow(ctx, targetCfg, len(candidates)-i)
+		if !ok {
+			break
+		}
+		client, err := newAxisHTTPClient(probeCfg, 10*time.Second)
+		if err != nil {
+			continue
+		}
+		info, endpoints := collectBasicDeviceInfo(probeCtx, client)
+		if len(info) == 0 {
+			if firstFailure == nil {
+				firstFailure = classifyProbeEndpointsFailure(endpoints)
+			}
+			continue
+		}
+		anyContacted = true
+		if !deviceInfoMatchesVendorCameraID(info, vendorCameraID, normNeedle) {
+			continue
+		}
+		resolveCtx, resolveCfg, ok := budget.cameraWindow(ctx, targetCfg, 1)
+		if !ok {
+			return "", &axisSourceFailure{sdk.CameraSourceFailureConnectTimeout, "the camera did not answer in time"}
+		}
+		return resolveAxisSourceFromTarget(resolveCtx, resolveCfg, request.VendorProfileID)
+	}
+
+	if !anyContacted && firstFailure != nil {
+		return "", firstFailure
+	}
+	return "", notFound
+}
+
+func deviceInfoMatchesVendorCameraID(info map[string]string, vendorCameraID, normNeedle string) bool {
+	for _, key := range []string{"S.Nbr", "SerialNumber", "Serial"} {
+		if val := strings.TrimSpace(info[key]); val != "" && strings.EqualFold(val, vendorCameraID) {
+			return true
+		}
+	}
+	if normNeedle != "" {
+		for _, key := range []string{"S.Nbr", "SerialNumber", "Serial", "MACAddress", "root.Network.eth0.MACAddress", "Network.HWaddress", "root.Network.HWaddress"} {
+			if norm := normalizeHexIdentifier(info[key]); norm != "" && norm == normNeedle {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func classifyProbeEndpointsFailure(endpoints []EndpointResult) *axisSourceFailure {
+	for _, ep := range endpoints {
+		if ep.Status == 401 || ep.Status == 403 {
+			return &axisSourceFailure{sdk.CameraSourceFailureAuthentication, "the camera rejected the plugin credentials"}
+		}
+	}
+	return &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the camera could not be reached"}
 }
 
 // resolveAxisSourceFromCamera rebuilds the RTSP address the inventory reports
-// for one stream profile. The media parameters live on the camera, so it reads
-// the stream profile list (one GET), then adds the plugin's credentials as
-// userinfo. An empty profile id selects the first profile, as the inventory's
-// camera source_url does.
+// for one stream profile. It reads the stream profile list through the same
+// lookup the inventory uses, then adds the plugin's credentials as percent-encoded userinfo.
+// An empty profile id selects the first profile (or the default H.264 stream
+// when the camera has no custom profiles configured).
 func resolveAxisSourceFromCamera(
 	ctx context.Context,
 	client cameraHTTPGetter,
 	cfg Config,
 	profileID string,
 ) (string, *axisSourceFailure) {
-	resp, err := client.GetContext(ctx, axisStreamProfileListPath)
-	if err != nil {
-		return "", classifyAxisTransportError(err)
-	}
-	if resp.Status == http.StatusUnauthorized || resp.Status == http.StatusForbidden {
-		return "", &axisSourceFailure{
-			sdk.CameraSourceFailureAuthentication,
-			fmt.Sprintf("the camera rejected the plugin credentials (HTTP %d)", resp.Status),
-		}
-	}
-	if resp.Status != http.StatusOK {
-		return "", &axisSourceFailure{
-			sdk.CameraSourceFailureConnectFailed,
-			fmt.Sprintf("the camera answered the stream profile request with HTTP %d", resp.Status),
-		}
-	}
-	kv, err := axisref.ParseKeyValueBody(string(resp.Body))
-	if err != nil {
-		return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the camera returned an unreadable stream profile list"}
+	profiles, _, failure := fetchAxisStreamProfiles(ctx, client)
+	if failure != nil {
+		return "", failure
 	}
 
 	profileID = strings.TrimSpace(profileID)
-	for _, profile := range axisref.ParseStreamProfiles(kv) {
+	if len(profiles) == 0 {
+		if profileID == "" || strings.EqualFold(profileID, axisDefaultProfileID) {
+			return buildResolvedAxisRTSPURL(cfg, defaultAxisStreamProfile())
+		}
+		return "", &axisSourceFailure{sdk.CameraSourceFailureNotFound, "the camera has no such stream profile"}
+	}
+
+	for _, profile := range profiles {
 		if profileID != "" && axisStreamProfileID(profile) != profileID {
 			continue
 		}
-		sourceURL, ok := withAxisStreamCredentials(buildRTSPURL(axisRTSPHost(cfg), profile.Parameters), cfg.Username, cfg.Password)
-		if !ok {
-			return "", &axisSourceFailure{sdk.CameraSourceFailureNotFound, "the camera stream profile does not form a valid RTSP address"}
-		}
-		return sourceURL, nil
+		return buildResolvedAxisRTSPURL(cfg, profile)
 	}
 	return "", &axisSourceFailure{sdk.CameraSourceFailureNotFound, "the camera has no such stream profile"}
+}
+
+func buildResolvedAxisRTSPURL(cfg Config, profile axisref.StreamProfile) (string, *axisSourceFailure) {
+	sourceURL, ok := withAxisStreamCredentials(buildRTSPURL(axisRTSPHost(cfg), profile.Parameters), cfg.Username, cfg.Password)
+	if !ok {
+		return "", &axisSourceFailure{sdk.CameraSourceFailureNotFound, "the camera stream profile does not form a valid RTSP address"}
+	}
+	return sourceURL, nil
 }
 
 // withAxisStreamCredentials puts the plugin's credentials in the URL userinfo,

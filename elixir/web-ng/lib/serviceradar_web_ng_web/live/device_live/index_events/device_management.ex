@@ -5,6 +5,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
   alias Ash.Error.Forbidden
   alias Ash.Error.Invalid
   alias ServiceRadar.Infrastructure.Partition
+  alias ServiceRadarWebNG.Devices.BulkDeviceImporter
+  alias ServiceRadarWebNG.Devices.BulkDeviceImportWorker
+  alias ServiceRadarWebNG.Devices.CredentialRuleMatchPreview
   alias ServiceRadarWebNG.Devices.ManualDeviceCreator
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport
@@ -29,41 +32,61 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
      |> assign(:add_device_form, to_form(%{}, as: :device))}
   end
 
-  def handle_event("open_import_modal", _params, socket) do
+  def handle_event("open_import_modal", params, socket) do
+    preset = if Map.get(params, "preset") == "cameras", do: :cameras, else: :devices
+
     if RBAC.can?(socket.assigns.current_scope, "devices.import") do
-      {:noreply,
-       socket
-       |> assign_partition_picker()
-       |> assign(:show_import_modal, true)
-       |> assign(:csv_preview, nil)
-       |> assign(:csv_errors, [])
-       |> assign(:csv_warnings, [])
-       |> assign(:import_partition_error, nil)}
+      {:noreply, open_import_modal_assigns(socket, preset)}
     else
       {:noreply, put_flash(socket, :error, "You are not authorized to import devices")}
     end
   end
 
+  def handle_event("close_import_modal", _params, %{assigns: %{importing: true}} = socket) do
+    {:noreply, socket}
+  end
+
   def handle_event("close_import_modal", _params, socket) do
     {:noreply,
      socket
+     |> unsubscribe_import_progress()
      |> assign(:show_import_modal, false)
      |> assign(:csv_preview, nil)
      |> assign(:csv_errors, [])
-     |> assign(:csv_warnings, [])}
+     |> assign(:csv_warnings, [])
+     |> assign(:csv_skipped_count, 0)
+     |> assign(:import_dry_run, false)
+     |> assign(:import_progress, nil)
+     |> assign(:import_job_id, nil)
+     |> assign(:import_credential_preview, nil)}
   end
 
   def handle_event("validate_csv", _params, socket) do
     {:noreply, socket}
   end
 
+  def handle_event("toggle_import_dry_run", params, socket) do
+    dry_run? = Map.get(params, "dry_run") in ["true", "on", true]
+    {:noreply, assign(socket, :import_dry_run, dry_run?)}
+  end
+
   def handle_event("set_import_partition", %{"partition" => partition}, socket) do
     case ManualDeviceCreator.parse_partition(partition) do
       {:ok, ""} ->
-        {:noreply, assign(socket, import_partition: "default", import_partition_error: nil)}
+        socket =
+          socket
+          |> assign(import_partition: "default", import_partition_error: nil)
+          |> refresh_credential_preview()
+
+        {:noreply, socket}
 
       {:ok, slug} ->
-        {:noreply, assign(socket, import_partition: slug, import_partition_error: nil)}
+        socket =
+          socket
+          |> assign(import_partition: slug, import_partition_error: nil)
+          |> refresh_credential_preview()
+
+        {:noreply, socket}
 
       {:error, _slug} ->
         {:noreply, assign(socket, :import_partition_error, "Use a lowercase slug such as default or lab")}
@@ -94,16 +117,26 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
     end
   end
 
+  def handle_event("dismiss_import_result", _params, %{assigns: %{importing: true}} = socket) do
+    {:noreply, socket}
+  end
+
   def handle_event("dismiss_import_result", _params, socket) do
     # The summary is the only account of what the import did, so it is dismissed
     # explicitly rather than on a timer or a navigation. Clearing it is also when
     # the device list is refreshed, so the operator sees what they just imported.
     {:noreply,
      socket
+     |> unsubscribe_import_progress()
      |> assign(:import_result, nil)
+     |> assign(:import_progress, nil)
+     |> assign(:import_job_id, nil)
+     |> assign(:import_dry_run, false)
+     |> assign(:import_credential_preview, nil)
      |> assign(:show_import_modal, false)
      |> assign(:csv_preview, nil)
      |> assign(:csv_warnings, [])
+     |> assign(:csv_skipped_count, 0)
      |> assign(:csv_errors, [])
      |> push_patch(to: ~p"/devices")}
   end
@@ -118,6 +151,37 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
     else
       {:noreply, put_flash(socket, :error, "You are not authorized to add devices")}
     end
+  end
+
+  @doc false
+  def open_import_modal_from_params(socket, preset) do
+    if RBAC.can?(socket.assigns.current_scope, "devices.import") do
+      open_import_modal_assigns(socket, preset)
+    else
+      put_flash(socket, :error, "You are not authorized to import devices")
+    end
+  end
+
+  defp open_import_modal_assigns(%{assigns: %{importing: true}} = socket, _preset) do
+    assign(socket, :show_import_modal, true)
+  end
+
+  defp open_import_modal_assigns(socket, preset) do
+    socket
+    |> unsubscribe_import_progress()
+    |> assign_partition_picker()
+    |> assign(:show_import_modal, true)
+    |> assign(:import_preset, preset)
+    |> assign(:import_dry_run, false)
+    |> assign(:import_progress, nil)
+    |> assign(:import_job_id, nil)
+    |> assign(:import_credential_preview, nil)
+    |> assign(:import_result, nil)
+    |> assign(:csv_preview, nil)
+    |> assign(:csv_errors, [])
+    |> assign(:csv_warnings, [])
+    |> assign(:csv_skipped_count, 0)
+    |> assign(:import_partition_error, nil)
   end
 
   defp save_device(socket, params) do
@@ -181,67 +245,153 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
       {:ok, entry} ->
         result =
           consume_uploaded_entry(socket, entry, fn %{path: path} ->
-            {:ok, IndexCsvImport.parse_csv_file(path)}
+            {:ok, IndexCsvImport.parse_csv_file_with_skip_count(path)}
           end)
 
         case result do
           # Parse warnings are kept apart from import errors: the preview still
           # shows the rows that parsed, so a partly-bad file is visibly partial,
           # but a later creation failure must not inherit the warning styling.
-          {:ok, devices, warnings} ->
+          {:ok, devices, warnings, skipped_count} ->
             {:noreply,
              socket
              |> assign(:csv_preview, devices)
              |> assign(:csv_warnings, warnings)
-             |> assign(:csv_errors, [])}
+             |> assign(:csv_skipped_count, skipped_count)
+             |> assign(:csv_errors, [])
+             |> refresh_credential_preview()}
 
           {:error, errors} ->
             {:noreply,
              socket
              |> assign(:csv_preview, nil)
              |> assign(:csv_warnings, [])
-             |> assign(:csv_errors, errors)}
+             |> assign(:csv_skipped_count, 0)
+             |> assign(:csv_errors, errors)
+             |> assign(:import_credential_preview, nil)}
         end
+    end
+  end
+
+  @doc false
+  def apply_import_progress(socket, import_id, progress) do
+    if socket.assigns[:import_job_id] == import_id do
+      assign(socket, :import_progress, progress)
+    else
+      socket
+    end
+  end
+
+  @doc false
+  def apply_background_import_completed(socket, import_id, summary) do
+    if socket.assigns[:import_job_id] == import_id do
+      socket
+      |> unsubscribe_import_progress()
+      |> finish_import_summary(summary)
+    else
+      socket
+    end
+  end
+
+  @doc false
+  def apply_background_import_failed(socket, import_id, error) do
+    if socket.assigns[:import_job_id] == import_id do
+      progress = socket.assigns[:import_progress] || %{}
+
+      socket
+      |> unsubscribe_import_progress()
+      |> finish_import(
+        Map.get(progress, :created, 0),
+        Map.get(progress, :updated, 0),
+        ["Background import failed: #{error}"],
+        %{failed: Map.get(progress, :failed, 0) + 1}
+      )
+    else
+      socket
     end
   end
 
   # Called from Index.handle_async/3: start_async dispatches to the LiveView
   # module, so the callbacks live there and the state transition lives here.
   #
-  # Turns import_devices/2's existing return shape into a summary the operator can
-  # read, without changing what the importer returns.
-  def apply_import_result(socket, {:ok, {created, updated}}), do: finish_import(socket, created, updated, [])
+  # Accepts both BulkDeviceImporter summaries and legacy IndexCsvImport.import_devices/2
+  # return tuples.
+  def apply_import_result(socket, {:ok, %{created: _, updated: _, errors: _} = summary}) do
+    finish_import_summary(socket, summary)
+  end
+
+  def apply_import_result(socket, {:ok, {created, updated}}), do: finish_import(socket, created, updated, [], %{})
 
   def apply_import_result(socket, {:error, %{created: created, updated: updated, errors: errors}}),
-    do: finish_import(socket, created, updated, errors)
+    do: finish_import(socket, created, updated, errors, %{})
 
   # An unrecognised shape is still a finished import: report it rather than
   # leaving the modal spinning forever.
   def apply_import_result(socket, other),
-    do: finish_import(socket, 0, 0, ["Import returned an unexpected result: #{inspect(other)}"])
+    do: finish_import(socket, 0, 0, ["Import returned an unexpected result: #{inspect(other)}"], %{})
 
-  def apply_import_failure(socket, reason), do: finish_import(socket, 0, 0, ["Import failed: #{inspect(reason)}"])
+  def apply_import_failure(socket, reason), do: finish_import(socket, 0, 0, ["Import failed: #{inspect(reason)}"], %{})
 
-  defp finish_import(socket, created, updated, errors) do
+  defp finish_import_summary(socket, summary) do
+    finish_import(
+      socket,
+      Map.get(summary, :created, 0),
+      Map.get(summary, :updated, 0),
+      Map.get(summary, :errors, []),
+      summary
+    )
+  end
+
+  defp finish_import(socket, created, updated, errors, meta) do
+    dry_run? = Map.get(meta, :dry_run, false)
+    failed = Map.get(meta, :failed) || length(errors)
+    skipped_count = socket.assigns[:import_skipped_count] || 0
+
+    summary_text =
+      if dry_run? do
+        valid = Map.get(meta, :valid, 0)
+
+        "Dry run complete: #{valid} valid device(s), #{failed + skipped_count} error(s)" <>
+          group_error_count(meta) <> ". No inventory rows were changed."
+      else
+        success_summary(created, updated)
+      end
+
+    socket =
+      if dry_run? do
+        socket
+      else
+        assign(socket, :import_credential_preview, Map.get(meta, :credential_preview))
+      end
+
     socket
     |> assign(:importing, false)
+    |> assign(:import_progress, nil)
+    |> assign(:import_job_id, nil)
     |> assign(:csv_preview, nil)
     |> assign(:csv_errors, errors)
     |> assign(:import_result, %{
       created: created,
       updated: updated,
-      failed: length(errors),
+      failed: failed,
       errors: errors,
-      # Reuses the existing, directly-tested sentence rather than inventing a
-      # second phrasing of the same fact — but only when something actually
-      # succeeded. import_success_message(0, 0) reads "Created 0 device(s)
-      # successfully", which on a wholly failed import is worse than saying
-      # nothing: the tiles and the failure list already tell that story.
-      summary: success_summary(created, updated),
+      dry_run: dry_run?,
+      reconcile_enqueued: Map.get(meta, :reconcile_enqueued, false),
+      chunks: Map.get(meta, :chunks, 1),
+      group_errors: Map.get(meta, :group_errors, []),
+      summary: summary_text,
       # Verbatim from parse time: each already names its row and reason, and the
       # list already summarises any overflow beyond the reported cap.
-      skipped: socket.assigns[:import_skipped] || []
+      skipped: socket.assigns[:import_skipped] || [],
+      skipped_count: skipped_count
     })
+  end
+
+  defp group_error_count(meta) do
+    case Map.get(meta, :group_failed, 0) do
+      0 -> ""
+      count -> ", #{count} device group error(s)"
+    end
   end
 
   defp success_summary(0, 0), do: nil
@@ -257,27 +407,133 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.DeviceManagement do
 
       devices when is_list(devices) and devices != [] ->
         scope = socket.assigns.current_scope
+        partition = socket.assigns.import_partition || "default"
+        dry_run? = socket.assigns[:import_dry_run] == true
+        devices = IndexCsvImport.apply_import_partition(devices, partition)
+        socket = refresh_credential_preview(socket, devices)
 
-        devices =
-          IndexCsvImport.apply_import_partition(devices, socket.assigns.import_partition)
-
-        # Run it off the callback. Previously this called import_devices/2 inline,
-        # which blocks the LiveView process for the whole import — so it could not
-        # render a pending state even though one was wanted, and the screen was
-        # indistinguishable from a hang.
-        {:noreply,
-         socket
-         |> assign(:importing, true)
-         |> assign(:import_result, nil)
-         |> assign(:csv_errors, [])
-         # The rows dropped while READING the file are reported in the summary, so
-         # hold on to them: the old success path cleared them before anyone could
-         # read them.
-         |> assign(:import_skipped, socket.assigns[:csv_warnings] || [])
-         |> start_async(:import_devices, fn -> IndexCsvImport.import_devices(scope, devices) end)}
+        if IndexCsvImport.background_import?(devices) do
+          start_background_import(socket, scope, devices, partition, dry_run?)
+        else
+          start_inline_async_import(socket, scope, devices, partition, dry_run?)
+        end
 
       _ ->
         {:noreply, assign(socket, :csv_errors, ["No valid devices in CSV"])}
+    end
+  end
+
+  defp start_background_import(socket, scope, devices, partition, dry_run?) do
+    import_id = Ecto.UUID.generate()
+    total_chunks = length(BulkDeviceImporter.chunk_devices(devices))
+
+    if connected?(socket) do
+      _ = BulkDeviceImportWorker.subscribe(import_id)
+    end
+
+    requested_by_user_id =
+      case scope do
+        %{user: %{id: id}} when not is_nil(id) -> to_string(id)
+        _ -> nil
+      end
+
+    enqueue_opts = [
+      import_id: import_id,
+      default_partition: partition,
+      dry_run: dry_run?,
+      reconcile: not dry_run?,
+      requested_by_user_id: requested_by_user_id
+    ]
+
+    initial_progress = %{
+      status: :queued,
+      total: length(devices),
+      processed: 0,
+      created: 0,
+      updated: 0,
+      failed: 0,
+      chunk_index: 0,
+      total_chunks: total_chunks,
+      percent: 0
+    }
+
+    case BulkDeviceImportWorker.enqueue(devices, enqueue_opts) do
+      {:ok, ^import_id, _job} ->
+        {:noreply,
+         socket
+         |> assign(:importing, true)
+         |> assign(:import_job_id, import_id)
+         |> assign(:import_progress, initial_progress)
+         |> assign(:import_result, nil)
+         |> assign(:csv_errors, [])
+         |> assign_import_skipped()}
+
+      {:error, reason} ->
+        _ = if connected?(socket), do: BulkDeviceImportWorker.unsubscribe(import_id)
+        {:noreply, assign(socket, :csv_errors, ["Failed to enqueue bulk import job: #{inspect(reason)}"])}
+    end
+  end
+
+  defp start_inline_async_import(socket, scope, devices, partition, dry_run?) do
+    {:noreply,
+     socket
+     |> assign(:importing, true)
+     |> assign(:import_progress, nil)
+     |> assign(:import_job_id, nil)
+     |> assign(:import_result, nil)
+     |> assign(:csv_errors, [])
+     # The rows dropped while READING the file are reported in the summary, so
+     # hold on to them: the old success path cleared them before anyone could
+     # read them.
+     |> assign_import_skipped()
+     |> start_async(:import_devices, fn ->
+       {:ok, summary} =
+         BulkDeviceImporter.import_chunks(scope, devices,
+           default_partition: partition,
+           dry_run: dry_run?,
+           reconcile: not dry_run?
+         )
+
+       {:ok, BulkDeviceImporter.attach_credential_preview(summary, scope, default_partition: partition)}
+     end)}
+  end
+
+  defp assign_import_skipped(socket) do
+    socket
+    |> assign(:import_skipped, socket.assigns[:csv_warnings] || [])
+    |> assign(:import_skipped_count, socket.assigns[:csv_skipped_count] || 0)
+  end
+
+  defp refresh_credential_preview(socket, devices \\ nil) do
+    batch = devices || socket.assigns[:csv_preview]
+
+    if is_list(batch) and batch != [] do
+      partition = socket.assigns[:import_partition] || "default"
+
+      {:ok, preview} =
+        CredentialRuleMatchPreview.preview_batch(
+          socket.assigns[:current_scope],
+          batch,
+          default_partition: partition
+        )
+
+      assign(socket, :import_credential_preview, preview)
+    else
+      assign(socket, :import_credential_preview, nil)
+    end
+  end
+
+  defp unsubscribe_import_progress(socket) do
+    case socket.assigns[:import_job_id] do
+      import_id when is_binary(import_id) ->
+        if connected?(socket) do
+          _ = BulkDeviceImportWorker.unsubscribe(import_id)
+        end
+
+        socket
+
+      _ ->
+        socket
     end
   end
 

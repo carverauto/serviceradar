@@ -80,16 +80,14 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCacheTest do
       assert {:ok, %{a: 1}} = ConfigCache.get_cached(key <> "_map")
     end
 
+    # Reads name the instant they happen at, so the hit before the TTL ends and
+    # the miss at its end do not race a real 10ms timer.
     test "respects TTL expiration", %{key: key} do
-      # Cache with very short TTL
-      ConfigCache.put_cached(key, "value", ttl: 10)
-      assert {:ok, "value"} = ConfigCache.get_cached(key)
+      cached_at = System.monotonic_time(:millisecond)
+      ConfigCache.put_cached(key, "value", ttl: 10, now: cached_at)
 
-      # Wait for expiration
-      Process.sleep(20)
-
-      # Should be expired now
-      assert :miss = ConfigCache.get_cached(key)
+      assert {:ok, "value"} = ConfigCache.get_cached(key, now: cached_at + 9)
+      assert :miss = ConfigCache.get_cached(key, now: cached_at + 10)
     end
 
     test "uses default TTL when not specified", %{key: key} do

@@ -292,10 +292,18 @@ defmodule ServiceRadar.PrefixTags.LoaderTest do
   test "status and preview lookup never wait on a slow reload" do
     test_pid = self()
 
+    # The reload stays in flight until the test releases it, so a status or
+    # lookup that waited on it could not finish at all.
+    release = make_ref()
+
     slow_runner = fn state, target ->
-      send(test_pid, {:reload_started, target})
-      Process.sleep(300)
-      {state, :ok}
+      test_ref = Process.monitor(test_pid)
+      send(test_pid, {:reload_started, target, self()})
+
+      receive do
+        ^release -> {state, :ok}
+        {:DOWN, ^test_ref, :process, _pid, _reason} -> exit(:shutdown)
+      end
     end
 
     loader_name = :prefix_tags_slow_reload_test
@@ -313,20 +321,19 @@ defmodule ServiceRadar.PrefixTags.LoaderTest do
     # Trigger slow reload in background
     reload_task = Task.async(fn -> GenServer.call(pid, {:reload, "manual"}) end)
 
-    assert_receive {:reload_started, "manual"}, 1_000
+    assert_receive {:reload_started, "manual", runner}, 1_000
 
-    # While reload is still in flight (sleeping 300ms), status and Preview.local_lookup return immediately
-    start_time = System.monotonic_time(:millisecond)
+    # While the reload is held in flight, status and Preview.local_lookup answer.
+    reader =
+      Task.async(fn ->
+        {Loader.status(pid).initial_boot_complete?, Preview.local_lookup("192.0.2.1")}
+      end)
 
-    status = Loader.status(pid)
-    assert status.initial_boot_complete? == true
-
-    assert {:ok, [%{tags: ["role:fast"]}]} = Preview.local_lookup("192.0.2.1")
-
-    elapsed_ms = System.monotonic_time(:millisecond) - start_time
-    assert elapsed_ms < 50, "Status/lookup blocked on reload for #{elapsed_ms}ms"
+    assert {:ok, {true, {:ok, [%{tags: ["role:fast"]}]}}} =
+             Task.yield(reader, 5_000) || Task.shutdown(reader)
 
     # Reload completes successfully
+    send(runner, release)
     assert :ok = Task.await(reload_task, 2_000)
   end
 

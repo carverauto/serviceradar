@@ -2,6 +2,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializerTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadar.Credentials.PluginAssignmentMaterializer
+  alias ServiceRadar.Credentials.PluginCredentialRuleReconcileWorker
   alias ServiceRadar.TestSupport.CredentialIntegrationFixtures
 
   defmodule FakeReconciler do
@@ -18,6 +19,19 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializerTest do
          unchanged: 1,
          disabled: 0
        })}
+    end
+  end
+
+  defmodule FleetFixture do
+    @moduledoc false
+
+    def resolve([input], opts), do: {:ok, [Map.put(input, :rows, Keyword.fetch!(opts, :rows))]}
+
+    def list_policy_assignments(_policy_id, _actor, _opts), do: {:ok, []}
+
+    def create_assignment(spec, _actor) do
+      send(self(), {:created, spec})
+      {:ok, spec}
     end
   end
 
@@ -254,11 +268,187 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializerTest do
   test "a per_target rule still fans out across the agents its scope covers" do
     rule = credential_rule(%{scope_type: :gateway, scope_value: "gateway-1"})
 
-    assert {:ok, summary} = materialize([rule])
+    assert {:ok, summary} = materialize([rule], connected_agents: [])
 
     assert summary.skips == %{}
     assert_receive {:reconcile, _policy, _input_defs, opts}
     assert opts[:target_agent_uid] == "agent-a"
+    assert opts[:paginated_targets] == false
+    assert opts[:chunk_size] == 100
+  end
+
+  test "a package declaring get_target_page enables paginated targets and elevates default chunk size" do
+    rule = credential_rule(%{})
+
+    paginated_package = %{
+      id: "pkg-axis-paginated",
+      approved_capabilities: [
+        "get_config",
+        "get_target_page",
+        "http_request_batch",
+        "submit_result"
+      ],
+      manifest: %{"capabilities" => ["get_config", "get_target_page", "submit_result"]}
+    }
+
+    assert {:ok, _summary} = materialize([rule], plugin_package: paginated_package)
+
+    assert_receive {:reconcile, _policy, _input_defs, opts}
+    assert opts[:paginated_targets] == true
+    assert opts[:paginated_chunk_size] == 5_000
+    assert opts[:chunk_size] == 100
+    assert opts[:target_agent_uid] == "agent-a"
+  end
+
+  test "scheduled reconciliation delivers one paginated shard per recording subnet" do
+    agents = [
+      %{uid: "agent-a", metadata: %{"recording_subnets" => ["192.0.2.0/24"]}},
+      %{uid: "agent-b", metadata: %{"recording_subnets" => ["198.51.100.0/24"]}}
+    ]
+
+    # Each subnet exceeds the legacy 100-item chunk size.
+    rows =
+      for prefix <- ["192.0.2", "198.51.100"], n <- 1..101 do
+        %{"uid" => "sr:device:#{prefix}:#{n}", "ip" => "#{prefix}.#{n}"}
+      end
+
+    assert %{failed_agents: 0, upserted: 2} =
+             PluginCredentialRuleReconcileWorker.reconcile_agents(agents,
+               integration_catalog: [profile()],
+               rules: [credential_rule(%{scope_type: :partition, scope_value: "site-west"})],
+               plugin_package: %{
+                 id: "pkg-example",
+                 approved_capabilities: ["get_target_page"],
+                 manifest: %{"capabilities" => ["get_target_page"]}
+               },
+               partition_resolver: partition_resolver(),
+               paginated_agent?: fn _uid -> {:ok, true} end,
+               resolver: FleetFixture,
+               rows: rows,
+               store: FleetFixture
+             )
+
+    for {uid, prefix} <- [{"agent-a", "192.0.2"}, {"agent-b", "198.51.100"}] do
+      assert_receive {:created, %{agent_uid: ^uid, params: params, metadata: metadata}}
+      assert metadata["target_delivery"] == "paginated"
+      [%{"items" => items}] = params["inputs"]
+      expected = for n <- 1..101, do: "#{prefix}.#{n}"
+      assert Enum.sort(Enum.map(items, & &1["ip"])) == Enum.sort(expected)
+    end
+  end
+
+  test "a partition-scoped rule derives its sharding pool from connected agents in that partition" do
+    rule = credential_rule(%{scope_type: :partition, scope_value: "site-west"})
+
+    connected_agents = [
+      %{uid: "agent-a", metadata: %{"recording_subnets" => ["192.0.2.0/24"]}},
+      %{uid: "agent-b", metadata: %{"recording_subnets" => ["198.51.100.0/24"]}},
+      %{uid: "agent-other-partition", metadata: %{"recording_subnets" => ["203.0.113.0/24"]}}
+    ]
+
+    assert {:ok, _summary} =
+             materialize([rule],
+               connected_agents: connected_agents,
+               partition_resolver: partition_resolver()
+             )
+
+    assert_receive {:reconcile, _policy, _input_defs, opts}
+    assert Enum.map(opts[:eligible_agents], & &1.uid) == ["agent-a", "agent-b"]
+    assert opts[:restrict_agent_uid] == "agent-a"
+    refute Keyword.has_key?(opts, :target_agent_uid)
+  end
+
+  test "an agent whose higher-priority rule wins the same query is left out of the pool" do
+    partition_rule = credential_rule(%{scope_type: :partition, scope_value: "site-west"})
+
+    agent_b_rule =
+      credential_rule(%{
+        id: "rule-agent-b",
+        priority: 10,
+        scope_type: :agent,
+        scope_value: "agent-b"
+      })
+
+    connected_agents = [%{uid: "agent-a"}, %{uid: "agent-b"}, %{uid: "agent-c"}]
+
+    assert {:ok, _summary} =
+             materialize([partition_rule, agent_b_rule],
+               connected_agents: connected_agents,
+               partition_resolver: fn _uid -> {:ok, "site-west"} end
+             )
+
+    assert_receive {:reconcile, policy, _input_defs, opts}
+    assert policy.policy_id == "network-credential-rule:rule-1:device_inventory"
+    assert Enum.map(opts[:eligible_agents], & &1.uid) == ["agent-a", "agent-c"]
+    refute_receive {:reconcile, _policy, _input_defs, _opts}
+  end
+
+  test "an unreadable partition registry fails the reconcile instead of collapsing the pool" do
+    rule = credential_rule(%{scope_type: :partition, scope_value: "site-west"})
+
+    assert {:error, :registry_unavailable} =
+             materialize([rule],
+               connected_agents: [%{uid: "agent-a"}, %{uid: "agent-b"}],
+               partition_resolver: fn _uid -> {:error, :registry_unavailable} end
+             )
+
+    refute_receive {:reconcile, _policy, _input_defs, _opts}
+  end
+
+  test "a partition rule with no other connected agent in scope keeps the whole target set" do
+    rule = credential_rule(%{scope_type: :partition, scope_value: "site-west"})
+
+    assert {:ok, _summary} =
+             materialize([rule],
+               connected_agents: [%{uid: "agent-a"}, %{uid: "agent-other-partition"}],
+               partition_resolver: partition_resolver()
+             )
+
+    assert_receive {:reconcile, _policy, _input_defs, opts}
+    assert opts[:target_agent_uid] == "agent-a"
+    refute Keyword.has_key?(opts, :eligible_agents)
+  end
+
+  test "a gateway-scoped rule derives its sharding pool from Agent structs matching gateway_id" do
+    rule = credential_rule(%{scope_type: :gateway, scope_value: "gw-1"})
+
+    connected_agents = [
+      struct(ServiceRadar.Infrastructure.Agent, uid: "agent-a", gateway_id: "gw-1"),
+      struct(ServiceRadar.Infrastructure.Agent, uid: "agent-b", gateway_id: "gw-1"),
+      struct(ServiceRadar.Infrastructure.Agent, uid: "agent-c", gateway_id: "gw-2")
+    ]
+
+    assert {:ok, _summary} =
+             materialize([rule],
+               connected_agents: connected_agents,
+               partition_resolver: partition_resolver()
+             )
+
+    assert_receive {:reconcile, _policy, _input_defs, opts}
+    assert Enum.map(opts[:eligible_agents], & &1.uid) == ["agent-a", "agent-b"]
+    assert opts[:restrict_agent_uid] == "agent-a"
+    refute Keyword.has_key?(opts, :target_agent_uid)
+  end
+
+  test "a gateway-scoped rule leaves out a connected agent without a live control session" do
+    rule = credential_rule(%{scope_type: :gateway, scope_value: "gw-1"})
+
+    connected_agents = [
+      struct(ServiceRadar.Infrastructure.Agent, uid: "agent-a", gateway_id: "gw-1"),
+      struct(ServiceRadar.Infrastructure.Agent, uid: "agent-b", gateway_id: "gw-1"),
+      struct(ServiceRadar.Infrastructure.Agent, uid: "agent-offline", gateway_id: "gw-1")
+    ]
+
+    sessions = %{"agent-a" => "site-west", "agent-b" => "site-west"}
+
+    assert {:ok, _summary} =
+             materialize([rule],
+               connected_agents: connected_agents,
+               partition_resolver: fn uid -> {:ok, Map.get(sessions, uid)} end
+             )
+
+    assert_receive {:reconcile, _policy, _input_defs, opts}
+    assert Enum.map(opts[:eligible_agents], & &1.uid) == ["agent-a", "agent-b"]
   end
 
   # Enters through reconcile_provider_for_agent/4, the function the reconcile
@@ -303,6 +493,11 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializerTest do
       },
       attrs
     )
+  end
+
+  defp partition_resolver do
+    partitions = %{"agent-a" => "site-west", "agent-b" => "site-west"}
+    fn uid -> {:ok, Map.get(partitions, uid, "site-east")} end
   end
 
   defp profile, do: CredentialIntegrationFixtures.target_policy_profile()

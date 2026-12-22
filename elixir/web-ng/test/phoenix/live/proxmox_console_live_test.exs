@@ -171,7 +171,7 @@ defmodule ServiceRadarWebNGWeb.ProxmoxConsoleLiveTest do
       |> Ash.Changeset.for_update(:update_role_profile, %{role_profile_id: profile.id}, actor: actor)
       |> Ash.update!()
 
-    Cache.put(updated.id, MapSet.new(permissions))
+    Cache.put(updated.id, %ServiceRadar.Identity.RBAC.AuthorizationContext{permissions: MapSet.new(permissions)})
     updated
   end
 

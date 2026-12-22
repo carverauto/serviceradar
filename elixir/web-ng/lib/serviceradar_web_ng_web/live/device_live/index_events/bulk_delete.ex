@@ -86,9 +86,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexEvents.BulkDelete do
     {:noreply,
      socket
      |> Selection.reset_bulk_delete_modal()
-     |> assign(:selected_devices, MapSet.new())
-     |> assign(:select_all_matching, false)
-     |> assign(:total_matching_count, nil)
+     |> Selection.reset_selection()
      |> put_flash(:info, "Deleted #{count} device(s)")
      |> push_patch(to: Helpers.device_list_path(query, socket.assigns.limit))}
   end

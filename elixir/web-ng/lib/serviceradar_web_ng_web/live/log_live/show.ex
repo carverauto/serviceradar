@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
   alias ServiceRadarWebNG.Observability.SignalDisplay
   alias ServiceRadarWebNGWeb.Components.PromotionRuleBuilder
   alias ServiceRadarWebNGWeb.Observability.DetailStreamComponents
+  alias ServiceRadarWebNGWeb.Observability.ResourceDetail
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
 
@@ -25,6 +26,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
      |> assign(:page_title, "Log Viewer")
      |> assign(:log_id, nil)
      |> assign(:log, nil)
+     |> assign(:resource_context, nil)
      |> assign(:signal_display, nil)
      |> assign(:error, nil)
      |> assign(:show_rule_builder, false)
@@ -43,11 +45,21 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
 
   @impl true
   def handle_params(%{"log_id" => log_id}, uri, socket) do
+    if connected?(socket), do: show_detail(log_id, uri, socket), else: {:noreply, socket}
+  end
+
+  defp show_detail(log_id, uri, socket) do
     log_id = normalize_uuid(log_id)
-    {log, error} = load_log(log_id, socket.assigns.current_scope)
+    detail_query = detail_query_for_log(log_id)
+
+    {result, context} =
+      ResourceDetail.read("logs", detail_query <> " limit:1", socket.assigns.current_scope, &srql_module().query(&1, &2))
+
+    # The collector's network source is distinct from the resource described by the log.
+    source_scope = if ResourceDetail.inventory?(socket.assigns.current_scope), do: socket.assigns.current_scope
+    {log, error} = load_log(result, source_scope)
     # Side stream: related entries (service/time context). SRQL chrome: this log.
     stream_query = stream_query_for_log(log)
-    detail_query = detail_query_for_log(log_id)
 
     {stream, next_cursor, prev_cursor} =
       load_stream_page(stream_query, log, log_id, nil, socket.assigns.current_scope)
@@ -70,6 +82,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
      socket
      |> assign(:log_id, log_id)
      |> assign(:log, log)
+     |> assign(:resource_context, context)
      |> assign(:signal_display, build_signal_display(log))
      |> assign(:error, error)
      |> assign(:stream_entries, stream)
@@ -278,6 +291,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
 
             <div class="min-h-0 min-w-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto px-3 py-5 sm:px-5">
               <.log_message_hero log={@log} body_mode={@body_mode} />
+              <ResourceDetail.panel
+                :if={@resource_context}
+                context={@resource_context}
+                timezone={@current_scope.user.timezone}
+              />
               <.log_ingest_identity log={@log} />
               <.log_attributes_panel log={@log} />
               <.signal_display_panel
@@ -304,10 +322,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
 
   # -- data loading -----------------------------------------------------------
 
-  defp load_log(log_id, scope) do
-    query = detail_query_for_log(log_id) <> " limit:1"
-
-    case srql_module().query(query, %{scope: scope}) do
+  defp load_log(result, scope) do
+    case result do
       {:ok, %{"results" => [log | _]}} when is_map(log) ->
         {augment_log(log, scope), nil}
 

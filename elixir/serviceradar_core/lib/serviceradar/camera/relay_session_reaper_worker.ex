@@ -19,7 +19,13 @@ defmodule ServiceRadar.Camera.RelaySessionReaperWorker do
     config = Application.get_env(:serviceradar_core, __MODULE__, [])
 
     case RelaySessionReaper.reap(config) do
-      {:ok, %{closed: 0, failed: 0, consumers: %{deleted: 0, failed: 0}}} ->
+      {:ok,
+       %{
+         closed: 0,
+         failed: 0,
+         consumers: %{deleted: 0, failed: 0},
+         retired: %{closed: 0, failed: 0}
+       }} ->
         :ok
 
       {:ok, result} ->
@@ -28,7 +34,9 @@ defmodule ServiceRadar.Camera.RelaySessionReaperWorker do
           skipped: result.skipped,
           failed: result.failed,
           consumers_deleted: result.consumers.deleted,
-          consumers_failed: result.consumers.failed
+          consumers_failed: result.consumers.failed,
+          retired_closed: result.retired.closed,
+          retired_failed: result.retired.failed
         )
 
         :ok

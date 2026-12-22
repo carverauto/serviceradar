@@ -113,6 +113,28 @@ defmodule ServiceRadarWebNGWeb.Components.CameraPanelTest do
     end
   end
 
+  describe "missing cameras" do
+    test "are offline with a missing count and their tile reads Missing, never available" do
+      html =
+        render_panel(
+          summary(%{
+            total: 3,
+            online: 1,
+            offline: 2,
+            missing: 2,
+            tiles: [%{id: "cam-dock", label: "Dock Camera", status: "missing"}]
+          }),
+          []
+        )
+
+      assert row_value(html, "Available") == "1"
+      assert row_value(html, "Offline") == "2"
+      assert html =~ "2 missing"
+      assert html =~ "Missing"
+      refute html =~ "Available · stream unchecked"
+    end
+  end
+
   describe "fully operational camera" do
     test "renders without any degraded qualifier" do
       session_id = Ecto.UUID.generate()

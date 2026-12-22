@@ -35,6 +35,23 @@ defmodule ServiceRadarWebNG.CameraRecordingEvidence do
 
   def enabled?, do: Application.get_env(:serviceradar_web_ng, :recording_evidence_enabled, false) == true
 
+  @doc """
+  Returns true when the evidence summary confirms at least one receipted block.
+  """
+  def covered?(%__MODULE__{state: state, covered: count})
+      when state in [:secured, :partial, :test] and is_integer(count) and count > 0, do: true
+
+  def covered?(_evidence), do: false
+
+  @doc """
+  Returns true when a clip's catalog entry has a confirmed receipt in the evidence summary.
+  """
+  def clip_covered?(%__MODULE__{entries: %MapSet{} = entries}, %{catalog_entry_id: id}) when is_binary(id) and id != "" do
+    MapSet.member?(entries, id)
+  end
+
+  def clip_covered?(_evidence, _clip), do: false
+
   # Keep the LiveView task payload independent of playlists, hold details and media.
   def window(coverage) do
     %{

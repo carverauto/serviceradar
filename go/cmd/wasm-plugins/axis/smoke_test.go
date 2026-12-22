@@ -167,11 +167,12 @@ func TestAxisEventCollectionUsesConfiguredTopicFilters(t *testing.T) {
 
 	conn := &scriptedAxisWebSocket{
 		responses: [][]byte{
-			[]byte(`{"params":{"notification":{"topic":"tns1:VideoSource/Motion"}}}`),
+			[]byte(`{"apiVersion":"1.0","method":"events:configure","data":{}}`),
+			[]byte(`{"apiVersion":"1.0","method":"events:notify","params":{"notification":{"topic":"tns1:VideoSource/Motion","timestamp":1767225600000}}}`),
 		},
 	}
 
-	axisEventWebSocketConnect = func(rawURL string, headers map[string]string, timeout time.Duration) (axisEventWebSocket, error) {
+	axisEventWebSocketConnect = func(rawURL string, headers map[string]string, timeout time.Duration, insecureSkipVerify bool) (axisEventWebSocket, error) {
 		if !strings.Contains(rawURL, "/vapix/ws-data-stream") {
 			t.Fatalf("unexpected websocket url: %s", rawURL)
 		}
@@ -181,16 +182,21 @@ func TestAxisEventCollectionUsesConfiguredTopicFilters(t *testing.T) {
 		if timeout != 5*time.Second {
 			t.Fatalf("unexpected timeout: %s", timeout)
 		}
+		if !insecureSkipVerify {
+			t.Fatalf("expected insecureSkipVerify=true")
+		}
 		return conn, nil
 	}
 
 	events, endpoint := collectAxisEvents(
+		context.Background(),
 		"https",
 		"camera.local",
 		"Basic cm9vdDpzZWNyZXQ=",
 		"events",
 		"tns1:VideoSource/Motion, tns1:Device/IO/VirtualInput",
 		5*time.Second,
+		true,
 	)
 
 	if endpoint.Status != 200 {

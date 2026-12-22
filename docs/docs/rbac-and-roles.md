@@ -8,8 +8,9 @@ ServiceRadar uses role-based access control (RBAC) to decide what each signed-in
 user can see and do. Every user is assigned a **role**, and every role grants a
 set of **permissions** drawn from a fixed permission catalog. Administrators can
 also create **custom role profiles** for individual users or reusable user
-groups. Effective permissions combine one base profile with the profiles from
-all current group memberships.
+groups. Fleet-wide permissions combine one base profile with the profiles from
+all current group memberships. [Device group grants](#scoped-device-access-with-device-groups)
+can give a team edit access to specific devices.
 
 This page is for operators and administrators who manage who can do what. For how users sign in (local passwords, OIDC), see
 [Authentication](./auth-configuration.md). For mapping identity-provider
@@ -43,7 +44,7 @@ The catalog covers these areas:
 | Area | Examples of what it controls |
 | --- | --- |
 | **Analytics** | Viewing analytics dashboards; managing saved queries. |
-| **Devices** | Viewing, creating, updating, bulk-editing, importing/exporting, and deleting devices; watching live camera video; viewing recorded camera footage and placing or releasing recording holds; opening device consoles; all SSH/RDP/app/TCP remote-access actions, recordings, and file transfers. |
+| **Devices** | Viewing, creating, updating, assigning to device groups, bulk-editing, importing/exporting, and deleting devices; watching live camera video; viewing recorded camera footage and placing or releasing recording holds; opening device consoles; all SSH/RDP/app/TCP remote-access actions, recordings, and file transfers. |
 | **Services** | Viewing, creating, updating, deleting, and running service checks. |
 | **Observability** | Viewing logs, metrics, traces, events, NetFlow, alerts, and optional scoped SRQL cases/recommendations (`observability.cases.view`, `observability.recommendations.view`); creating/updating/deleting observability rules; acknowledging and resolving alerts. |
 | **Settings** | Viewing settings; managing users and auth; changing own local password; managing personal API credentials and MCP access; managing RBAC; managing networks, NetFlow, integrations, credentials, outbound mail (`settings.mail.manage`), camera recording and archive storage (`settings.recording.*`), SNMP/Sysmon profiles, [visibility profiles](./visibility-profiles.md), jobs, plugins, edge packages, remote-access host keys and targets; viewing and managing the audit/security state. See [Outbound Mail](./outbound-mail.md) and [Camera Recording & NVR](./camera-recording.md). |
@@ -261,12 +262,17 @@ This surface is not an exclusive access list:
   by the view control.
 - Source-wide `view_all` permissions can grant access independently of the
   selected group's explicit grant.
-- Granting group view to a private packaged dashboard also changes its visibility
-  to shared. Removing that grant does not automatically make it private again.
+- Granting group view to a private dashboard also changes its visibility to
+  shared. Removing that grant does not automatically make it private again.
+- The editor flags inactive grants on private authored dashboards. Before
+  adding another group, review which grants will reactivate under
+  [Sharing and access](./self-authored-dashboards.md#sharing-and-access).
 
 Changing an authored dashboard audience requires `settings.rbac.manage`,
 `analytics.dashboards.share`, and authority over that target as its owner,
-through an explicit `edit` grant, or through `analytics.dashboards.edit`.
+through an explicit `edit` grant on a dashboard that is not private, or through
+`analytics.dashboards.edit`. The last option lets a policy editor share a
+private dashboard with a group even without permission to open it.
 Changing a packaged dashboard audience similarly requires
 `dashboards.packages.share` and target authority as owner, through an explicit
 `edit` grant, or through `dashboards.packages.view_all`.
@@ -300,6 +306,83 @@ added to that base. Mapping an IdP group onto a profile does **not** require
 putting that profile in the default-role dropdown. That dropdown is only the
 four built-in rungs. See
 [Group Permission Mapping](./group-permission-mapping.md).
+
+## Scoped device access with device groups
+
+Role profiles grant permissions across the whole fleet. A **device group
+grant** gives the members of one user group a permission on only the devices in
+one device group, for example letting a site team edit the devices at their own
+site.
+
+Device groups form a tree (a region containing sites, a site containing
+closets). A device can belong to any number of groups. A grant on a group also
+covers every group below it, including groups created later; moving a group out
+from under a granted parent removes that coverage on the members' next request.
+
+A grant accepts three permission keys. Only `devices.update` currently changes
+access. It allows ordinary edits such as changing a device's name, tags or
+metadata when **any** of its groups is covered. When a user relies on a grant
+to update several devices at once, only covered devices are updated. The
+**Bulk Edit** button in the device list still requires `devices.bulk_edit`.
+
+You can save `devices.cameras.view` and `devices.cameras.recordings.view` in a
+grant, but camera pages and SRQL `in:cameras` queries do not use grants yet.
+Live video and recordings still require their respective fleet-wide permissions.
+
+A grant never confers deleting, restoring or bulk-deleting devices, and never
+confers changing group membership. Those stay fleet-wide permissions.
+
+Grants only **widen** access. Someone whose role profile already holds a
+permission keeps it for every device; a grant cannot take it away. Device
+**reads** are not scoped: device lists and details stay governed by the
+fleet-wide `devices.view` permission.
+
+Changing membership needs `devices.groups.assign` (**Assign devices to
+groups**), a fleet-wide permission that no grant can confer. A scoped editor
+without this separate permission cannot move devices into their own scope. Every
+built-in role and role profile that held `devices.update` when this permission
+was introduced was given `devices.groups.assign` too.
+
+On a device's page, a user who can edit some devices through a grant sees the
+**Edit** control disabled, with the reason, on devices outside their groups.
+
+### Managing device groups and grants
+
+Use **Settings > Auth > Device Groups** (`settings.rbac.manage`) to:
+
+- create, rename and move device groups. A group cannot move under itself or one
+  of its own descendants, and a group cannot be deleted while it still has
+  member devices or child groups;
+- grant a user group permissions on a device group. Saving a grant for the same
+  user group and device group again replaces its permissions.
+
+To add or remove memberships, select devices in the device list and choose
+**Groups**. Changing the applied query clears an all-matching selection.
+The camera browser does not offer group membership yet.
+
+CSV imports can add memberships to existing groups with `devices.groups.assign`.
+In the `device_groups` column, separate groups with `;` or `|` and path levels
+with `/`, as in `Region West / Site 12; Entrance cameras`. Imports never create
+groups or remove memberships. Paths are case-insensitive. If any path is
+unknown or ambiguous, the import reports the row, keeps the imported device
+and adds none of that row's memberships.
+
+Upgrades preserve each existing device group assignment as a membership.
+JSON:API clients should stop requesting the device's `group_id` attribute and
+`group` relationship and the device group's `device_count` attribute.
+
+Grants are also available through the admin API:
+
+| Method | Endpoint | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/admin/device-group-grants` | List grants; `?user_group_id=` limits the list to one user group. |
+| `GET` | `/api/admin/device-group-grants/:id` | Show one grant. |
+| `POST` | `/api/admin/device-group-grants` | Create a grant from `user_group_id`, `device_group_id` and `permissions`. |
+| `PATCH` | `/api/admin/device-group-grants/:id` | Replace a grant's `permissions`. |
+| `DELETE` | `/api/admin/device-group-grants/:id` | Delete a grant. |
+
+Creating, changing or deleting a grant takes effect on the affected users' next
+request and is recorded in the audit log.
 
 ## How roles are assigned to users
 

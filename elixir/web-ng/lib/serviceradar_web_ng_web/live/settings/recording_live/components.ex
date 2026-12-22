@@ -1088,7 +1088,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
                 value={source.id}
                 selected={@selected_camera_id == to_string(source.id)}
               >
-                {source.display_name || source.vendor_camera_id} ({source.device_uid})
+                {CameraRecordingSettings.camera_source_option_label(source)}
               </option>
             </select>
           </div>

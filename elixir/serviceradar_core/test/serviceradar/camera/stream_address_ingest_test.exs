@@ -1,6 +1,8 @@
 defmodule ServiceRadar.Camera.StreamAddressIngestTest do
   use ServiceRadar.DataCase, async: true
 
+  import ServiceRadar.Test.CameraLifecycleFixtures, only: [insert_plugin_assignment!: 1]
+
   alias ServiceRadar.Camera.InventoryIngestor
   alias ServiceRadar.Camera.StreamSecretScrubWorker
   alias ServiceRadar.Observability.PluginResultIngestor
@@ -325,35 +327,6 @@ defmodule ServiceRadar.Camera.StreamAddressIngestTest do
 
   # The discovering assignment the host stamps on the result; invented package. The
   # package is named like the status's service, which provenance resolves it to.
-  defp insert_plugin_assignment!(suffix) do
-    plugin_id = "invented-camera-plugin-#{suffix}"
-    package_name = "invented-camera-inventory-#{suffix}"
-
-    Repo.query!("INSERT INTO platform.plugins (plugin_id, name) VALUES ($1, $1)", [plugin_id])
-
-    %{rows: [[package_id]]} =
-      Repo.query!(
-        """
-        INSERT INTO platform.plugin_packages (plugin_id, name, version, entrypoint, outputs)
-        VALUES ($1, $2, '1.0.0', 'run_check', 'serviceradar.plugin_result.v1')
-        RETURNING id
-        """,
-        [plugin_id, package_name]
-      )
-
-    %{rows: [[assignment_id]]} =
-      Repo.query!(
-        """
-        INSERT INTO platform.plugin_assignments (agent_uid, plugin_package_id, plugin_id, partition_id)
-        VALUES ($1, $2, $3, 'default')
-        RETURNING id::text
-        """,
-        ["invented-agent-#{suffix}", package_id, plugin_id]
-      )
-
-    assignment_id
-  end
-
   defp device_metadata(ctx) do
     one!("SELECT metadata FROM platform.ocsf_devices WHERE uid = $1", [ctx.device_uid])[
       "metadata"

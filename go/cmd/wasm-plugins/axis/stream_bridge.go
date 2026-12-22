@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"time"
@@ -19,12 +20,16 @@ type axisMediaOpenRequest = sdk.CameraMediaOpenRequest
 type axisMediaChunkMetadata = sdk.CameraMediaChunkMetadata
 type axisMediaHeartbeat = sdk.CameraMediaHeartbeat
 
-func webSocketConnect(rawURL string, headers map[string]string, timeout time.Duration) (*sdk.WebSocketConn, error) {
-	if len(headers) == 0 {
-		return sdk.WebSocketDial(rawURL, timeout)
-	}
-
-	return sdk.WebSocketDialWithHeaders(rawURL, headers, timeout)
+func webSocketConnect(rawURL string, headers map[string]string, timeout time.Duration, insecureSkipVerify bool) (*sdk.WebSocketConn, error) {
+	return sdk.WebSocketDialRequestContext(
+		context.Background(),
+		sdk.WebSocketDialRequest{
+			URL:                rawURL,
+			Headers:            headers,
+			InsecureSkipVerify: insecureSkipVerify,
+		},
+		timeout,
+	)
 }
 
 func openAxisMediaSession(req axisMediaOpenRequest) (*sdk.CameraMediaStream, error) {
