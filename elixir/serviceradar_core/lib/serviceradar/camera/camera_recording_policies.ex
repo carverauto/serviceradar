@@ -18,7 +18,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
     candidate policy change: projected local window on the target `nvr_member`,
     projected provider throughput needed (`~2x` archived capture rate) vs measured
     throughput/goodput, projected blocks/day vs block cap (`131,072` default),
-    projected continuous sessions on the member vs session limit (`16` default),
+    projected continuous sessions on the member vs the session limit it reports,
     object-tier effective retention per policy, and non-blocking warnings.
   """
 
@@ -32,6 +32,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
   alias ServiceRadar.Camera.RecordingArchiveSettings
   alias ServiceRadar.Camera.RecordingUsage
   alias ServiceRadar.Camera.RetentionCalculator
+  alias ServiceRadar.Camera.StreamFigures
   alias ServiceRadar.Camera.StreamProfile
   alias ServiceRadar.Policies.Checks.ActorHasPermission
   alias ServiceRadar.Storage.StorageEntitlements
@@ -40,7 +41,6 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
   @cmaf_overhead_factor 1.02
   @max_capture_seconds 270.0
   @max_capture_bytes 12 * 1_048_576
-  @default_max_sessions 16
   @default_max_blocks 131_072
   @default_local_budget_bytes 1_073_741_824
   @window_15m_seconds 900
@@ -217,7 +217,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
   end
 
   def profile_estimate(profile_or_map) when is_map(profile_or_map) do
-    {bitrate_bps, basis} = extract_profile_bitrate(profile_or_map)
+    %{bitrate_bps: bitrate_bps, bitrate_basis: basis} = StreamFigures.read(profile_or_map)
 
     if is_integer(bitrate_bps) and bitrate_bps > 0 do
       bytes_per_sec = bitrate_bps / 8.0
@@ -336,9 +336,13 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
   `profile_loader`, `usage_loader`, `archive_usage_loader`,
   `storage_settings_loader`) and direct option overrides
   (`:local_budget_bytes`, `:pinned_bytes`, `:non_reapable_bytes`, `:usage_bytes`,
-  `:max_sessions`, `:max_blocks`, `:measured_archive_goodput_bytes_per_sec`,
+  `:session_limits_by_member`, `:max_blocks`, `:measured_archive_goodput_bytes_per_sec`,
   `:storage_id_by_member`) so LiveView `phx-change="preview_policy"` and `:db_free`
   unit tests run with zero DB I/O when loaders/snapshots are supplied.
+
+  `:session_limits_by_member` maps a member name to the session limit in its
+  live status. Without one the limit is unknown: `max_sessions` is `nil` and
+  `sessions_exceed_limit?` is false.
   """
   @spec what_if_preview(map(), keyword()) :: {:ok, map()} | {:error, term()}
   def what_if_preview(candidate_change, opts \\ [])
@@ -448,7 +452,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
          loaders,
          now
        ) do
-    max_sessions = positive_int_or(Keyword.get(opts, :max_sessions), @default_max_sessions)
+    max_sessions = reported_session_limit(target_member, opts)
     max_blocks = positive_int_or(Keyword.get(opts, :max_blocks), @default_max_blocks)
 
     member_continuous =
@@ -459,7 +463,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
       end)
 
     projected_sessions = length(member_continuous)
-    sessions_exceed_limit? = projected_sessions > max_sessions
+    sessions_exceed_limit? = is_integer(max_sessions) and projected_sessions > max_sessions
 
     rates_acc =
       Enum.reduce(
@@ -975,43 +979,11 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicies do
     end)
   end
 
-  defp extract_profile_bitrate(profile_or_map) do
-    meta =
-      case fetch_field(profile_or_map, :metadata) do
-        %{} = m -> m
-        _ -> %{}
-      end
-
-    merged = Map.merge(meta, profile_or_map)
-
-    observed =
-      positive_bps_from(merged, [:observed_bitrate_bps, :relay_bitrate_bps]) ||
-        positive_kbps_from(merged, [:observed_bitrate_kbps, :relay_bitrate_kbps])
-
-    nominal =
-      positive_bps_from(merged, [:nominal_bitrate_bps, :bitrate_bps, :target_bitrate_bps]) ||
-        positive_kbps_from(merged, [:nominal_bitrate_kbps, :bitrate_kbps, :target_bitrate_kbps])
-
-    cond do
-      is_integer(observed) and observed > 0 -> {observed, :observed}
-      is_integer(nominal) and nominal > 0 -> {nominal, :nominal}
-      true -> {nil, :unknown}
-    end
-  end
-
-  defp positive_bps_from(map, keys) do
-    Enum.find_value(keys, fn key ->
-      positive_int_or(fetch_field(map, key), nil)
-    end)
-  end
-
-  defp positive_kbps_from(map, keys) do
-    Enum.find_value(keys, fn key ->
-      case positive_int_or(fetch_field(map, key), nil) do
-        kbps when is_integer(kbps) -> kbps * 1_000
-        nil -> nil
-      end
-    end)
+  defp reported_session_limit(member, opts) do
+    opts
+    |> Keyword.get(:session_limits_by_member, %{})
+    |> Map.get(member)
+    |> positive_int_or(nil)
   end
 
   defp deployment_archive_retention(settings) do

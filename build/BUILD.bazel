@@ -145,6 +145,7 @@ exports_files([
     "camera_recording_holds_schema.exs",
     "camera_recording_policy_and_storage_settings_schema.exs",
     "camera_recording_reconciliation_schema.exs",
+    "camera_recording_rules_schema.exs",
     "camera_recording_access_audit_schema.exs",
     "storage_entitlement_and_cloud_archive_credentials_schema.exs",
     "camera_clip_thumbnails_snapshots.exs",
