@@ -137,6 +137,51 @@ defmodule ServiceRadarCoreElx.CameraRecording.PackagingTest do
     assert {:error, :non_monotonic_timestamp} = Packaging.finish(pipeline)
   end
 
+  test "relayed H.264 VCL payloads survive CMAF packaging across supported profiles and unsupported codecs fail explicitly",
+       ctx do
+    supported = [{"avc1.42", ctx.baseline} | ctx.ordered]
+
+    for {_codec_prefix, media} <- supported do
+      expected = Enum.map(media.units, &sr_au_v1_h264_annexb_digest(&1.payload))
+      assert length(expected) == 75
+
+      {:ok, pipeline} = Packaging.start(clock: @clock)
+      on_exit(fn -> Packaging.stop(pipeline) end)
+
+      events = push_all(pipeline, media.units)
+      assert {:ok, tail} = Packaging.finish(pipeline)
+      assert [{:init, _init} | raw_fragments] = events ++ tail
+
+      recorded =
+        Enum.flat_map(raw_fragments, fn {:fragment, fragment} ->
+          cmaf_fragment_h264_digests(fragment.payload)
+        end)
+
+      assert recorded == expected
+    end
+
+    # Failing/unsupported profiles in OSS CMAF packaging must fail explicitly:
+    # 1) H.264 with B-frames (reordering)
+    {:ok, bframe_pipeline} = Packaging.start(clock: @clock)
+    on_exit(fn -> Packaging.stop(bframe_pipeline) end)
+    assert {:error, :h264_frame_reordering} = Packaging.push(bframe_pipeline, hd(ctx.main.units))
+
+    # 2) H.265/HEVC chunks rejected at recording inbox boundary
+    {:ok, inbox} = Inbox.new(self(), "relay-h265", "ingest-h265", System.monotonic_time(:millisecond) + 5_000)
+
+    h265_chunk = %{
+      media_ingest_id: "ingest-h265",
+      codec: "h265",
+      payload_format: "annexb",
+      payload: <<0, 0, 0, 1, 0x26, 0x01, 0xAF, 0x08>>,
+      pts: 90_000,
+      dts: 90_000,
+      sequence: 1
+    }
+
+    assert {:error, :unsupported_media} = Inbox.offer(inbox, h265_chunk)
+  end
+
   @tag :tmp_dir
   test "block grouping conserves decoded media and reports actual logical byte overhead", ctx do
     # Repeat a complete invented GOP, not container bytes or fabricated fragment
@@ -900,5 +945,170 @@ defmodule ServiceRadarCoreElx.CameraRecording.PackagingTest do
 
     recorder_opts = Keyword.drop(opts, [:max_keyframe_interval_ns, :max_keyframe_wait_ms])
     %{opts: Keyword.merge(base_opts, recorder_opts), inbox_id: inbox_ref}
+  end
+
+  defp sr_au_v1_h264_annexb_digest(payload) do
+    vcls =
+      payload
+      |> split_annexb_nals()
+      |> Enum.filter(&h264_vcl_nal?/1)
+
+    sr_au_v1_hash(<<1>>, vcls)
+  end
+
+  defp cmaf_fragment_h264_digests(fragment_bytes) do
+    boxes = parse_mp4_boxes(fragment_bytes, 0, byte_size(fragment_bytes))
+
+    {moof_start, moof_hdr, moof_end} =
+      Enum.find_value(boxes, fn
+        {"moof", s, h, e} -> {s, h, e}
+        _ -> nil
+      end)
+
+    {sample_sizes, data_offset} = parse_moof_trun(fragment_bytes, moof_hdr, moof_end)
+    start_pos = moof_start + data_offset
+
+    {digests, _pos} =
+      Enum.map_reduce(sample_sizes, start_pos, fn size, pos ->
+        sample = binary_part(fragment_bytes, pos, size)
+        vcls = sample |> split_length_prefixed_nals() |> Enum.filter(&h264_vcl_nal?/1)
+        {sr_au_v1_hash(<<1>>, vcls), pos + size}
+      end)
+
+    digests
+  end
+
+  defp sr_au_v1_hash(codec_tag, vcls) do
+    hash =
+      Enum.reduce(
+        vcls,
+        :crypto.hash_update(:crypto.hash_init(:sha256), ["sr-au-v1", codec_tag, <<length(vcls)::32>>]),
+        fn nal, acc ->
+          :crypto.hash_update(acc, [<<byte_size(nal)::32>>, nal])
+        end
+      )
+
+    hash |> :crypto.hash_final() |> Base.encode16(case: :lower)
+  end
+
+  defp h264_vcl_nal?(<<hdr, _::binary>>), do: Bitwise.band(hdr, 0x1F) in 1..5
+  defp h264_vcl_nal?(_), do: false
+
+  defp split_annexb_nals(payload) do
+    case :binary.matches(payload, <<0, 0, 1>>) do
+      [] ->
+        []
+
+      matches ->
+        starts = Enum.map(matches, fn {pos, len} -> pos + len end)
+        ends = Enum.map(tl(matches), fn {pos, _} -> pos end) ++ [byte_size(payload)]
+
+        starts
+        |> Enum.zip_with(ends, fn s, e ->
+          payload |> binary_part(s, e - s) |> trim_trailing_zeros()
+        end)
+        |> Enum.reject(&(&1 == <<>>))
+    end
+  end
+
+  defp trim_trailing_zeros(bin) when byte_size(bin) > 0 do
+    last = byte_size(bin) - 1
+    if :binary.at(bin, last) == 0, do: trim_trailing_zeros(binary_part(bin, 0, last)), else: bin
+  end
+
+  defp trim_trailing_zeros(bin), do: bin
+
+  defp split_length_prefixed_nals(<<len::32, nal::binary-size(len), rest::binary>>) do
+    [nal | split_length_prefixed_nals(rest)]
+  end
+
+  defp split_length_prefixed_nals(<<>>), do: []
+
+  defp parse_mp4_boxes(buf, pos, stop) when pos + 8 <= stop do
+    <<size::32, type::binary-size(4)>> = binary_part(buf, pos, 8)
+
+    {box_size, hdr} =
+      case size do
+        1 ->
+          <<ext::64>> = binary_part(buf, pos + 8, 8)
+          {ext, 16}
+
+        0 ->
+          {stop - pos, 8}
+
+        n ->
+          {n, 8}
+      end
+
+    [{type, pos, pos + hdr, pos + box_size} | parse_mp4_boxes(buf, pos + box_size, stop)]
+  end
+
+  defp parse_mp4_boxes(_buf, _pos, _stop), do: []
+
+  defp parse_moof_trun(buf, moof_hdr, moof_end) do
+    {_, _, traf_hdr, traf_end} =
+      buf
+      |> parse_mp4_boxes(moof_hdr, moof_end)
+      |> Enum.find(fn {type, _, _, _} -> type == "traf" end)
+
+    traf_boxes = parse_mp4_boxes(buf, traf_hdr, traf_end)
+
+    default_size =
+      case Enum.find(traf_boxes, fn {type, _, _, _} -> type == "tfhd" end) do
+        {_, _, thdr, _} -> parse_tfhd_default_size(buf, thdr)
+        nil -> 0
+      end
+
+    {_, _, rhdr, _} = Enum.find(traf_boxes, fn {type, _, _, _} -> type == "trun" end)
+    parse_trun_samples(buf, rhdr, default_size)
+  end
+
+  defp parse_tfhd_default_size(buf, thdr) do
+    <<_ver::8, flags::24, _track::32>> = binary_part(buf, thdr, 8)
+    pos = thdr + 8
+    pos = if Bitwise.band(flags, 0x000001) == 0, do: pos, else: pos + 8
+    pos = if Bitwise.band(flags, 0x000002) == 0, do: pos, else: pos + 4
+    pos = if Bitwise.band(flags, 0x000008) == 0, do: pos, else: pos + 4
+
+    if Bitwise.band(flags, 0x000010) == 0 do
+      0
+    else
+      <<sz::32>> = binary_part(buf, pos, 4)
+      sz
+    end
+  end
+
+  defp parse_trun_samples(buf, rhdr, default_size) do
+    <<_ver::8, flags::24, count::32>> = binary_part(buf, rhdr, 8)
+    pos = rhdr + 8
+
+    {data_offset, pos} =
+      if Bitwise.band(flags, 0x000001) == 0 do
+        {0, pos}
+      else
+        <<off::signed-32>> = binary_part(buf, pos, 4)
+        {off, pos + 4}
+      end
+
+    pos = if Bitwise.band(flags, 0x000004) == 0, do: pos, else: pos + 4
+
+    {sizes, _} =
+      Enum.map_reduce(1..count, pos, fn _, p ->
+        p = if Bitwise.band(flags, 0x000100) == 0, do: p, else: p + 4
+
+        {sz, p} =
+          if Bitwise.band(flags, 0x000200) == 0 do
+            {default_size, p}
+          else
+            <<s::32>> = binary_part(buf, p, 4)
+            {s, p + 4}
+          end
+
+        p = if Bitwise.band(flags, 0x000400) == 0, do: p, else: p + 4
+        p = if Bitwise.band(flags, 0x000800) == 0, do: p, else: p + 4
+        {sz, p}
+      end)
+
+    {sizes, data_offset}
   end
 end

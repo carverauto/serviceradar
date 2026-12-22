@@ -178,6 +178,42 @@ defmodule ServiceRadarNVRClient.WireTest do
     end
   end
 
+  test "header and recover_request accept optional 6th utc_mapping key and reject invalid mappings" do
+    identity = %{"source_id" => "synthetic-camera", "profile" => "main", "recorder_epoch" => 3, "block_sequence" => 7}
+    block_id = ServiceRadarRecordingMetadata.Descriptor.block_key(identity)
+
+    base = %{
+      "version" => 1,
+      "storage_id" => @storage_id,
+      "recovery_generation" => "00000000-0000-4000-8000-000000000077",
+      "identity" => identity,
+      "clock_epoch" => "synthetic-clock-1"
+    }
+
+    mapping = %{
+      "origin_media_ticks" => 90_000,
+      "origin_utc_usec" => 1_766_365_200_000_000,
+      "uncertainty_usec" => 50_000
+    }
+
+    bounded = Map.put(base, "utc_mapping", mapping)
+
+    assert {:ok, <<len::32, json::binary-size(len)>>} = Wire.header(bounded)
+    assert Jason.decode!(json) == bounded
+    assert {:ok, recover_body} = Wire.recover_request(block_id, bounded)
+    assert Jason.decode!(recover_body) == bounded
+
+    for invalid <- [
+          Map.put(base, "utc_mapping", "unknown"),
+          Map.put(base, "utc_mapping", %{}),
+          Map.put(base, "utc_mapping", Map.put(mapping, "uncertainty_usec", -1)),
+          Map.put(bounded, "extra", true)
+        ] do
+      assert {:error, :invalid_ingest_header} = Wire.header(invalid)
+      assert {:error, :invalid_recover_request} = Wire.recover_request(block_id, invalid)
+    end
+  end
+
   defp encode_lookup(blocks) do
     Jason.encode!(%{"version" => 1, "storage_id" => @storage_id, "blocks" => blocks})
   end

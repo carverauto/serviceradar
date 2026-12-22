@@ -125,16 +125,19 @@ type cameraRelaySessionState struct {
 }
 
 type cameraRelayChunk struct {
-	TrackID       string
-	Payload       []byte
-	Sequence      uint64
-	PTS           int64
-	PTSClockRate  uint32
-	DTS           int64
-	Keyframe      bool
-	IsFinal       bool
-	Codec         string
-	PayloadFormat string
+	TrackID                  string
+	Payload                  []byte
+	Sequence                 uint64
+	PTS                      int64
+	PTSClockRate             uint32
+	DTS                      int64
+	Keyframe                 bool
+	IsFinal                  bool
+	Codec                    string
+	PayloadFormat            string
+	HasCameraUTC             bool
+	CameraUTCUsec            int64
+	CameraUTCUncertaintyUsec uint64
 }
 
 type cameraRelayChunkStream interface {
@@ -687,18 +690,21 @@ func buildMediaChunk(spec cameraRelaySessionSpec, chunk *cameraRelayChunk) *prot
 	}
 
 	return &proto.MediaChunk{
-		RelaySessionId: spec.RelaySessionID,
-		MediaIngestId:  spec.MediaIngestID,
-		AgentId:        spec.AgentID,
-		TrackId:        chunk.TrackID,
-		Payload:        chunk.Payload,
-		Sequence:       chunk.Sequence,
-		Pts:            chunk.PTS,
-		Dts:            chunk.DTS,
-		Keyframe:       chunk.Keyframe,
-		IsFinal:        chunk.IsFinal,
-		Codec:          codec,
-		PayloadFormat:  chunk.PayloadFormat,
+		RelaySessionId:           spec.RelaySessionID,
+		MediaIngestId:            spec.MediaIngestID,
+		AgentId:                  spec.AgentID,
+		TrackId:                  chunk.TrackID,
+		Payload:                  chunk.Payload,
+		Sequence:                 chunk.Sequence,
+		Pts:                      chunk.PTS,
+		Dts:                      chunk.DTS,
+		Keyframe:                 chunk.Keyframe,
+		IsFinal:                  chunk.IsFinal,
+		Codec:                    codec,
+		PayloadFormat:            chunk.PayloadFormat,
+		HasCameraUtc:             chunk.HasCameraUTC,
+		CameraUtcUsec:            chunk.CameraUTCUsec,
+		CameraUtcUncertaintyUsec: chunk.CameraUTCUncertaintyUsec,
 	}
 }
 

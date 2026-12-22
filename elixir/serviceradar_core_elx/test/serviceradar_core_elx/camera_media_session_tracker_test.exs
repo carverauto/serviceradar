@@ -83,7 +83,15 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTrackerTest do
     @moduledoc false
 
     def open_session(attrs), do: {:ok, %{relay_session_id: attrs.relay_session_id}}
-    def record_chunk(_relay_session_id, _attrs), do: :ok
+
+    def record_chunk(relay_session_id, attrs) do
+      send(
+        Application.fetch_env!(:serviceradar_core_elx, :camera_media_tracker_test_pid),
+        {:pipeline_chunk, relay_session_id, attrs}
+      )
+
+      :ok
+    end
   end
 
   setup do
@@ -229,6 +237,19 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTrackerTest do
                       close_reason: "viewer idle timeout",
                       failure_reason: nil
                     }}
+  end
+
+  test "forwards camera UTC and uncertainty to the pipeline only when present" do
+    CameraMediaSessions.put(camera_relay_pipeline_manager: AcceptingPipelineManagerStub)
+    {relay, ingest} = open_relay()
+    timing = %{camera_utc_usec: 1_700_000_000_123_456, camera_utc_uncertainty_usec: 2_500}
+
+    for {sequence, present, expected} <- [{1, true, timing}, {2, false, %{}}] do
+      attrs = sequence |> chunk() |> Map.merge(timing) |> Map.put(:has_camera_utc, present)
+      assert {:ok, _} = CameraMediaSessionTracker.record_chunk(relay, ingest, attrs)
+      assert_receive {:pipeline_chunk, ^relay, %{sequence: ^sequence} = forwarded}
+      assert Map.take(forwarded, [:camera_utc_usec, :camera_utc_uncertainty_usec]) == expected
+    end
   end
 
   test "a failing viewer-count source does not end the relay" do

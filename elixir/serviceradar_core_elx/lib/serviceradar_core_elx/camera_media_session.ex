@@ -292,19 +292,38 @@ defmodule ServiceRadarCoreElx.CameraMediaSession do
     if closing?(session) do
       :ok
     else
-      state.pipeline_manager.record_chunk(session.relay_session_id, %{
-        media_ingest_id: media_ingest_id,
-        sequence: session.last_sequence,
-        pts: Map.get(attrs, :pts),
-        dts: Map.get(attrs, :dts),
-        codec: optional_string(attrs, :codec),
-        payload_format: optional_string(attrs, :payload_format),
-        track_id: optional_string(attrs, :track_id),
-        keyframe: Map.get(attrs, :keyframe, false) == true,
-        payload: payload
-      })
+      chunk =
+        maybe_put_camera_utc(
+          %{
+            media_ingest_id: media_ingest_id,
+            sequence: session.last_sequence,
+            pts: Map.get(attrs, :pts),
+            dts: Map.get(attrs, :dts),
+            codec: optional_string(attrs, :codec),
+            payload_format: optional_string(attrs, :payload_format),
+            track_id: optional_string(attrs, :track_id),
+            keyframe: Map.get(attrs, :keyframe, false) == true,
+            payload: payload
+          },
+          attrs
+        )
+
+      state.pipeline_manager.record_chunk(session.relay_session_id, chunk)
     end
   end
+
+  defp maybe_put_camera_utc(chunk, %{camera_utc_usec: utc, camera_utc_uncertainty_usec: unc} = attrs)
+       when is_integer(utc) and is_integer(unc) and unc >= 0 do
+    if Map.get(attrs, :has_camera_utc, true) == true do
+      chunk
+      |> Map.put(:camera_utc_usec, utc)
+      |> Map.put(:camera_utc_uncertainty_usec, unc)
+    else
+      chunk
+    end
+  end
+
+  defp maybe_put_camera_utc(chunk, _attrs), do: chunk
 
   defp mark_pipeline_lost(state, session, reason) do
     if closing?(session) do
