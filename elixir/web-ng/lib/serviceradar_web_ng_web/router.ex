@@ -675,6 +675,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     get("/oauth-protected-resource", OAuthMetadataController, :protected_resource)
     get("/oauth-protected-resource/mcp", OAuthMetadataController, :protected_resource)
     get("/oauth-authorization-server", OAuthMetadataController, :authorization_server)
+    get("/serviceradar/mobile", Api.MobileController, :discovery)
   end
 
   scope "/mcp" do
@@ -831,6 +832,14 @@ defmodule ServiceRadarWebNGWeb.Router do
     get("/spatial/room-artifacts", SpatialController, :room_artifacts)
     get("/spatial/room-artifacts/:id/download", SpatialController, :download_room_artifact)
     get("/spatial/field-surveys/:session_id/export", SpatialController, :field_survey_export)
+  end
+
+  # The iOS and Android apps. A new route also needs an entry in the `mobile`
+  # allowlist of `Auth.NarrowScopes`, or the apps' tokens cannot reach it.
+  scope "/api/mobile/v1", ServiceRadarWebNGWeb.Api do
+    pipe_through([:api_auth, :rate_limit_api_default])
+
+    get("/bootstrap", MobileController, :bootstrap)
   end
 
   scope "/api", ServiceRadarWebNGWeb.Api do

@@ -75,6 +75,18 @@ write_source_files(
     tags = ["manual"],
 )
 
+# The committed copies live in //contracts/mobile, whose diff tests keep them current.
+component_browser_fixture(
+    name = "mobile_contract",
+    outs = [
+        "generated_mobile_contract/bootstrap.json",
+        "generated_mobile_contract/discovery.json",
+        "generated_mobile_contract/discovery_unavailable.json",
+    ],
+    app = ":erlang_app",
+    renderer = "test/fixtures/mobile_contract.exs",
+)
+
 world_browser_fixture(
     name = "million_world_browser_fixture",
     srcs = [
@@ -850,6 +862,7 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/phoenix/mcp_oauth_reauthorize_db_test.exs",
         "test/phoenix/mcp_oauth_rebind_refresh_db_test.exs",
         "test/phoenix/mcp_oauth_test.exs",
+        "test/phoenix/mobile_bootstrap_db_test.exs",
         "test/phoenix/mobile_oauth_rotation_db_test.exs",
         "test/phoenix/mobile_oauth_test.exs",
         "test/phoenix/mobile_session_limits_db_test.exs",

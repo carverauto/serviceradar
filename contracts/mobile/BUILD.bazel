@@ -1,0 +1,26 @@
+load("@aspect_bazel_lib//lib:write_source_files.bzl", "write_source_files")
+
+# Example API responses that the server and both mobile apps share. The server's own
+# view code renders them from invented inputs, and both apps decode these files in
+# their tests. The diff tests of :update_fixtures fail when a copy is stale. After an
+# intended API change, refresh them with:
+#
+#     bazel run --config=remote //contracts/mobile:update_fixtures
+_FIXTURES = [
+    "bootstrap.json",
+    "discovery.json",
+    "discovery_unavailable.json",
+]
+
+write_source_files(
+    name = "update_fixtures",
+    files = {
+        name: "//elixir/web-ng:generated_mobile_contract/" + name
+        for name in _FIXTURES
+    },
+)
+
+exports_files(
+    _FIXTURES,
+    visibility = ["//visibility:public"],
+)

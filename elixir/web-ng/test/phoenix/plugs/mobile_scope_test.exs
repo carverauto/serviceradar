@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.MobileScopeTest do
 
   # One real request per allowlisted route. Add a line with each new entry.
   @requests [
+    {"GET", "/api/mobile/v1/bootstrap"},
     {"POST", "/api/query"}
   ]
 
@@ -32,6 +33,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.MobileScopeTest do
           {"POST", "/mcp"},
           {"GET", "/api/query"},
           {"POST", "/api/query/extra"},
+          {"POST", "/api/mobile/v1/bootstrap"},
+          {"GET", "/api/mobile/v1/bootstrap/extra"},
           {"POST", "/api/v2/rules"}
         ] do
       refute NarrowScopes.allowed?(["mobile"], method, path), "expected #{method} #{path} to be refused"

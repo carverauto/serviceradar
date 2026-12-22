@@ -115,6 +115,7 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
     # Lists each route an app calls, so a stolen phone token never reaches
     # administration however privileged its user is.
     "mobile" => [
+      {"GET", ~r{^/api/mobile/v1/bootstrap$}},
       {"POST", ~r{^/api/query$}}
     ],
     # Short-lived bearer tokens minted over the private control-plane runtime

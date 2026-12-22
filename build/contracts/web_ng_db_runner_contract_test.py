@@ -268,6 +268,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/mcp_oauth_rebind_refresh_db_test.exs",
     "test/phoenix/mcp_oauth_test.exs",
     "test/phoenix/mcp_test.exs",
+    "test/phoenix/mobile_bootstrap_db_test.exs",
     "test/phoenix/mobile_oauth_rotation_db_test.exs",
     "test/phoenix/mobile_oauth_test.exs",
     "test/phoenix/mobile_session_limits_db_test.exs",

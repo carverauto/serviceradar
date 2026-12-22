@@ -1,0 +1,49 @@
+defmodule ServiceRadarWebNGWeb.Api.MobileSpecTest do
+  use ExUnit.Case, async: true
+
+  import Plug.Test
+
+  alias ServiceRadarWebNGWeb.Api.OpenApiV2Controller
+  alias ServiceRadarWebNGWeb.MobileContract
+  alias ServiceRadarWebNGWeb.OpenAPI.MobileSpec
+
+  @moduletag :db_free
+
+  test "the live document describes the mobile endpoints at their real paths" do
+    conn = :get |> conn("/api/v2/open_api") |> OpenApiV2Controller.show(%{})
+    paths = Jason.decode!(conn.resp_body)["paths"]
+
+    # Discovery is the one that needs no sign-in.
+    assert paths["/.well-known/serviceradar/mobile"]["get"]["security"] == []
+    assert paths["/api/mobile/v1/bootstrap"]["get"]["operationId"] == "getMobileBootstrap"
+  end
+
+  test "the documented schemas match what the server sends" do
+    for {name, schema} <- [
+          {"discovery.json", "MobileDiscovery"},
+          {"discovery_unavailable.json", "MobileDiscovery"},
+          {"bootstrap.json", "MobileBootstrap"}
+        ] do
+      document = name |> MobileContract.document() |> Jason.encode!() |> Jason.decode!()
+      schema = Map.fetch!(MobileSpec.schemas(), schema)
+
+      assert {:ok, _} = OpenApiSpex.cast_value(document, schema)
+      assert undocumented(document, schema) == [], "#{name} has fields the document omits"
+    end
+  end
+
+  # A cast rejects missing and mistyped fields but accepts extra ones.
+  defp undocumented(%{} = value, %{type: :object, properties: properties}) do
+    documented = Map.new(properties, fn {name, schema} -> {Atom.to_string(name), schema} end)
+
+    Enum.flat_map(value, fn {name, field} ->
+      case documented do
+        %{^name => schema} -> undocumented(field, schema)
+        _ -> [name]
+      end
+    end)
+  end
+
+  defp undocumented(values, %{type: :array, items: schema}), do: Enum.flat_map(values, &undocumented(&1, schema))
+  defp undocumented(_value, _schema), do: []
+end

@@ -118,6 +118,17 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCache do
   end
 
   @doc """
+  Whether an upstream gateway authenticates users on this deployment.
+
+  In this mode a bearer token on a request belongs to the gateway, so
+  ServiceRadar's own access tokens are not accepted.
+  """
+  @spec passive_proxy?() :: boolean()
+  def passive_proxy? do
+    match?({:ok, %{is_enabled: true, mode: :passive_proxy}}, get_config())
+  end
+
+  @doc """
   Alias for get_config/0 for consistency with other code.
   """
   def get_settings do

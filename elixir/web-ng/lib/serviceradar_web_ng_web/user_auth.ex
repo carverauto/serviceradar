@@ -18,6 +18,7 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Homepage
   alias ServiceRadarWebNG.OAuth.IdP
+  alias ServiceRadarWebNGWeb.Auth.ConfigCache
   alias ServiceRadarWebNGWeb.Plugs.ApiAuth
   alias ServiceRadarWebNGWeb.Plugs.RejectDocsSearchToken
   alias ServiceRadarWebNGWeb.Plugs.RejectRumSessionSummaryToken
@@ -443,7 +444,7 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
         # In passive_proxy mode, an upstream gateway may inject an Authorization
         # header containing a non-Guardian JWT. Avoid treating that as a
         # ServiceRadar bearer token.
-        if passive_proxy_mode?() do
+        if ConfigCache.passive_proxy?() do
           authenticate_from_session(conn)
         else
           authenticate_from_bearer_or_session(conn)
@@ -468,15 +469,6 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
 
       :error ->
         authenticate_from_session(conn)
-    end
-  end
-
-  defp passive_proxy_mode? do
-    alias ServiceRadarWebNGWeb.Auth.ConfigCache
-
-    case ConfigCache.get_settings() do
-      {:ok, %{is_enabled: true, mode: :passive_proxy}} -> true
-      _ -> false
     end
   end
 
