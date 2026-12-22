@@ -55,14 +55,28 @@ defmodule ServiceRadar.Inventory.ExposureSnapshotPublisherWorker do
             :ok
 
           [[true]] ->
-            with :ok <- adopt_orphans() do
-              drain(session, id, 0)
+            try do
+              with :ok <- adopt_orphans() do
+                drain(session, id, 0)
+              end
+            after
+              release_session_lock(session)
             end
         end
       end)
     else
       :ok
     end
+  end
+
+  # Release re-entrant session advisory locks on PostgreSQL before DirectSession
+  # closes the socket so a subsequent publisher pass cannot race against
+  # server-side backend teardown.
+  defp release_session_lock(session) do
+    Postgrex.query(session, "SELECT pg_advisory_unlock_all()", [])
+    :ok
+  catch
+    :exit, _ -> :ok
   end
 
   defp adopt_orphans do

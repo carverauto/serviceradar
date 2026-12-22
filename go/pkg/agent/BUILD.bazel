@@ -48,6 +48,36 @@ go_test(
     ],
 )
 
+# Real TinyGo-compiled axis-camera 0.2.0 Wasm module running inside the agent's
+# Wazero host runtime across 1,024 synthetic VAPIX cameras (get_target_page +
+# http_request_batch + emit_inventory_batch + Digest auth + MQTT reconciliation)
+# and verifying backward-compatible fallback when batch capabilities are absent.
+go_test(
+    name = "axis_camera_fleet_scale_test",
+    size = "medium",
+    srcs = [
+        "plugin_runtime_axis_fleet_test.go",
+        "plugin_runtime_race_off_test.go",
+        "plugin_runtime_race_on_test.go",
+    ],
+    args = [
+        "-test.run=^TestAxisCameraWasm",
+        "-test.v",
+    ],
+    data = [
+        "//build/wasm_plugins:axis_camera_wasm",
+    ],
+    embed = [":agent"],
+    exec_properties = {"test.network": "off"},
+    gotags = ["axis_fleet_scale"],
+    deps = [
+        "//go/pkg/logger",
+        "@com_github_stretchr_testify//assert",
+        "@com_github_stretchr_testify//require",
+        "@io_bazel_rules_go//go/runfiles",
+    ],
+)
+
 # Only the owning recording_rtsp_tests target invokes this package test binary,
 # supplying newly generated H264. Embedding the real library reaches its private
 # RTSP receiver without adding a production API solely for fixture capture.

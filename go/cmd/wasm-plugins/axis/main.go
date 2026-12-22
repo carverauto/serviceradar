@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
-	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -28,6 +27,27 @@ type Config struct {
 	// credential materializer (params_template). It takes precedence over the
 	// legacy string Timeout when set. See config_envelope.go normalizeTimeout.
 	TimeoutMS int `json:"timeout_ms"`
+
+	// EventMode selects camera event collection: pull_websocket (default),
+	// mqtt_push, or disabled.
+	EventMode string `json:"event_mode"`
+
+	// Opt-in declarative VAPIX MQTT client provisioning (only active when
+	// EventMode == "mqtt_push").
+	ManageCameraMQTTConfig bool   `json:"manage_camera_mqtt_config"`
+	MQTTBrokerHost         string `json:"mqtt_broker_host"`
+	MQTTBrokerPort         int    `json:"mqtt_broker_port"`
+	MQTTUseTLS             *bool  `json:"mqtt_use_tls"`
+	MQTTUsername           string `json:"mqtt_username"`
+	MQTTPassword           string `json:"mqtt_password"`
+	MQTTPasswordSecretRef  string `json:"mqtt_password_secret_ref"`
+	MQTTSiteID             string `json:"mqtt_site_id"`
+	MQTTQoS                int    `json:"mqtt_qos"`
+	MQTTValidateServerCert *bool  `json:"mqtt_validate_server_cert"`
+
+	// Fleet batching controls (bounded by host runtime limits).
+	BatchSize            int `json:"batch_size"`
+	HTTPBatchConcurrency int `json:"http_batch_concurrency"`
 }
 
 type EndpointResult struct {
@@ -59,6 +79,7 @@ type CameraDescriptor struct {
 	CameraID           string                 `json:"camera_id"`
 	DisplayName        string                 `json:"display_name,omitempty"`
 	SourceURL          string                 `json:"source_url,omitempty"`
+	SourceOrigin       string                 `json:"source_origin,omitempty"`
 	StreamProfiles     []CameraStreamProfile  `json:"stream_profiles,omitempty"`
 	Metadata           map[string]interface{} `json:"metadata,omitempty"`
 	AvailabilityStatus string                 `json:"availability_status,omitempty"`
@@ -154,15 +175,8 @@ func run_check() {
 			sdk.Log.Warn("unreadable " + sdk.CameraStreamAddressesConfigKey + "; omitting stream addresses")
 		}
 
-		if len(batch.Targets) == 0 {
-			return sdk.Unknown("configuration error: host is required"), nil
-		}
-
 		ctx := context.Background()
-		if len(batch.Targets) == 1 {
-			return runSingleCameraCheck(ctx, cfg, omitAddresses)
-		}
-		return runMultiCameraCheck(ctx, cfg, batch.Targets, omitAddresses)
+		return runFleetOrSingleCheck(ctx, raw, cfg, batch, omitAddresses)
 	})
 }
 
@@ -172,6 +186,7 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 		return ResultDetails{}, nil, nil, sdk.StatusUnknown, err
 	}
 	scheme, _ := cfg.NormalizedScheme()
+	eventMode := effectiveEventMode(cfg)
 
 	details := ResultDetails{
 		CameraHost: cfg.Host,
@@ -186,6 +201,7 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 			"base_url":           client.BaseURL(),
 			"discover_streams":   cfg.DiscoverStreams,
 			"collect_events":     cfg.CollectEvents,
+			"event_mode":         eventMode,
 			"auth_configured":    client.HasCredentials(),
 			"collection_timeout": client.Timeout().String(),
 		},
@@ -216,22 +232,59 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 		details.Endpoints = append(details.Endpoints, streamRes...)
 		details.Streams = streams
 	}
-	if cfg.CollectEvents && ctx.Err() == nil {
-		wsPath := axisEventsWSPath(cfg.EventSources)
-		authHeader := client.BuildWebSocketAuthHeader(ctx, wsPath)
-		events, eventRes :=
-			collectAxisEvents(
-				ctx,
-				scheme,
-				axisHTTPBaseHost(cfg),
-				authHeader,
-				cfg.EventSources,
-				cfg.EventTopicFilters,
-				client.Timeout(),
-				cfg.InsecureSkipVerify,
-			)
-		details.Endpoints = append(details.Endpoints, eventRes)
-		resultEvents = append(resultEvents, events...)
+
+	var mqttStatus axisMQTTStatus
+	switch eventMode {
+	case axisEventModePullWebSocket:
+		if cfg.CollectEvents && ctx.Err() == nil {
+			wsPath := axisEventsWSPath(cfg.EventSources)
+			authHeader := client.BuildWebSocketAuthHeader(ctx, wsPath)
+			events, eventRes :=
+				collectAxisEvents(
+					ctx,
+					scheme,
+					axisHTTPBaseHost(cfg),
+					authHeader,
+					cfg.EventSources,
+					cfg.EventTopicFilters,
+					client.Timeout(),
+					cfg.InsecureSkipVerify,
+				)
+			details.Endpoints = append(details.Endpoints, eventRes)
+			resultEvents = append(resultEvents, events...)
+		}
+	case axisEventModeMQTTPush:
+		if ctx.Err() == nil && len(details.DeviceInfo) > 0 {
+			camID := firstNonEmpty(details.DeviceInfo, "S.Nbr", "SerialNumber", "Serial")
+			if camID == "" {
+				camID = strings.TrimSpace(cfg.Host)
+			}
+			var mqttEndpoints []EndpointResult
+			mqttStatus, mqttEndpoints = reconcileAxisMQTTSingle(ctx, client, cfg, camID)
+			details.Endpoints = append(details.Endpoints, mqttEndpoints...)
+			if mqttStatus.State != "" {
+				details.Metadata["mqtt_client_state"] = mqttStatus.State
+			}
+			if mqttStatus.ConnectionStatus != "" {
+				details.Metadata["mqtt_connection_status"] = mqttStatus.ConnectionStatus
+			}
+			if mqttStatus.Unsupported {
+				details.Metadata["mqtt_api_supported"] = false
+			} else if mqttStatus.Supported {
+				details.Metadata["mqtt_api_supported"] = true
+			}
+			if mqttStatus.Reconciled || mqttStatus.EventReconciled {
+				details.Metadata["mqtt_reconciled"] = true
+			}
+			if mqttStatus.Warning != "" {
+				details.Metadata["mqtt_warning"] = sanitizeAxisSecretText(mqttStatus.Warning, cfg.Password, cfg.MQTTPassword)
+			}
+			if mqttStatus.Error != "" {
+				details.Metadata["mqtt_error"] = sanitizeAxisSecretText(mqttStatus.Error, cfg.Password, cfg.MQTTPassword)
+			}
+		}
+	case axisEventModeDisabled:
+		// Intentionally suppress event collection.
 	}
 
 	if client.UsedDigestAuth() {
@@ -240,11 +293,13 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 
 	details.Enrichment = buildEnrichment(details)
 	details.CameraDescriptors = buildCameraDescriptors(details)
+	attachMQTTDescriptorMetadata(details.CameraDescriptors, eventMode, mqttStatus)
 	healthMetrics := buildHealthMetrics(details, len(resultEvents))
+	addMQTTHealthMetrics(healthMetrics, eventMode, mqttStatus)
 	details.Health = healthMetricSnapshot(healthMetrics)
 	status := deriveStatus(details, healthMetrics)
 	if status == sdk.StatusCritical {
-		details.CollectionError = firstCollectionError(details.Endpoints)
+		details.CollectionError = sanitizeAxisSecretText(firstCollectionError(details.Endpoints), cfg.Password, cfg.MQTTPassword)
 		if details.CollectionError == "" {
 			details.CollectionError = axisDeviceInfoUnavailable
 		}
@@ -286,9 +341,8 @@ func runSingleCameraCheck(ctx context.Context, cfg Config, omitAddresses bool) (
 	return result, nil
 }
 
-// axisFleetRunBudget bounds one multi-camera run. The plugin cannot read the
-// assignment deadline, so the budget fits inside the agent's default 10s run
-// timeout and leaves time to submit what was collected.
+// Sequential polling and batched WebSocket collection use this budget to
+// leave time for submission within the agent's default 10s run timeout.
 const axisFleetRunBudget = 8 * time.Second
 
 const axisFleetBudgetExhausted = "fleet run budget exhausted before this camera was polled"
@@ -340,130 +394,6 @@ func (c axisDeadlineContext) Err() error {
 		return context.DeadlineExceeded
 	}
 	return c.Context.Err()
-}
-
-func runMultiCameraCheck(ctx context.Context, baseCfg Config, targets []axisTarget, omitAddresses bool) (*sdk.Result, error) {
-	scheme, err := baseCfg.NormalizedScheme()
-	if err != nil {
-		return sdk.Unknown("configuration error: " + err.Error()), nil
-	}
-
-	// The SDK allocates the full response buffer on every request, including
-	// auth probes. Bound VAPIX metadata reads within this Wasm instance.
-	previousLimit := sdk.HTTP.MaxResponseBytes
-	sdk.HTTP.MaxResponseBytes = 512 * 1024
-	defer func() { sdk.HTTP.MaxResponseBytes = previousLimit }()
-
-	fleetDetails := ResultDetails{
-		Streams:           make([]StreamInfo, 0, len(targets)),
-		CameraDescriptors: make([]CameraDescriptor, 0, len(targets)),
-		StreamAuthMode: normalizeStreamAuthMode(
-			baseCfg.StreamAuthMode,
-			baseCfg.PasswordSecretRef,
-		),
-		CredentialRefID: strings.TrimSpace(baseCfg.PasswordSecretRef),
-		Metadata: map[string]interface{}{
-			"plugin":           "axis-camera",
-			"multi_camera":     true,
-			"camera_count":     len(targets),
-			"discover_streams": baseCfg.DiscoverStreams,
-			"collect_events":   baseCfg.CollectEvents,
-			"auth_configured":  baseCfg.Username != "" || baseCfg.Password != "",
-		},
-	}
-
-	var okCount, warnCount int
-	var firstErr string
-	noteFailure := func(host, msg string) {
-		if firstErr == "" && msg != "" {
-			firstErr = host + ": " + msg
-		}
-	}
-	budget := newAxisFleetBudget()
-
-	for i, target := range targets {
-		// Reclaim the previous camera's buffers before polling the next.
-		if i > 0 {
-			runtime.GC()
-		}
-		targetCfg := baseCfg
-		targetCfg.Host = target.Host
-
-		camCtx, camCfg, ok := budget.cameraWindow(ctx, targetCfg, len(targets)-i)
-		if !ok {
-			noteFailure(target.Host, axisFleetBudgetExhausted)
-			continue
-		}
-		camDetails, camEvents, camMetrics, camStatus, camErr := collectSingleCamera(camCtx, camCfg)
-		if camErr != nil {
-			noteFailure(target.Host, camErr.Error())
-			continue
-		}
-
-		switch camStatus {
-		case sdk.StatusOK:
-			okCount++
-		case sdk.StatusWarning:
-			warnCount++
-		default:
-			noteFailure(target.Host, camDetails.CollectionError)
-		}
-
-		if camStatus == sdk.StatusOK || camStatus == sdk.StatusWarning {
-			availability := "available"
-			if camStatus == sdk.StatusWarning {
-				availability = "degraded"
-			}
-			for _, descriptor := range camDetails.CameraDescriptors {
-				descriptor.AvailabilityStatus = availability
-				fleetDetails.CameraDescriptors = append(fleetDetails.CameraDescriptors, descriptor)
-			}
-			fleetDetails.Streams = append(fleetDetails.Streams, camDetails.Streams...)
-		}
-
-		emitAxisTelemetry(camEvents, target.Host)
-		emitAxisMetricTelemetry(target.Host, camMetrics)
-	}
-
-	// Each readable target contributes one descriptor. A partial fleet cannot declare omissions.
-	fleetDetails.InventoryComplete = len(fleetDetails.CameraDescriptors) == len(targets)
-
-	var fleetStatus sdk.Status
-	switch {
-	case okCount == len(targets):
-		fleetStatus = sdk.StatusOK
-	case okCount+warnCount == 0:
-		fleetStatus = sdk.StatusCritical
-		fleetDetails.CollectionError = firstErr
-	default:
-		fleetStatus = sdk.StatusWarning
-	}
-
-	summary := fmt.Sprintf(
-		"AXIS fleet: %d/%d cameras ok, %d streams",
-		okCount,
-		len(targets),
-		len(fleetDetails.Streams),
-	)
-	if fleetStatus == sdk.StatusCritical && fleetDetails.CollectionError != "" {
-		summary += " (" + fleetDetails.CollectionError + ")"
-	}
-
-	if omitAddresses {
-		omitAxisStreamAddresses(&fleetDetails)
-	}
-
-	detailsJSON, err := json.Marshal(fleetDetails)
-	if err != nil {
-		return nil, fmt.Errorf("marshal details: %w", err)
-	}
-
-	return sdk.NewResult().
-		WithStatus(fleetStatus).
-		WithSummary(summary).
-		WithDetails(string(detailsJSON)).
-		WithLabel("camera_scheme", scheme).
-		WithLabel("camera_count", strconv.Itoa(len(targets))), nil
 }
 
 //export stream_camera

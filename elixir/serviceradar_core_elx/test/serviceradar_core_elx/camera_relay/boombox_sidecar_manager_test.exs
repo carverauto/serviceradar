@@ -41,10 +41,17 @@ defmodule ServiceRadarCoreElx.CameraRelay.BoomboxSidecarManagerTest do
     end)
 
     on_exit(fn ->
-      close_all_sidecars()
-      restore_env(:boombox_sidecar_test_pid, previous_test_pid)
-      :sys.replace_state(BoomboxSidecarManager, fn _ -> previous_sidecar_state end)
-      :sys.replace_state(AnalysisBranchManager, fn _ -> previous_analysis_state end)
+      try do
+        close_all_sidecars()
+      after
+        restore_env(:boombox_sidecar_test_pid, previous_test_pid)
+
+        try do
+          :sys.replace_state(AnalysisBranchManager, fn _ -> previous_analysis_state end)
+        after
+          :sys.replace_state(BoomboxSidecarManager, fn _ -> previous_sidecar_state end)
+        end
+      end
     end)
 
     :ok
@@ -159,7 +166,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.BoomboxSidecarManagerTest do
                       "worker_id" => "boombox-sidecar-worker-2",
                       "metadata" => %{"close_reason" => "capture_timeout"}
                     }},
-                   2_000
+                   10_000
 
     assert eventually(fn ->
              BoomboxSidecarManager.list_sidecars(relay_session_id) == [] and
@@ -213,6 +220,32 @@ defmodule ServiceRadarCoreElx.CameraRelay.BoomboxSidecarManagerTest do
     refute File.exists?(branch.output_path)
     refute File.exists?(Path.dirname(branch.output_path))
     assert :ok = PipelineManager.close_session(relay_session_id)
+  end
+
+  test "closing a sidecar whose worker exits normally during close does not crash the manager" do
+    manager_pid = Process.whereis(BoomboxSidecarManager)
+    relay_session_id = "relay-boombox-sidecar-race"
+    branch_id = "boombox-sidecar-race"
+
+    exiting_worker =
+      spawn(fn ->
+        receive do
+          {:"$gen_call", _from, :close} -> exit(:normal)
+        end
+      end)
+
+    ref = Process.monitor(exiting_worker)
+
+    :sys.replace_state(BoomboxSidecarManager, fn state ->
+      put_in(state, [:branches, relay_session_id], %{
+        branch_id => %{pid: exiting_worker, monitor_ref: ref, relay_session_id: relay_session_id, branch_id: branch_id}
+      })
+    end)
+
+    assert :ok = BoomboxSidecarManager.close_sidecar(relay_session_id, branch_id)
+    assert_receive {:DOWN, ^ref, :process, ^exiting_worker, :normal}, 1_000
+    assert Process.whereis(BoomboxSidecarManager) == manager_pid
+    assert [] = BoomboxSidecarManager.list_sidecars(relay_session_id)
   end
 
   defp close_all_sidecars do

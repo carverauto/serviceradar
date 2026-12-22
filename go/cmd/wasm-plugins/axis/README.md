@@ -2,17 +2,14 @@
 
 ServiceRadar TinyGo/WASM plugin for AXIS cameras running AXIS OS 10, 11, 12 or legacy firmware.
 
-## Current Scope
-- VAPIX prefers SHA-256 Digest over MD5 Digest. It accepts challenges that offer `qop="auth"` or omit `qop`, skips challenges that offer only `auth-int`, and falls back to Basic if no supported Digest challenge remains.
+## Current Scope (v0.2.0)
+- [Fleet polling and streaming inventory](#config) with batched VAPIX requests
+- VAPIX prefers SHA-256 Digest over MD5 Digest (including batched 401 challenge/response retries per page). It accepts challenges that offer `qop="auth"` or omit `qop`, skips challenges that offer only `auth-int`, and falls back to Basic if no supported Digest challenge remains.
 - Basic device identity polling via JSON-RPC `POST /axis-cgi/basicdeviceinfo.cgi` (`getAllProperties` with `getAllUnrestrictedProperties` fallback), enriched with `param.cgi` (`MACAddress`, `Soc`, `Architecture`) and legacy `GET` fallback
 - API discovery probe via `POST /axis-cgi/apidiscovery.cgi` (`getApiList`) with legacy `GET` fallback
 - Stream endpoint discovery via `POST /axis-cgi/streamprofile.cgi` (`list`) with `param.cgi` / legacy `streamprofile.cgi?list` fallbacks and default H.264 RTSP profile synthesis when no custom stream profiles are configured
-- Optional AXIS websocket event collection (`/vapix/ws-data-stream`) mapped to OCSF events
-  - Authenticates via Digest or Basic `Authorization` headers (never URL userinfo) and honors `insecure_skip_verify`
-  - Skips `events:configure` acknowledgments and maps `events:notify` frames with topic, timestamp, and source metadata
-  - Supports comma/newline topic filters through `event_topic_filters`
-- Emits `serviceradar.plugin_result.v1` summary/details plus canonical
-  `serviceradar.metric.v1` telemetry for AXIS health metrics
+- [Event collection](../../../../docs/docs/wasm-plugins.md#axis-camera-fleets) via WebSocket or native MQTT. WebSocket requests to `/vapix/ws-data-stream` use Digest or Basic `Authorization` headers (never URL userinfo) and honor `insecure_skip_verify` and `event_topic_filters`.
+- Emits compact `serviceradar.plugin_result.v1` summaries, streamed `serviceradar.camera_descriptor.v1` batches (`emit_inventory_batch` with non-secret `source_origin`), and canonical `serviceradar.metric.v1` telemetry for AXIS health metrics
 - The [streaming package](plugin.stream.yaml) runs `stream_camera`. It checks device identity over VAPIX before relaying a single H.264 track over RTSP/TCP with interleaved RTP. RTSP negotiates authentication separately from HTTP.
 - Includes a narrow `goxis`-derived parser helper (`internal/axisref`) for key=value payload parsing
 
@@ -39,28 +36,41 @@ Each bundle contains the canonical import shape:
 
 ## Config
 
-For rule-based assignments, the agent supplies the credentials and camera
-targets in a `serviceradar.plugin_inputs.v1` envelope. One assignment can poll
-all cameras in `inputs[].items[]` that share the same credentials and settings.
-The plugin prefers the IP address and keeps the first item for each distinct
-host, ignoring case.
+Both bundles import all three fleet functions at load time. Keep agents that
+do not export them on `axis-camera` 0.1.x.
 
-With one target, `run_check` returns the single-camera result. With multiple
-targets, it polls cameras in input order, sharing an eight-second polling
-budget across the remaining cameras. Fleet polling limits each VAPIX response
-to 512 KiB. Cameras still waiting when the budget runs out are skipped.
+For rule-based assignments, the agent supplies credentials and inline or
+paginated targets in a `serviceradar.plugin_inputs.v1` envelope. The plugin
+prefers the IP address and keeps the first item for each distinct host,
+ignoring case. One target returns a single-camera result.
 
-Only cameras reporting `OK` or `WARNING` contribute to the fleet's
-`details.camera_descriptors` and `details.streams`. Each descriptor carries
-its own `availability_status` (`available` for `OK`, `degraded` for `WARNING`).
-Health metrics and events carry `camera_host` so you can identify the camera.
-The fleet is `OK` when every camera is OK, `CRITICAL` when none report OK or
-WARNING, and `WARNING` otherwise. The summary counts only OK cameras as
-successful.
+For multiple targets, each capability has its own fallback:
 
-The following example shows inventory settings for a camera behind a proxy.
-A port in `host` takes precedence over `http_port` for VAPIX requests and
-WebSocket events. RTSP ignores that port and uses `rtsp_port` independently.
+- `get_target_page` reads up to `batch_size` targets per page. Without that
+  grant the plugin can use inline items. A nonempty paginated assignment
+  without page access returns a configuration error.
+- `http_request_batch` runs concurrent VAPIX requests per page, including
+  Digest retries. If the first page cannot use the batch capability, the
+  plugin polls sequentially with an eight-second budget.
+- `emit_inventory_batch` streams descriptors in chunks and leaves counts in
+  `details.metadata.streamed_descriptors` and `streamed_batches`. Without
+  that grant the plugin embeds descriptors in `details.camera_descriptors`.
+  Check `details.metadata.inventory_truncated` for incomplete embedded inventory.
+
+See the [configuration schema](config.schema.json) for page size and
+`http_batch_concurrency` limits and defaults.
+
+Only cameras reporting `OK` or `WARNING` contribute camera descriptors. Each
+descriptor carries its own `availability_status` (`available` for `OK`,
+`degraded` for `WARNING`). Health metrics and events carry `camera_host` so you
+can identify the camera. The fleet is `OK` when every camera is OK, `CRITICAL`
+when none report OK or WARNING, and `WARNING` otherwise. The summary counts only
+OK cameras as successful.
+
+The following example shows fleet settings using `mqtt_push` event mode with
+opt-in declarative VAPIX MQTT client provisioning. A port in `host` takes
+precedence over `http_port` for VAPIX requests and WebSocket events. RTSP
+ignores that port and uses `rtsp_port` independently.
 
 ```json
 {
@@ -69,18 +79,33 @@ WebSocket events. RTSP ignores that port and uses `rtsp_port` independently.
   "rtsp_port": 8554,
   "timeout_ms": 10000,
   "discover_streams": true,
-  "collect_events": true,
+  "event_mode": "mqtt_push",
+  "manage_camera_mqtt_config": true,
+  "mqtt_broker_host": "nats-leaf.site-alpha.example",
+  "mqtt_broker_port": 8883,
+  "mqtt_use_tls": true,
+  "mqtt_username": "axis-site-alpha",
+  "mqtt_password_secret_ref": "credentialref:network-credential-secret:00000000-0000-4000-8000-000000000001",
+  "mqtt_site_id": "site-alpha",
+  "mqtt_qos": 0,
   "event_topic_filters": "tns1:VideoSource/Motion\ntns1:Device/IO/VirtualInput",
-  "event_sources": "events"
+  "batch_size": 100,
+  "http_batch_concurrency": 32
 }
 ```
+
+`mqtt_password_secret_ref` is a `secretRef` field: select the broker password
+from the reusable credential inventory in the plugin settings form, which
+stores a `credentialref:network-credential-secret:<id>` reference. The value
+above is a synthetic placeholder in that format.
 
 For a `CRITICAL` inventory result, check the summary or `details.collection_error`
 for the first endpoint failure or a missing device identity. A 405 from the
 optional `streamstatus.cgi` probe does not count as a failed endpoint.
 
-The plugin sets `details.inventory_complete` to `true` only when every
-configured camera returns a descriptor with OK or warning status. See
+For embedded inventory, the plugin sets `details.inventory_complete` to `true`
+only when every configured camera returns a descriptor with OK or warning
+status. See
 [Missing and removed cameras](../../../../docs/docs/vantage.md#missing-and-removed-cameras).
 
 ## Stream Source Resolution
@@ -102,7 +127,8 @@ configured credentials the address has no userinfo. An unknown profile is
 timeout is `connect_timeout`, and any other transport failure is
 `connect_failed`. The failure detail never carries the address or a credential.
 
-Inventory runs report stream addresses unless the assignment config carries
+Streamed descriptors always omit media paths and credentials. Embedded
+inventory reports stream addresses unless the assignment config carries
 `"_serviceradar_camera_stream_addresses": "omit"`, which Core sets once it
 opens streams through the resolver. With it, every stream and profile reports
 `source_origin` (for example `rtsp://192.0.2.20`) and no media path,

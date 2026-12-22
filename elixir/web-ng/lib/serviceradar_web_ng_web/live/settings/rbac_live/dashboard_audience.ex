@@ -168,6 +168,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RbacLive.DashboardAudience do
         row_token: row_token,
         name: target_name(source, target),
         public?: target.visibility == :public,
+        private?: target.visibility == :private,
         access: grant && grant.access
       }
 
