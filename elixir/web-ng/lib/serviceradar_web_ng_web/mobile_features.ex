@@ -4,7 +4,7 @@ defmodule ServiceRadarWebNGWeb.MobileFeatures do
 
   An unavailable feature has one reason code:
 
-    * `permission_required` -- the user lacks the permission. The apps hide it.
+    * `permission_required` -- the user has no access to it. The apps hide it.
     * `starrocks_required`, `webrtc_disabled` -- the user may use it, but this
       installation does not provide it. The apps say why.
 
@@ -28,20 +28,28 @@ defmodule ServiceRadarWebNGWeb.MobileFeatures do
     observability.alerts.view
   )
 
-  @camera_permissions ~w(devices.cameras.view devices.cameras.recordings.view)
+  @typedoc """
+  What the permissions of the scope alone do not tell:
 
-  @spec list(Scope.t()) :: [feature()]
-  def list(scope) do
-    devices? = RBAC.can?(scope, "devices.view")
+    * `package_dashboard?` -- whether the user can read a package dashboard, which
+      ownership, public visibility or a grant can give. Called only for a user
+      without `analytics.view`.
+    * `view_cameras?`, `view_recordings?` -- whether the user may see any camera live,
+      or any camera's recordings. A device group grant can give either.
+  """
+  @type access :: %{package_dashboard?: (-> boolean()), view_cameras?: boolean(), view_recordings?: boolean()}
 
+  @doc "The features for `scope`."
+  @spec list(Scope.t(), access()) :: [feature()]
+  def list(scope, %{view_cameras?: view_cameras?, view_recordings?: view_recordings?} = access) do
     [
-      feature("dashboards", RBAC.can?(scope, "analytics.view")),
-      feature("devices", devices?),
+      feature("dashboards", RBAC.can?(scope, "analytics.view") or access.package_dashboard?.()),
+      feature("devices", RBAC.can?(scope, "devices.view")),
       feature("observability", RBAC.can_any?(scope, @observability_permissions)),
       feature("flows", RBAC.can?(scope, "observability.netflow.view"), flows_unavailable()),
-      feature("cameras", devices? and RBAC.can_any?(scope, @camera_permissions)),
+      feature("cameras", view_cameras? or view_recordings?),
       # Separate from `cameras`: without WebRTC the apps still show stills and recordings.
-      feature("camera_live_view", devices? and RBAC.can?(scope, "devices.cameras.view"), live_view_unavailable())
+      feature("camera_live_view", view_cameras?, live_view_unavailable())
     ]
   end
 

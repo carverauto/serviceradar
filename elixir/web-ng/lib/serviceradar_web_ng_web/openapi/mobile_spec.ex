@@ -50,7 +50,10 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileSpec do
       description: "Tells a mobile app whether it can sign in here and where. Needs no authentication.",
       tags: [@tag_name],
       security: [],
-      responses: %{200 => json_response("Discovery document", "MobileDiscovery")}
+      responses: %{
+        200 => json_response("Discovery document", "MobileDiscovery"),
+        503 => json_response("The sign-in settings could not be read. Try again.", "MobileError")
+      }
     }
   end
 
@@ -106,7 +109,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileSpec do
             available: %Schema{type: :boolean},
             reason:
               reason(
-                "`permission_required` when the user lacks the permission. `starrocks_required` or " <>
+                "`permission_required` when the user has no access to it. `starrocks_required` or " <>
                   "`webrtc_disabled` when the user is allowed but the installation does not provide the feature."
               )
           })

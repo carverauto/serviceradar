@@ -8,6 +8,7 @@ load("@aspect_bazel_lib//lib:write_source_files.bzl", "write_source_files")
 #     bazel run --config=remote //contracts/mobile:update_fixtures
 _FIXTURES = [
     "bootstrap.json",
+    "bootstrap_no_home_dashboard.json",
     "discovery.json",
     "discovery_unavailable.json",
 ]

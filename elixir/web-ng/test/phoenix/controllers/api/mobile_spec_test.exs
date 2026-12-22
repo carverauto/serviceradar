@@ -22,7 +22,8 @@ defmodule ServiceRadarWebNGWeb.Api.MobileSpecTest do
     for {name, schema} <- [
           {"discovery.json", "MobileDiscovery"},
           {"discovery_unavailable.json", "MobileDiscovery"},
-          {"bootstrap.json", "MobileBootstrap"}
+          {"bootstrap.json", "MobileBootstrap"},
+          {"bootstrap_no_home_dashboard.json", "MobileBootstrap"}
         ] do
       document = name |> MobileContract.document() |> Jason.encode!() |> Jason.decode!()
       schema = Map.fetch!(MobileSpec.schemas(), schema)

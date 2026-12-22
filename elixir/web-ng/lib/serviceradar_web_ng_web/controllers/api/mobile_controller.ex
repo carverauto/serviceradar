@@ -7,10 +7,12 @@ defmodule ServiceRadarWebNGWeb.Api.MobileController do
   use ServiceRadarWebNGWeb, :controller
 
   alias ServiceRadar.Identity.RBAC.Catalog
+  alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Homepage
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Api.MobileJSON
   alias ServiceRadarWebNGWeb.Auth.ConfigCache
+  alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.MobileFeatures
 
   @doc """
@@ -20,11 +22,13 @@ defmodule ServiceRadarWebNGWeb.Api.MobileController do
   software version, no users and no inventory.
   """
   def discovery(conn, _params) do
-    # Behind an authenticating gateway the browser gets through, but the app's
-    # API calls do not.
-    unavailable_reason = if ConfigCache.passive_proxy?(), do: "passive_proxy"
-
-    json(conn, MobileJSON.discovery(unavailable_reason))
+    case ConfigCache.fetch_passive_proxy() do
+      # Behind an authenticating gateway the browser gets through, but the app's
+      # API calls do not.
+      {:ok, true} -> json(conn, MobileJSON.discovery("passive_proxy"))
+      {:ok, false} -> json(conn, MobileJSON.discovery(nil))
+      {:error, _reason} -> settings_unavailable(conn)
+    end
   end
 
   @doc "GET /api/mobile/v1/bootstrap"
@@ -36,10 +40,25 @@ defmodule ServiceRadarWebNGWeb.Api.MobileController do
       MobileJSON.bootstrap(%{
         user: scope.user,
         permissions: permissions(scope),
-        features: MobileFeatures.list(scope),
+        features: MobileFeatures.list(scope, access(scope)),
         home_dashboard: Homepage.resolve(scope).dashboard
       })
     )
+  end
+
+  defp settings_unavailable(conn) do
+    conn
+    |> put_resp_header("retry-after", "5")
+    |> put_status(:service_unavailable)
+    |> json(%{error: "temporarily_unavailable", message: "Try again shortly"})
+  end
+
+  defp access(scope) do
+    %{
+      package_dashboard?: fn -> Dashboards.any_viewable_instance?(scope: scope) end,
+      view_cameras?: CameraAccess.can_view?(scope),
+      view_recordings?: CameraAccess.can_view_recordings?(scope)
+    }
   end
 
   # A role profile may store an old alias of a key. The apps know only the

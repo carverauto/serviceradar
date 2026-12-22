@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.MobileDiscoveryTest do
   use ExUnit.Case, async: false
 
   import Phoenix.ConnTest
+  import Plug.Conn, only: [get_resp_header: 2]
 
   alias ServiceRadarWebNGWeb.Auth.ConfigCache
   alias ServiceRadarWebNGWeb.Router
@@ -43,13 +44,24 @@ defmodule ServiceRadarWebNGWeb.MobileDiscoveryTest do
     assert document["sign_in"] == %{"available" => false, "reason" => "passive_proxy"}
   end
 
-  defp discover(settings) do
+  test "settings that cannot be read give a retryable error, not an answer" do
+    conn = request({:error, :synthetic_outage})
+
+    assert %{"error" => "temporarily_unavailable"} = body = json_response(conn, 503)
+    refute Map.has_key?(body, "sign_in")
+    assert [_seconds] = get_resp_header(conn, "retry-after")
+    # Requests with a bearer token are still handled as on a normal installation.
+    refute ConfigCache.passive_proxy?()
+  end
+
+  defp discover(settings), do: settings |> request() |> json_response(200)
+
+  defp request(settings) do
     Application.put_env(:serviceradar_web_ng, :auth_settings_loader, fn -> settings end)
     ConfigCache.invalidate()
 
     :get
     |> build_conn("/.well-known/serviceradar/mobile")
     |> Router.call(Router.init([]))
-    |> json_response(200)
   end
 end

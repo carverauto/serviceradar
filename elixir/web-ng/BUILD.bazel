@@ -80,6 +80,7 @@ component_browser_fixture(
     name = "mobile_contract",
     outs = [
         "generated_mobile_contract/bootstrap.json",
+        "generated_mobile_contract/bootstrap_no_home_dashboard.json",
         "generated_mobile_contract/discovery.json",
         "generated_mobile_contract/discovery_unavailable.json",
     ],

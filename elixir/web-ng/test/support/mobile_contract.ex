@@ -22,6 +22,20 @@ defmodule ServiceRadarWebNGWeb.MobileContract do
   def document("discovery_unavailable.json"), do: MobileJSON.discovery("passive_proxy")
 
   def document("bootstrap.json") do
+    bootstrap(
+      {:authored,
+       %AuthoredDashboard{
+         id: "00000000-0000-4000-8000-000000000002",
+         title: "SITE01 overview",
+         slug: "site01-overview"
+       }}
+    )
+  end
+
+  # The user's homepage is a page such as the overview, not a dashboard.
+  def document("bootstrap_no_home_dashboard.json"), do: bootstrap(nil)
+
+  defp bootstrap(home_dashboard) do
     user = %User{
       id: "00000000-0000-4000-8000-000000000001",
       email: Ash.CiString.new("operator@example.com"),
@@ -30,17 +44,14 @@ defmodule ServiceRadarWebNGWeb.MobileContract do
       timezone: "America/Chicago"
     }
 
+    scope = Scope.for_user(user, permissions: MapSet.new(@permissions))
+    access = %{package_dashboard?: fn -> false end, view_cameras?: false, view_recordings?: true}
+
     MobileJSON.bootstrap(%{
       user: user,
       permissions: @permissions,
-      features: MobileFeatures.list(Scope.for_user(user, permissions: MapSet.new(@permissions))),
-      home_dashboard:
-        {:authored,
-         %AuthoredDashboard{
-           id: "00000000-0000-4000-8000-000000000002",
-           title: "SITE01 overview",
-           slug: "site01-overview"
-         }}
+      features: MobileFeatures.list(scope, access),
+      home_dashboard: home_dashboard
     })
   end
 end
