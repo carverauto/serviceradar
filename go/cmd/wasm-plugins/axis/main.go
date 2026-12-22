@@ -922,6 +922,7 @@ func buildCameraDescriptors(details ResultDetails) []CameraDescriptor {
 				"source":                  stream.Source,
 			},
 		}
+		addAxisStreamSize(profile.Metadata, stream.URL)
 		if profile.ProfileName == "" {
 			profile.ProfileName = axisDefaultProfileID
 		}

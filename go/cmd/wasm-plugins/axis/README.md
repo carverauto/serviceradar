@@ -9,6 +9,7 @@ ServiceRadar TinyGo/WASM plugin for AXIS cameras running AXIS OS 10, 11, 12 or l
 - PTZ capability (`ptz`: `pan_tilt`, `zoom`, `presets`) from the `Properties.PTZ` and `PTZ.Support` parameters. A digital-only PTZ camera is reported as not PTZ; a camera whose answer does not say is reported without `ptz`.
 - API discovery probe via `POST /axis-cgi/apidiscovery.cgi` (`getApiList`) with legacy `GET` fallback
 - Stream endpoint discovery via `POST /axis-cgi/streamprofile.cgi` (`list`) with `param.cgi` / legacy `streamprofile.cgi?list` fallbacks and default H.264 RTSP profile synthesis when no custom stream profiles are configured
+- Each stream profile reports `width`, `height` and `bitrate` (bits per second: the MBR maximum or the ABR target) where the profile sets them
 - [Event collection](../../../../docs/docs/wasm-plugins.md#axis-camera-fleets) via WebSocket or native MQTT. WebSocket requests to `/vapix/ws-data-stream` use Digest or Basic `Authorization` headers (never URL userinfo) and honor `insecure_skip_verify` and `event_topic_filters`.
 - Emits compact `serviceradar.plugin_result.v1` summaries, streamed `serviceradar.camera_descriptor.v1` batches (`emit_inventory_batch` with non-secret `source_origin`), and canonical `serviceradar.metric.v1` telemetry for AXIS health metrics
 - The [streaming package](plugin.stream.yaml) runs `stream_camera`. It checks device identity over VAPIX before relaying a single H.264 track over RTSP/TCP with interleaved RTP. RTSP negotiates authentication separately from HTTP.
