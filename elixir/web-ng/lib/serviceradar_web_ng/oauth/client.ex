@@ -72,10 +72,13 @@ defmodule ServiceRadarWebNG.OAuth.Client do
 
   @doc "Whether this deployment currently serves the client."
   @spec enabled?(t()) :: boolean()
-  def enabled?(%__MODULE__{id: "serviceradar-mcp"}),
-    do: Application.get_env(:serviceradar_web_ng, :mcp_enabled, false) == true
+  def enabled?(%__MODULE__{id: "serviceradar-mcp"}), do: mcp_enabled?()
 
   def enabled?(%__MODULE__{id: "serviceradar-mobile"}), do: true
+
+  @doc "The deployment's MCP switch."
+  @spec mcp_enabled?() :: boolean()
+  def mcp_enabled?, do: Application.get_env(:serviceradar_web_ng, :mcp_enabled, false) == true
 
   @spec redirect_allowed?(t(), term()) :: boolean()
   def redirect_allowed?(%__MODULE__{redirect: :loopback}, uri), do: RedirectURI.allowed?(uri)

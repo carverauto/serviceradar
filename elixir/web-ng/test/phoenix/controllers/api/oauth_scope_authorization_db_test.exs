@@ -85,7 +85,8 @@ defmodule ServiceRadarWebNGWeb.Api.OAuthScopeAuthorizationDbTest do
 
     user = admin_user_fixture()
     {:ok, client} = Client.fetch("serviceradar-mcp")
-    {:ok, _grant} = Grants.open(user, client, %{"scope" => "mcp read"}, %{auth_method: :password})
+    grant_request = %{"scope" => "mcp read", "code_challenge" => Pkce.challenge_s256(String.duplicate("g", 64))}
+    {:ok, _grant} = Grants.open(user, client, grant_request, %{auth_method: :password})
 
     params = %{
       "client_id" => "serviceradar-mcp",

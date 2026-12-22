@@ -9,9 +9,7 @@ defmodule ServiceRadarWebNGWeb.FeatureFlags do
   end
 
   @spec mcp_enabled?() :: boolean()
-  def mcp_enabled? do
-    Application.get_env(:serviceradar_web_ng, :mcp_enabled, false) == true
-  end
+  defdelegate mcp_enabled?, to: ServiceRadarWebNG.OAuth.Client
 
   @spec mcp_client_credentials_enabled?() :: boolean()
   def mcp_client_credentials_enabled? do
