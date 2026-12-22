@@ -53,11 +53,8 @@ defmodule ServiceRadar.Analytics.StarRocks.Readers do
     end)
   end
 
-  # Keep this boundary logic aligned with rust/srql/src/parser/tokens.rs.
-  # Authorization and backend routing must inspect the same token stream as
-  # the compiler, including quoted values and bracketed lists with spaces. The
-  # compiler reads code points, so a quote and a combining mark after it are two
-  # characters here, not one grapheme.
+  # Match rust/srql/src/parser/tokens.rs by reading Unicode code points.
+  # A quote and a following combining mark must remain separate characters.
   defp tokenize_query(query) do
     {tokens, current, _quote, _depth, _escape} =
       query
