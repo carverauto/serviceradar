@@ -35,4 +35,27 @@ defmodule ServiceRadar.Plugins.AssignmentOwnerTest do
     assert AssignmentOwner.conflict?("policy-OLD", "policy-NEW")
     assert AssignmentOwner.conflict?("policy-OLD", @rule_a)
   end
+
+  test "a consolidated assignment is attributed to the rules in its rule_bindings" do
+    policy_id = AssignmentOwner.consolidated_policy_id("axis-camera", "camera_inventory")
+    assert policy_id == "network-credential-plugin:axis-camera:camera_inventory"
+
+    params = %{
+      "template" => %{
+        "rule_bindings" => %{
+          "00000000-0000-4000-8000-00000000000b" => %{},
+          "00000000-0000-4000-8000-00000000000a" => %{}
+        }
+      }
+    }
+
+    assert AssignmentOwner.binding_rule_ids(policy_id, params) == [
+             "00000000-0000-4000-8000-00000000000a",
+             "00000000-0000-4000-8000-00000000000b"
+           ]
+
+    assert AssignmentOwner.binding_rule_ids(@rule_a, params) == []
+    assert AssignmentOwner.binding_rule_ids(policy_id, %{"template" => %{}}) == []
+    assert AssignmentOwner.conflict?(policy_id, @rule_a)
+  end
 end

@@ -74,7 +74,7 @@ func (c *axisHTTPClient) BaseURL() string {
 }
 
 func (c *axisHTTPClient) Timeout() time.Duration {
-	if c == nil || c.base == nil {
+	if c == nil || c.base == nil || c.base.Timeout <= 0 {
 		return 10 * time.Second
 	}
 	return c.base.Timeout

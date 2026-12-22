@@ -196,9 +196,10 @@ func newBatchHTTPExecutor(cfg Config) *batchHTTPExecutor {
 	if timeoutMS <= 0 {
 		timeoutMS = 10000
 	}
+	_, concurrency := effectiveFleetBatchSettings(cfg)
 	return &batchHTTPExecutor{
 		baseCfg:     cfg,
-		concurrency: clampHTTPBatchConcurrency(cfg.HTTPBatchConcurrency),
+		concurrency: concurrency,
 		timeoutMS:   timeoutMS,
 		budget:      newAxisFleetBudget(),
 	}
@@ -213,15 +214,23 @@ func (b *batchHTTPExecutor) toWireRequest(client *axisHTTPClient, req sdk.HTTPRe
 	for k, v := range req.Headers {
 		headers[k] = v
 	}
-	if _, hasAuth := headers["Authorization"]; !hasAuth {
+	if _, hasAuth := headers["Authorization"]; !hasAuth && client != nil {
 		if auth := client.cachedAuthHeader(method, req.URL); auth != "" {
 			headers["Authorization"] = auth
 		}
 	}
 
 	timeoutMS := req.TimeoutMS
+	if timeoutMS <= 0 && client != nil {
+		timeoutMS = int(client.Timeout().Milliseconds())
+	}
 	if timeoutMS <= 0 {
 		timeoutMS = b.timeoutMS
+	}
+
+	insecureSkipVerify := b.baseCfg.InsecureSkipVerify
+	if client != nil {
+		insecureSkipVerify = client.insecureSkipVerify
 	}
 
 	wire := batchHTTPRequestItem{
@@ -229,7 +238,7 @@ func (b *batchHTTPExecutor) toWireRequest(client *axisHTTPClient, req sdk.HTTPRe
 		URL:                req.URL,
 		ResponseMode:       sdk.ResponseModeEnvelope,
 		TimeoutMS:          timeoutMS,
-		InsecureSkipVerify: b.baseCfg.InsecureSkipVerify,
+		InsecureSkipVerify: insecureSkipVerify,
 	}
 	if len(headers) > 0 {
 		wire.Headers = headers
@@ -330,6 +339,7 @@ func (b *batchHTTPExecutor) requestRounds(n int) int {
 type fleetCameraState struct {
 	target         axisTarget
 	cfg            Config
+	eventMode      string
 	client         *axisHTTPClient
 	details        ResultDetails
 	deviceInfo     map[string]string
@@ -381,37 +391,59 @@ func (c *fleetCameraState) cameraIDForMQTT() string {
 func (b *batchHTTPExecutor) pollPage(
 	ctx context.Context,
 	targets []axisTarget,
-	eventMode string,
+	defaultEventMode string,
 	fleetCamerasLeft int,
 ) ([]*fleetCameraState, error) {
 	cameras := make([]*fleetCameraState, len(targets))
-	authMode := normalizeStreamAuthMode(b.baseCfg.StreamAuthMode, b.baseCfg.PasswordSecretRef)
-	credRefID := strings.TrimSpace(b.baseCfg.PasswordSecretRef)
+	anyDiscoverStreams := false
 
 	for i, target := range targets {
-		camCfg := b.baseCfg
-		camCfg.Host = target.Host
+		camCfg, resolveErr := resolveTargetConfig(b.baseCfg, target)
+		if resolveErr != nil {
+			cameras[i] = &fleetCameraState{
+				target:    target,
+				cfg:       b.baseCfg,
+				eventMode: defaultEventMode,
+				details: ResultDetails{
+					CameraHost: target.Host,
+					Endpoints:  make([]EndpointResult, 0),
+					Metadata: map[string]interface{}{
+						"plugin": "axis-camera",
+					},
+				},
+				clientErr: sanitizeAxisSecretText(resolveErr.Error(), b.baseCfg.Password, b.baseCfg.MQTTPassword),
+			}
+			continue
+		}
+
+		camEventMode := effectiveEventMode(camCfg)
+		camAuthMode := normalizeStreamAuthMode(camCfg.StreamAuthMode, camCfg.PasswordSecretRef)
+		camCredRefID := strings.TrimSpace(camCfg.PasswordSecretRef)
 		client, err := newAxisHTTPClient(camCfg, 10*time.Second)
 		state := &fleetCameraState{
-			target: target,
-			cfg:    camCfg,
-			client: client,
+			target:    target,
+			cfg:       camCfg,
+			eventMode: camEventMode,
+			client:    client,
 			details: ResultDetails{
 				CameraHost:      target.Host,
 				Endpoints:       make([]EndpointResult, 0, 6),
-				StreamAuthMode:  authMode,
-				CredentialRefID: credRefID,
+				StreamAuthMode:  camAuthMode,
+				CredentialRefID: camCredRefID,
 				Metadata: map[string]interface{}{
 					"plugin":           "axis-camera",
 					"discover_streams": camCfg.DiscoverStreams,
 					"collect_events":   camCfg.CollectEvents,
-					"event_mode":       eventMode,
+					"event_mode":       camEventMode,
 				},
 			},
 		}
 		if err != nil {
-			state.clientErr = sanitizeAxisSecretText(err.Error(), camCfg.Password, camCfg.MQTTPassword)
+			state.clientErr = sanitizeCameraSecretText(err.Error(), b.baseCfg, camCfg)
 		} else {
+			if camCfg.DiscoverStreams {
+				anyDiscoverStreams = true
+			}
 			state.details.Metadata["base_url"] = client.BaseURL()
 			state.details.Metadata["auth_configured"] = client.HasCredentials()
 			state.details.Metadata["collection_timeout"] = client.Timeout().String()
@@ -429,50 +461,62 @@ func (b *batchHTTPExecutor) pollPage(
 		return nil, err
 	}
 
-	// Phase 3: Stream profile discovery (when enabled).
-	if b.baseCfg.DiscoverStreams {
-		if err := b.collectStreamInfoBatch(cameras, authMode, credRefID); err != nil {
+	// Phase 3: Stream profile discovery (for cameras with discover_streams enabled).
+	if anyDiscoverStreams {
+		if err := b.collectStreamInfoBatch(cameras); err != nil {
 			return nil, err
 		}
 	}
 
-	// Phase 4: Events / MQTT according to event_mode.
-	switch eventMode {
-	case axisEventModePullWebSocket:
-		if b.baseCfg.CollectEvents && ctx.Err() == nil {
-			scheme, _ := b.baseCfg.NormalizedScheme()
-			wsPath := axisEventsWSPath(b.baseCfg.EventSources)
-			eventBudget := b.budget.withhold(b.unspentPTZReserve())
-			for i, cam := range cameras {
-				if cam.client == nil || len(cam.deviceInfo) == 0 {
-					continue
-				}
-				camCtx, camCfg, ok := eventBudget.cameraWindow(ctx, cam.cfg, fleetCamerasLeft-i)
-				if !ok {
-					cam.eventsSkipped = true
-					continue
-				}
-				authHeader := cam.client.BuildWebSocketAuthHeader(camCtx, wsPath)
-				evts, epRes := collectAxisEvents(
-					camCtx,
-					scheme,
-					axisHTTPBaseHost(cam.cfg),
-					authHeader,
-					cam.cfg.EventSources,
-					cam.cfg.EventTopicFilters,
-					camCfg.ParsedTimeout(cam.client.Timeout()),
-					cam.cfg.InsecureSkipVerify,
-				)
-				cam.details.Endpoints = append(cam.details.Endpoints, epRes)
-				cam.events = append(cam.events, evts...)
-			}
+	// Phase 4: Events / MQTT according to each camera's effective event_mode.
+	var wsCameras []*fleetCameraState
+	var mqttCameras []*fleetCameraState
+	for _, cam := range cameras {
+		if cam.client == nil || len(cam.deviceInfo) == 0 {
+			continue
 		}
-	case axisEventModeMQTTPush:
-		if err := b.reconcileMQTTBatch(cameras); err != nil {
+		switch cam.eventMode {
+		case axisEventModePullWebSocket:
+			if cam.cfg.CollectEvents {
+				wsCameras = append(wsCameras, cam)
+			}
+		case axisEventModeMQTTPush:
+			mqttCameras = append(mqttCameras, cam)
+		case axisEventModeDisabled:
+			// Intentionally no event collection.
+		}
+	}
+
+	if len(wsCameras) > 0 && ctx.Err() == nil {
+		eventBudget := b.budget.withhold(b.unspentPTZReserve())
+		for i, cam := range wsCameras {
+			camCtx, camCfg, ok := eventBudget.cameraWindow(ctx, cam.cfg, max(fleetCamerasLeft-i, len(wsCameras)-i))
+			if !ok {
+				cam.eventsSkipped = true
+				continue
+			}
+			camScheme, _ := cam.cfg.NormalizedScheme()
+			wsPath := axisEventsWSPath(cam.cfg.EventSources)
+			authHeader := cam.client.BuildWebSocketAuthHeader(camCtx, wsPath)
+			evts, epRes := collectAxisEvents(
+				camCtx,
+				camScheme,
+				axisHTTPBaseHost(cam.cfg),
+				authHeader,
+				cam.cfg.EventSources,
+				cam.cfg.EventTopicFilters,
+				camCfg.ParsedTimeout(cam.client.Timeout()),
+				cam.cfg.InsecureSkipVerify,
+			)
+			cam.details.Endpoints = append(cam.details.Endpoints, epRes)
+			cam.events = append(cam.events, evts...)
+		}
+	}
+
+	if len(mqttCameras) > 0 {
+		if err := b.reconcileMQTTBatch(mqttCameras); err != nil {
 			return nil, err
 		}
-	case axisEventModeDisabled:
-		// Intentionally no event collection.
 	}
 
 	return cameras, nil
@@ -736,13 +780,10 @@ func applyAPIDiscoveryEndpoint(cam *fleetCameraState, ep EndpointResult) {
 	cam.details.Endpoints = append(cam.details.Endpoints, trimBody(ep))
 }
 
-func (b *batchHTTPExecutor) collectStreamInfoBatch(
-	cameras []*fleetCameraState,
-	authMode, credentialReferenceID string,
-) error {
+func (b *batchHTTPExecutor) collectStreamInfoBatch(cameras []*fleetCameraState) error {
 	specs := make([]batchCallSpec, 0, len(cameras))
 	for i, cam := range cameras {
-		if cam.client == nil || len(cam.deviceInfo) == 0 {
+		if cam.client == nil || len(cam.deviceInfo) == 0 || !cam.cfg.DiscoverStreams {
 			continue
 		}
 		specs = append(specs, batchCallSpec{
@@ -783,7 +824,7 @@ func (b *batchHTTPExecutor) collectStreamInfoBatch(
 			if profiles, ok, parseErr := parseStreamProfileJSON(ep.Body); parseErr == nil && ok {
 				ep.KVCount = len(profiles)
 				cam.details.Endpoints = append(cam.details.Endpoints, trimBody(ep))
-				cam.streams = buildStreamsFromProfiles(profiles, axisRTSPHost(cam.cfg), authMode, credentialReferenceID)
+				cam.streams = buildStreamsFromProfiles(profiles, axisRTSPHost(cam.cfg), cam.details.StreamAuthMode, cam.details.CredentialRefID)
 				cam.details.Streams = cam.streams
 				cam.streamResolved = true
 				continue
@@ -835,7 +876,7 @@ func (b *batchHTTPExecutor) collectStreamInfoBatch(
 				if profiles, ok := parseStreamProfileKeyValue(ep.Body); ok {
 					ep.KVCount = len(profiles)
 					cam.details.Endpoints = append(cam.details.Endpoints, trimBody(ep))
-					cam.streams = buildStreamsFromProfiles(profiles, axisRTSPHost(cam.cfg), authMode, credentialReferenceID)
+					cam.streams = buildStreamsFromProfiles(profiles, axisRTSPHost(cam.cfg), cam.details.StreamAuthMode, cam.details.CredentialRefID)
 					cam.details.Streams = cam.streams
 					cam.streamResolved = true
 					continue
@@ -881,20 +922,19 @@ func buildStreamsFromProfiles(
 }
 
 func (b *batchHTTPExecutor) reconcileMQTTBatch(cameras []*fleetCameraState) error {
-	if b.baseCfg.ManageCameraMQTTConfig && strings.TrimSpace(b.baseCfg.MQTTBrokerHost) == "" {
-		for _, cam := range cameras {
-			if len(cam.deviceInfo) > 0 {
-				cam.mqttStatus.Warning = "mqtt_broker_host is required when manage_camera_mqtt_config is enabled"
-			}
-		}
-		return nil
-	}
-
 	// Step 1: Read current MQTT client status for all identified cameras on this page.
 	statusSpecs := make([]batchCallSpec, 0, len(cameras))
+	anyManaged := false
 	for i, cam := range cameras {
 		if cam.client == nil || len(cam.deviceInfo) == 0 {
 			continue
+		}
+		if cam.cfg.ManageCameraMQTTConfig && strings.TrimSpace(cam.cfg.MQTTBrokerHost) == "" {
+			cam.mqttStatus.Warning = "mqtt_broker_host is required when manage_camera_mqtt_config is enabled"
+			continue
+		}
+		if cam.cfg.ManageCameraMQTTConfig {
+			anyManaged = true
 		}
 		statusSpecs = append(statusSpecs, batchCallSpec{
 			camIdx: i,
@@ -950,7 +990,7 @@ func (b *batchHTTPExecutor) reconcileMQTTBatch(cameras []*fleetCameraState) erro
 		cam.mqttStatus.ConnectionStatus = parsed.ConnectionStatus
 		cam.mqttParsed = parsed
 
-		if b.baseCfg.ManageCameraMQTTConfig {
+		if cam.cfg.ManageCameraMQTTConfig {
 			camID := cam.cameraIDForMQTT()
 			if needsMQTTClientConfigure(parsed, cam.cfg, camID) {
 				body, buildErr := buildMQTTConfigureClientBody(cam.cfg, camID)
@@ -974,7 +1014,7 @@ func (b *batchHTTPExecutor) reconcileMQTTBatch(cameras []*fleetCameraState) erro
 		}
 	}
 
-	if !b.baseCfg.ManageCameraMQTTConfig {
+	if !anyManaged {
 		return nil
 	}
 
@@ -1059,10 +1099,11 @@ func (b *batchHTTPExecutor) reconcileMQTTBatch(cameras []*fleetCameraState) erro
 		}
 	}
 
-	// Step 4: Inspect event publication configs for all healthy MQTT-capable cameras.
+	// Step 4: Inspect event publication configs for all healthy MQTT-capable managed cameras.
 	var evtGetSpecs []batchCallSpec
 	for i, cam := range cameras {
-		if cam.mqttStatus.Supported && !cam.mqttStatus.Unsupported && cam.mqttStatus.Error == "" {
+		if cam.cfg.ManageCameraMQTTConfig && strings.TrimSpace(cam.cfg.MQTTBrokerHost) != "" &&
+			cam.mqttStatus.Supported && !cam.mqttStatus.Unsupported && cam.mqttStatus.Error == "" {
 			evtGetSpecs = append(evtGetSpecs, batchCallSpec{
 				camIdx: i,
 				req: sdk.HTTPRequest{
@@ -1150,24 +1191,37 @@ func (b *batchHTTPExecutor) reconcileMQTTBatch(cameras []*fleetCameraState) erro
 	return nil
 }
 
+func sanitizeCameraSecretText(msg string, baseCfg, camCfg Config) string {
+	msg = sanitizeAxisSecretText(msg, camCfg.Password, camCfg.MQTTPassword)
+	return sanitizeAxisSecretText(msg, baseCfg.Password, baseCfg.MQTTPassword)
+}
+
+func runResolvedSingleCameraCheck(ctx context.Context, baseCfg Config, target axisTarget, omitAddresses bool) (*sdk.Result, error) {
+	resolvedCfg, err := resolveTargetConfig(baseCfg, target)
+	if err != nil {
+		return sdk.Unknown("configuration error: " + sanitizeAxisSecretText(err.Error(), baseCfg.Password, baseCfg.MQTTPassword)), nil
+	}
+	return runSingleCameraCheck(ctx, resolvedCfg, omitAddresses)
+}
+
 // runFleetOrSingleCheck resolves targets via get_target_page (falling back
 // cleanly to inline serviceradar.plugin_inputs.v1 or flat host config on older
 // agents), polls pages concurrently with http_request_batch, and streams
 // descriptors via emit_inventory_batch.
 func runFleetOrSingleCheck(ctx context.Context, raw []byte, baseCfg Config, inlineBatch axisTargetBatch, omitAddresses bool) (*sdk.Result, error) {
 	layout := inspectPluginInputsLayout(raw)
+	pageSize, _ := effectiveFleetBatchSettings(baseCfg)
 	if !layout.isEnvelope {
 		if len(inlineBatch.Targets) == 0 {
 			return sdk.Unknown("configuration error: host is required"), nil
 		}
 		if len(inlineBatch.Targets) == 1 {
-			return runSingleCameraCheck(ctx, baseCfg, omitAddresses)
+			return runResolvedSingleCameraCheck(ctx, baseCfg, inlineBatch.Targets[0], omitAddresses)
 		}
-		return runMultiCameraSweep(ctx, baseCfg, inlineTargetPager(inlineBatch.Targets, clampTargetPageSize(baseCfg.BatchSize)), false, omitAddresses)
+		return runMultiCameraSweep(ctx, baseCfg, inlineTargetPager(inlineBatch.Targets, pageSize), false, omitAddresses)
 	}
 
 	// Attempt paginated target discovery via env.get_target_page.
-	pageSize := clampTargetPageSize(baseCfg.BatchSize)
 	pager := newHostTargetPager(layout, pageSize)
 	firstPage, usedTargetPages, err := pager.firstPage()
 	if err != nil {
@@ -1180,7 +1234,7 @@ func runFleetOrSingleCheck(ctx context.Context, raw []byte, baseCfg Config, inli
 				return sdk.Unknown("configuration error: host is required"), nil
 			}
 			if len(inlineBatch.Targets) == 1 {
-				return runSingleCameraCheck(ctx, baseCfg, omitAddresses)
+				return runResolvedSingleCameraCheck(ctx, baseCfg, inlineBatch.Targets[0], omitAddresses)
 			}
 			return runMultiCameraSweep(ctx, baseCfg, inlineTargetPager(inlineBatch.Targets, pageSize), false, omitAddresses)
 		}
@@ -1192,7 +1246,7 @@ func runFleetOrSingleCheck(ctx context.Context, raw []byte, baseCfg Config, inli
 		// paginated delivery, fall back to template/inline host if present.
 		if firstPage.Total == 0 && !layout.hasPaginated && len(inlineBatch.Targets) > 0 {
 			if len(inlineBatch.Targets) == 1 {
-				return runSingleCameraCheck(ctx, baseCfg, omitAddresses)
+				return runResolvedSingleCameraCheck(ctx, baseCfg, inlineBatch.Targets[0], omitAddresses)
 			}
 			return runMultiCameraSweep(ctx, baseCfg, inlineTargetPager(inlineBatch.Targets, pageSize), false, omitAddresses)
 		}
@@ -1200,9 +1254,7 @@ func runFleetOrSingleCheck(ctx context.Context, raw []byte, baseCfg Config, inli
 			return sdk.Unknown("configuration error: host is required"), nil
 		}
 		if len(firstPage.Targets) == 1 && !firstPage.HasMore {
-			singleCfg := baseCfg
-			singleCfg.Host = firstPage.Targets[0].Host
-			return runSingleCameraCheck(ctx, singleCfg, omitAddresses)
+			return runResolvedSingleCameraCheck(ctx, baseCfg, firstPage.Targets[0], omitAddresses)
 		}
 		return runMultiCameraSweep(ctx, baseCfg, pager.resumeFrom(firstPage), true, omitAddresses)
 	}
@@ -1211,7 +1263,7 @@ func runFleetOrSingleCheck(ctx context.Context, raw []byte, baseCfg Config, inli
 		return sdk.Unknown("configuration error: host is required"), nil
 	}
 	if len(inlineBatch.Targets) == 1 {
-		return runSingleCameraCheck(ctx, baseCfg, omitAddresses)
+		return runResolvedSingleCameraCheck(ctx, baseCfg, inlineBatch.Targets[0], omitAddresses)
 	}
 	return runMultiCameraSweep(ctx, baseCfg, inlineTargetPager(inlineBatch.Targets, pageSize), false, omitAddresses)
 }
@@ -1390,6 +1442,72 @@ func (p *hostTargetPager) Next() (targetPageSlice, bool, error) {
 	return p.fetchNextRawPage()
 }
 
+// axisFleetSettingMixed reports a fleet setting whose cameras do not agree.
+const axisFleetSettingMixed = "mixed"
+
+// fleetSettings records the effective settings each polled camera used, so the
+// fleet summary describes the cameras rather than the assignment template.
+type fleetSettings struct {
+	schemes         map[string]struct{}
+	eventModes      map[string]struct{}
+	collectEvents   map[string]struct{}
+	discoverStreams map[string]struct{}
+}
+
+func newFleetSettings() *fleetSettings {
+	return &fleetSettings{
+		schemes:         map[string]struct{}{},
+		eventModes:      map[string]struct{}{},
+		collectEvents:   map[string]struct{}{},
+		discoverStreams: map[string]struct{}{},
+	}
+}
+
+func (f *fleetSettings) observe(cfg Config) {
+	if scheme, err := cfg.NormalizedScheme(); err == nil {
+		f.schemes[scheme] = struct{}{}
+	}
+	f.eventModes[effectiveEventMode(cfg)] = struct{}{}
+	f.collectEvents[strconv.FormatBool(cfg.CollectEvents)] = struct{}{}
+	f.discoverStreams[strconv.FormatBool(cfg.DiscoverStreams)] = struct{}{}
+}
+
+// apply writes event_mode, collect_events and discover_streams to the fleet
+// metadata and returns the camera_scheme and event_mode labels. A setting the
+// cameras disagree on is "mixed"; with no camera observed, the template value
+// is reported.
+func (f *fleetSettings) apply(meta map[string]interface{}, baseCfg Config, baseScheme string) (string, string) {
+	scheme := fleetSettingValue(f.schemes, baseScheme)
+	eventMode := fleetSettingValue(f.eventModes, effectiveEventMode(baseCfg))
+	meta["event_mode"] = eventMode
+	meta["collect_events"] = fleetSettingFlag(f.collectEvents, baseCfg.CollectEvents)
+	meta["discover_streams"] = fleetSettingFlag(f.discoverStreams, baseCfg.DiscoverStreams)
+	return scheme, eventMode
+}
+
+func fleetSettingValue(values map[string]struct{}, fallback string) string {
+	switch len(values) {
+	case 0:
+		return fallback
+	case 1:
+		for value := range values {
+			return value
+		}
+	}
+	return axisFleetSettingMixed
+}
+
+func fleetSettingFlag(values map[string]struct{}, fallback bool) interface{} {
+	switch len(values) {
+	case 0:
+		return fallback
+	case 1:
+		_, enabled := values["true"]
+		return enabled
+	}
+	return axisFleetSettingMixed
+}
+
 // runMultiCameraSweep executes a multi-camera sweep page by page using
 // http_request_batch and emit_inventory_batch, falling back cleanly to the
 // legacy sequential runner when http_request_batch is unsupported.
@@ -1405,8 +1523,9 @@ func runMultiCameraSweep(
 		return sdk.Unknown("configuration error: " + err.Error()), nil
 	}
 
-	eventMode := effectiveEventMode(baseCfg)
+	baseEventMode := effectiveEventMode(baseCfg)
 	executor := newBatchHTTPExecutor(baseCfg)
+	settings := newFleetSettings()
 
 	fleetDetails := ResultDetails{
 		StreamAuthMode: normalizeStreamAuthMode(
@@ -1415,12 +1534,9 @@ func runMultiCameraSweep(
 		),
 		CredentialRefID: strings.TrimSpace(baseCfg.PasswordSecretRef),
 		Metadata: map[string]interface{}{
-			"plugin":           "axis-camera",
-			"multi_camera":     true,
-			"discover_streams": baseCfg.DiscoverStreams,
-			"collect_events":   baseCfg.CollectEvents,
-			"event_mode":       eventMode,
-			"auth_configured":  baseCfg.Username != "" || baseCfg.Password != "",
+			"plugin":          "axis-camera",
+			"multi_camera":    true,
+			"auth_configured": baseCfg.Username != "" || baseCfg.Password != "",
 		},
 	}
 
@@ -1432,6 +1548,8 @@ func runMultiCameraSweep(
 		totalStreamCount      int
 		pageCount             int
 		inventory             fleetInventory
+		anyAuthConfigured     = baseCfg.Username != "" || baseCfg.Password != ""
+		anyMQTTPush           bool
 		mqttActiveCount       int
 		mqttConnectedCount    int
 		mqttDisconnectedCount int
@@ -1441,14 +1559,14 @@ func runMultiCameraSweep(
 		firstErr              string
 		warnings              []string
 	)
-	noteFailure := func(host, msg string) {
-		msg = sanitizeAxisSecretText(msg, baseCfg.Password, baseCfg.MQTTPassword)
+	noteFailure := func(host, msg string, camCfg Config) {
+		msg = sanitizeCameraSecretText(msg, baseCfg, camCfg)
 		if firstErr == "" && msg != "" {
 			firstErr = host + ": " + msg
 		}
 	}
-	noteWarning := func(host, msg string) {
-		msg = sanitizeAxisSecretText(msg, baseCfg.Password, baseCfg.MQTTPassword)
+	noteWarning := func(host, msg string, camCfg Config) {
+		msg = sanitizeCameraSecretText(msg, baseCfg, camCfg)
 		if msg == "" || len(warnings) >= axisMaxSummaryWarnings {
 			return
 		}
@@ -1473,7 +1591,7 @@ func runMultiCameraSweep(
 		pageCount++
 
 		fleetCamerasLeft := max(page.Total-totalCameras, len(page.Targets))
-		cameras, batchErr := executor.pollPage(ctx, page.Targets, eventMode, fleetCamerasLeft)
+		cameras, batchErr := executor.pollPage(ctx, page.Targets, baseEventMode, fleetCamerasLeft)
 		if batchErr != nil {
 			if errors.Is(batchErr, errHostABIUnsupported) && pageCount == 1 {
 				// Host does not grant http_request_batch: drain remaining targets and
@@ -1500,44 +1618,54 @@ func runMultiCameraSweep(
 
 		for _, cam := range cameras {
 			totalCameras++
+			if cam.clientErr == "" {
+				settings.observe(cam.cfg)
+			}
 			if cam.clientErr != "" {
 				failedCount++
-				noteFailure(cam.target.Host, cam.clientErr)
+				noteFailure(cam.target.Host, cam.clientErr, cam.cfg)
+				noteWarning(cam.target.Host, cam.clientErr, cam.cfg)
 				continue
 			}
 
-			if cam.client != nil && cam.client.UsedDigestAuth() {
-				cam.details.Metadata["auth_scheme"] = "digest"
+			if cam.client != nil {
+				if cam.client.HasCredentials() {
+					anyAuthConfigured = true
+				}
+				if cam.client.UsedDigestAuth() {
+					cam.details.Metadata["auth_scheme"] = "digest"
+				}
 			}
 
 			cam.details.Enrichment = buildEnrichment(cam.details)
 			cam.details.CameraDescriptors = buildCameraDescriptors(cam.details)
-			attachMQTTDescriptorMetadata(cam.details.CameraDescriptors, eventMode, cam.mqttStatus)
+			attachMQTTDescriptorMetadata(cam.details.CameraDescriptors, cam.eventMode, cam.mqttStatus)
 
 			healthMetrics := buildHealthMetrics(cam.details, len(cam.events))
-			addMQTTHealthMetrics(healthMetrics, eventMode, cam.mqttStatus)
+			addMQTTHealthMetrics(healthMetrics, cam.eventMode, cam.mqttStatus)
 			cam.details.Health = healthMetricSnapshot(healthMetrics)
 
 			camStatus := deriveStatus(cam.details, healthMetrics)
 			if camStatus == sdk.StatusCritical {
-				cam.details.CollectionError = sanitizeAxisSecretText(
+				cam.details.CollectionError = sanitizeCameraSecretText(
 					firstCollectionError(cam.details.Endpoints),
-					baseCfg.Password,
-					baseCfg.MQTTPassword,
+					baseCfg,
+					cam.cfg,
 				)
 				if cam.details.CollectionError == "" {
 					cam.details.CollectionError = axisDeviceInfoUnavailable
 				}
 			}
 
-			if eventMode == axisEventModeMQTTPush {
+			if cam.eventMode == axisEventModeMQTTPush {
+				anyMQTTPush = true
 				switch {
 				case cam.mqttStatus.Unsupported:
 					mqttUnsupportedCount++
-					noteWarning(cam.target.Host, cam.mqttStatus.Warning)
+					noteWarning(cam.target.Host, cam.mqttStatus.Warning, cam.cfg)
 				case cam.mqttStatus.Error != "":
 					mqttErrorCount++
-					noteWarning(cam.target.Host, cam.mqttStatus.Error)
+					noteWarning(cam.target.Host, cam.mqttStatus.Error, cam.cfg)
 				case cam.mqttStatus.Supported:
 					if cam.mqttStatus.State == "active" {
 						mqttActiveCount++
@@ -1551,10 +1679,10 @@ func runMultiCameraSweep(
 						mqttReconciledCount++
 					}
 					if cam.mqttStatus.Warning != "" {
-						noteWarning(cam.target.Host, cam.mqttStatus.Warning)
+						noteWarning(cam.target.Host, cam.mqttStatus.Warning, cam.cfg)
 					}
 				case cam.mqttStatus.Warning != "":
-					noteWarning(cam.target.Host, cam.mqttStatus.Warning)
+					noteWarning(cam.target.Host, cam.mqttStatus.Warning, cam.cfg)
 				}
 			}
 
@@ -1565,7 +1693,7 @@ func runMultiCameraSweep(
 				warnCount++
 			default:
 				failedCount++
-				noteFailure(cam.target.Host, cam.details.CollectionError)
+				noteFailure(cam.target.Host, cam.details.CollectionError, cam.cfg)
 			}
 
 			if camStatus == sdk.StatusOK || camStatus == sdk.StatusWarning {
@@ -1582,7 +1710,7 @@ func runMultiCameraSweep(
 			}
 
 			if cam.eventsSkipped {
-				noteWarning(cam.target.Host, "event collection skipped: "+axisFleetBudgetExhausted)
+				noteWarning(cam.target.Host, "event collection skipped: "+axisFleetBudgetExhausted, cam.cfg)
 			}
 
 			emitAxisTelemetry(cam.events, cam.target.Host)
@@ -1591,7 +1719,7 @@ func runMultiCameraSweep(
 
 		// Stream descriptors per page via env.emit_inventory_batch when supported;
 		// otherwise fall back to embedding them in submit_result.
-		noteWarning("inventory_batch", inventory.add(&fleetDetails, pageDescriptors, pageStreams))
+		noteWarning("inventory_batch", inventory.add(&fleetDetails, pageDescriptors, pageStreams), baseCfg)
 	}
 
 	inventoryStreamed := inventory.streamed(&fleetDetails)
@@ -1601,9 +1729,11 @@ func runMultiCameraSweep(
 	}
 	inventory.annotate(&fleetDetails)
 	if inventory.truncated {
-		noteWarning("inventory", axisEmbeddedInventoryTruncated)
+		noteWarning("inventory", axisEmbeddedInventoryTruncated, baseCfg)
 	}
 
+	scheme, eventMode := settings.apply(fleetDetails.Metadata, baseCfg, scheme)
+	fleetDetails.Metadata["auth_configured"] = anyAuthConfigured
 	fleetDetails.Metadata["camera_count"] = totalCameras
 	fleetDetails.Metadata["cameras_ok"] = okCount
 	fleetDetails.Metadata["cameras_warning"] = warnCount
@@ -1613,7 +1743,7 @@ func runMultiCameraSweep(
 	fleetDetails.Metadata["batch_http_used"] = executor.usedBatchHTTP
 	fleetDetails.Metadata["paginated_targets_used"] = usedTargetPages
 	fleetDetails.Metadata["inventory_streamed"] = inventoryStreamed
-	if eventMode == axisEventModeMQTTPush {
+	if anyMQTTPush {
 		fleetDetails.Metadata["mqtt_active"] = mqttActiveCount
 		fleetDetails.Metadata["mqtt_connected"] = mqttConnectedCount
 		fleetDetails.Metadata["mqtt_disconnected"] = mqttDisconnectedCount
@@ -1683,7 +1813,7 @@ func runMultiCameraCheckLegacy(
 	sdk.HTTP.MaxResponseBytes = 512 * 1024
 	defer func() { sdk.HTTP.MaxResponseBytes = previousLimit }()
 
-	eventMode := effectiveEventMode(baseCfg)
+	settings := newFleetSettings()
 	fleetDetails := ResultDetails{
 		Streams:           make([]StreamInfo, 0, len(targets)),
 		CameraDescriptors: make([]CameraDescriptor, 0, len(targets)),
@@ -1696,9 +1826,6 @@ func runMultiCameraCheckLegacy(
 			"plugin":                 "axis-camera",
 			"multi_camera":           true,
 			"camera_count":           len(targets),
-			"discover_streams":       baseCfg.DiscoverStreams,
-			"collect_events":         baseCfg.CollectEvents,
-			"event_mode":             eventMode,
 			"auth_configured":        baseCfg.Username != "" || baseCfg.Password != "",
 			"batch_http_used":        false,
 			"paginated_targets_used": usedTargetPages,
@@ -1709,26 +1836,27 @@ func runMultiCameraCheckLegacy(
 	var inventory fleetInventory
 	var firstErr string
 	var warnings []string
-	noteFailure := func(host, msg string) {
-		msg = sanitizeAxisSecretText(msg, baseCfg.Password, baseCfg.MQTTPassword)
+	anyAuthConfigured := baseCfg.Username != "" || baseCfg.Password != ""
+	noteFailure := func(host, msg string, camCfg Config) {
+		msg = sanitizeCameraSecretText(msg, baseCfg, camCfg)
 		if firstErr == "" && msg != "" {
 			firstErr = host + ": " + msg
 		}
 	}
-	noteWarning := func(host, msg string) {
-		msg = sanitizeAxisSecretText(msg, baseCfg.Password, baseCfg.MQTTPassword)
+	noteWarning := func(host, msg string, camCfg Config) {
+		msg = sanitizeCameraSecretText(msg, baseCfg, camCfg)
 		if msg == "" || len(warnings) >= axisMaxSummaryWarnings {
 			return
 		}
 		warnings = append(warnings, host+": "+msg)
 	}
 	budget := newAxisFleetBudget()
-	pageSize := clampTargetPageSize(baseCfg.BatchSize)
+	pageSize, _ := effectiveFleetBatchSettings(baseCfg)
 	pendingDescriptors := make([]CameraDescriptor, 0, pageSize)
 	var pendingStreams []StreamInfo
 
 	flushPending := func() {
-		noteWarning("inventory_batch", inventory.add(&fleetDetails, pendingDescriptors, pendingStreams))
+		noteWarning("inventory_batch", inventory.add(&fleetDetails, pendingDescriptors, pendingStreams), baseCfg)
 		pendingDescriptors = pendingDescriptors[:0]
 		pendingStreams = pendingStreams[:0]
 	}
@@ -1737,17 +1865,25 @@ func runMultiCameraCheckLegacy(
 		if i > 0 {
 			runtime.GC()
 		}
-		targetCfg := baseCfg
-		targetCfg.Host = target.Host
+		targetCfg, resolveErr := resolveTargetConfig(baseCfg, target)
+		if resolveErr != nil {
+			noteFailure(target.Host, resolveErr.Error(), baseCfg)
+			noteWarning(target.Host, resolveErr.Error(), baseCfg)
+			continue
+		}
+		settings.observe(targetCfg)
+		if targetCfg.Username != "" || targetCfg.Password != "" {
+			anyAuthConfigured = true
+		}
 
 		camCtx, camCfg, ok := budget.cameraWindow(ctx, targetCfg, len(targets)-i)
 		if !ok {
-			noteFailure(target.Host, axisFleetBudgetExhausted)
+			noteFailure(target.Host, axisFleetBudgetExhausted, targetCfg)
 			continue
 		}
 		camDetails, camEvents, camMetrics, camStatus, camErr := collectSingleCamera(camCtx, camCfg)
 		if camErr != nil {
-			noteFailure(target.Host, camErr.Error())
+			noteFailure(target.Host, camErr.Error(), targetCfg)
 			continue
 		}
 
@@ -1757,7 +1893,7 @@ func runMultiCameraCheckLegacy(
 		case sdk.StatusWarning:
 			warnCount++
 		default:
-			noteFailure(target.Host, camDetails.CollectionError)
+			noteFailure(target.Host, camDetails.CollectionError, targetCfg)
 		}
 
 		if camStatus == sdk.StatusOK || camStatus == sdk.StatusWarning {
@@ -1781,6 +1917,8 @@ func runMultiCameraCheckLegacy(
 	}
 	flushPending()
 
+	scheme, _ = settings.apply(fleetDetails.Metadata, baseCfg, scheme)
+	fleetDetails.Metadata["auth_configured"] = anyAuthConfigured
 	if inventory.streamed(&fleetDetails) {
 		fleetDetails.Streams = nil
 		fleetDetails.Metadata["inventory_streamed"] = true
@@ -1789,7 +1927,7 @@ func runMultiCameraCheckLegacy(
 	}
 	inventory.annotate(&fleetDetails)
 	if inventory.truncated {
-		noteWarning("inventory", axisEmbeddedInventoryTruncated)
+		noteWarning("inventory", axisEmbeddedInventoryTruncated, baseCfg)
 	}
 	if len(warnings) > 0 {
 		fleetDetails.Metadata["warnings"] = warnings

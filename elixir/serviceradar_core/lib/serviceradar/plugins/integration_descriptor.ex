@@ -11,7 +11,7 @@ defmodule ServiceRadar.Plugins.IntegrationDescriptor do
   alias ServiceRadar.Credentials.CredentialParameterTemplate
   alias ServiceRadar.Plugins.MapUtils
 
-  @allowed_root_keys ~w(documentation credential_profiles inventory_sources)
+  @allowed_root_keys ~w(documentation credential_profiles inventory_sources consolidated_rule_purposes)
   @allowed_profile_keys ~w(
     provider label description auth_methods purposes scope_types provisioning
     rule_defaults rule_controls default supports_rules
@@ -26,7 +26,7 @@ defmodule ServiceRadar.Plugins.IntegrationDescriptor do
   @allowed_provisioning_keys ~w(mode schedule_id schedule_ids credential_requirement consumers)
   @allowed_consumer_keys ~w(
     purpose plugin_id auth_methods constraints failure_mode grant params
-    target_cardinality
+    target_cardinality consolidate_rules
   )
   @allowed_constraint_keys ~w(tls_policies ssh_host_key_policies)
   @allowed_grant_keys ~w(grant_type resolution_location inject allow ttl_seconds payload)
@@ -116,6 +116,12 @@ defmodule ServiceRadar.Plugins.IntegrationDescriptor do
     {inventory_sources, errors} =
       validate_inventory_sources(Map.get(descriptor, "inventory_sources"), errors)
 
+    {consolidated_rule_purposes, errors} =
+      case Map.get(descriptor, "consolidated_rule_purposes") do
+        nil -> {[], errors}
+        values -> id_list(values, "integrations.consolidated_rule_purposes", errors)
+      end
+
     errors =
       errors
       |> duplicate_errors(credential_profiles, "provider", "integrations.credential_profiles")
@@ -124,11 +130,15 @@ defmodule ServiceRadar.Plugins.IntegrationDescriptor do
     case errors do
       [] ->
         {:ok,
-         %{
-           "documentation" => documentation,
-           "credential_profiles" => credential_profiles,
-           "inventory_sources" => inventory_sources
-         }}
+         maybe_put(
+           %{
+             "documentation" => documentation,
+             "credential_profiles" => credential_profiles,
+             "inventory_sources" => inventory_sources
+           },
+           "consolidated_rule_purposes",
+           if(consolidated_rule_purposes == [], do: nil, else: consolidated_rule_purposes)
+         )}
 
       _ ->
         {:error, Enum.reverse(errors)}
@@ -986,6 +996,22 @@ defmodule ServiceRadar.Plugins.IntegrationDescriptor do
         errors
       )
 
+    {consolidate_rules, errors} =
+      optional_boolean(
+        value,
+        "consolidate_rules",
+        false,
+        "#{path}.consolidate_rules",
+        errors
+      )
+
+    errors =
+      if consolidate_rules and target_cardinality == "single" do
+        ["#{path}.consolidate_rules cannot be true when target_cardinality is single" | errors]
+      else
+        errors
+      end
+
     {grant, errors} = validate_grant(Map.get(value, "grant"), path, errors)
 
     {params, errors} =
@@ -1005,6 +1031,7 @@ defmodule ServiceRadar.Plugins.IntegrationDescriptor do
            "constraints" => constraints,
            "failure_mode" => failure_mode,
            "target_cardinality" => target_cardinality,
+           "consolidate_rules" => consolidate_rules,
            "grant" => grant,
            "params" => params
          }}

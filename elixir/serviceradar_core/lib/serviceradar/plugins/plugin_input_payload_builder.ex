@@ -162,6 +162,8 @@ defmodule ServiceRadar.Plugins.PluginInputPayloadBuilder do
         "uid" => uid,
         "ip" => ValueUtils.string_value(row, [:ip, "ip", :device_ip, "device_ip"]),
         "mac" => ValueUtils.string_value(row, [:mac, "mac"]),
+        "credential_rule_id" =>
+          ValueUtils.string_value(row, [:credential_rule_id, "credential_rule_id"]),
         "hostname" => ValueUtils.string_value(row, [:hostname, "hostname", :name, "name"]),
         "vendor" =>
           ValueUtils.string_value(row, [:vendor, "vendor", :vendor_name, "vendor_name"]),

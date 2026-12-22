@@ -125,6 +125,12 @@ defmodule ServiceRadar.Credentials.CredentialIntegration do
   @spec single_target_cardinality?(map()) :: boolean()
   def single_target_cardinality?(consumer), do: target_cardinality(consumer) == "single"
 
+  @spec consolidate_rules?(map()) :: boolean()
+  def consolidate_rules?(consumer) when is_map(consumer),
+    do: consumer["consolidate_rules"] == true
+
+  def consolidate_rules?(_consumer), do: false
+
   @spec requires_public_username?(map()) :: boolean()
   def requires_public_username?(consumer) when is_map(consumer) do
     CredentialParameterTemplate.references_source?(consumer["params"] || %{}, "public_username") or

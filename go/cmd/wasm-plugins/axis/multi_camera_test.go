@@ -605,3 +605,165 @@ func TestAxisTargetLookupMatchesOnlyTheSuppliedHost(t *testing.T) {
 		t.Fatalf("lookup(cam.example.test:8443) = %+v, %v; want sr:cam-a", target, ok)
 	}
 }
+
+func TestAxisMultiCameraSourceResolutionRuleBindings(t *testing.T) {
+	credsByHost := map[string]struct {
+		user  string
+		pass  string
+		realm string
+		nonce string
+	}{
+		"192.0.2.10":    {user: "stream-user-a", pass: "synth-stream-pass-a", realm: "AXIS_STREAM_A", nonce: "1111aaaa2222bbbb"},
+		"198.51.100.11": {user: "stream-user-b", pass: "synth-stream-pass-b", realm: "AXIS_STREAM_B", nonce: "3333cccc4444dddd"},
+	}
+
+	fleet := &fleetMockHandler{
+		cameras: map[string]fleetMockCamera{
+			"192.0.2.10":    {serial: "02005E300010", mac: "02:00:5E:30:00:10", model: "P3999-TEST"},
+			"198.51.100.11": {serial: "02005E300011", mac: "02:00:5E:30:00:11", model: "Q1999-TEST"},
+		},
+	}
+
+	digestHandler := func(ctx context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+		parsed, err := url.Parse(req.URL)
+		if err != nil {
+			return nil, err
+		}
+		cred, ok := credsByHost[parsed.Hostname()]
+		if !ok {
+			return &sdk.HTTPResponse{Status: http.StatusNotFound}, nil
+		}
+		if !verifySyntheticDigestAuth(req.Method, parsed.RequestURI(), req.Headers["Authorization"], cred.user, cred.pass, cred.realm, cred.nonce) {
+			return &sdk.HTTPResponse{
+				Status: http.StatusUnauthorized,
+				Headers: map[string]string{
+					"WWW-Authenticate": `Digest realm="` + cred.realm + `", nonce="` + cred.nonce + `", algorithm=SHA-256, qop="auth"`,
+				},
+			}, nil
+		}
+		return fleet.handle(ctx, req)
+	}
+
+	items := []map[string]any{
+		{"uid": "sr:cam-a", "ip": "192.0.2.10", "mac": "02:00:5E:30:00:10", "credential_rule_id": "rule-a"},
+		{"uid": "sr:cam-b", "ip": "198.51.100.11", "mac": "02:00:5E:30:00:11", "credential_rule_id": "rule-b"},
+		{"uid": "sr:cam-missing", "ip": "192.0.2.99", "mac": "02:00:5E:30:00:99", "credential_rule_id": "rule-missing"},
+	}
+	ruleBindings := map[string]any{
+		"rule-a": map[string]any{
+			"username":  "stream-user-a",
+			"password":  "synth-stream-pass-a",
+			"scheme":    "https",
+			"rtsp_port": 554,
+		},
+		"rule-b": map[string]any{
+			"username":  "stream-user-b",
+			"password":  "synth-stream-pass-b",
+			"scheme":    "https",
+			"rtsp_port": 8554,
+		},
+	}
+
+	cases := []struct {
+		name      string
+		paged     bool
+		cameraID  string
+		wantURL   string
+		wantClass string
+	}{
+		{
+			name:     "inline resolves rule-a camera",
+			paged:    false,
+			cameraID: "02005E300010",
+			wantURL:  "rtsp://stream-user-a:synth-stream-pass-a@192.0.2.10/axis-media/media.amp?videocodec=h264",
+		},
+		{
+			name:     "inline resolves rule-b camera with non-default rtsp port",
+			paged:    false,
+			cameraID: "02005E300011",
+			wantURL:  "rtsp://stream-user-b:synth-stream-pass-b@198.51.100.11:8554/axis-media/media.amp?videocodec=h264",
+		},
+		{
+			name:     "paged resolves rule-b camera on second page",
+			paged:    true,
+			cameraID: "02005E300011",
+			wantURL:  "rtsp://stream-user-b:synth-stream-pass-b@198.51.100.11:8554/axis-media/media.amp?videocodec=h264",
+		},
+		{
+			name:      "paged missing rule binding returns authentication_failed without secret leak",
+			paged:     true,
+			cameraID:  "02005E300099",
+			wantClass: sdk.CameraSourceFailureAuthentication,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var inputs []map[string]any
+			if tc.paged {
+				installNativeHostABI(t, &nativeHostABIHooks{
+					getTargetPage: paginatedTargetPageHandler(items),
+				})
+				inputs = []map[string]any{
+					{
+						"name":       "targets",
+						"entity":     "devices",
+						"delivery":   "paginated",
+						"item_count": len(items),
+						"items":      []any{},
+					},
+				}
+			} else {
+				inputs = []map[string]any{
+					{"entity": "devices", "items": items},
+				}
+			}
+
+			rawCfg, err := json.Marshal(map[string]any{
+				"schema": sdk.PluginInputsSchemaV1,
+				"template": map[string]any{
+					"batch_size":    1,
+					"rule_bindings": ruleBindings,
+				},
+				"inputs": inputs,
+				sdk.CameraSourceResolutionRequestConfigKey: map[string]any{
+					"schema":            sdk.CameraSourceResolutionRequestSchemaV1,
+					"vendor_camera_id":  tc.cameraID,
+					"vendor_profile_id": "default",
+				},
+			})
+			if err != nil {
+				t.Fatalf("marshal config: %v", err)
+			}
+
+			capture, err := sdk.RunLocalHost(sdk.LocalHostOptions{
+				ConfigJSON:  rawCfg,
+				HTTPHandler: digestHandler,
+			}, func() error {
+				run_check()
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("RunLocalHost: %v", err)
+			}
+
+			var resolution sdk.CameraSourceResolution
+			if err := json.Unmarshal(capture.ResultJSON, &resolution); err != nil {
+				t.Fatalf("decode resolution: %v", err)
+			}
+			if resolution.URL != tc.wantURL {
+				t.Fatalf("url = %q, want %q (failure=%q %q)", resolution.URL, tc.wantURL, resolution.FailureClass, resolution.FailureDetail)
+			}
+			if resolution.FailureClass != tc.wantClass {
+				t.Fatalf("failure_class = %q, want %q (detail=%q)", resolution.FailureClass, tc.wantClass, resolution.FailureDetail)
+			}
+			if tc.wantClass != "" {
+				for _, secret := range []string{"synth-stream-pass-a", "synth-stream-pass-b", "192.0.2."} {
+					if strings.Contains(string(capture.ResultJSON), secret) {
+						t.Fatalf("failure document leaked %q: %s", secret, capture.ResultJSON)
+					}
+				}
+			}
+		})
+	}
+}

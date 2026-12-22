@@ -296,14 +296,14 @@ can only reach the intended PVE network and the token is read-only.
 
 ### Priority
 
-Rules are ordered per provider by priority, **lowest value wins**, with insertion
-order breaking a tie. Priority only matters where two enabled rules of the same
-provider match the same device in the same scope; the Preview panel lists those
-overlaps under **Credential Conflicts** with the count of shared devices.
+The **lowest numeric priority wins**. Give a narrow site rule priority `50`
+to override a broad fallback at `100`. Preview lists overlaps under
+**Credential Conflicts** with the count of shared devices.
 
-Use it deliberately: a narrow site-specific rule at `50` overriding a broad
-fallback at `100` is the pattern. Two rules at the same priority matching the
-same device is not a configuration, it is a coin flip.
+For plugin target policies, a tie for first place on an identical target
+query stops reconciliation. When different queries overlap in a consolidated
+assignment, the planner compares priorities per device. A tie for first place
+excludes that device and records a conflict. Other devices can still run.
 
 ### TLS policy
 
@@ -427,14 +427,11 @@ temporary testing.
 
 ## How a rule reaches a plugin
 
-Nothing about this path hands raw secret material to the sandboxed plugin.
-
 1. **Materialisation.** A reconciliation worker resolves the rule's target query
-   and scope, and writes one `plugin_assignments` row per purpose per eligible
-   agent. Each row is stamped
-   `policy_id: network-credential-rule:<rule id>[:<purpose>]`, which is how the
-   Consumers panel answers "what is this rule doing" from the assignments table
-   alone.
+   and scope for each eligible agent. By default the policy ID is
+   `network-credential-rule:<rule id>[:<purpose>]`. With
+   [rule consolidation](./wasm-plugins.md#consolidated-credential-rules),
+   the **Consumers** panel can show the same assignment for several rules.
 2. **The params template.** The assignment's `params` are rendered from the
    manifest's `provisioning.consumers[].params` template. It carries a
    `credential_broker` grant scope -- grant type, credential rule ID, secret
@@ -448,9 +445,13 @@ Nothing about this path hands raw secret material to the sandboxed plugin.
    as the secret or rule reference, consumer, target, injection settings,
    allow-list, TTL, schema, grant ID, or expiry; ServiceRadar rejects those
    descriptors and enforces the same boundary when serializing a grant.
-3. **Delivery.** At agent config generation, core resolves
-   `<field>_secret_ref` to `<field>` for host-brokered paths, and writes an audit
-   row for the resolution. Agents that resolve by binding receive the scope
+3. **Delivery.** For control-plane resolution, core resolves
+   `<field>_secret_ref` to `<field>` in the delivered plugin config. AXIS
+   uses the delivered password for camera authentication. Core refreshes
+   grants and audits secret resolution independently for each rule. If one
+   binding fails, other bindings still receive their credentials. References
+   inside bindings count as usage when checking whether a credential can be
+   deleted. Agents that resolve by binding receive the scope
    with no grant id or expiry, so grant rotation does not change their config
    version; core authorizes the binding against the current assignment and
    issues (or reuses a live grant of identical scope) when the agent resolves
@@ -1274,7 +1275,7 @@ For rules that provision plugin assignments, work through Preview first:
 | Matched 0 | The target query returns nothing. Test it on the Devices page. |
 | Matched > 0, In Scope 0 | The scope is wrong -- the matched devices belong to a different agent, gateway, or partition. |
 | In Scope > 0, no consumers | Materialisation has not run yet, or no approved package provides that purpose. The dry run flags `no approved package`. |
-| Conflicts listed | Another rule at the same or lower priority is winning. |
+| Conflicts listed | Check [priority](#priority) for overlapping rules and ties. |
 
 If Consumers lists assignments but the plugin still fails, the problem is past the
 rule: check the plugin result's `details` and the agent log for the paired HTTP

@@ -352,4 +352,46 @@ defmodule ServiceRadar.Plugins.PluginInputsTest do
 
     assert Enum.any?(item_errors, &(&1 =~ "Wasm page payload limit"))
   end
+
+  test "a single-chunk consolidated input keeps every target of 300 rules in one payload and drops unreferenced rule_bindings" do
+    rule_ids = Enum.map(1..300, &"rule-#{&1}")
+
+    base = %{
+      "policy_id" => "network-credential-plugin:axis-camera:camera_inventory",
+      "policy_version" => 1,
+      "agent_id" => "agent-1",
+      "generated_at" => "2026-12-22T00:00:00Z",
+      "template" => %{
+        "rule_bindings" =>
+          Map.new(["rule-unused" | rule_ids], &{&1, %{"username" => "user-#{&1}"}})
+      }
+    }
+
+    input = %{name: "targets", entity: "devices", query: "in:devices"}
+
+    items =
+      Enum.map(1..300, fn n ->
+        %{
+          "uid" => "sr:dev:#{n}",
+          "ip" => "192.0.2.#{rem(n, 250) + 1}",
+          "credential_rule_id" => "rule-#{n}"
+        }
+      end)
+
+    assert {:ok, [payload]} =
+             PluginInputs.chunk_single_input_payloads(
+               base,
+               input,
+               items,
+               paginated_targets: true,
+               single_chunk: true
+             )
+
+    [%{"items" => delivered}] = payload["inputs"]
+    assert length(delivered) == 300
+
+    bindings = get_in(payload, ["template", "rule_bindings"])
+    assert bindings |> Map.keys() |> Enum.sort() == Enum.sort(rule_ids)
+    refute Map.has_key?(bindings, "rule-unused")
+  end
 end

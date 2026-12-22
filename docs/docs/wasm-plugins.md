@@ -565,7 +565,7 @@ specify a list, include `get_target_page` to enable pagination.
 
 Agents that support the host call advertise `get_target_page`. With that
 grant, target policies use 5,000 targets per chunk by default, ignoring
-the policy's inline chunk size. Credential rules can override that default
+the policy's inline chunk size. Per-rule assignments can override that default
 with `chunk_size` in rule metadata. The planner limits each input to
 10,000 targets and each assignment payload to 16 MB. It reserves 256 bytes
 of the 2 MiB page for response metadata when checking an individual target.
@@ -634,6 +634,23 @@ that already own targets in the same policy. It then chooses inline or
 paginated delivery for each agent, so a change in an agent's pagination
 support alone does not move its targets.
 
+### Consolidated credential rules
+
+For each agent, a compatible approved package can combine rules for the
+same plugin and purpose into one assignment. Set `consolidate_rules: true`
+on the `per_target` provisioning consumer. A companion package without its
+own credential profile lists supported purposes under
+`integrations.consolidated_rule_purposes`. Agents whose selected package
+lacks this opt-in keep per-rule assignments, even with `get_target_page`.
+
+In `serviceradar.plugin_inputs.v1`, use each inline or paginated target's
+`credential_rule_id` to look up its settings in `template.rule_bindings`.
+Only rules that [win targets](./credentials.md#priority) on that agent
+have entries. The assignment uses the shortest interval and longest timeout
+across the valid rules. If the combined targets exceed the payload limits,
+narrow the queries or distribute targets across agents. The planner cannot
+split a consolidated assignment using `chunk_size`.
+
 ### AXIS camera fleets
 
 For an 8,000-camera deployment, split discovery across site edge agents using
@@ -643,12 +660,18 @@ Start with 500-2,000 cameras per discovery-only agent or 100-250 per recording
 agent and adjust for site capacity. The edge agent handles continuous
 RTSP/H.264/H.265 recording through `camera_relay_rtsp`.
 
-Before deploying `axis-camera` 0.2.x, check the
+`axis-camera` 0.3.0 and `axis-camera-stream` 0.2.0 support
+[consolidated credential rules](#consolidated-credential-rules). Expect
+separate inventory and streaming assignments on each agent. A missing
+binding fails only the affected camera. Streaming stops if the relay
+source cannot be matched to an assigned camera.
+
+Before deploying, check the
 [host requirements and fallback behavior](https://github.com/carverauto/serviceradar/blob/staging/go/cmd/wasm-plugins/axis/README.md#config).
 Grant `get_target_page`, `http_request_batch` and `emit_inventory_batch` for
 paginated discovery, concurrent polling and streamed inventory.
 
-Choose `event_mode` for the assignment:
+Choose `event_mode` for each inventory rule:
 
 - `pull_websocket` is the default mode. Set `collect_events: true` to enable
   collection when cameras cannot connect to a broker. With the default
@@ -883,6 +906,10 @@ covers, in the same save. Each disabled assignment records the reason
 (`owner_disabled`, `owner_deleted` or `owner_scope_narrowed`), the operator and
 the time; enabling the assignment again clears them. A target policy whose
 inputs resolve no rows retracts nothing.
+
+For a consolidated assignment, each bound rule is an owner. If any owner
+stops covering the agent, the whole assignment is disabled. The next
+reconciliation rebuilds it from the remaining eligible rules, if any.
 
 Assignments orphaned before this behavior existed are not disabled
 automatically. Operators with `settings.plugins.manage` see them in a **Needs

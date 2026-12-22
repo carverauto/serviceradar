@@ -13,6 +13,7 @@ defmodule ServiceRadar.Plugins.PolicyOwnedAssignmentRecovery.Executor do
   alias ServiceRadar.Credentials.PluginAssignmentMaterializer
   alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Observability.ServiceStateRegistry
+  alias ServiceRadar.Plugins.AssignmentOwner
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadar.Plugins.PluginPolicyAssignmentRecoveryRequest
@@ -371,19 +372,61 @@ defmodule ServiceRadar.Plugins.PolicyOwnedAssignmentRecovery.Executor do
   defp materialization_authoritative?(_materialization), do: :ok
 
   defp fresh_assignment_ids(request, partition_id) do
-    PluginAssignment
-    |> Ash.Query.for_read(:all_partitions_for_policy, %{policy_id: request.legacy_policy_id},
-      actor: @actor
-    )
-    |> Ash.Query.filter(
-      source == :policy and enabled == true and agent_uid == ^request.legacy_agent_uid and
-        partition_id == ^partition_id
-    )
-    |> Ash.read(actor: @actor)
+    request
+    |> recovered_policy_ids()
+    |> Enum.reduce_while({:ok, []}, fn policy_id, {:ok, acc} ->
+      PluginAssignment
+      |> Ash.Query.for_read(:all_partitions_for_policy, %{policy_id: policy_id}, actor: @actor)
+      |> Ash.Query.filter(
+        source == :policy and enabled == true and agent_uid == ^request.legacy_agent_uid and
+          partition_id == ^partition_id
+      )
+      |> Ash.read(actor: @actor)
+      |> case do
+        {:ok, assignments} ->
+          {:cont, {:ok, acc ++ Enum.filter(assignments, &recovered_assignment?(&1, request))}}
+
+        {:error, _reason} ->
+          {:halt, {:error, :fresh_assignment_lookup_failed}}
+      end
+    end)
     |> case do
       {:ok, assignments} -> {:ok, assignments |> Enum.map(& &1.id) |> Enum.sort()}
-      {:error, _reason} -> {:error, :fresh_assignment_lookup_failed}
+      {:error, _reason} = error -> error
     end
+  end
+
+  # A credential rule whose agent now runs a consolidating package is recovered
+  # into the plugin's consolidated assignment rather than its own policy id.
+  defp recovered_policy_ids(%{owner_kind: :credential_rule} = request) do
+    case consolidated_policy_id(request) do
+      nil -> [request.legacy_policy_id]
+      consolidated -> [request.legacy_policy_id, consolidated]
+    end
+  end
+
+  defp recovered_policy_ids(request), do: [request.legacy_policy_id]
+
+  defp consolidated_policy_id(request) do
+    with purpose when is_binary(purpose) <- request.owner_purpose,
+         package_id when not is_nil(package_id) <- request.legacy_plugin_package_id,
+         {:ok, %PluginPackage{plugin_id: plugin_id}} when is_binary(plugin_id) <-
+           PluginPackage
+           |> Ash.Query.for_read(:read)
+           |> Ash.Query.filter(id == ^package_id)
+           |> Ash.read_one(actor: @actor) do
+      AssignmentOwner.consolidated_policy_id(plugin_id, purpose)
+    else
+      _ -> nil
+    end
+  end
+
+  defp recovered_assignment?(assignment, request) do
+    assignment.policy_id == request.legacy_policy_id or
+      to_string(request.owner_id) in AssignmentOwner.binding_rule_ids(
+        assignment.policy_id,
+        assignment.params
+      )
   end
 
   # The assignments returned by the guarded materialization transaction are
@@ -417,19 +460,24 @@ defmodule ServiceRadar.Plugins.PolicyOwnedAssignmentRecovery.Executor do
 
   defp load_current_recovered_assignment(assignment_id, request, partition_id)
        when is_binary(assignment_id) and is_binary(partition_id) do
-    PluginAssignment
-    |> Ash.Query.for_read(:all_partitions_for_policy, %{policy_id: request.legacy_policy_id},
-      actor: @actor
-    )
-    |> Ash.Query.filter(
-      id == ^assignment_id and source == :policy and enabled == true and
-        agent_uid == ^request.legacy_agent_uid and partition_id == ^partition_id
-    )
-    |> Ash.read_one(actor: @actor)
-    |> case do
-      {:ok, %PluginAssignment{} = assignment} -> {:ok, assignment}
-      _ -> :not_found
-    end
+    request
+    |> recovered_policy_ids()
+    |> Enum.find_value(:not_found, fn policy_id ->
+      PluginAssignment
+      |> Ash.Query.for_read(:all_partitions_for_policy, %{policy_id: policy_id}, actor: @actor)
+      |> Ash.Query.filter(
+        id == ^assignment_id and source == :policy and enabled == true and
+          agent_uid == ^request.legacy_agent_uid and partition_id == ^partition_id
+      )
+      |> Ash.read_one(actor: @actor)
+      |> case do
+        {:ok, %PluginAssignment{} = assignment} ->
+          if recovered_assignment?(assignment, request), do: {:ok, assignment}
+
+        _ ->
+          nil
+      end
+    end)
   end
 
   defp load_current_recovered_assignment(_assignment_id, _request, _partition_id), do: :not_found

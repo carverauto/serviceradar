@@ -59,6 +59,24 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentPlanner do
     do: {:error, ["policy must be an object and resolved inputs must be a list"]}
 
   @doc """
+  Returns the flattened rows owned by `agent_id` after applying the same
+  ownership and sharding rules as `plan/3`.
+  """
+  @spec rows_for_agent([map()], String.t(), keyword()) :: [map()]
+  def rows_for_agent(resolved_inputs, agent_id, opts \\ [])
+      when is_list(resolved_inputs) and is_binary(agent_id) do
+    target_agent_uid = Keyword.get(opts, :target_agent_uid)
+    restrict_agent_uid = Keyword.get(opts, :restrict_agent_uid)
+    sharding = sharding_pool(resolved_inputs, target_agent_uid, opts)
+
+    resolved_inputs
+    |> group_rows_by_agent(target_agent_uid, restrict_agent_uid, sharding)
+    |> Map.get(:by_agent, %{})
+    |> Map.get(agent_id, [])
+    |> Enum.flat_map(&(ValueUtils.list_value(&1, [:rows, "rows"]) || []))
+  end
+
+  @doc """
   Returns the native owners of the resolved rows before `plan/3` applies
   agent overrides, sharding or recovery filters.
   """

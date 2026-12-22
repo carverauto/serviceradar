@@ -313,6 +313,7 @@ defmodule ServiceRadar.Plugins.PluginInputs do
           )
 
         payload_base
+        |> prune_rule_bindings_for_chunk(chunk)
         |> Map.put("schema", @schema_id)
         |> Map.put("inputs", [input_entry])
       end)
@@ -376,6 +377,23 @@ defmodule ServiceRadar.Plugins.PluginInputs do
     |> then(
       &enforce_size_chunks(base_payload, input, &1, hard_limit, max_items, paginated_targets?)
     )
+  end
+
+  defp prune_rule_bindings_for_chunk(payload_base, chunk) do
+    case get_in(payload_base, ["template", "rule_bindings"]) do
+      bindings when is_map(bindings) ->
+        referenced =
+          chunk
+          |> Enum.map(&Map.get(&1, "credential_rule_id"))
+          |> Enum.reject(&(&1 in [nil, ""]))
+          |> MapSet.new()
+
+        pruned = Map.take(bindings, MapSet.to_list(referenced))
+        put_in(payload_base, ["template", "rule_bindings"], pruned)
+
+      _ ->
+        payload_base
+    end
   end
 
   # A single-chunk input must never be split: each extra chunk is an extra
@@ -460,6 +478,7 @@ defmodule ServiceRadar.Plugins.PluginInputs do
       )
 
     payload_base
+    |> prune_rule_bindings_for_chunk(chunk)
     |> Map.put("schema", @schema_id)
     |> Map.put("inputs", [input_entry])
   end
