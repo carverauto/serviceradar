@@ -40,6 +40,7 @@ import com.serviceradar.mobile.design.Spacing
 fun DashboardInputs(open: OpenDashboard, inputs: PanelInputs, modifier: Modifier = Modifier) = FlowRow(
     modifier.fillMaxWidth(),
     horizontalArrangement = Arrangement.spacedBy(Spacing.small),
+    verticalArrangement = Arrangement.spacedBy(Spacing.xsmall),
 ) {
     Choice(stringResource(R.string.time_range), inputs.time, TIME_RANGES, { it.label }, open::setTimeRange)
     for (variable in open.dashboard.variables) {

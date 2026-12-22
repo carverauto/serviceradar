@@ -13,6 +13,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -22,8 +23,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Density
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
@@ -95,7 +98,7 @@ fun ShellScreen(state: AppState.Ready, isCovered: Boolean, onOpen: (Feature) -> 
                         onClick = { chosen = each },
                         // The label names the tab.
                         icon = { Icon(painterResource(each.icon), contentDescription = null) },
-                        label = { Text(stringResource(each.title)) },
+                        label = { TabLabel(stringResource(each.title)) },
                     )
                 }
             }
@@ -108,6 +111,15 @@ fun ShellScreen(state: AppState.Ready, isCovered: Boolean, onOpen: (Feature) -> 
             // The place in a list stays while the user is on a screen after it.
             saved.SaveableStateProvider(screen.key) { ScreenContent(screen, tab, state, isCovered, modifier) }
         }
+    }
+}
+
+/** Five names fit side by side only in their usual size. iOS does not enlarge them either. */
+@Composable
+private fun TabLabel(name: String) {
+    val density = LocalDensity.current
+    CompositionLocalProvider(LocalDensity provides Density(density.density, minOf(density.fontScale, 1f))) {
+        Text(name, maxLines = 1)
     }
 }
 

@@ -129,7 +129,12 @@ fun SearchContent(
         OutlinedTextField(
             value = text,
             onValueChange = { text = it },
-            modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.medium).focusRequester(focus),
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Spacing.medium)
+                    .padding(top = Spacing.small)
+                    .focusRequester(focus),
             label = { Text(stringResource(R.string.search)) },
             placeholder = { Text(stringResource(R.string.search_hint)) },
             keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
