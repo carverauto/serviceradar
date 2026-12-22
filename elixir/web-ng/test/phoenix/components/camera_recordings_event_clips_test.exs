@@ -578,7 +578,7 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
       id: @source_id,
       device_uid: "sr:device-ptz",
       display_name: "Synthetic PTZ Dome",
-      metadata: %{"ptz" => true}
+      ptz_capabilities: %{"pan_tilt" => false, "zoom" => false, "presets" => true}
     }
 
     ptz_doc =

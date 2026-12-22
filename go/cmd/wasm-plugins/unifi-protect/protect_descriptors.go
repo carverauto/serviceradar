@@ -57,6 +57,7 @@ func buildProtectCameraDescriptors(
 			DisplayName:        firstNonEmpty(camera.DisplayName, camera.Name, camera.MarketName, camera.ModelKey, cameraID),
 			AvailabilityStatus: availabilityStatus,
 			AvailabilityReason: availabilityReason,
+			PTZ:                protectCameraPTZ(camera),
 			Identity: map[string]interface{}{
 				"mac": strings.TrimSpace(camera.MAC),
 			},

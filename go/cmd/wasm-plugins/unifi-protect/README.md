@@ -5,6 +5,7 @@ ServiceRadar TinyGo/WASM plugin for UniFi Protect cameras.
 ## Current Scope
 - Protect controller bootstrap polling for camera inventory
 - Normalized camera descriptors and stream profile metadata
+- PTZ discovery reports presets only because the public API lacks continuous movement and zoom. A matching bootstrap record takes precedence over the public API record. If `featureFlags.isPtz` is absent, the plugin looks for the word "PTZ" in the vendor model (`marketName` or `type`). A null or malformed flag suppresses the report. The bootstrap flag remains unconfirmed on a real PTZ camera.
 - Optional API-key, cookie, or local-account login bootstrap for controller access
 - Narrow `stream_camera` entrypoint that resolves RTSP or RTSPS stream aliases and relays media through the existing Wasm camera media bridge
 

@@ -616,7 +616,7 @@ func TestAxisFleetPullWebSocketStopsAtFleetBudget(t *testing.T) {
 	executor.budget = axisFleetBudget{deadline: time.Now()}
 
 	targets := []axisTarget{{Host: "192.0.2.70"}, {Host: "192.0.2.71"}}
-	cameras, err := executor.pollPage(context.Background(), targets, axisEventModePullWebSocket)
+	cameras, err := executor.pollPage(context.Background(), targets, axisEventModePullWebSocket, len(targets))
 	if err != nil {
 		t.Fatalf("pollPage: %v", err)
 	}

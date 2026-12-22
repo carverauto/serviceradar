@@ -48,8 +48,7 @@ A rule does not name a recorder. A camera's own settings still can.
 the reported picture size, then the reported bitrate. A camera with one usable
 stream uses it. A name is compared without regard to case. If no stream has the
 name, or several streams report neither size nor bitrate, the camera is listed as
-not placed with that reason; no other stream is recorded in its place. UniFi
-Protect reports size and bitrate already, the AXIS plugin does not yet.
+not placed with that reason; no other stream is recorded in its place.
 
 The chosen stream is kept while the camera still offers it and the rule's choice
 is unchanged, so a new firmware's figures do not switch streams.

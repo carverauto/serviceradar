@@ -527,6 +527,11 @@ and alias tokens from the batch.
 - Camera availability comes only from each descriptor's `availability_status`
   for streamed batches. Omitting it preserves stored availability even when
   the batch succeeds.
+- To report camera capabilities, include a top-level `ptz` object in the
+  descriptor with three boolean fields, `pan_tilt`, `zoom`, and `presets`.
+  Set all three to `false` to clear stored capabilities. If support is unknown,
+  omit `ptz`. Core keeps the previous capabilities when the report is missing,
+  partial, or malformed and still processes the camera.
 - Return codes follow the standard host ABI: `0` when every durable spool part
   has been admitted, `-1` for invalid/empty/over-count payloads, `-2` when
   `emit_inventory_batch` is not granted, `-3` when the payload exceeds 2 MiB
@@ -638,7 +643,7 @@ Start with 500-2,000 cameras per discovery-only agent or 100-250 per recording
 agent and adjust for site capacity. The edge agent handles continuous
 RTSP/H.264/H.265 recording through `camera_relay_rtsp`.
 
-Before deploying `axis-camera` 0.2.0, check the
+Before deploying `axis-camera` 0.2.x, check the
 [host requirements and fallback behavior](https://github.com/carverauto/serviceradar/blob/staging/go/cmd/wasm-plugins/axis/README.md#config).
 Grant `get_target_page`, `http_request_batch` and `emit_inventory_batch` for
 paginated discovery, concurrent polling and streamed inventory.
@@ -647,7 +652,10 @@ Choose `event_mode` for the assignment:
 
 - `pull_websocket` is the default mode. Set `collect_events: true` to enable
   collection when cameras cannot connect to a broker. With the default
-  `collect_events: false`, the plugin skips WebSocket connections.
+  `collect_events: false`, the plugin skips WebSocket connections. When enabled,
+  authentication, connection setup, configuration and reads share each camera's
+  event window. The plugin reserves part of the polling budget for PTZ discovery,
+  so it may skip event collection if earlier requests use up that window.
 - `mqtt_push` skips WebSocket polling. Cameras publish directly to a hub or
   site leaf broker. Configure the [native NATS MQTT listener](./helm-configuration.md#native-nats-mqtt)
   and use a publish-only credential scoped to the site's

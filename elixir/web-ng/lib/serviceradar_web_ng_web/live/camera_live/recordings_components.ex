@@ -2,12 +2,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   @moduledoc false
   use ServiceRadarWebNGWeb, :html
 
+  alias ServiceRadar.Camera.PtzCapabilities
   alias ServiceRadar.Camera.Thumbnail
   alias ServiceRadarWebNG.CameraRecordingEvidence
   alias ServiceRadarWebNGWeb.CameraLifecycleView
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraLive.RecordingEvidenceComponents, as: Evidence
-  alias ServiceRadarWebNGWeb.CameraLive.Recordings
   alias ServiceRadarWebNGWeb.CameraRelayComponents
 
   attr :source, :any, required: true
@@ -579,7 +579,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
     other_switcher_cameras =
       Enum.reject(assigns.switcher_cameras || [], &(to_string(&1.id) == active_source_id))
 
-    is_ptz? = Recordings.ptz_camera?(assigns.source)
+    is_ptz? = PtzCapabilities.ptz?(assigns.source)
     roi_focus_set = assigns.roi_focus_cells || MapSet.new()
     roi_ignore_set = assigns.roi_ignore_cells || MapSet.new()
     roi_saved_focus_set = assigns.roi_saved_focus_cells || MapSet.new()

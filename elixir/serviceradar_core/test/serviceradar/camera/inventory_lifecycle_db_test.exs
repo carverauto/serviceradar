@@ -174,6 +174,51 @@ defmodule ServiceRadar.Camera.InventoryLifecycleDbTest do
            ] = events(omitted)
   end
 
+  test "the PTZ capability is stored, survives a run without a usable report, and clears when reported fixed",
+       ctx do
+    camera = descriptor(camera!(ctx))
+    stored = %{"pan_tilt" => false, "zoom" => false, "presets" => true}
+
+    for {fields, hours, expected} <- [
+          {%{}, 0, nil},
+          {%{"ptz" => stored}, 1, stored},
+          {%{"ptz" => %{"zoom" => false}}, 2, stored},
+          {%{}, 3, stored},
+          {%{"ptz" => "PTZ", "name" => "Renamed camera"}, 4, stored},
+          {%{"ptz" => %{"pan_tilt" => false, "zoom" => false, "presets" => false}}, 5, nil}
+        ] do
+      reported = Map.merge(camera, fields)
+      assert :ok = ingest(ctx, [reported], later(@t0, hours))
+
+      assert %Source{ptz_capabilities: ^expected, display_name: name} = source_for(camera)
+      assert name == reported["name"]
+    end
+  end
+
+  test "saved detection zones survive the next inventory run, and cleared ones stay cleared",
+       ctx do
+    source = camera!(ctx)
+
+    reported =
+      source
+      |> descriptor()
+      |> Map.put("metadata", %{"detection_roi_grid" => %{"focus" => [9], "ignore" => []}})
+
+    for {zones, hours} <- [
+          {%{"focus" => [1, 2], "ignore" => [7]}, 0},
+          {%{"focus" => [], "ignore" => []}, 1}
+        ] do
+      saved = Map.put(source_for(reported).metadata, "detection_roi_grid", zones)
+      Source.update_source!(source_for(reported), %{metadata: saved}, actor: system_actor())
+
+      name = "Gate camera #{hours}"
+      assert :ok = ingest(ctx, [Map.put(reported, "name", name)], later(@t0, hours))
+
+      assert %Source{display_name: ^name, metadata: %{"detection_roi_grid" => ^zones}} =
+               source_for(reported)
+    end
+  end
+
   defp camera!(ctx) do
     uid = "sr:camera-lifecycle-#{unique()}"
     create_device!(uid)

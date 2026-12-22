@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	"github.com/carverauto/serviceradar-sdk-go/v2/sdk"
@@ -51,6 +52,7 @@ type CameraDescriptor struct {
 	AvailabilityStatus string                 `json:"availability_status,omitempty"`
 	AvailabilityReason string                 `json:"availability_reason,omitempty"`
 	SourceURL          string                 `json:"source_url,omitempty"`
+	PTZ                *CameraPTZ             `json:"ptz,omitempty"`
 	StreamProfiles     []CameraStreamProfile  `json:"stream_profiles,omitempty"`
 	Identity           map[string]interface{} `json:"identity,omitempty"`
 	Metadata           map[string]interface{} `json:"metadata,omitempty"`
@@ -125,6 +127,26 @@ type ProtectCamera struct {
 	FirmwareVersion string           `json:"firmwareVersion"`
 	IsConnected     bool             `json:"isConnected"`
 	Channels        []ProtectChannel `json:"channels"`
+
+	featureFlags json.RawMessage
+	bootstrap    *ProtectCamera
+}
+
+// UnmarshalJSON keeps the controller's featureFlags for PTZ detection without
+// passing them on in the result.
+func (c *ProtectCamera) UnmarshalJSON(data []byte) error {
+	type plain ProtectCamera
+	if err := json.Unmarshal(data, (*plain)(c)); err != nil {
+		return err
+	}
+	var flags struct {
+		FeatureFlags json.RawMessage `json:"featureFlags"`
+	}
+	if err := json.Unmarshal(data, &flags); err != nil {
+		return err
+	}
+	c.featureFlags = flags.FeatureFlags
+	return nil
 }
 
 type ProtectChannel struct {

@@ -2,12 +2,14 @@
 
 ServiceRadar TinyGo/WASM plugin for AXIS cameras running AXIS OS 10, 11, 12 or legacy firmware.
 
-## Current Scope (v0.2.1)
+## Current Scope (v0.2.2)
 - [Fleet polling and streaming inventory](#config) with batched VAPIX requests
 - VAPIX prefers SHA-256 Digest over MD5 Digest (including batched 401 challenge/response retries per page). It accepts challenges that offer `qop="auth"` or omit `qop`, skips challenges that offer only `auth-int`, and falls back to Basic if no supported Digest challenge remains.
 - Basic device identity polling via JSON-RPC `POST /axis-cgi/basicdeviceinfo.cgi` (`getAllProperties` with `getAllUnrestrictedProperties` fallback), enriched with `param.cgi` (`MACAddress`, `Soc`, `Architecture`) and legacy `GET` fallback
+- PTZ discovery uses one additional `param.cgi` request for `Properties.PTZ` and `PTZ.Support` (channel 1 only). Digital-only cameras report all abilities as false. If the probe runs out of time or returns an inconclusive answer, inventory continues without `ptz`.
 - API discovery probe via `POST /axis-cgi/apidiscovery.cgi` (`getApiList`) with legacy `GET` fallback
 - Stream endpoint discovery via `POST /axis-cgi/streamprofile.cgi` (`list`) with `param.cgi` / legacy `streamprofile.cgi?list` fallbacks and default H.264 RTSP profile synthesis when no custom stream profiles are configured
+- Stream profile metadata includes `width` and `height` when the profile specifies a resolution. The `bitrate` field gives the MBR maximum or ABR target in bits per second. VBR and camera defaults have no explicit limit to report.
 - [Event collection](../../../../docs/docs/wasm-plugins.md#axis-camera-fleets) via WebSocket or native MQTT. WebSocket requests to `/vapix/ws-data-stream` use Digest or Basic `Authorization` headers (never URL userinfo) and honor `insecure_skip_verify` and `event_topic_filters`.
 - Emits compact `serviceradar.plugin_result.v1` summaries, streamed `serviceradar.camera_descriptor.v1` batches (`emit_inventory_batch` with non-secret `source_origin`), and canonical `serviceradar.metric.v1` telemetry for AXIS health metrics
 - The [streaming package](plugin.stream.yaml) runs `stream_camera`. It checks device identity over VAPIX before relaying a single H.264 track over RTSP/TCP with interleaved RTP. RTSP negotiates authentication separately from HTTP.
