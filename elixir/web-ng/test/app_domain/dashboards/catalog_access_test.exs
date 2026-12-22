@@ -133,24 +133,37 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogAccessTest do
     assert {:error, _} = Dashboards.get_authored_dashboard(ctx.member_scope, shared.id)
   end
 
-  test "a direct group grant opens a private authored dashboard; a folder grant alone does not", ctx do
-    private = authored_in!(ctx.owner_scope, ctx.site, "Private direct #{ctx.tag}", :private)
-    homepage = %{"kind" => "dashboard", "target_type" => "authored", "target_id" => private.id}
+  test "making an authored dashboard private suspends its direct group grant", ctx do
+    shared = authored_in!(ctx.owner_scope, ctx.east, "Direct #{ctx.tag}", :shared)
+    homepage = %{"kind" => "dashboard", "target_type" => "authored", "target_id" => shared.id}
 
-    assert {:error, _} = Dashboards.get_authored_dashboard(ctx.member_scope, private.id)
+    assert {:error, _} = Dashboards.get_authored_dashboard(ctx.member_scope, shared.id)
     assert Homepage.audience_gap?(ctx.owner_scope, homepage, ctx.group.id)
 
     DashboardAccessGrant
     |> Ash.Changeset.for_create(
       :set_group_access,
-      %{dashboard_id: private.id, subject_group_id: ctx.group.id, granted_by_id: ctx.owner.id, access: :view},
+      %{dashboard_id: shared.id, subject_group_id: ctx.group.id, granted_by_id: ctx.owner.id, access: :edit},
       actor: system_actor(),
       context: %{dashboard_group_access_boundary_owned: true}
     )
     |> Ash.create!()
 
-    assert {:ok, %{visibility: :private}} = Dashboards.get_authored_dashboard(ctx.member_scope, private.id)
+    assert {:ok, _} = Dashboards.get_authored_dashboard(ctx.member_scope, shared.id)
     refute Homepage.audience_gap?(ctx.owner_scope, homepage, ctx.group.id)
+    {:ok, root} = Catalog.level(ctx.member_scope, nil)
+    assert shared.id in Enum.map(root.authored.entries, & &1.id)
+
+    {:ok, private} = Dashboards.update_authored_dashboard(ctx.owner_scope, shared, %{visibility: :private})
+
+    {:ok, root} = Catalog.level(ctx.member_scope, nil)
+    refute private.id in Enum.map(root.authored.entries, & &1.id)
+    search = Catalog.search(ctx.member_scope, text: "Direct #{ctx.tag}")
+    refute private.id in Enum.map(search.authored.entries, & &1.id)
+    assert {:error, _} = Dashboards.get_authored_dashboard(ctx.member_scope, private.id)
+    assert {:error, _} = Dashboards.update_authored_dashboard(ctx.member_scope, private, %{title: "Renamed"})
+    assert Homepage.audience_gap?(ctx.owner_scope, homepage, ctx.group.id)
+    assert {:ok, %{visibility: :private}} = Dashboards.get_authored_dashboard(ctx.owner_scope, private.id)
   end
 
   test "a homepage reached through an inherited folder grant is no audience gap", ctx do

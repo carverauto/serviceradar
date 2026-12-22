@@ -228,7 +228,7 @@ defmodule ServiceRadarWebNG.Homepage do
   when `group_id` is nil) is not visible to that whole audience: the
   dashboard is not public and, for a group, granted to it neither directly
   nor through a folder grant it inherits (D4). A direct grant on a private
-  package instance confers nothing, so that is a gap. Members who cannot open
+  dashboard or instance confers nothing, so that is a gap. Members who cannot open
   it fall through at sign-in, so this only warns.
   """
   @spec audience_gap?(term(), Homepage.t() | nil, String.t() | nil) :: boolean()
@@ -240,7 +240,7 @@ defmodule ServiceRadarWebNG.Homepage do
       {:ok, {_type, _target}} when is_nil(group_id) ->
         true
 
-      {:ok, {:package, %{visibility: :private}}} ->
+      {:ok, {_type, %{visibility: :private}}} ->
         true
 
       {:ok, {:authored, dashboard}} ->

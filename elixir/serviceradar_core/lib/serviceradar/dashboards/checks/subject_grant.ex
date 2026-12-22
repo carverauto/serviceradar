@@ -5,61 +5,33 @@ defmodule ServiceRadar.Dashboards.Checks.SubjectGrant do
   Filter-check expressions and the in-memory matcher for create/update SimpleChecks
   all live here so authored and package paths cannot drift. Each predicate is the
   union of the dashboard's own grants and the grants of its ancestor folders
-  (`FolderGrant`). Folder grants never reach a private dashboard or instance, and
-  direct grants on a private package instance confer nothing. Direct grants on a
-  private authored dashboard keep working, because the policy editor grants a
-  group access to one without changing its visibility.
+  (`FolderGrant`). Neither direct nor inherited grants confer access to a
+  private dashboard or instance.
   """
 
   import Ash.Expr
 
   alias ServiceRadar.Dashboards.Checks.FolderGrant
 
-  def authored_access(actor_id) do
-    own =
-      expr(
-        owner_id == ^actor_id or
-          visibility == :public or
-          exists(
-            access_grants,
-            access in [:view, :edit] and
-              ((subject_type == :user and subject_user_id == ^actor_id) or
-                 (subject_type == :group and
-                    exists(subject_group.memberships, user_id == ^actor_id)))
-          )
-      )
+  def authored_access(actor_id), do: dashboard_access(actor_id)
+  def instance_access(actor_id), do: dashboard_access(actor_id)
 
-    expr(^own or ^FolderGrant.dashboard(actor_id, :view))
-  end
-
-  def authored_edit(actor_id) do
-    own =
-      expr(
-        owner_id == ^actor_id or
-          exists(
-            access_grants,
-            access == :edit and
-              ((subject_type == :user and subject_user_id == ^actor_id) or
-                 (subject_type == :group and
-                    exists(subject_group.memberships, user_id == ^actor_id)))
-          )
-      )
-
-    expr(^own or ^FolderGrant.dashboard(actor_id, :edit))
-  end
+  def authored_edit(actor_id), do: dashboard_edit(actor_id)
+  def instance_edit(actor_id), do: dashboard_edit(actor_id)
 
   def parent_dashboard_access(actor_id) do
     own =
       expr(
         dashboard.owner_id == ^actor_id or
           dashboard.visibility == :public or
-          exists(
-            dashboard.access_grants,
-            access in [:view, :edit] and
-              ((subject_type == :user and subject_user_id == ^actor_id) or
-                 (subject_type == :group and
-                    exists(subject_group.memberships, user_id == ^actor_id)))
-          )
+          (dashboard.visibility == :shared and
+             exists(
+               dashboard.access_grants,
+               access in [:view, :edit] and
+                 ((subject_type == :user and subject_user_id == ^actor_id) or
+                    (subject_type == :group and
+                       exists(subject_group.memberships, user_id == ^actor_id)))
+             ))
       )
 
     expr(^own or ^FolderGrant.parent_dashboard(actor_id, :view))
@@ -69,19 +41,20 @@ defmodule ServiceRadar.Dashboards.Checks.SubjectGrant do
     own =
       expr(
         dashboard.owner_id == ^actor_id or
-          exists(
-            dashboard.access_grants,
-            access == :edit and
-              ((subject_type == :user and subject_user_id == ^actor_id) or
-                 (subject_type == :group and
-                    exists(subject_group.memberships, user_id == ^actor_id)))
-          )
+          (dashboard.visibility != :private and
+             exists(
+               dashboard.access_grants,
+               access == :edit and
+                 ((subject_type == :user and subject_user_id == ^actor_id) or
+                    (subject_type == :group and
+                       exists(subject_group.memberships, user_id == ^actor_id)))
+             ))
       )
 
     expr(^own or ^FolderGrant.parent_dashboard(actor_id, :edit))
   end
 
-  def instance_access(actor_id) do
+  defp dashboard_access(actor_id) do
     own =
       expr(
         owner_id == ^actor_id or
@@ -116,7 +89,7 @@ defmodule ServiceRadar.Dashboards.Checks.SubjectGrant do
     expr(^own or ^FolderGrant.parent_instance(actor_id, :edit))
   end
 
-  def instance_edit(actor_id) do
+  defp dashboard_edit(actor_id) do
     own =
       expr(
         owner_id == ^actor_id or
