@@ -105,7 +105,9 @@ class Screen(private val automation: UiAutomation) {
 
     private companion object {
         const val COLOR_TOLERANCE = 12
-        const val DRAG_STEPS = 30
+
+        /** Few, because MapLibre ignores fingers that move apart slowly. */
+        const val DRAG_STEPS = 12
         const val FRAME_MS = 16L
     }
 }
