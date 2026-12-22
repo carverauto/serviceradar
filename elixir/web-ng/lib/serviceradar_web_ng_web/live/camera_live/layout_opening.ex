@@ -1,7 +1,8 @@
 defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
   @moduledoc """
   Shows each viewport of a multiview layout as soon as its relay opens,
-  instead of when the whole layout has.
+  instead of when the whole layout has. Until then the viewport names the camera
+  being opened, so its latest still can be shown (`show_candidates/3`).
 
   `CameraMultiview.open_preview_tiles/3` reports every opened viewport through
   the callback built here, tagged with the request it belongs to, so a viewport
@@ -19,13 +20,34 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
 
   @doc """
   A new request id, the callback that reports its viewports to `live_view`, and
-  the one that reports the camera ids it loaded.
+  the one that reports the candidates it loaded, in the order they are tried.
   """
   def start(live_view) do
     request = make_ref()
 
     {request, fn {slot, tile} -> send(live_view, {:camera_layout_tile, request, slot, tile}) end,
-     fn ids -> send(live_view, {:camera_layout_candidates, request, ids}) end}
+     fn candidates -> send(live_view, {:camera_layout_candidates, request, candidates}) end}
+  end
+
+  @doc """
+  Names the camera each slot is opening. `candidates` are the cameras being
+  opened, in slot order. A camera already on the page stays as it is, a removed
+  one is left out, and the others take their own slot when it is free and
+  otherwise the first free one. A camera with no slot left is shown once its
+  relay opens and the layout finishes.
+  """
+  def show_candidates(tiles, candidates, removed_camera_ids) do
+    {own_slot, moved} =
+      candidates
+      |> Enum.with_index()
+      |> Enum.reject(fn {candidate, _slot} ->
+        removed?(candidate, removed_camera_ids) or Enum.any?(tiles, &same_camera?(&1, candidate))
+      end)
+      |> Enum.split_with(fn {_candidate, slot} -> free?(Enum.at(tiles, slot)) end)
+
+    Enum.reduce(own_slot ++ moved, tiles, fn {candidate, slot}, tiles ->
+      put_free(tiles, slot, opening_camera_tile(candidate, slot))
+    end)
   end
 
   @doc """
@@ -47,9 +69,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
   a camera already on the page with the same session, or live with the same
   stream profile, is left as it is, so its player is not remounted and a
   refreshed session or a later close stays; any other
-  tile of that camera is replaced where it is; a camera not on the page takes
-  the preferred slot when that is free, else the first free slot, else nothing
-  changes.
+  tile of that camera is replaced where it is. A camera not on the page is the
+  replacement for the one that failed to open for `preferred_slot`, so it takes
+  the viewport still naming that one, else the preferred slot when that is free,
+  else the first free slot, else nothing changes.
   """
   def place(tiles, preferred_slot, tile) do
     replace_camera(tiles, preferred_slot, tile, fn shown ->
@@ -91,6 +114,15 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
     %{label: "Camera #{slot + 1}", detail: "Opening relay session", session: nil, error: "Opening camera relay"}
   end
 
+  # `opening_slot` is the opener's slot, which is not always where the tile is.
+  defp opening_camera_tile(candidate, slot) do
+    Map.merge(candidate, %{
+      session: nil,
+      error: Map.get(candidate, :error) || "Opening camera relay",
+      opening_slot: slot
+    })
+  end
+
   def empty_tile(slot) do
     %{label: "Camera #{slot + 1}", detail: "Unassigned viewport", session: nil, error: "No relay-capable camera selected"}
   end
@@ -117,8 +149,15 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
 
   defp replace_camera(tiles, preferred_slot, tile, keep_shown?) do
     case Enum.find_index(tiles, &same_camera?(&1, tile)) do
-      nil -> put_free(tiles, preferred_slot, tile)
+      nil -> put_new(tiles, preferred_slot, tile)
       slot -> if keep_shown?.(Enum.at(tiles, slot)), do: tiles, else: List.replace_at(tiles, slot, tile)
+    end
+  end
+
+  defp put_new(tiles, preferred_slot, tile) do
+    case Enum.find_index(tiles, &(Map.get(&1, :opening_slot) == preferred_slot)) do
+      nil -> put_free(tiles, preferred_slot, tile)
+      slot -> List.replace_at(tiles, slot, tile)
     end
   end
 

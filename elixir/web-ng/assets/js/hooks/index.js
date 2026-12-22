@@ -2,6 +2,7 @@ import AllMetadataCard from "./AllMetadataCard"
 import BulkEditTagsToggle from "./BulkEditTagsToggle"
 import CameraArchivePlayer from "./CameraArchivePlayer"
 import CameraRelayStatusStream from "./CameraRelayStatusStream"
+import CameraStill from "./CameraStill"
 import CameraTimelinePlayer from "./CameraTimelinePlayer"
 import CameraVerticalTimeline from "./CameraVerticalTimeline"
 import CommandPalette from "./CommandPalette"
@@ -59,6 +60,7 @@ export default {
   BulkEditTagsToggle,
   CameraArchivePlayer,
   CameraRelayStatusStream,
+  CameraStill,
   CameraTimelinePlayer,
   CameraVerticalTimeline,
   CommandPalette,

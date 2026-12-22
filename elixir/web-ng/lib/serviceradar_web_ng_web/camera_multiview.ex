@@ -37,12 +37,12 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   failure tile when none is left. `:on_tile` is called with `{slot, tile}` as
   each viewport opens, so a caller can show it before the rest are ready.
   Each open fails after `:open_timeout_ms` (30 s). Returns the tiles in slot order.
-  `:on_candidates` is called once with the camera ids of every loaded
-  candidate, as the opens start.
+  `:on_candidates` is called once with every loaded candidate, in the order they
+  are tried, before the first relay opens.
   """
   def open_preview_tiles(scope, count, opts) when is_integer(count) and count > 0 and is_list(opts) do
     {on_tile, opts} = Keyword.pop(opts, :on_tile, fn _slot_tile -> :ok end)
-    {on_candidates, opts} = Keyword.pop(opts, :on_candidates, fn _ids -> :ok end)
+    {on_candidates, opts} = Keyword.pop(opts, :on_candidates, fn _candidates -> :ok end)
     {timeout_ms, opts} = Keyword.pop(opts, :open_timeout_ms, @open_timeout_ms)
     quality = opts |> Keyword.get(:quality, "auto") |> normalize_quality()
     loader_opts = Keyword.merge(opts, quality: quality, layout_count: count)
@@ -120,14 +120,13 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   end
 
   defp open_preview_candidates(candidates, count, ctx) when is_list(candidates) do
+    ctx.on_candidates.(candidates)
     {first, rest} = Enum.split(candidates, count)
 
     running =
       first
       |> Enum.with_index()
       |> Map.new(fn {candidate, slot} -> start_open(candidate, slot, ctx) end)
-
-    ctx.on_candidates.(for %{camera_source_id: id} <- candidates, is_binary(id), do: id)
 
     running
     |> collect_opens(rest, ctx, %{})

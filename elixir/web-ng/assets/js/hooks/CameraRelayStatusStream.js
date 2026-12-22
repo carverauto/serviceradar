@@ -1,4 +1,5 @@
 import {CAMERA_RELAY_MSE_TRANSPORT, CAMERA_RELAY_WEBRTC_TRANSPORT} from "../lib/camera_relay/player"
+import {announceVideoState} from "../lib/camera_relay/stage"
 import {CAMERA_VIEWER_STATES, CameraRelayViewer, playbackMetadataFromDataset} from "../lib/camera_relay/viewer"
 
 function setText(root, role, value) {
@@ -103,6 +104,8 @@ export default {
   },
 
   handleViewerStateChange(state) {
+    announceVideoState(this.el, state)
+
     if (state === CAMERA_VIEWER_STATES.PLAYING) {
       const poster = this.el.querySelector("[data-role='video-poster']")
       poster?.classList?.add?.("opacity-0")

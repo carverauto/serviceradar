@@ -54,6 +54,8 @@ function buildHookElement() {
   ])
 
   return {
+    ...roleElement(),
+    dispatchEvent: () => true,
     dataset: {
       streamPath: "/v1/camera-relay-sessions/test/stream",
       preferredPlaybackTransport: "websocket_h264_annexb_webcodecs",
@@ -705,6 +707,7 @@ describe("CameraRelayStatusStream", () => {
     const {peer, video, element} = await mountWebRtcViewer()
     const poster = element.roles.get("video-poster")
     expect(poster.classList.contains("opacity-0")).toBe(false)
+    expect(element.classList.contains("is-playing")).toBe(false)
 
     const track = new Event("track")
     track.track = {kind: "video"}
@@ -713,6 +716,7 @@ describe("CameraRelayStatusStream", () => {
     video.dispatchEvent(new Event("playing"))
 
     expect(poster.classList.contains("opacity-0")).toBe(true)
+    expect(element.classList.contains("is-playing")).toBe(true)
   })
 
   it("prefers the WebRTC relay path when advertised and supported", async () => {

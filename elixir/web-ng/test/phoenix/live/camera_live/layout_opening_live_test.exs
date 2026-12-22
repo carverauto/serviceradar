@@ -55,6 +55,23 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningLiveTest do
     %{conn: log_in_user(conn, AshTestHelpers.admin_user_fixture()), system: AshTestHelpers.system_actor()}
   end
 
+  test "every camera is named with its still before a relay answers, and its session keeps that still", %{conn: conn} do
+    put_cameras(["camera-a", "camera-b"])
+    {:ok, view, _html} = live(conn, ~p"/cameras")
+
+    opener = await_open("camera-a")
+    assert eventually(fn -> Enum.all?(["camera-a", "camera-b"], &has_element?(view, still(&1))) end)
+    assert slots(view) == [nil, nil, nil, nil]
+    assert has_element?(view, "#camera-multiview-tile-link-camera-a", "Camera camera-a")
+
+    session = answer(opener)
+    assert eventually(fn -> has_element?(view, "#{still("camera-a")} ~ #{player(session)}") end)
+
+    answer_open("camera-b")
+    render_async(view)
+    assert has_element?(view, still("camera-b"))
+  end
+
   test "a quality chosen while a layout opens drops the old layout's later viewports and result", %{conn: conn} do
     put_cameras(["camera-a", "camera-b"])
     {:ok, view, _html} = live(conn, ~p"/cameras")
@@ -282,6 +299,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningLiveTest do
         html |> LazyHTML.query(selector) |> Enum.count() == 1
       end)
   end
+
+  defp still(source_id), do: "#camera-multiview-still-#{source_id}"
 
   defp player(session_id), do: "#camera-multiview-relay-#{session_id}"
 

@@ -7,7 +7,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
   alias ServiceRadarWebNGWeb.CameraAccessRecheck
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
-  alias ServiceRadarWebNGWeb.CameraRelayComponents
+  alias ServiceRadarWebNGWeb.CameraStillComponents
 
   require Logger
 
@@ -74,11 +74,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
         </header>
 
         <section class="sr-camera-detail">
-          <CameraRelayComponents.relay_player
-            :if={@camera_tile && @camera_tile.session}
-            session={@camera_tile.session}
-            id_prefix="camera-detail-relay"
-          />
           <LifecycleComponents.removed_notice
             :if={@camera_tile && @camera_tile[:retired]}
             id="camera-detail-removed"
@@ -91,15 +86,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
             }
             class="m-auto max-w-xl"
           />
-          <div
-            :if={
-              (!@camera_tile || !@camera_tile.session) && !(@camera_tile && @camera_tile[:retired])
-            }
-            class="sr-camera-cell-empty"
-          >
-            <.icon name="hero-video-camera-slash" class="size-10" />
-            <span>{(@camera_tile && @camera_tile.error) || "No live relay available"}</span>
-          </div>
+          <CameraStillComponents.camera_stage
+            :if={!(@camera_tile && @camera_tile[:retired])}
+            id_prefix="camera-detail"
+            tile={@camera_tile || %{session: nil, error: nil}}
+            timezone={(@current_scope.user && @current_scope.user.timezone) || "Etc/UTC"}
+          />
         </section>
       </div>
     </Layouts.app>
@@ -159,6 +151,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
 
     {:noreply,
      assign(socket, :camera_tile, %{
+       camera_source_id: socket.assigns.camera_source_id,
        label: "Camera",
        detail: "Primary stream",
        session: nil,
@@ -174,6 +167,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
 
       socket
       |> assign(:camera_tile, %{
+        camera_source_id: camera_source_id,
         label: "Camera Feed",
         detail: "Opening live camera relay.",
         session: nil,

@@ -269,7 +269,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
       assert_received {:tile_opened, {0, %{camera_source_id: "slow-camera"}}}
     end
 
-    test "reports the loaded camera ids once, before any viewport has to finish opening" do
+    test "reports the loaded cameras once, before any relay is requested" do
       parent = self()
       put_candidates(["slow-camera", "offline-camera", "fast-camera", "spare-camera"])
 
@@ -296,19 +296,27 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
         Task.async(fn ->
           CameraMultiview.open_preview_tiles(nil, 3,
             on_tile: &send(parent, {:tile_opened, &1}),
-            on_candidates: &send(parent, {:candidates, &1})
+            on_candidates: fn candidates ->
+              send(parent, {:candidates, Enum.map(candidates, & &1.camera_source_id), self()})
+
+              receive do
+                :open -> :ok
+              end
+            end
           )
         end)
 
+      assert_receive {:candidates, ["slow-camera", "offline-camera", "fast-camera", "spare-camera"], opener}
+      refute_receive {:open_blocked, _slow}, 50
+      send(opener, :open)
       assert_receive {:open_blocked, slow}
-      assert_receive {:candidates, ["slow-camera", "offline-camera", "fast-camera", "spare-camera"]}
       assert_receive {:tile_opened, {1, %{camera_source_id: "spare-camera"}}}
       assert_receive {:tile_opened, {2, %{camera_source_id: "fast-camera"}}}
 
       send(slow, :go)
 
       assert ["slow-camera", "spare-camera", "fast-camera"] = layout |> Task.await() |> Enum.map(& &1.camera_source_id)
-      refute_received {:candidates, _ids}
+      refute_received {:candidates, _ids, _opener}
     end
 
     test "a viewport whose camera fails is filled from the next unused camera, in its own slot" do

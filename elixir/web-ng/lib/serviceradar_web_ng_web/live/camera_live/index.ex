@@ -9,8 +9,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   alias ServiceRadarWebNGWeb.CameraLive.LayoutOpening
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
-  alias ServiceRadarWebNGWeb.CameraRelayComponents
   alias ServiceRadarWebNGWeb.CameraSemanticSearch
+  alias ServiceRadarWebNGWeb.CameraStillComponents
 
   require Logger
 
@@ -521,15 +521,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                 </button>
               </div>
             </header>
-            <CameraRelayComponents.relay_player
-              :if={tile.session}
-              session={tile.session}
-              id_prefix="camera-multiview-relay"
+            <CameraStillComponents.camera_stage
+              id_prefix="camera-multiview"
+              tile={tile}
+              timezone={@timezone}
             />
-            <div :if={!tile.session} class="sr-camera-cell-empty">
-              <.icon name="hero-video-camera-slash" class="size-8" />
-              <span>{tile.error || "No live relay available"}</span>
-            </div>
           </article>
         </section>
       </div>
@@ -674,16 +670,24 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
   def handle_info({:camera_layout_tile, _request, _slot, _tile}, socket), do: {:noreply, socket}
 
-  def handle_info({:camera_layout_candidates, request, ids}, %{assigns: %{camera_layout_request: request}} = socket) do
-    scope = socket.assigns.current_scope
+  # The cameras are known before any relay opens: name them, with their stills.
+  def handle_info(
+        {:camera_layout_candidates, request, candidates},
+        %{assigns: %{camera_layout_request: request}} = socket
+      ) do
+    %{current_scope: scope, layout_count: count, removed_camera_ids: removed} = socket.assigns
+    ids = for %{camera_source_id: id} <- candidates, is_binary(id), do: id
+    opening = Enum.take(candidates, count)
 
     {:noreply,
-     start_async(socket, :camera_recording_access, fn ->
+     socket
+     |> update(:camera_tiles, &LayoutOpening.show_candidates(&1, opening, removed))
+     |> start_async(:camera_recording_access, fn ->
        {request, ids, CameraAccess.recording_camera_ids(scope, ids)}
      end)}
   end
 
-  def handle_info({:camera_layout_candidates, _request, _ids}, socket), do: {:noreply, socket}
+  def handle_info({:camera_layout_candidates, _request, _candidates}, socket), do: {:noreply, socket}
 
   # Fallback timer for one tile: re-read it and re-arm.
   def handle_info({:refresh_camera_multiview_relay_session, relay_session_id}, socket) do
