@@ -116,11 +116,10 @@ func TestRTSPCameraInventoryAndSourceResolutionUnderWasm(t *testing.T) {
 	}
 	resolveHost.run(t, loadBuiltWasm(t, "rtsp_camera.wasm"), "run_check")
 	resFinal := resolveHost.results[len(resolveHost.results)-1]
-	if resFinal["status"] != "OK" {
-		t.Fatalf("resolve status = %v, summary = %v", resFinal["status"], resFinal["summary"])
+	if resFinal["schema"] != "serviceradar.camera_source_resolution.v1" {
+		t.Fatalf("resolve schema = %v, full = %+v", resFinal["schema"], resFinal)
 	}
-	resDetails, _ := resFinal["details"].(string)
-	if !strings.Contains(resDetails, "rtsp://10.0.0.10:8554/checkout-lane1") {
-		t.Fatalf("unexpected resolution details: %s", resDetails)
+	if resFinal["url"] != "rtsp://10.0.0.10:8554/checkout-lane1" {
+		t.Fatalf("resolve url = %v, want rtsp://10.0.0.10:8554/checkout-lane1", resFinal["url"])
 	}
 }
