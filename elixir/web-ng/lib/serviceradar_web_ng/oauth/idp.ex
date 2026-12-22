@@ -11,13 +11,15 @@ defmodule ServiceRadarWebNG.OAuth.IdP do
 
   alias ServiceRadarWebNG.Accounts.Scope
 
-  @login_key "mcp_idp_refresh"
+  @login_key "oauth_login_idp_refresh"
   @request_key "oauth_request_idp_refresh"
+  # Earlier releases left the login's token here after giving it to a grant.
+  @legacy_key "mcp_idp_refresh"
 
   @doc "Stores the IdP refresh token of a new login, or forgets the last one."
   @spec put_login_token(Plug.Conn.t(), term()) :: Plug.Conn.t()
   def put_login_token(conn, token) do
-    conn = conn |> delete_session(@login_key) |> delete_session(@request_key)
+    conn = forget_tokens(conn)
 
     cond do
       not is_binary(token) or token == "" -> conn
@@ -31,9 +33,15 @@ defmodule ServiceRadarWebNG.OAuth.IdP do
   @spec hand_over(Plug.Conn.t()) :: Plug.Conn.t()
   def hand_over(conn) do
     token = get_session(conn, @login_key)
-    conn = conn |> delete_session(@login_key) |> delete_session(@request_key)
+    conn = forget_tokens(conn)
     if token, do: put_session(conn, @request_key, token), else: conn
   end
+
+  @doc "Forgets the pending request once its code has been issued."
+  @spec close_request(Plug.Conn.t()) :: Plug.Conn.t()
+  def close_request(conn), do: conn |> delete_session("mcp_oauth_request") |> delete_session(@request_key)
+
+  defp forget_tokens(conn), do: Enum.reduce([@login_key, @request_key, @legacy_key], conn, &delete_session(&2, &1))
 
   @spec from_conn(Plug.Conn.t()) :: map()
   def from_conn(%Plug.Conn{} = conn) do

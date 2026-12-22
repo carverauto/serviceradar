@@ -62,11 +62,11 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeController do
 
   defp continue(conn, user, client, request) do
     cond do
-      client.remember_consent? and Grants.active?(user, client.id) ->
-        skip_consent(conn, user, request)
-
       idp_token_spent?(conn) and OIDCStrategy.enabled?() ->
         log_in_then_consent(conn, ~p"/auth/oidc")
+
+      client.remember_consent? and Grants.active?(user, client.id) ->
+        skip_consent(conn, user, request)
 
       true ->
         redirect(conn, to: ~p"/oauth/consent")
@@ -99,7 +99,7 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeController do
   defp skip_consent(conn, user, request) do
     case Server.complete_authorization(user, request, IdP.from_conn(conn)) do
       {:ok, _grant, url} ->
-        redirect(conn, external: url)
+        conn |> IdP.close_request() |> redirect(external: url)
 
       _ ->
         redirect(conn, to: ~p"/oauth/consent")

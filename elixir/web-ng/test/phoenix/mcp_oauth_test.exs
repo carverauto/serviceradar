@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.McpOAuthTest do
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.Mcp
   alias ServiceRadarWebNG.OAuth
+  alias ServiceRadarWebNG.OAuth.Grants
   alias ServiceRadarWebNG.OAuth.Pkce
   alias ServiceRadarWebNG.OAuth.Server
   alias ServiceRadarWebNGWeb.FeatureFlags
@@ -251,7 +252,7 @@ defmodule ServiceRadarWebNGWeb.McpOAuthTest do
     {grant, code} = issue_code!(user, challenge, %{auth_method: :password})
     tokens = exchange_code(code, verifier)
 
-    {rebound, _code} = issue_code!(user, challenge, %{auth_method: :oidc, idp_iss: "https://idp.example"})
+    {rebound, _code} = issue_code!(user, elem(pkce(), 0), %{auth_method: :oidc, idp_iss: "https://idp.example"})
     assert rebound.id == grant.id
 
     conn = token_conn(%{"grant_type" => "refresh_token", "refresh_token" => tokens["refresh_token"]})
@@ -293,6 +294,29 @@ defmodule ServiceRadarWebNGWeb.McpOAuthTest do
     tokens = exchange_code(code, verifier)
     conn = token_conn(%{"grant_type" => "refresh_token", "refresh_token" => tokens["refresh_token"]})
     assert json_response(conn, 400)["error"] == "invalid_grant"
+  end
+
+  test "authorizing again during an IdP check keeps the lease, or replaces the session being checked", %{user: user} do
+    {challenge, verifier} = pkce()
+    sso = %{auth_method: :oidc, idp_iss: "https://idp.example", idp_sid: "sid-old", idp_refresh_token: "idp-old"}
+    {grant, code} = issue_code!(user, challenge, sso)
+    tokens = exchange_code(code, verifier)
+
+    Application.put_env(:serviceradar_web_ng, :mcp_idp_session_checker, fn _ ->
+      # Without a new IdP token the check still owns the stored one.
+      issue_code!(user, elem(pkce(), 0), %{auth_method: :oidc, idp_iss: "https://idp.example"})
+      assert Grants.lease_idp_check(grant.id) == {:ok, :busy}
+
+      # With one, a refusal of the old session must not end the new sign-in.
+      issue_code!(user, elem(pkce(), 0), %{sso | idp_sid: "sid-new", idp_refresh_token: "idp-new"})
+      false
+    end)
+
+    assert refresh(tokens["refresh_token"])["access_token"]
+
+    {:ok, updated} = McpOAuthGrant.get_by_id(grant.id, actor: SystemActor.system(:oauth_token))
+    refute updated.revoked_at
+    assert updated.idp_refresh_token == "idp-new"
   end
 
   test "presenting a rotated refresh token revokes the family", %{user: user} do

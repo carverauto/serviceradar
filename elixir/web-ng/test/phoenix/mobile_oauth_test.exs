@@ -5,6 +5,8 @@ defmodule ServiceRadarWebNGWeb.MobileOAuthTest do
   import Phoenix.LiveViewTest
   import ServiceRadarWebNGWeb.MobileOAuthHelpers
 
+  alias ServiceRadarWebNG.OAuth.Server
+
   @moduletag :web_ng_shared_fixture_db
 
   setup do
@@ -71,6 +73,15 @@ defmodule ServiceRadarWebNGWeb.MobileOAuthTest do
       assert redirected_to(conn) == "/oauth/consent"
       assert {:ok, _view, html} = live(conn, ~p"/oauth/consent")
       assert html =~ "Approve"
+    end
+
+    test "a finished request cannot be approved again", %{user: user} do
+      phone = installation()
+      {grant, tokens} = sign_in(user, phone)
+
+      assert Server.complete_authorization(user, phone.params, %{auth_method: :password}) == {:error, :already_completed}
+      refute reload(grant).revoked_at
+      refute rejected?(tokens.access_token)
     end
 
     test "MCP sign-in stays off while MCP is disabled", %{user: user} do

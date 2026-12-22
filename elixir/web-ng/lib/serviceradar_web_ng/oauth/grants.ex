@@ -69,8 +69,8 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   @doc """
   Reserves the grant's identity provider check for the caller.
 
-  The lease ends when the caller binds a new IdP token or releases it. The row
-  lock is not held meanwhile, because the provider may be slow.
+  The caller ends it with `finish_idp_check/2`. The row lock is not held
+  meanwhile, because the provider may be slow.
   """
   @spec lease_idp_check(Ash.UUID.t()) :: {:ok, {:leased, McpOAuthGrant.t()} | :busy | :ended} | {:error, term()}
   def lease_idp_check(grant_id) do
@@ -99,6 +99,38 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
     with {:ok, _} <- McpOAuthGrant.lease_idp_check(grant, until, actor: @actor) do
       {:leased, %{grant | idp_check_until: until}}
     end
+  end
+
+  @doc """
+  Applies the identity provider's answer to the check the caller leased.
+
+  `{:ok, token}` keeps the session and stores the provider's next refresh token,
+  if it sent one. `:error` ends the grant. If the user has signed in again
+  meanwhile, the answer is about the old session and changes nothing.
+  """
+  @spec finish_idp_check(McpOAuthGrant.t(), {:ok, String.t() | nil} | :error) ::
+          {:ok, :verified | :denied | :superseded | :ended} | {:error, term()}
+  def finish_idp_check(%McpOAuthGrant{idp_check_until: lease} = leased, answer) do
+    transact(fn ->
+      case lock(leased.id) do
+        {:ok, %McpOAuthGrant{revoked_at: nil, idp_check_until: ^lease} = grant} -> apply_idp_answer(grant, answer)
+        {:ok, %McpOAuthGrant{revoked_at: nil}} -> :superseded
+        {:ok, _} -> :ended
+        {:error, _} = error -> error
+      end
+    end)
+  end
+
+  defp apply_idp_answer(grant, {:ok, token}) when is_binary(token) and token != "" do
+    with {:ok, _} <- McpOAuthGrant.bind_idp_token(grant, %{idp_refresh_token: token}, actor: @actor), do: :verified
+  end
+
+  defp apply_idp_answer(grant, {:ok, _}) do
+    with {:ok, _} <- McpOAuthGrant.release_idp_check(grant, actor: @actor), do: :verified
+  end
+
+  defp apply_idp_answer(grant, :error) do
+    with :ok <- close(grant), do: :denied
   end
 
   @doc "Revokes the grant and every refresh token issued under it."
@@ -200,12 +232,12 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
       idp_sid: Map.get(idp, :idp_sid) || grant.idp_sid
     }
 
-    attrs =
-      case Map.get(idp, :idp_refresh_token) do
-        token when is_binary(token) and token != "" -> Map.put(attrs, :idp_refresh_token, token)
-        _ -> attrs
-      end
+    case Map.get(idp, :idp_refresh_token) do
+      token when is_binary(token) and token != "" ->
+        McpOAuthGrant.bind_idp_token(grant, Map.put(attrs, :idp_refresh_token, token), actor: @actor)
 
-    McpOAuthGrant.bind_idp(grant, attrs, actor: @actor)
+      _ ->
+        McpOAuthGrant.bind_idp(grant, attrs, actor: @actor)
+    end
   end
 end

@@ -56,6 +56,12 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeControllerTest do
     assert session |> conn_with() |> IdP.hand_over() |> idp_token() == nil
   end
 
+  test "a token an earlier release already gave to a grant is not used again" do
+    conn = authorize(%{"mcp_idp_refresh" => "idp-token-0"}, @sso)
+    assert redirected_to(conn) == "/auth/oidc"
+    refute "idp-token-0" in Map.values(get_session(conn))
+  end
+
   test "a local login goes straight to consent" do
     assert %{} |> authorize(%{}) |> redirected_to() == "/oauth/consent"
   end
