@@ -57,10 +57,15 @@ defmodule ServiceRadar.Camera.RelayPubSub do
     )
   end
 
+  @doc "Announces a viewer held by the calling node, which is where its media is sent."
   def viewer_join(relay_session_id, viewer_id, payload \\ %{}) when is_map(payload) do
     broadcast_control(
       {:camera_relay_viewer_join,
-       Map.merge(payload, %{relay_session_id: relay_session_id, viewer_id: viewer_id})}
+       Map.merge(payload, %{
+         relay_session_id: relay_session_id,
+         viewer_id: viewer_id,
+         node: node()
+       })}
     )
   end
 
@@ -75,7 +80,11 @@ defmodule ServiceRadar.Camera.RelayPubSub do
     end
   end
 
-  def broadcast_viewer_chunk(relay_session_id, viewer_id, payload) when is_map(payload) do
+  @doc """
+  Sends one media chunk to a viewer on `node`. Without a node (a viewer whose
+  join came from an older release) every node gets it.
+  """
+  def send_viewer_chunk(node, relay_session_id, viewer_id, payload) when is_map(payload) do
     case {viewer_topic(relay_session_id, viewer_id), Process.whereis(@pubsub)} do
       {nil, _pid} ->
         {:error, :invalid_viewer_topic}
@@ -84,9 +93,17 @@ defmodule ServiceRadar.Camera.RelayPubSub do
         :ok
 
       {topic, _pid} ->
-        Phoenix.PubSub.broadcast(@pubsub, topic, {:camera_relay_viewer_chunk, payload})
+        send_to_node(node, topic, {:camera_relay_viewer_chunk, payload})
     end
   end
+
+  defp send_to_node(nil, topic, event), do: Phoenix.PubSub.broadcast(@pubsub, topic, event)
+
+  defp send_to_node(node, topic, event) when node == node(),
+    do: Phoenix.PubSub.local_broadcast(@pubsub, topic, event)
+
+  defp send_to_node(node, topic, event),
+    do: Phoenix.PubSub.direct_broadcast(node, @pubsub, topic, event)
 
   defp broadcast(relay_session_id, event) do
     case {topic(relay_session_id), Process.whereis(@pubsub)} do

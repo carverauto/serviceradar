@@ -6,8 +6,8 @@ use std::env;
 use std::fs;
 use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, PrimitiveDateTime, format_description};
+use time_tz::TimeZone;
 use time_tz::timezones::get_by_name;
-use time_tz::{PrimitiveDateTimeExt, TimeZone};
 
 #[derive(Clone)]
 pub struct RFC3164Decoder {
@@ -118,10 +118,7 @@ fn parse_clearpass_timestamp(
     if let Some(default_timezone) = default_timezone
         && let Some(timezone) = get_by_name(default_timezone)
     {
-        return Ok(utils::PreciseTimestamp::from_offset_datetime(
-            timestamp.assume_timezone(timezone),
-        )
-        .as_f64());
+        return assume_syslog_timezone(timestamp, timezone.name());
     }
 
     Ok(utils::PreciseTimestamp::from_primitive_datetime(timestamp).as_f64())
@@ -308,7 +305,7 @@ fn parse_date<'a>(
             if ts_tokens.len() > idx
                 && let Some(tz) = get_by_name(ts_tokens[idx])
             {
-                ts = Some(assume_rfc3164_timezone(primitive_date, tz.name())?);
+                ts = Some(assume_syslog_timezone(primitive_date, tz.name())?);
                 idx += 1;
             }
 
@@ -316,7 +313,7 @@ fn parse_date<'a>(
                 && let Some(default_tz) = default_timezone
                 && let Some(tz) = get_by_name(default_tz)
             {
-                ts = Some(assume_rfc3164_timezone(primitive_date, tz.name())?);
+                ts = Some(assume_syslog_timezone(primitive_date, tz.name())?);
             }
 
             let ts = ts.unwrap_or_else(|| {
@@ -329,24 +326,27 @@ fn parse_date<'a>(
     }
 }
 
-// The legacy time-tz offset conversion drops DST. Use the workspace's
-// chrono-tz database for local wall times, including ambiguous/missing times.
-fn assume_rfc3164_timezone(date: PrimitiveDateTime, zone: &str) -> Result<f64, &'static str> {
+// Local wall times convert through the workspace's chrono-tz database: a repeated
+// time takes its first occurrence, and a time skipped by DST is an error, which
+// the auto decoder turns into a raw record stamped on receipt. time-tz only
+// recognizes the zone name.
+fn assume_syslog_timezone(date: PrimitiveDateTime, zone: &str) -> Result<f64, &'static str> {
     use chrono::{NaiveDate, TimeZone};
-    let zone: chrono_tz::Tz = zone.parse().map_err(|_| "Unknown RFC3164 timezone")?;
+    let zone: chrono_tz::Tz = zone.parse().map_err(|_| "Unknown syslog timezone")?;
     let local = NaiveDate::from_ymd_opt(date.year(), date.month() as u32, date.day() as u32)
         .and_then(|day| {
-            day.and_hms_opt(
+            day.and_hms_nano_opt(
                 date.hour() as u32,
                 date.minute() as u32,
                 date.second() as u32,
+                date.nanosecond(),
             )
         })
-        .ok_or("Invalid RFC3164 local timestamp")?;
+        .ok_or("Invalid syslog local timestamp")?;
     zone.from_local_datetime(&local)
         .earliest()
-        .map(|date| date.timestamp() as f64)
-        .ok_or("RFC3164 local timestamp falls in a DST gap")
+        .map(|date| date.timestamp_micros() as f64 / 1e6)
+        .ok_or("Syslog local timestamp falls in a DST gap")
 }
 
 fn rfc3339_to_unix(rfc3339: &str) -> Result<f64, &'static str> {

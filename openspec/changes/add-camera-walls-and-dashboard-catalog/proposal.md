@@ -79,7 +79,7 @@ Three problems with how cameras are viewed today, all visible on the demo:
   its gate's cameras on every surface.
 - `in:cameras` gains device attributes (tags, group with descendants, region,
   model), lifecycle filters and the viewer's camera scope, so walls and
-  retention rules select cameras the same way.
+  recording rules select cameras the same way.
 - **Showcase camera work folded in.** Takes over `add-showcase-demo-portfolio`
   tasks 2.4 (authorization-filtered SRQL camera entity) and 2.8 (reference
   camera dashboard validated in `demo`), and amends its fixed nine-session cap
@@ -117,8 +117,8 @@ Three problems with how cameras are viewed today, all visible on the demo:
   - `add-dashboard-package-access-control`: package instances placed in folders
     use its instance access model; folder grants extend access to shared
     instances only (private stays private), not a second model.
-  - `add-camera-retention-rules`: shares the `in:cameras` device-attribute
-    filters added here.
+  - `add-camera-recording-rules`: its rules use the `in:cameras`
+    device-attribute filters added here.
 - Not breaking: existing authored dashboards, packages and the nine-tile SDK
   camera API keep working; the SDK constant becomes the default when a host
   does not issue a budget.

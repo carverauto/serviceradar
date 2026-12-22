@@ -670,7 +670,9 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
       })
 
     assert preview_html =~ "2000 kbit/s"
-    assert preview_html =~ "1 / 16"
+    # No recorder reports its status here, so the page claims no session limit.
+    assert preview_html =~ "1 sessions"
+    assert preview_html =~ "limit not reported"
     assert preview_html =~ "configured 14d, time binds"
 
     policy_view

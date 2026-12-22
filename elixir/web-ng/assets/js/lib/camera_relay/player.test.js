@@ -1,4 +1,4 @@
-import {describe, expect, it} from "vitest"
+import {afterEach, describe, expect, it, vi} from "vitest"
 
 import {
   CAMERA_RELAY_WEBRTC_TRANSPORT,
@@ -8,84 +8,17 @@ import {
   detectBrowserPlaybackCapabilities,
   parseRelayChunkFrame,
   selectRelayPlaybackTransport,
+  CameraRelayCanvasPlayer,
+  CameraRelayMsePlayer,
 } from "./player"
+import {encodeFrame, fakeVideoDecoder} from "./test_media"
 
-function encodeFrame({
-  sequence = 3,
-  pts = 33_000_000,
-  dts = 33_000_000,
-  keyframe = true,
-  codec = "h264",
-  payloadFormat = "annexb",
-  trackId = "video",
-  payload,
-} = {}) {
-  const encoder = new TextEncoder()
-  const codecBytes = encoder.encode(codec)
-  const payloadFormatBytes = encoder.encode(payloadFormat)
-  const trackBytes = encoder.encode(trackId)
-  const mediaPayload =
-    payload ||
-    new Uint8Array([
-      0x00,
-      0x00,
-      0x00,
-      0x01,
-      0x67,
-      0x64,
-      0x00,
-      0x1f,
-      0xac,
-      0xd9,
-      0x40,
-      0x50,
-      0x05,
-      0xbb,
-      0x01,
-      0x10,
-      0x00,
-      0x00,
-      0x00,
-      0x01,
-      0x68,
-      0xee,
-      0x06,
-      0xf2,
-      0x00,
-      0x00,
-      0x00,
-      0x01,
-      0x65,
-      0x88,
-      0x84,
-    ])
-
-  const totalLength =
-    36 + codecBytes.length + payloadFormatBytes.length + trackBytes.length + mediaPayload.length
-  const buffer = new Uint8Array(totalLength)
-  const view = new DataView(buffer.buffer)
-
-  buffer.set(encoder.encode("SRCM"), 0)
-  view.setUint8(4, 1)
-  view.setUint8(5, keyframe ? 0x01 : 0x00)
-  view.setBigUint64(6, BigInt(sequence), false)
-  view.setBigInt64(14, BigInt(pts), false)
-  view.setBigInt64(22, BigInt(dts), false)
-  view.setUint16(30, codecBytes.length, false)
-  view.setUint16(32, payloadFormatBytes.length, false)
-  view.setUint16(34, trackBytes.length, false)
-
-  let offset = 36
-  buffer.set(codecBytes, offset)
-  offset += codecBytes.length
-  buffer.set(payloadFormatBytes, offset)
-  offset += payloadFormatBytes.length
-  buffer.set(trackBytes, offset)
-  offset += trackBytes.length
-  buffer.set(mediaPayload, offset)
-
-  return buffer.buffer
-}
+vi.mock("jmuxer", () => ({
+  default: class {
+    feed() {}
+    destroy() {}
+  },
+}))
 
 describe("camera relay player framing", () => {
   it("prefers the WebRTC relay transport when advertised and browser support is present", () => {
@@ -207,5 +140,88 @@ describe("camera relay player framing", () => {
       media_source: true,
       mse_h264: true,
     })
+  })
+})
+
+describe("CameraRelayCanvasPlayer", () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  function mountPlayer() {
+    const VideoDecoder = fakeVideoDecoder()
+    vi.stubGlobal("VideoDecoder", VideoDecoder)
+    vi.stubGlobal("window", {VideoDecoder})
+    vi.stubGlobal("EncodedVideoChunk", class { constructor(init) { Object.assign(this, init) } })
+    const drawn = []
+    const canvas = {getContext: () => ({drawImage: (frame) => drawn.push(frame.sequence)})}
+    const onFirstFrame = vi.fn()
+    const player = new CameraRelayCanvasPlayer({canvas, onFirstFrame})
+    const feed = (sequence, keyframe = false) => player.consume(encodeFrame({sequence, keyframe, pts: sequence * 33_000_000}))
+    return {player, feed, drawn, onFirstFrame, decoders: VideoDecoder.instances}
+  }
+
+  it("decodes a whole replayed GOP but paints only its first picture and the live edge", () => {
+    const {feed, drawn, onFirstFrame, decoders} = mountPlayer()
+    feed(1, true)
+    for (let sequence = 2; sequence <= 150; sequence += 1) expect(feed(sequence).decoded).toBe(true)
+
+    decoders[0].outputAll()
+
+    expect(drawn[0]).toBe(1)
+    expect(drawn.at(-1)).toBe(150)
+    expect(drawn.length).toBeLessThan(6)
+    expect(onFirstFrame).toHaveBeenCalledTimes(1)
+  })
+
+  it("resumes at the next keyframe once the decoder falls behind, never across a gap", () => {
+    const {feed, decoders} = mountPlayer()
+    feed(1, true)
+    let sequence = 2
+    while (feed(sequence).decoded) sequence += 1
+    decoders[0].outputAll()
+
+    expect(feed(sequence + 1).decoded).toBe(false)
+    expect(feed(sequence + 2, true).decoded).toBe(true)
+    expect(feed(sequence + 3).decoded).toBe(true)
+  })
+
+  it("starts a new decoder at the next keyframe after a decode error", () => {
+    const {feed, decoders, player} = mountPlayer()
+    feed(1, true)
+    decoders[0].fail()
+
+    expect(feed(2).decoded).toBe(false)
+    expect(feed(3, true).decoded).toBe(true)
+    expect(decoders).toHaveLength(2)
+    expect(() => player.close()).not.toThrow()
+  })
+})
+
+describe("CameraRelayMsePlayer", () => {
+  function mountPlayer() {
+    const video = new EventTarget()
+    const onFirstFrame = vi.fn()
+    const player = new CameraRelayMsePlayer({video, onFirstFrame})
+    const feed = (sequence, keyframe = false) => player.consume(encodeFrame({sequence, keyframe, pts: sequence * 33_000_000}))
+    return {player, video, feed, onFirstFrame}
+  }
+
+  it("reports its first picture when the video element plays, not when media is fed", () => {
+    const {video, feed, onFirstFrame} = mountPlayer()
+    feed(1, true)
+    feed(2)
+    expect(onFirstFrame).not.toHaveBeenCalled()
+
+    video.dispatchEvent(new Event("playing"))
+    video.dispatchEvent(new Event("playing"))
+    expect(onFirstFrame).toHaveBeenCalledTimes(1)
+  })
+
+  it("reports no picture after it is closed", () => {
+    const {player, video, feed, onFirstFrame} = mountPlayer()
+    feed(1, true)
+    player.close()
+
+    video.dispatchEvent(new Event("playing"))
+    expect(onFirstFrame).not.toHaveBeenCalled()
   })
 })

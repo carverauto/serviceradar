@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"syscall"
@@ -860,6 +861,67 @@ func TestCameraRelayManagerStartUploadsMediaAndCloses(t *testing.T) {
 	}
 	if got := gateway.closeRequests[0].GetReason(); got != cameraRelayReasonSourceCompleted {
 		t.Fatalf("expected close reason %q, got %q", cameraRelayReasonSourceCompleted, got)
+	}
+}
+
+func TestCameraRelayManagerSendsTheFirstKeyframeAtOnceAndOneHeartbeatPerInterval(t *testing.T) {
+	t.Parallel()
+
+	gateway := newFakeCameraRelayGateway()
+	manager := newCameraRelayManager(gateway, createTestLogger())
+	manager.uploadBatchSize = 3
+
+	const frames = 9
+	chunks := make([]*cameraRelayChunk, 0, frames)
+	for sequence := uint64(1); sequence <= frames; sequence++ {
+		chunks = append(chunks, &cameraRelayChunk{
+			TrackID:       "video",
+			Payload:       []byte("invented-frame"),
+			Sequence:      sequence,
+			Codec:         "h264",
+			PayloadFormat: "annexb",
+			Keyframe:      sequence == 2 || sequence == 6,
+			IsFinal:       sequence == frames,
+		})
+	}
+	manager.sourceFactory = func(cameraRelaySessionSpec) (cameraRelayChunkStream, error) {
+		return &sliceCameraRelayStream{chunks: chunks}, nil
+	}
+
+	_, err := manager.Start(context.Background(), cameraRelaySessionSpec{
+		RelaySessionID:  "relay-first-keyframe",
+		AgentID:         "agent-1",
+		CameraSourceID:  "camera-1",
+		StreamProfileID: "main",
+		LeaseToken:      "lease-1",
+	})
+	if err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+
+	select {
+	case <-gateway.closeNotifyCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for relay session to close")
+	}
+
+	gateway.mu.Lock()
+	defer gateway.mu.Unlock()
+
+	uploaded := make([][]uint64, 0, len(gateway.uploadBatches))
+	for _, batch := range gateway.uploadBatches {
+		sequences := make([]uint64, 0, len(batch))
+		for _, chunk := range batch {
+			sequences = append(sequences, chunk.GetSequence())
+		}
+		uploaded = append(uploaded, sequences)
+	}
+	want := [][]uint64{{1, 2}, {3, 4, 5}, {6, 7, 8}, {9}}
+	if !reflect.DeepEqual(uploaded, want) {
+		t.Fatalf("uploaded batches = %v, want %v", uploaded, want)
+	}
+	if len(gateway.heartbeatReqs) != 1 {
+		t.Fatalf("expected 1 heartbeat within the interval, got %d", len(gateway.heartbeatReqs))
 	}
 }
 

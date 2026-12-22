@@ -43,6 +43,14 @@ defmodule ServiceRadarCoreElx.CameraRelay.PipelineManager do
     end
   end
 
+  @doc "Tells the relay's pipeline that a websocket viewer joined, so it replays the cached GOP at once."
+  def websocket_viewer_joined(relay_session_id) when is_binary(relay_session_id) do
+    with {:ok, pipeline_pid} <- pipeline_pid(relay_session_id) do
+      send(pipeline_pid, :websocket_viewer_joined)
+      :ok
+    end
+  end
+
   @doc "Returns only this node's managed pipeline for the captured media ingress."
   def recording_pipeline(relay_session_id, media_ingest_id) when is_binary(media_ingest_id) and media_ingest_id != "" do
     case :ets.lookup(@pipelines_table, relay_session_id) do

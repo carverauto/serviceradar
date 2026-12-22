@@ -205,6 +205,9 @@ all pods.
 | `cnpg.backup.enabled` | Render CNPG native Barman object-store backup and scheduled base-backup resources | `false` |
 | `cnpg.backup.barmanObjectStore.destinationPath` | Object-store destination path for CNPG WAL archives and base backups | `""` |
 | `cnpg.backup.barmanObjectStore.s3Credentials.secretName` | Kubernetes Secret containing object-store access keys referenced by CNPG | `""` |
+| `cnpg.backup.egressCIDRs` | IPv4 or IPv6 object-store ranges for WAL archiving and base backups. Leave empty if CNPG egress is unrestricted. With CNPG and backups enabled, the chart grants access only to this cluster's instance pods once it confirms existing restrictions (see `cnpg.backup.egressAlreadyRestricted`). The chart rejects catch-all ranges before rendering the Kubernetes policy. With `networkPolicy.calicoLogDenied.enabled`, the chart also adds a Calico allow before the final deny. | `[]` |
+| `cnpg.backup.egressPort` | TCP destination port allowed for `cnpg.backup.egressCIDRs`. Match the object-store endpoint port. | `443` |
+| `cnpg.backup.egressAlreadyRestricted` | Use an unquoted boolean. The chart assumes restricted egress only with `networkPolicy.enabled` and `networkPolicy.podSelectorMatchAll` in the release namespace. Otherwise, for enabled CNPG backups with ranges set, rendering fails if either chart policy is enabled and skips the rules if both are off. Set `true` only after verifying that a custom selector, separate namespace policy or external policy already restricts CNPG egress. This adds the backup rules even with both policies off. Without existing restrictions, the new policy blocks DNS, replication and Kubernetes API access. | `false` |
 | `cnpg.backup.scheduledBackup.schedule` | Six-field CNPG ScheduledBackup cron expression | `"0 0 0 * * *"` |
 | `nats.persistence.storageClassName` | StorageClass for NATS JetStream file-store volumes. Defaults to `global.storage.encryptedStorageClassName` when empty. | `""` |
 | `nats.requireHybridClientKex` | [Hybrid TLS policy for the NATS client listener](../../docs/docs/tls-security.md#nats-cluster-routes-and-upstream-leaf-links) | [Chart defaults](values.yaml) |
@@ -742,6 +745,12 @@ Set `logCollector.rfc3164Timezone` to an IANA zone such as `America/New_York`
 when syslog senders omit their time zone. Docker Compose uses the equivalent
 `input.rfc3164_timezone` setting in `docker/compose/flowgger.docker.toml`.
 Both default to UTC. Messages with an explicit zone retain that zone.
+
+The collector applies the configured zone's daylight saving rules to both
+RFC3164 and ClearPass standard timestamps. It preserves ClearPass milliseconds.
+When clocks move back, a repeated local time means the first occurrence.
+When clocks move forward, `auto` mode keeps the entire raw line and uses
+the receive time if the timestamp falls in the skipped interval.
 
 A syslog record is stored under the sender's timestamp, with the receive time
 as its observed timestamp. When the sender's clock looks wrong, the record is

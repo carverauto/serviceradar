@@ -81,6 +81,7 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
         cli_auth_scheduler_child(),
         rum_policy_sync_child(),
         Supervisor.child_spec(ServiceRadar.Camera.RecordingEventRelay, restart: :permanent),
+        Supervisor.child_spec(ServiceRadar.Audit.AuditEventRelay, restart: :permanent),
         Supervisor.child_spec(ServiceRadar.Camera.RecordingEventReplay, restart: :permanent),
         event_writer_child(),
         horizon_topology_consumer_child()

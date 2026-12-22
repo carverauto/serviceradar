@@ -50,6 +50,10 @@ var (
 const (
 	defaultCameraRelayCloseTimeout = 10 * time.Second
 	defaultCameraRelayUploadBatch  = 8
+	// A heartbeat goes out at most every 5 s, after an upload. Uploads prove
+	// the relay is alive between heartbeats, so a heartbeat only has to be
+	// frequent enough to renew the 30 second upstream lease.
+	cameraRelayHeartbeatInterval = 5 * time.Second
 
 	cameraRelayReasonUploadFailed    = "camera relay upload failed"
 	cameraRelayReasonSourceCompleted = "camera relay source completed"
@@ -382,6 +386,8 @@ func (m *cameraRelayManager) runSession(
 	var (
 		lastSequence uint64
 		sentBytes    uint64
+		heartbeatAt  time.Time
+		keyframeSent bool
 	)
 
 	flush := func() error {
@@ -408,6 +414,12 @@ func (m *cameraRelayManager) runSession(
 			}
 		}
 
+		batch = batch[:0]
+		if time.Since(heartbeatAt) < cameraRelayHeartbeatInterval {
+			return nil
+		}
+		heartbeatAt = time.Now()
+
 		heartbeatResp, err := m.gateway.HeartbeatRelaySession(ctx, &proto.RelayHeartbeat{
 			RelaySessionId: spec.RelaySessionID,
 			MediaIngestId:  spec.MediaIngestID,
@@ -423,7 +435,6 @@ func (m *cameraRelayManager) runSession(
 			return errCameraRelayDrainRequested
 		}
 
-		batch = batch[:0]
 		return nil
 	}
 
@@ -439,7 +450,11 @@ func (m *cameraRelayManager) runSession(
 			mediaChunk := buildMediaChunk(spec, chunk)
 			m.publishAccessUnitDigest(spec, mediaChunk, chunk.PTSClockRate)
 			batch = append(batch, mediaChunk)
-			if chunk.IsFinal || len(batch) >= m.batchSize() {
+			// Viewers can show nothing before the first keyframe, so it does not
+			// wait for the frames that would fill its batch.
+			firstKeyframe := chunk.Keyframe && !keyframeSent
+			keyframeSent = keyframeSent || chunk.Keyframe
+			if firstKeyframe || chunk.IsFinal || len(batch) >= m.batchSize() {
 				if err := flush(); err != nil {
 					if errors.Is(err, errCameraRelayDrainRequested) {
 						closeReason = "camera relay drain acknowledged"
