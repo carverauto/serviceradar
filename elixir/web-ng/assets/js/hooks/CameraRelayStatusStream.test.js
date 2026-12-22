@@ -709,7 +709,7 @@ describe("CameraRelayStatusStream", () => {
     })
 
     it("lays the decode error over the still until a new decoder draws a picture", async () => {
-      const {element, receive, decoders, playing, failed} = await mountWithEarlyMedia()
+      const {element, receive, decoders, peer, playing, failed} = await mountWithEarlyMedia()
       const status = () => element.roles.get("player-status").textContent
       receive(1, true)
       decoders[0].outputAll()
@@ -721,6 +721,9 @@ describe("CameraRelayStatusStream", () => {
 
       receive(2, false)
       receive(3, true)
+      const track = new Event("track")
+      track.streams = [{}]
+      peer.dispatchEvent(track)
       expect(status()).toBe("Video decode error: invented decode failure")
 
       decoders[1].outputAll()
@@ -743,6 +746,61 @@ describe("CameraRelayStatusStream", () => {
       expect(element.roles.get("player-status").textContent).toBe(
         "Browser playback error: camera relay media frame is truncated"
       )
+    })
+
+    it("keeps early media that fails before a picture from failing while WebRTC negotiates", async () => {
+      const {receive, decoders, announced, failed} = await mountWithEarlyMedia()
+      receive(1, true)
+      decoders[0].fail()
+
+      expect(failed()).toBe(false)
+      expect(announced).toEqual([])
+    })
+
+    it("lays a decode error over the still when the fallback websocket fails before its first picture", async () => {
+      const {element, peer, sockets, decoders, failed} = await mountWithEarlyMedia()
+      peer.iceConnectionState = "failed"
+      peer.dispatchEvent(new Event("iceconnectionstatechange"))
+
+      sockets[1].emit("message", {data: encodeFrame({sequence: 1, keyframe: true, pts: 0})})
+      decoders.at(-1).fail()
+
+      expect(failed()).toBe(true)
+      expect(element.roles.get("player-status").textContent).toBe("Video decode error: invented decode failure")
+    })
+
+    it("lays an unsupported codec over the still before the fallback websocket's first picture", async () => {
+      const {element, peer, sockets, announced, failed} = await mountWithEarlyMedia()
+      peer.iceConnectionState = "failed"
+      peer.dispatchEvent(new Event("iceconnectionstatechange"))
+
+      sockets[1].emit("message", {data: encodeFrame({sequence: 1, keyframe: true, codec: "h265"})})
+
+      expect(failed()).toBe(true)
+      expect(announced).toEqual([false])
+      expect(element.roles.get("player-status").textContent).toBe("Unsupported camera codec h265")
+    })
+
+    it("lays a broken frame's error over the still on the fallback websocket until its next picture", async () => {
+      const {element, peer, sockets, decoders, playing, failed} = await mountWithEarlyMedia()
+      const status = () => element.roles.get("player-status").textContent
+      peer.iceConnectionState = "failed"
+      peer.dispatchEvent(new Event("iceconnectionstatechange"))
+      const websocket = sockets[1]
+      websocket.emit("message", {data: encodeFrame({sequence: 1, keyframe: true, pts: 0})})
+      decoders.at(-1).outputAll()
+      expect(playing()).toBe(true)
+
+      websocket.emit("message", {data: new Uint8Array([1, 2, 3]).buffer})
+      expect(playing()).toBe(false)
+      expect(failed()).toBe(true)
+      expect(status()).toBe("Browser playback error: camera relay media frame is truncated")
+
+      websocket.emit("message", {data: encodeFrame({sequence: 2, keyframe: true, pts: 33_000_000})})
+      expect(status()).toBe("Browser playback error: camera relay media frame is truncated")
+      decoders.at(-1).outputAll()
+      expect(playing()).toBe(true)
+      expect(failed()).toBe(false)
     })
 
     it("ignores a picture decoded after its socket closed", async () => {

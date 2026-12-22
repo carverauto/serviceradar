@@ -160,10 +160,10 @@ describe("CameraRelayCanvasPlayer", () => {
     const drawn = []
     const canvas = {getContext: () => ({drawImage: (frame) => drawn.push(frame.sequence)})}
     const onFirstFrame = vi.fn()
-    const onPictureLost = vi.fn()
-    const player = new CameraRelayCanvasPlayer({canvas, onFirstFrame, onPictureLost})
+    const onFailure = vi.fn()
+    const player = new CameraRelayCanvasPlayer({canvas, onFirstFrame, onFailure})
     const feed = (sequence, keyframe = false) => player.consume(encodeFrame({sequence, keyframe, pts: sequence * 33_000_000}))
-    return {player, feed, drawn, onFirstFrame, onPictureLost, decoders: VideoDecoder.instances}
+    return {player, feed, drawn, onFirstFrame, onFailure, decoders: VideoDecoder.instances}
   }
 
   it("decodes a whole replayed GOP but paints only its first picture and the live edge", () => {
@@ -202,14 +202,36 @@ describe("CameraRelayCanvasPlayer", () => {
     expect(() => player.close()).not.toThrow()
   })
 
-  it("reports the picture lost on a decode error and found again on the new decoder's first picture", () => {
-    const {feed, decoders, onFirstFrame, onPictureLost} = mountPlayer()
+  it("reports a frame it cannot read, and its next picture as a new one", () => {
+    const {player, feed, decoders, onFirstFrame, onFailure} = mountPlayer()
+    feed(1, true)
+    decoders[0].outputAll()
+
+    expect(player.consume(new Uint8Array([1, 2, 3]).buffer).decoded).toBe(false)
+    expect(onFailure).toHaveBeenCalledWith("Browser playback error: camera relay media frame is truncated")
+
+    feed(2, true)
+    decoders[0].outputAll()
+    expect(onFirstFrame).toHaveBeenCalledTimes(2)
+  })
+
+  it("reports a decode error before any picture", () => {
+    const {feed, decoders, onFirstFrame, onFailure} = mountPlayer()
+    feed(1, true)
+    decoders[0].fail()
+
+    expect(onFailure).toHaveBeenCalledWith(expect.stringMatching(/^Video decode error: /))
+    expect(onFirstFrame).not.toHaveBeenCalled()
+  })
+
+  it("reports a decode error and a picture again on the new decoder's first picture", () => {
+    const {feed, decoders, onFirstFrame, onFailure} = mountPlayer()
     feed(1, true)
     decoders[0].outputAll()
     expect(onFirstFrame).toHaveBeenCalledTimes(1)
 
     decoders[0].fail()
-    expect(onPictureLost).toHaveBeenCalledTimes(1)
+    expect(onFailure).toHaveBeenCalledTimes(1)
 
     feed(2, true)
     decoders[1].outputAll()
@@ -221,28 +243,28 @@ describe("CameraRelayMsePlayer", () => {
   function mountPlayer() {
     const video = new EventTarget()
     const onFirstFrame = vi.fn()
-    const onPictureLost = vi.fn()
-    const player = new CameraRelayMsePlayer({video, onFirstFrame, onPictureLost})
+    const onFailure = vi.fn()
+    const player = new CameraRelayMsePlayer({video, onFirstFrame, onFailure})
     const feed = (sequence, keyframe = false) => player.consume(encodeFrame({sequence, keyframe, pts: sequence * 33_000_000}))
-    return {player, video, feed, onFirstFrame, onPictureLost}
+    return {player, video, feed, onFirstFrame, onFailure}
   }
 
-  it("reports the picture lost once on a mux or media error, and found again when the video plays", () => {
-    const {video, feed, onFirstFrame, onPictureLost} = mountPlayer()
+  it("reports mux, codec and media errors, before or after a picture, and the next play as a new picture", () => {
+    const {video, feed, onFirstFrame, onFailure} = mountPlayer()
     feed(1, true)
     const muxer = muxers.at(-1)
-    muxer.options.onError(new Error("invented mux failure"))
-    expect(onPictureLost).not.toHaveBeenCalled()
+    muxer.options.onUnsupportedCodec()
+    expect(onFailure).toHaveBeenLastCalledWith("Browser MSE H264 playback is unsupported")
 
     video.dispatchEvent(new Event("playing"))
     muxer.options.onError(new Error("invented mux failure"))
-    muxer.options.onUnsupportedCodec()
-    expect(onPictureLost).toHaveBeenCalledTimes(1)
+    expect(onFailure).toHaveBeenLastCalledWith("MSE mux error: invented mux failure")
 
     video.dispatchEvent(new Event("playing"))
     expect(onFirstFrame).toHaveBeenCalledTimes(2)
     video.dispatchEvent(new Event("error"))
-    expect(onPictureLost).toHaveBeenCalledTimes(2)
+    expect(onFailure).toHaveBeenLastCalledWith("MSE video element error")
+    expect(onFailure).toHaveBeenCalledTimes(3)
   })
 
   it("reports its first picture when the video element plays, not when media is fed", () => {
