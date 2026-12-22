@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestDecodeConfigFlatConfig(t *testing.T) {
 	raw := []byte(`{
@@ -225,5 +228,153 @@ func TestHostFromRelaySourceURL(t *testing.T) {
 		if got := hostFromRelaySourceURL(input); got != want {
 			t.Errorf("hostFromRelaySourceURL(%q) = %q, want %q", input, got, want)
 		}
+	}
+}
+
+func TestResolveTargetConfigRuleBindingsAndOverrides(t *testing.T) {
+	raw := []byte(`{
+		"schema": "serviceradar.plugin_inputs.v1",
+		"template": {
+			"scheme": "https",
+			"timeout_ms": 12000,
+			"rule_bindings": {
+				"rule-alpha": {
+					"credential_rule_id": "rule-alpha",
+					"username": "user-alpha",
+					"password": "synth-pass-alpha",
+					"password_secret_ref": "credentialref:network-credential-secret:00000000-0000-4000-8000-000000000001",
+					"scheme": "https",
+					"http_port": 8443,
+					"rtsp_port": 8554,
+					"timeout_ms": 15000,
+					"insecure_skip_verify": true,
+					"event_mode": "mqtt_push",
+					"manage_camera_mqtt_config": true,
+					"mqtt_broker_host": "mqtt-alpha.example.test"
+				},
+				"rule-beta": {
+					"username": "user-beta",
+					"password": "synth-pass-beta",
+					"scheme": "http",
+					"http_port": 8080,
+					"rtsp_port": 554,
+					"timeout_ms": 9000,
+					"insecure_skip_verify": false
+				}
+			}
+		},
+		"inputs": [{
+			"entity": "devices",
+			"items": [
+				{"uid": "sr:cam-1", "ip": "192.0.2.10", "credential_rule_id": "rule-alpha"},
+				{
+					"uid": "sr:cam-2",
+					"ip": "198.51.100.20",
+					"credential_rule_id": "rule-beta",
+					"metadata": {"http_port": 8081, "rtsp_port": 9554, "scheme": "https"}
+				},
+				{"uid": "sr:cam-3", "ip": "192.0.2.30", "credential_rule_id": "rule-missing"}
+			]
+		}]
+	}`)
+
+	baseCfg, batch, err := decodeTargets(raw)
+	if err != nil {
+		t.Fatalf("decodeTargets error: %v", err)
+	}
+	if len(batch.Targets) != 3 {
+		t.Fatalf("targets = %d, want 3", len(batch.Targets))
+	}
+
+	cam1, err := resolveTargetConfig(baseCfg, batch.Targets[0])
+	if err != nil {
+		t.Fatalf("resolveTargetConfig(cam1) error: %v", err)
+	}
+	if cam1.Host != "192.0.2.10" || cam1.Username != "user-alpha" || cam1.Password != "synth-pass-alpha" {
+		t.Fatalf("cam1 credentials/host = %+v", cam1)
+	}
+	if cam1.HTTPPort != 8443 || cam1.RTSPPort != 8554 || cam1.Timeout != "15000ms" || !cam1.InsecureSkipVerify {
+		t.Fatalf("cam1 transport overrides = http:%d rtsp:%d timeout:%q skip:%v", cam1.HTTPPort, cam1.RTSPPort, cam1.Timeout, cam1.InsecureSkipVerify)
+	}
+	if cam1.EventMode != "mqtt_push" || !cam1.ManageCameraMQTTConfig || cam1.MQTTBrokerHost != "mqtt-alpha.example.test" {
+		t.Fatalf("cam1 mqtt overrides = mode:%q manage:%v host:%q", cam1.EventMode, cam1.ManageCameraMQTTConfig, cam1.MQTTBrokerHost)
+	}
+
+	cam2, err := resolveTargetConfig(baseCfg, batch.Targets[1])
+	if err != nil {
+		t.Fatalf("resolveTargetConfig(cam2) error: %v", err)
+	}
+	if cam2.Host != "198.51.100.20" || cam2.Username != "user-beta" || cam2.Password != "synth-pass-beta" {
+		t.Fatalf("cam2 credentials/host = %+v", cam2)
+	}
+	if cam2.Scheme != "https" || cam2.HTTPPort != 8081 || cam2.RTSPPort != 9554 || cam2.Timeout != "9000ms" || cam2.InsecureSkipVerify {
+		t.Fatalf("cam2 target metadata overrides = scheme:%q http:%d rtsp:%d timeout:%q skip:%v", cam2.Scheme, cam2.HTTPPort, cam2.RTSPPort, cam2.Timeout, cam2.InsecureSkipVerify)
+	}
+	if cam2.CredentialRuleID != "rule-beta" {
+		t.Fatalf("cam2 credential_rule_id = %q, want rule-beta", cam2.CredentialRuleID)
+	}
+
+	if _, err := resolveTargetConfig(baseCfg, batch.Targets[2]); err == nil {
+		t.Fatal("expected error for missing rule_bindings entry")
+	} else if strings.Contains(err.Error(), "synth-pass") {
+		t.Fatalf("missing rule error leaked secret: %v", err)
+	}
+}
+
+func TestResolveTargetConfigBackwardCompatibleWhenRuleBindingsAbsent(t *testing.T) {
+	raw := []byte(`{
+		"schema": "serviceradar.plugin_inputs.v1",
+		"template": {
+			"scheme": "https",
+			"username": "legacy-user",
+			"password": "synth-legacy-password",
+			"timeout_ms": 20000
+		},
+		"inputs": [{
+			"entity": "devices",
+			"items": [
+				{"uid": "sr:cam-1", "ip": "192.0.2.40", "credential_rule_id": "rule-legacy"}
+			]
+		}]
+	}`)
+
+	baseCfg, batch, err := decodeTargets(raw)
+	if err != nil {
+		t.Fatalf("decodeTargets error: %v", err)
+	}
+	resolved, err := resolveTargetConfig(baseCfg, batch.Targets[0])
+	if err != nil {
+		t.Fatalf("resolveTargetConfig error: %v", err)
+	}
+	if resolved.Host != "192.0.2.40" || resolved.Username != "legacy-user" || resolved.Password != "synth-legacy-password" || resolved.Timeout != "20000ms" {
+		t.Fatalf("legacy fallback config mismatch: %+v", resolved)
+	}
+}
+
+func TestDecodeStreamConfigSelectsMatchingRuleBindingByRelayHost(t *testing.T) {
+	raw := []byte(`{
+		"schema": "serviceradar.plugin_inputs.v1",
+		"template": {
+			"rule_bindings": {
+				"rule-a": {"username": "user-a", "password": "synth-pass-a", "rtsp_port": 554},
+				"rule-b": {"username": "user-b", "password": "synth-pass-b", "rtsp_port": 8554}
+			}
+		},
+		"inputs": [{
+			"entity": "devices",
+			"items": [
+				{"uid": "sr:cam-a", "ip": "192.0.2.10", "credential_rule_id": "rule-a"},
+				{"uid": "sr:cam-b", "ip": "198.51.100.11", "credential_rule_id": "rule-b"}
+			]
+		}],
+		"relay": {"source_url": "rtsp://198.51.100.11:8554/axis-media/media.amp"}
+	}`)
+
+	stream, err := decodeStreamConfig(raw)
+	if err != nil {
+		t.Fatalf("decodeStreamConfig error: %v", err)
+	}
+	if stream.Host != "198.51.100.11" || stream.Username != "user-b" || stream.Password != "synth-pass-b" || stream.RTSPPort != 8554 {
+		t.Fatalf("stream config = host:%q user:%q rtsp:%d, want rule-b target", stream.Host, stream.Username, stream.RTSPPort)
 	}
 }

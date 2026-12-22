@@ -152,6 +152,40 @@ defmodule ServiceRadar.Plugins.CredentialBrokerDelivery do
   def refresh_controller_grants(params, _opts), do: {params, []}
 
   @doc """
+  Refreshes the embedded `credential_broker` payloads inside
+  `template.rule_bindings` for consolidated multi-rule assignments.
+
+  Returns `{updated_params, [{rule_id, grant}, ...]}`. A refresh failure on one
+  rule binding logs a warning and leaves that binding untouched without aborting
+  other rule bindings.
+  """
+  @spec refresh_rule_binding_grants(map(), keyword()) ::
+          {map(), [{String.t(), CredentialBrokerGrant.t() | map()}]}
+  def refresh_rule_binding_grants(params, opts \\ [])
+
+  def refresh_rule_binding_grants(params, opts) when is_map(params) do
+    params = MapUtils.stringify_keys_or_empty(params)
+
+    case get_in(params, ["template", "rule_bindings"]) do
+      bindings when is_map(bindings) and map_size(bindings) > 0 ->
+        {refreshed_entries, grants} =
+          bindings
+          |> Enum.sort_by(fn {rule_id, _binding} -> to_string(rule_id) end)
+          |> Enum.map_reduce([], fn {rule_id, binding}, acc ->
+            refresh_rule_binding_grant(to_string(rule_id), binding, acc, opts)
+          end)
+
+        refreshed_map = Map.new(refreshed_entries)
+        {put_in(params, ["template", "rule_bindings"], refreshed_map), Enum.reverse(grants)}
+
+      _ ->
+        {params, []}
+    end
+  end
+
+  def refresh_rule_binding_grants(params, _opts), do: {params, []}
+
+  @doc """
   Returns the broker options used to resolve secret material with a refreshed
   grant at config delivery time. Resolution writes an audit row per attempt.
   """
@@ -226,6 +260,32 @@ defmodule ServiceRadar.Plugins.CredentialBrokerDelivery do
   end
 
   defp refresh_controller_grant(controller, _index, acc, _opts), do: {controller, acc}
+
+  defp refresh_rule_binding_grant(rule_id, binding, acc, opts) when is_map(binding) do
+    binding = MapUtils.stringify_keys_or_empty(binding)
+
+    case Map.get(binding, "credential_broker") do
+      payload when is_map(payload) ->
+        case ensure_fresh_grant(payload, opts) do
+          {:ok, grant, refreshed_payload} ->
+            {{rule_id, Map.put(binding, "credential_broker", refreshed_payload)},
+             [{rule_id, grant} | acc]}
+
+          {:error, reason} ->
+            Logger.warning(
+              "Failed to refresh rule-binding credential broker grant for plugin config delivery: #{inspect(reason)}",
+              credential_rule_id: rule_id
+            )
+
+            {{rule_id, binding}, acc}
+        end
+
+      _ ->
+        {{rule_id, binding}, acc}
+    end
+  end
+
+  defp refresh_rule_binding_grant(rule_id, binding, acc, _opts), do: {{rule_id, binding}, acc}
 
   defp ensure_fresh_grant(payload, opts) do
     now = Keyword.get(opts, :now, DateTime.utc_now())

@@ -275,4 +275,139 @@ defmodule ServiceRadar.Plugins.CredentialBrokerDeliveryTest do
     assert opts[:resolution_location] == :agent
     assert %{role: :system} = opts[:actor]
   end
+
+  test "refresh_rule_binding_grants refreshes each binding independently and isolates failures" do
+    expired = DateTime.shift(DateTime.utc_now(), second: -10)
+
+    params = %{
+      "schema" => "serviceradar.plugin_inputs.v1",
+      "template" => %{
+        "rule_bindings" => %{
+          "rule-a" => %{
+            "credential_rule_id" => "rule-a",
+            "credential_broker" => Map.put(grant_payload(expired), "grant_id", "grant-a-old"),
+            "password_secret_ref" => @secret_ref
+          },
+          "rule-b" => %{
+            "credential_rule_id" => "rule-b",
+            "credential_broker" =>
+              expired
+              |> grant_payload()
+              |> Map.put("grant_id", "grant-b-old")
+              |> Map.put("credential_rule_id", "rule-b"),
+            "password_secret_ref" => @secret_ref
+          }
+        }
+      }
+    }
+
+    issuer = fn attrs, _actor ->
+      if Map.get(attrs, :credential_rule_id) == "rule-b" do
+        {:error, :broker_down}
+      else
+        {:ok,
+         %{
+           id: "grant-a-new",
+           expires_at: DateTime.shift(DateTime.utc_now(), minute: 5),
+           agent_id: attrs.agent_id,
+           resolution_location: :control_plane
+         }}
+      end
+    end
+
+    {refreshed, grants} =
+      CredentialBrokerDelivery.refresh_rule_binding_grants(params,
+        grant_issuer: issuer,
+        grant_loader: refuse_loader()
+      )
+
+    assert [{"rule-a", %{id: "grant-a-new"}}] = grants
+
+    assert get_in(refreshed, [
+             "template",
+             "rule_bindings",
+             "rule-a",
+             "credential_broker",
+             "grant_id"
+           ]) ==
+             "grant-a-new"
+
+    assert get_in(refreshed, [
+             "template",
+             "rule_bindings",
+             "rule-b",
+             "credential_broker",
+             "grant_id"
+           ]) ==
+             "grant-b-old"
+  end
+
+  test "plugin_assignment_version_projection strips rotating rule_bindings grants and SecretRefs tracks all rule_bindings refs" do
+    alias ServiceRadar.AgentConfig.Compiler
+    alias ServiceRadar.Edge.AgentConfigGenerator
+    alias ServiceRadar.Plugins.SecretRefs
+
+    secret_a = "00000000-0000-0000-0000-0000000000a1"
+    secret_b = "00000000-0000-0000-0000-0000000000b2"
+    ref_a = SecretRefs.network_credential_ref(secret_a)
+    ref_b = SecretRefs.network_credential_ref(secret_b)
+
+    base_params = %{
+      "schema" => "serviceradar.plugin_inputs.v1",
+      "template" => %{
+        "rule_bindings" => %{
+          "rule-a" => %{
+            "username" => "cam-a",
+            "password_secret_ref" => ref_a,
+            "credential_broker" => %{
+              "schema" => "serviceradar.edge_credential_broker_grant.v1",
+              "grant_id" => "grant-1",
+              "expires_at" => "2026-12-22T01:00:00Z"
+            }
+          },
+          "rule-b" => %{
+            "username" => "cam-b",
+            "password_secret_ref" => ref_b,
+            "credential_broker" => %{
+              "schema" => "serviceradar.edge_credential_broker_grant.v1",
+              "grant_id" => "grant-2",
+              "expires_at" => "2026-12-22T01:00:00Z"
+            }
+          }
+        }
+      },
+      "inputs" => []
+    }
+
+    rotated_params =
+      base_params
+      |> put_in(
+        ["template", "rule_bindings", "rule-a", "credential_broker", "grant_id"],
+        "grant-99"
+      )
+      |> put_in(
+        ["template", "rule_bindings", "rule-b", "credential_broker", "expires_at"],
+        "2026-12-22T02:00:00Z"
+      )
+
+    proj_a = AgentConfigGenerator.plugin_assignment_version_projection(%{params: base_params})
+    proj_b = AgentConfigGenerator.plugin_assignment_version_projection(%{params: rotated_params})
+
+    assert Compiler.content_hash(%{plugins: [proj_a]}) ==
+             Compiler.content_hash(%{plugins: [proj_b]})
+
+    schema = %{
+      "properties" => %{"password_secret_ref" => %{"type" => "string", "secretRef" => true}}
+    }
+
+    bindings = SecretRefs.network_credential_secret_bindings(schema, base_params)
+
+    assert MapSet.equal?(
+             bindings,
+             MapSet.new([
+               {"template.rule_bindings.rule-a.password_secret_ref", secret_a},
+               {"template.rule_bindings.rule-b.password_secret_ref", secret_b}
+             ])
+           )
+  end
 end

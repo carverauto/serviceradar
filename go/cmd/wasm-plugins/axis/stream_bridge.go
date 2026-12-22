@@ -57,11 +57,12 @@ func loadStreamConfig() (StreamConfig, error) {
 }
 
 // decodeStreamConfig parses the streaming config (flat or plugin_inputs
-// envelope), then injects the camera host from the relay source URL when no host
-// was supplied inline or via the per-target envelope.
+// envelope), applying per-target rule_bindings when present, then injects the
+// camera host from the relay source URL when no host was supplied inline or
+// via the per-target envelope.
 func decodeStreamConfig(raw []byte) (StreamConfig, error) {
-	cfg, err := decodeConfig(raw)
-	stream := StreamConfig{Config: cfg}
+	baseCfg, batch, err := decodeTargets(raw)
+	stream := StreamConfig{Config: baseCfg}
 	if err != nil {
 		return stream, err
 	}
@@ -75,10 +76,28 @@ func decodeStreamConfig(raw []byte) (StreamConfig, error) {
 		}
 	}
 
-	if strings.TrimSpace(stream.Host) == "" {
-		if host := hostFromRelaySourceURL(stream.Relay.SourceURL); host != "" {
-			stream.Host = host
+	relayHost := hostFromRelaySourceURL(stream.Relay.SourceURL)
+	if relayHost != "" {
+		if target, ok := batch.lookup(relayHost); ok {
+			resolved, resolveErr := resolveTargetConfig(baseCfg, target)
+			if resolveErr != nil {
+				return stream, resolveErr
+			}
+			stream.Config = resolved
+			return stream, nil
 		}
+	}
+
+	if len(batch.Targets) > 0 {
+		resolved, resolveErr := resolveTargetConfig(baseCfg, batch.Targets[0])
+		if resolveErr != nil {
+			return stream, resolveErr
+		}
+		stream.Config = resolved
+	}
+
+	if strings.TrimSpace(stream.Host) == "" && relayHost != "" {
+		stream.Host = relayHost
 	}
 
 	return stream, nil

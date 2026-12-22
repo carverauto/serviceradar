@@ -26,7 +26,7 @@ defmodule ServiceRadar.Plugins.IntegrationDescriptor do
   @allowed_provisioning_keys ~w(mode schedule_id schedule_ids credential_requirement consumers)
   @allowed_consumer_keys ~w(
     purpose plugin_id auth_methods constraints failure_mode grant params
-    target_cardinality
+    target_cardinality consolidate_rules
   )
   @allowed_constraint_keys ~w(tls_policies ssh_host_key_policies)
   @allowed_grant_keys ~w(grant_type resolution_location inject allow ttl_seconds payload)
@@ -986,6 +986,22 @@ defmodule ServiceRadar.Plugins.IntegrationDescriptor do
         errors
       )
 
+    {consolidate_rules, errors} =
+      optional_boolean(
+        value,
+        "consolidate_rules",
+        false,
+        "#{path}.consolidate_rules",
+        errors
+      )
+
+    errors =
+      if consolidate_rules and target_cardinality == "single" do
+        ["#{path}.consolidate_rules cannot be true when target_cardinality is single" | errors]
+      else
+        errors
+      end
+
     {grant, errors} = validate_grant(Map.get(value, "grant"), path, errors)
 
     {params, errors} =
@@ -1005,6 +1021,7 @@ defmodule ServiceRadar.Plugins.IntegrationDescriptor do
            "constraints" => constraints,
            "failure_mode" => failure_mode,
            "target_cardinality" => target_cardinality,
+           "consolidate_rules" => consolidate_rules,
            "grant" => grant,
            "params" => params
          }}

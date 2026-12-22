@@ -18,6 +18,7 @@ import (
 
 type Config struct {
 	sdk.CameraPluginConfig
+	CredentialRuleID  string `json:"credential_rule_id"`
 	EventTopicFilters string `json:"event_topic_filters"`
 	PasswordSecretRef string `json:"password_secret_ref"`
 	StreamAuthMode    string `json:"stream_auth_mode"`
@@ -48,6 +49,10 @@ type Config struct {
 	// Fleet batching controls (bounded by host runtime limits).
 	BatchSize            int `json:"batch_size"`
 	HTTPBatchConcurrency int `json:"http_batch_concurrency"`
+
+	// RuleBindings maps credential_rule_id -> per-rule config overlay in
+	// consolidated multi-rule serviceradar.plugin_inputs.v1 envelopes.
+	RuleBindings map[string]json.RawMessage `json:"rule_bindings,omitempty"`
 }
 
 type EndpointResult struct {

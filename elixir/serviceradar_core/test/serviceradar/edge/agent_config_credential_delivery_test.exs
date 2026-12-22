@@ -231,6 +231,96 @@ defmodule ServiceRadar.Edge.AgentConfigCredentialDeliveryTest do
     assert length(audits_after) >= 2
   end
 
+  test "consolidated template.rule_bindings grants are independently refreshed, resolved, audited, and hash-stable",
+       %{admin: admin, system: system, agent_uid: agent_uid, unique_id: unique_id} do
+    {:ok, _agent} = create_connected_agent(admin, agent_uid)
+    package = create_approved_plugin_package!(admin, "#{unique_id}-multi", @proxmox_config_schema)
+    secret_a = create_proxmox_secret!(admin, "#{unique_id}-a")
+    secret_b = create_proxmox_secret!(admin, "#{unique_id}-b")
+    stale_a = issue_expired_grant!(system, secret_a, agent_uid)
+    stale_b = issue_expired_grant!(system, secret_b, agent_uid)
+    payload_a = CredentialBrokerGrant.to_payload(stale_a)
+    payload_b = CredentialBrokerGrant.to_payload(stale_b)
+
+    _assignment =
+      PluginAssignment
+      |> Ash.Changeset.for_create(
+        :create,
+        %{
+          agent_uid: agent_uid,
+          plugin_package_id: package.id,
+          source: :policy,
+          source_key: "policy-consolidated-#{unique_id}",
+          policy_id: "network-credential-plugin:example-#{unique_id}:device_inventory",
+          enabled: true,
+          interval_seconds: 300,
+          timeout_seconds: 30,
+          params: %{
+            "schema" => "serviceradar.plugin_inputs.v1",
+            "policy_id" => "network-credential-plugin:example-#{unique_id}:device_inventory",
+            "policy_version" => 1,
+            "agent_id" => agent_uid,
+            "generated_at" => DateTime.to_iso8601(DateTime.utc_now()),
+            "inputs" => [
+              %{
+                "name" => "targets",
+                "entity" => "devices",
+                "query" => "in:devices vendor:Axis",
+                "chunk_index" => 0,
+                "chunk_total" => 1,
+                "chunk_hash" => String.duplicate("b", 64),
+                "items" => [
+                  %{"uid" => "sr:dev:1", "ip" => "192.0.2.10", "credential_rule_id" => "rule-a"},
+                  %{"uid" => "sr:dev:2", "ip" => "192.0.2.11", "credential_rule_id" => "rule-b"}
+                ]
+              }
+            ],
+            "template" => %{
+              "rule_bindings" => %{
+                "rule-a" => %{
+                  "credential_rule_id" => "rule-a",
+                  "credential_broker" => payload_a,
+                  "api_token_secret_ref" =>
+                    SecretRefs.network_credential_ref(to_string(secret_a.id))
+                },
+                "rule-b" => %{
+                  "credential_rule_id" => "rule-b",
+                  "credential_broker" => payload_b,
+                  "api_token_secret_ref" =>
+                    SecretRefs.network_credential_ref(to_string(secret_b.id))
+                }
+              }
+            }
+          }
+        },
+        actor: system
+      )
+      |> create_without_notifications!()
+
+    {:ok, config} = AgentConfigGenerator.generate_config(agent_uid, @default_partition)
+    assert [plugin] = config.plugins
+    bindings = get_in(plugin.params, ["template", "rule_bindings"])
+
+    assert bindings["rule-a"]["api_token"] == @api_token_payload
+    assert bindings["rule-b"]["api_token"] == @api_token_payload
+    assert bindings["rule-a"]["credential_broker"]["grant_id"] != to_string(stale_a.id)
+    assert bindings["rule-b"]["credential_broker"]["grant_id"] != to_string(stale_b.id)
+
+    assert {:ok, [audit_a | _]} =
+             CredentialSecretResolutionAudit.list_for_secret(secret_a.id, actor: system)
+
+    assert {:ok, [audit_b | _]} =
+             CredentialSecretResolutionAudit.list_for_secret(secret_b.id, actor: system)
+
+    assert audit_a.outcome == :success
+    assert audit_a.grant_id == bindings["rule-a"]["credential_broker"]["grant_id"]
+    assert audit_b.outcome == :success
+    assert audit_b.grant_id == bindings["rule-b"]["credential_broker"]["grant_id"]
+
+    {:ok, config2} = AgentConfigGenerator.generate_config(agent_uid, @default_partition)
+    assert config.config_version == config2.config_version
+  end
+
   # A generation's SNMP section can be compiled by another process whose
   # database reads fail: a config push on a broken connection, or in the test
   # sandbox a pusher whose owner exited mid-generation. That compile used to

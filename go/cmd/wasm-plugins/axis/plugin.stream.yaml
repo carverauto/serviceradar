@@ -1,12 +1,13 @@
 id: axis-camera-stream
 name: AXIS Camera Stream
-version: 0.1.3
+version: 0.2.0
 description: Reference AXIS camera streaming plugin path using the ServiceRadar media host bridge
 entrypoint: stream_camera
 runtime: wasi-preview1
 outputs: serviceradar.camera_stream.v1
 capabilities:
   - get_config
+  - get_target_page
   - log
   - camera_media_stream
   - http_request

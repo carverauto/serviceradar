@@ -352,4 +352,45 @@ defmodule ServiceRadar.Plugins.PluginInputsTest do
 
     assert Enum.any?(item_errors, &(&1 =~ "Wasm page payload limit"))
   end
+
+  test "chunk_single_input_payloads splits by max_rules_per_assignment and prunes template.rule_bindings per shard" do
+    base = %{
+      "policy_id" => "network-credential-plugin:axis-camera:camera_inventory",
+      "policy_version" => 1,
+      "agent_id" => "agent-1",
+      "generated_at" => "2026-12-22T00:00:00Z",
+      "template" => %{
+        "rule_bindings" => %{
+          "rule-1" => %{"username" => "user-1"},
+          "rule-2" => %{"username" => "user-2"},
+          "rule-3" => %{"username" => "user-3"},
+          "rule-unused" => %{"username" => "unused"}
+        }
+      }
+    }
+
+    input = %{name: "targets", entity: "devices", query: "in:devices vendor:Axis"}
+
+    items = [
+      %{"uid" => "sr:dev:1", "ip" => "192.0.2.1", "credential_rule_id" => "rule-1"},
+      %{"uid" => "sr:dev:2", "ip" => "192.0.2.2", "credential_rule_id" => "rule-2"},
+      %{"uid" => "sr:dev:3", "ip" => "192.0.2.3", "credential_rule_id" => "rule-3"}
+    ]
+
+    assert {:ok, [shard_a, shard_b]} =
+             PluginInputs.chunk_single_input_payloads(
+               base,
+               input,
+               items,
+               paginated_targets: true,
+               max_rules_per_assignment: 2
+             )
+
+    shard_a_rules = shard_a |> get_in(["template", "rule_bindings"]) |> Map.keys() |> Enum.sort()
+    shard_b_rules = shard_b |> get_in(["template", "rule_bindings"]) |> Map.keys() |> Enum.sort()
+
+    assert shard_a_rules == ["rule-1", "rule-2"]
+    assert shard_b_rules == ["rule-3"]
+    refute "rule-unused" in (shard_a_rules ++ shard_b_rules)
+  end
 end

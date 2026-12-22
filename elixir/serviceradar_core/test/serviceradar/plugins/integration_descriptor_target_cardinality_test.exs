@@ -46,6 +46,36 @@ defmodule ServiceRadar.Plugins.IntegrationDescriptorTargetCardinalityTest do
     assert profile["scope_types"] == ~w(agent gateway)
   end
 
+  test "consolidate_rules defaults to false, is allowed on per_target, and is rejected on single" do
+    assert {:ok, default_consumer} =
+             validated_consumer(&Map.delete(&1, "target_cardinality"))
+
+    assert default_consumer["consolidate_rules"] == false
+
+    assert {:ok, opted_in} =
+             validated_consumer(fn consumer ->
+               consumer
+               |> Map.delete("target_cardinality")
+               |> Map.put("consolidate_rules", true)
+             end)
+
+    assert opted_in["consolidate_rules"] == true
+
+    assert {:error, errors} =
+             validated_consumer(&Map.put(&1, "consolidate_rules", true))
+
+    assert Enum.any?(errors, &String.contains?(&1, "consolidate_rules"))
+
+    assert {:error, type_errors} =
+             validated_consumer(fn consumer ->
+               consumer
+               |> Map.delete("target_cardinality")
+               |> Map.put("consolidate_rules", "yes")
+             end)
+
+    assert Enum.any?(type_errors, &String.contains?(&1, "consolidate_rules"))
+  end
+
   defp validated_consumer(transform) do
     result =
       validated_profile(fn profile ->
