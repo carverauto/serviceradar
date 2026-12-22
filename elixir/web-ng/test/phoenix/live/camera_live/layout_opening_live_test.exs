@@ -90,7 +90,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningLiveTest do
 
     removed_session = answer_open(removed.id)
     shown_session = answer_open(shown.id)
-    assert eventually(fn -> has_element?(view, player(shown_session)) end)
+    assert eventually(fn -> Enum.all?([removed_session, shown_session], &has_element?(view, player(&1))) end)
 
     view |> element("#camera-multiview-remove-#{removed.id}") |> render_click()
     waiting_session = answer_open(waiting.id)
