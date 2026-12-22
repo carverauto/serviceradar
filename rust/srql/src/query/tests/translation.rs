@@ -2625,3 +2625,17 @@ fn linked_events_use_one_bounded_identity_set_on_both_backends() {
         );
     }
 }
+
+#[test]
+fn bucketed_camera_queries_never_reach_the_generic_downsample_builder() {
+    let mut config = test_config();
+    config.camera_scope = Some(crate::config::CameraScope::All);
+    let query = "in:cameras bucket:5m agg:count";
+
+    let err = translate_request(&config, request_for(query))
+        .expect_err("cameras do not support downsampling");
+    assert!(
+        err.to_string().contains("camera_sources does not support downsampling"),
+        "unexpected error: {err}"
+    );
+}
