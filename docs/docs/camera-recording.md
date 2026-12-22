@@ -750,21 +750,44 @@ max-age=300`. Playlist, init, and fragment endpoints forbid HTTP `Range` headers
 | `GET /api/cameras/:camera_source_id/timeline/blocks/:entry_id/fragments/:index?source=` | Serves verified fragment `0..4095` (`<= 4 MiB`) with `Content-Type: video/mp4` and `X-Recording-Copy`. |
 | `GET /api/cameras/:camera_source_id/timeline/thumbnails/:kind/:id.jpg` | Serves a bounded JPEG clip thumbnail (`<= 64 KiB`, `Content-Type: image/jpeg`, `Cache-Control: private, max-age=300`) for a playable non-quarantined `block` (`RecordingCatalogEntry`) scoped to `:camera_source_id` (`:id` accepts `<uuid>` or `<uuid>.jpg`). Returns `400 invalid_request` on invalid kind/UUID and `404 thumbnail_not_found` when absent, cross-camera, quarantined, or purged on terminal retention deletion. |
 
-A client shows a camera that is not playing live with
-`GET /api/cameras/:camera_source_id/snapshot`. It needs what opening the camera
-live needs: the permission `devices.cameras.view` and read access to that
-camera. A clip thumbnail is used only for a viewer who also holds
-`devices.cameras.recordings.view`, because live view does not grant recordings.
-For that viewer, a playable clip thumbnail under 5 minutes old is served at
-once; otherwise the response is the newer of the newest clip thumbnail and the
-camera's cached still. Other viewers get the cached still. Neither is shown
-once it is 24 hours old. When the image is more than 5 minutes old,
-ServiceRadar asks the camera's agent for a new still in the background and
-serves the older one meanwhile, without waiting for the agent. A camera that is not recorded and cannot return a still has no
-image. A `200` is a JPEG with `Cache-Control: private, no-store`, `X-Camera-Captured-At` (when the image was taken) and
-`X-Camera-Image-Source` (`recording` or `cache`). A camera with no still answers
-`404 snapshot_not_available` with its availability status, a `reason` and
-`Retry-After`, and a removed camera answers `409 camera_retired`.
+#### Camera snapshots
+
+Use `GET /api/cameras/:camera_source_id/snapshot` to request a still without
+opening a live stream. You need `devices.cameras.view` and read access to the
+camera. Only viewers with `devices.cameras.recordings.view` can also receive
+playable recording thumbnails.
+
+For those viewers, ServiceRadar returns a recording thumbnail less than 5
+minutes old immediately. Otherwise it returns the newest image the viewer can
+access from the recording thumbnails and the cached edge still. Images older
+than 24 hours are excluded. If the selected image is at least 5 minutes old or
+no image is available, ServiceRadar requests a still from the agent in the
+background, subject to the limits below. The response never waits for it.
+
+A `200` response contains a JPEG with `Cache-Control: private, no-store`.
+`X-Camera-Image-Source` identifies how to interpret `X-Camera-Captured-At`:
+
+- `recording` uses the start of the recording block on the timeline.
+- `cache` uses the time core processed the agent result. The camera clock is
+  not used.
+
+With no eligible image, the endpoint returns `404 snapshot_not_available`
+with `availability_status`, a `reason` and a `Retry-After` header. A removed
+camera returns `409 camera_retired`. A live relay alone cannot supply a still.
+An unrecorded camera needs a plugin that can retrieve one.
+
+Replicas share one cached still per camera in CNPG. An hourly job removes
+expired images. No Helm setting is required.
+
+Upgrade core before web-ng and the agents. Older core workers can store image
+data in operator-readable command results. Updated core strips the image before
+storing or broadcasting the result. Plugins report failures by class and omit
+addresses, credentials and vendor error text from their responses.
+
+Upgrade the camera plugins before requesting stills. An older plugin may
+run inventory, including a controller
+sign-in, on the first request. The agent remembers unsupported plugin content
+until it restarts or the plugin changes.
 
 The agent runs the plugin assignment that discovered the camera, with that
 assignment's stored credential, and the plugin reads one image of at most 256
