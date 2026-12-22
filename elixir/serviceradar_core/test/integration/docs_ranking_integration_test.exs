@@ -31,10 +31,9 @@ defmodule ServiceRadar.DocsRankingIntegrationTest do
 
   test "ranks with ts_rank_cd when either index is missing" do
     for index <- [Ranking.body_index(), Ranking.title_index()] do
-      Repo.query!("SAVEPOINT before_drop")
       Repo.query!("DROP INDEX platform.#{index}")
       assert Ranking.mode() == :ts_rank_cd
-      Repo.query!("ROLLBACK TO SAVEPOINT before_drop")
+      Repo.query!("CREATE INDEX IF NOT EXISTS #{index} ON platform.doc_chunks (id)")
     end
 
     assert Ranking.mode() == :bm25
