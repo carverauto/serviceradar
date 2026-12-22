@@ -1,0 +1,175 @@
+id: onvif-camera
+name: ONVIF Camera
+version: 0.1.0
+description: Discovers ONVIF Profile S/T camera device info, media profiles, and RTSP stream URIs via SOAP with WS-UsernameToken authentication
+entrypoint: run_check
+runtime: wasi-preview1
+outputs: serviceradar.plugin_result.v1
+capabilities:
+  - get_config
+  - log
+  - submit_result
+  - emit_telemetry
+  - http_request
+permissions:
+  allowed_domains:
+    - "*"
+  # Domain wildcards never match literal-IP destinations; these ranges cover
+  # cameras addressed by private or carrier-grade NAT IP. Link-local
+  # (169.254.0.0/16) is excluded: a camera that fell back to an APIPA address
+  # is not a deliberate destination.
+  allowed_networks:
+    - "10.0.0.0/8"
+    - "172.16.0.0/12"
+    - "192.168.0.0/16"
+    - "100.64.0.0/10"
+  allowed_ports:
+    - 80
+    - 443
+    - 554
+    - 8000
+    - 8080
+    - 8443
+    - 8554
+    - 8899
+resources:
+  requested_memory_mb: 64
+  requested_cpu_ms: 5000
+  max_open_connections: 2
+integrations:
+  credential_profiles:
+    - provider: onvif
+      label: ONVIF Camera
+      description: Camera inventory and RTSP streams from ONVIF Profile S/T devices.
+      supports_rules: true
+      auth_methods:
+        - id: username_password
+          label: Username and password
+          credential_kind: username_password
+          fields:
+            - id: username
+              label: Username
+              control: text
+              required: true
+              secret: false
+              public: true
+            - id: password
+              label: Password
+              control: password
+              required: true
+              secret: true
+              public: false
+          payload:
+            format: scalar
+            field: password
+            username_field: username
+      purposes:
+        - camera_inventory
+        - camera_stream
+      scope_types:
+        - agent
+        - gateway
+        - partition
+      rule_defaults:
+        auth_method: username_password
+        purposes:
+          - camera_inventory
+          - camera_stream
+        target_query: 'in:devices'
+        scope_type: agent
+        allowed_ports: "80, 443, 554, 8080"
+        tls_policy: verify
+        ssh_host_key_policy: known_hosts
+      rule_controls:
+        allowed_ports: true
+        target_query: true
+        transport: true
+      provisioning:
+        mode: target_policy
+        consumers:
+          - purpose: camera_inventory
+            plugin_id: onvif-camera
+            auth_methods:
+              - username_password
+            constraints: {}
+            grant:
+              grant_type: onvif_camera
+              resolution_location: control_plane
+              ttl_seconds: 300
+            params:
+              credential_broker:
+                $source: grant
+              scheme:
+                $source: metadata
+                key: scheme
+                type: string
+                default: http
+              http_port:
+                $source: metadata
+                key: http_port
+                type: integer
+                omit_if_blank: true
+              device_service_path:
+                $source: metadata
+                key: device_service_path
+                type: string
+                default: /onvif/device_service
+              timeout_ms:
+                $source: metadata
+                key: timeout_ms
+                type: integer
+                default: 15000
+              insecure_skip_verify:
+                $source: rule
+                field: tls_policy
+                equals: skip_verify
+              credential_rule_id:
+                $source: rule
+                field: id
+              password_secret_ref:
+                $source: secret_ref
+              username:
+                $source: public_username
+          - purpose: camera_stream
+            plugin_id: onvif-camera-stream
+            auth_methods:
+              - username_password
+            constraints: {}
+            grant:
+              grant_type: onvif_camera
+              resolution_location: control_plane
+              ttl_seconds: 300
+            params:
+              credential_broker:
+                $source: grant
+              scheme:
+                $source: metadata
+                key: scheme
+                type: string
+                default: http
+              http_port:
+                $source: metadata
+                key: http_port
+                type: integer
+                omit_if_blank: true
+              device_service_path:
+                $source: metadata
+                key: device_service_path
+                type: string
+                default: /onvif/device_service
+              timeout_ms:
+                $source: metadata
+                key: timeout_ms
+                type: integer
+                default: 15000
+              insecure_skip_verify:
+                $source: rule
+                field: tls_policy
+                equals: skip_verify
+              credential_rule_id:
+                $source: rule
+                field: id
+              password_secret_ref:
+                $source: secret_ref
+              username:
+                $source: public_username

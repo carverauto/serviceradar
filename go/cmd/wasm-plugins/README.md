@@ -42,6 +42,7 @@ Replace `<instance-url>` with the URL of your ServiceRadar instance.
 | `dusk-checker` | Dusk network node liveness and peer health |
 | `http-synthetic-journey` | Multi-step HTTP synthetic journeys — per-step waterfall timings, TLS posture, and assertions |
 | `netbox` | NetBox DCIM/IPAM — inventory sync |
+| `onvif` | ONVIF Profile S/T IP cameras — SOAP discovery, profiles, and RTSP relay |
 | `opentext-nom` | OpenText Network Operations Manager — device and interface health |
 | `proxmox` | Proxmox VE — VM, container, and node metrics |
 | `rtsp-camera` | Generic RTSP/RTSPS IP cameras and multi-path RTSP servers — stream discovery, health, and relay |

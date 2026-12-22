@@ -1,0 +1,81 @@
+# gazelle:ignore
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+load("@rules_oci//oci:defs.bzl", "oci_push")
+load("//docker/images:service_images.bzl", "declare_multiarch_image_index", "declare_service_container_amd64", "declare_serviceradar_user_layer")
+
+package(default_visibility = ["//demo:__subpackages__"])
+
+go_library(
+    name = "onvif_replayer_lib",
+    srcs = [
+        "auth.go",
+        "config.go",
+        "replayer.go",
+        "soap.go",
+        "supervise.go",
+    ],
+    embedsrcs = [
+        "mediamtx.yml",
+    ],
+    importpath = "github.com/carverauto/serviceradar/demo/onvif-replayer",
+)
+
+go_test(
+    name = "onvif_replayer_test",
+    size = "small",
+    srcs = [
+        "onvif_test.go",
+    ],
+    embed = [":onvif_replayer_lib"],
+)
+
+declare_serviceradar_user_layer()
+
+declare_service_container_amd64(
+    name = "image_amd64",
+    cmd = [],
+    entrypoint = ["/usr/local/bin/onvif-replayer"],
+    exposed_ports = [
+        "8080/tcp",
+        "8554/tcp",
+    ],
+    extra_tars = select({
+        "//build/platforms:target_linux_arm64": [
+            "//demo/rtsp-replayer:mediamtx_tar_arm64",
+            "//demo/rtsp-replayer:ffmpeg_tar_arm64",
+            "//demo/rtsp-replayer:clips_dir_tar",
+        ],
+        "//conditions:default": [
+            "//demo/rtsp-replayer:mediamtx_tar_amd64",
+            "//demo/rtsp-replayer:ffmpeg_tar_amd64",
+            "//demo/rtsp-replayer:clips_dir_tar",
+        ],
+    }),
+    files = {
+        "//demo/onvif-replayer/cmd/onvif-replayer": "usr/local/bin/onvif-replayer",
+        "@mozilla_ca_bundle//file": "etc/ssl/certs/ca-certificates.crt",
+    },
+    image_title = "serviceradar-onvif-replayer",
+    modes = {
+        "usr/local/bin/onvif-replayer": "0755",
+        "etc/ssl/certs/ca-certificates.crt": "0644",
+    },
+    repo_tags = ["registry.carverauto.dev/serviceradar/serviceradar-onvif-replayer:local"],
+    runtime = "scratch",
+    visibility = ["//visibility:public"],
+    workdir = "/var/lib/replayer",
+)
+
+declare_multiarch_image_index(
+    name = "image",
+    image = ":image_amd64",
+    visibility = ["//visibility:public"],
+)
+
+oci_push(
+    name = "image_push",
+    image = ":image",
+    remote_tags = ["latest"],
+    repository = "registry.carverauto.dev/serviceradar/serviceradar-onvif-replayer",
+    visibility = ["//visibility:public"],
+)

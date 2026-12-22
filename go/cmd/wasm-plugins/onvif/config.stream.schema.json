@@ -1,0 +1,63 @@
+{
+  "type": "object",
+  "properties": {
+    "host": {
+      "type": "string",
+      "x-serviceradar-ui-hidden": true,
+      "x-serviceradar-credential-materialized": true,
+      "description": "ONVIF camera host or IP. Injected per target at runtime or derived from relay.source_url."
+    },
+    "scheme": {
+      "type": "string",
+      "description": "HTTP scheme for ONVIF SOAP endpoints (http or https)",
+      "default": "http",
+      "enum": ["http", "https"]
+    },
+    "http_port": {
+      "type": "integer",
+      "description": "HTTP/HTTPS port for ONVIF SOAP requests",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "device_service_path": {
+      "type": "string",
+      "description": "ONVIF device service SOAP path",
+      "default": "/onvif/device_service"
+    },
+    "username": {
+      "type": "string",
+      "x-serviceradar-ui-hidden": true,
+      "x-serviceradar-credential-materialized": true,
+      "description": "ONVIF username."
+    },
+    "password": {
+      "type": "string",
+      "x-serviceradar-ui-hidden": true,
+      "x-serviceradar-credential-materialized": true,
+      "description": "ONVIF password."
+    },
+    "password_secret_ref": {
+      "type": "string",
+      "x-serviceradar-ui-hidden": true,
+      "x-serviceradar-credential-materialized": true,
+      "description": "Secret reference for the ONVIF password.",
+      "secretRef": true
+    },
+    "insecure_skip_verify": {
+      "type": "boolean",
+      "description": "Skip TLS certificate verification for https:// and rtsps:// connections",
+      "default": false
+    },
+    "timeout_ms": {
+      "type": "integer",
+      "description": "Request and stream timeout in milliseconds",
+      "default": 15000
+    },
+    "relay": {
+      "type": "object",
+      "x-serviceradar-internal": true,
+      "x-serviceradar-ui-hidden": true,
+      "description": "Injected relay session context from the agent streaming runtime"
+    }
+  }
+}

@@ -593,6 +593,8 @@ go_test(
         "//go/cmd/wasm-plugins/awx:plugin.yaml",
         "//go/cmd/wasm-plugins/axis:plugin.stream.yaml",
         "//go/cmd/wasm-plugins/axis:plugin.yaml",
+        "//go/cmd/wasm-plugins/onvif:plugin.stream.yaml",
+        "//go/cmd/wasm-plugins/onvif:plugin.yaml",
         "//go/cmd/wasm-plugins/rtsp-camera:plugin.stream.yaml",
         "//go/cmd/wasm-plugins/rtsp-camera:plugin.yaml",
         "//go/cmd/wasm-plugins/opentext-nom:plugin.yaml",

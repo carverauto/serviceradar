@@ -1,0 +1,63 @@
+{
+  "type": "object",
+  "properties": {
+    "host": {
+      "type": "string",
+      "x-serviceradar-ui-hidden": true,
+      "x-serviceradar-credential-materialized": true,
+      "description": "ONVIF camera host or IP. Injected per target at runtime from credential rules or configured inline."
+    },
+    "scheme": {
+      "type": "string",
+      "description": "HTTP scheme for ONVIF SOAP endpoints (http or https)",
+      "default": "http",
+      "enum": ["http", "https"]
+    },
+    "http_port": {
+      "type": "integer",
+      "description": "HTTP/HTTPS port for ONVIF SOAP requests (omitted when using scheme default 80/443)",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "device_service_path": {
+      "type": "string",
+      "description": "ONVIF device service SOAP path",
+      "default": "/onvif/device_service"
+    },
+    "display_name": {
+      "type": "string",
+      "description": "Optional friendly camera name override"
+    },
+    "username": {
+      "type": "string",
+      "x-serviceradar-ui-hidden": true,
+      "x-serviceradar-credential-materialized": true,
+      "description": "ONVIF username. Stored on a username/password credential secret."
+    },
+    "password": {
+      "type": "string",
+      "x-serviceradar-ui-hidden": true,
+      "x-serviceradar-credential-materialized": true,
+      "description": "ONVIF password resolved at runtime by the credential broker."
+    },
+    "password_secret_ref": {
+      "type": "string",
+      "x-serviceradar-ui-hidden": true,
+      "x-serviceradar-credential-materialized": true,
+      "description": "Secret reference for the ONVIF password.",
+      "secretRef": true
+    },
+    "insecure_skip_verify": {
+      "type": "boolean",
+      "description": "Skip TLS certificate verification for https:// ONVIF and rtsps:// streams",
+      "default": false
+    },
+    "timeout_ms": {
+      "type": "integer",
+      "description": "ONVIF SOAP request timeout in milliseconds",
+      "default": 15000,
+      "minimum": 1000,
+      "maximum": 60000
+    }
+  }
+}
