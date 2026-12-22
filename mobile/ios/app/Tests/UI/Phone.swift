@@ -144,6 +144,13 @@ import XCTest
         see(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch)
     }
 
+    /// The page of the stub server that says this. Safari starts slowly the first time.
+    func seeInBrowser(_ text: String) {
+        let browser = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        XCTAssertTrue(browser.wait(for: .runningForeground, timeout: Self.patience), "the browser is not open")
+        see(browser.staticTexts[text])
+    }
+
     func tap(_ button: String) { see(app.buttons[button].firstMatch).tap() }
 
     /// Replaces what the field holds.
