@@ -32,11 +32,19 @@ function retiredRefusal(id) {
   return {state: "failed", reason: "camera_retired", message: `camera ${id} is retired`}
 }
 
+// A date, a time and an explicit zone, as Date.prototype.toISOString and RFC
+// 3339 write them. Date.parse alone also accepts other formats.
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{2})$/
+
+function timestamp(value) {
+  return typeof value === "string" && ISO_TIMESTAMP.test(value) ? Date.parse(value) : NaN
+}
+
 function playbackRange(range) {
-  const start = Date.parse(range?.start ?? "")
-  const end = Date.parse(range?.end ?? "")
+  const start = timestamp(range?.start)
+  const end = timestamp(range?.end)
   if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) {
-    throw cameraSetError("invalid_request", "camera.playback requires an ISO-8601 range with start before end")
+    throw cameraSetError("invalid_request", "camera.playback requires ISO-8601 timestamps with a zone, start before end")
   }
   return {start, end}
 }
@@ -139,11 +147,7 @@ export function createHarnessCameraViews({documentRef, onCall, capabilityAllowed
     const teardown = {run: () => {}}
     const view = createView("playback", id, teardown)
 
-    if (findCamera(id)?.lifecycle_state === "retired") {
-      later(() => view.emit(retiredRefusal(id)))
-      return view.handle
-    }
-
+    // Recordings outlive their camera, so a retired camera still plays back.
     const label = findCamera(id)?.label || id
     const canvas = mountCanvas(documentRef, element)
     const startedAt = Date.now()

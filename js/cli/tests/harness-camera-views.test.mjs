@@ -46,7 +46,7 @@ test("posters report their capture time and a retired camera's poster is refused
   assert.deepEqual(retired.at(-1), {state: "failed", reason: "camera_retired", message: "camera harness-cam-017 is retired"})
 })
 
-test("playback plays a valid range, rejects an inverted one, and close releases the element", async () => {
+test("playback plays a valid range, rejects others, and close releases the element", async () => {
   const camera = cameraApi()
   const element = fakeElement()
   const handle = camera.playback(element, "harness-cam-001", range)
@@ -54,14 +54,30 @@ test("playback plays a valid range, rejects an inverted one, and close releases 
   await settle()
 
   assert.deepEqual(events.map((event) => event.state), ["loading", "playing"])
-  assert.throws(
-    () => camera.playback(fakeElement(), "harness-cam-001", {start: range.end, end: range.start}),
-    (error) => error.code === CAMERA_API_ERRORS.INVALID_REQUEST
-  )
+  for (const bad of [
+    {start: range.end, end: range.start},
+    {start: "01/05/2026", end: "01/06/2026"},
+    {start: 2025, end: range.end},
+    {start: "2026-01-05T10:00:00", end: range.end},
+    {start: range.start, end: "2026-01-05T10:15:00"},
+  ]) {
+    assert.throws(
+      () => camera.playback(fakeElement(), "harness-cam-001", bad),
+      (error) => error.code === CAMERA_API_ERRORS.INVALID_REQUEST,
+      JSON.stringify(bad)
+    )
+  }
 
   handle.close()
   assert.equal(events.at(-1).state, "closed")
   assert.equal(element.children.length, 0)
+})
+
+test("recordings of a retired camera still play", async () => {
+  const events = watch(cameraApi().playback(fakeElement(), "harness-cam-017", range))
+  await settle()
+
+  assert.deepEqual(events.map((event) => event.state), ["loading", "playing"])
 })
 
 test("a wall plays its first page within the live budget, pages, and closes every session it opened", async () => {

@@ -11,7 +11,6 @@
 import {animateCanvas, drawTestPattern, mountCanvas} from "./camera-draw.js"
 import {
   DEFAULT_HARNESS_CAMERA_COUNT,
-  HARNESS_CAMERA_WALLS,
   cameraSetError,
   harnessCameraEstate,
   resolveHarnessCameraSet,
@@ -178,7 +177,7 @@ export function createHarnessCameraApi({
     return handle
   }
 
-  const resolveSet = (request) => resolveHarnessCameraSet({estate, walls: HARNESS_CAMERA_WALLS}, request)
+  const resolveSet = (request) => resolveHarnessCameraSet(estate, request)
 
   const views = createHarnessCameraViews({
     documentRef,

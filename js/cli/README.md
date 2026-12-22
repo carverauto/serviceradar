@@ -133,7 +133,8 @@ session and mocks the camera host API offline:
   (any other filter fails with `invalid_request`), and the walls `all-cameras` and `concourses` (panels `a`, `b`, `c`; a wall
   without `panel_id` resolves its first panel). Every 11th camera is `missing`
   and every 17th retired: retired cameras are never listed, and opening one
-  (for example `harness-cam-017`) fails with `camera_retired`.
+  live (for example `harness-cam-017`) fails with `camera_retired`, as does its
+  snapshot. Its recordings still play.
 - `budget()` reports the viewer's live budget, which is the only cap: opens
   past the budget left by sessions held in other tabs fail with
   `live_budget_exhausted`, including every open under a zero budget.

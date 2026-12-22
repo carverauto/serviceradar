@@ -13,7 +13,7 @@ const CAMS_PER_GATE = 3
 const MISSING_EVERY = 11
 const RETIRED_EVERY = 17
 
-export const HARNESS_CAMERA_WALLS = Object.freeze([
+const HARNESS_CAMERA_WALLS = Object.freeze([
   {wall_id: "all-cameras", name: "All cameras", panels: [{panel_id: "main", query: "in:cameras"}]},
   {
     wall_id: "concourses",
@@ -80,8 +80,8 @@ function queryFilter(query) {
   return (camera) => group === undefined || camera.group === group
 }
 
-function wallPanelQuery(walls, wallId, panelId) {
-  const wall = walls.find((candidate) => candidate.wall_id === String(wallId))
+function wallPanelQuery(wallId, panelId) {
+  const wall = HARNESS_CAMERA_WALLS.find((candidate) => candidate.wall_id === String(wallId))
   if (!wall) throw cameraSetError("invalid_request", `unknown camera wall "${wallId}"`)
   if (panelId == null) return wall.panels[0].query
 
@@ -108,14 +108,14 @@ function pageLimit(page) {
 
 // One page of a camera set, as the host returns it. Exactly one of `query` or
 // `wall_id` selects the set; a wall without `panel_id` resolves its first panel.
-export function resolveHarnessCameraSet({estate, walls = HARNESS_CAMERA_WALLS}, request = {}) {
+export function resolveHarnessCameraSet(estate, request = {}) {
   const hasQuery = typeof request.query === "string" && request.query.trim() !== ""
   const hasWall = request.wall_id != null && String(request.wall_id) !== ""
   if (hasQuery === hasWall) throw cameraSetError("invalid_request", "a camera set needs exactly one of query or wall_id")
 
   const limit = pageLimit(request.page)
   const offset = cursorOffset(request.page?.cursor)
-  const query = hasQuery ? request.query : wallPanelQuery(walls, request.wall_id, request.panel_id)
+  const query = hasQuery ? request.query : wallPanelQuery(request.wall_id, request.panel_id)
   const matches = queryFilter(query)
   const cameras = estate.filter((camera) => camera.lifecycle_state !== "retired" && matches(camera))
   const next = offset + limit
