@@ -129,7 +129,7 @@ The [MCP docs tools](../../../docs/docs/mcp-integration.md#docs-search) call the
 4. Add the developer bundle pin, the API route and the scoped credential. Issue the serviceradar-web client.
 5. Embeddings, once the shared gateway offers an embeddings operation.
 
-The tables are additive, and turning off the tool and the route leaves the docs unused. To roll back BM25, operators must drop `platform.doc_chunks_body_bm25` and `platform.doc_chunks_title_bm25` while `pg_textsearch` is still loaded. Only then can they disable preload or switch to an image without the library. The application does not drop the indexes.
+The tables are additive, and turning off the tool and the route leaves the docs unused. Before disabling BM25, follow the [docs search rollback instructions](../../../docs/docs/mcp-integration.md#docs-search).
 
 ## Open questions
 
