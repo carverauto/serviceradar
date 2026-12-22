@@ -41,11 +41,21 @@ func collectAxisPTZ(ctx context.Context, client *axisHTTPClient, cutoff axisFlee
 	return axisPTZFromEndpoint(EndpointResult{Status: resp.Status, Body: string(resp.Body)})
 }
 
-// collectPTZBatch fills in the PTZ report of every identified camera of a
-// page, after its streams and events and before cutoff. Each request may use
-// only its share of the time left across the rounds of requests still queued.
-// A camera that does not answer or is not reached, a batch that fails or a
-// spent cutoff leaves no report and the cameras otherwise healthy.
+// axisPTZMinRequest is the least time a round of PTZ requests is given. A pass
+// whose time cannot give every round this much asks fewer cameras.
+const axisPTZMinRequest = 50 * time.Millisecond
+
+// axisPTZFirstCamera picks the camera of a page that a pass asking fewer than
+// all of them starts at, so successive sweeps reach every camera.
+var axisPTZFirstCamera = func(n int) int { return int(time.Now().UnixNano() % int64(n)) }
+
+// collectPTZBatch fills in the PTZ report of identified cameras of a page,
+// after their streams and events and before cutoff. Each request may use only
+// its share of the time left across the rounds of requests still queued. When
+// that share would fall below axisPTZMinRequest, only the cameras that fit are
+// asked, in page order from axisPTZFirstCamera. A camera that does not answer
+// or is not asked, a batch that fails or a spent cutoff leaves no report and
+// the cameras otherwise healthy.
 func (b *batchHTTPExecutor) collectPTZBatch(cameras []*fleetCameraState, cutoff axisFleetBudget) {
 	specs := make([]batchCallSpec, 0, len(cameras))
 	for i, cam := range cameras {
@@ -59,6 +69,14 @@ func (b *batchHTTPExecutor) collectPTZBatch(cameras []*fleetCameraState, cutoff 
 	}
 	if len(specs) == 0 {
 		return
+	}
+	if fit := b.ptzCamerasThatFit(len(specs), time.Until(cutoff.deadline)); fit < len(specs) {
+		first := axisPTZFirstCamera(len(specs))
+		picked := make([]batchCallSpec, fit)
+		for k := range picked {
+			picked[k] = specs[(first+k)%len(specs)]
+		}
+		specs = picked
 	}
 	timeout, ok := cutoff.requestTimeout(time.Duration(b.timeoutMS)*time.Millisecond, b.requestRounds(len(specs)))
 	if !ok {
@@ -77,6 +95,16 @@ func (b *batchHTTPExecutor) collectPTZBatch(cameras []*fleetCameraState, cutoff 
 	}
 }
 
+// ptzCamerasThatFit is how many of n cameras can be asked in left when every
+// round of requests is given at least axisPTZMinRequest, and at least one.
+func (b *batchHTTPExecutor) ptzCamerasThatFit(n int, left time.Duration) int {
+	rounds := max(int(left/axisPTZMinRequest), 1)
+	for n > 1 && b.requestRounds(n) > rounds {
+		n--
+	}
+	return n
+}
+
 // unspentPTZReserve is the part of the PTZ reserve that the PTZ passes of
 // earlier pages have not used, which event collection still leaves alone.
 func (b *batchHTTPExecutor) unspentPTZReserve() time.Duration {
@@ -84,11 +112,17 @@ func (b *batchHTTPExecutor) unspentPTZReserve() time.Duration {
 }
 
 // collectPagePTZ runs a page's PTZ pass. The last page may use all the time
-// left. A page followed by another may use a quarter of the unspent reserve,
-// and the time it takes moves the later pages' event deadline by as much.
+// left. A page followed by another may use a quarter of the time left, or,
+// while events are read over the pull WebSocket, a quarter of the unspent
+// reserve, and the time it takes then moves the later pages' event deadline
+// by as much.
 func (b *batchHTTPExecutor) collectPagePTZ(cameras []*fleetCameraState, hasMore bool) {
 	if !hasMore {
 		b.collectPTZBatch(cameras, b.budget)
+		return
+	}
+	if !b.baseCfg.CollectEvents || effectiveEventMode(b.baseCfg) != axisEventModePullWebSocket {
+		b.collectPTZBatch(cameras, axisFleetBudget{deadline: time.Now().Add(time.Until(b.budget.deadline) / 4)})
 		return
 	}
 	started := time.Now()

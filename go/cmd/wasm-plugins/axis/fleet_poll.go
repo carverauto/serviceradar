@@ -1323,7 +1323,7 @@ func (p *hostTargetPager) fetchNextRawPage() (targetPageSlice, bool, error) {
 			p.cursor = ""
 		}
 
-		hasMoreOverall := hasMoreInInput || p.inputIdx < len(p.inputNames)
+		hasMoreOverall := hasMoreInInput || p.laterInputsHaveTargets()
 		if len(targets) == 0 && hasMoreOverall {
 			continue
 		}
@@ -1335,6 +1335,17 @@ func (p *hostTargetPager) fetchNextRawPage() (targetPageSlice, bool, error) {
 	}
 	p.exhausted = true
 	return targetPageSlice{}, false, nil
+}
+
+// laterInputsHaveTargets is whether an input not yet read may hold targets,
+// which is every input except one the envelope announces as empty.
+func (p *hostTargetPager) laterInputsHaveTargets() bool {
+	for _, count := range p.inputCounts[p.inputIdx:] {
+		if count > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // expectedTargets is the number of distinct targets across every input.

@@ -180,11 +180,12 @@ func TestAxisPTZBatchFailureKeepsFleetInventory(t *testing.T) {
 	}
 }
 
-// axisTwoPageFleet runs two cameras on two pages, with events, and answers
+// axisTwoPageFleet runs two cameras on two pages, with or without events, and answers
 // their PTZ requests with ptz. It returns the run's details, the PTZ request
 // timeouts by host and the event dials made before each host's PTZ request.
 func axisTwoPageFleet(
 	t *testing.T,
+	events bool,
 	ptz func(host string, timeoutMS int) (*sdk.HTTPResponse, error),
 ) (ResultDetails, map[string]int, map[string]int) {
 	t.Helper()
@@ -219,7 +220,7 @@ func axisTwoPageFleet(
 	}, false)
 	template := env["template"].(map[string]any)
 	template["batch_size"] = 1
-	template["collect_events"] = true
+	template["collect_events"] = events
 
 	_, status, summary, details := runFleetCheck(t, fleet, env)
 	if status != string(sdk.StatusOK) {
@@ -239,7 +240,7 @@ func axisReportedPTZ(details ResultDetails) map[string]*CameraPTZ {
 // Every page is probed after it has its events, so every page reports.
 func TestAxisPTZReportedForEveryPage(t *testing.T) {
 	answer := axisMechanicalPTZ + axisPTZSupport("true", "true", "true", "true")
-	details, _, dialsBefore := axisTwoPageFleet(t, func(string, int) (*sdk.HTTPResponse, error) {
+	details, _, dialsBefore := axisTwoPageFleet(t, true, func(string, int) (*sdk.HTTPResponse, error) {
 		return &sdk.HTTPResponse{Status: http.StatusOK, Body: []byte(answer)}, nil
 	})
 
@@ -258,7 +259,7 @@ func TestAxisPTZReportedForEveryPage(t *testing.T) {
 // streams, events and PTZ report.
 func TestAxisPTZSlowFirstPageLeavesTheNextPageItsTime(t *testing.T) {
 	answer := axisMechanicalPTZ + axisPTZSupport("false", "false", "false", "true")
-	details, timeouts, dialsBefore := axisTwoPageFleet(t, func(host string, timeoutMS int) (*sdk.HTTPResponse, error) {
+	details, timeouts, dialsBefore := axisTwoPageFleet(t, true, func(host string, timeoutMS int) (*sdk.HTTPResponse, error) {
 		if host == "192.0.2.51" {
 			time.Sleep(time.Duration(timeoutMS) * time.Millisecond)
 			return nil, errors.New("invented: request timed out")
