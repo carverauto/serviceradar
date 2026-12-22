@@ -153,6 +153,12 @@ With the commercial **ServiceRadar Vantage** addon enabled, operators can search
 hours or days of recorded footage using plain natural language -- without
 manually scrubbing timelines or uploading video to a third-party cloud.
 
+On **Cameras**, the search box appears immediately with fleet-wide
+[playback access](./rbac-and-roles.md#recording-metadata-and-footage).
+If your playback access comes from device group grants, the box appears
+once the page connects. Each search checks which cameras you can play back
+before sending the query to Vantage.
+
 Example operator queries:
 
 - `"person walking a dog"`

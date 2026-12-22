@@ -7,8 +7,9 @@ defmodule ServiceRadar.Camera.RecordingHolds do
   `RecordingCatalogEntry` rows (`SELECT ... FOR UPDATE` in deterministic primary-key
   order) inside a single CNPG transaction:
 
-  - **`place_hold/2`**: authorizes `devices.cameras.recordings.hold` and camera
-    `Source` scope, locks covered catalog entries intersecting `[start_us, end_us)`,
+  - **`place_hold/2`**: checks `devices.cameras.recordings.hold` and the
+    camera's catalog access (`ServiceRadar.Camera.Access.recordings_allowed?/2`),
+    locks covered catalog entries intersecting `[start_us, end_us)`,
     classifies blocks that already had a committed deletion intent with no
     surviving pinnable copy into `unavailable_blocks` (`"unavailable, deletion in progress"`),
     and commits the `:accepted` `RecordingHold` (audited via `AshPaperTrail`).

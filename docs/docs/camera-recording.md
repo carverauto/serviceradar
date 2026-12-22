@@ -591,9 +591,8 @@ disposition, gap, and alert state across NVR storage members:
 ## Unified timeline playback and holds (`/cameras/:camera_source_id/recordings`)
 
 Opening `/cameras/:camera_source_id/recordings` requires
-`devices.cameras.recordings.view` for that camera, fleet-wide or through a
-[device group grant](./rbac-and-roles.md#managing-device-groups-and-grants) (`devices.cameras.view`
-for live video never grants recorded playback). No database queries run during
+[playback access](./rbac-and-roles.md#recording-metadata-and-footage)
+to that camera. No database queries run during
 disconnected LiveView mount, and every LiveView event and HTTP media request
 re-verifies active user permissions and camera scope before releasing data.
 
@@ -897,8 +896,8 @@ fails. Use the offline verifier to check exported bytes.
 
 ### Placing and releasing investigation and export holds
 
-Users with `devices.cameras.recordings.hold` (along with
-`devices.cameras.recordings.view` for the camera) can place and release holds in the
+With the [required hold permissions](./rbac-and-roles.md#recording-holds),
+you can place and release holds in the
 **Manage / Holds** slide-over drawer (**Manage Holds & Catalog**) on
 `/cameras/:camera_source_id/recordings`:
 
