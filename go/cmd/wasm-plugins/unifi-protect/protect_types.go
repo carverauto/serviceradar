@@ -128,6 +128,8 @@ type ProtectCamera struct {
 	FirmwareVersion string           `json:"firmwareVersion"`
 	IsConnected     bool             `json:"isConnected"`
 	Channels        []ProtectChannel `json:"channels"`
+
+	bootstrap *ProtectCamera
 }
 
 type ProtectChannel struct {

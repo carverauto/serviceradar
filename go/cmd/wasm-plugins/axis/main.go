@@ -214,7 +214,6 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 	details.Endpoints = append(details.Endpoints, basicRes...)
 	if len(basicInfo) > 0 {
 		details.DeviceInfo = basicInfo
-		details.PTZ = collectAxisPTZ(ctx, client)
 	}
 
 	apis, apiRes := collectAPIDiscovery(ctx, client)
@@ -288,6 +287,10 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 		}
 	case axisEventModeDisabled:
 		// Intentionally suppress event collection.
+	}
+
+	if len(details.DeviceInfo) > 0 {
+		details.PTZ = collectAxisPTZ(ctx, client)
 	}
 
 	if client.UsedDigestAuth() {

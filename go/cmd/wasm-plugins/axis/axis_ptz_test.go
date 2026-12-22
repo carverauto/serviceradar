@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/carverauto/serviceradar-sdk-go/v2/sdk"
 )
@@ -171,5 +173,68 @@ func TestAxisPTZBatchFailureKeepsFleetInventory(t *testing.T) {
 	want := map[string]*CameraPTZ{"INVENTED0041": nil, "INVENTED0042": nil}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("ptz = %+v, want both cameras without a report", got)
+	}
+}
+
+// The PTZ request comes after the page's streams and events and may only use
+// what is left of the fleet budget, so a PTZ request that runs out of time
+// costs the page nothing else.
+func TestAxisPTZRunsLastWithinTheFleetBudget(t *testing.T) {
+	origDial := axisEventWebSocketConnect
+	t.Cleanup(func() { axisEventWebSocketConnect = origDial })
+	dials := 0
+	axisEventWebSocketConnect = func(string, map[string]string, time.Duration, bool) (axisEventWebSocket, error) {
+		dials++
+		return &stubAxisEventWebSocket{}, nil
+	}
+
+	fleet := &fleetMockHandler{cameras: map[string]fleetMockCamera{
+		"192.0.2.51": {serial: "INVENTED0051", mac: "02:00:5E:10:00:51", model: "Q3999-TEST"},
+	}}
+	var ptzTimeouts []int
+	dialsBeforePTZ := -1
+	installNativeHostABI(t, &nativeHostABIHooks{
+		httpRequestBatch: batchHTTPHandlerFromSingle(func(ctx context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+			if strings.HasSuffix(req.URL, axisParamPTZPath) {
+				ptzTimeouts = append(ptzTimeouts, req.TimeoutMS)
+				dialsBeforePTZ = dials
+				return nil, errors.New("invented: request timed out")
+			}
+			return fleet.handle(ctx, req)
+		}, nil),
+	})
+
+	cfg := defaultConfig()
+	cfg.Scheme = "https"
+	cfg.Timeout = "30s"
+	cfg.CollectEvents = true
+	cfg.DiscoverStreams = true
+
+	executor := newBatchHTTPExecutor(cfg)
+	cameras, err := executor.pollPage(context.Background(), []axisTarget{{Host: "192.0.2.51"}}, axisEventModePullWebSocket)
+	if err != nil {
+		t.Fatalf("pollPage: %v", err)
+	}
+	if len(ptzTimeouts) != 1 || dialsBeforePTZ != 1 {
+		t.Fatalf("ptz requests = %v after %d event dials, want one after the camera's event dial", ptzTimeouts, dialsBeforePTZ)
+	}
+	if budget := int(axisFleetRunBudget.Milliseconds()); ptzTimeouts[0] <= 0 || ptzTimeouts[0] > budget {
+		t.Fatalf("ptz request timeout = %dms, want within the %dms fleet budget", ptzTimeouts[0], budget)
+	}
+	cam := cameras[0]
+	if len(cam.streams) == 0 || cam.eventsSkipped || cam.details.PTZ != nil {
+		t.Fatalf("streams = %d, events skipped = %v, ptz = %+v; want streams and events kept and no ptz report",
+			len(cam.streams), cam.eventsSkipped, cam.details.PTZ)
+	}
+
+	ptzTimeouts = nil
+	spent := newBatchHTTPExecutor(cfg)
+	spent.budget = axisFleetBudget{deadline: time.Now()}
+	cameras, err = spent.pollPage(context.Background(), []axisTarget{{Host: "192.0.2.51"}}, axisEventModeDisabled)
+	if err != nil {
+		t.Fatalf("pollPage with a spent budget: %v", err)
+	}
+	if len(ptzTimeouts) != 0 || cameras[0].details.PTZ != nil {
+		t.Fatalf("ptz requests = %v with a spent budget, want none and no report", ptzTimeouts)
 	}
 }

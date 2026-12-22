@@ -20,31 +20,35 @@ type CameraPTZ struct {
 // document carries it, and only from Protect 2.10.10 on (name and version from
 // the uiprotect library, not from Ubiquiti's documentation). The public API's
 // featureFlags has no PTZ flag. A nil flag with ok set means the flag is absent;
-// ok false means featureFlags or isPtz could not be read.
+// ok false means featureFlags or isPtz is null or could not be read.
 func protectPTZFlag(featureFlags json.RawMessage) (flag *bool, ok bool) {
 	if len(featureFlags) == 0 {
 		return nil, true
 	}
 	var flags map[string]json.RawMessage
-	if err := json.Unmarshal(featureFlags, &flags); err != nil {
+	if string(featureFlags) == "null" || json.Unmarshal(featureFlags, &flags) != nil {
 		return nil, false
 	}
 	raw, found := flags["isPtz"]
-	if !found || string(raw) == "null" {
+	if !found {
 		return nil, true
 	}
 	var isPTZ bool
-	if err := json.Unmarshal(raw, &isPTZ); err != nil {
+	if string(raw) == "null" || json.Unmarshal(raw, &isPTZ) != nil {
 		return nil, false
 	}
 	return &isPTZ, true
 }
 
 // protectCameraPTZ uses the controller's PTZ flag, else "PTZ" as a word in the
-// vendor's model name: marketName in the bootstrap, type in both APIs. The name
-// an operator gave the camera is not a model name and is never read. A flag that
-// cannot be read gives no report.
+// vendor's model name: marketName in the bootstrap, type in both APIs. A camera
+// read from the public API and matched to a bootstrap record is decided from
+// that record alone. The name an operator gave the camera is not a model name
+// and is never read. A flag that cannot be read gives no report.
 func protectCameraPTZ(camera ProtectCamera) *CameraPTZ {
+	if camera.bootstrap != nil {
+		camera = *camera.bootstrap
+	}
 	flag, ok := protectPTZFlag(camera.FeatureFlags)
 	if !ok {
 		return nil
@@ -67,19 +71,14 @@ func protectCameraPTZ(camera ProtectCamera) *CameraPTZ {
 	return &CameraPTZ{}
 }
 
-// copyProtectPTZFlags gives cameras read from the public API the bootstrap's
-// featureFlags, matched by camera ID, wherever the bootstrap's PTZ flag is
-// present or unreadable.
-func copyProtectPTZFlags(cameras, bootstrap []ProtectCamera) {
-	flags := make(map[string]json.RawMessage, len(bootstrap))
-	for _, camera := range bootstrap {
-		if flag, ok := protectPTZFlag(camera.FeatureFlags); !ok || flag != nil {
-			flags[camera.ID] = camera.FeatureFlags
-		}
+// linkProtectBootstrapRecords matches cameras read from the public API to their
+// bootstrap records by camera ID.
+func linkProtectBootstrapRecords(cameras, bootstrap []ProtectCamera) {
+	records := make(map[string]*ProtectCamera, len(bootstrap))
+	for i := range bootstrap {
+		records[bootstrap[i].ID] = &bootstrap[i]
 	}
 	for i := range cameras {
-		if featureFlags, found := flags[cameras[i].ID]; found {
-			cameras[i].FeatureFlags = featureFlags
-		}
+		cameras[i].bootstrap = records[cameras[i].ID]
 	}
 }

@@ -525,9 +525,9 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   defp keep_known_discovery_assignment(attrs, _actor), do: attrs
 
   defp upsert_profile(attrs, actor) do
-    with {:ok, attrs} <- preserve_profile_local_metadata(attrs, actor) do
-      StreamProfile.upsert_profile(attrs, actor: actor)
-    end
+    attrs
+    |> preserve_profile_local_metadata(actor)
+    |> StreamProfile.upsert_profile(actor: actor)
   end
 
   defp preserve_source_local_metadata(
@@ -540,7 +540,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
       |> Ash.Query.filter(expr(vendor == ^vendor and vendor_camera_id == ^vendor_camera_id))
       |> Ash.read_one(actor: actor)
 
-    preserve_local_metadata(attrs, stored, &merge_local_source_metadata/2)
+    preserve_source_metadata(attrs, stored)
   end
 
   defp preserve_source_local_metadata(attrs, _actor), do: {:ok, attrs}
@@ -550,30 +550,37 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
          actor
        )
        when is_binary(camera_source_id) and is_binary(profile_name) do
-    stored =
+    existing_metadata =
       StreamProfile
       |> Ash.Query.filter(
         expr(camera_source_id == ^camera_source_id and profile_name == ^profile_name)
       )
       |> Ash.read_one(actor: actor)
+      |> existing_metadata()
 
-    preserve_local_metadata(attrs, stored, &merge_local_relay_metadata/2)
+    Map.update(
+      attrs,
+      :metadata,
+      existing_metadata || %{},
+      &merge_local_relay_metadata(existing_metadata, &1)
+    )
   end
 
-  defp preserve_profile_local_metadata(attrs, _actor), do: {:ok, attrs}
+  defp preserve_profile_local_metadata(attrs, _actor), do: attrs
 
-  # A stored record that cannot be read fails the upsert, so its local metadata
+  defp existing_metadata({:ok, %{metadata: metadata}}) when is_map(metadata), do: metadata
+  defp existing_metadata(_result), do: nil
+
+  # A camera source that cannot be read fails the upsert, so its saved metadata
   # is never replaced by the plugin's.
   @doc false
-  def preserve_local_metadata(attrs, stored, merge) do
-    with {:ok, record} <- stored do
-      existing = stored_metadata(record)
-      {:ok, Map.update(attrs, :metadata, existing || %{}, &merge.(existing, &1))}
+  def preserve_source_metadata(attrs, stored) do
+    with {:ok, _record} <- stored do
+      existing = existing_metadata(stored)
+      merge = &merge_local_source_metadata(existing, &1)
+      {:ok, Map.update(attrs, :metadata, existing || %{}, merge)}
     end
   end
-
-  defp stored_metadata(%{metadata: metadata}) when is_map(metadata), do: metadata
-  defp stored_metadata(_record), do: nil
 
   @doc false
   def merge_local_relay_metadata(existing_metadata, incoming_metadata) do

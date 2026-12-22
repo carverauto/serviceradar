@@ -41,6 +41,8 @@ func TestProtectPTZCapabilityFromFlagOrModelName(t *testing.T) {
 		{name: "no flag, fixed model", path: "bootstrap", camera: `"type":"UVC Invented Dome"`, want: &CameraPTZ{}},
 		{name: "unreadable flag, ptz model", path: "bootstrap", camera: `"marketName":"Invented PTZ","featureFlags":{"isPtz":"unknown"}`},
 		{name: "unreadable feature flags, ptz model", path: "bootstrap", camera: `"marketName":"Invented PTZ","featureFlags":"invented"`},
+		{name: "null flag, ptz model", path: "bootstrap", camera: `"marketName":"Invented PTZ","featureFlags":{"isPtz":null}`},
+		{name: "null feature flags, ptz model", path: "bootstrap", camera: `"marketName":"Invented PTZ","featureFlags":null`},
 		{name: "public api, ptz model", path: "integration", camera: `"type":"UVC Invented PTZ","featureFlags":{"hasHdr":true}`, want: &CameraPTZ{Presets: true}},
 		{name: "only the operator's name says ptz", path: "integration", camera: `"type":null`},
 	}
@@ -64,22 +66,32 @@ func TestProtectPTZCapabilityFromFlagOrModelName(t *testing.T) {
 	}
 }
 
-// A session that collects events reads the bootstrap next to the public API,
-// which is then the only one of the two that carries the flag.
-func TestProtectPTZFlagIsAddedToPublicAPICameras(t *testing.T) {
+// A session that collects events reads the bootstrap next to the public API.
+// The bootstrap record of a camera decides its report; the public API's model
+// name counts only for a camera the bootstrap does not list.
+func TestProtectPTZDecidedByBootstrapRecordOfPublicAPICamera(t *testing.T) {
 	previous := protectEventDial
 	protectEventDial = func(string, map[string]string, bool, time.Duration) (protectEventConn, error) {
 		return nil, errors.New("invented: no event stream")
 	}
 	t.Cleanup(func() { protectEventDial = previous })
 
+	const otherCamera = `{"id":"invented-other-camera","marketName":"Invented Dome"}`
+	bootstrapRecord := func(fields string) string {
+		return `{"id":"` + fakeIntegrationCamID + `",` + fields + `}`
+	}
 	cases := []struct {
-		name         string
-		featureFlags string
-		want         *CameraPTZ
+		name      string
+		modelType string
+		bootstrap string
+		want      *CameraPTZ
 	}{
-		{name: "flag cleared", featureFlags: `{"isPtz":false}`, want: &CameraPTZ{}},
-		{name: "flag unreadable", featureFlags: `{"isPtz":"unknown"}`},
+		{name: "flag cleared", modelType: "UVC Invented PTZ", bootstrap: bootstrapRecord(`"featureFlags":{"isPtz":false}`), want: &CameraPTZ{}},
+		{name: "flag unreadable", modelType: "UVC Invented PTZ", bootstrap: bootstrapRecord(`"featureFlags":{"isPtz":"unknown"}`)},
+		{name: "flag null", modelType: "UVC Invented PTZ", bootstrap: bootstrapRecord(`"featureFlags":{"isPtz":null}`)},
+		{name: "no flag, bootstrap ptz model", modelType: "UVC Invented Dome", bootstrap: bootstrapRecord(`"marketName":"Invented PTZ","featureFlags":{}`), want: &CameraPTZ{Presets: true}},
+		{name: "no flag, bootstrap fixed model", modelType: "UVC Invented PTZ", bootstrap: bootstrapRecord(`"marketName":"Invented Dome"`), want: &CameraPTZ{}},
+		{name: "not in the bootstrap", modelType: "UVC Invented PTZ", bootstrap: otherCamera, want: &CameraPTZ{Presets: true}},
 	}
 
 	for _, tc := range cases {
@@ -88,11 +100,11 @@ func TestProtectPTZFlagIsAddedToPublicAPICameras(t *testing.T) {
 			config["collect_events"] = true
 			controller.routes["GET "+fakeIntegrationList] = fakeProtectRoute{
 				status: http.StatusOK,
-				body:   `[{"id":"` + fakeIntegrationCamID + `","mac":"02:00:5E:00:53:01","name":"Yard","type":"UVC Invented PTZ"}]`,
+				body:   `[{"id":"` + fakeIntegrationCamID + `","mac":"02:00:5E:00:53:01","name":"Yard","type":"` + tc.modelType + `"}]`,
 			}
 			controller.routes["GET "+fakeBootstrapPath] = fakeProtectRoute{
 				status: http.StatusOK,
-				body:   `{"cameras":[{"id":"` + fakeIntegrationCamID + `","featureFlags":` + tc.featureFlags + `}],"lastUpdateId":"invented-update-id"}`,
+				body:   `{"cameras":[` + tc.bootstrap + `],"lastUpdateId":"invented-update-id"}`,
 			}
 
 			want := map[string]*CameraPTZ{fakeIntegrationCamID: tc.want}

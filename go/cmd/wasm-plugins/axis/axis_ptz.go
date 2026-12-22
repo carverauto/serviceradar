@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/carverauto/serviceradar-sdk-go/v2/sdk"
 )
@@ -21,14 +22,44 @@ type CameraPTZ struct {
 	Presets bool `json:"presets"`
 }
 
-func collectAxisPTZ(ctx context.Context, client cameraHTTPGetter) *CameraPTZ {
-	return axisPTZFromEndpoint(getEndpoint(ctx, client, axisParamPTZPath))
+// axisPTZTimeoutMS is the request timeout left for the optional PTZ request,
+// which runs after everything else polled from a camera: the request timeout,
+// cut to what is left before the deadline. ok is false when nothing is left
+// and the request is not sent.
+func axisPTZTimeoutMS(timeout time.Duration, deadline time.Time, hasDeadline bool) (int, bool) {
+	if left := time.Until(deadline); hasDeadline && left < timeout {
+		timeout = left
+	}
+	ms := int(timeout.Milliseconds())
+	return ms, ms > 0
 }
 
-// collectPTZBatch fills in the PTZ report of every identified camera. A camera
-// that does not answer, or a batch that fails, leaves no report and the cameras
-// otherwise healthy.
+func collectAxisPTZ(ctx context.Context, client *axisHTTPClient) *CameraPTZ {
+	deadline, hasDeadline := ctx.Deadline()
+	timeoutMS, ok := axisPTZTimeoutMS(client.Timeout(), deadline, hasDeadline)
+	if !ok || ctx.Err() != nil {
+		return nil
+	}
+	resp, err := client.DoContext(ctx, sdk.HTTPRequest{
+		Method:    http.MethodGet,
+		URL:       client.base.URL(axisParamPTZPath),
+		TimeoutMS: timeoutMS,
+	})
+	if err != nil {
+		return nil
+	}
+	return axisPTZFromEndpoint(EndpointResult{Status: resp.Status, Body: string(resp.Body)})
+}
+
+// collectPTZBatch fills in the PTZ report of every identified camera, last in
+// the page and within the fleet budget. A camera that does not answer, a batch
+// that fails or a spent budget leaves no report and the cameras otherwise
+// healthy.
 func (b *batchHTTPExecutor) collectPTZBatch(cameras []*fleetCameraState) {
+	timeoutMS, ok := axisPTZTimeoutMS(time.Duration(b.timeoutMS)*time.Millisecond, b.budget.deadline, true)
+	if !ok {
+		return
+	}
 	specs := make([]batchCallSpec, 0, len(cameras))
 	for i, cam := range cameras {
 		if cam.client == nil || len(cam.deviceInfo) == 0 {
@@ -36,7 +67,11 @@ func (b *batchHTTPExecutor) collectPTZBatch(cameras []*fleetCameraState) {
 		}
 		specs = append(specs, batchCallSpec{
 			camIdx: i,
-			req:    sdk.HTTPRequest{Method: http.MethodGet, URL: cam.client.base.URL(axisParamPTZPath)},
+			req: sdk.HTTPRequest{
+				Method:    http.MethodGet,
+				URL:       cam.client.base.URL(axisParamPTZPath),
+				TimeoutMS: timeoutMS,
+			},
 		})
 	}
 	if len(specs) == 0 {
