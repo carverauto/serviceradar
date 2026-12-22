@@ -324,15 +324,17 @@ defmodule ServiceRadarCoreElx.CameraRelay.PipelineManagerTest do
 
     on_exit(fn -> PipelineManager.close_session(relay_session_id) end)
 
-    manager =
+    manager = :disconnect_signaling_manager
+
+    _supervisor =
       start_supervised!(
-        {WebRTCSignalingManager,
-         name: :disconnect_signaling_manager, session_tracker: RelaySessionLookup, pipeline_manager: PipelineManager}
+        {WebRTCSignalingManager, name: manager, session_tracker: RelaySessionLookup, pipeline_manager: PipelineManager}
       )
 
     assert {:ok, session} = WebRTCSignalingManager.create_session(relay_session_id, server: manager, ice_servers: [])
     viewer_session_id = session.viewer_session_id
-    %{signaling_pid: signaling_pid} = :sys.get_state(manager).sessions[viewer_session_id]
+    [{viewer, _value}] = Registry.lookup(WebRTCSignalingManager.registry(manager), viewer_session_id)
+    %{signaling: %{pid: signaling_pid}} = :sys.get_state(viewer)
     signaling_ref = Process.monitor(signaling_pid)
     {:ok, peer} = PeerConnection.start_link(ice_servers: [])
     on_exit(fn -> if Process.alive?(peer), do: PeerConnection.close(peer) end)
@@ -360,7 +362,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.PipelineManagerTest do
       Enum.find([signaling_state.peer_a, signaling_state.peer_b], & &1.is_element)
 
     %{pid: viewer_bin} = :sys.get_state(pipeline).children[{:webrtc_sink, viewer_session_id}]
-    :erlang.trace(manager, true, [:receive])
+    _ = :erlang.trace(viewer, true, [:receive])
     :erlang.trace(pipeline, true, [:send])
 
     log =
@@ -374,7 +376,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.PipelineManagerTest do
           try do
             send(element, {:ex_webrtc, self(), {:connection_state_change, :failed}})
             assert_receive {:DOWN, ^signaling_ref, :process, ^signaling_pid, {:shutdown, :connection_failed}}, 5_000
-            assert_receive {:trace, ^manager, :receive, {:DOWN, _, :process, ^signaling_pid, _}}, 5_000
+            assert_receive {:trace, ^viewer, :receive, {:DOWN, _, :process, ^signaling_pid, _}}, 5_000
           after
             :sys.resume(pipeline)
           end
@@ -384,7 +386,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.PipelineManagerTest do
           :sys.resume(viewer_bin)
         end
 
-        assert_receive {:trace, ^manager, :receive,
+        assert_receive {:trace, ^viewer, :receive,
                         {:camera_relay_member_crashed, :webrtc_viewer, ^relay_session_id, ^viewer_session_id,
                          {:shutdown, :connection_failed}}},
                        5_000
@@ -393,7 +395,6 @@ defmodule ServiceRadarCoreElx.CameraRelay.PipelineManagerTest do
                  WebRTCSignalingManager.get_session(relay_session_id, viewer_session_id, server: manager)
       end)
 
-    :erlang.trace(manager, false, [:receive])
     :erlang.trace(pipeline, false, [:send])
     assert log == ""
     assert Process.alive?(pipeline)

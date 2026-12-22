@@ -914,6 +914,14 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
               configure immutable S3-compatible archive destinations and credentials, manage local and
               object retention settings, and review per-camera block locations.
             </p>
+            <.link
+              :if={RBAC.can?(@current_scope, "devices.view")}
+              id="recording-removed-cameras-link"
+              navigate={~p"/cameras/removed"}
+              class="mt-1 inline-block text-sm text-sr-brand hover:underline"
+            >
+              Removed cameras and their recordings
+            </.link>
           </div>
 
           <Components.install_and_gate_banner

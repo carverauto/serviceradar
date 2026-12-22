@@ -6,6 +6,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManagerTest do
   alias ServiceRadar.WebRTC.IceCredentials
   alias ServiceRadar.WebRTC.IceCredentials.MintLimiter
   alias ServiceRadar.WebRTC.IceCredentials.StaticSecret
+  alias ServiceRadarCoreElx.CameraRelay.ViewerStartTiming
   alias ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManager
 
   defmodule SessionTrackerStub do
@@ -56,6 +57,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManagerTest do
     def add_webrtc_viewer(relay_session_id, viewer_session_id, signaling, opts) do
       send(test_pid(), {:add_webrtc_viewer, relay_session_id, viewer_session_id})
       send(test_pid(), {:webrtc_sink_ice_servers, viewer_session_id, Keyword.fetch!(opts, :ice_servers)})
+      send(test_pid(), {:viewer_owner, viewer_session_id, Keyword.fetch!(opts, :notify)})
       :ok = Signaling.register_peer(signaling, message_format: :json_data, pid: self())
 
       :ok =
@@ -74,6 +76,25 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManagerTest do
 
     defp test_pid do
       Application.fetch_env!(:serviceradar_core_elx, :camera_relay_webrtc_test_pid)
+    end
+  end
+
+  # A pipeline too busy to answer: Membrane.Pipeline.call exits on its timeout.
+  defmodule BusyPipelineManagerStub do
+    @moduledoc false
+
+    def add_webrtc_viewer(relay_session_id, viewer_session_id, signaling, opts) do
+      if Application.get_env(:serviceradar_core_elx, :camera_relay_webrtc_test_add_exits, false) do
+        exit({:timeout, {Membrane.Pipeline, :call, [relay_session_id]}})
+      else
+        PipelineManagerStub.add_webrtc_viewer(relay_session_id, viewer_session_id, signaling, opts)
+      end
+    end
+
+    def remove_webrtc_viewer(relay_session_id, viewer_session_id) do
+      test_pid = Application.fetch_env!(:serviceradar_core_elx, :camera_relay_webrtc_test_pid)
+      send(test_pid, {:remove_webrtc_viewer, relay_session_id, viewer_session_id})
+      exit({:timeout, {Membrane.Pipeline, :call, [relay_session_id]}})
     end
   end
 
@@ -128,6 +149,22 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManagerTest do
           forward_signals(test_pid, signaling)
       end
     end
+  end
+
+  # One relay's pipeline does not answer until the test lets it.
+  defmodule StalledPipelineManagerStub do
+    @moduledoc false
+
+    def add_webrtc_viewer("relay-stalled" = relay_session_id, viewer_session_id, signaling, opts) do
+      send(Application.fetch_env!(:serviceradar_core_elx, :camera_relay_webrtc_test_pid), {:stalled, self()})
+
+      receive do
+        :release -> PipelineManagerStub.add_webrtc_viewer(relay_session_id, viewer_session_id, signaling, opts)
+      end
+    end
+
+    defdelegate add_webrtc_viewer(relay_session_id, viewer_session_id, signaling, opts), to: PipelineManagerStub
+    defdelegate remove_webrtc_viewer(relay_session_id, viewer_session_id), to: PipelineManagerStub
   end
 
   # Registers like the real WebRTC sink (an element peer), so when this process
@@ -210,6 +247,55 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManagerTest do
 
     assert_receive {:remove_webrtc_viewer, ^relay_session_id, ^viewer_session_id}
     assert reason == "viewer closed webrtc signaling session"
+  end
+
+  test "a viewer whose pipeline does not answer still leaves and closes its signaling" do
+    relay_session_id = Ecto.UUID.generate()
+    server_name = unique_server_name()
+
+    start_supervised!(
+      {WebRTCSignalingManager,
+       name: server_name,
+       session_tracker: SessionTrackerStub,
+       pipeline_manager: BusyPipelineManagerStub,
+       session_ttl_ms: 5_000}
+    )
+
+    assert {:ok, %{viewer_session_id: viewer_session_id}} =
+             WebRTCSignalingManager.create_session(relay_session_id, server: server_name)
+
+    assert {:ok, %{signaling_state: "closed"}} =
+             WebRTCSignalingManager.close_session(relay_session_id, viewer_session_id, server: server_name)
+
+    assert_receive {:remove_webrtc_viewer, ^relay_session_id, ^viewer_session_id}
+    assert_receive {:camera_relay_viewer_leave, %{relay_session_id: ^relay_session_id, viewer_id: ^viewer_session_id}}
+  end
+
+  test "an add the pipeline does not answer is removed again and reported as an error" do
+    previous = Application.get_env(:serviceradar_core_elx, :camera_relay_webrtc_test_add_exits)
+    Application.put_env(:serviceradar_core_elx, :camera_relay_webrtc_test_add_exits, true)
+    on_exit(fn -> restore_env(:camera_relay_webrtc_test_add_exits, previous) end)
+
+    relay_session_id = Ecto.UUID.generate()
+    server_name = unique_server_name()
+
+    start_supervised!(
+      {WebRTCSignalingManager,
+       name: server_name,
+       session_tracker: SessionTrackerStub,
+       pipeline_manager: BusyPipelineManagerStub,
+       session_ttl_ms: 5_000}
+    )
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, :pipeline_unavailable} =
+                 WebRTCSignalingManager.create_session(relay_session_id, server: server_name)
+      end)
+
+    assert length(String.split(log, "Camera viewer start failed: reason=add_timeout")) == 2
+    assert_receive {:remove_webrtc_viewer, ^relay_session_id, _viewer_session_id}
+    refute_receive {:camera_relay_viewer_join, %{relay_session_id: ^relay_session_id}}, 50
   end
 
   test "configures the viewer's sink with TURN credentials minted for this peer" do
@@ -529,12 +615,131 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManagerTest do
              WebRTCSignalingManager.get_session(relay_session_id, viewer_session_id, server: server_name)
   end
 
+  test "a relay whose pipeline does not answer holds up only its own viewer" do
+    server_name = unique_server_name()
+
+    start_supervised!(
+      {WebRTCSignalingManager,
+       name: server_name,
+       session_tracker: SessionTrackerStub,
+       pipeline_manager: StalledPipelineManagerStub,
+       session_ttl_ms: 5_000}
+    )
+
+    stalled = Task.async(fn -> WebRTCSignalingManager.create_session("relay-stalled", server: server_name) end)
+    assert_receive {:stalled, viewer}
+
+    other = Task.async(fn -> WebRTCSignalingManager.create_session("relay-other", server: server_name) end)
+    assert {:ok, {:ok, %{signaling_state: "offer_created"}}} = Task.yield(other, 1_000) || Task.shutdown(other)
+
+    send(viewer, :release)
+    assert {:ok, %{signaling_state: "offer_created"}} = Task.await(stalled)
+  end
+
+  test "times each stage of a viewer start" do
+    relay_session_id = Ecto.UUID.generate()
+    server_name = unique_server_name()
+    handler_id = {__MODULE__, server_name}
+    event = [:serviceradar, :camera_relay, :viewer, :start]
+    :ok = :telemetry.attach(handler_id, event, &__MODULE__.forward_stage/4, self())
+    on_exit(fn -> :telemetry.detach(handler_id) end)
+
+    start_supervised!(
+      {WebRTCSignalingManager,
+       name: server_name,
+       session_tracker: SessionTrackerStub,
+       pipeline_manager: PipelineManagerStub,
+       session_ttl_ms: 5_000}
+    )
+
+    assert {:ok, %{viewer_session_id: viewer_session_id}} =
+             WebRTCSignalingManager.create_session(relay_session_id, server: server_name)
+
+    assert {:ok, _session} =
+             WebRTCSignalingManager.submit_answer(relay_session_id, viewer_session_id, "v=0\r\nanswer",
+               server: server_name
+             )
+
+    assert_receive {:viewer_owner, ^viewer_session_id, owner}
+    send(owner, {:camera_relay_webrtc_connected, viewer_session_id})
+
+    for stage <- [:sink_added, :offered, :answered, :connected] do
+      assert_receive {:stage, ^stage, elapsed_ms, ^viewer_session_id}
+      assert is_integer(elapsed_ms) and elapsed_ms >= 0
+    end
+  end
+
+  test "logs one line with every stage when a start takes longer than a second, and none when it does not" do
+    now = System.monotonic_time(:millisecond)
+    viewer = %{relay_session_id: "relay-slow", viewer_session_id: "viewer-slow", started_at: now - 1_500}
+
+    slow =
+      ExUnit.CaptureLog.capture_log(fn ->
+        viewer
+        |> ViewerStartTiming.new()
+        |> ViewerStartTiming.mark(:offered)
+        |> ViewerStartTiming.mark(:connected)
+        |> ViewerStartTiming.finished()
+      end)
+
+    assert slow =~ ~r/Slow camera viewer start.*relay_session_id=relay-slow.*offered_ms=\d+ connected_ms=\d+/
+    assert length(String.split(slow, "Slow camera viewer start")) == 2
+
+    quick =
+      ExUnit.CaptureLog.capture_log(fn ->
+        %{viewer | started_at: now}
+        |> ViewerStartTiming.new()
+        |> ViewerStartTiming.mark(:connected)
+        |> ViewerStartTiming.finished()
+      end)
+
+    refute quick =~ "viewer start"
+  end
+
+  test "a viewer the browser closes before it connected is recorded once as a failed start" do
+    relay_session_id = Ecto.UUID.generate()
+    server_name = unique_server_name()
+
+    start_supervised!(
+      {WebRTCSignalingManager,
+       name: server_name,
+       session_tracker: SessionTrackerStub,
+       pipeline_manager: PipelineManagerStub,
+       session_ttl_ms: 5_000}
+    )
+
+    assert {:ok, %{viewer_session_id: viewer_session_id}} =
+             WebRTCSignalingManager.create_session(relay_session_id, server: server_name)
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:ok, %{signaling_state: "closed"}} =
+                 WebRTCSignalingManager.close_session(relay_session_id, viewer_session_id, server: server_name)
+      end)
+
+    assert length(String.split(log, "Camera viewer start failed: reason=closed_before_connected")) == 2
+  end
+
+  test "a start that already connected is not reported as failed when it ends" do
+    viewer = %{relay_session_id: "relay-ended", viewer_session_id: "viewer-ended", started_at: 0}
+
+    log =
+      ExUnit.CaptureLog.capture_log(fn ->
+        viewer
+        |> ViewerStartTiming.new()
+        |> ViewerStartTiming.mark(:connected)
+        |> ViewerStartTiming.failed("connection_failed")
+      end)
+
+    refute log =~ "start failed"
+  end
+
   test "releases a viewer whose sink crashed inside the relay pipeline" do
     relay_session_id = Ecto.UUID.generate()
     :ok = RelayPubSub.subscribe(relay_session_id)
     server_name = unique_server_name()
 
-    manager =
+    _supervisor =
       start_supervised!(
         {WebRTCSignalingManager,
          name: server_name,
@@ -546,8 +751,10 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManagerTest do
     assert {:ok, %{viewer_session_id: viewer_session_id}} =
              WebRTCSignalingManager.create_session(relay_session_id, server: server_name)
 
+    assert_receive {:viewer_owner, ^viewer_session_id, owner}
+
     send(
-      manager,
+      owner,
       {:camera_relay_member_crashed, :webrtc_viewer, relay_session_id, viewer_session_id,
        {:membrane_child_crash, :webrtc, {:shutdown, :connection_failed}}}
     )
@@ -603,6 +810,10 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManagerTest do
 
     assert {:ok, %{viewer_session_id: ^other_viewer, signaling_state: "closed"}} =
              WebRTCSignalingManager.close_session(relay_session_id, other_viewer, server: server_name)
+  end
+
+  def forward_stage(_event, %{elapsed_ms: elapsed_ms}, metadata, test_pid) do
+    send(test_pid, {:stage, metadata.stage, elapsed_ms, metadata.viewer_session_id})
   end
 
   defp restore_env(key, nil), do: Application.delete_env(:serviceradar_core_elx, key)

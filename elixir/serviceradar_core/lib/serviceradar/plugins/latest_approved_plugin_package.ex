@@ -5,8 +5,9 @@ defmodule ServiceRadar.Plugins.LatestApprovedPluginPackage do
   An owner that tracks the latest approved version (see
   `ServiceRadar.Plugins.PluginUpdatePolicy`), a credential rule materializing
   assignments, the integration catalog, and first-party auto-approval (which
-  compares a new version's grant with this package's) all resolve a plugin to
-  the same package:
+  compares a new version's grant with this package's) share the same ordering.
+  Credential rules first restrict candidates to packages compatible with the
+  target agent, so different agents can resolve to different versions.
 
   1. only approved packages with the same `plugin_id` are candidates (a revoked,
      denied or staged package is never approved);
@@ -29,23 +30,32 @@ defmodule ServiceRadar.Plugins.LatestApprovedPluginPackage do
   @doc """
   Reads the latest approved package for `plugin_id`.
 
-  Requires the `:actor` option.
+  Requires the `:actor` option. When `:agent_capabilities` is provided (a list
+  of capability strings advertised by the target agent), only approved packages
+  whose declared Wasm host imports are supported by that agent are eligible.
   """
   @spec resolve(String.t(), keyword()) ::
           {:ok, PluginPackage.t()}
           | {:error, {:plugin_package_not_found, String.t()}}
+          | {:error, {:no_compatible_plugin_package, String.t()}}
           | {:error, term()}
   def resolve(plugin_id, opts) do
     actor = Keyword.fetch!(opts, :actor)
+    agent_capabilities = Keyword.get(opts, :agent_capabilities)
 
     PluginPackage
     |> Ash.Query.for_read(:approved, %{}, actor: actor)
     |> Ash.Query.filter(plugin_id == ^plugin_id)
     |> Ash.read(actor: actor)
     |> case do
-      {:ok, [_ | _] = packages} -> {:ok, latest(packages)}
-      {:ok, []} -> {:error, {:plugin_package_not_found, plugin_id}}
-      {:error, reason} -> {:error, reason}
+      {:ok, [_ | _] = packages} ->
+        select_latest(packages, plugin_id, agent_capabilities)
+
+      {:ok, []} ->
+        {:error, {:plugin_package_not_found, plugin_id}}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -56,6 +66,27 @@ defmodule ServiceRadar.Plugins.LatestApprovedPluginPackage do
   @spec latest([map()]) :: map() | nil
   def latest([]), do: nil
   def latest(packages) when is_list(packages), do: packages |> newest_first() |> hd()
+
+  @doc """
+  The newest package in `packages` whose declared Wasm host imports are
+  supported by `agent_capabilities`.
+  """
+  @spec latest_compatible([map()], [String.t()]) :: map() | nil
+  def latest_compatible(packages, agent_capabilities)
+      when is_list(packages) and is_list(agent_capabilities) do
+    packages
+    |> Enum.filter(&PluginPackage.compatible_with_agent?(&1, agent_capabilities))
+    |> latest()
+  end
+
+  defp select_latest(packages, _plugin_id, nil), do: {:ok, latest(packages)}
+
+  defp select_latest(packages, plugin_id, agent_capabilities) when is_list(agent_capabilities) do
+    case latest_compatible(packages, agent_capabilities) do
+      nil -> {:error, {:no_compatible_plugin_package, plugin_id}}
+      package -> {:ok, package}
+    end
+  end
 
   @doc """
   Orders `packages` from newest to oldest by the rule in the module doc.

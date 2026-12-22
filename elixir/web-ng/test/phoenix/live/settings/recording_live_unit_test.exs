@@ -89,6 +89,22 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
     end
   end
 
+  test "links to the removed cameras for users who may see cameras" do
+    link = fn permissions ->
+      scope = scope_with_permissions(permissions)
+      assert {:ok, mounted} = RecordingLive.mount(%{}, %{}, base_socket(scope))
+
+      mounted
+      |> render_mounted()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#recording-removed-cameras-link")
+      |> LazyHTML.attribute("href")
+    end
+
+    assert link.(["settings.recording.view", "devices.view"]) == ["/cameras/removed"]
+    assert link.(["settings.recording.view"]) == []
+  end
+
   describe "explicit runtime, archive, and Stage B states" do
     test "not_installed state reports NVR is not installed and omits empty recorder/destination/block lists across roles" do
       runtime = %{

@@ -173,7 +173,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
     %Socket{
       assigns:
         Map.merge(
-          %{__changed__: %{}, current_scope: nil, camera_relay_subscriptions: MapSet.new()},
+          %{__changed__: %{}, current_scope: nil, camera_relay_subscriptions: MapSet.new(), camera_refresh_timers: %{}},
           assigns
         )
     }
