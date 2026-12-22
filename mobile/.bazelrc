@@ -3,6 +3,9 @@ common --color=yes
 build --keep_going
 common --experimental_convenience_symlinks=clean
 common --java_runtime_version=remotejdk_21
+common --tool_java_runtime_version=remotejdk_21
+common --java_language_version=17
+common --tool_java_language_version=17
 common --incompatible_enable_proto_toolchain_resolution
 
 test --test_output=errors
@@ -26,3 +29,6 @@ build:remote --@rules_swift//swift/toolchains:linux_sysroot_feature=//platforms:
 
 # Credentials: the same gitignored file the root module uses.
 try-import %workspace%/../.bazelrc.remote
+
+# Apple targets, on a macOS host with Xcode.
+build:ios_simulator --ios_multi_cpus=sim_arm64

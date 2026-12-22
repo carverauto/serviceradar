@@ -1,0 +1,26 @@
+load("@rules_apple//apple:ios.bzl", "ios_application")
+load("@rules_swift//swift:swift.bzl", "swift_library")
+
+swift_library(
+    name = "app_lib",
+    srcs = glob(["Sources/**/*.swift"]),
+    copts = ["-warnings-as-errors"],
+    module_name = "ServiceRadarApp",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:ios"],
+    deps = ["//ios/core:ServiceRadarCore"],
+)
+
+# Needs Xcode, so it is manual and built by the macOS workflow.
+ios_application(
+    name = "ServiceRadar",
+    bundle_id = "com.serviceradar.mobile",
+    families = [
+        "iphone",
+        "ipad",
+    ],
+    infoplists = ["Resources/Info.plist"],
+    minimum_os_version = "18.0",
+    tags = ["manual"],
+    deps = [":app_lib"],
+)

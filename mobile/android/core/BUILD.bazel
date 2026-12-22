@@ -1,0 +1,40 @@
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library", "kt_jvm_test")
+
+# Platform-free: no Android imports, so it builds and tests on a plain JVM.
+kt_jvm_library(
+    name = "core",
+    srcs = glob(["src/**/*.kt"]),
+    visibility = ["//visibility:public"],
+)
+
+kt_jvm_test(
+    name = "core_test",
+    size = "small",
+    srcs = glob(["tests/**/*.kt"]),
+    test_class = "com.serviceradar.mobile.core.InstallationAddressTest",
+    deps = [
+        ":core",
+        "@mobile_maven//:io_kotest_kotest_property_jvm",
+        "@mobile_maven//:junit_junit",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+    ],
+)
+
+kt_jvm_test(
+    name = "installation_address_fuzz_test",
+    size = "small",
+    srcs = ["fuzz/InstallationAddressFuzz.kt"],
+    args = [
+        "--target_class=com.serviceradar.mobile.core.InstallationAddressFuzz",
+        "--instrumentation_includes=com.serviceradar.**",
+        "-runs=50000",
+        "-max_len=512",
+        "-seed=1",
+    ],
+    main_class = "com.code_intelligence.jazzer.Jazzer",
+    deps = [
+        ":core",
+        "@mobile_maven//:com_code_intelligence_jazzer",
+        "@mobile_maven//:com_code_intelligence_jazzer_api",
+    ],
+)
