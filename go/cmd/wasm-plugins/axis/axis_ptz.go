@@ -22,28 +22,19 @@ type CameraPTZ struct {
 	Presets bool `json:"presets"`
 }
 
-// axisPTZTimeoutMS is the request timeout left for the optional PTZ request,
-// which runs after everything else polled from a camera: the request timeout,
-// cut to what is left before the deadline. ok is false when nothing is left
-// and the request is not sent.
-func axisPTZTimeoutMS(timeout time.Duration, deadline time.Time, hasDeadline bool) (int, bool) {
-	if left := time.Until(deadline); hasDeadline && left < timeout {
-		timeout = left
-	}
-	ms := int(timeout.Milliseconds())
-	return ms, ms > 0
-}
-
-func collectAxisPTZ(ctx context.Context, client *axisHTTPClient) *CameraPTZ {
-	deadline, hasDeadline := ctx.Deadline()
-	timeoutMS, ok := axisPTZTimeoutMS(client.Timeout(), deadline, hasDeadline)
+// collectAxisPTZ asks a single camera for its PTZ report, after everything
+// else polled from it and before cutoff. Nothing left before cutoff means no
+// request and no report.
+func collectAxisPTZ(ctx context.Context, client *axisHTTPClient, cutoff axisFleetBudget) *CameraPTZ {
+	cutoff = cutoff.before(ctx)
+	timeout, ok := cutoff.requestTimeout(client.Timeout(), 1)
 	if !ok || ctx.Err() != nil {
 		return nil
 	}
-	resp, err := client.DoContext(ctx, sdk.HTTPRequest{
+	resp, err := client.DoContext(axisDeadlineContext{Context: ctx, deadline: cutoff.deadline}, sdk.HTTPRequest{
 		Method:    http.MethodGet,
 		URL:       client.base.URL(axisParamPTZPath),
-		TimeoutMS: timeoutMS,
+		TimeoutMS: int(timeout.Milliseconds()),
 	})
 	if err != nil {
 		return nil
@@ -51,15 +42,13 @@ func collectAxisPTZ(ctx context.Context, client *axisHTTPClient) *CameraPTZ {
 	return axisPTZFromEndpoint(EndpointResult{Status: resp.Status, Body: string(resp.Body)})
 }
 
-// collectPTZBatch fills in the PTZ report of every identified camera, last in
-// the page and within the fleet budget. A camera that does not answer, a batch
-// that fails or a spent budget leaves no report and the cameras otherwise
-// healthy.
+// collectPTZBatch fills in the PTZ report of every identified camera of the
+// run's last page, after its streams and events and within the fleet budget.
+// Each request may use only its share of the time left across the rounds of
+// requests still queued. A camera that does not answer or is not reached, a
+// batch that fails or a spent budget leaves no report and the cameras
+// otherwise healthy.
 func (b *batchHTTPExecutor) collectPTZBatch(cameras []*fleetCameraState) {
-	timeoutMS, ok := axisPTZTimeoutMS(time.Duration(b.timeoutMS)*time.Millisecond, b.budget.deadline, true)
-	if !ok {
-		return
-	}
 	specs := make([]batchCallSpec, 0, len(cameras))
 	for i, cam := range cameras {
 		if cam.client == nil || len(cam.deviceInfo) == 0 {
@@ -67,17 +56,20 @@ func (b *batchHTTPExecutor) collectPTZBatch(cameras []*fleetCameraState) {
 		}
 		specs = append(specs, batchCallSpec{
 			camIdx: i,
-			req: sdk.HTTPRequest{
-				Method:    http.MethodGet,
-				URL:       cam.client.base.URL(axisParamPTZPath),
-				TimeoutMS: timeoutMS,
-			},
+			req:    sdk.HTTPRequest{Method: http.MethodGet, URL: cam.client.base.URL(axisParamPTZPath)},
 		})
 	}
 	if len(specs) == 0 {
 		return
 	}
-	results, err := b.execute(cameras, specs)
+	timeout, ok := b.budget.requestTimeout(time.Duration(b.timeoutMS)*time.Millisecond, b.requestRounds(len(specs)))
+	if !ok {
+		return
+	}
+	for i := range specs {
+		specs[i].req.TimeoutMS = int(timeout.Milliseconds())
+	}
+	results, err := b.executeBefore(cameras, specs, &b.budget)
 	if err != nil {
 		return
 	}
@@ -112,18 +104,15 @@ func parseAxisPTZ(body string) *CameraPTZ {
 	if !ok {
 		return nil
 	}
-	if !isPTZ {
-		return &CameraPTZ{}
-	}
 	// Digital PTZ moves a crop of the picture, not the camera.
+	var digital bool
 	if _, present := params["Properties.PTZ.DigitalPTZ"]; present {
-		digital, ok := axisYesNo(params, "Properties.PTZ.DigitalPTZ")
-		if !ok {
+		if digital, ok = axisYesNo(params, "Properties.PTZ.DigitalPTZ"); !ok {
 			return nil
 		}
-		if digital {
-			return &CameraPTZ{}
-		}
+	}
+	if !isPTZ || digital {
+		return &CameraPTZ{}
 	}
 
 	const support = "PTZ.Support.S1."

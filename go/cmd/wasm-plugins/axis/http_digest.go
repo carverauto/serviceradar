@@ -140,7 +140,14 @@ func (c *axisHTTPClient) DoContext(ctx context.Context, req sdk.HTTPRequest) (*s
 	if header == "" {
 		return resp, nil
 	}
-	return c.base.DoContext(ctx, cloneRequestWithAuth(req, header))
+	retry := cloneRequestWithAuth(req, header)
+	if deadline, ok := ctx.Deadline(); ok {
+		left := int(time.Until(deadline).Milliseconds())
+		if left > 0 && (retry.TimeoutMS <= 0 || retry.TimeoutMS > left) {
+			retry.TimeoutMS = left
+		}
+	}
+	return c.base.DoContext(ctx, retry)
 }
 
 func (c *axisHTTPClient) cachedAuthHeader(method, rawURL string) string {

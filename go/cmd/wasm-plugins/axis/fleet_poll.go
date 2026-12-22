@@ -235,6 +235,16 @@ func (b *batchHTTPExecutor) toWireRequest(client *axisHTTPClient, req sdk.HTTPRe
 // env.http_request_batch and automatically performs one batched Digest/Basic
 // challenge-response retry for any camera that answered HTTP 401.
 func (b *batchHTTPExecutor) execute(cameras []*fleetCameraState, specs []batchCallSpec) ([]batchHTTPResult, error) {
+	return b.executeBefore(cameras, specs, nil)
+}
+
+// executeBefore is execute with an optional cutoff: the challenge retries are
+// sent only while time is left before it, each with its share of that time.
+func (b *batchHTTPExecutor) executeBefore(
+	cameras []*fleetCameraState,
+	specs []batchCallSpec,
+	cutoff *axisFleetBudget,
+) ([]batchHTTPResult, error) {
 	if len(specs) == 0 {
 		return nil, nil
 	}
@@ -278,6 +288,16 @@ func (b *batchHTTPExecutor) execute(cameras []*fleetCameraState, specs []batchCa
 		retryWire = append(retryWire, b.toWireRequest(client, retryReq))
 	}
 
+	if len(retryWire) > 0 && cutoff != nil {
+		timeout, ok := cutoff.requestTimeout(time.Duration(b.timeoutMS)*time.Millisecond, b.requestRounds(len(retryWire)))
+		if !ok {
+			return results, nil
+		}
+		for i := range retryWire {
+			retryWire[i].TimeoutMS = min(retryWire[i].TimeoutMS, int(timeout.Milliseconds()))
+		}
+	}
+
 	if len(retryWire) > 0 {
 		retryResults, nextBuf, _, retryErr := executeHTTPRequestBatch(retryWire, b.concurrency, b.respBuf)
 		b.respBuf = nextBuf
@@ -290,6 +310,18 @@ func (b *batchHTTPExecutor) execute(cameras []*fleetCameraState, specs []batchCa
 	}
 
 	return results, nil
+}
+
+// requestRounds is how many rounds of concurrent requests n requests take,
+// counting the chunks the host batch is split into.
+func (b *batchHTTPExecutor) requestRounds(n int) int {
+	rounds := 0
+	for n > 0 {
+		chunk := min(n, axisHTTPBatchMaxItems)
+		rounds += (chunk + b.concurrency - 1) / b.concurrency
+		n -= chunk
+	}
+	return rounds
 }
 
 type fleetCameraState struct {
@@ -437,8 +469,6 @@ func (b *batchHTTPExecutor) pollPage(
 	case axisEventModeDisabled:
 		// Intentionally no event collection.
 	}
-
-	b.collectPTZBatch(cameras)
 
 	return cameras, nil
 }
@@ -1425,6 +1455,9 @@ func runMultiCameraSweep(
 				return runMultiCameraCheckLegacy(ctx, baseCfg, allTargets, omitAddresses, usedTargetPages)
 			}
 			return sdk.Unknown("batch http error: " + sanitizeAxisSecretText(batchErr.Error(), baseCfg.Password, baseCfg.MQTTPassword)), nil
+		}
+		if !page.HasMore {
+			executor.collectPTZBatch(cameras)
 		}
 
 		pageDescriptors := make([]CameraDescriptor, 0, len(cameras))

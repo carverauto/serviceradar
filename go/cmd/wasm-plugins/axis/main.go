@@ -183,6 +183,7 @@ func run_check() {
 }
 
 func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.OCSFEvent, map[string]metricPoint, sdk.Status, error) {
+	ptzCutoff := newAxisFleetBudget()
 	client, err := newAxisHTTPClient(cfg, 10*time.Second)
 	if err != nil {
 		return ResultDetails{}, nil, nil, sdk.StatusUnknown, err
@@ -290,7 +291,7 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 	}
 
 	if len(details.DeviceInfo) > 0 {
-		details.PTZ = collectAxisPTZ(ctx, client)
+		details.PTZ = collectAxisPTZ(ctx, client, ptzCutoff)
 	}
 
 	if client.UsedDigestAuth() {
@@ -359,6 +360,29 @@ type axisFleetBudget struct {
 
 func newAxisFleetBudget() axisFleetBudget {
 	return axisFleetBudget{deadline: time.Now().Add(axisFleetRunBudget)}
+}
+
+// before moves the deadline up to ctx's deadline when that comes first.
+func (b axisFleetBudget) before(ctx context.Context) axisFleetBudget {
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(b.deadline) {
+		b.deadline = deadline
+	}
+	return b
+}
+
+// requestTimeout shares what is left of the budget between the rounds of
+// requests still to send, each round capped to timeout. ok is false once
+// nothing is left.
+func (b axisFleetBudget) requestTimeout(timeout time.Duration, rounds int) (time.Duration, bool) {
+	share := time.Until(b.deadline)
+	if rounds > 1 {
+		share /= time.Duration(rounds)
+	}
+	if timeout < share {
+		share = timeout
+	}
+	share = share.Truncate(time.Millisecond)
+	return share, share > 0
 }
 
 // cameraWindow gives the next camera an equal share of the remaining budget
