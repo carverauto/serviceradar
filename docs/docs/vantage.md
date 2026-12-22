@@ -70,9 +70,8 @@ TLS (mTLS), keeping camera VLANs isolated from the control plane:
   retention policies and long-term S3-compatible object archiving in
   `/settings/recording`. Archived media is verified on readback before local
   storage capacity is reclaimed. See [Camera Recording & NVR](./camera-recording.md).
-- **Live and Recorded Playback:** View low-latency live streams over WebRTC
-  (with automatic WebSocket fallback when traversing restrictive NATs; see
-  [WebRTC TURN Relay](./webrtc-turn-relay.md)) and scrub recorded history on
+- **Live and Recorded Playback:** Watch [live video over WebSocket and
+  WebRTC](./webrtc-turn-relay.md) on `/cameras` and scrub recorded history on
   the unified timeline at `/cameras/:camera_source_id/recordings`.
   For H.264 over RTSP, new viewers and recording blocks can start at the next
   IDR keyframe even when the camera sends its decoder settings only during
@@ -94,7 +93,8 @@ On `/cameras`, choose **Remove camera** on an open tile to remove the
 camera from live views while keeping its device in inventory. To see when
 and why a camera was removed or to select **Restore**, open **Settings >
 Recording & Storage** and choose **Removed cameras and their recordings**
-(`/cameras/removed`). Both actions require `devices.delete`.
+(`/cameras/removed`). Viewing the list requires `devices.view`. Removing
+or restoring a camera requires `devices.delete`.
 If the device is still deleted, restore it first. The **Still reported by
 vendor** badge means the vendor reported the camera again after removal
 and the camera remains removed.

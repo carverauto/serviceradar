@@ -178,8 +178,6 @@ A working lab rule looks like:
   kubectl exec -n <namespace> <core-pod> -c core-elx -- /app/bin/serviceradar_core_elx rpc \
     'ServiceRadar.Edge.AgentCommandRecordScrubWorker.run() |> IO.inspect()'
   ```
-- **Live view plays, but only after about 8 seconds**: the browser tried
-  WebRTC, could not reach the WebRTC peer inside the cluster, and fell back to
-  the websocket transport. Deploy the TURN relay, or disable
-  `webNg.cameraRelay.webRTC.enabled` so viewers start on the websocket
-  directly. See [WebRTC TURN Relay](./webrtc-turn-relay.md).
+- **Live view stays on WebSocket**. Check WebRTC connectivity using the
+  [TURN troubleshooting guide](./webrtc-turn-relay.md#troubleshooting).
+  If you only want WebSocket playback, disable `webNg.cameraRelay.webRTC.enabled`.

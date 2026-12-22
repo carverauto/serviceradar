@@ -12,12 +12,20 @@ cluster cannot reach a pod address, and the pod usually cannot reach the
 browser either, because both sides sit behind NAT, firewalls and the chart's
 NetworkPolicies. Without a relay, no ICE candidate pair succeeds.
 
-A failed WebRTC attempt is not fatal. The camera viewer waits for WebRTC media
-for up to 8 seconds and then falls back to the websocket transports (WebCodecs
-or MSE). The fallback works, but every view starts at least 8 seconds late.
+On `/cameras`, each tile can start playing as soon as its relay is ready.
+Browsers with H.264 WebCodecs support can show video from the status WebSocket
+while WebRTC connects. A running relay can replay its latest cached keyframe
+and subsequent frames. A new relay must connect to the camera and receive
+its first keyframe.
 
-A TURN relay removes that delay. Both peers allocate a relay address on one
-TURN server, and media flows through it:
+The viewer switches to WebRTC when video starts playing. If setup fails or
+the 8-second WebRTC media deadline expires, the viewer keeps playing over
+the WebSocket. Browsers that need Media Source Extensions (MSE) for WebSocket
+playback wait for the WebRTC attempt to fail before starting MSE. With WebRTC
+disabled, the viewer uses WebSocket playback directly.
+
+TURN lets WebRTC connect through the cluster boundary. Both peers allocate
+a relay address on one TURN server, and media flows through it:
 
 ```mermaid
 flowchart LR
