@@ -4427,21 +4427,22 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
 
   defp maybe_release_preloaded_webrtc_offer(_offer, _scope), do: :ok
 
-  defp recheck_live_access(%{assigns: %{live_mode?: true}} = socket) do
+  defp recheck_live_access(socket) do
     source_id = current_source_id(socket)
 
     case CameraAccessRecheck.viewable(socket.assigns.current_scope, [source_id]) do
       {:ok, allowed} ->
-        if MapSet.member?(allowed, source_id),
-          do: socket,
-          else: assign(socket, can_view_live?: false, live_tile: CameraMultiview.unreadable_tile())
+        viewable? = MapSet.member?(allowed, source_id)
+        socket = assign(socket, :can_view_live?, viewable?)
+
+        if socket.assigns.live_mode? and not viewable?,
+          do: assign(socket, :live_tile, CameraMultiview.unreadable_tile()),
+          else: socket
 
       :error ->
         socket
     end
   end
-
-  defp recheck_live_access(socket), do: socket
 
   defp refresh_live_tile(socket, relay_session_id, rearm: rearm?) do
     tile = socket.assigns[:live_tile]

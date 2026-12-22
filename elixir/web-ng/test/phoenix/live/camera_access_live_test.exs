@@ -243,6 +243,24 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
       refute render(view) =~ ctx.granted.source.display_name
     end
 
+    test "shows the recordings page's live button only while the live grant holds", %{conn: conn} = ctx do
+      grant!(ctx.member, ctx.gate, [@recordings])
+      view_grant = grant!(ctx.member, ctx.region, [@view])
+      path = ~p"/cameras/#{ctx.granted.id}/recordings?mode=timeline"
+
+      {:ok, view, _html} = live(log_in_user(conn, ctx.member), path)
+      render_async(view)
+      assert has_element?(view, "#camera-timeline-live-button")
+
+      revoke!(ctx.member, view_grant)
+      send(view.pid, :recheck_camera_access)
+      refute has_element?(view, "#camera-timeline-live-button")
+
+      grant!(ctx.member, ctx.region, [@view])
+      send(view.pid, :recheck_camera_access)
+      assert has_element?(view, "#camera-timeline-live-button")
+    end
+
     test "reloads dashboard counts when a grant for a camera off the panel is revoked", %{conn: conn} = ctx do
       hidden_group = group!()
       for _ <- 1..3, do: camera!([ctx.gate])
