@@ -70,8 +70,16 @@ func (h *runtimeCamera) OnConnClose(*gortsplib.ServerHandlerOnConnCloseCtx) {
 }
 
 func (h *runtimeCamera) OnPlay(ctx *gortsplib.ServerHandlerOnPlayCtx) (*base.Response, error) {
-	h.playing.Add(1)
 	return h.syntheticCameraRTSPServer.OnPlay(ctx)
+}
+
+func (h *runtimeCamera) OnResponse(_ *gortsplib.ServerConn, res *base.Response) {
+	// gortsplib calls readerSetActive(ss) and populates RTP-Info after OnPlay returns.
+	// Signaling readiness here guarantees stream.WritePacketRTP will not drop leading
+	// RTP packets before the playing session is registered as an active reader.
+	if res != nil && res.StatusCode == base.StatusOK && len(res.Header["RTP-Info"]) > 0 {
+		h.playing.Add(1)
+	}
 }
 
 func (h *runtimeCamera) OnDescribe(ctx *gortsplib.ServerHandlerOnDescribeCtx) (*base.Response, *gortsplib.ServerStream, error) {
