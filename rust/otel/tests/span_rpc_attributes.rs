@@ -74,6 +74,15 @@ fn text(value: &str) -> Value {
 
 /// Exports one slow span and returns the (service, method, status) of its gRPC metric.
 async fn grpc_metric(attributes: Vec<(&str, Value)>) -> (String, String, Option<String>) {
+    exported_grpc_metric(attributes)
+        .await
+        .expect("a slow gRPC span with rpc.method must produce a gRPC metric")
+}
+
+/// Exports one slow span and returns its gRPC metric, if any.
+async fn exported_grpc_metric(
+    attributes: Vec<(&str, Value)>,
+) -> Option<(String, String, Option<String>)> {
     let output = Arc::new(RecordingOutput::default());
     let collector = ServiceRadarCollector::with_output(output.clone());
     let request = ExportTraceServiceRequest {
@@ -101,15 +110,16 @@ async fn grpc_metric(attributes: Vec<(&str, Value)>) -> (String, String, Option<
         .await
         .unwrap();
     let metrics = output.0.lock().unwrap();
-    let grpc = metrics
+    metrics
         .iter()
         .find(|metric| metric.metric_type == "grpc")
-        .expect("a slow span with rpc.method must produce a gRPC metric");
-    (
-        grpc.grpc_service.clone().unwrap(),
-        grpc.grpc_method.clone().unwrap(),
-        grpc.grpc_status_code.clone(),
-    )
+        .map(|grpc| {
+            (
+                grpc.grpc_service.clone().unwrap(),
+                grpc.grpc_method.clone().unwrap(),
+                grpc.grpc_status_code.clone(),
+            )
+        })
 }
 
 /// OpenTelemetry RPC conventions since semconv 1.45, which otelgrpc 0.73 emits: the method
@@ -164,4 +174,19 @@ async fn unknown_and_missing_statuses_are_not_invented() {
         Some("99".to_owned())
     );
     assert_eq!(grpc_metric(call(None)).await.2, None);
+}
+
+/// `rpc.status_code` is shared by every RPC system, so a JSON-RPC status 1 is not the gRPC
+/// code CANCELLED, and such a span is not a gRPC call at all.
+#[tokio::test]
+async fn other_rpc_systems_are_not_grpc_calls() {
+    assert_eq!(
+        exported_grpc_metric(vec![
+            ("rpc.system.name", text("jsonrpc")),
+            ("rpc.method", text("subtract")),
+            ("rpc.status_code", text("1")),
+        ])
+        .await,
+        None
+    );
 }

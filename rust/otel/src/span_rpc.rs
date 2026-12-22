@@ -36,8 +36,15 @@ pub(crate) struct GrpcCall<'a> {
     pub(crate) status: Option<&'a str>,
 }
 
-/// The gRPC call a span describes, or `None` when it has no `rpc.method`.
+/// The gRPC call a span describes, or `None` when it has no `rpc.method` or names an RPC
+/// system other than gRPC.
 pub(crate) fn grpc_call<'a>(attributes: &HashMap<&str, &'a str>) -> Option<GrpcCall<'a>> {
+    let system = attributes
+        .get("rpc.system.name")
+        .or_else(|| attributes.get("rpc.system"));
+    if system.is_some_and(|system| *system != "grpc") {
+        return None;
+    }
     let method = *attributes.get("rpc.method")?;
     let (service, method) = match attributes.get("rpc.service") {
         Some(service) => (*service, method),
