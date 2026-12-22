@@ -63,21 +63,21 @@ export function harnessCameraEstate(count = DEFAULT_HARNESS_CAMERA_COUNT, now = 
   })
 }
 
-// The subset of `in:cameras` the harness evaluates: the entity prefix and
-// `group:<terminal>`. Any other filter is refused rather than ignored.
+// The subset of `in:cameras` the harness evaluates: the entity prefix and at
+// most one `group:A|B|C`. Any other filter is refused rather than ignored.
 function queryFilter(query) {
   const [entity, ...filters] = String(query || "").trim().split(/\s+/)
   if (entity !== "in:cameras") {
     throw cameraSetError("invalid_request", `camera sets resolve in:cameras queries, got "${query}"`)
   }
 
-  const unsupported = filters.find((token) => !/^group:\S+$/.test(token))
-  if (unsupported) {
-    throw cameraSetError("invalid_request", `the harness camera mock supports only group:<terminal> filters, got "${unsupported}"`)
+  const groups = TERMINALS.map((terminal) => `group:${terminal}`)
+  if (filters.length > 1 || (filters.length === 1 && !groups.includes(filters[0]))) {
+    throw cameraSetError("invalid_request", `the harness camera mock supports in:cameras with at most one of ${groups.join(", ")}, got "${query}"`)
   }
 
-  const groups = filters.map((token) => token.slice(6).toUpperCase())
-  return (camera) => groups.every((group) => String(camera.group || "").toUpperCase() === group)
+  const group = filters[0]?.slice("group:".length)
+  return (camera) => group === undefined || camera.group === group
 }
 
 function wallPanelQuery(walls, wallId, panelId) {

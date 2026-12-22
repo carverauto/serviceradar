@@ -119,6 +119,9 @@ test("camera sets resolve group queries and wall panels to that terminal's camer
     {query: "in:devices", page: {limit: 9, cursor: null}},
     {query: "in:cameras lifecycle_state:missing", page: {limit: 9, cursor: null}},
     {query: "in:cameras group:B label:Gate", page: {limit: 9, cursor: null}},
+    {query: "in:cameras group:A group:B", page: {limit: 9, cursor: null}},
+    {query: "in:cameras group:D", page: {limit: 9, cursor: null}},
+    {query: "in:cameras group:b", page: {limit: 9, cursor: null}},
     {wall_id: "no-such-wall", page: {limit: 9, cursor: null}},
     {query: "in:cameras", wall_id: "concourses", page: {limit: 9, cursor: null}},
     {query: "in:cameras", page: {limit: 9, cursor: "not-a-cursor"}},
@@ -142,5 +145,22 @@ test("retired cameras refuse with camera_retired and missing ones fail without t
   assert.equal(retired.states.at(-1).reason, "camera_retired")
   assert.equal(unreachable.handle.state, "failed")
   assert.equal(unreachable.states.at(-1).reason, undefined)
+  assert.equal(camera.activeCount(), 0)
+})
+
+test("a live handle closed by its first listener delivers closed once and never the superseded state", () => {
+  const camera = createHarnessCameraApi({documentRef: fakeDocument()})
+  const handle = camera.open(request)
+  const first = []
+  const second = []
+  handle.onState((event) => {
+    first.push(event.state)
+    if (event.state === "playing") handle.close()
+  })
+  handle.onState((event) => second.push(event.state))
+  handle.attach(fakeElement())
+
+  assert.deepEqual(first, ["requesting", "playing", "closed"])
+  assert.deepEqual(second, ["requesting", "closed"])
   assert.equal(camera.activeCount(), 0)
 })

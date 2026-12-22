@@ -16,7 +16,7 @@ import {
   harnessCameraEstate,
   resolveHarnessCameraSet,
 } from "./camera-estate.js"
-import {createHarnessCameraViews} from "./camera-views.js"
+import {createHarnessCameraViews, dispatchState} from "./camera-views.js"
 
 /** Per-renderer cap when the host issues no live budget. */
 export const DEFAULT_MAX_CAMERA_SESSIONS = 9
@@ -108,8 +108,9 @@ export function createHarnessCameraApi({
     const stateOf = () => event?.state ?? null
     const emit = (next) => {
       const relaySessionId = next.state === CAMERA_HANDLE_STATES.FAILED ? null : `harness-${cameraSourceId}`
-      event = {relay_session_id: relaySessionId, ...next}
-      for (const listener of [...listeners]) listener(event)
+      const current = {relay_session_id: relaySessionId, ...next}
+      event = current
+      dispatchState(listeners, current, () => event)
     }
 
     const play = () => {

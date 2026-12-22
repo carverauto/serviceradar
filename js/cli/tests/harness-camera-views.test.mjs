@@ -127,3 +127,28 @@ test("a listener that closes its view on the closed event hears it exactly once"
   assert.deepEqual(closedEvents.map((count) => count()), [1, 1, 1])
   assert.equal(camera.activeCount(), 0)
 })
+
+test("a view closed by its first listener delivers closed once and never the superseded state", async () => {
+  const camera = cameraApi()
+  const cases = [
+    {handle: camera.snapshot(fakeElement(), "harness-cam-001"), state: "ready"},
+    {handle: camera.playback(fakeElement(), "harness-cam-001", range), state: "playing"},
+    {handle: camera.wall(fakeElement(), "all-cameras"), state: "playing"},
+  ].map(({handle, state}) => {
+    const first = []
+    const second = []
+    handle.onState((event) => {
+      first.push(event.state)
+      if (event.state === state) handle.close()
+    })
+    handle.onState((event) => second.push(event.state))
+    return {state, first, second}
+  })
+  await settle()
+
+  for (const {state, first, second} of cases) {
+    assert.deepEqual(first, ["loading", state, "closed"])
+    assert.deepEqual(second, ["loading", "closed"])
+  }
+  assert.equal(camera.activeCount(), 0)
+})

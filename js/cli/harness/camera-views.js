@@ -41,6 +41,15 @@ function playbackRange(range) {
   return {start, end}
 }
 
+// Delivers `event` to each listener while it is still the latest one, so a
+// listener that closes or advances the handle ends the superseded dispatch.
+export function dispatchState(listeners, event, latest) {
+  for (const listener of [...listeners]) {
+    if (latest() !== event) return
+    listener(event)
+  }
+}
+
 export function createHarnessCameraViews({documentRef, onCall, capabilityAllowed, findCamera, resolveSet, openLive, liveRoom, now}) {
   const views = new Set()
 
@@ -58,7 +67,7 @@ export function createHarnessCameraViews({documentRef, onCall, capabilityAllowed
       emit(event) {
         if (closed) return
         last = event
-        for (const listener of [...listeners]) listener(event)
+        dispatchState(listeners, event, () => last)
       },
       handle: {
         onState(listener) {
@@ -76,7 +85,7 @@ export function createHarnessCameraViews({documentRef, onCall, capabilityAllowed
           last = {state: "closed"}
           const notify = [...listeners]
           listeners.clear()
-          for (const listener of notify) listener(last)
+          dispatchState(notify, last, () => last)
         },
       },
     }
