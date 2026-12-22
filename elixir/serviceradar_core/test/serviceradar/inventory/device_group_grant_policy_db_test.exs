@@ -199,7 +199,7 @@ defmodule ServiceRadar.Inventory.DeviceGroupGrantPolicyDbTest do
     assert %{name: name, metadata: %Ash.NotLoaded{}} = Enum.find(picked, &(&1.id == group.id))
     assert name == group.name
 
-    assert {:error, %Forbidden{}} =
+    assert {:ok, []} =
              UserGroup
              |> Ash.Query.for_read(:read, %{}, actor: manager)
              |> Ash.read(actor: manager)
@@ -221,7 +221,7 @@ defmodule ServiceRadar.Inventory.DeviceGroupGrantPolicyDbTest do
     assert counts[ctx.site_a.id] == 2
     assert counts[ctx.site_b.id] == 2
 
-    assert {:error, %Forbidden{}} =
+    assert {:ok, []} =
              DeviceGroupMembership
              |> Ash.Query.for_read(:read, %{}, actor: manager)
              |> Ash.read(actor: manager)

@@ -146,12 +146,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.DeviceGroupScopeLiveTest do
 
       {:ok, view, _html} = live(conn, filtered)
       render_click(view, "toggle_select_all_matching")
-      assert render(view) =~ "All 1 matching device(s) selected"
+      assert render_async(view, 10_000) =~ "All 1 matching device(s) selected"
 
       send(view.pid, :refresh_devices_from_pubsub)
-      assert render(view) =~ "All 1 matching device(s) selected"
+      assert render_async(view, 10_000) =~ "All 1 matching device(s) selected"
       render_patch(view, filtered)
-      assert render(view) =~ "All 1 matching device(s) selected"
+      assert render_async(view, 10_000) =~ "All 1 matching device(s) selected"
 
       render_patch(view, devices_path(other.hostname))
       refute render(view) =~ "matching device(s) selected"

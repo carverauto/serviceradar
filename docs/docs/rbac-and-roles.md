@@ -8,8 +8,9 @@ ServiceRadar uses role-based access control (RBAC) to decide what each signed-in
 user can see and do. Every user is assigned a **role**, and every role grants a
 set of **permissions** drawn from a fixed permission catalog. Administrators can
 also create **custom role profiles** for individual users or reusable user
-groups. Effective permissions combine one base profile with the profiles from
-all current group memberships.
+groups. Fleet-wide permissions combine one base profile with the profiles from
+all current group memberships. [Device group grants](#scoped-device-access-with-device-groups)
+can give a team edit access to specific devices.
 
 This page is for operators and administrators who manage who can do what. For how users sign in (local passwords, OIDC), see
 [Authentication](./auth-configuration.md). For mapping identity-provider
@@ -313,17 +314,14 @@ closets). A device can belong to any number of groups. A grant on a group also
 covers every group below it, including groups created later; moving a group out
 from under a granted parent removes that coverage on the members' next request.
 
-Only three permissions can be granted this way:
+A grant accepts three permission keys. Only `devices.update` currently changes
+access. It allows ordinary edits such as changing a device's name, tags or
+metadata when **any** of its groups is covered. An ordinary bulk update affects
+only covered devices.
 
-| Permission | What the grant allows |
-| --- | --- |
-| `devices.update` | Edit devices in the group: name, tags, metadata and the other fields of the ordinary device edit. |
-| `devices.cameras.view` | View live video from cameras on devices in the group. |
-| `devices.cameras.recordings.view` | View recordings from cameras on devices in the group. |
-
-The two camera permissions can already be granted, but camera pages do not
-honor them yet: until they do, camera access still needs the fleet-wide
-permission.
+You can save `devices.cameras.view` and `devices.cameras.recordings.view` in a
+grant, but camera pages and SRQL `in:cameras` queries do not use grants yet.
+Live video and recordings still require their respective fleet-wide permissions.
 
 A grant never confers deleting, restoring or bulk-deleting devices, and never
 confers changing group membership. Those stay fleet-wide permissions.
@@ -331,8 +329,7 @@ confers changing group membership. Those stay fleet-wide permissions.
 Grants only **widen** access. Someone whose role profile already holds a
 permission keeps it for every device; a grant cannot take it away. Device
 **reads** are not scoped: device lists and details stay governed by the
-fleet-wide `devices.view` permission. Camera viewing is the one read a grant can
-scope.
+fleet-wide `devices.view` permission.
 
 Changing membership needs `devices.groups.assign` (**Assign devices to
 groups**), a fleet-wide permission that no grant can confer, so a user whose
@@ -353,15 +350,20 @@ Use **Settings > Auth > Device Groups** (`settings.rbac.manage`) to:
 - grant a user group permissions on a device group. Saving a grant for the same
   user group and device group again replaces its permissions.
 
-Add devices to a group, or remove them, from the device list: select devices and
-choose **Groups**. A CSV device import can also name groups in a
-`device_groups` column. Separate several groups with `;` and the levels of a
-group's path with `/`, for example `Region West / Site 12; Entrance cameras`.
-The import adds devices to existing groups only; it never creates a group or
-removes a membership. Paths are matched without regard to case, so a path that
-more than one group answers to (for example roots named `North` and `NORTH`) is
-reported against the row instead of being assigned. The camera browser does not
-offer group membership yet.
+To add or remove memberships, select devices in the device list and choose
+**Groups**. Changing the applied query clears an all-matching selection.
+The camera browser does not offer group membership yet.
+
+CSV imports can add memberships to existing groups with `devices.groups.assign`.
+In the `device_groups` column, separate groups with `;` or `|` and path levels
+with `/`, as in `Region West / Site 12; Entrance cameras`. Imports never create
+groups or remove memberships. Paths are case-insensitive. If any path is
+unknown or ambiguous, the import reports the row, keeps the imported device
+and adds none of that row's memberships.
+
+Upgrades preserve each existing device group assignment as a membership.
+JSON:API clients should stop requesting the device's `group_id` attribute and
+`group` relationship and the device group's `device_count` attribute.
 
 Grants are also available through the admin API:
 

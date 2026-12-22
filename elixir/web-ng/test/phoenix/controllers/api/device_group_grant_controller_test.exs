@@ -107,7 +107,6 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceGroupGrantControllerTest do
     assert conn |> get(~p"/api/admin/device-group-grants") |> json_response(403)
 
     assert conn
-           |> recycle()
            |> post(~p"/api/admin/device-group-grants", %{
              "user_group_id" => ctx.user_group.id,
              "device_group_id" => ctx.device_group.id,
@@ -116,11 +115,10 @@ defmodule ServiceRadarWebNGWeb.Api.DeviceGroupGrantControllerTest do
            |> json_response(403)
 
     assert conn
-           |> recycle()
            |> patch(~p"/api/admin/device-group-grants/#{grant.id}", %{"permissions" => ["devices.cameras.view"]})
            |> json_response(403)
 
-    assert conn |> recycle() |> delete(~p"/api/admin/device-group-grants/#{grant.id}") |> json_response(403)
+    assert conn |> delete(~p"/api/admin/device-group-grants/#{grant.id}") |> json_response(403)
     assert grant_permissions(grant.id, ctx.system) == ["devices.update"]
   end
 
