@@ -3,6 +3,8 @@ name: Mobile iOS
 # Apple targets need Xcode, so they build here. The Swift core and its tests run
 # on the Linux executors.
 on:
+  push:
+    branches: [feat/mobile-map-proof]
   workflow_dispatch:
   pull_request:
     branches: [staging]
