@@ -121,7 +121,9 @@ class Phone(private val look: Look = Look.LIGHT) {
         seeNoLonger("Remove $name")
     }
 
+    /** A sheet or dialog takes keys only a moment after it is on the screen, and a key before that is lost. */
     fun goBack() {
+        waitUntil("keys for the front window") { screen.hasFocusInFront() }
         screen.run("input keyevent KEYCODE_BACK")
     }
 
@@ -218,6 +220,8 @@ class Phone(private val look: Look = Look.LIGHT) {
 
     private fun scrollUntil(what: String, isIt: (Item) -> Boolean): Item {
         repeat(MAX_SWIPES) {
+            // Rows that arrive after a swipe would be above the screen.
+            waitUntil("the end of loading") { find("Loading") == null }
             screen.items().find(isIt)?.let { return it }
             swipe(from = 0.7, to = 0.4)
         }

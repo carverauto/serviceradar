@@ -50,6 +50,10 @@ class Screen(private val automation: UiAutomation) {
             .map { it.toString() }.toSet()
     }
 
+    /** Whether the app or the browser takes keys in the window that lies in front. */
+    fun hasFocusInFront(): Boolean =
+        automation.windows.firstOrNull { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }?.isFocused == true
+
     /** Whether a page of Android itself waits for text, such as the one that asks for the PIN. */
     fun hasSystemField(): Boolean =
         nodes { it.type == AccessibilityWindowInfo.TYPE_SYSTEM }.any { it.isEditable && it.isFocused }
