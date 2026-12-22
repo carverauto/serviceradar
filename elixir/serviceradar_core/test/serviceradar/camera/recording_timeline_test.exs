@@ -1,5 +1,7 @@
 defmodule ServiceRadar.Camera.RecordingTimelineTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
+
+  import ServiceRadar.Test.CameraAccessFixtures, only: [cache_actor!: 1]
 
   alias Ash.Error.Forbidden
   alias ServiceRadar.Camera.RecordingAccessAudit
@@ -24,6 +26,11 @@ defmodule ServiceRadar.Camera.RecordingTimelineTest do
     role: :viewer,
     permissions: MapSet.new(["devices.view", "devices.cameras.view"])
   }
+
+  setup do
+    Enum.each([@footage_viewer, @live_only_viewer], &cache_actor!/1)
+    :ok
+  end
 
   defp digest(tag) do
     :sha256 |> :crypto.hash("synthetic-timeline-#{tag}") |> Base.encode16(case: :lower)

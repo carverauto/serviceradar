@@ -14,13 +14,17 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
     exports: :all
 
   alias ServiceRadar.Analytics.StarRocks.Readers
+  alias ServiceRadar.Camera.Access, as: CameraAccess
   alias ServiceRadar.Identity.RBAC, as: CoreRBAC
 
   @dashboards MapSet.new(~w(
     dashboards dashboard authored_dashboards authored_dashboard
   ))
 
+  # `in:cameras` is also open to a caller holding only device group grants; the
+  # cameras it returns are limited by `camera_scope/2`.
   # Parser aliases from rust/srql/src/parser/entity.rs plus catalog ids.
+  @cameras_view "devices.cameras.view"
   @provider_permissions ~w(observability.cases.view observability.recommendations.view)
   @permission_entities %{
     "observability.cases.view" => ~w(cases),
@@ -28,6 +32,7 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
     "plugins.view" => ~w(plugin_fleet plugin_fleets),
     "declarative_checks.view" => ~w(declarative_check_results declarative_results declarative_verdicts),
     "settings.audit.view" => ~w(security_events),
+    @cameras_view => ~w(camera_sources camera_source cameras camera),
     "devices.view" => ~w(
       devices device device_inventory
       device_availability_history device_availability_transitions availability_history
@@ -36,7 +41,6 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
       gateways gateway
       interfaces interface discovered_interfaces interface_settings
       public_endpoints public_endpoint k8s_public_endpoints k8s_endpoints vip_inventory
-      camera_sources camera_source cameras camera
       websites website web_properties web_property
       endpoint_inventory_scans endpoint_inventory_scan endpoint_inventory_status
       endpoint_inventory_statuses endpoint_inventory_freshness
@@ -240,6 +244,7 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
         cond do
           CoreRBAC.Catalog.holds?(permission_set(scope), permission) -> {:ok, nil}
           optional_nil_scope? -> {:ok, nil}
+          permission == @cameras_view and granted_cameras?(scope) -> {:ok, nil}
           true -> {:error, :forbidden}
         end
 
@@ -249,6 +254,29 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccess do
           [] -> {:error, :forbidden}
           signals -> {:ok, signals}
         end
+    end
+  end
+
+  @doc """
+  The cameras an `in:cameras` query may return for `scope`, to be passed to SRQL
+  with the query, or `nil` for any other entity. A nil scope also gets `nil`, and
+  SRQL then refuses the query.
+  """
+  @spec camera_scope(term(), term()) :: CameraAccess.scope() | nil
+  def camera_scope(query, scope) when is_binary(query) and not is_nil(scope) do
+    if permission_for_query(query) == {:ok, @cameras_view}, do: camera_scope_for(scope)
+  end
+
+  def camera_scope(_query, _scope), do: nil
+
+  defp granted_cameras?(scope), do: scope != nil and camera_scope_for(scope) != {:device_groups, []}
+
+  defp camera_scope_for(scope) do
+    actor = %{permissions: permission_set(scope)}
+
+    case scope do
+      %{user: %{id: id}} when is_binary(id) -> actor |> Map.put(:id, id) |> CameraAccess.scope(@cameras_view)
+      _ -> CameraAccess.scope(actor, @cameras_view)
     end
   end
 

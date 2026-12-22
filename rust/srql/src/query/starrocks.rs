@@ -3538,6 +3538,7 @@ mod tests {
             request_timeout: StdDuration::from_secs(30),
             db_statement_timeout: StdDuration::from_secs(30),
             trace_summary_read: None,
+            camera_scope: None,
         }
     }
 

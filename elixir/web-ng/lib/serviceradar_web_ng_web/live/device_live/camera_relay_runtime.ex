@@ -2,9 +2,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraRelayRuntime do
   @moduledoc false
 
   alias Phoenix.Component
-  alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Camera.RelaySourceFailure
+  alias ServiceRadarWebNGWeb.CameraAccessRecheck
   alias ServiceRadarWebNGWeb.CameraLifecycleView
+  alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.DeviceLive.CameraComponents
 
   @default_poll_interval_ms 1_000
@@ -32,9 +33,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraRelayRuntime do
         socket
 
       true ->
-        case fetch_session(socket.assigns.current_scope, relay_session_id) do
-          {:ok, nil} ->
-            clear_active_session(socket)
+        case CameraMultiview.fetch_relay_session(socket.assigns.current_scope, relay_session_id) do
+          :unreadable ->
+            socket
+            |> Component.assign(:active_camera_relay_session, nil)
+            |> Component.assign(:last_camera_relay_session, nil)
 
           {:ok, session} ->
             apply_session_update(socket, session)
@@ -43,6 +46,53 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraRelayRuntime do
             schedule_refresh(relay_session_id)
             socket
         end
+    end
+  end
+
+  @doc "Arms the access check once the device shows a camera."
+  def arm_access_recheck(%{assigns: %{camera_sources: [_ | _], camera_access_recheck_armed?: false}} = socket) do
+    CameraAccessRecheck.schedule()
+    Component.assign(socket, :camera_access_recheck_armed?, true)
+  end
+
+  def arm_access_recheck(socket), do: socket
+
+  @doc """
+  Takes the device's cameras the caller may no longer view off the page, with
+  their profiles, links and relay session, and updates the recording links.
+  The check stops while the device shows no camera.
+  """
+  def recheck_access(%{assigns: %{camera_sources: []}} = socket),
+    do: Component.assign(socket, :camera_access_recheck_armed?, false)
+
+  def recheck_access(socket) do
+    CameraAccessRecheck.schedule()
+    sources = socket.assigns.camera_sources
+
+    case CameraAccessRecheck.check(socket.assigns.current_scope, Enum.map(sources, & &1.id)) do
+      {:ok, %{viewable: viewable, recordings: recordings}} ->
+        kept =
+          for source <- sources,
+              MapSet.member?(viewable, source.id),
+              do: Map.put(source, :recordings?, MapSet.member?(recordings, source.id))
+
+        socket
+        |> Component.assign(:camera_sources, kept)
+        |> drop_lost_session(:active_camera_relay_session, viewable)
+        |> drop_lost_session(:last_camera_relay_session, viewable)
+
+      :error ->
+        socket
+    end
+  end
+
+  defp drop_lost_session(socket, key, viewable) do
+    case socket.assigns[key] do
+      %{} = session ->
+        if CameraAccessRecheck.lost?(session, viewable), do: Component.assign(socket, key, nil), else: socket
+
+      _ ->
+        socket
     end
   end
 
@@ -83,17 +133,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraRelayRuntime do
   def format_error(reason, _format_fallback) when is_binary(reason), do: RelaySourceFailure.describe(reason) || reason
   def format_error(reason, format_fallback) when is_function(format_fallback, 1), do: format_fallback.(reason)
 
-  defp fetch_session(scope, relay_session_id) do
-    fetcher =
-      Application.get_env(
-        :serviceradar_web_ng,
-        :camera_relay_session_fetcher,
-        fn session_id, ash_opts -> RelaySession.get_by_id(session_id, ash_opts) end
-      )
-
-    fetcher.(relay_session_id, scope: scope)
-  end
-
   defp apply_session_update(socket, session) do
     current_session =
       socket.assigns.active_camera_relay_session || socket.assigns.last_camera_relay_session
@@ -111,10 +150,6 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraRelayRuntime do
       |> Component.assign(:active_camera_relay_session, session)
       |> Component.assign(:last_camera_relay_session, nil)
     end
-  end
-
-  defp clear_active_session(socket) do
-    Component.assign(socket, :active_camera_relay_session, nil)
   end
 
   defp prefer_session(current_session, incoming_session) do

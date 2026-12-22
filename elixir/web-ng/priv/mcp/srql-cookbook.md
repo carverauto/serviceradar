@@ -267,13 +267,14 @@ are `src_*` / `dst_*`. `port:22` is “SSH either direction”.
 
 ## Cameras
 
-Requires `devices.view`. Rows never include `source_url`, per-profile
+Returns only cameras the caller may view (`devices.cameras.view`, fleet-wide or by device group). Rows never include `source_url`, per-profile
 `source_url_override`, or `metadata`. Field list:
 [SRQL reference](https://docs.serviceradar.cloud/docs/srql-language-reference#camera_sources).
 
 ```
 in:camera_sources viewable:true sort:display_name:asc
 in:camera_sources availability:available vendor:ubiquiti
+in:cameras group:"Gate B12" stats:"count() as total by availability_status"
 ```
 
 ## Latest value per asset

@@ -10,6 +10,7 @@ use super::{
     camera_sources, field_survey, plan_for, public_endpoints, threat_intel_matches, websites,
     wifi_map,
 };
+use crate::config::CameraScope;
 use diesel::{debug_query, pg::Pg};
 
 #[test]
@@ -21,7 +22,10 @@ fn raw_sql_execute_queries_use_postgres_placeholders() {
         ),
         (
             "camera_sources",
-            camera_sources::execution_query(&plan_for("in:camera_sources limit:10")),
+            camera_sources::execution_query(
+                &plan_for("in:camera_sources limit:10"),
+                Some(&CameraScope::All),
+            ),
         ),
         (
             "field_survey",

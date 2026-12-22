@@ -2,6 +2,7 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
   use ServiceRadar.DataCase, async: false
 
   import ExUnit.CaptureLog
+  import ServiceRadar.Test.CameraAccessFixtures, only: [cache_actor!: 1]
 
   alias Ash.Page.Keyset
   alias Ecto.Adapters.SQL
@@ -919,6 +920,8 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
           "settings.audit.view"
         ])
     }
+
+    cache_actor!(admin)
 
     slug = "holds-bucket-#{System.unique_integer([:positive])}"
 
@@ -1924,6 +1927,8 @@ defmodule ServiceRadar.Camera.NVROperatorSettingsIntegrationTest do
           "devices.cameras.recordings.hold"
         ])
     }
+
+    cache_actor!(admin)
 
     # Register Cloud-managed ArchiveBinding (non-"operator:" provisioning_ref)
     cloud_dest = Fixtures.archive_destination("cloud-recordings-#{Ecto.UUID.generate()}")

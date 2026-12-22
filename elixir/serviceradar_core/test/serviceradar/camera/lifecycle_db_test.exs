@@ -6,8 +6,9 @@ defmodule ServiceRadar.Camera.LifecycleDbTest do
   camera sources" and "Camera readers exclude retired sources by default").
   """
 
-  use ServiceRadar.DataCase, async: true
+  use ServiceRadar.DataCase, async: false
 
+  import ServiceRadar.Test.CameraAccessFixtures, only: [cache_actor!: 1]
   import ServiceRadar.Test.CameraLifecycleFixtures
 
   alias ServiceRadar.Camera.CameraRecordingPolicies
@@ -25,12 +26,21 @@ defmodule ServiceRadar.Camera.LifecycleDbTest do
   @operator %{
     id: "user-operator",
     role: :operator,
-    permissions: MapSet.new(["devices.view", "devices.delete"])
+    permissions: MapSet.new(["devices.view", "devices.cameras.view", "devices.delete"])
   }
-  @viewer %{id: "user-viewer", role: :viewer, permissions: MapSet.new(["devices.view"])}
+  @viewer %{
+    id: "user-viewer",
+    role: :viewer,
+    permissions: MapSet.new(["devices.view", "devices.cameras.view"])
+  }
 
   setup_all do
     TestSupport.start_core!()
+    :ok
+  end
+
+  setup do
+    Enum.each([@operator, @viewer], &cache_actor!/1)
     :ok
   end
 

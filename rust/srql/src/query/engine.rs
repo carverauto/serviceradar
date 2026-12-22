@@ -100,6 +100,7 @@ impl QueryEngine {
         } else if plan.downsample.is_some()
             && !is_profile_stats
             && !super::sysmon::is_entity(&plan.entity)
+            && !matches!(plan.entity, Entity::CameraSources)
         {
             downsample::execute(&mut conn, &plan).await?
         } else {
@@ -111,7 +112,10 @@ impl QueryEngine {
                 }
                 Entity::AddonStatuses => addon_statuses::execute(&mut conn, &plan).await?,
                 Entity::PublicEndpoints => public_endpoints::execute(&mut conn, &plan).await?,
-                Entity::CameraSources => camera_sources::execute(&mut conn, &plan).await?,
+                Entity::CameraSources => {
+                    camera_sources::execute(&mut conn, &plan, self.config.camera_scope.as_ref())
+                        .await?
+                }
                 Entity::Websites => websites::execute(&mut conn, &plan).await?,
                 Entity::SecurityEvents => security_events::execute(&mut conn, &plan).await?,
                 Entity::MergeAudit => identity::merge_audit::execute(&mut conn, &plan).await?,

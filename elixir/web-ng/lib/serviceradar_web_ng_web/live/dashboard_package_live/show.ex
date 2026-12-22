@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.DashboardPackageLive.Show do
   alias ServiceRadar.Integrations.MapboxSettings
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.DashboardFrameChannel
   alias ServiceRadarWebNGWeb.DashboardPackageLive.AccessControls
   alias ServiceRadarWebNGWeb.DashboardPackageLive.ActionConfirmation
@@ -714,7 +715,7 @@ defmodule ServiceRadarWebNGWeb.DashboardPackageLive.Show do
     capabilities = package.capabilities || []
 
     %{
-      "camera_stream_view" => "camera.stream.view" in capabilities and RBAC.can?(scope, "devices.cameras.view"),
+      "camera_stream_view" => "camera.stream.view" in capabilities and CameraAccess.can_view?(scope),
       "actions_invoke" => "actions.invoke" in capabilities and RBAC.can?(scope, "northbound.actions.launch"),
       "events_subscribe" => "events.subscribe" in capabilities
     }

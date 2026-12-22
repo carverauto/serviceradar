@@ -5,8 +5,8 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayStreamController do
 
   use ServiceRadarWebNGWeb, :controller
 
-  alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Api.CameraRelaySessionController
+  alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler
 
   @default_browser_stream_timeout_ms to_timeout(day: 1)
@@ -14,7 +14,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayStreamController do
   def connect(conn, %{"id" => relay_session_id}) do
     scope = conn.assigns[:current_scope]
 
-    with :ok <- require_permission(scope, "devices.cameras.view"),
+    with :ok <- CameraAccess.authorize_view(scope),
          {:ok, normalized_id} <-
            CameraRelaySessionController.normalize_uuid_param(
              relay_session_id,
@@ -65,10 +65,6 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayStreamController do
           message: "failed to open relay stream: #{inspect(other)}"
         })
     end
-  end
-
-  defp require_permission(scope, permission) when is_binary(permission) do
-    if RBAC.can?(scope, permission), do: :ok, else: {:error, :forbidden}
   end
 
   defp ensure_streamable(%{status: status}) do

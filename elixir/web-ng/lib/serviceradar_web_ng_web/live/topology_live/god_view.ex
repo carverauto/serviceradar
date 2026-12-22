@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodView do
   use ServiceRadarWebNGWeb, :live_view
 
   alias ServiceRadarWebNG.Topology.GodViewSnapshot
+  alias ServiceRadarWebNGWeb.CameraAccessRecheck
   alias ServiceRadarWebNGWeb.FeatureFlags
   alias ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay
   alias ServiceRadarWebNGWeb.TopologyLive.GodViewControlState
@@ -67,6 +68,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodView do
 
       socket =
         if connected?(socket) do
+          CameraAccessRecheck.schedule()
           socket = GodViewMtrOverlay.push_path_data(socket)
 
           if socket.assigns.topology_layers.horizon_egress do
@@ -159,6 +161,11 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodView do
   @impl true
   def handle_info({:refresh_camera_relay_session, relay_session_id}, socket) do
     {:noreply, GodViewCameraRelay.refresh(socket, relay_session_id)}
+  end
+
+  def handle_info(:recheck_camera_access, socket) do
+    CameraAccessRecheck.schedule()
+    {:noreply, GodViewCameraRelay.recheck_access(socket)}
   end
 
   @impl true

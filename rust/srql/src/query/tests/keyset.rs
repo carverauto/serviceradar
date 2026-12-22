@@ -15,7 +15,11 @@ fn keyset_cursor(entity: &str, direction: KeysetDirection, key: &str) -> String 
 }
 
 fn translate(query: &str, cursor: Option<String>) -> crate::error::Result<TranslateResponse> {
-    translate_request(&test_config(), request(query, 50, cursor))
+    let config = AppConfig {
+        camera_scope: Some(crate::config::CameraScope::All),
+        ..test_config()
+    };
+    translate_request(&config, request(query, 50, cursor))
 }
 
 #[test]

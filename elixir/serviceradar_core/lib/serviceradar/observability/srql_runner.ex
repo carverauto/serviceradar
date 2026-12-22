@@ -181,19 +181,14 @@ defmodule ServiceRadar.Observability.SRQLRunner do
 
   # StarRocks trace summary queries are passed the summary writer's horizon and
   # the warehouse's trace layout, which select and bound their `day` partition.
+  # This runner reads as the system, so `in:cameras` covers every camera.
   defp native_translate(query, limit, cursor, direction, mode) do
-    if mode in ["starrocks", "starrocks_raw"] and Readers.trace_summary_query?(query),
-      do:
-        ServiceRadarSRQL.Native.translate(
-          query,
-          limit,
-          cursor,
-          direction,
-          mode,
-          nil,
-          TraceSummaries.srql_options()
-        ),
-      else: ServiceRadarSRQL.Native.translate(query, limit, cursor, direction, mode)
+    options =
+      if mode in ["starrocks", "starrocks_raw"] and Readers.trace_summary_query?(query),
+        do: TraceSummaries.srql_options(),
+        else: %{"camera_scope" => :all}
+
+    ServiceRadarSRQL.Native.translate(query, limit, cursor, direction, mode, nil, options)
   end
 
   defp fetch_sql(%{"sql" => sql}) when is_binary(sql) and sql != "", do: {:ok, sql}

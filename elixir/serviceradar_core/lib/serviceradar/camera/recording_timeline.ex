@@ -11,6 +11,7 @@ defmodule ServiceRadar.Camera.RecordingTimeline do
   alias Ash.Error.Changes.InvalidArgument
   alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Camera.Access
   alias ServiceRadar.Camera.ArchiveBinding
   alias ServiceRadar.Camera.ArchiveCredentialResolver
   alias ServiceRadar.Camera.CameraRecordingPolicy
@@ -25,7 +26,6 @@ defmodule ServiceRadar.Camera.RecordingTimeline do
   alias ServiceRadar.Camera.RecordingHold
   alias ServiceRadar.Camera.RecordingHolds
   alias ServiceRadar.Camera.RecordingOperation
-  alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   require Ash.Query
   require Logger
@@ -88,13 +88,6 @@ defmodule ServiceRadar.Camera.RecordingTimeline do
 
   @operator_deadline_seconds 300
 
-  @read_permissions [
-    "devices.cameras.recordings.view",
-    "settings.recording.view",
-    "settings.recording.manage",
-    "settings.recording.operate"
-  ]
-
   @type source_mode :: :auto | :local | :archive
   @type selector :: :init | {:fragment, non_neg_integer()}
 
@@ -106,7 +99,7 @@ defmodule ServiceRadar.Camera.RecordingTimeline do
   def has_timeline_data?(camera_source_id, opts \\ [])
       when is_binary(camera_source_id) and is_list(opts) do
     with {:ok, camera_uuid} <- cast_uuid(camera_source_id, :invalid_camera_source_id),
-         :ok <- authorize_optional_caller(opts) do
+         :ok <- authorize_optional_caller(opts, camera_uuid) do
       loaders = Keyword.get(opts, :loaders, %{})
       check_has_timeline_data(camera_uuid, loaders)
     else
@@ -129,8 +122,8 @@ defmodule ServiceRadar.Camera.RecordingTimeline do
     attrs = to_map(params)
     loaders = Keyword.get(opts, :loaders, %{})
 
-    with :ok <- authorize_optional_caller(opts),
-         {:ok, camera_uuid} <- cast_uuid(camera_source_id, :invalid_camera_source_id),
+    with {:ok, camera_uuid} <- cast_uuid(camera_source_id, :invalid_camera_source_id),
+         :ok <- authorize_optional_caller(opts, camera_uuid),
          {:ok, profile_uuid} <- parse_optional_profile_id(attrs),
          {:ok, from_us, to_us} <- parse_coverage_window(attrs),
          {:ok, bucket_count} <- parse_bucket_count(attrs),
@@ -257,8 +250,8 @@ defmodule ServiceRadar.Camera.RecordingTimeline do
     loaders = Keyword.get(opts, :loaders, %{})
     record_audit? = Keyword.get(opts, :record_audit?, true)
 
-    with :ok <- authorize_optional_caller(opts),
-         {:ok, camera_uuid} <- cast_uuid(camera_source_id, :invalid_camera_source_id),
+    with {:ok, camera_uuid} <- cast_uuid(camera_source_id, :invalid_camera_source_id),
+         :ok <- authorize_optional_caller(opts, camera_uuid),
          {:ok, profile_uuid} <- parse_optional_profile_id(attrs),
          {:ok, from_us, to_us} <- parse_playlist_window(attrs),
          {:ok, source_mode} <- parse_source_mode(fetch_source_mode_param(attrs)),
@@ -371,8 +364,8 @@ defmodule ServiceRadar.Camera.RecordingTimeline do
       when is_binary(camera_source_id) and is_binary(entry_id) and is_list(opts) do
     loaders = Keyword.get(opts, :loaders, %{})
 
-    with :ok <- authorize_optional_caller(opts),
-         {:ok, camera_uuid} <- cast_uuid(camera_source_id, :invalid_camera_source_id),
+    with {:ok, camera_uuid} <- cast_uuid(camera_source_id, :invalid_camera_source_id),
+         :ok <- authorize_optional_caller(opts, camera_uuid),
          {:ok, entry_uuid} <- cast_uuid(entry_id, :invalid_entry_id),
          :ok <- validate_selector(selector),
          {:ok, mode} <- parse_source_mode(source_mode),
@@ -399,8 +392,9 @@ defmodule ServiceRadar.Camera.RecordingTimeline do
     loaders = Keyword.get(opts, :loaders, %{})
     now = Keyword.get(opts, :now, DateTime.utc_now())
 
-    with :ok <- authorize_optional_caller(opts),
-         {:ok, entry_uuid} <- cast_uuid(entry_id, :invalid_entry_id) do
+    with {:ok, entry_uuid} <- cast_uuid(entry_id, :invalid_entry_id),
+         {:ok, entry} <- load_entry_for_read(entry_uuid, loaders),
+         :ok <- authorize_optional_caller(opts, fetch_val(entry, :camera_source_id)) do
       case Map.get(loaders, :mark_local_integrity_failure) do
         fun when is_function(fun, 2) ->
           fun.(entry_uuid, opts)
@@ -1653,20 +1647,14 @@ defmodule ServiceRadar.Camera.RecordingTimeline do
   # Private: Parsing, Formatting, Authorization & Helpers
   # ---------------------------------------------------------------------------
 
-  defp authorize_optional_caller(opts) do
-    if Keyword.has_key?(opts, :actor) or Keyword.has_key?(opts, :scope) do
-      actor = resolve_actor(opts)
+  # An internal caller passes neither actor nor scope. Any other caller must be
+  # allowed this camera's recordings, because everything below reads as the system.
+  defp authorize_optional_caller(opts, camera_source_id) do
+    caller? = Keyword.has_key?(opts, :actor) or Keyword.has_key?(opts, :scope)
 
-      permitted? =
-        match?(%{role: :system}, actor) or
-          Enum.any?(@read_permissions, fn perm ->
-            ActorHasPermission.match?(actor, [permission: perm], %{})
-          end)
-
-      if permitted?, do: :ok, else: {:error, Forbidden.exception([])}
-    else
-      :ok
-    end
+    if not caller? or Access.recordings_allowed?(resolve_actor(opts), camera_source_id),
+      do: :ok,
+      else: {:error, Forbidden.exception([])}
   end
 
   defp resolve_actor(opts) do

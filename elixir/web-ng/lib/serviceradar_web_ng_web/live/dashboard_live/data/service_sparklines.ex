@@ -2,6 +2,7 @@
 defmodule ServiceRadarWebNGWeb.DashboardLive.Data.ServiceSparklines do
   @moduledoc false
 
+  alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.DiagnosticsLive.MtrWarehouse
 
   @sparkline_points 48 * 2
@@ -22,6 +23,18 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.ServiceSparklines do
       MtrWarehouse.destination_sparkline(cutoff, bucket_seconds, metric, @sparkline_points, opts)
     else
       :cnpg
+    end
+  end
+
+  @doc """
+  The device groups whose cameras the camera sparkline counts, as database
+  uuids: `nil` for every camera, `[]` for none (see `ServiceRadar.Camera.Access`).
+  """
+  @spec camera_group_ids(term()) :: nil | [binary()]
+  def camera_group_ids(scope) do
+    case CameraAccess.view_scope(scope) do
+      :all -> nil
+      {:device_groups, ids} -> Enum.map(ids, &Ecto.UUID.dump!/1)
     end
   end
 
@@ -82,8 +95,10 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.ServiceSparklines do
         _ -> []
       end
 
-      defp camera_activity_sparkline(time_window) do
-        if relation_exists?("platform.camera_sources") do
+      defp camera_activity_sparkline(time_window, scope) do
+        group_ids = unquote(__MODULE__).camera_group_ids(scope)
+
+        if group_ids != [] and relation_exists?("platform.camera_sources") do
           sql = """
           SELECT bucket, value
           FROM (
@@ -94,8 +109,14 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.ServiceSparklines do
                   AND missing_since IS NULL
                   AND availability_status IN ('available', 'online', 'active', 'healthy')
               )::float8 AS value
-            FROM platform.camera_sources
+            FROM platform.camera_sources AS source
             WHERE COALESCE(last_activity_at, last_event_at, updated_at) >= $1
+              AND ($3::uuid[] IS NULL OR EXISTS (
+                SELECT 1
+                FROM platform.device_group_memberships AS membership
+                WHERE membership.device_uid = source.device_uid
+                  AND membership.device_group_id = ANY($3)
+              ))
             GROUP BY 1
             ORDER BY 1 DESC
             LIMIT $2
@@ -103,7 +124,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.ServiceSparklines do
           ORDER BY bucket ASC
           """
 
-          one_value_sparkline(sql, [cutoff_for_time_window(time_window), 48 * 2])
+          one_value_sparkline(sql, [cutoff_for_time_window(time_window), 48 * 2, group_ids])
         else
           []
         end

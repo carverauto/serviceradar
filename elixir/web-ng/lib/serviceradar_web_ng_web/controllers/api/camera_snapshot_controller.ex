@@ -3,9 +3,9 @@ defmodule ServiceRadarWebNGWeb.Api.CameraSnapshotController do
   The still image a client shows for a camera it is not playing live
   (`ServiceRadar.Camera.Poster`).
 
-  A viewer needs what opening the camera's live relay needs:
-  `devices.cameras.view` and read access to the camera. A recording thumbnail is
-  used only for a viewer who also holds `devices.cameras.recordings.view`.
+  A viewer needs what opening the camera's live relay needs: view access to this
+  camera (`ServiceRadarWebNGWeb.CameraAccess`). A recording thumbnail is used
+  only for a viewer who may also see this camera's recordings.
 
   `200` is the JPEG, with `x-camera-captured-at` (ISO 8601) and
   `x-camera-image-source`. A camera with no still answers `404` with
@@ -19,15 +19,12 @@ defmodule ServiceRadarWebNGWeb.Api.CameraSnapshotController do
   alias ServiceRadar.Camera.Poster
   alias ServiceRadar.Camera.Source
   alias ServiceRadarWebNG.Accounts.Scope
-  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.CameraLifecycleView
 
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
   plug(:put_json_format)
-
-  @view_permission "devices.cameras.view"
-  @recordings_permission "devices.cameras.recordings.view"
 
   def show(conn, %{"camera_source_id" => camera_source_id}) do
     scope = conn.assigns[:current_scope]
@@ -43,7 +40,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraSnapshotController do
       opts =
         conn.private
         |> Map.get(:camera_poster_opts, [])
-        |> Keyword.put(:recordings?, RBAC.can?(scope, @recordings_permission))
+        |> Keyword.put(:recordings?, CameraAccess.can_view_recordings?(scope, id))
 
       source |> Poster.fetch(opts) |> respond(conn, source)
     else
@@ -88,14 +85,13 @@ defmodule ServiceRadarWebNGWeb.Api.CameraSnapshotController do
 
   defp put_json_format(conn, _opts), do: put_format(conn, "json")
 
-  defp authorize(%Scope{user: user} = scope) when not is_nil(user) do
-    if RBAC.can?(scope, @view_permission), do: :ok, else: {:error, :forbidden}
-  end
+  defp authorize(%Scope{user: user} = scope) when not is_nil(user), do: CameraAccess.authorize_view(scope)
 
   defp authorize(_scope), do: {:error, :unauthorized}
 
   # `:by_id` includes retired cameras, so a removed camera is told apart from an
-  # unknown one, as relay open does.
+  # unknown one, as relay open does. It returns only cameras the caller may view,
+  # so one outside their groups looks unknown.
   defp read_source(id, scope) do
     Source
     |> Ash.Query.for_read(:by_id, %{id: id})

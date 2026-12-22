@@ -88,15 +88,28 @@ configured (see
 
 ### Live camera video
 
-Watching a camera needs `devices.cameras.view` in addition to the inventory
-access `devices.view` gives. It covers opening a camera relay, the WebRTC and
+Listing a camera in live inventory requires `devices.cameras.view`, either fleet-wide from the role
+profile or through a
+[device group grant](#managing-device-groups-and-grants) on a group the camera's device is in.
+It covers listing and counting cameras, opening a camera relay, the WebRTC and
 websocket video streams, and the camera previews on the Cameras page, the
-dashboard, device pages, and the topology map. Opening a relay makes an agent
-pull the camera's stream, so the check runs in core as well as in the web UI
-and API. Every built-in role has it. To let a role see the camera inventory
-without live video, use a custom role profile that omits it. When this
+dashboard, device pages, and the topology map. A user with only grants sees only
+the cameras in their groups: any other camera is reported as not found, as if it
+did not exist. Opening a relay makes an agent pull the camera's stream, so the
+check runs in core as well as in the web UI and API.
+
+Every built-in role has it fleet-wide. `devices.view` alone does not show
+cameras, and `devices.cameras.view` does not need `devices.view`. When this
 permission was introduced, custom profiles that already granted `devices.view`
 were given it, so upgrading did not change who can watch cameras.
+
+A change to a grant or to a device's groups applies to the next request.
+Open websocket streams check access about once a second and close if the
+viewer loses access. Live pages check about every 15 seconds. On the Cameras
+page, losing live access empties that camera's slot and leaves the other
+viewports in place. The server checks WebRTC access on connection and
+reconnection. An established stream ends when the page drops the tile or
+the viewer leaves.
 
 The entity-to-permission mapping and scope authorization contract are owned by
 `ServiceRadarWebNG.SRQL.EntityAccess` in
@@ -113,19 +126,23 @@ profiles (see [Camera Recording & NVR](./camera-recording.md)):
 
 | Permission | Grants | Default roles |
 | --- | --- | --- |
-| `devices.cameras.recordings.view` | Open `/cameras/:camera_source_id/recordings` (Timeline and Published modes), inspect recording metadata and timeline coverage, issue HLS VOD playlists, fetch clip thumbnails, and stream verified recorded footage (`auto`, `local`, or `archive`). Requires `devices.view` as well. | `admin` |
-| `devices.cameras.recordings.hold` | Place and release `investigation` or `export` holds on recorded camera footage from the camera Timeline, and authorize **Accept Archive Loss** on `/settings/recording?tab=health` when an entry is covered by an active hold. | `admin` |
+| `devices.cameras.recordings.view` | Open `/cameras/:camera_source_id/recordings` (Timeline and Published modes), inspect recording metadata and timeline coverage, issue HLS VOD playlists, fetch clip thumbnails, and stream verified recorded footage (`auto`, `local`, or `archive`). Can also be given for one device group with a grant. | `admin` |
+| `devices.cameras.recordings.hold` | Required for [recording holds](#recording-holds) on the Timeline and for **Accept Archive Loss** on `/settings/recording?tab=health` when an entry is covered by an active hold. | `admin` |
 | `settings.recording.view` | Open `/settings/recording` and inspect NVR installation and recovery-gate status, per-member desired and applied storage budgets (`NVRStorageSettings`), immutable archive destination generations, redacted credential names, per-camera block locations and hold-pin status, recording policies, local and object retention projections, storage usage, daily transfers, cost estimates, and health summaries. | `admin` |
 | `settings.recording.manage` | Register immutable `operator:<name>` archive destination generations, choose the active destination, toggle `archive_enabled`, set or clear the storage price (`?tab=storage`), configure per-camera `CameraRecordingPolicy` assignments (`?tab=policy`), edit deployment local and object `retention` settings (`?tab=retention`), and configure per-member `NVRStorageSettings` local byte budgets and reserves (`?tab=recorders`). | `admin` |
 | `settings.recording.operate` | Start supervised recorder operations (bounded camera captures, block archive uploads, destination connectivity tests, and local or archive retrieval checks) and execute audited **Health** tab dispositions (`?tab=health`: quarantined block export/preserve intent, confirmed `operator_quarantine` delete intent, missing archive copy re-archive, and missing archive copy loss acceptance). | `admin` |
 
 ### Recording metadata and footage
 
-Opening a camera's Recordings page, listing historical camera recordings,
-inspecting timeline coverage or metadata, requesting a timeline or archive
-playlist, fetching clip thumbnails, or reading recorded footage requires both
-`devices.cameras.recordings.view` and `devices.view`. Live-video permission
-(`devices.cameras.view`) does not grant it. Each inventory, coverage, playlist,
+The recording catalog includes timeline coverage, clip lists and holds.
+You can read it for cameras you have playback access to, or for the entire
+fleet with any [recording settings permission](#camera-recording-and-storage-settings).
+
+Opening a camera's Recordings page, requesting a timeline or archive
+playlist, fetching clip thumbnails, searching clips, or reading recorded footage
+requires `devices.cameras.recordings.view`, fleet-wide or through a
+[device group grant](#managing-device-groups-and-grants) that covers the camera. Live-video
+permission (`devices.cameras.view`) does not grant it. Each inventory, coverage, playlist,
 thumbnail, or fragment request reloads the user's persisted active account and
 current permissions, so cached authority does not preserve revoked access, and
 fragment responses repeat authorization before releasing bytes. Recording-read
@@ -133,9 +150,9 @@ access does not grant hold placement, export, or `/settings/recording` access.
 
 ### Recording holds
 
-Placing or releasing an investigation or export hold on recorded camera footage
-requires `devices.cameras.recordings.hold` together with `devices.view`,
-`devices.cameras.recordings.view`, and fresh camera scope. Holds keep at least
+Placing or releasing an investigation or export hold from the camera Timeline
+requires fleet-wide `devices.cameras.recordings.hold` together with
+`devices.cameras.recordings.view` for that camera, fleet-wide or through a grant. Holds keep at least
 one verified copy of every covered block until explicitly released: when a
 verified archive copy exists, the hold pins the archive copy so the local copy
 remains evictable under the local byte budget and maximum local age; in
@@ -152,9 +169,9 @@ per-block hold-pin status on `?tab=cameras`.
 
 Opening `/settings/recording` requires at least one of
 `settings.recording.view`, `settings.recording.manage`, or
-`settings.recording.operate` (listing camera sources and relay-eligible stream
-profiles on `?tab=cameras` and `?tab=policy` additionally requires
-`devices.view`).
+`settings.recording.operate`. These permissions can only be assigned fleet-wide.
+Camera source and relay-eligible stream profile lists on `?tab=cameras` and `?tab=policy`
+are limited to cameras covered by [live camera access](#live-camera-video).
 
 Selecting or changing the writer, optional reader, or optional retention delete
 `s3_compatible` archive credential on `/settings/recording?tab=archive`
@@ -170,10 +187,9 @@ Every state-changing LiveView event, Core action, and operations call re-checks
 the specific permission for that operation (`manage` versus `operate`, plus
 `devices.cameras.recordings.hold` when accepting archive loss on a held entry)
 against the current actor rather than relying on mount-time access. None of the
-`settings.recording.*` permissions grant recorded footage playback (which keeps
-`devices.cameras.recordings.view` plus `devices.view`) or recording hold
-placement and release (which require `devices.cameras.recordings.hold`), and
-footage-read or hold access does not open `/settings/recording`.
+`settings.recording.*` permissions alone grant [playback](#recording-metadata-and-footage)
+or the ability to [place or release holds](#recording-holds).
+Playback or hold access does not open `/settings/recording`.
 
 No RBAC permission opens, closes, or modifies the deployment recovery gate from
 the UI or API. The view reports Core and NVR recovery-gate state read-only; gate
@@ -323,15 +339,17 @@ closets). A device can belong to any number of groups. A grant on a group also
 covers every group below it, including groups created later; moving a group out
 from under a granted parent removes that coverage on the members' next request.
 
-A grant accepts three permission keys. Only `devices.update` currently changes
-access. It allows ordinary edits such as changing a device's name, tags or
+A grant accepts three permission keys. `devices.update` allows ordinary edits such as changing a device's name, tags or
 metadata when **any** of its groups is covered. When a user relies on a grant
 to update several devices at once, only covered devices are updated. The
 **Bulk Edit** button in the device list still requires `devices.bulk_edit`.
 
-You can save `devices.cameras.view` and `devices.cameras.recordings.view` in a
-grant, but camera pages and SRQL `in:cameras` queries do not use grants yet.
-Live video and recordings still require their respective fleet-wide permissions.
+`devices.cameras.view` shows the cameras whose device is in a covered group and
+their live video. `devices.cameras.recordings.view` opens those cameras'
+recordings, timelines, thumbnails, clips and clip search. Each is separate, and
+neither needs any fleet-wide permission. The Cameras page and SRQL
+`in:cameras` queries use [live camera access](#live-camera-video) for
+inventory, counts and pagination.
 
 A grant never confers deleting, restoring or bulk-deleting devices, and never
 confers changing group membership. Those stay fleet-wide permissions.

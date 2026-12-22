@@ -4,10 +4,12 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
   import Phoenix.Component, only: [assign: 3, update: 3]
   import Phoenix.LiveView, only: [clear_flash: 2, put_flash: 3]
 
-  alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Camera.RelaySourceFailure
-  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.CameraAccess
+  alias ServiceRadarWebNGWeb.CameraAccessRecheck
   alias ServiceRadarWebNGWeb.CameraLifecycleView
+  alias ServiceRadarWebNGWeb.CameraMultiview
+  alias ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelayComponents
 
   require Logger
 
@@ -21,11 +23,12 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
     insecure_skip_verify = parse_bool_param(params["insecure_skip_verify"]) == true
 
     cond do
-      not can_view_camera?(scope) ->
+      not CameraAccess.can_view?(scope) ->
         context = selected_camera_context(params)
 
         socket
         |> assign(:selected_camera_context, context)
+        |> assign(:last_camera_relay_session, nil)
         |> assign(:camera_relay_viewer_state, viewer_state_from_error(:forbidden))
         |> put_flash(:error, "You are not authorized to start a camera relay")
 
@@ -58,6 +61,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
 
             socket
             |> assign(:selected_camera_context, context)
+            |> assign(:last_camera_relay_session, nil)
             |> assign(:camera_relay_viewer_state, viewer_state_from_error(reason))
             |> put_flash(:error, format_camera_relay_error(reason))
         end
@@ -71,7 +75,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
     active_session = socket.assigns.active_camera_relay_session
 
     cond do
-      not can_view_camera?(scope) ->
+      not CameraAccess.can_view?(scope) ->
         socket
         |> assign(:camera_relay_viewer_state, viewer_state_from_error(:forbidden))
         |> put_flash(:error, "You are not authorized to stop a camera relay")
@@ -115,7 +119,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
   def close_tile_set(socket) do
     scope = socket.assigns.current_scope
 
-    if can_view_camera?(scope) do
+    if CameraAccess.can_view?(scope) do
       maybe_close_camera_relay_tiles(socket.assigns.camera_relay_tiles, scope, "viewer closed topology tile set")
 
       socket
@@ -139,7 +143,44 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
     end
   end
 
-  defp can_view_camera?(scope), do: RBAC.can?(scope, "devices.cameras.view")
+  def recheck_access(socket) do
+    single_id = selected_camera_source_id(socket.assigns)
+    tile_ids = Enum.map(socket.assigns.camera_relay_tiles, &Map.get(&1, :camera_source_id))
+
+    case CameraAccessRecheck.viewable(socket.assigns.current_scope, [single_id | tile_ids]) do
+      {:ok, allowed} ->
+        socket
+        |> update(:camera_relay_tiles, fn tiles -> Enum.reject(tiles, &CameraAccessRecheck.lost?(&1, allowed)) end)
+        |> drop_lost_selected_camera(single_id, allowed)
+
+      :error ->
+        socket
+    end
+  end
+
+  defp drop_lost_selected_camera(socket, id, allowed) when is_binary(id) do
+    if MapSet.member?(allowed, id) do
+      socket
+    else
+      socket
+      |> assign(:selected_camera_context, nil)
+      |> assign(:active_camera_relay_session, nil)
+      |> assign(:last_camera_relay_session, nil)
+      |> assign(:camera_relay_viewer_state, nil)
+    end
+  end
+
+  defp drop_lost_selected_camera(socket, _id, _allowed), do: socket
+
+  defp selected_camera_source_id(assigns) do
+    Enum.find_value(
+      [assigns.active_camera_relay_session, assigns.last_camera_relay_session, assigns.selected_camera_context],
+      fn
+        %{camera_source_id: id} when is_binary(id) -> id
+        _ -> nil
+      end
+    )
+  end
 
   defp relay_session_terminal?(%{status: status}), do: status in [:closed, :failed, "closed", "failed"]
   defp relay_session_terminal?(_session), do: false
@@ -181,17 +222,6 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
       :camera_relay_session_manager,
       ServiceRadar.Camera.RelaySessionManager
     )
-  end
-
-  defp fetch_camera_relay_session(scope, relay_session_id) do
-    fetcher =
-      Application.get_env(
-        :serviceradar_web_ng,
-        :camera_relay_session_fetcher,
-        fn id, opts -> RelaySession.get_by_id(id, opts) end
-      )
-
-    fetcher.(relay_session_id, scope: scope)
   end
 
   defp normalize_uuid_param(value) when is_binary(value) do
@@ -377,6 +407,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
           do: relay_session.id,
           else: "tile-" <> Ecto.UUID.generate()
         ),
+      camera_source_id: Map.get(tile, :camera_source_id),
       relay_session: relay_session,
       viewer_state: viewer_state,
       device_uid: Map.get(tile, :device_uid),
@@ -395,7 +426,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
   defp maybe_close_camera_relay_tiles(camera_relay_tiles, scope, reason)
        when is_list(camera_relay_tiles) and is_binary(reason) do
     Enum.each(camera_relay_tiles, fn tile ->
-      case camera_relay_tile_session_id(tile) do
+      case GodViewCameraRelayComponents.camera_relay_tile_session_id(tile) do
         relay_session_id when is_binary(relay_session_id) ->
           _ =
             relay_session_manager().request_close(
@@ -466,7 +497,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
 
   defp fetch_camera_relay_tile_session(camera_relay_tiles, relay_session_id)
        when is_list(camera_relay_tiles) and is_binary(relay_session_id) do
-    Enum.find(camera_relay_tiles, &(camera_relay_tile_session_id(&1) == relay_session_id))
+    Enum.find(camera_relay_tiles, &(GodViewCameraRelayComponents.camera_relay_tile_session_id(&1) == relay_session_id))
   end
 
   defp fetch_camera_relay_tile_session(_camera_relay_tiles, _relay_session_id), do: nil
@@ -479,7 +510,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
   end
 
   defp open_camera_relay_cluster(socket, scope, camera_tiles, params) do
-    if can_view_camera?(scope) do
+    if CameraAccess.can_view?(scope) do
       open_authorized_camera_relay_cluster(socket, scope, camera_tiles, params)
     else
       socket
@@ -538,7 +569,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
   end
 
   defp close_camera_relay_tile(socket, scope, relay_session_id) do
-    if can_view_camera?(scope) do
+    if CameraAccess.can_view?(scope) do
       close_authorized_camera_relay_tile(socket, scope, relay_session_id)
     else
       socket
@@ -574,8 +605,8 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
   end
 
   defp refresh_active_camera_relay_session(socket, relay_session_id) do
-    case fetch_camera_relay_session(socket.assigns.current_scope, relay_session_id) do
-      {:ok, nil} ->
+    case CameraMultiview.fetch_relay_session(socket.assigns.current_scope, relay_session_id) do
+      :unreadable ->
         assign(socket, :active_camera_relay_session, nil)
 
       {:ok, session} ->
@@ -583,6 +614,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
 
       {:error, reason} ->
         Logger.warning("Topology camera relay refresh failed for #{relay_session_id}: #{inspect(reason)}")
+        schedule_camera_relay_refresh(relay_session_id)
 
         assign(socket, :camera_relay_viewer_state, viewer_state_from_error(reason))
     end
@@ -597,18 +629,20 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
         apply_camera_relay_tile_refresh(
           socket,
           relay_session_id,
-          fetch_camera_relay_session(socket.assigns.current_scope, relay_session_id)
+          CameraMultiview.fetch_relay_session(socket.assigns.current_scope, relay_session_id)
         )
     end
   end
 
-  defp apply_camera_relay_tile_refresh(socket, relay_session_id, {:ok, nil}) do
+  defp apply_camera_relay_tile_refresh(socket, relay_session_id, :unreadable) do
     update(socket, :camera_relay_tiles, fn tiles ->
-      Enum.reject(tiles, &(camera_relay_tile_session_id(&1) == relay_session_id))
+      Enum.reject(tiles, &(GodViewCameraRelayComponents.camera_relay_tile_session_id(&1) == relay_session_id))
     end)
   end
 
   defp apply_camera_relay_tile_refresh(socket, relay_session_id, {:ok, session}) do
+    if not relay_session_terminal?(session), do: schedule_camera_relay_refresh(session.id)
+
     update_camera_relay_tile(socket, relay_session_id, fn tile ->
       tile
       |> Map.put(:relay_session, session)
@@ -618,6 +652,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
 
   defp apply_camera_relay_tile_refresh(socket, relay_session_id, {:error, reason}) do
     Logger.warning("Topology camera relay tile refresh failed for #{relay_session_id}: #{inspect(reason)}")
+    schedule_camera_relay_refresh(relay_session_id)
 
     update_camera_relay_tile(socket, relay_session_id, fn tile ->
       Map.put(tile, :viewer_state, viewer_state_from_error(reason))
@@ -625,17 +660,11 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
   end
 
   defp maybe_update_camera_relay_tile(tile, relay_session_id, updater) do
-    if camera_relay_tile_session_id(tile) == relay_session_id do
+    if GodViewCameraRelayComponents.camera_relay_tile_session_id(tile) == relay_session_id do
       updater.(tile)
     else
       tile
     end
-  end
-
-  defp camera_relay_tile_session_id(tile) do
-    tile
-    |> Map.get(:relay_session, %{})
-    |> Map.get(:id)
   end
 
   defp camera_relay_tile_active?(tile) do
@@ -645,6 +674,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
 
   defp selected_camera_context(params) when is_map(params) do
     %{
+      camera_source_id: normalize_presence(Map.get(params, "camera_source_id")),
       device_uid: normalize_presence(Map.get(params, "device_uid")),
       camera_label: normalize_presence(Map.get(params, "camera_label")),
       profile_label: normalize_presence(Map.get(params, "profile_label"))

@@ -2,15 +2,17 @@ defmodule ServiceRadarWebNGWeb.CameraArchiveAccess do
   @moduledoc """
   Fresh recording permission and scoped camera access shared by HTTP and LiveView.
 
-  Sources are read by id with `:by_id`, which includes retired (removed) cameras:
-  their recordings stay reachable until retention removes them.
+  Sources are read as the caller with `:recorded`, which is limited to the cameras
+  whose recordings the caller may view and includes retired (removed) ones: their
+  recordings stay reachable until retention removes them. A camera outside the
+  caller's access is not found, exactly like one that does not exist.
   """
 
   alias ServiceRadar.Camera.Source
   alias ServiceRadarWebNG.Accounts.Scope
-  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.CameraAccess
 
-  @permissions ["devices.view", "devices.cameras.recordings.view"]
+  require Ash.Query
 
   def source(scope, source_id) do
     with {:ok, scope} <- authorize(scope),
@@ -29,12 +31,14 @@ defmodule ServiceRadarWebNGWeb.CameraArchiveAccess do
     end
   end
 
-  defp authorize(%Scope{user: user} = scope) when not is_nil(user), do: RBAC.authorize_current(scope, @permissions)
+  defp authorize(%Scope{user: user} = scope) when not is_nil(user), do: CameraAccess.authorize_recordings(scope)
 
   defp authorize(_), do: {:error, :unauthorized}
 
   defp read_source(scope, source_id) do
-    with {:ok, source} <- Source |> Ash.Query.for_read(:by_id, %{id: source_id}) |> Ash.read_one(scope: scope) do
+    query = Source |> Ash.Query.for_read(:recorded, %{}, scope: scope) |> Ash.Query.filter(id == ^source_id)
+
+    with {:ok, source} <- Ash.read_one(query, scope: scope) do
       if source, do: {:ok, source}, else: {:error, :recording_block_not_found}
     end
   end

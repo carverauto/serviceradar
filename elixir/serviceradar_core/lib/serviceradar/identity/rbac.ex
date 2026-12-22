@@ -92,19 +92,34 @@ defmodule ServiceRadar.Identity.RBAC do
 
   def granted_device_group_ids(%{id: user_id}, key, opts)
       when is_binary(user_id) and is_binary(key) do
-    case Cache.get(user_id) do
-      {:ok, %AuthorizationContext{} = cached} ->
-        AuthorizationContext.device_group_ids(cached, key)
-
-      :miss ->
-        case publish_context(user_id, opts) do
-          %AuthorizationContext{} = context -> AuthorizationContext.device_group_ids(context, key)
-          nil -> []
-        end
+    case current_context(user_id, opts) do
+      %AuthorizationContext{} = context -> AuthorizationContext.device_group_ids(context, key)
+      nil -> []
     end
   end
 
   def granted_device_group_ids(_actor, _key, _opts), do: []
+
+  @doc """
+  Whether the user `user_id` holds `key` fleet-wide now, read from the same
+  cached authorization context as `granted_device_group_ids/3`. A permission
+  set an actor carries may be older than a role profile change; this is not.
+  `false` for a user that no longer exists.
+  """
+  @spec currently_holds?(String.t(), String.t(), keyword()) :: boolean()
+  def currently_holds?(user_id, key, opts \\ []) when is_binary(user_id) and is_binary(key) do
+    case current_context(user_id, opts) do
+      %AuthorizationContext{permissions: permissions} -> Catalog.holds?(permissions, key)
+      nil -> false
+    end
+  end
+
+  defp current_context(user_id, opts) do
+    case Cache.get(user_id) do
+      {:ok, %AuthorizationContext{} = cached} -> cached
+      :miss -> publish_context(user_id, opts)
+    end
+  end
 
   defp load_user(user_id, opts) do
     actor = Keyword.get(opts, :actor, SystemActor.system(:rbac))

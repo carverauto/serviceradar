@@ -540,7 +540,7 @@ fields; using a field that the entity does not support returns an
 | `public_endpoints` | — | Kubernetes public VIP / Gateway ownership inventory (current snapshot) |
 | `websites` | `website`, `web_properties`, `web_property` | L7 web property inventory (canonical origin, edge provider, TLS posture, RUM settings). Kept separate from `devices`. Requires `devices.view`. |
 | `rum` | `rum_beacons`, `rum_beacon` | Boomerang Real User Monitoring beacons. Read from StarRocks when it is enabled, otherwise from CNPG. Requires `observability.metrics.view`. |
-| `camera_sources` | `camera_source`, `cameras`, `camera` | Camera inventory with availability and viewable stream profiles. Requires `devices.view`. |
+| `camera_sources` | `camera_source`, `cameras`, `camera` | Camera inventory with availability and viewable stream profiles, limited to the cameras the caller may view. |
 | `services` | `service` | Observed services and their availability |
 | `gateways` | `gateway` | Gateway/agent operational state |
 | `addon_statuses` | `addon_status` | Observed native add-on reports. Requires `devices.view`. |
@@ -942,7 +942,10 @@ in:public_endpoints ip:198.51.100.10
 ### camera_sources
 
 Camera inventory includes each camera's owning device, availability and
-relay-eligible stream profiles. A retired camera can still match
+relay-eligible stream profiles. Requires `devices.cameras.view`, fleet-wide or
+through a [device group grant](./rbac-and-roles.md#managing-device-groups-and-grants).
+SRQL rejects queries without a camera scope. It applies the caller's scope
+before counting, grouping or paginating results. A retired camera can still match
 `viewable:true` if it has such a profile, but it cannot open a live relay.
 `source_url`, per-profile `source_url_override`, and `metadata` are never
 returned. RTSP URLs often embed credentials, and the relay opens the upstream
@@ -966,12 +969,22 @@ default exclusion. Missing cameras stay listed with `availability_status`
 | `assigned_gateway_id` | `gateway_id` | Last known gateway on the relay path; a hint, since opening a relay resolves the agent's live gateway |
 | `last_event_type` | | Type of the camera's last event |
 | `viewable` | `relay_eligible`, `has_viewable_profile` | `true` for cameras with at least one relay-eligible profile |
-| `lifecycle_state` | | `active`, `missing` or `retired`; derived (retired wins over missing). Supports `!` and lists |
+| `lifecycle_state` | `lifecycle` | `active`, `missing` or `retired`; derived (retired wins over missing). Supports `!` and lists |
 | `retired_reason` | | `device_deleted`, `vendor_removed` or `operator_removed` |
+| `group` | | Device group name or id. Matches cameras whose device is in the group or a descendant, through any membership. Names are case-sensitive; use `%` for a case-insensitive pattern |
+| `tags.<key>` | | Value of a tag on the owning device. The key is case-sensitive |
+| `region` | | Region of the owning device |
+| `model` | | Model of the owning device |
 | `include_retired` | | Control token: `true` also returns retired cameras |
 
 Each row also carries `missing_since`, `retired_at`, `retired_reason` and
 `lifecycle_state`, and can be sorted by `id`, `missing_since` or `retired_at`.
+
+`stats:"count() as <alias> [by <field>, ...]"` counts the same cameras, grouped by
+`vendor`, `device_uid`, `availability_status`, `lifecycle_state`,
+`assigned_agent_id`, `region` or `model`. Groups come largest first by default.
+You can sort by the count alias or a field in the query's `by` clause.
+SRQL rejects other sort fields. The grouping fields break ties.
 
 Each row carries `stream_profiles`: a list of `{id, profile_name, vendor_profile_id,
 codec_hint, container_hint, rtsp_transport, last_seen_at}` for relay-eligible
@@ -985,6 +998,8 @@ in:camera_sources lifecycle_state:active availability:available vendor:ubiquiti
 in:cameras device_uid:(dev-a,dev-b)
 in:cameras lifecycle_state:missing sort:missing_since:asc
 in:cameras include_retired:true retired_reason:operator_removed
+in:cameras group:"Gate B12" tags.zone:entrance
+in:cameras region:west stats:"count() as total by availability_status"
 ```
 
 ### services

@@ -31,6 +31,19 @@ pub struct AppConfig {
     /// embedding caller sets it per translate call; `None` makes StarRocks
     /// summary queries fail closed.
     pub trace_summary_read: Option<TraceSummaryRead>,
+    /// The cameras the caller may see, from its access gate. The embedding caller
+    /// sets it per translate call, never from the query string; `None` makes
+    /// `in:camera_sources` fail closed.
+    pub camera_scope: Option<CameraScope>,
+}
+
+/// Which cameras a caller may see, as `ServiceRadar.Camera.Access` decides it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CameraScope {
+    All,
+    /// Cameras whose device is a member of one of these device group ids, which
+    /// already include every descendant group.
+    DeviceGroups(Vec<String>),
 }
 
 /// A StarRocks warehouse's trace table layout, read by core from the tables.
@@ -158,6 +171,7 @@ impl AppConfig {
             request_timeout: Duration::from_secs(raw.srql_request_timeout_secs.max(1)),
             db_statement_timeout: Duration::from_secs(raw.srql_db_statement_timeout_secs.max(1)),
             trace_summary_read: None,
+            camera_scope: None,
         })
     }
 
@@ -178,6 +192,7 @@ impl AppConfig {
             request_timeout: Duration::from_secs(default_timeout_secs()),
             db_statement_timeout: Duration::from_secs(default_db_statement_timeout_secs()),
             trace_summary_read: None,
+            camera_scope: None,
         }
     }
 }

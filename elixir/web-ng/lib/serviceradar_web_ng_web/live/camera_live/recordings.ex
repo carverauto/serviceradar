@@ -23,6 +23,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   alias ServiceRadarWebNG.CameraTimelineReader
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNG.Vantage.Client, as: VantageClient
+  alias ServiceRadarWebNGWeb.CameraAccess
+  alias ServiceRadarWebNGWeb.CameraAccessRecheck
   alias ServiceRadarWebNGWeb.CameraArchiveAccess
   alias ServiceRadarWebNGWeb.CameraLifecycleView
   alias ServiceRadarWebNGWeb.CameraLive.RecordingsComponents
@@ -32,12 +34,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   require Ash.Query
   require Logger
 
-  @recording_view_permissions ["devices.view", "devices.cameras.recordings.view"]
-  @recording_hold_permissions [
-    "devices.view",
-    "devices.cameras.recordings.view",
-    "devices.cameras.recordings.hold"
-  ]
+  @recording_hold_permission "devices.cameras.recordings.hold"
 
   @recording_settings_permissions [
     "settings.recording.view",
@@ -139,6 +136,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         timeline_selected_clip_id: nil,
         clip_modal: nil,
         live_mode?: false,
+        can_view_live?: false,
         live_tile: nil,
         live_relay_subscriptions: MapSet.new(),
         pending_deferred_timeline_load?: false,
@@ -174,6 +172,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       |> assign_new(:recording_refresh_interval_ms, fn -> @default_refresh_interval_ms end)
       |> assign_new(:recording_debounce_ms, fn -> @default_debounce_ms end)
       |> assign_new(:deferred_timeline_fallback_ms, fn -> @default_deferred_timeline_fallback_ms end)
+
+    if connected?(socket), do: CameraAccessRecheck.schedule()
 
     {:ok, socket}
   end
@@ -303,6 +303,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
     socket = assign(socket, base_assigns ++ search_reset_assigns ++ switcher_reset_assigns)
 
     if connected?(socket) do
+      socket = assign(socket, can_view_live?: CameraAccess.can_view?(socket.assigns.current_scope, source_id))
+
       socket =
         if enter_live_from_param? do
           load_live_first_mode(socket)
@@ -331,7 +333,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         timezone={@current_scope.user.timezone || "Etc/UTC"}
         can_view_recording_settings={can_view_recording_settings?(@current_scope)}
         can_manage_holds={RBAC.can?(@current_scope, "devices.cameras.recordings.hold")}
-        can_view_live={RBAC.can?(@current_scope, "devices.cameras.view")}
+        can_view_live={@can_view_live?}
         can_edit_detection_zones={can_edit_detection_zones?(@current_scope)}
         stream_profiles={@stream_profiles}
         live_mode?={@live_mode?}
@@ -1563,6 +1565,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   end
 
   def handle_info({:camera_relay_state, _payload}, socket), do: {:noreply, socket}
+
+  def handle_info(:recheck_camera_access, socket) do
+    CameraAccessRecheck.schedule()
+    {:noreply, recheck_live_access(socket)}
+  end
+
   def handle_info({:camera_relay_webrtc_candidate, _payload}, socket), do: {:noreply, socket}
   def handle_info({:camera_relay_webrtc_closed, _payload}, socket), do: {:noreply, socket}
   def handle_info({:camera_relay_chunk, _payload}, socket), do: {:noreply, socket}
@@ -1615,7 +1623,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         profiles = deps(socket).list_relay_profiles.(scope, source.id)
         # A retired camera opens no relay, so nothing defers the timeline load.
         defer_until_live_open? =
-          RBAC.can?(scope, "devices.cameras.view") and not CameraLifecycleView.retired?(source)
+          CameraAccess.can_view?(scope, source.id) and not CameraLifecycleView.retired?(source)
 
         socket =
           socket
@@ -2202,15 +2210,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   end
 
   defp default_authorize_timeline_view(socket) do
-    with {:ok, refreshed_scope} <-
-           RBAC.authorize_current(socket.assigns.current_scope, @recording_view_permissions) do
-      CameraArchiveAccess.source(refreshed_scope, socket.assigns.camera_source_id)
-    end
+    CameraArchiveAccess.source(socket.assigns.current_scope, socket.assigns.camera_source_id)
   end
 
   defp authorize_timeline_hold(socket) do
     with {:ok, refreshed_scope} <-
-           RBAC.authorize_current(socket.assigns.current_scope, @recording_hold_permissions) do
+           RBAC.authorize_current(socket.assigns.current_scope, @recording_hold_permission) do
       CameraArchiveAccess.source(refreshed_scope, socket.assigns.camera_source_id)
     end
   end
@@ -2882,11 +2887,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         RecordingHolds.list_holds(source_id, scope: scope)
       end,
       list_event_clips: fn source_id, params, scope ->
+        {:ok, actor} = Ash.Scope.ToOpts.get_actor(scope)
+
         opts =
           if VantageClient.enabled?() do
-            [actor: scope.user, loaders: %{visual_frames_loader: &default_load_visual_frames/4}]
+            [actor: actor, loaders: %{visual_frames_loader: &default_load_visual_frames/4}]
           else
-            [actor: scope.user]
+            [actor: actor]
           end
 
         RecordingEventClips.list_page(source_id, params, opts)
@@ -3592,7 +3599,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
 
     base_query =
       Source
-      |> Ash.Query.for_read(:viewable, %{})
+      |> Ash.Query.for_read(:recorded, %{})
+      |> Ash.Query.filter(is_nil(retired_at))
       |> maybe_filter_cameras_search(search)
 
     with {:ok, total_count} <- Ash.count(base_query, scope: scope) do
@@ -4189,7 +4197,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         # A stale live link to a removed camera: no relay is requested.
         assign(socket, :live_tile, CameraLifecycleView.retired_tile(source))
 
-      RBAC.can?(scope, "devices.cameras.view") ->
+      CameraAccess.can_view?(scope, source_id) ->
         open_live_stream(socket, scope, source_id, source_label)
 
       true ->
@@ -4309,7 +4317,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
     active_relay_id = CameraMultiview.session_id(socket.assigns[:live_tile])
 
     cond do
-      not RBAC.can?(scope, "devices.cameras.view") ->
+      not CameraAccess.can_view?(scope, current_source_id(socket)) ->
         {:error, "not authorized to view live camera streams"}
 
       not is_binary(relay_session_id) or relay_session_id == "" ->
@@ -4420,11 +4428,30 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
 
   defp maybe_release_preloaded_webrtc_offer(_offer, _scope), do: :ok
 
+  defp recheck_live_access(socket) do
+    source_id = current_source_id(socket)
+
+    case CameraAccessRecheck.viewable(socket.assigns.current_scope, [source_id]) do
+      {:ok, allowed} ->
+        viewable? = MapSet.member?(allowed, source_id)
+        socket = assign(socket, :can_view_live?, viewable?)
+
+        if socket.assigns.live_mode? and not viewable?,
+          do: assign(socket, :live_tile, CameraMultiview.unreadable_tile()),
+          else: socket
+
+      :error ->
+        socket
+    end
+  end
+
   defp refresh_live_tile(socket, relay_session_id, rearm: rearm?) do
     tile = socket.assigns[:live_tile]
 
     if socket.assigns[:live_mode?] and CameraMultiview.session_id(tile) == relay_session_id do
-      refreshed = CameraMultiview.refresh_tile_session(socket.assigns.current_scope, tile)
+      refreshed =
+        CameraMultiview.refresh_tile_session(socket.assigns.current_scope, tile) ||
+          CameraMultiview.unreadable_tile()
 
       if rearm? or CameraMultiview.session_id(refreshed) != relay_session_id,
         do: schedule_live_relay_refresh(refreshed)

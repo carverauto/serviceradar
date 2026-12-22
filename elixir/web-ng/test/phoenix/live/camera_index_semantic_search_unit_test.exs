@@ -1,8 +1,10 @@
 defmodule ServiceRadarWebNGWeb.CameraIndexSemanticSearchUnitTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias Phoenix.HTML.Safe
   alias Phoenix.LiveView.Socket
+  alias ServiceRadar.Identity.RBAC.AuthorizationContext
+  alias ServiceRadar.Identity.RBAC.Cache
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.CameraLive.Index, as: CameraIndex
 
@@ -148,15 +150,23 @@ defmodule ServiceRadarWebNGWeb.CameraIndexSemanticSearchUnitTest do
     |> LazyHTML.from_fragment()
   end
 
+  # The user's current authorization context holds what the scope carries, so
+  # no permission lookup reaches the database.
   defp synthetic_scope do
+    permissions = MapSet.new(["devices.view", "devices.cameras.view", "devices.cameras.recordings.view"])
+    user_id = "00000000-0000-4000-8000-000000000899"
+    if !Process.whereis(Cache), do: start_supervised!(Cache)
+    Cache.put(user_id, %AuthorizationContext{permissions: permissions})
+    on_exit(fn -> Cache.invalidate(user_id) end)
+
     %Scope{
       user: %{
-        id: "00000000-0000-4000-8000-000000000899",
+        id: user_id,
         email: "vantage-search-test@example.test",
         role: :admin,
         timezone: "Etc/UTC"
       },
-      permissions: MapSet.new(["devices.view", "devices.cameras.view", "devices.cameras.recordings.view"])
+      permissions: permissions
     }
   end
 
@@ -164,6 +174,7 @@ defmodule ServiceRadarWebNGWeb.CameraIndexSemanticSearchUnitTest do
     %Socket{
       endpoint: ServiceRadarWebNGWeb.Endpoint,
       router: ServiceRadarWebNGWeb.Router,
+      transport_pid: self(),
       private: %{
         lifecycle: %Phoenix.LiveView.Lifecycle{},
         live_temp: %{}

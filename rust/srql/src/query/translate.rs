@@ -85,6 +85,7 @@ pub fn translate_request(
     } else if plan.downsample.is_some()
         && !is_profile_stats
         && !super::sysmon::is_entity(&plan.entity)
+        && !matches!(plan.entity, Entity::CameraSources)
     {
         downsample::to_sql_and_params(&plan)?
     } else {
@@ -96,7 +97,9 @@ pub fn translate_request(
             }
             Entity::AddonStatuses => addon_statuses::to_sql_and_params(&plan)?,
             Entity::PublicEndpoints => public_endpoints::to_sql_and_params(&plan)?,
-            Entity::CameraSources => camera_sources::to_sql_and_params(&plan)?,
+            Entity::CameraSources => {
+                camera_sources::to_sql_and_params(&plan, config.camera_scope.as_ref())?
+            }
             Entity::Websites => websites::to_sql_and_params(&plan)?,
             Entity::SecurityEvents => security_events::to_sql_and_params(&plan)?,
             Entity::MergeAudit => identity::merge_audit::to_sql_and_params(&plan)?,

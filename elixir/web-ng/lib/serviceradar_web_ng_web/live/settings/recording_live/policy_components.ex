@@ -446,7 +446,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.PolicyComponents do
         id="recording-policy-devices-permission-note"
         class="text-xs text-amber-500"
       >
-        Listing camera sources and stream profiles additionally requires <code class="font-mono">devices.view</code>.
+        Listing camera sources and stream profiles additionally requires <code class="font-mono">devices.cameras.view</code>, fleet-wide or by device group.
       </p>
 
       <form

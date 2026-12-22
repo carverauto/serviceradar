@@ -3,6 +3,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   use ServiceRadarWebNGWeb, :live_view
 
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.CameraAccess
+  alias ServiceRadarWebNGWeb.CameraAccessRecheck
   alias ServiceRadarWebNGWeb.CameraLive.CameraRemoval
   alias ServiceRadarWebNGWeb.CameraLive.LayoutOpening
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
@@ -48,13 +50,14 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       |> assign(:camera_relay_subscriptions, MapSet.new())
       |> assign(:camera_layout_open_in_flight?, false)
       |> assign(:camera_layout_request, nil)
+      |> assign(:recording_access_request, nil)
       |> assign(:camera_refresh_timers, %{})
       |> assign(:pending_layout_request, nil)
       |> assign(:initial_layout_opened?, false)
       |> assign(:relay_notice, nil)
-      |> assign(:can_view_recordings?, can_view_recordings?(scope))
+      |> assign(:recording_camera_ids, MapSet.new())
       |> assign(:can_remove_cameras?, CameraRemoval.can_manage?(scope))
-      |> assign(:can_semantic_search?, CameraSemanticSearch.can_search?(scope))
+      |> assign(:can_semantic_search?, can_semantic_search?(socket, scope))
       |> assign(:semantic_search_form, to_form(default_search_params(), as: :search))
       |> assign(:semantic_search_input, nil)
       |> assign(:semantic_search_executed?, false)
@@ -62,6 +65,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       |> assign(:semantic_search_error, nil)
       |> assign(:semantic_embedder_unavailable?, false)
       |> stream(:semantic_search_results, [], reset: true)
+
+    if connected?(socket), do: CameraAccessRecheck.schedule()
 
     {:ok, socket}
   end
@@ -475,7 +480,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                 <%= if is_binary(Map.get(tile, :camera_source_id)) do %>
                   <.link
                     id={"camera-multiview-tile-link-#{tile.camera_source_id}"}
-                    navigate={camera_workspace_path(tile.camera_source_id, @can_view_recordings?)}
+                    navigate={camera_workspace_path(tile.camera_source_id, @recording_camera_ids)}
                     class="truncate text-xs font-bold text-slate-50 transition-colors hover:text-emerald-300"
                   >
                     {tile.label}
@@ -490,12 +495,17 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                   :if={is_binary(Map.get(tile, :camera_source_id))}
                   id={"camera-multiview-open-workspace-#{tile.camera_source_id}"}
                   data-role="multiview-open-workspace"
-                  navigate={camera_workspace_path(tile.camera_source_id, @can_view_recordings?)}
+                  navigate={camera_workspace_path(tile.camera_source_id, @recording_camera_ids)}
                   title="Open Live & Timeline workspace"
                   class="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200 transition-colors hover:border-emerald-400 hover:bg-emerald-500/25 hover:text-white"
                 >
                   <.icon name="hero-arrow-top-right-on-square" class="size-3" />
-                  <span>{if(@can_view_recordings?, do: "Workspace", else: "Live")}</span>
+                  <span>
+                    {if(MapSet.member?(@recording_camera_ids, tile.camera_source_id),
+                      do: "Workspace",
+                      else: "Live"
+                    )}
+                  </span>
                 </.link>
                 <button
                   :if={@can_remove_cameras? and is_binary(Map.get(tile, :camera_source_id))}
@@ -645,6 +655,17 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     {:noreply, finish_camera_layout_open(socket)}
   end
 
+  def handle_async(:camera_recording_access, {:ok, {request, ids, allowed}}, socket) do
+    if request == socket.assigns.recording_access_request do
+      {:noreply,
+       update(socket, :recording_camera_ids, &(&1 |> MapSet.difference(MapSet.new(ids)) |> MapSet.union(allowed)))}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_async(:camera_recording_access, {:exit, _reason}, socket), do: {:noreply, socket}
+
   @impl true
   # One viewport of the layout still being opened is ready: show it at once.
   def handle_info({:camera_layout_tile, request, slot, tile}, %{assigns: %{camera_layout_request: request}} = socket) do
@@ -652,6 +673,17 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   end
 
   def handle_info({:camera_layout_tile, _request, _slot, _tile}, socket), do: {:noreply, socket}
+
+  def handle_info({:camera_layout_candidates, request, ids}, %{assigns: %{camera_layout_request: request}} = socket) do
+    scope = socket.assigns.current_scope
+
+    {:noreply,
+     start_async(socket, :camera_recording_access, fn ->
+       {request, ids, CameraAccess.recording_camera_ids(scope, ids)}
+     end)}
+  end
+
+  def handle_info({:camera_layout_candidates, _request, _ids}, socket), do: {:noreply, socket}
 
   # Fallback timer for one tile: re-read it and re-arm.
   def handle_info({:refresh_camera_multiview_relay_session, relay_session_id}, socket) do
@@ -666,6 +698,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   end
 
   def handle_info({:camera_relay_state, _payload}, socket), do: {:noreply, socket}
+
+  def handle_info(:recheck_camera_access, socket) do
+    CameraAccessRecheck.schedule()
+    {:noreply, recheck_camera_access(socket)}
+  end
 
   # Player channels consume these events from the shared relay topic.
   def handle_info({:camera_relay_webrtc_candidate, _payload}, socket), do: {:noreply, socket}
@@ -794,18 +831,57 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   defp user_timezone(%{user: %{timezone: tz}}) when is_binary(tz) and tz != "", do: tz
   defp user_timezone(_scope), do: "Etc/UTC"
 
+  defp can_semantic_search?(socket, scope) do
+    if connected?(socket),
+      do: CameraSemanticSearch.can_search?(scope),
+      else: CameraSemanticSearch.can_search_fleet?(scope)
+  end
+
   defp refresh_camera_tile(socket, relay_session_id) do
-    tiles =
-      Enum.map(socket.assigns.camera_tiles, fn tile ->
-        if CameraMultiview.session_id(tile) == relay_session_id,
-          do: CameraMultiview.refresh_tile_session(socket.assigns.current_scope, tile),
-          else: tile
-      end)
+    case Enum.find(socket.assigns.camera_tiles, &(CameraMultiview.session_id(&1) == relay_session_id)) do
+      nil ->
+        socket
+
+      tile ->
+        refreshed = CameraMultiview.refresh_tile_session(socket.assigns.current_scope, tile)
+        show_refreshed_tile(socket, tile, refreshed)
+    end
+  end
+
+  # The viewer can no longer see this camera, so its viewport empties.
+  defp show_refreshed_tile(socket, tile, nil), do: drop_lost_cameras(socket, MapSet.new([tile.camera_source_id]))
+
+  defp show_refreshed_tile(socket, tile, refreshed) do
+    tiles = Enum.map(socket.assigns.camera_tiles, &if(&1 == tile, do: refreshed, else: &1))
 
     socket
     |> assign(:camera_tiles, tiles)
     |> schedule_refreshes(tiles)
     |> subscribe_camera_tiles(tiles)
+  end
+
+  defp recheck_camera_access(socket) do
+    tiles = socket.assigns.camera_tiles
+    ids = Enum.map(tiles, &Map.get(&1, :camera_source_id))
+
+    case CameraAccessRecheck.check(socket.assigns.current_scope, ids) do
+      {:ok, %{viewable: viewable, recordings: recordings}} ->
+        socket = assign(socket, :recording_camera_ids, recordings)
+        lost = for tile <- tiles, CameraAccessRecheck.lost?(tile, viewable), do: tile.camera_source_id
+
+        if lost == [], do: socket, else: drop_lost_cameras(socket, MapSet.new(lost))
+
+      :error ->
+        socket
+    end
+  end
+
+  defp drop_lost_cameras(socket, lost_ids) do
+    tiles = LayoutOpening.empty_removed(socket.assigns.camera_tiles, lost_ids)
+
+    socket
+    |> assign(:camera_tiles, tiles)
+    |> refresh_relay_notice(cameras(tiles), socket.assigns.layout_count)
   end
 
   defp schedule_refreshes(socket, tiles),
@@ -824,7 +900,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   defp open_camera_layout(socket, count, quality, opts) do
     reset_existing? = Keyword.get(opts, :reset_existing?, false)
 
-    if RBAC.can?(socket.assigns.current_scope, "devices.cameras.view") do
+    if CameraAccess.can_view?(socket.assigns.current_scope) do
       existing = if reset_existing?, do: [], else: socket.assigns.camera_tiles
 
       socket =
@@ -838,17 +914,24 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
         socket
         |> assign(:pending_layout_request, {count, quality, reset_existing?})
         |> assign(:camera_layout_request, nil)
+        |> assign(:recording_access_request, nil)
       else
         scope = socket.assigns.current_scope
-        {request, on_tile} = LayoutOpening.start(self())
+        {request, on_tile, on_candidates} = LayoutOpening.start(self())
 
         socket
         |> assign(:camera_layout_open_in_flight?, true)
         |> assign(:removed_camera_ids, MapSet.new())
         |> assign(:camera_layout_request, request)
+        |> assign(:recording_access_request, request)
         |> assign(:pending_layout_request, nil)
         |> start_async(:camera_layout_open, fn ->
-          {count, CameraMultiview.open_preview_tiles(scope, count, quality: quality, on_tile: on_tile)}
+          {count,
+           CameraMultiview.open_preview_tiles(scope, count,
+             quality: quality,
+             on_tile: on_tile,
+             on_candidates: on_candidates
+           )}
         end)
       end
     else
@@ -880,12 +963,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     end
   end
 
-  defp can_view_recordings?(scope) do
-    RBAC.can?(scope, "devices.view") and RBAC.can?(scope, "devices.cameras.recordings.view")
+  defp camera_workspace_path(camera_source_id, recording_camera_ids) do
+    if MapSet.member?(recording_camera_ids, camera_source_id),
+      do: ~p"/cameras/#{camera_source_id}/recordings?mode=timeline",
+      else: ~p"/cameras/#{camera_source_id}"
   end
-
-  defp camera_workspace_path(camera_source_id, true), do: ~p"/cameras/#{camera_source_id}/recordings?mode=timeline"
-  defp camera_workspace_path(camera_source_id, false), do: ~p"/cameras/#{camera_source_id}"
 
   defp removed_source(hit) do
     %{

@@ -8,10 +8,6 @@ defmodule ServiceRadar.Camera.StreamProfile do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
-  alias ServiceRadar.Policies.Checks.ActorHasPermission
-
-  @devices_view_check {ActorHasPermission, permission: "devices.view"}
-
   @mutable_fields [
     :profile_name,
     :vendor_profile_id,
@@ -80,7 +76,11 @@ defmodule ServiceRadar.Camera.StreamProfile do
     import ServiceRadar.Policies
 
     system_bypass()
-    read_with_permission(@devices_view_check)
+
+    policy action_type(:read) do
+      authorize_if camera_access("devices.cameras.view")
+      authorize_if camera_access("devices.cameras.recordings.view")
+    end
 
     policy action_type([:create, :update, :destroy]) do
       authorize_if actor_attribute_equals(:role, :system)

@@ -8,6 +8,8 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsLiveUnitTest do
   alias Phoenix.LiveView.Socket
   alias ServiceRadar.Camera.RecordingEventClips
   alias ServiceRadar.Camera.RecordingPubSub
+  alias ServiceRadar.Identity.RBAC.AuthorizationContext
+  alias ServiceRadar.Identity.RBAC.Cache
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.CameraLive.Recordings
 
@@ -18,6 +20,11 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsLiveUnitTest do
   @profile_id "00000000-0000-4000-8000-000000000610"
   @base_now_us 1_763_164_800_000_000
   @hour_us 3_600_000_000
+
+  setup do
+    if !Process.whereis(Cache), do: start_supervised!(Cache)
+    :ok
+  end
 
   describe "disconnected mount and handle_params iron laws" do
     test "does not subscribe to PubSub, schedule timers, or query the database when disconnected" do
@@ -1448,6 +1455,9 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsLiveUnitTest do
       permissions: MapSet.new(["devices.view", "devices.cameras.recordings.view"])
     }
 
+    # The cached context holds what the scope carries, so no lookup reaches the database.
+    Cache.put(scope.user.id, %AuthorizationContext{permissions: scope.permissions})
+
     %Socket{
       endpoint: ServiceRadarWebNGWeb.Endpoint,
       transport_pid: if(connected?, do: self()),
@@ -2451,6 +2461,7 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsLiveUnitTest do
               | permissions: MapSet.put(socket.assigns.current_scope.permissions, "devices.cameras.view")
             }
 
+            Cache.put(scope.user.id, %AuthorizationContext{permissions: scope.permissions})
             {:ok, scope, synthetic_source(socket.assigns.camera_source_id)}
           end,
           open_source_preview: fn _scope, _source_id, _opts ->

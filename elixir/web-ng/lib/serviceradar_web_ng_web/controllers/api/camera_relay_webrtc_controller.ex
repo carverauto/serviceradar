@@ -7,12 +7,13 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayWebRTCController do
 
   alias ServiceRadarWebNG.CameraRelayWebRTC
   alias ServiceRadarWebNGWeb.Api.CameraRelaySessionController
+  alias ServiceRadarWebNGWeb.CameraAccess
 
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
   def create_session(conn, %{"id" => relay_session_id}) do
     with :ok <- require_authenticated(conn),
-         :ok <- require_permission(conn, "devices.cameras.view"),
+         :ok <- CameraAccess.authorize_view(get_scope(conn)),
          {:ok, normalized_id} <- CameraRelaySessionController.normalize_uuid_param(relay_session_id, "id") do
       scope = get_scope(conn)
 
@@ -63,7 +64,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayWebRTCController do
 
   def submit_answer(conn, %{"id" => relay_session_id, "viewer_session_id" => viewer_session_id} = params) do
     with :ok <- require_authenticated(conn),
-         :ok <- require_permission(conn, "devices.cameras.view"),
+         :ok <- CameraAccess.authorize_view(get_scope(conn)),
          {:ok, normalized_relay_id} <-
            CameraRelaySessionController.normalize_uuid_param(relay_session_id, "id"),
          {:ok, normalized_viewer_session_id} <-
@@ -88,7 +89,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayWebRTCController do
 
   def add_candidate(conn, %{"id" => relay_session_id, "viewer_session_id" => viewer_session_id} = params) do
     with :ok <- require_authenticated(conn),
-         :ok <- require_permission(conn, "devices.cameras.view"),
+         :ok <- CameraAccess.authorize_view(get_scope(conn)),
          {:ok, normalized_relay_id} <-
            CameraRelaySessionController.normalize_uuid_param(relay_session_id, "id"),
          {:ok, normalized_viewer_session_id} <-
@@ -109,7 +110,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayWebRTCController do
   # candidates after the offer, and the browser needs every one of them.
   def show_session(conn, %{"id" => relay_session_id, "viewer_session_id" => viewer_session_id}) do
     with :ok <- require_authenticated(conn),
-         :ok <- require_permission(conn, "devices.cameras.view"),
+         :ok <- CameraAccess.authorize_view(get_scope(conn)),
          {:ok, normalized_relay_id} <-
            CameraRelaySessionController.normalize_uuid_param(relay_session_id, "id"),
          {:ok, normalized_viewer_session_id} <-
@@ -130,7 +131,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayWebRTCController do
 
   def close_session(conn, %{"id" => relay_session_id, "viewer_session_id" => viewer_session_id}) do
     with :ok <- require_authenticated(conn),
-         :ok <- require_permission(conn, "devices.cameras.view"),
+         :ok <- CameraAccess.authorize_view(get_scope(conn)),
          {:ok, normalized_relay_id} <-
            CameraRelaySessionController.normalize_uuid_param(relay_session_id, "id"),
          {:ok, normalized_viewer_session_id} <-
@@ -275,10 +276,5 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayWebRTCController do
       %ServiceRadarWebNG.Accounts.Scope{user: user} when not is_nil(user) -> :ok
       _ -> {:error, :unauthorized}
     end
-  end
-
-  defp require_permission(conn, permission) when is_binary(permission) do
-    scope = conn.assigns[:current_scope]
-    if ServiceRadarWebNG.RBAC.can?(scope, permission), do: :ok, else: {:error, :forbidden}
   end
 end

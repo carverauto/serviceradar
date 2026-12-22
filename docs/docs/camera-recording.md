@@ -238,7 +238,7 @@ see [Missing and removed cameras](./vantage.md#missing-and-removed-cameras).
 The **Cameras** tab inspects per-camera NVR block reservations and cataloged
 copy locations in keyset-paginated pages of 25 rows rendered via LiveView
 streams (listing camera sources and relay-eligible stream profiles additionally
-requires `devices.view`):
+requires `devices.cameras.view`, fleet-wide or by device group):
 
 - **Core Record (`RecordingBlock` & `RecordingCatalogEntry`):** Distinguishes
   sealed cataloged blocks from uncataloged `open_local` Core reservations and
@@ -590,9 +590,9 @@ disposition, gap, and alert state across NVR storage members:
 
 ## Unified timeline playback and holds (`/cameras/:camera_source_id/recordings`)
 
-Opening `/cameras/:camera_source_id/recordings` requires both `devices.view` and
-`devices.cameras.recordings.view` plus fresh camera `Source` scope (`devices.cameras.view`
-for live video never grants recorded playback). No database queries run during
+Opening `/cameras/:camera_source_id/recordings` requires
+[playback access](./rbac-and-roles.md#recording-metadata-and-footage)
+to that camera. No database queries run during
 disconnected LiveView mount, and every LiveView event and HTTP media request
 re-verifies active user permissions and camera scope before releasing data.
 
@@ -756,9 +756,10 @@ max-age=300`. Playlist, init, and fragment endpoints forbid HTTP `Range` headers
 #### Camera snapshots
 
 Use `GET /api/cameras/:camera_source_id/snapshot` to request a still without
-opening a live stream. You need `devices.cameras.view` and read access to the
-camera. Only viewers with `devices.cameras.recordings.view` can also receive
-playable recording thumbnails.
+opening a live stream. You need [live access](./rbac-and-roles.md#live-camera-video)
+to that camera. ServiceRadar considers recording thumbnails only if you also
+have [playback access](./rbac-and-roles.md#recording-metadata-and-footage)
+to the same camera.
 
 For those viewers, ServiceRadar returns a recording thumbnail less than 5
 minutes old immediately. Otherwise it returns the newest image the viewer can
@@ -774,7 +775,8 @@ A `200` response contains a JPEG with `Cache-Control: private, no-store`.
 - `cache` uses the time core processed the agent result. The camera clock is
   not used.
 
-Errors return JSON. An unknown camera returns `404`, while a removed camera
+Errors return JSON. An unknown camera or one outside your live access returns
+`404`. A removed camera within your scope
 returns `409 camera_retired`. For a known camera with no eligible image, look
 for `404` with `error` set to `snapshot_not_available`. The body includes
 `availability_status` and a `reason`. Follow `Retry-After` before polling again
@@ -894,8 +896,8 @@ fails. Use the offline verifier to check exported bytes.
 
 ### Placing and releasing investigation and export holds
 
-Users with `devices.cameras.recordings.hold` (along with `devices.view` and
-`devices.cameras.recordings.view`) can place and release holds in the
+With the [required hold permissions](./rbac-and-roles.md#recording-holds),
+you can place and release holds in the
 **Manage / Holds** slide-over drawer (**Manage Holds & Catalog**) on
 `/cameras/:camera_source_id/recordings`:
 
@@ -921,19 +923,9 @@ Users with `devices.cameras.recordings.hold` (along with `devices.view` and
 
 ## RBAC permissions summary
 
-All camera recording and settings permissions default to `admin` (except
-`devices.view`, which defaults to all built-in roles) and can be delegated
-through custom role profiles (see [Roles & Permissions](./rbac-and-roles.md)):
-
-| Permission | Default roles | What it authorizes |
-| --- | --- | --- |
-| `devices.view` | `viewer`, `helpdesk`, `operator`, `admin` | Required alongside camera permissions to resolve camera inventory, list camera sources and stream profiles in Settings, and open `/cameras/:camera_source_id/recordings`. |
-| `devices.cameras.recordings.view` | `admin` | Open `/cameras/:camera_source_id/recordings` (Timeline and Published modes), query timeline coverage, issue HLS VOD playlists, fetch clip thumbnails, and stream verified init/fragment bytes (`auto`, `local`, or `archive`). |
-| `devices.cameras.recordings.hold` | `admin` | Place and release `investigation` or `export` holds on the camera Timeline, and authorize **Accept Archive Loss** on `/settings/recording?tab=health` when an entry is covered by an active hold. |
-| `settings.recording.view` | `admin` | See [recording settings access](./rbac-and-roles.md#camera-recording-holds-and-storage-settings). |
-| `settings.recording.manage` | `admin` | See [recording settings changes](./rbac-and-roles.md#camera-recording-holds-and-storage-settings). |
-| `settings.credentials.manage` | `admin` | Required *in addition to* `settings.recording.manage` to list and change the writer, reader, or retention `s3_compatible` credentials on `/settings/recording?tab=archive`. |
-| `settings.recording.operate` | `admin` | Run supervised recorder operations (bounded captures, manual archive uploads, connectivity probes, retrieval checks) and execute audited **Health** tab actions (quarantine export/preserve intent, confirmed quarantine delete intent, missing-archive re-archive, and unheld missing-archive loss acceptance). |
+See Roles & Permissions for [live camera access](./rbac-and-roles.md#live-camera-video),
+[playback and holds](./rbac-and-roles.md#camera-recording-holds-and-storage-settings),
+and [recording settings and archive credentials](./rbac-and-roles.md#camera-recording-and-storage-settings).
 
 ---
 

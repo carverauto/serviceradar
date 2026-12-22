@@ -549,11 +549,8 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelayComponents do
     |> String.replace(~r/[^a-zA-Z0-9_-]/u, "-")
   end
 
-  def camera_relay_tile_session_id(tile) do
-    tile
-    |> Map.get(:relay_session, %{})
-    |> Map.get(:id)
-  end
+  def camera_relay_tile_session_id(%{relay_session: %{id: id}}) when is_binary(id), do: id
+  def camera_relay_tile_session_id(_tile), do: nil
 
   def camera_relay_tile_session(tile), do: Map.get(tile, :relay_session, %{})
 

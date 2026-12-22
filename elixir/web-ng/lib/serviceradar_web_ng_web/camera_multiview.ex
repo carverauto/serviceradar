@@ -37,16 +37,24 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   failure tile when none is left. `:on_tile` is called with `{slot, tile}` as
   each viewport opens, so a caller can show it before the rest are ready.
   Each open fails after `:open_timeout_ms` (30 s). Returns the tiles in slot order.
+  `:on_candidates` is called once with the camera ids of every loaded
+  candidate, as the opens start.
   """
   def open_preview_tiles(scope, count, opts) when is_integer(count) and count > 0 and is_list(opts) do
     {on_tile, opts} = Keyword.pop(opts, :on_tile, fn _slot_tile -> :ok end)
+    {on_candidates, opts} = Keyword.pop(opts, :on_candidates, fn _ids -> :ok end)
     {timeout_ms, opts} = Keyword.pop(opts, :open_timeout_ms, @open_timeout_ms)
     quality = opts |> Keyword.get(:quality, "auto") |> normalize_quality()
     loader_opts = Keyword.merge(opts, quality: quality, layout_count: count)
 
     scope
     |> load_relay_candidates(@source_limit, loader_opts)
-    |> open_preview_candidates(count, %{scope: scope, on_tile: on_tile, timeout_ms: timeout_ms})
+    |> open_preview_candidates(count, %{
+      scope: scope,
+      on_tile: on_tile,
+      on_candidates: on_candidates,
+      timeout_ms: timeout_ms
+    })
   end
 
   def open_preview_tiles(_scope, _count, _opts), do: []
@@ -118,6 +126,8 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
       first
       |> Enum.with_index()
       |> Map.new(fn {candidate, slot} -> start_open(candidate, slot, ctx) end)
+
+    ctx.on_candidates.(for %{camera_source_id: id} <- candidates, is_binary(id), do: id)
 
     running
     |> collect_opens(rest, ctx, %{})
@@ -221,11 +231,17 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
     end
   end
 
+  @doc """
+  Re-reads the tile's relay session as the caller. Returns `nil` when the
+  session, or the camera behind it, is no longer readable by the caller: the
+  tile, its label and links must leave the page. Any other failed read keeps the
+  tile until the next refresh.
+  """
   def refresh_tile_session(scope, tile) when is_map(tile) do
     case session_id(tile) do
       session_id when is_binary(session_id) ->
-        case fetch_session(scope, session_id) do
-          {:ok, nil} -> Map.put(tile, :session, nil)
+        case fetch_relay_session(scope, session_id) do
+          :unreadable -> nil
           {:ok, session} -> refresh_or_retry_session(scope, tile, session)
           {:error, reason} -> Map.put(tile, :error, format_error(reason))
         end
@@ -236,6 +252,27 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   end
 
   def refresh_tile_session(_scope, tile), do: tile
+
+  @doc "The tile a single-camera page shows once its camera is no longer readable."
+  def unreadable_tile, do: %{label: "Camera", detail: "Primary stream", session: nil, error: "Camera not found"}
+
+  @doc """
+  Reads a relay session as the caller. `:unreadable` when the caller may no
+  longer read it (gone, filtered out by camera access, or forbidden);
+  `{:error, reason}` for a failure that says nothing about access.
+  """
+  def fetch_relay_session(scope, session_id) do
+    case fetch_session(scope, session_id) do
+      {:ok, nil} -> :unreadable
+      {:ok, session} -> {:ok, session}
+      {:error, reason} -> if unreadable_error?(reason), do: :unreadable, else: {:error, reason}
+    end
+  end
+
+  defp unreadable_error?(%Ash.Error.Forbidden{}), do: true
+  defp unreadable_error?(%Ash.Error.Query.NotFound{}), do: true
+  defp unreadable_error?(%Ash.Error.Invalid{errors: errors}), do: Enum.any?(errors, &unreadable_error?/1)
+  defp unreadable_error?(reason), do: reason in [:forbidden, :not_found]
 
   def session_id(%{session: %{id: session_id}}) when is_binary(session_id), do: session_id
   def session_id(_tile), do: nil

@@ -226,6 +226,10 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     {:noreply, CameraRelayRuntime.refresh_session(socket, relay_session_id)}
   end
 
+  def handle_info(:recheck_camera_access, socket) do
+    {:noreply, CameraRelayRuntime.recheck_access(socket)}
+  end
+
   def handle_info({:flush_interface_metrics, token}, socket) do
     {:noreply, InterfaceRuntime.flush_interface_metrics(socket, token, srql_module())}
   end
@@ -605,6 +609,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
       |> assign(supplemental_assigns)
       |> assign(:details_loading, false)
       |> assign(:device_details_request_ref, nil)
+      |> CameraRelayRuntime.arm_access_recheck()
 
     resolve_active_tab_after_details(
       socket,

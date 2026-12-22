@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraData do
   @moduledoc false
 
   alias ServiceRadar.Camera.Source, as: CameraSource
+  alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.DeviceLive.CameraComponents
 
   require Ash.Query
@@ -27,7 +28,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraData do
         load_sources_by_fallback(scope, device_row, format_error)
 
       {:ok, sources} ->
-        {CameraComponents.normalize_camera_sources_for_display(sources), nil}
+        {display_sources(sources, scope), nil}
 
       {:error, error} ->
         {[], "Failed to load camera inventory: #{format_error.(error)}"}
@@ -48,10 +49,18 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraData do
         |> Ash.Query.sort(inserted_at: :asc)
 
       case read_camera_sources(query, scope) do
-        {:ok, sources} -> {CameraComponents.normalize_camera_sources_for_display(sources), nil}
+        {:ok, sources} -> {display_sources(sources, scope), nil}
         {:error, error} -> {[], "Failed to load camera inventory: #{format_error.(error)}"}
       end
     end
+  end
+
+  defp display_sources(sources, scope) do
+    recording_ids = CameraAccess.recording_camera_ids(scope, Enum.map(sources, & &1.id))
+
+    sources
+    |> Enum.map(&Map.put(&1, :recordings?, MapSet.member?(recording_ids, &1.id)))
+    |> CameraComponents.normalize_camera_sources_for_display()
   end
 
   defp read_camera_sources(query, nil), do: Ash.read(query)

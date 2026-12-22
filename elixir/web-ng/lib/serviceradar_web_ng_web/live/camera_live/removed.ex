@@ -1,13 +1,14 @@
 defmodule ServiceRadarWebNGWeb.CameraLive.Removed do
   @moduledoc """
-  Removed cameras: every retired camera source the user may view, most recently
-  removed first, with its recordings link and (for `devices.delete` holders) a
-  restore action. Restore is refused while the camera's device is deleted.
+  Lists retired cameras with live or playback access, most recently removed first.
+  Each recordings link requires playback access to that camera. Restore requires
+  `devices.delete` and live access to the camera and is refused while its device
+  is deleted.
   """
   use ServiceRadarWebNGWeb, :live_view
 
   alias ServiceRadar.Camera.Lifecycle
-  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.CameraLifecycleView
   alias ServiceRadarWebNGWeb.CameraLive.CameraRemoval
 
@@ -27,7 +28,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Removed do
       |> assign(:loaded?, false)
       |> assign(:load_error, nil)
       |> assign(:can_manage?, CameraRemoval.can_manage?(scope))
-      |> assign(:can_view_recordings?, can_view_recordings?(scope))
+      |> assign(:recording_camera_ids, MapSet.new())
+      |> assign(:restorable_camera_ids, MapSet.new())
       |> stream(:removed_cameras, [])
 
     {:ok, socket}
@@ -115,7 +117,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Removed do
             </div>
             <div class="flex items-center gap-2">
               <.link
-                :if={@can_view_recordings?}
+                :if={MapSet.member?(@recording_camera_ids, camera.id)}
                 id={"#{dom_id}-recordings"}
                 navigate={~p"/cameras/#{camera.id}/recordings?mode=timeline"}
                 class="sr-ops-button text-xs"
@@ -123,7 +125,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Removed do
                 Recordings
               </.link>
               <button
-                :if={@can_manage?}
+                :if={MapSet.member?(@restorable_camera_ids, camera.id)}
                 id={"#{dom_id}-restore"}
                 type="button"
                 phx-click="restore_camera"
@@ -171,8 +173,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Removed do
 
     case Lifecycle.list_removed(opts) do
       {:ok, %Ash.Page.Offset{results: results, count: count}} ->
+        scope = socket.assigns.current_scope
+        ids = Enum.map(results, & &1.id)
+
         socket
         |> assign(loaded?: true, total: count || length(results), load_error: nil)
+        |> assign(:recording_camera_ids, CameraAccess.recording_camera_ids(scope, ids))
+        |> assign(:restorable_camera_ids, restorable_ids(socket.assigns.can_manage?, scope, ids))
         |> stream(:removed_cameras, results, reset: true)
 
       {:error, %Ash.Error.Forbidden{}} ->
@@ -180,6 +187,15 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Removed do
 
       {:error, _reason} ->
         load_failed(socket, "Removed cameras could not be loaded. Try refreshing.")
+    end
+  end
+
+  defp restorable_ids(false, _scope, _ids), do: MapSet.new()
+
+  defp restorable_ids(true, scope, ids) do
+    case CameraAccess.fetch_viewable_ids(scope, ids) do
+      {:ok, viewable} -> viewable
+      {:error, _reason} -> MapSet.new()
     end
   end
 
@@ -201,10 +217,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Removed do
   end
 
   defp parse_page(_value), do: 1
-
-  defp can_view_recordings?(scope) do
-    RBAC.can?(scope, "devices.view") and RBAC.can?(scope, "devices.cameras.recordings.view")
-  end
 
   defp user_timezone(%{user: %{timezone: tz}}) when is_binary(tz) and tz != "", do: tz
   defp user_timezone(_scope), do: "Etc/UTC"

@@ -3,6 +3,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
   use ServiceRadarWebNGWeb, :live_view
 
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.CameraAccess
+  alias ServiceRadarWebNGWeb.CameraAccessRecheck
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.CameraRelayComponents
@@ -25,10 +27,18 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
       |> assign(:srql, %{enabled: false, page_path: "/cameras/#{camera_source_id}"})
       |> assign(:camera_tile, nil)
       |> assign(:camera_relay_subscriptions, MapSet.new())
+      |> assign(:can_view_recordings?, false)
 
     socket =
       if connected?(socket) do
-        open_camera_source(socket, camera_source_id)
+        CameraAccessRecheck.schedule()
+
+        socket
+        |> assign(
+          :can_view_recordings?,
+          CameraAccess.can_view_recordings?(socket.assigns.current_scope, camera_source_id)
+        )
+        |> open_camera_source(camera_source_id)
       else
         socket
       end
@@ -50,7 +60,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
             </div>
           </div>
           <.link
-            :if={can_view_recordings?(@current_scope)}
+            :if={@can_view_recordings?}
             navigate={~p"/cameras/#{@camera_source_id}/recordings"}
             class="sr-ops-button"
           >Recordings</.link>
@@ -75,7 +85,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
             retired={@camera_tile.retired}
             timezone={(@current_scope.user && @current_scope.user.timezone) || "Etc/UTC"}
             recordings_path={
-              if(can_view_recordings?(@current_scope),
+              if(@can_view_recordings?,
                 do: ~p"/cameras/#{@camera_source_id}/recordings?mode=timeline"
               )
             }
@@ -110,6 +120,23 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
 
   def handle_info({:camera_relay_state, _payload}, socket), do: {:noreply, socket}
 
+  def handle_info(:recheck_camera_access, socket) do
+    CameraAccessRecheck.schedule()
+    %{current_scope: scope, camera_source_id: camera_source_id} = socket.assigns
+
+    case CameraAccessRecheck.check(scope, [camera_source_id]) do
+      {:ok, %{viewable: viewable, recordings: recordings}} ->
+        socket = assign(socket, :can_view_recordings?, MapSet.member?(recordings, camera_source_id))
+
+        if MapSet.member?(viewable, camera_source_id),
+          do: {:noreply, socket},
+          else: {:noreply, assign(socket, :camera_tile, CameraMultiview.unreadable_tile())}
+
+      :error ->
+        {:noreply, socket}
+    end
+  end
+
   # Player channels consume these events from the shared relay topic.
   def handle_info({:camera_relay_webrtc_candidate, _payload}, socket), do: {:noreply, socket}
   def handle_info({:camera_relay_webrtc_closed, _payload}, socket), do: {:noreply, socket}
@@ -142,7 +169,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
   # Opening the relay session runs in a task, as on the multiview, so the page
   # renders before the session is requested from the agent.
   defp open_camera_source(socket, camera_source_id) do
-    if RBAC.can?(socket.assigns.current_scope, "devices.cameras.view") do
+    if CameraAccess.can_view?(socket.assigns.current_scope) do
       scope = socket.assigns.current_scope
 
       socket
@@ -167,7 +194,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
     tile = socket.assigns.camera_tile
 
     if CameraMultiview.session_id(tile) == relay_session_id do
-      refreshed = CameraMultiview.refresh_tile_session(socket.assigns.current_scope, tile)
+      refreshed =
+        CameraMultiview.refresh_tile_session(socket.assigns.current_scope, tile) ||
+          CameraMultiview.unreadable_tile()
 
       if rearm? or CameraMultiview.session_id(refreshed) != relay_session_id,
         do: schedule_camera_refresh(refreshed)
@@ -197,10 +226,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
       _ ->
         :ok
     end
-  end
-
-  defp can_view_recordings?(scope) do
-    RBAC.can?(scope, "devices.view") and RBAC.can?(scope, "devices.cameras.recordings.view")
   end
 
   defp can_view_recording_settings?(scope) do

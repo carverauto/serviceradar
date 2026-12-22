@@ -10,15 +10,15 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearch do
   """
 
   alias Ash.Error.Forbidden
+  alias ServiceRadar.Camera.Access
   alias ServiceRadar.Camera.RecordingAccessAudit
   alias ServiceRadar.Camera.Source
   alias ServiceRadar.Camera.Thumbnail
-  alias ServiceRadar.Identity.RBAC, as: CoreRBAC
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNG.Vantage.Client, as: VantageClient
+  alias ServiceRadarWebNGWeb.CameraAccess
 
-  @search_permissions ["devices.view", "devices.cameras.recordings.view"]
   @allowed_object_classes ~w(person vehicle bicycle animal package)
   @color_pattern ~r/\A[a-z]{1,32}\z/
   @max_query_chars 256
@@ -28,26 +28,23 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearch do
   @max_window_us 31 * 86_400 * 1_000_000
   @max_window_overlay_frames 500
 
-  @spec search_permissions() :: [String.t()]
-  def search_permissions, do: @search_permissions
-
   @spec allowed_object_classes() :: [String.t()]
   def allowed_object_classes, do: @allowed_object_classes
 
-  @doc """
-  Pure in-memory permission check safe for disconnected `mount/3` (zero DB queries).
-  """
+  @doc "Whether to offer search: the caller may view some camera's recordings."
   @spec can_search?(Scope.t() | map() | nil) :: boolean()
-  def can_search?(%Scope{user: user, permissions: %MapSet{} = permissions}) when not is_nil(user) do
-    CoreRBAC.Catalog.holds?(permissions, "devices.view") and
-      CoreRBAC.Catalog.holds?(permissions, "devices.cameras.recordings.view")
-  end
+  def can_search?(scope), do: CameraAccess.can_view_recordings?(scope)
 
-  def can_search?(_), do: false
+  @doc """
+  `can_search?/1` for a page's first render, which must not query the database:
+  true only when the permissions already in the scope cover every camera.
+  """
+  @spec can_search_fleet?(Scope.t() | map() | nil) :: boolean()
+  def can_search_fleet?(scope), do: RBAC.can?(scope, Access.recordings_permission())
 
   @spec authorize(Scope.t() | nil) :: {:ok, Scope.t()} | {:error, :unauthorized | :forbidden}
   def authorize(%Scope{user: user} = scope) when not is_nil(user) do
-    case RBAC.authorize_current(scope, @search_permissions) do
+    case CameraAccess.authorize_recordings(scope) do
       {:ok, refreshed_scope} -> {:ok, refreshed_scope}
       {:error, _reason} -> {:error, :forbidden}
     end
@@ -256,9 +253,10 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearch do
       cond do
         is_function(source_reader, 1) -> source_reader.(scope)
         is_function(source_reader, 0) -> source_reader.()
-        # Plain :read, not :viewable: a removed camera's retained footage stays
-        # searchable until retention removes it, and its hits say it was removed.
-        true -> Ash.read(Source, action: :read, scope: scope)
+        # `:recorded` is limited to the cameras whose recordings the caller may
+        # view. It includes removed cameras: their retained footage stays
+        # searchable until retention removes it, and its hits say so.
+        true -> Ash.read(Source, action: :recorded, scope: scope)
       end
 
     with {:ok, rows} <- raw_result do

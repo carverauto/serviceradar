@@ -39,8 +39,18 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
     end)
 
     relay_id = Ecto.UUID.generate()
-    tile = %{label: "Camera", session: %RelaySession{id: relay_id, status: :opening}}
-    other = %{label: "Other camera", session: %RelaySession{id: Ecto.UUID.generate(), status: :opening}}
+
+    tile = %{
+      camera_source_id: Ecto.UUID.generate(),
+      label: "Camera",
+      session: %RelaySession{id: relay_id, status: :opening}
+    }
+
+    other = %{
+      camera_source_id: Ecto.UUID.generate(),
+      label: "Other camera",
+      session: %RelaySession{id: Ecto.UUID.generate(), status: :opening}
+    }
 
     %{relay_id: relay_id, tile: tile, other: other}
   end
@@ -58,7 +68,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
 
   test "the multiview refreshes only the broadcasting tile when relay state changes",
        %{relay_id: relay_id, tile: tile, other: other} do
-    socket = socket(%{camera_tiles: [tile, other]})
+    socket = socket(%{camera_tiles: [tile, other], layout_count: 2})
 
     assert {:noreply, socket} =
              CameraIndex.handle_info({:camera_relay_state, %{relay_session_id: relay_id}}, socket)
@@ -66,6 +76,72 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
     assert_received {:relay_session_fetched, ^relay_id}
     refute_received {:relay_session_fetched, _}
     assert [%{session: %RelaySession{status: :active}}, ^other] = socket.assigns.camera_tiles
+  end
+
+  test "a tile whose session is no longer readable empties its slot; a failed read keeps it",
+       %{relay_id: relay_id, tile: tile, other: other} do
+    socket = socket(%{camera_tiles: [tile, other], layout_count: 2})
+
+    Application.put_env(:serviceradar_web_ng, :camera_relay_session_fetcher, fn _id, _opts ->
+      {:error, :timeout}
+    end)
+
+    assert {:noreply, kept} = CameraIndex.handle_info({:camera_relay_state, %{relay_session_id: relay_id}}, socket)
+    assert [%{label: "Camera", session: %RelaySession{id: ^relay_id}}, ^other] = kept.assigns.camera_tiles
+
+    for unreadable <- [{:ok, nil}, {:error, Ash.Error.Forbidden.exception([])}] do
+      Application.put_env(:serviceradar_web_ng, :camera_relay_session_fetcher, fn _id, _opts -> unreadable end)
+
+      assert {:noreply, dropped} =
+               CameraIndex.handle_info({:camera_relay_state, %{relay_session_id: relay_id}}, socket)
+
+      assert [%{session: nil, error: "No relay-capable camera selected"} = emptied, ^other] =
+               dropped.assigns.camera_tiles
+
+      refute Map.has_key?(emptied, :camera_source_id)
+
+      assert {:noreply, dashboard} =
+               DashboardIndex.handle_info(
+                 {:camera_relay_state, %{relay_session_id: relay_id}},
+                 socket(%{camera_preview_tiles: [tile, other]})
+               )
+
+      assert dashboard.assigns.camera_preview_tiles == [other]
+
+      detail_socket = socket(%{camera_tile: tile})
+
+      assert {:noreply, detail} =
+               CameraShow.handle_info({:camera_relay_state, %{relay_session_id: relay_id}}, detail_socket)
+
+      assert detail.assigns.camera_tile == CameraMultiview.unreadable_tile()
+    end
+  end
+
+  test "a layout's recording lookup updates the links of its cameras only, and a superseded one is ignored",
+       %{tile: tile, other: other} do
+    request = make_ref()
+    kept_id = Ecto.UUID.generate()
+
+    socket =
+      socket(%{
+        camera_tiles: [tile, other],
+        recording_access_request: request,
+        recording_camera_ids: MapSet.new([kept_id, other.camera_source_id])
+      })
+
+    ids = [tile.camera_source_id, other.camera_source_id]
+    allowed = MapSet.new([tile.camera_source_id])
+
+    assert {:noreply, updated} =
+             CameraIndex.handle_async(:camera_recording_access, {:ok, {request, ids, allowed}}, socket)
+
+    assert updated.assigns.recording_camera_ids == MapSet.new([kept_id, tile.camera_source_id])
+
+    assert {:noreply, ^socket} =
+             CameraIndex.handle_async(:camera_recording_access, {:ok, {make_ref(), ids, allowed}}, socket)
+
+    assert {:noreply, ^socket} =
+             CameraIndex.handle_async(:camera_recording_access, {:exit, :timeout}, socket)
   end
 
   test "dashboard previews refresh only the broadcasting tile when relay state changes",

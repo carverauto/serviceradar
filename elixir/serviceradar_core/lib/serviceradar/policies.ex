@@ -211,6 +211,24 @@ defmodule ServiceRadar.Policies do
     end
   end
 
+  @doc """
+  Authorize when the actor may use the record's camera under `permission`: held
+  fleet-wide, or granted on a device group the camera's device belongs to (see
+  `ServiceRadar.Camera.Access`, which owns the rule).
+
+  `path` leads from the record to its camera source; `[]` on the source itself.
+
+      policy action_type(:read) do
+        authorize_if camera_access("devices.cameras.view")
+      end
+  """
+  defmacro camera_access(permission, path \\ [:camera_source]) do
+    quote do
+      {ServiceRadar.Policies.Checks.CameraAccess,
+       permission: unquote(permission), path: unquote(path)}
+    end
+  end
+
   # ===========================================================================
   # Partition-Aware Policies
   # ===========================================================================

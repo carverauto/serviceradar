@@ -93,8 +93,12 @@ On `/cameras`, choose **Remove camera** on an open tile to remove the
 camera from live views while keeping its device in inventory. To see when
 and why a camera was removed or to select **Restore**, open **Settings >
 Recording & Storage** and choose **Removed cameras and their recordings**
-(`/cameras/removed`). Viewing the list requires `devices.view`. Removing
-or restoring a camera requires `devices.delete`.
+(`/cameras/removed`). The list includes cameras covered by your
+[live](./rbac-and-roles.md#live-camera-video) or
+[playback](./rbac-and-roles.md#recording-metadata-and-footage) access.
+Only cameras with playback access show a recordings link. Removing or
+restoring a camera requires `devices.delete`, and **Restore** appears only
+for cameras you have live access to.
 If the device is still deleted, restore it first. The **Still reported by
 vendor** badge means the vendor reported the camera again after removal
 and the camera remains removed.
@@ -153,6 +157,12 @@ With the commercial **ServiceRadar Vantage** addon enabled, operators can search
 hours or days of recorded footage using plain natural language -- without
 manually scrubbing timelines or uploading video to a third-party cloud.
 
+On **Cameras**, the search box appears immediately with fleet-wide
+[playback access](./rbac-and-roles.md#recording-metadata-and-footage).
+If your playback access comes from device group grants, the box appears
+once the page connects. Each search checks which cameras you can play back
+before sending the query to Vantage.
+
 Example operator queries:
 
 - `"person walking a dog"`
@@ -175,14 +185,10 @@ your network boundary.
 
 ## Governance, Legal Holds, and RBAC
 
-Video access and evidence preservation are enforced consistently across the web
-console, timeline playback, and APIs:
-
-| Permission | Scope |
-| --- | --- |
-| `devices.cameras.view` | View camera inventory status and watch live camera streams. |
-| `devices.cameras.recordings.view` | Browse recorded timelines, search clips, and play historical footage. |
-| `devices.cameras.recordings.hold` | Place and release immutable legal holds on recorded intervals. |
+Use [device group grants](./rbac-and-roles.md#managing-device-groups-and-grants)
+to scope live video and recorded playback independently. See
+[Recording holds](./rbac-and-roles.md#recording-holds) for the additional
+permissions needed to preserve footage.
 
 - **Immutable Legal Holds (`RecordingHold`):** Pin matching camera time ranges
   across both local NVR storage and S3 archives. Held footage is protected from
@@ -191,9 +197,6 @@ console, timeline playback, and APIs:
 - **Complete Access Audit Trail (`RecordingAccessAudit`):** Every historical
   playback request is recorded with operator identity, camera, and timestamp
   metadata to support compliance and chain-of-custody reviews.
-
-See [Roles & Permissions](./rbac-and-roles.md) for configuring custom RBAC roles
-and camera scopes.
 
 ## Deployment and Extensibility
 

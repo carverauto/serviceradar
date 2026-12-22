@@ -125,9 +125,11 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
     handler_id = "camera-timeline-disconnected-#{System.unique_integer([:positive])}"
     test_pid = self()
 
+    event = Repo.config() |> Keyword.fetch!(:telemetry_prefix) |> Kernel.++([:query])
+
     :telemetry.attach(
       handler_id,
-      [:serviceradar, :repo, :query],
+      event,
       fn _event, _measurements, metadata, _cfg ->
         query = Map.get(metadata, :query, "")
 
@@ -148,6 +150,10 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
     html = html_response(resp, 200)
     assert html =~ "camera-recordings-loading"
     refute_received {:unexpected_camera_query, _}
+
+    sql = "SELECT 1 FROM platform.camera_sources WHERE id = $1"
+    Repo.query!(sql, [Ecto.UUID.dump!(source.id)])
+    assert_received {:unexpected_camera_query, ^sql}
   end
 
   test "opens timeline automatically when timeline data exists, renders all coverage copy states, time basis, reanchors, and advances adjacent playback windows",

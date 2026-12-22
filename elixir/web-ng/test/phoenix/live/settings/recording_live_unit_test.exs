@@ -2228,6 +2228,10 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       source_id = "00000000-0000-4000-8000-000000000051"
 
       unpermitted = scope_with_permissions(["devices.view", "devices.cameras.view"])
+      # This user holds no device group grants, so no grant lookup reaches the database.
+      if !Process.whereis(Cache), do: start_supervised!(Cache)
+      Cache.put(unpermitted.user.id, %AuthorizationContext{})
+      on_exit(fn -> Cache.invalidate(unpermitted.user.id) end)
 
       {:ok, unpermitted_socket} =
         CameraShowLive.mount(%{"camera_source_id" => source_id}, %{}, base_socket(unpermitted))

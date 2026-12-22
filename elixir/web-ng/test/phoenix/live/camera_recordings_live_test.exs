@@ -10,7 +10,7 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsLiveTest do
   alias ServiceRadar.Test.CameraRelayFixtures, as: Fixtures
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AshTestHelpers
-  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.DeviceLive.CameraComponents
 
   @moduletag :web_ng_shared_fixture_db
@@ -47,8 +47,9 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsLiveTest do
     navigation =
       (&CameraComponents.camera_streams_section/1)
       |> render_component(
-        camera_sources: [%{source | stream_profiles: []}],
-        can_view_recordings: RBAC.can?(scope, "devices.view") && RBAC.can?(scope, "devices.cameras.recordings.view")
+        camera_sources: [
+          Map.put(%{source | stream_profiles: []}, :recordings?, CameraAccess.can_view_recordings?(scope, source.id))
+        ]
       )
       |> LazyHTML.from_fragment()
 
@@ -96,12 +97,12 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsLiveTest do
     assert has_element?(view, "#camera-recordings-error", "permission")
   end
 
-  test "live permission or recording permission alone cannot mount an archive", %{
+  test "live permission or inventory access alone cannot mount an archive", %{
     conn: conn,
     source: source,
     actor: actor
   } do
-    for permissions <- [["devices.view", "devices.cameras.view"], ["devices.cameras.recordings.view"]] do
+    for permissions <- [["devices.view", "devices.cameras.view"], ["devices.view"]] do
       {user, _profile} = user_with_permissions(permissions, actor)
       {:ok, view, _html} = live(log_in_user(conn, user), ~p"/cameras/#{source.id}/recordings")
       assert has_element?(view, "#camera-recordings-error", "permission")

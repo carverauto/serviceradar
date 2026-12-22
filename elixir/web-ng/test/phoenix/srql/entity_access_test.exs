@@ -15,6 +15,19 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
   # ServiceRadar.Inventory.InterfaceSettings context, not the Rust SRQL engine.
   @non_rust_srql_entities MapSet.new(["interface_settings"])
 
+  test "the compiled in:cameras query carries the caller's camera scope" do
+    group_id = "00000000-0000-4000-8000-000000000001"
+    translate = &Native.translate("in:cameras", 5, nil, nil, nil, nil, %{"camera_scope" => &1})
+
+    assert {:ok, json} = translate.({:device_groups, [group_id]})
+    assert %{"sql" => sql, "params" => [%{"v" => [^group_id]} | _]} = Jason.decode!(json)
+    assert sql =~ "device_group_memberships"
+
+    assert {:ok, json} = translate.(:all)
+    refute Jason.decode!(json)["sql"] =~ "device_group_memberships"
+    assert {:error, "forbidden: " <> _} = translate.(nil)
+  end
+
   test "fleet aliases require their own permissions and use the canonical builder catalog" do
     devices = %Scope{permissions: MapSet.new(["devices.view"])}
     plugins = %Scope{permissions: MapSet.new(["plugins.view"])}
@@ -273,8 +286,14 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
 
     # Camera inventory is gated like the /cameras page; an unmapped alias would
     # pass through to the SRQL compiler ungated.
+    fleet_viewer = %Scope{permissions: MapSet.new(["devices.cameras.view"])}
+
     for alias <- ~w(camera_sources camera_source cameras camera) do
-      assert {:ok, "devices.view"} = EntityAccess.permission_for_entity(alias)
+      assert {:ok, "devices.cameras.view"} = EntityAccess.permission_for_entity(alias)
+      assert EntityAccess.camera_scope("in:#{alias}", fleet_viewer) == :all
+      # No caller, no scope: SRQL refuses the query rather than running it unscoped.
+      assert EntityAccess.camera_scope("in:#{alias}", nil) == nil
+      assert {:error, "forbidden: " <> _} = Native.translate("in:#{alias}", 5, nil, nil, nil)
     end
 
     for alias <- ~w(websites website web_properties web_property) do

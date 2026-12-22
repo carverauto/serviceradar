@@ -7,8 +7,9 @@ defmodule ServiceRadar.Camera.RecordingHolds do
   `RecordingCatalogEntry` rows (`SELECT ... FOR UPDATE` in deterministic primary-key
   order) inside a single CNPG transaction:
 
-  - **`place_hold/2`**: authorizes `devices.cameras.recordings.hold` and camera
-    `Source` scope, locks covered catalog entries intersecting `[start_us, end_us)`,
+  - **`place_hold/2`**: checks `devices.cameras.recordings.hold` and the
+    camera's catalog access (`ServiceRadar.Camera.Access.recordings_allowed?/2`),
+    locks covered catalog entries intersecting `[start_us, end_us)`,
     classifies blocks that already had a committed deletion intent with no
     surviving pinnable copy into `unavailable_blocks` (`"unavailable, deletion in progress"`),
     and commits the `:accepted` `RecordingHold` (audited via `AshPaperTrail`).
@@ -32,7 +33,7 @@ defmodule ServiceRadar.Camera.RecordingHolds do
     `local_state == :present`) + returning affected holds when a held archive copy
     becomes `:missing`.
   - **`release_hold/3`**: explicit audited hold release under
-    `devices.cameras.recordings.hold` and `Source` scope.
+    `devices.cameras.recordings.hold` and access to the camera's recordings.
   """
 
   import Ash.Expr
@@ -40,6 +41,7 @@ defmodule ServiceRadar.Camera.RecordingHolds do
   alias Ash.Error.Changes.InvalidArgument
   alias Ash.Error.Forbidden
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Camera.Access
   alias ServiceRadar.Camera.ArchiveBinding
   alias ServiceRadar.Camera.NVRArchiveReceipt
   alias ServiceRadar.Camera.RecordingAccessAudit
@@ -89,7 +91,7 @@ defmodule ServiceRadar.Camera.RecordingHolds do
 
   @doc """
   Places and accepts a `RecordingHold` over `[start_us, end_us)` after authorizing
-  `devices.cameras.recordings.hold` and camera `Source` scope, locking covered
+  `devices.cameras.recordings.hold` and access to the camera's recordings, locking covered
   `RecordingCatalogEntry` rows `FOR UPDATE` in `id` order so concurrent deletion
   intents serialize cleanly (`C.2`, `C4`).
   """
@@ -107,7 +109,7 @@ defmodule ServiceRadar.Camera.RecordingHolds do
          {:ok, start_us, end_us} <- parse_hold_window(params),
          {:ok, kind} <- parse_hold_kind(fetch_val(params, :kind)),
          {:ok, reason} <- parse_required_reason(fetch_val(params, :reason)),
-         :ok <- authorize_camera_source_scope(camera_source_id, stream_profile_id, actor, opts) do
+         :ok <- authorize_camera_recordings(camera_source_id, stream_profile_id, actor) do
       write_opts = hold_write_opts(actor, opts)
 
       transact([RecordingCatalogEntry, RecordingHold, RecordingAccessAudit], fn ->
@@ -151,7 +153,8 @@ defmodule ServiceRadar.Camera.RecordingHolds do
 
   @doc """
   Explicitly releases an `:accepted` `RecordingHold` with PaperTrail actor audit
-  after authorizing `devices.cameras.recordings.hold` and camera `Source` scope.
+  after authorizing `devices.cameras.recordings.hold` and access to the camera's
+  recordings.
   """
   @spec release_hold(String.t(), map() | keyword(), keyword()) ::
           {:ok, RecordingHold.t()} | {:error, term()}
@@ -169,7 +172,7 @@ defmodule ServiceRadar.Camera.RecordingHolds do
 
       transact([RecordingHold, RecordingAccessAudit], fn ->
         with {:ok, hold} <- lock_hold(hold_uuid),
-             :ok <- authorize_camera_source_scope(hold.camera_source_id, nil, actor, opts),
+             :ok <- authorize_hold_camera(hold, actor),
              :ok <- ensure_hold_accepted(hold),
              {:ok, released} <-
                hold
@@ -197,16 +200,15 @@ defmodule ServiceRadar.Camera.RecordingHolds do
 
   @doc """
   Lists `RecordingHold` rows for `camera_source_id` (newest first) after
-  authorizing recording read/hold access and camera `Source` scope.
+  authorizing access to the camera's recordings.
   """
   @spec list_holds(String.t(), keyword()) :: {:ok, [RecordingHold.t()]} | {:error, term()}
   def list_holds(camera_source_id, opts \\ [])
       when is_binary(camera_source_id) and is_list(opts) do
     actor = resolve_actor(opts)
 
-    with :ok <- authorize_hold_read(actor),
-         {:ok, camera_uuid} <- cast_required_uuid(camera_source_id, :camera_source_id),
-         :ok <- authorize_camera_source_scope(camera_uuid, nil, actor, opts) do
+    with {:ok, camera_uuid} <- cast_required_uuid(camera_source_id, :camera_source_id),
+         :ok <- authorize_camera_recordings(camera_uuid, nil, actor) do
       RecordingHold
       |> Ash.Query.for_read(:for_camera, %{camera_source_id: camera_uuid}, actor: @system_actor)
       |> Ash.read(actor: @system_actor)
@@ -640,8 +642,7 @@ defmodule ServiceRadar.Camera.RecordingHolds do
             actor_id,
             note,
             params,
-            now,
-            opts
+            now
           )
         end
       )
@@ -1269,6 +1270,8 @@ defmodule ServiceRadar.Camera.RecordingHolds do
     end
   end
 
+  # Fleet-wide only: the entries may belong to any camera, and the callers are
+  # the recording settings pages.
   defp authorize_hold_read(actor) do
     permitted? =
       match?(%{role: :system}, actor) or
@@ -1449,11 +1452,11 @@ defmodule ServiceRadar.Camera.RecordingHolds do
     {:error, {:quarantine_not_exportable, state}}
   end
 
-  defp execute_accept_missing_archive_loss(entry_uuid, actor, actor_id, note, params, now, opts) do
+  defp execute_accept_missing_archive_loss(entry_uuid, actor, actor_id, note, params, now) do
     with {:ok, entry} <- lock_catalog_entry(entry_uuid),
          :ok <- ensure_archive_is_missing(entry),
          covering = load_covering_holds_for_entry(entry),
-         :ok <- verify_hold_authority_for_missing_loss(covering, entry, actor, opts),
+         :ok <- verify_hold_authority_for_missing_loss(covering, entry, actor),
          {:ok, operation} <-
            record_completed_operator_operation(
              :archive_loss_acceptance,
@@ -1489,9 +1492,9 @@ defmodule ServiceRadar.Camera.RecordingHolds do
     {:error, {:archive_not_missing, state}}
   end
 
-  defp verify_hold_authority_for_missing_loss([], _entry, _actor, _opts), do: :ok
+  defp verify_hold_authority_for_missing_loss([], _entry, _actor), do: :ok
 
-  defp verify_hold_authority_for_missing_loss(_covering, entry, actor, opts) do
+  defp verify_hold_authority_for_missing_loss(_covering, entry, actor) do
     has_hold_perm? =
       match?(%{role: :system}, actor) or
         ActorHasPermission.match?(actor, [permission: "devices.cameras.recordings.hold"], %{})
@@ -1500,7 +1503,7 @@ defmodule ServiceRadar.Camera.RecordingHolds do
       if is_nil(entry.camera_source_id) do
         :ok
       else
-        authorize_camera_source_scope(entry.camera_source_id, nil, actor, opts)
+        authorize_camera_recordings(entry.camera_source_id, nil, actor)
       end
     else
       {:error, Forbidden.exception([])}
@@ -1667,17 +1670,30 @@ defmodule ServiceRadar.Camera.RecordingHolds do
     end
   end
 
-  defp authorize_camera_source_scope(camera_source_id, stream_profile_id, actor, opts) do
-    read_opts =
-      case Keyword.get(opts, :scope) do
-        nil -> [actor: actor, not_found_error?: false]
-        scope -> [scope: scope, not_found_error?: false]
-      end
-
-    with {:ok, source} <- Source.get_by_id(camera_source_id, read_opts),
+  # The caller must be allowed this camera's recordings
+  # (`ServiceRadar.Camera.Access`). Retired cameras count: holds protect their
+  # retained footage too.
+  defp authorize_camera_recordings(camera_source_id, stream_profile_id, actor) do
+    with :ok <- authorize_recordings(actor, camera_source_id),
+         {:ok, source} <-
+           Source.get_by_id(camera_source_id, actor: @system_actor, not_found_error?: false),
          :ok <- if(is_nil(source), do: {:error, :camera_source_not_found}, else: :ok) do
       verify_optional_profile(camera_source_id, stream_profile_id)
     end
+  end
+
+  # A hold on a camera outside the caller's access looks like no hold at all.
+  defp authorize_hold_camera(hold, actor) do
+    case authorize_camera_recordings(hold.camera_source_id, nil, actor) do
+      {:error, %Forbidden{}} -> {:error, :hold_not_found}
+      result -> result
+    end
+  end
+
+  defp authorize_recordings(actor, camera_source_id) do
+    if Access.recordings_allowed?(actor, camera_source_id),
+      do: :ok,
+      else: {:error, Forbidden.exception([])}
   end
 
   defp verify_optional_profile(_camera_source_id, nil), do: :ok

@@ -5,6 +5,8 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearchUnitTest do
   import Plug.Conn
   import Plug.Test
 
+  alias ServiceRadar.Identity.RBAC.AuthorizationContext
+  alias ServiceRadar.Identity.RBAC.Cache
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.CameraRecordingSettings
   alias ServiceRadarWebNGWeb.Api.CameraSemanticSearchController
@@ -34,13 +36,17 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearchUnitTest do
   end
 
   describe "CameraSemanticSearch validation and RBAC" do
-    test "can_search?/1 requires both devices.view and devices.cameras.recordings.view" do
-      full_scope = synthetic_scope(["devices.view", "devices.cameras.recordings.view"])
+    test "can_search?/1 requires devices.cameras.recordings.view" do
+      full_scope = synthetic_scope(["devices.cameras.recordings.view"])
       live_only_scope = synthetic_scope(["devices.view", "devices.cameras.view"])
 
       assert CameraSemanticSearch.can_search?(full_scope)
       refute CameraSemanticSearch.can_search?(live_only_scope)
       refute CameraSemanticSearch.can_search?(nil)
+
+      assert CameraSemanticSearch.can_search_fleet?(full_scope)
+      refute CameraSemanticSearch.can_search_fleet?(live_only_scope)
+      refute CameraSemanticSearch.can_search_fleet?(nil)
     end
 
     test "validate_params/1 enforces query length, limit, object_class, color, and time window bounds" do
@@ -411,10 +417,17 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearchUnitTest do
     end
   end
 
+  # Each scope is its own user, whose cached authorization context holds what the
+  # scope carries, so no permission lookup reaches the database.
   defp synthetic_scope(perms) do
+    user_id = Ecto.UUID.generate()
+    if !Process.whereis(Cache), do: start_supervised!(Cache)
+    Cache.put(user_id, %AuthorizationContext{permissions: MapSet.new(perms)})
+    on_exit(fn -> Cache.invalidate(user_id) end)
+
     %Scope{
       user: %{
-        id: "00000000-0000-4000-8000-000000000799",
+        id: user_id,
         email: "synthetic-operator@example.com",
         timezone: "Etc/UTC"
       },

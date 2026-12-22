@@ -86,9 +86,11 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearchLiveDBTest do
     handler_id = "camera-semantic-disc-#{System.unique_integer([:positive])}"
     test_pid = self()
 
+    event = Repo.config() |> Keyword.fetch!(:telemetry_prefix) |> Kernel.++([:query])
+
     :telemetry.attach(
       handler_id,
-      [:serviceradar, :repo, :query],
+      event,
       fn _event, _measurements, metadata, _cfg ->
         query = Map.get(metadata, :query, "")
 
@@ -114,6 +116,10 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearchLiveDBTest do
 
     assert html_response(tl_resp, 200) =~ "camera-recordings-loading"
     refute_received {:unexpected_camera_query, _}
+
+    sql = "SELECT 1 FROM platform.camera_sources WHERE id = $1"
+    Repo.query!(sql, [Ecto.UUID.dump!(source.id)])
+    assert_received {:unexpected_camera_query, ^sql}
   end
 
   test "fleet search on /cameras renders result cards and embedder-unavailable banner, and deep-links into timeline with seek offset, hit markers, and bbox overlay",

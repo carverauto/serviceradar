@@ -66,14 +66,14 @@ defmodule ServiceRadarWebNG.SRQL do
     direction = normalize_direction(Map.get(opts, :direction))
     scope = Map.get(opts, :scope)
 
-    with {:ok, permitted_signals} <- EntityAccess.authorize_signals(query, scope),
+    with {:ok, access} <- read_access(query, scope),
          {:ok, mode} <- resolve_backend_mode(query),
-         {:ok, translation} <- translate(query, limit, cursor, direction, mode, permitted_signals),
+         {:ok, translation} <- translate(query, limit, cursor, direction, mode, access),
          {:ok, translation, mode} <-
            RollupFreshness.settle(
              translation,
              mode,
-             &translate(query, limit, cursor, direction, &1, permitted_signals)
+             &translate(query, limit, cursor, direction, &1, access)
            ),
          {:ok, result, translation} <- raw_result(Map.put(translation, "_scope", scope), mode),
          {:ok, pagination} <- build_pagination(translation, result),
@@ -115,11 +115,11 @@ defmodule ServiceRadarWebNG.SRQL do
     deadline = statement_deadline || System.monotonic_time(:millisecond) + srql_query_timeout_ms()
 
     result =
-      case EntityAccess.authorize_signals(query, scope) do
+      case read_access(query, scope) do
         {:error, :forbidden} = denied ->
           denied
 
-        {:ok, permitted_signals} ->
+        {:ok, access} ->
           cond do
             entity == "dashboards" and Readers.query_key?(query, "context") ->
               {:error, "context:resource requires a logs, events or alerts row query"}
@@ -133,12 +133,12 @@ defmodule ServiceRadarWebNG.SRQL do
             true ->
               with {:ok, mode} <- resolve_backend_mode(query),
                    {:ok, translation} <-
-                     translate(query, limit, cursor, direction, mode, permitted_signals),
+                     translate(query, limit, cursor, direction, mode, access),
                    {:ok, translation, mode} <-
                      RollupFreshness.settle(
                        translation,
                        mode,
-                       &translate(query, limit, cursor, direction, &1, permitted_signals)
+                       &translate(query, limit, cursor, direction, &1, access)
                      ) do
                 translation
                 |> Map.put("_deadline", deadline)
@@ -261,13 +261,23 @@ defmodule ServiceRadarWebNG.SRQL do
   # it, because SRQL fails a signal-scoped entity closed when the set is nil.
   # StarRocks trace summary queries also pass the summary writer's horizon and
   # the warehouse's trace layout, which select and bound their `day` partition.
-  defp translate(query, limit, cursor, direction, mode, permitted_signals) do
+  # `camera_scope` limits `in:cameras` to the caller's cameras and fails closed
+  # the same way.
+  defp translate(query, limit, cursor, direction, mode, {permitted_signals, camera_scope}) do
     query
-    |> Native.translate(limit, cursor, direction, mode, permitted_signals, translate_options(query, mode))
+    |> Native.translate(limit, cursor, direction, mode, permitted_signals, translate_options(query, mode, camera_scope))
     |> decode_translation()
   end
 
-  defp translate_options(query, mode) do
+  defp read_access(query, scope) do
+    with {:ok, permitted_signals} <- EntityAccess.authorize_signals(query, scope) do
+      {:ok, {permitted_signals, EntityAccess.camera_scope(query, scope)}}
+    end
+  end
+
+  defp translate_options(_query, _mode, camera_scope) when camera_scope != nil, do: %{"camera_scope" => camera_scope}
+
+  defp translate_options(query, mode, nil) do
     if mode in ["starrocks", "starrocks_raw"] and Readers.trace_summary_query?(query),
       do: TraceSummaries.srql_options()
   end

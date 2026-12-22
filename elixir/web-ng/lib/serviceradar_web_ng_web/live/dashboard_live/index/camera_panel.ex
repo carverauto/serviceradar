@@ -16,11 +16,12 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.CameraPanel do
     assigns = Map.merge(assigns, dashboard)
 
     assigns =
-      Map.put(
-        assigns,
+      assigns
+      |> Map.put(
         :camera_stream_health,
         camera_stream_health(assigns.camera_summary, assigns[:camera_preview_tiles])
       )
+      |> Map.put(:camera_recording_ids, assigns[:camera_recording_ids] || MapSet.new())
 
     ~H"""
     <Common.panel
@@ -77,7 +78,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.CameraPanel do
         <div class="sr-ops-camera-wall">
           <.link
             :for={tile <- @camera_preview_tiles}
-            href={~p"/cameras/#{tile.camera_source_id}/recordings?mode=live"}
+            href={camera_href(tile.camera_source_id, @camera_recording_ids)}
             class="sr-ops-camera-tile sr-ops-camera-tile-live"
             aria-label={"Open #{tile.label}"}
           >
@@ -105,7 +106,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.CameraPanel do
           </.link>
           <.link
             :for={tile <- camera_tiles(@camera_summary.tiles, @camera_preview_tiles)}
-            href={camera_tile_href(tile)}
+            href={camera_href(tile.id, @camera_recording_ids)}
             class="sr-ops-camera-tile"
             aria-label={"Open #{tile.label}"}
           >
@@ -211,8 +212,13 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.CameraPanel do
 
   defp camera_placeholder_tiles(_count), do: []
 
-  defp camera_tile_href(%{id: id}) when is_binary(id) and id != "", do: ~p"/cameras/#{id}/recordings?mode=live"
-  defp camera_tile_href(_tile), do: ~p"/cameras"
+  defp camera_href(id, recording_ids) when is_binary(id) and id != "" do
+    if MapSet.member?(recording_ids, id),
+      do: ~p"/cameras/#{id}/recordings?mode=live",
+      else: ~p"/cameras/#{id}"
+  end
+
+  defp camera_href(_id, _recording_ids), do: ~p"/cameras"
 
   defp camera_tile_id(%{camera_source_id: id}) when is_binary(id), do: id
   defp camera_tile_id(%{id: id}) when is_binary(id), do: id
