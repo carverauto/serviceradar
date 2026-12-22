@@ -261,8 +261,8 @@ defmodule ServiceRadar.SweepJobs.LeaseWindowCommitSerialDbTest do
   # Deletes the sweep-domain rows the test committed, children before parents.
   # Runs immediately before `delete_device_fixtures!/1` so the group (with its
   # cascading slots, assignments, executions and declared targets) goes before
-  # the device purge without holding the 10s `ACCESS EXCLUSIVE` device-cleanup
-  # lock across 4,000+ issuance FK checks. Evidence rows (keys, issuances,
+  # the device purge. This keeps issuance FK checks outside the purge's
+  # `ACCESS EXCLUSIVE` lock and statement timeout. Evidence rows (keys, issuances,
   # candidates) are content-addressed by target, not by group, but their key
   # embeds this run's agent uid in `trust_namespace`, so they are still exactly
   # identifiable. Keys precede issuances: `keys.selected_issuance_id`
