@@ -1,0 +1,183 @@
+import XCTest
+
+/// The simulator, used the way a person does: by what is on the screen.
+@MainActor final class Phone {
+    enum Look: String {
+        case light
+        case dark
+        case largestText = "largest-text"
+    }
+
+    let app = XCUIApplication()
+    private let look: Look
+    private static let patience: TimeInterval = 20
+
+    /// Starts the app without any installation, and the server without any session.
+    init(_ test: XCTestCase, _ look: Look = .light) throws {
+        self.look = look
+        test.continueAfterFailure = false
+        try StubServer.reset()
+        XCUIDevice.shared.appearance = look == .dark ? .dark : .light
+        if look == .largestText {
+            app.launchArguments = [
+                "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL",
+            ]
+        }
+        let name = test.name.filter { $0.isLetter || $0.isNumber }
+        test.addTeardownBlock { [self, unowned test] in
+            MainActor.assumeIsolated {
+                guard test.testRun?.hasSucceeded == false else { return }
+                screenshot("failed-\(name)")
+                save(Data(app.debugDescription.utf8), as: "failed-\(name).txt")
+            }
+        }
+        app.launch()
+        leaveInstallations()
+    }
+
+    /// The sessions of the test before are over, so the app shows the sign-in of an installation or
+    /// has none.
+    private func leaveInstallations() {
+        let connect = app.buttons["Connect"]
+        let installations = app.buttons["Installations"]
+        waitUntil("the app shows a first screen") { connect.exists || installations.exists }
+        guard installations.exists else { return }
+        installations.tap()
+        // The name of a row, and what the app says about it.
+        let row = app.buttons.matching(NSPredicate(format: "label MATCHES %@", "[^ ,]+:8443(, .+)?")).firstMatch
+        see(row)
+        while row.exists { removeInstallation(String(row.label.prefix { $0 != "," })) }
+        see(connect)
+    }
+
+    // MARK: Steps that many tests share
+
+    func connect(to address: String) {
+        write(address, in: app.textFields["Installation address"])
+        tap("Connect")
+    }
+
+    /// Goes through the browser. `inBrowser` runs while its page is open.
+    func signIn(inBrowser: () -> Void = {}) {
+        tap("Sign in")
+        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        see(system.buttons["Continue"]).tap()
+        let page = see(app.webViews.links["Allow"])
+        inBrowser()
+        page.tap()
+    }
+
+    func signInFromStart() {
+        connect(to: StubServer.address)
+        signIn()
+        see(text: "SITE01 overview")
+    }
+
+    func openTab(_ name: String) {
+        // On an iPad the tabs are not in a tab bar.
+        let bar = app.tabBars.firstMatch
+        see((bar.exists ? bar.buttons[name] : app.buttons[name]).firstMatch).tap()
+    }
+
+    func openAccountMenu(_ item: String) {
+        tap("Account")
+        tap(item)
+    }
+
+    /// In the list of installations.
+    func removeInstallation(_ name: String) {
+        see(text: name).swipeLeft()
+        tap("Remove")
+        // The question has a button with the same name.
+        see(text: "Remove this installation?")
+        app.buttons.matching(identifier: "Remove").allElementsBoundByIndex.last(where: \.isHittable)?.tap()
+        waitUntil("\(name) is gone") { !element(name).exists }
+    }
+
+    func goBack() { see(app.navigationBars.buttons.firstMatch).tap() }
+
+    // MARK: Looking and touching
+
+    @discardableResult
+    func see(_ element: XCUIElement) -> XCUIElement {
+        XCTAssertTrue(element.waitForExistence(timeout: Self.patience), "not on the screen: \(element)")
+        return element
+    }
+
+    @discardableResult
+    func see(text: String) -> XCUIElement { see(element(text)) }
+
+    /// A text, or a row that starts with it: a screen reader gets the texts of a row as one.
+    func element(_ text: String) -> XCUIElement {
+        app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label == %@ OR label BEGINSWITH %@", text, text + ", ")).firstMatch
+    }
+
+    @discardableResult
+    func see(textWith part: String) -> XCUIElement {
+        see(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch)
+    }
+
+    func tap(_ button: String) { see(app.buttons[button].firstMatch).tap() }
+
+    /// Replaces what the field holds.
+    func write(_ text: String, in field: XCUIElement) {
+        // At its end, where the text starts to be deleted.
+        see(field).coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        let old = field.value as? String ?? ""
+        let count = old == field.placeholderValue ? 0 : old.count
+        field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: count) + text)
+    }
+
+    /// Anything a screen reader says, such as the description of a chart.
+    func labelled(_ start: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch
+    }
+
+    /// Moves down until the element is on the screen.
+    @discardableResult
+    func scroll(to element: XCUIElement) -> XCUIElement {
+        for _ in 0..<40 {
+            if element.exists, element.isHittable { return element }
+            swipe(from: 0.7, to: 0.4)
+        }
+        XCTFail("not found by scrolling: \(element)")
+        return element
+    }
+
+    /// Without the speed at the end that would carry the list on.
+    func swipe(from start: CGFloat, to end: CGFloat) {
+        let window = app.windows.firstMatch
+        let finger = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: start))
+        finger.press(
+            forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: end)),
+            withVelocity: .default, thenHoldForDuration: 0.2)
+    }
+
+    func waitUntil(_ what: String, _ isTrue: () -> Bool) {
+        let end = Date.now + Self.patience
+        while !isTrue() {
+            if Date.now > end { return XCTFail("not in time: \(what)") }
+            RunLoop.current.run(until: .now + 0.2)
+        }
+    }
+
+    // MARK: Pictures
+
+    /// Saves what is on the screen. The names are the same on Android.
+    func screenshot(_ name: String) {
+        save(XCUIScreen.main.screenshot().pngRepresentation, as: "\(look.rawValue)-\(name).png")
+    }
+
+    /// A simulator writes to the disk of the Mac.
+    private func save(_ content: Data, as name: String) {
+        guard let outputs = ProcessInfo.processInfo.environment["TEST_UNDECLARED_OUTPUTS_DIR"] else {
+            return XCTFail("run this with Bazel")
+        }
+        do {
+            try content.write(to: URL(filePath: outputs).appending(path: name))
+        } catch {
+            XCTFail("\(name) was not saved: \(error)")
+        }
+    }
+}

@@ -1,0 +1,60 @@
+import XCTest
+
+/// Pictures of every screen for people to look at. That each screen works is up to the other tests.
+final class LooksTests: XCTestCase {
+    @MainActor func testLight() throws { try tour(.light) }
+
+    @MainActor func testDark() throws { try tour(.dark) }
+
+    @MainActor func testLargestText() throws { try tour(.largestText) }
+
+    @MainActor private func tour(_ look: Phone.Look) throws {
+        let phone = try Phone(self, look)
+        phone.see(phone.app.buttons["Connect"])
+        phone.screenshot("connect")
+        phone.connect(to: StubServer.deadAddress)
+        phone.see(textWith: "localhost:9 cannot be reached.")
+        phone.screenshot("connect-refused")
+
+        phone.connect(to: StubServer.address)
+        phone.see(text: "Sign in to localhost:8443")
+        phone.screenshot("sign-in")
+        phone.signIn { phone.screenshot("browser") }
+
+        phone.see(text: "42")
+        phone.screenshot("home-1")
+        let last = phone.element("Flows need StarRocks on this installation")
+        var page = 2
+        while !(last.exists && last.isHittable), page < 30 {
+            phone.swipe(from: 0.8, to: 0.3)
+            phone.screenshot("home-\(page)")
+            page += 1
+        }
+        XCTAssertTrue(last.exists)
+
+        phone.openTab("Dashboards")
+        phone.see(text: "Network map")
+        phone.screenshot("dashboards")
+        phone.see(text: "SITE01").tap()
+        phone.see(text: "Closet A")
+        phone.screenshot("folder")
+        phone.goBack()
+
+        phone.tap("Search")
+        phone.write("site", in: phone.app.searchFields.firstMatch)
+        phone.see(text: "SITE01 overview")
+        phone.screenshot("search")
+
+        try StubServer.add(.init(path: StubServer.dashboards, status: 503, retryAfter: 120))
+        phone.app.terminate()
+        phone.app.launch()
+        phone.see(text: "SITE01 overview")
+        phone.openTab("Dashboards")
+        phone.see(textWith: "localhost:8443 cannot answer right now.")
+        phone.screenshot("dashboards-failed")
+
+        phone.openTab("Observe")
+        phone.see(textWith: "Flows need StarRocks")
+        phone.screenshot("observe")
+    }
+}

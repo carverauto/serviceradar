@@ -24,6 +24,10 @@ struct RootView: View {
         .tint(Palette.brand)
         .foregroundStyle(Palette.ink)
         .onAppear { model.start() }
+        .onChange(of: model.list.installations.isEmpty) {
+            // The list closes with its last entry.
+            if model.list.installations.isEmpty { opened = nil }
+        }
         .onChange(of: scenePhase) {
             if scenePhase == .active { model.refresh() }
         }
