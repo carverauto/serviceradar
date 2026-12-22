@@ -174,6 +174,18 @@ class AppLock(
         }
     }
 
+    /** After the last installation there is nothing to hide, and no screen left that has the setting. */
+    internal suspend fun switchOff() {
+        val before = setting.value ?: return
+        setting.value = null
+        if (save()) {
+            openUntil = null
+            current.value = State.OPEN
+        } else {
+            setting.value = before
+        }
+    }
+
     fun dismissProblem() {
         failure.value = null
     }

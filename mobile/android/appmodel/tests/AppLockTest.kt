@@ -219,4 +219,51 @@ class AppLockTest {
             assertEquals(LockProblem.NOT_SAVED, phone.app.lock.problem.value)
         }
     }
+
+    /** The setting is in the list of installations, which a phone without any does not have. */
+    @Test
+    fun removingTheLastInstallationSwitchesTheLockOff() = runTest {
+        val phone = Phone(this, FakeInternet(host, FakeInstallation("host02.example.com")))
+        phone.app.start()
+        phone.settle()
+        val first = phone.signInTo(host)
+        phone.app.addInstallation()
+        phone.app.connect("host02.example.com")
+        phone.settle()
+        phone.app.lock.change(LockDelay.AT_ONCE)
+        phone.settle()
+        val second = checkNotNull(phone.app.registry.value?.activeId)
+
+        phone.app.remove(second)
+        phone.settle()
+        phone.leaveFor(1)
+        assertTrue(phone.isLocked)
+        phone.app.lock.unlock()
+        phone.settle()
+
+        phone.app.remove(first)
+        phone.settle()
+        assertNull(phone.app.lock.delay.value)
+        phone.leaveFor(1)
+        assertTrue(!phone.isLocked)
+        phone.restart()
+        assertTrue(!phone.isLocked)
+    }
+
+    @Test
+    fun aRemovalThatEndsOffTheScreenLeavesNoLock() = runTest {
+        val phone = Phone(this, FakeInternet(host))
+        phone.app.start()
+        phone.settle()
+        phone.app.connect("host01.example.com")
+        phone.settle()
+        phone.app.lock.change(LockDelay.AT_ONCE)
+        phone.settle()
+        phone.app.leftScreen()
+        phone.app.remove(checkNotNull(phone.app.registry.value?.activeId))
+        phone.settle()
+        phone.app.lock.returned()
+        assertTrue(!phone.isLocked)
+        assertEquals(AppState.Connect(), phone.settle())
+    }
 }

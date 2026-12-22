@@ -191,6 +191,18 @@ public final class AppLock {
         }
     }
 
+    /// After the last installation there is nothing to hide, and no screen left that has the setting.
+    func switchOff() {
+        guard let before = delay else { return }
+        delay = nil
+        if save() {
+            openUntil = nil
+            state = .open
+        } else {
+            delay = before
+        }
+    }
+
     public func dismissProblem() { problem = nil }
 
     private func ask(_ question: LockQuestion, onPassed: @escaping @MainActor () -> Void) {

@@ -28,6 +28,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -46,6 +47,9 @@ import com.serviceradar.mobile.design.Radius
 import com.serviceradar.mobile.design.Spacing
 import com.serviceradar.mobile.design.Status
 import com.serviceradar.mobile.ui.LocalPalette
+
+/** From this size on a text gets the whole width. */
+private const val LARGE_TEXT = 1.5f
 
 /**
  * One panel. [details] is the row that the user has open, and [onDetails] opens another one or, with null, none.
@@ -185,17 +189,18 @@ internal fun RowItem(row: RowView, onDetails: (() -> Unit)?, inset: Dp = 0.dp, i
             .semantics(mergeDescendants = true) {},
         verticalArrangement = Arrangement.spacedBy(Spacing.xsmall),
     ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(Spacing.small),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val titleLines = if (isShort) 2 else Int.MAX_VALUE
-            Text(row.title, Modifier.weight(1f), overflow = TextOverflow.Ellipsis, maxLines = titleLines)
-            val status = row.status?.status
-            if (status == null) {
-                row.value?.let { Text(it, color = palette.muted) }
-            } else {
-                StatusMark(status, row.value ?: status.word)
+        val titleLines = if (isShort) 2 else Int.MAX_VALUE
+        // The largest text has no room for two texts side by side.
+        if (LocalDensity.current.fontScale >= LARGE_TEXT) {
+            Text(row.title, overflow = TextOverflow.Ellipsis, maxLines = titleLines)
+            RowValue(row)
+        } else {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(Spacing.small),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(row.title, Modifier.weight(1f), overflow = TextOverflow.Ellipsis, maxLines = titleLines)
+                RowValue(row)
             }
         }
         row.detail?.let {
@@ -203,11 +208,21 @@ internal fun RowItem(row: RowView, onDetails: (() -> Unit)?, inset: Dp = 0.dp, i
                 it,
                 color = palette.muted,
                 overflow = TextOverflow.Ellipsis,
-                maxLines = if (isShort) 1 else Int.MAX_VALUE,
+                maxLines = if (isShort && LocalDensity.current.fontScale < LARGE_TEXT) 1 else Int.MAX_VALUE,
                 style = MaterialTheme.typography.bodySmall,
             )
         }
         row.bar?.let { BarView(it) }
+    }
+}
+
+@Composable
+private fun RowValue(row: RowView) {
+    val status = row.status?.status
+    if (status == null) {
+        row.value?.let { Text(it, color = LocalPalette.current.muted) }
+    } else {
+        StatusMark(status, row.value ?: status.word)
     }
 }
 

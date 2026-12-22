@@ -166,4 +166,26 @@ import Testing
         #expect(lock.delay == before)
         #expect(lock.problem == .notSaved)
     }
+
+    /// The setting is in the list of installations, which a device without any does not have.
+    @Test func removingTheLastInstallationSwitchesTheLockOff() async throws {
+        let first = try await device.signIn(to: "host01.example.com")
+        let second = try await device.signIn(to: "host02.example.com")
+        try await change(to: .atOnce)
+
+        device.app.remove(second)
+        try await device.settle()
+        user.leave(device.app, for: 1)
+        #expect(lock.isLocked)
+        try await unlock()
+        try await device.settle()
+
+        device.app.remove(first)
+        try await device.settle()
+        #expect(lock.delay == nil)
+        user.leave(device.app, for: 1)
+        #expect(lock.isOpen)
+        device.relaunch()
+        #expect(lock.isOpen)
+    }
 }

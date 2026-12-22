@@ -110,6 +110,7 @@ class AppModel(
         if ((shown.value as? AppState.Failed)?.failure?.problem != Problem.SAVED_LIST_UNREADABLE) return
         begin(AppState.Starting) {
             stored { storage.deleteEverything() }
+            lock.switchOff()
             start()
         }
     }
@@ -166,8 +167,9 @@ class AppModel(
             try {
                 leave(installation)
                 if (pending?.installationId == id) usePending()
-                saved.update { it.remove(id) }
+                val left = saved.update { it.remove(id) }
                 connections.forget(id)
+                if (left.installations.isEmpty()) lock.switchOff()
             } catch (_: ApiException.StorageUnavailable) {
                 stillSaved.value = installation
             }

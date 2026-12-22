@@ -92,6 +92,7 @@ public final class AppModel {
         guard case .failed(.savedListUnreadable, _) = state else { return }
         do {
             try storage.deleteAll()
+            lock.switchOff()
             list = InstallationList()
             showConnect()
         } catch {
@@ -144,6 +145,7 @@ public final class AppModel {
             if isEnded, save(changed) {
                 connections[id] = nil
                 exchanges[id] = nil
+                if changed.installations.isEmpty { lock.switchOff() }
             } else {
                 notRemoved = installation
             }
