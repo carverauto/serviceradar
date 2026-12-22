@@ -406,13 +406,12 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexCsvImport do
   end
 
   def import_devices(scope, devices) do
-    {:ok, summary} = BulkDeviceImporter.import_chunks(scope, devices, reconcile: false)
-
-    if summary.errors == [] and summary.group_errors == [] do
-      {:ok, {summary.created, summary.updated}}
-    else
-      {:error, Map.take(summary, [:created, :updated, :errors, :group_errors, :group_failed])}
-    end
+    import_devices(
+      scope,
+      devices,
+      &ManualDeviceCreator.upsert/2,
+      &ManualDeviceCreator.resolve_hostname/1
+    )
   end
 
   @doc false
