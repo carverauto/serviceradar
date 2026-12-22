@@ -3,6 +3,8 @@ name: Mobile iOS
 # Apple targets need Xcode, so they build here. The Swift core and its tests run
 # on the Linux executors.
 on:
+  push:
+    branches: [feat/mobile-map-proof]
   workflow_dispatch:
   pull_request:
     branches: [staging]
@@ -59,9 +61,13 @@ jobs:
         working-directory: mobile
         run: |
           set -euo pipefail
+          failed=0
           bazelisk test --config=ios_simulator --experimental_convenience_symlinks=normal \
-            --nozip_undeclared_test_outputs \
-            //ios/app:phone_ui_tests //ios/app:dark_ui_tests //ios/app:tablet_ui_tests
+            --nozip_undeclared_test_outputs --test_filter=MapTests,LooksTests/testLargestText,LooksTests/testLight,MeasureTests \
+            //ios/app:phone_ui_tests || failed=1
+          bazelisk test --config=ios_simulator --experimental_convenience_symlinks=normal \
+            --nozip_undeclared_test_outputs //ios/app:dark_ui_tests //ios/app:tablet_ui_tests || failed=1
+          exit "$failed"
 
       - name: Keep the screenshots
         if: ${{ !cancelled() }}
