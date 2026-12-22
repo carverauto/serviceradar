@@ -205,39 +205,35 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   # none, and only it may answer with an access token alone: a refresh token that
   # still works after use would escape rotation and reuse detection.
   #
-  # Both lifetimes are fixed from one clock reading before anything is written,
-  # so a sign-in with no whole second left is refused rather than rolled back.
+  # Both lifetimes come from one clock reading taken after the user is loaded and
+  # just before signing, so a sign-in with no whole second left is refused
+  # before anything is written.
   defp issue(client, grant, family_id, spend \\ nil) do
-    now = DateTime.utc_now()
-    access = client |> SessionLimits.absolute_deadline(grant) |> SessionLimits.access_expiry(now)
+    with {:ok, user} <- User.get_by_id(grant.user_id, actor: @actor) do
+      now = DateTime.utc_now()
+      access = client |> SessionLimits.absolute_deadline(grant) |> SessionLimits.access_expiry(now)
 
-    case {SessionLimits.refresh_expires_at(client, grant, now), access} do
-      {{:ok, expires_at}, {:ok, expiry, expires_in}} ->
-        with {:ok, response} <- access_response(grant, expiry, expires_in),
-             {:ok, plaintext, new} <- insert_refresh(grant, family_id, expires_at),
-             :ok <- if(spend, do: spend.(new), else: :ok) do
-          {:issued, grant, Map.put(response, :refresh_token, plaintext)}
-        end
+      case {SessionLimits.refresh_expires_at(client, grant, now), access} do
+        {{:ok, expires_at}, {:ok, expiry, expires_in}} ->
+          with {:ok, response} <- access_response(user, grant, expiry, expires_in),
+               {:ok, plaintext, new} <- insert_refresh(grant, family_id, expires_at),
+               :ok <- if(spend, do: spend.(new), else: :ok) do
+            {:issued, grant, Map.put(response, :refresh_token, plaintext)}
+          end
 
-      {:not_refreshable, {:ok, expiry, expires_in}} when is_nil(spend) ->
-        with {:ok, response} <- access_response(grant, expiry, expires_in), do: {:issued, grant, response}
+        {:not_refreshable, {:ok, expiry, expires_in}} when is_nil(spend) ->
+          with {:ok, response} <- access_response(user, grant, expiry, expires_in), do: {:issued, grant, response}
 
-      _not_refreshable_or_expired ->
-        {:refused, :invalid_grant}
+        _not_refreshable_or_expired ->
+          {:refused, :invalid_grant}
+      end
     end
   end
 
-  defp access_response(grant, expiry, expires_in) do
-    with {:ok, user} <- User.get_by_id(grant.user_id, actor: @actor),
-         {:ok, access, _claims} <- mint_access(user, grant, expiry),
+  defp access_response(user, grant, expiry, expires_in) do
+    with {:ok, access, _claims} <- mint_access(user, grant, expiry),
          {:ok, _} <- McpOAuthGrant.touch(grant, actor: @actor) do
-      {:ok,
-       %{
-         access_token: access,
-         token_type: "Bearer",
-         expires_in: expires_in,
-         scope: grant.scope
-       }}
+      {:ok, %{access_token: access, token_type: "Bearer", expires_in: expires_in, scope: grant.scope}}
     end
   end
 
@@ -341,7 +337,7 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   defp lease_idp_session(token, grant_id, waits) do
     case Grants.lease_idp_check(grant_id) do
       {:ok, {:leased, grant}} ->
-        check_leased(token, grant)
+        finish_idp_check(grant, leased_answer(token, grant))
 
       {:ok, :busy} when waits > 0 ->
         Process.sleep(@idp_wait_ms)
@@ -358,12 +354,18 @@ defmodule ServiceRadarWebNG.OAuth.Server do
     end
   end
 
-  defp check_leased(token, grant) do
+  # Once the lease is held, every way out finishes the check or gives the lease
+  # back, so a failure here never blocks the next refresh until it expires.
+  defp leased_answer(token, grant) do
     case McpOAuthRefreshToken.get_by_id(token.id, actor: @actor) do
-      {:ok, %McpOAuthRefreshToken{revoked_at: nil}} -> finish_idp_check(grant, IdPSession.check(grant))
-      {:ok, _spent} -> finish_idp_check(grant, {:ok, nil})
-      {:error, reason} -> unavailable(reason)
+      {:ok, %McpOAuthRefreshToken{revoked_at: nil}} -> IdPSession.check(grant)
+      {:ok, _spent} -> {:ok, nil}
+      {:error, _} -> :unanswered
     end
+  catch
+    kind, reason ->
+      Grants.finish_idp_check(grant, :unanswered)
+      :erlang.raise(kind, reason, __STACKTRACE__)
   end
 
   defp finish_idp_check(grant, answer) do

@@ -13,7 +13,7 @@ defmodule ServiceRadarWebNG.OAuth.IdPSession do
 
   # Failures that happen before the refresh token is sent. The token is still
   # unspent, so the session is not in question.
-  @unsent [:oidc_not_configured, :discovery_failed]
+  @unsent [:oidc_not_configured, :discovery_failed, :token_request_not_sent]
 
   @doc """
   Asks the identity provider about the grant's session.
