@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   alias ServiceRadarWebNG.OAuth
   alias ServiceRadarWebNG.OAuth.Audit
   alias ServiceRadarWebNG.OAuth.Client
+  alias ServiceRadarWebNG.OAuth.SessionLimits
 
   @actor SystemActor.system(:oauth_token)
   # Longer than the identity provider request can take. It only matters when the
@@ -66,10 +67,30 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   def open(user, %Client{} = client, request, idp) do
     with :ok <- ensure_not_completed(user, client, request),
          {:ok, idp} <- claim_idp_token(idp) do
-      case McpOAuthGrant.active_for(user.id, client.id, actor: @actor) do
-        {:ok, %McpOAuthGrant{} = grant} -> rebind(grant, idp)
+      case lock_active(user, client) do
+        {:ok, %McpOAuthGrant{} = grant} -> with {:ok, rebound} <- rebind(grant, idp), do: end_refresh(client, rebound)
         _ -> user |> new_attrs(client, request, idp) |> McpOAuthGrant.create(actor: @actor)
       end
+    end
+  end
+
+  defp lock_active(user, client) do
+    with {:ok, %McpOAuthGrant{} = grant} <- McpOAuthGrant.active_for(user.id, client.id, actor: @actor),
+         {:ok, %McpOAuthGrant{revoked_at: nil} = locked} <- lock(grant.id) do
+      {:ok, locked}
+    end
+  end
+
+  # A binding this client cannot refresh ends the refresh tokens issued under
+  # the earlier one, so a later login that is refreshable again cannot revive them.
+  defp end_refresh(client, grant) do
+    with :not_refreshable <- SessionLimits.refresh_expires_at(client, grant, DateTime.utc_now()),
+         {:ok, tokens} <- McpOAuthRefreshToken.list_by_grant(grant.id, actor: @actor),
+         :ok <- revoke_tokens(tokens) do
+      {:ok, grant}
+    else
+      {:error, _} = error -> error
+      _refreshable -> {:ok, grant}
     end
   end
 

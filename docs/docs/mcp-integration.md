@@ -153,7 +153,10 @@ ServiceRadar can keep the grant bound to the IdP session:
   refresh token, and include the `sid` claim on the id_token.
 
 Revoke a grant under **Settings → MCP Sessions**. Its access tokens
-stop working on their next request, not when they expire. Changing or resetting
+stop working on their next request, not when they expire. Access tokens
+issued before the upgrade that added this carry no grant, so they keep
+working until they expire, up to an hour after they were issued; revoking
+ends them only then. Changing or resetting
 your password, or deactivating the account, also ends its grants.
 
 ### Codex

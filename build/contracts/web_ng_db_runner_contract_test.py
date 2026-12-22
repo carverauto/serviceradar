@@ -260,6 +260,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/live/user_live/api_credentials_test.exs",
     "test/phoenix/live/user_live/settings_test.exs",
     "test/phoenix/live/web_property_live_test.exs",
+    "test/phoenix/mcp_oauth_rebind_refresh_db_test.exs",
     "test/phoenix/mcp_oauth_test.exs",
     "test/phoenix/mcp_test.exs",
     "test/phoenix/mobile_oauth_rotation_db_test.exs",
