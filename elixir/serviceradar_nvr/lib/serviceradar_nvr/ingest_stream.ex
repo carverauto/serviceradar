@@ -49,7 +49,13 @@ defmodule ServiceRadarNVR.IngestStream do
         block_sequence: identity["block_sequence"]
       }
 
-      clock = %{clock_epoch: clock_epoch, timebase: 90_000, dts_source: :pts_no_reordering, utc_mapping: runtime_mapping}
+      clock = %{
+        clock_epoch: clock_epoch,
+        timebase: 90_000,
+        dts_source: :pts_no_reordering,
+        utc_mapping: runtime_mapping
+      }
+
       {:ok, identity, clock}
     else
       _ -> {:error, :invalid_ingest_header}

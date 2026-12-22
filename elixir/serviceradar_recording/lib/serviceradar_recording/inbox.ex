@@ -111,7 +111,9 @@ defmodule ServiceRadarRecording.Inbox do
   def remaining_ms(%__MODULE__{} = inbox),
     do: max(0, :atomics.get(inbox.counters, 2) - System.monotonic_time(:millisecond))
 
-  defp access_unit(%{codec: "h264", payload_format: "annexb", payload: bytes, pts: pts, dts: dts, sequence: seq} = chunk)
+  defp access_unit(
+         %{codec: "h264", payload_format: "annexb", payload: bytes, pts: pts, dts: dts, sequence: seq} = chunk
+       )
        when is_binary(bytes) and byte_size(bytes) in 1..@max_access_unit_bytes and pts in 0..@max_ticks and
               dts in 0..@max_ticks and seq in 0..18_446_744_073_709_551_615 do
     unit = %{payload: bytes, pts: pts, dts: dts, sequence: seq}

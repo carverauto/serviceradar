@@ -17,7 +17,7 @@
 // versions:
 // 	protoc-gen-go v1.36.11
 // 	protoc        v7.36.2
-// source: proto/camera_media.proto
+// source: camera_media.proto
 
 package proto
 
@@ -55,7 +55,7 @@ type OpenRelaySessionRequest struct {
 
 func (x *OpenRelaySessionRequest) Reset() {
 	*x = OpenRelaySessionRequest{}
-	mi := &file_proto_camera_media_proto_msgTypes[0]
+	mi := &file_camera_media_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -67,7 +67,7 @@ func (x *OpenRelaySessionRequest) String() string {
 func (*OpenRelaySessionRequest) ProtoMessage() {}
 
 func (x *OpenRelaySessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_camera_media_proto_msgTypes[0]
+	mi := &file_camera_media_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -80,7 +80,7 @@ func (x *OpenRelaySessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OpenRelaySessionRequest.ProtoReflect.Descriptor instead.
 func (*OpenRelaySessionRequest) Descriptor() ([]byte, []int) {
-	return file_proto_camera_media_proto_rawDescGZIP(), []int{0}
+	return file_camera_media_proto_rawDescGZIP(), []int{0}
 }
 
 func (x *OpenRelaySessionRequest) GetRelaySessionId() string {
@@ -159,7 +159,7 @@ type OpenRelaySessionResponse struct {
 
 func (x *OpenRelaySessionResponse) Reset() {
 	*x = OpenRelaySessionResponse{}
-	mi := &file_proto_camera_media_proto_msgTypes[1]
+	mi := &file_camera_media_proto_msgTypes[1]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -171,7 +171,7 @@ func (x *OpenRelaySessionResponse) String() string {
 func (*OpenRelaySessionResponse) ProtoMessage() {}
 
 func (x *OpenRelaySessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_camera_media_proto_msgTypes[1]
+	mi := &file_camera_media_proto_msgTypes[1]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -184,7 +184,7 @@ func (x *OpenRelaySessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use OpenRelaySessionResponse.ProtoReflect.Descriptor instead.
 func (*OpenRelaySessionResponse) Descriptor() ([]byte, []int) {
-	return file_proto_camera_media_proto_rawDescGZIP(), []int{1}
+	return file_camera_media_proto_rawDescGZIP(), []int{1}
 }
 
 func (x *OpenRelaySessionResponse) GetAccepted() bool {
@@ -247,7 +247,7 @@ type MediaChunk struct {
 
 func (x *MediaChunk) Reset() {
 	*x = MediaChunk{}
-	mi := &file_proto_camera_media_proto_msgTypes[2]
+	mi := &file_camera_media_proto_msgTypes[2]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -259,7 +259,7 @@ func (x *MediaChunk) String() string {
 func (*MediaChunk) ProtoMessage() {}
 
 func (x *MediaChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_camera_media_proto_msgTypes[2]
+	mi := &file_camera_media_proto_msgTypes[2]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -272,7 +272,7 @@ func (x *MediaChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MediaChunk.ProtoReflect.Descriptor instead.
 func (*MediaChunk) Descriptor() ([]byte, []int) {
-	return file_proto_camera_media_proto_rawDescGZIP(), []int{2}
+	return file_camera_media_proto_rawDescGZIP(), []int{2}
 }
 
 func (x *MediaChunk) GetRelaySessionId() string {
@@ -391,7 +391,7 @@ type UploadMediaResponse struct {
 
 func (x *UploadMediaResponse) Reset() {
 	*x = UploadMediaResponse{}
-	mi := &file_proto_camera_media_proto_msgTypes[3]
+	mi := &file_camera_media_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -403,7 +403,7 @@ func (x *UploadMediaResponse) String() string {
 func (*UploadMediaResponse) ProtoMessage() {}
 
 func (x *UploadMediaResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_camera_media_proto_msgTypes[3]
+	mi := &file_camera_media_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -416,7 +416,7 @@ func (x *UploadMediaResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UploadMediaResponse.ProtoReflect.Descriptor instead.
 func (*UploadMediaResponse) Descriptor() ([]byte, []int) {
-	return file_proto_camera_media_proto_rawDescGZIP(), []int{3}
+	return file_camera_media_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *UploadMediaResponse) GetReceived() bool {
@@ -455,7 +455,7 @@ type RelayHeartbeat struct {
 
 func (x *RelayHeartbeat) Reset() {
 	*x = RelayHeartbeat{}
-	mi := &file_proto_camera_media_proto_msgTypes[4]
+	mi := &file_camera_media_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -467,7 +467,7 @@ func (x *RelayHeartbeat) String() string {
 func (*RelayHeartbeat) ProtoMessage() {}
 
 func (x *RelayHeartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_camera_media_proto_msgTypes[4]
+	mi := &file_camera_media_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -480,7 +480,7 @@ func (x *RelayHeartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RelayHeartbeat.ProtoReflect.Descriptor instead.
 func (*RelayHeartbeat) Descriptor() ([]byte, []int) {
-	return file_proto_camera_media_proto_rawDescGZIP(), []int{4}
+	return file_camera_media_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *RelayHeartbeat) GetRelaySessionId() string {
@@ -543,7 +543,7 @@ type RelayHeartbeatAck struct {
 
 func (x *RelayHeartbeatAck) Reset() {
 	*x = RelayHeartbeatAck{}
-	mi := &file_proto_camera_media_proto_msgTypes[5]
+	mi := &file_camera_media_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -555,7 +555,7 @@ func (x *RelayHeartbeatAck) String() string {
 func (*RelayHeartbeatAck) ProtoMessage() {}
 
 func (x *RelayHeartbeatAck) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_camera_media_proto_msgTypes[5]
+	mi := &file_camera_media_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -568,7 +568,7 @@ func (x *RelayHeartbeatAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use RelayHeartbeatAck.ProtoReflect.Descriptor instead.
 func (*RelayHeartbeatAck) Descriptor() ([]byte, []int) {
-	return file_proto_camera_media_proto_rawDescGZIP(), []int{5}
+	return file_camera_media_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *RelayHeartbeatAck) GetAccepted() bool {
@@ -610,7 +610,7 @@ type CloseRelaySessionRequest struct {
 
 func (x *CloseRelaySessionRequest) Reset() {
 	*x = CloseRelaySessionRequest{}
-	mi := &file_proto_camera_media_proto_msgTypes[6]
+	mi := &file_camera_media_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -622,7 +622,7 @@ func (x *CloseRelaySessionRequest) String() string {
 func (*CloseRelaySessionRequest) ProtoMessage() {}
 
 func (x *CloseRelaySessionRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_camera_media_proto_msgTypes[6]
+	mi := &file_camera_media_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -635,7 +635,7 @@ func (x *CloseRelaySessionRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseRelaySessionRequest.ProtoReflect.Descriptor instead.
 func (*CloseRelaySessionRequest) Descriptor() ([]byte, []int) {
-	return file_proto_camera_media_proto_rawDescGZIP(), []int{6}
+	return file_camera_media_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *CloseRelaySessionRequest) GetRelaySessionId() string {
@@ -683,7 +683,7 @@ type CloseRelaySessionResponse struct {
 
 func (x *CloseRelaySessionResponse) Reset() {
 	*x = CloseRelaySessionResponse{}
-	mi := &file_proto_camera_media_proto_msgTypes[7]
+	mi := &file_camera_media_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -695,7 +695,7 @@ func (x *CloseRelaySessionResponse) String() string {
 func (*CloseRelaySessionResponse) ProtoMessage() {}
 
 func (x *CloseRelaySessionResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_proto_camera_media_proto_msgTypes[7]
+	mi := &file_camera_media_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -708,7 +708,7 @@ func (x *CloseRelaySessionResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CloseRelaySessionResponse.ProtoReflect.Descriptor instead.
 func (*CloseRelaySessionResponse) Descriptor() ([]byte, []int) {
-	return file_proto_camera_media_proto_rawDescGZIP(), []int{7}
+	return file_camera_media_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *CloseRelaySessionResponse) GetClosed() bool {
@@ -725,11 +725,11 @@ func (x *CloseRelaySessionResponse) GetMessage() string {
 	return ""
 }
 
-var File_proto_camera_media_proto protoreflect.FileDescriptor
+var File_camera_media_proto protoreflect.FileDescriptor
 
-const file_proto_camera_media_proto_rawDesc = "" +
+const file_camera_media_proto_rawDesc = "" +
 	"\n" +
-	"\x18proto/camera_media.proto\x12\x06camera\"\xee\x02\n" +
+	"\x12camera_media.proto\x12\x06camera\"\xee\x02\n" +
 	"\x17OpenRelaySessionRequest\x12(\n" +
 	"\x10relay_session_id\x18\x01 \x01(\tR\x0erelaySessionId\x12\x19\n" +
 	"\bagent_id\x18\x02 \x01(\tR\aagentId\x12\x1d\n" +
@@ -800,19 +800,19 @@ const file_proto_camera_media_proto_rawDesc = "" +
 	"\x11CloseRelaySession\x12 .camera.CloseRelaySessionRequest\x1a!.camera.CloseRelaySessionResponse\"\x00B*Z(github.com/carverauto/serviceradar/protob\x06proto3"
 
 var (
-	file_proto_camera_media_proto_rawDescOnce sync.Once
-	file_proto_camera_media_proto_rawDescData []byte
+	file_camera_media_proto_rawDescOnce sync.Once
+	file_camera_media_proto_rawDescData []byte
 )
 
-func file_proto_camera_media_proto_rawDescGZIP() []byte {
-	file_proto_camera_media_proto_rawDescOnce.Do(func() {
-		file_proto_camera_media_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_proto_camera_media_proto_rawDesc), len(file_proto_camera_media_proto_rawDesc)))
+func file_camera_media_proto_rawDescGZIP() []byte {
+	file_camera_media_proto_rawDescOnce.Do(func() {
+		file_camera_media_proto_rawDescData = protoimpl.X.CompressGZIP(unsafe.Slice(unsafe.StringData(file_camera_media_proto_rawDesc), len(file_camera_media_proto_rawDesc)))
 	})
-	return file_proto_camera_media_proto_rawDescData
+	return file_camera_media_proto_rawDescData
 }
 
-var file_proto_camera_media_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
-var file_proto_camera_media_proto_goTypes = []any{
+var file_camera_media_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_camera_media_proto_goTypes = []any{
 	(*OpenRelaySessionRequest)(nil),   // 0: camera.OpenRelaySessionRequest
 	(*OpenRelaySessionResponse)(nil),  // 1: camera.OpenRelaySessionResponse
 	(*MediaChunk)(nil),                // 2: camera.MediaChunk
@@ -822,7 +822,7 @@ var file_proto_camera_media_proto_goTypes = []any{
 	(*CloseRelaySessionRequest)(nil),  // 6: camera.CloseRelaySessionRequest
 	(*CloseRelaySessionResponse)(nil), // 7: camera.CloseRelaySessionResponse
 }
-var file_proto_camera_media_proto_depIdxs = []int32{
+var file_camera_media_proto_depIdxs = []int32{
 	0, // 0: camera.CameraMediaService.OpenRelaySession:input_type -> camera.OpenRelaySessionRequest
 	2, // 1: camera.CameraMediaService.UploadMedia:input_type -> camera.MediaChunk
 	4, // 2: camera.CameraMediaService.Heartbeat:input_type -> camera.RelayHeartbeat
@@ -838,26 +838,26 @@ var file_proto_camera_media_proto_depIdxs = []int32{
 	0, // [0:0] is the sub-list for field type_name
 }
 
-func init() { file_proto_camera_media_proto_init() }
-func file_proto_camera_media_proto_init() {
-	if File_proto_camera_media_proto != nil {
+func init() { file_camera_media_proto_init() }
+func file_camera_media_proto_init() {
+	if File_camera_media_proto != nil {
 		return
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
-			RawDescriptor: unsafe.Slice(unsafe.StringData(file_proto_camera_media_proto_rawDesc), len(file_proto_camera_media_proto_rawDesc)),
+			RawDescriptor: unsafe.Slice(unsafe.StringData(file_camera_media_proto_rawDesc), len(file_camera_media_proto_rawDesc)),
 			NumEnums:      0,
 			NumMessages:   8,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
-		GoTypes:           file_proto_camera_media_proto_goTypes,
-		DependencyIndexes: file_proto_camera_media_proto_depIdxs,
-		MessageInfos:      file_proto_camera_media_proto_msgTypes,
+		GoTypes:           file_camera_media_proto_goTypes,
+		DependencyIndexes: file_camera_media_proto_depIdxs,
+		MessageInfos:      file_camera_media_proto_msgTypes,
 	}.Build()
-	File_proto_camera_media_proto = out.File
-	file_proto_camera_media_proto_goTypes = nil
-	file_proto_camera_media_proto_depIdxs = nil
+	File_camera_media_proto = out.File
+	file_camera_media_proto_goTypes = nil
+	file_camera_media_proto_depIdxs = nil
 }
