@@ -129,7 +129,7 @@ The [MCP docs tools](../../../docs/docs/mcp-integration.md#docs-search) call the
 4. Add the developer bundle pin, the API route and the scoped credential. Issue the serviceradar-web client.
 5. Embeddings, once the shared gateway offers an embeddings operation.
 
-To roll back: the tables are additive, and turning off the tool and the route leaves the docs unused.
+The tables are additive, and turning off the tool and the route leaves the docs unused. Before disabling BM25, follow the [docs search rollback instructions](../../../docs/docs/mcp-integration.md#docs-search).
 
 ## Open questions
 

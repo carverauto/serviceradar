@@ -33,6 +33,7 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
 	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph264"
 	codech264 "github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
+	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
 
 	"github.com/carverauto/serviceradar/go/pkg/logger"
@@ -130,6 +131,13 @@ func newRTSPCameraRelayStream(spec cameraRelaySessionSpec, log logger.Logger) (c
 
 	var sequence uint64
 	gate := newCameraRelayKeyframeGate(h264Format.SPS, h264Format.PPS)
+	rtcpClock := newCameraRelayRTCPClock()
+
+	client.OnPacketRTCP(media, func(pkt rtcp.Packet) {
+		if sr, ok := pkt.(*rtcp.SenderReport); ok {
+			rtcpClock.ObserveSR(sr, time.Now().UTC())
+		}
+	})
 
 	// A relay has one clock: every chunk's PTS is client.PacketPTS, the track's
 	// gortsplib timeline. That timeline starts at the first packet carrying an
@@ -178,17 +186,28 @@ func newRTSPCameraRelayStream(spec cameraRelaySessionSpec, log logger.Logger) (c
 			return
 		}
 
+		packetNTP, hasPacketNTP := client.PacketNTP(media, pkt)
+		cameraUTCUsec, cameraUTCUncertaintyUsec, hasCameraUTC := rtcpClock.Stamp(
+			pkt.SSRC,
+			packetNTP,
+			hasPacketNTP,
+			time.Now().UTC(),
+		)
+
 		sequence++
 		chunk := &cameraRelayChunk{
-			TrackID:       "video",
-			Payload:       payload,
-			Sequence:      sequence,
-			PTS:           pts,
-			PTSClockRate:  uint32(h264Format.ClockRate()),
-			DTS:           pts,
-			Keyframe:      codech264.IsRandomAccess(accessUnit),
-			Codec:         "h264",
-			PayloadFormat: "annexb",
+			TrackID:                  "video",
+			Payload:                  payload,
+			Sequence:                 sequence,
+			PTS:                      pts,
+			PTSClockRate:             uint32(h264Format.ClockRate()),
+			DTS:                      pts,
+			Keyframe:                 codech264.IsRandomAccess(accessUnit),
+			Codec:                    "h264",
+			PayloadFormat:            "annexb",
+			HasCameraUTC:             hasCameraUTC,
+			CameraUTCUsec:            cameraUTCUsec,
+			CameraUTCUncertaintyUsec: cameraUTCUncertaintyUsec,
 		}
 
 		select {

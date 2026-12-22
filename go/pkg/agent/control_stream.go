@@ -75,6 +75,7 @@ const (
 	commandTypeCameraRelayStop             = "camera.close_relay"
 	commandTypeCameraRelayReconcileOpen    = "camera.reconcile_relay_open"
 	commandTypeCameraRelayReconcileStop    = "camera.reconcile_relay_stop"
+	commandTypeCameraSnapshot              = "camera.capture_snapshot"
 	commandTypeAgentUpdate                 = "agent.update_release"
 	commandTypePluginSnapshot              = "plugin.debug_snapshot"
 	commandTypeSysmonDebugSpike            = "sysmon.debug_spike"
@@ -725,6 +726,8 @@ func (p *PushLoop) handleCommand(ctx context.Context, cmd *proto.CommandRequest,
 			p.handleCameraRelayReconcileOpen(cmd, sender)
 		case commandTypeCameraRelayReconcileStop:
 			p.handleCameraRelayReconcileStop(cmd, sender)
+		case commandTypeCameraSnapshot:
+			p.handleCameraSnapshot(ctx, cmd, sender)
 		case commandTypeAgentUpdate:
 			p.handleAgentUpdateRelease(ctx, cmd, sender)
 		case commandTypePluginSnapshot:

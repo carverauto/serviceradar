@@ -378,6 +378,45 @@ func TestAxisMultiCameraSourceResolutionUnknownCameraIsNotFound(t *testing.T) {
 	}
 }
 
+func TestAxisMultiCameraSourceResolutionInAOneCameraFleetMatchesIdentity(t *testing.T) {
+	fleet := &fleetMockHandler{
+		cameras: map[string]fleetMockCamera{
+			"192.0.2.12": {serial: "02005E100012", mac: "02:00:5E:10:00:12", model: "Q1999-TEST", fullName: "AXIS Q1999-TEST"},
+		},
+	}
+
+	// Camera 11 left the fleet; inventory has not yet marked it missing.
+	env := multiCameraEnvelope([]map[string]any{
+		{"uid": "sr:cam-12", "ip": "192.0.2.12", "mac": "02:00:5E:10:00:12"},
+	}, false)
+	env[sdk.CameraSourceResolutionRequestConfigKey] = map[string]any{
+		"schema":            sdk.CameraSourceResolutionRequestSchemaV1,
+		"vendor_camera_id":  "02005E100011",
+		"vendor_profile_id": "default",
+	}
+	rawCfg, _ := json.Marshal(env)
+
+	capture, err := sdk.RunLocalHost(sdk.LocalHostOptions{
+		ConfigJSON:  rawCfg,
+		HTTPHandler: fleet.handle,
+	}, func() error {
+		run_check()
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("RunLocalHost: %v", err)
+	}
+
+	var resolution sdk.CameraSourceResolution
+	_ = json.Unmarshal(capture.ResultJSON, &resolution)
+	if resolution.FailureClass != sdk.CameraSourceFailureNotFound || resolution.URL != "" {
+		t.Fatalf("resolution = %+v, want %q and no address", resolution, sdk.CameraSourceFailureNotFound)
+	}
+	if len(fleet.requests) != 0 {
+		t.Fatalf("the remaining camera must not be contacted, got %v", fleet.requests)
+	}
+}
+
 func runFleetCheck(t *testing.T, fleet *fleetMockHandler, env map[string]any) (sdk.LocalHostCapture, string, string, ResultDetails) {
 	t.Helper()
 	rawCfg, err := json.Marshal(env)

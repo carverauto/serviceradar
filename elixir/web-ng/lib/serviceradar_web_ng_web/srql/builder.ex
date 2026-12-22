@@ -191,9 +191,11 @@ defmodule ServiceRadarWebNGWeb.SRQL.Builder do
 
   defp token_key(token), do: token |> String.trim_leading("!") |> String.split(":", parts: 2) |> hd() |> String.downcase()
 
-  defp tokenize(""), do: []
+  @doc "Splits an SRQL query into tokens on whitespace outside double quotes."
+  @spec tokenize(String.t()) :: [String.t()]
+  def tokenize(""), do: []
 
-  defp tokenize(query) when is_binary(query) do
+  def tokenize(query) when is_binary(query) do
     {tokens_rev, current, _in_quotes, _escaped} =
       query
       |> String.graphemes()

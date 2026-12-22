@@ -8,6 +8,7 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
   """
 
   alias ServiceRadar.Camera.RelaySessionReaperWorker
+  alias ServiceRadar.Camera.SnapshotPruneWorker
   alias ServiceRadar.CompositeChecks.TickWorker
   alias ServiceRadar.Credentials.BrokerRetentionWorker
   alias ServiceRadar.DeclarativeChecks.TickWorker, as: DeclarativeCheckTickWorker
@@ -95,6 +96,7 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
       {"31 3 * * *", RemoteAccessVersionRetentionWorker, queue: :maintenance},
       {"41 * * * *", EdgeLedgerRetentionWorker, queue: :maintenance},
       {"*/2 * * * *", RelaySessionReaperWorker, queue: :maintenance},
+      {"27 * * * *", SnapshotPruneWorker, queue: :maintenance},
       {"*/5 * * * *", ExecutionReaperWorker, queue: :maintenance},
       {"*/5 * * * *", PluginServiceStateReconcileWorker, queue: :maintenance},
       {"* * * * *", ResolverWorker, queue: :maintenance},
