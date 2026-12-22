@@ -451,6 +451,61 @@ defmodule ServiceRadar.Plugins.PluginPackage do
 
   def effective_capabilities(_package, _manifest), do: []
 
+  # Wasm host imports added after the baseline ABI. TinyGo/Wasm compiles every
+  # `//go:wasmimport env <fn>` as a static module import, so Wazero fails at
+  # module instantiation time if an older agent does not export the function --
+  # even when the plugin has a runtime fallback or an admin withheld the
+  # capability from `approved_capabilities`. Each entry maps a declared manifest
+  # capability to the agent capability strings that prove the host exports it.
+  # Agents at `9b5fc0a4ac` advertise `get_target_page` after `http_request_batch`
+  # and `emit_inventory_batch` were already wired into the host module, so
+  # `get_target_page` satisfies all three for mixed-fleet compatibility.
+  @gated_host_capabilities %{
+    "grpc_request" => ["grpc_request"],
+    "get_target_page" => ["get_target_page"],
+    "http_request_batch" => ["http_request_batch", "get_target_page"],
+    "emit_inventory_batch" => ["emit_inventory_batch", "get_target_page"]
+  }
+
+  @doc """
+  Returns gated Wasm host capabilities declared by `package`'s manifest that are
+  not satisfied by `agent_capabilities`.
+
+  Returns `[]` when the agent can instantiate the package.
+  """
+  @spec missing_agent_capabilities(map(), [String.t()] | nil) :: [String.t()]
+  def missing_agent_capabilities(package, agent_capabilities) when is_map(package) do
+    manifest = Map.get(package, :manifest) || Map.get(package, "manifest") || %{}
+
+    declared =
+      list_or_empty(Map.get(manifest, "capabilities") || Map.get(manifest, :capabilities))
+
+    advertised =
+      agent_capabilities
+      |> list_or_empty()
+      |> MapSet.new(&to_string/1)
+
+    declared
+    |> Enum.map(&to_string/1)
+    |> Enum.uniq()
+    |> Enum.filter(fn cap ->
+      case Map.get(@gated_host_capabilities, cap) do
+        nil -> false
+        satisfied_by -> not Enum.any?(satisfied_by, &MapSet.member?(advertised, &1))
+      end
+    end)
+  end
+
+  def missing_agent_capabilities(_package, _agent_capabilities), do: []
+
+  @doc """
+  Whether an agent advertising `agent_capabilities` can instantiate `package`.
+  """
+  @spec compatible_with_agent?(map(), [String.t()] | nil) :: boolean()
+  def compatible_with_agent?(package, agent_capabilities) do
+    missing_agent_capabilities(package, agent_capabilities) == []
+  end
+
   defp list_or_empty(list) when is_list(list), do: list
   defp list_or_empty(_), do: []
 

@@ -427,6 +427,25 @@ Because capabilities and permissions are visible in the manifest, reviewers can 
 
 The full list of capability names and permission keys lives on the [developer portal](https://developer.serviceradar.cloud).
 
+### Host compatibility in mixed fleets
+
+Core checks the package manifest for `grpc_request`, `get_target_page`,
+`http_request_batch` and `emit_inventory_batch` against the capabilities
+each agent advertises. Agents that advertise `get_target_page` also support
+both batch functions, even if they omit those names. Wasm resolves static
+imports before plugin code runs, so withholding a grant or providing a
+runtime fallback cannot compensate for a missing host function.
+
+Credential rules select the newest compatible approved version per agent.
+If approved versions exist but none are compatible, Core records
+`incompatible_agent_capabilities` for that rule and continues with other
+providers. Keep a compatible version approved until older agents are upgraded.
+
+Automatic rollouts mark agents that cannot run the candidate as
+`missing_required_agent_capability`. Core omits an assignment from the
+agent's configuration if its effective package, including any rollout
+override, fails the compatibility check.
+
 ### Concurrent HTTP requests (`http_request_batch`)
 
 Declare `http_request_batch` in `plugin.yaml` and approve it during import
@@ -545,9 +564,9 @@ the policy's inline chunk size. Credential rules can override that default
 with `chunk_size` in rule metadata. The planner limits each input to
 10,000 targets and each assignment payload to 16 MB. It reserves 256 bytes
 of the 2 MiB page for response metadata when checking an individual target.
-Paginated delivery is planned per agent: an agent that does not advertise
-`get_target_page` keeps the legacy inline chunks, and a paginated assignment
-that reaches such an agent is skipped rather than delivered.
+Agents without `get_target_page` can receive inline chunks only with a
+[compatible package](#host-compatibility-in-mixed-fleets). Core skips
+paginated assignments for those agents.
 
 The agent keeps the target list outside Wasm memory in the host-only
 `serviceradar.plugin_target_pages.v1` envelope (`host_params_json`).
@@ -596,8 +615,9 @@ metadata alone cannot supply the targets.
 
 For multi-target credential rules scoped to a gateway or partition, the
 planner distributes targets among connected agents with a live control
-session where the rule wins for that query. This applies to both inline
-and paginated delivery. Single-target integrations require agent scope.
+session where the rule wins for that query and the agent can run an
+approved version of the plugin. This applies to both inline and paginated
+delivery. Single-target integrations require agent scope.
 The planner prefers the explicit recording or relay agent, then the longest
 matching recording subnet, site and zone affinity, and finally the native
 owner. Rendezvous hashing selects among equally eligible agents and keeps
@@ -876,7 +896,7 @@ A new version of a first-party plugin is approved automatically, and audited as 
 
 The automatic approval grants exactly what the new version requests. Any other package stays staged, and the reason (including which fields widened) is recorded on the package. Set the Helm value `webNg.firstPartyPluginImport.autoApproveWithinGrant` to `false` to require a manual decision for every import.
 
-Approval itself never rewrites an assignment. A manual assignment or target policy whose update policy is `track_latest_approved` (the default for first-party packages) moves to the newest approved stable version of its plugin through a health-gated rollout, whichever way that version was approved; a pinned one stays on its version. The rollout reconcile runs every 30 seconds, so an owner that is already behind starts its rollout on the next pass. Set the Helm value `core.wasmPluginAutomaticRollouts` to `false` to keep tracking owners on their current version until an operator starts a rollout.
+Approval itself never rewrites an assignment. A manual assignment or target policy whose update policy is `track_latest_approved` (the default for first-party packages) targets the newest approved stable version of its plugin through a health-gated rollout subject to [host compatibility](#host-compatibility-in-mixed-fleets). A pinned owner stays on its version. The rollout reconcile runs every 30 seconds, so an owner that is already behind can start a rollout on the next pass. Set the Helm value `core.wasmPluginAutomaticRollouts` to `false` to keep tracking owners on their current version until an operator starts a rollout.
 
 ### Third-party plugin repositories
 
