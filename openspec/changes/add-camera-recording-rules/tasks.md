@@ -1,12 +1,13 @@
 # Tasks
 
-Each phase is one PR of about 500 lines of code plus tests. Rules cannot be
-created before phase 7, so no earlier phase changes what is recorded.
+Each phase is one PR of about 500 lines of code plus tests. Phase 2 stores
+rules without applying them. Operators cannot create rules through the
+product until phase 7, so earlier phases leave recording unchanged.
 
-**Depends on `feat/camera-view-scope`** (task 2.3 of
-`add-camera-walls-and-dashboard-catalog`): task 2.2 for the `tags`, `group`,
-`region` and `model` fields, and 1.3 and phase 9, which edit the same SRQL file
-and should follow it. The other tasks can start now.
+Task 2.2 accepts `tags.*`, `group`, `region` and `model`. Executing these
+filters depends on `feat/camera-view-scope` (task 2.3 of
+`add-camera-walls-and-dashboard-catalog`). Until then, a query that SRQL
+refuses leaves the result undecided. Phase 9 should follow that work.
 
 ## 1. Inputs
 

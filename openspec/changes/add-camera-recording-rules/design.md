@@ -186,6 +186,7 @@ agent, gateway, model, region, group and `tags.*`. Everything else is refused
 with a message that names the field:
 
 - `time:`, because a camera would leave the rule as time passes
+- `sort:`, because the resolver controls the order for paging
 - availability, lifecycle, last event and `viewable`, because recording must not
   stop when a camera goes offline
 - the recording and retention fields of D10, because the rule would depend on
@@ -214,8 +215,8 @@ cameras, and shows the difference:
 - streams whose bitrate is unknown, counted and named
 - streams whose retention gets shorter, and how much video will be deleted
 
-It extends `what_if_preview/2` to many cameras and uses each recorder's reported
-session limit; today it assumes 16. The lists are paged and never cut.
+It extends the [single-policy preview](../../../docs/docs/camera-recording.md#pre-save-what-if-capacity-and-throughput-preview)
+to many cameras. The lists are paged and never cut.
 
 Stopping recording or shortening retention needs an explicit confirmation, even
 if no video is due yet. The confirmation covers exactly what was shown: if the
