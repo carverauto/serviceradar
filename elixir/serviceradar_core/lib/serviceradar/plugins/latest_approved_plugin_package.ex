@@ -5,8 +5,9 @@ defmodule ServiceRadar.Plugins.LatestApprovedPluginPackage do
   An owner that tracks the latest approved version (see
   `ServiceRadar.Plugins.PluginUpdatePolicy`), a credential rule materializing
   assignments, the integration catalog, and first-party auto-approval (which
-  compares a new version's grant with this package's) all resolve a plugin to
-  the same package:
+  compares a new version's grant with this package's) share the same ordering.
+  Credential rules first restrict candidates to packages compatible with the
+  target agent, so different agents can resolve to different versions.
 
   1. only approved packages with the same `plugin_id` are candidates (a revoked,
      denied or staged package is never approved);
