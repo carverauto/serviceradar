@@ -15,6 +15,7 @@ defmodule ServiceRadar.Dashboards.AuthoredDashboard do
 
   alias ServiceRadar.AshContext
   alias ServiceRadar.Dashboards.Calculations.ResolvedFolderVariables
+  alias ServiceRadar.Dashboards.Changes.RequireGroupAccessBoundary
   alias ServiceRadar.Dashboards.Checks.ActorCanEditDashboard
   alias ServiceRadar.Dashboards.Checks.ActorCanEditFolderTarget
   alias ServiceRadar.Dashboards.Preparations.PolicyEditorAudience
@@ -243,7 +244,6 @@ defmodule ServiceRadar.Dashboards.AuthoredDashboard do
     # The edit permission alone does not reach a private dashboard.
     policy action([:update, :restore]) do
       forbid_unless @folder_target_check
-      authorize_if @edit_check
       authorize_if ActorCanEditDashboard
       forbid_unless @edit_check
       authorize_if @view_all_check

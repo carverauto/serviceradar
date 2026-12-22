@@ -249,11 +249,11 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
     [%{"dashboards" => [exported]}] = document["folders"]
     assert [%{"srql_query" => _} = exported_source] = exported["metadata"]["source_queries"]
     refute Map.has_key?(exported_source, "sample_rows")
-    assert field_shapes(exported_source) == [{"detail", "object"}, {"hostname", "string"}, {"total", "number"}]
+    assert field_shapes(exported_source) == [{"detail", "object"}, {"total", "number"}, {"vendor_name", "string"}]
 
     carried =
       exported_source
-      |> Map.merge(%{"sample_rows" => [%{"hostname" => @result_marker}], @key_marker => %{"rows" => 1}})
+      |> Map.merge(%{"sample_rows" => [%{"vendor_name" => @result_marker}], @key_marker => %{"rows" => 1}})
       |> Map.update!("fields", fn fields ->
         Enum.map(fields, &Map.merge(&1, %{"sample" => @result_marker, "json_paths" => [@key_marker]}))
       end)
@@ -284,7 +284,7 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
     assert [%{srql_query: query, fields: [_, _, _], panel_count: 2} = reopened] = SourceQueries.source_queries(copy)
     assert query == source_query.srql_query
 
-    assert %{data_binding: %{"label_field" => "hostname", "value_field" => "total"}} =
+    assert %{data_binding: %{"label_field" => "vendor_name", "value_field" => "total"}} =
              SourceQueries.panel_attrs_from_output(copy, reopened, :bar, %{})
   end
 
@@ -341,14 +341,14 @@ defmodule ServiceRadarWebNG.Dashboards.CatalogTemplatesTransferTest do
   defp workbench_source do
     rows =
       Visuals.normalize_rows([
-        %{"hostname" => @result_marker, "total" => 42, "detail" => %{@key_marker => 1}}
+        %{"vendor_name" => @result_marker, "total" => 42, "detail" => %{@key_marker => 1}}
       ])
 
     fields = Visuals.infer_fields(rows)
     preview = %{fields: fields, rows: rows, compatible_visuals: Visuals.compatible_visuals(rows, fields)}
 
     SourceQueries.source_from_preview(
-      %{"name" => "Device total", "srql_query" => "in:devices stats:\"count() as total\" by hostname"},
+      %{"name" => "Device total", "srql_query" => "in:devices stats:\"count() as total\" by vendor_name"},
       preview
     )
   end

@@ -264,15 +264,17 @@ This surface is not an exclusive access list:
 - The group editor omits inherited access. Review
   [folder grants](./self-authored-dashboards.md#sharing-and-access) in the
   dashboard library.
-- Granting group view leaves an authored dashboard's visibility unchanged.
-  For a private authored dashboard, set visibility to shared before the group
-  can use the grant. For a private packaged dashboard, the editor switches
-  visibility to shared automatically. Removing that grant does not make it
-  private again.
+- Granting group view to a private dashboard changes its visibility to
+  Shared. Removing that grant does not automatically make it private again.
+- The editor flags inactive grants on private authored dashboards. Before
+  adding another group, review which grants will reactivate under
+  [Sharing and access](./self-authored-dashboards.md#sharing-and-access).
 
 Changing an authored dashboard audience requires `settings.rbac.manage`,
 `analytics.dashboards.share`, and authority over that target as its owner,
-through a direct or inherited `edit` grant, or through `analytics.dashboards.edit`.
+through a direct or inherited `edit` grant on a non-private dashboard, or through
+`analytics.dashboards.edit`. The last option lets a policy editor share a
+private dashboard with a group even without permission to open it.
 Changing a packaged dashboard audience similarly requires
 `dashboards.packages.share` and target authority as owner, through a direct or inherited
 `edit` grant, or through `dashboards.packages.view_all`.
