@@ -66,9 +66,10 @@ class Phone(private val look: Look = Look.LIGHT) {
     /** Goes through the browser. [inBrowser] runs while its page is open. */
     fun signIn(inBrowser: () -> Unit = {}) {
         tap("Sign in")
-        see("Allow")
+        // The page as a whole. Its link is as large.
+        see("Sign in to the example")
         inBrowser()
-        tap("Allow")
+        tap("Sign in to the example")
     }
 
     fun signInFromStart() {

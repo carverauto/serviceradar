@@ -56,7 +56,7 @@ class InstallationTest(unittest.TestCase):
                     "device_name": "Test phone",
                 }
                 page = self.request(host, "GET", "/oauth/authorize?" + urlencode(question))
-                link = html.unescape(re.search(r'<a href="([^"]*)">Allow</a>', page)[1])
+                link = html.unescape(re.search(r'<a href="([^"]*)"[^>]*>Allow</a>', page)[1])
                 target, _, query = link.partition("?")
                 self.assertEqual(REDIRECT_URI, target)
                 answer = parse_qs(query)

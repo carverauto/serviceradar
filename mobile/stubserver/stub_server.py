@@ -109,7 +109,9 @@ class Installation:
             case "GET", "/oauth/authorize":
                 callback = self._sign_in.authorize(query)
                 if self._asks:
-                    return Reply(200, page("Sign in to the example", f'<a href="{escape(callback)}">Allow</a>'))
+                    # The link covers the page, because Chrome does not always tell an Android test where it is.
+                    link = f'<a href="{escape(callback)}" style="position: fixed; inset: 0; padding: 6em 1em">Allow</a>'
+                    return Reply(200, page("Sign in to the example", link))
                 return Reply(302, headers={"Location": callback})
             case "POST", "/oauth/token":
                 return Reply(200, self._sign_in.token(parse_form(body)), {"Cache-Control": "no-store"})
