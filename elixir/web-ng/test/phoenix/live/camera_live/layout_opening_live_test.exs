@@ -119,6 +119,35 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningLiveTest do
     assert shown_once?(view, "camera-b", shown)
   end
 
+  test "with Auto quality, growing to eight viewports replaces a shown camera's stream with the lower one",
+       %{conn: conn} do
+    Application.put_env(:serviceradar_web_ng, :camera_relay_candidate_loader, fn _scope, _limit, opts ->
+      profile = if Keyword.fetch!(opts, :layout_count) <= 4, do: "medium", else: "low"
+
+      [
+        %{
+          camera_source_id: "camera-a",
+          stream_profile_id: "profile-#{profile}",
+          label: "Camera A",
+          detail: "#{profile} stream",
+          session: nil,
+          error: nil
+        }
+      ]
+    end)
+
+    {:ok, view, _html} = live(conn, ~p"/cameras")
+    medium = answer_open("camera-a")
+    render_async(view)
+
+    view |> element("#camera-multiview-layout-8") |> render_click()
+    low = answer_open("camera-a")
+    render_async(view)
+
+    assert slots(view) == [low, nil, nil, nil, nil, nil, nil, nil]
+    refute has_element?(view, player(medium))
+  end
+
   test "a shown session refreshed to a new one survives the finished layout", %{conn: conn} do
     put_cameras(["camera-a", "camera-b"])
     {:ok, view, _html} = live(conn, ~p"/cameras")

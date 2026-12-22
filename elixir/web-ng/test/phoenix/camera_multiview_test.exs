@@ -286,9 +286,6 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
     end
 
     test "an open that does not finish in time becomes a failed viewport without failing the others" do
-      previous_timeout = Application.get_env(:serviceradar_web_ng, :camera_relay_open_timeout_ms)
-      Application.put_env(:serviceradar_web_ng, :camera_relay_open_timeout_ms, 100)
-      on_exit(fn -> restore_env(:camera_relay_open_timeout_ms, previous_timeout) end)
       put_candidates(["stuck-camera", "fast-camera"])
 
       Application.put_env(
@@ -303,7 +300,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
       assert [
                %{camera_source_id: "stuck-camera", session: nil, error: "Relay open timed out"},
                %{camera_source_id: "fast-camera", session: %{id: "session-fast-camera"}}
-             ] = CameraMultiview.open_preview_tiles(nil, 2)
+             ] = CameraMultiview.open_preview_tiles(nil, 2, open_timeout_ms: 100)
     end
   end
 

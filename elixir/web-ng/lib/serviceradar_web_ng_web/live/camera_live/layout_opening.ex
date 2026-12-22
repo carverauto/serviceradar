@@ -9,8 +9,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
 
   A slot is a viewport's identity: a viewport stays in its slot from the moment
   it is shown, and removing a camera empties its slot instead of moving the
-  others. A camera is on the page at most once (`put_tile/3`). Each relay session has at most one fallback refresh timer, whichever
-  layout request or refresh scheduled it.
+  others. The slot an opener reports is only a preferred position (`place/3`),
+  so a camera is on the page at most once and keeps the slot it is shown in.
+  Each relay session has at most one fallback refresh timer, whichever layout
+  request or refresh scheduled it.
   """
 
   alias ServiceRadarWebNGWeb.CameraMultiview
@@ -28,62 +30,50 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
   """
   def keep(tiles, count) do
     opening = Enum.map(0..(count - 1)//1, &opening_tile/1)
+    shown = tiles |> Enum.with_index() |> Enum.filter(fn {tile, _slot} -> tile.session end)
+    {in_range, beyond} = Enum.split_with(shown, fn {_tile, slot} -> slot < count end)
 
-    {in_range, beyond} =
+    kept = Enum.reduce(in_range, opening, fn {tile, slot}, kept -> List.replace_at(kept, slot, tile) end)
+    Enum.reduce(beyond, kept, fn {tile, slot}, kept -> place(kept, slot, tile) end)
+  end
+
+  @doc """
+  Shows an opened viewport. `preferred_slot` is only where it would like to be:
+  a camera already shown with the same stream profile is left as it is, so its
+  player is not remounted and a refreshed session stays; one shown with another
+  profile is replaced where it is; otherwise the tile takes the preferred slot
+  when that shows no session, else the first slot that shows none, else nothing
+  changes.
+  """
+  def place(tiles, preferred_slot, tile) do
+    case Enum.find_index(tiles, &(&1.session && same_camera?(&1, tile))) do
+      nil -> put_free(tiles, preferred_slot, tile)
+      slot -> if same_profile?(Enum.at(tiles, slot), tile), do: tiles, else: List.replace_at(tiles, slot, tile)
+    end
+  end
+
+  @doc """
+  The finished layout from the opened `results`, in slot order: a slot whose
+  camera is not among the results or was removed is emptied, every opened
+  camera is placed once, and failures fill the slots still free.
+  """
+  def finish(tiles, results, removed_camera_ids) do
+    results = results |> Enum.with_index() |> Enum.reject(fn {tile, _slot} -> removed?(tile, removed_camera_ids) end)
+    result_ids = MapSet.new(results, fn {tile, _slot} -> Map.get(tile, :camera_source_id) end)
+    {opened, failed} = Enum.split_with(results, fn {tile, _slot} -> tile.session end)
+
+    tiles =
       tiles
       |> Enum.with_index()
-      |> Enum.filter(fn {tile, _slot} -> tile.session end)
-      |> Enum.split_with(fn {_tile, slot} -> slot < count end)
+      |> Enum.map(fn {tile, slot} ->
+        if tile.session && MapSet.member?(result_ids, Map.get(tile, :camera_source_id)), do: tile, else: empty_tile(slot)
+      end)
 
-    kept = Enum.reduce(in_range, opening, fn {tile, slot}, kept -> put_tile(kept, slot, tile) end)
+    tiles = Enum.reduce(opened, tiles, fn {tile, slot}, tiles -> place(tiles, slot, tile) end)
 
-    Enum.reduce(beyond, kept, fn {tile, _slot}, kept ->
-      case Enum.find_index(kept, &is_nil(&1.session)) do
-        nil -> kept
-        free -> put_tile(kept, free, tile)
-      end
+    Enum.reduce(failed, tiles, fn {tile, slot}, tiles ->
+      if Enum.any?(tiles, &same_camera?(&1, tile)), do: tiles, else: put_free(tiles, slot, tile)
     end)
-  end
-
-  @doc "Puts an opened viewport in its slot, or `:ignore` when the slot is gone or its camera was removed."
-  def place(tiles, removed_camera_ids, slot, tile) do
-    if slot >= length(tiles) or removed?(tile, removed_camera_ids),
-      do: :ignore,
-      else: {:ok, put_tile(tiles, slot, tile)}
-  end
-
-  @doc """
-  The finished layout, slot by slot: a removed camera's slot is empty, and a
-  camera already on the page keeps its tile (and so its player), including a
-  session refreshed since it was shown.
-  """
-  def reconcile(tiles, current, removed_camera_ids) do
-    slots = length(tiles)
-    current = Enum.take(current, slots) ++ Enum.map(length(current)..(slots - 1)//1, &empty_tile/1)
-
-    tiles
-    |> Enum.with_index()
-    |> Enum.reduce(current, fn {tile, slot}, acc -> put_tile(acc, slot, tile) end)
-    |> empty_removed(removed_camera_ids)
-  end
-
-  @doc """
-  Puts `tile` in `slot`, keeping every camera on the page at most once. A
-  camera already showing a session keeps that tile, so its player is not
-  remounted; when that is in another slot, the incoming slot is left empty for
-  the next camera unless it shows another camera.
-  """
-  def put_tile(tiles, slot, tile) do
-    case shown_slot(tiles, tile) do
-      ^slot ->
-        tiles
-
-      nil ->
-        List.replace_at(tiles, slot, tile)
-
-      _elsewhere ->
-        if Enum.at(tiles, slot).session, do: tiles, else: List.replace_at(tiles, slot, empty_tile(slot))
-    end
   end
 
   @doc "Empties the slots of removed cameras and leaves every other viewport where it is."
@@ -118,15 +108,20 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
   @doc "Forgets a session's refresh timer once it has fired."
   def refresh_fired(timers, session_id), do: Map.delete(timers, session_id)
 
-  defp shown_slot(tiles, tile) do
-    case Map.get(tile, :camera_source_id) do
-      source_id when is_binary(source_id) ->
-        Enum.find_index(tiles, &(&1.session != nil and Map.get(&1, :camera_source_id) == source_id))
-
-      _none ->
-        nil
-    end
+  defp put_free(tiles, preferred_slot, tile) do
+    slot = if free?(Enum.at(tiles, preferred_slot)), do: preferred_slot, else: Enum.find_index(tiles, &free?/1)
+    if slot, do: List.replace_at(tiles, slot, tile), else: tiles
   end
+
+  defp free?(%{session: nil} = tile), do: not is_binary(Map.get(tile, :camera_source_id))
+  defp free?(_tile), do: false
+
+  defp same_camera?(shown, tile) do
+    source_id = Map.get(tile, :camera_source_id)
+    is_binary(source_id) and Map.get(shown, :camera_source_id) == source_id
+  end
+
+  defp same_profile?(shown, tile), do: Map.get(shown, :stream_profile_id) == Map.get(tile, :stream_profile_id)
 
   defp removed?(tile, removed_camera_ids), do: MapSet.member?(removed_camera_ids, Map.get(tile, :camera_source_id))
 end

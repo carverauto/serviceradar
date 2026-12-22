@@ -615,7 +615,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     do: {:noreply, finish_camera_layout_open(socket)}
 
   def handle_async(:camera_layout_open, {:ok, {count, tiles}}, socket) do
-    tiles = LayoutOpening.reconcile(tiles, socket.assigns.camera_tiles, socket.assigns.removed_camera_ids)
+    tiles = LayoutOpening.finish(socket.assigns.camera_tiles, tiles, socket.assigns.removed_camera_ids)
 
     socket =
       socket
@@ -894,15 +894,15 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   defp visible_camera_tiles(tiles, count), do: Enum.take(tiles, count)
 
   defp show_layout_tile(socket, slot, tile) do
-    case LayoutOpening.place(socket.assigns.camera_tiles, socket.assigns.removed_camera_ids, slot, tile) do
-      {:ok, tiles} ->
-        socket
-        |> assign(:camera_tiles, tiles)
-        |> schedule_refreshes(tiles)
-        |> subscribe_camera_tiles(tiles)
+    if MapSet.member?(socket.assigns.removed_camera_ids, Map.get(tile, :camera_source_id)) do
+      socket
+    else
+      tiles = LayoutOpening.place(socket.assigns.camera_tiles, slot, tile)
 
-      :ignore ->
-        socket
+      socket
+      |> assign(:camera_tiles, tiles)
+      |> schedule_refreshes(tiles)
+      |> subscribe_camera_tiles(tiles)
     end
   end
 
