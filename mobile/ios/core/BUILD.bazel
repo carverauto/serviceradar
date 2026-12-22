@@ -1,0 +1,27 @@
+load("@rules_swift//swift:swift.bzl", "swift_library", "swift_test")
+
+filegroup(
+    name = "sources",
+    srcs = glob(["Sources/**/*.swift"]),
+    visibility = ["//ios/core/fuzz:__pkg__"],
+)
+
+# Platform-free: no UIKit, SwiftUI or OS frameworks, so it builds and tests on Linux.
+swift_library(
+    name = "ServiceRadarCore",
+    srcs = [":sources"],
+    copts = ["-warnings-as-errors"],
+    module_name = "ServiceRadarCore",
+    visibility = ["//visibility:public"],
+)
+
+swift_test(
+    name = "core_test",
+    size = "small",
+    srcs = glob(["Tests/**/*.swift"]) + ["//ios/testing:SwiftTestingMain.swift"],
+    discover_tests = False,
+    deps = [
+        ":ServiceRadarCore",
+        "@swift_property_based//:PropertyBased",
+    ],
+)

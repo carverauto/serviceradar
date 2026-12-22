@@ -1,0 +1,29 @@
+load("@rules_swift//swift:swift.bzl", "swift_library", "swift_test")
+
+# The core sources with coverage instrumentation. Without it libFuzzer cannot see
+# which inputs reach new code and only tries random bytes.
+swift_library(
+    name = "ServiceRadarCore",
+    testonly = True,
+    srcs = ["//ios/core:sources"],
+    copts = ["-sanitize=fuzzer"],
+    module_name = "ServiceRadarCore",
+)
+
+swift_test(
+    name = "installation_address_fuzz_test",
+    size = "small",
+    srcs = ["InstallationAddressFuzz.swift"],
+    args = [
+        "-runs=50000",
+        "-max_len=512",
+        "-seed=1",
+    ],
+    copts = [
+        "-parse-as-library",
+        "-sanitize=fuzzer",
+    ],
+    discover_tests = False,
+    linkopts = ["-fsanitize=fuzzer"],
+    deps = [":ServiceRadarCore"],
+)

@@ -1,0 +1,39 @@
+"""ServiceRadar mobile apps.
+
+A nested module: the apps need rules_java 10 and rules_kotlin 2.x, which the
+server graph in the repository root does not use.
+"""
+
+module(name = "serviceradar_mobile")
+
+bazel_dep(name = "bazel_skylib", version = "1.8.2")
+bazel_dep(name = "platforms", version = "1.0.0")
+bazel_dep(name = "rules_cc", version = "0.2.28")
+bazel_dep(name = "rules_swift", version = "4.5.0")
+
+# The ubuntu24.04 toolchain matches the RBE image (//docker/Dockerfile.rbe in the root module).
+swift = use_extension("@rules_swift//swift:extensions.bzl", "swift")
+swift.toolchain(
+    name = "swift_toolchain",
+    swift_version = "6.4.3",
+)
+use_repo(
+    swift,
+    "swift_toolchain",
+    "swift_toolchain_ubuntu24.04",
+)
+
+register_toolchains(
+    "@swift_toolchain//:cc_toolchain_exec_ubuntu24.04",
+    "@swift_toolchain//:swift_toolchain_exec_ubuntu24.04",
+)
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "swift_property_based",
+    build_file = "//third_party/swift_property_based:BUILD.overlay",
+    sha256 = "b653b66083cdbd1485b436196a3e4018385309bc9ecd67e1524246b5883323dd",
+    strip_prefix = "swift-property-based-2.1.0",
+    urls = ["https://github.com/x-sheep/swift-property-based/archive/refs/tags/2.1.0.tar.gz"],
+)
