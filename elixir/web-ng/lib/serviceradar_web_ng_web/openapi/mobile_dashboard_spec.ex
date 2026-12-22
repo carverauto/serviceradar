@@ -3,13 +3,16 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDashboardSpec do
 
   import ServiceRadarWebNGWeb.OpenAPI.MobileSchemas
 
+  alias OpenApiSpex.Header
   alias OpenApiSpex.MediaType
   alias OpenApiSpex.Operation
   alias OpenApiSpex.Parameter
   alias OpenApiSpex.PathItem
   alias OpenApiSpex.RequestBody
+  alias OpenApiSpex.Response
   alias OpenApiSpex.Schema
   alias ServiceRadarWebNG.Dashboards.QueryTokens
+  alias ServiceRadarWebNGWeb.OpenAPI.MobileMapSchema
 
   @severities ~w(ok warning critical unknown)
 
@@ -69,9 +72,33 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDashboardSpec do
             "getMobileDashboardPanelData",
             "Run the query of one panel",
             {"The panel's data, or why its query failed", "MobileDashboardPanel"},
-            parameters: [path_parameter(:id, "The dashboard's id"), path_parameter(:panel_id, "The panel's id")],
+            parameters: [path_parameter(:id, "The dashboard's id"), panel_parameter()],
             requestBody: body("MobileDashboardPanelRequest")
           )
+      },
+      "/api/mobile/v1/dashboards/package/{slug}" => %PathItem{
+        get:
+          operation(
+            tag,
+            "getMobilePackageDashboard",
+            "Get a package dashboard that has a mobile view, without the data of its panels",
+            {"The dashboard", "MobilePackageDashboard"},
+            parameters: [slug_parameter()]
+          )
+      },
+      "/api/mobile/v1/dashboards/package/{slug}/panels/{panel_id}/data" => %PathItem{
+        post:
+          operation(
+            tag,
+            "getMobilePackageDashboardPanelData",
+            "Run the query of one panel, or get the layers of a map panel",
+            {"The panel's data, or why its query failed", "MobileDashboardPanel"},
+            parameters: [slug_parameter(), panel_parameter()],
+            requestBody: body("MobileDashboardPanelRequest")
+          )
+      },
+      "/api/mobile/v1/dashboards/package/{slug}/panels/{panel_id}/layers/{layer_id}/data" => %PathItem{
+        post: layer_operation(tag)
       }
     }
   end
@@ -94,9 +121,11 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDashboardSpec do
       "MobileDashboardFavorite" => object(%{favorite: boolean()}),
       "MobileDashboardFavoriteRequest" =>
         object(%{type: one_of(~w(authored package)), id: string(), favorite: boolean()}),
-      "MobileDashboard" => definition(),
+      "MobileDashboard" => object(definition()),
+      "MobilePackageDashboard" => object(package_definition()),
       "MobileDashboardPanelRequest" => panel_request(),
-      "MobileDashboardPanel" => panel_answer()
+      "MobileDashboardPanel" => panel_answer(),
+      "MobileMapLayerError" => object(%{error: query_error()})
     }
   end
 
@@ -111,6 +140,52 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDashboardSpec do
 
     struct!(%Operation{operationId: id, summary: summary, tags: [tag], responses: responses}, fields)
   end
+
+  defp layer_operation(tag) do
+    operation =
+      operation(
+        tag,
+        "getMobilePackageDashboardLayerData",
+        "Run the query of one map layer",
+        {"The layer's rows", "MobileMapLayerError"},
+        parameters: [slug_parameter(), panel_parameter(), path_parameter(:layer_id, "The layer's id")],
+        requestBody: body("MobileDashboardPanelRequest")
+      )
+
+    arrow = %Response{
+      description: "The layer's rows as an Arrow IPC file with the columns the layer uses",
+      headers: %{
+        "x-serviceradar-truncated" => %Header{schema: boolean(), description: "Whether there are more rows"},
+        "x-serviceradar-unplaced" => %Header{
+          schema: %Schema{type: :integer, minimum: 0},
+          description: "Rows left out because they have no valid position"
+        }
+      },
+      content: %{"application/vnd.apache.arrow.file" => %MediaType{schema: %Schema{type: :string, format: :binary}}}
+    }
+
+    forbidden = %Response{
+      description: "The user may not run the layer's query, or the token's scope does not allow this route",
+      content: %{
+        "application/json" => %MediaType{
+          schema: %Schema{oneOf: [reference("MobileMapLayerError"), reference("MobileError")]}
+        }
+      }
+    }
+
+    responses =
+      Map.merge(operation.responses, %{
+        200 => arrow,
+        403 => forbidden,
+        409 => json_response("The query needs StarRocks", "MobileMapLayerError"),
+        502 => json_response("The query failed", "MobileMapLayerError")
+      })
+
+    %{operation | responses: responses}
+  end
+
+  defp slug_parameter, do: path_parameter(:slug, "The dashboard's route slug")
+  defp panel_parameter, do: path_parameter(:panel_id, "The panel's id")
 
   defp query(name, schema, description) do
     %Parameter{name: name, in: :query, schema: schema, description: description}
@@ -138,14 +213,31 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDashboardSpec do
       description: nullable(string()),
       favorite: boolean(),
       template: boolean(),
+      native: %Schema{
+        type: :boolean,
+        description: "Whether the apps can draw this package. False for authored dashboards, which they always draw."
+      },
       folder_id: nullable(uuid(), "For a template listed at a folder: the folder to open it at"),
       path: array(folder()),
       web_path: path("The dashboard's page in the web UI")
     })
   end
 
+  defp package_definition do
+    basemap = object(%{light_url: string(), dark_url: string(), attribution: string()})
+
+    Map.merge(definition(), %{
+      id: string("The dashboard's route slug"),
+      basemap:
+        nullable(
+          basemap,
+          "Raster tiles of 256 pixels, as addresses with {z}, {x} and {y}. Null: draw the map without tiles."
+        )
+    })
+  end
+
   defp definition do
-    object(%{
+    %{
       id: uuid(),
       title: string(),
       description: nullable(string()),
@@ -180,7 +272,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDashboardSpec do
             refresh_seconds: %Schema{type: :integer, minimum: 0, description: "0: no automatic refresh"}
           })
         )
-    })
+    }
   end
 
   defp panel_request do
@@ -202,10 +294,24 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDashboardSpec do
       data: %Schema{
         nullable: true,
         description: "Null when the query failed. New kinds may appear.",
-        oneOf: [value(), gauge(), availability(), series(), categories(), status_list(), table(), pivot()]
+        oneOf: [
+          value(),
+          gauge(),
+          availability(),
+          series(),
+          categories(),
+          status_list(),
+          table(),
+          pivot(),
+          MobileMapSchema.data()
+        ]
       },
-      error: nullable(object(%{code: one_of(~w(forbidden starrocks_required query_failed)), message: string()}))
+      error: nullable(query_error())
     })
+  end
+
+  defp query_error do
+    object(%{code: one_of(~w(forbidden starrocks_required query_failed)), message: string()})
   end
 
   defp value do

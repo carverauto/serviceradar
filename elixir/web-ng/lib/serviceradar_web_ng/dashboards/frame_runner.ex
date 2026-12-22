@@ -18,6 +18,10 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
   @event_frame_entities ~w(events security_findings scan_activity dns_activity)
   @synthetic_frame_fields ~w(resolved_device_uid)
 
+  @doc "The rows of a frame that does not declare its own limit."
+  @spec default_limit() :: pos_integer()
+  def default_limit, do: @default_frame_limit
+
   @spec run([map()], term(), keyword()) :: [map()]
   def run(data_frames, scope, opts \\ [])
 

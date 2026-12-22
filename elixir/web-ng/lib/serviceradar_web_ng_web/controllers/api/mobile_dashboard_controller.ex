@@ -1,7 +1,8 @@
 defmodule ServiceRadarWebNGWeb.Api.MobileDashboardController do
   @moduledoc """
   Dashboards for the iOS and Android apps: the catalog, favorites, and authored
-  dashboards with the data of one panel at a time.
+  dashboards and packages with a mobile view, whose data comes one panel or map
+  layer at a time.
 
   Every read runs with the user's scope, through the same code as the web. A
   dashboard or folder the user may not see is the same 404 as one that does not
@@ -16,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardController do
   alias ServiceRadarWebNG.Dashboards.QueryTokens
   alias ServiceRadarWebNGWeb.Api.MobileDashboardJSON
   alias ServiceRadarWebNGWeb.Api.MobileErrors
+  alias ServiceRadarWebNGWeb.Api.MobilePackage
   alias ServiceRadarWebNGWeb.Api.MobilePanelJSON
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData
@@ -24,6 +26,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardController do
   require Logger
 
   @max_page 100_000
+  @layer_errors %{forbidden: 403, starrocks_required: 409, query_failed: 502}
   @read_errors [
     Ash.Error.Unknown,
     Ash.Error.Framework,
@@ -90,6 +93,63 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardController do
         {:ok, MobileDashboardJSON.definition(opened, Items.favorite_keys(scope))}
       end
     end)
+  end
+
+  @doc "GET /api/mobile/v1/dashboards/package/:slug"
+  def show_package(conn, %{"slug" => slug}) do
+    scope = conn.assigns.current_scope
+
+    respond(conn, fn ->
+      with {:ok, %{instance: %{folder_id: folder_id}} = opened} <- MobilePackage.open(scope, slug) do
+        path = scope |> Catalog.paths([folder_id]) |> Map.get(folder_id, [])
+        {:ok, MobileDashboardJSON.package_definition(opened, path, Items.favorite_keys(scope))}
+      end
+    end)
+  end
+
+  @doc "POST /api/mobile/v1/dashboards/package/:slug/panels/:panel_id/data"
+  def package_panel_data(conn, %{"slug" => slug, "panel_id" => panel_id} = params) do
+    scope = conn.assigns.current_scope
+
+    respond(conn, fn ->
+      with {:ok, _folder_id, variables, time} <- panel_params(params),
+           {:ok, opened} <- MobilePackage.open(scope, slug),
+           {:ok, %{panel: panel, stored: stored} = entry} <- MobilePackage.panel(opened, panel_id) do
+        if panel.visual_type == :map do
+          {:ok, MobilePanelJSON.map(panel, stored, DateTime.utc_now())}
+        else
+          result = MobilePackage.panel_result(scope, opened, entry, variables, time)
+          trend = if shows_trend?(panel, result), do: MobilePackage.trend(scope, opened, entry, variables)
+          {:ok, MobilePanelJSON.panel(panel, result, trend, DateTime.utc_now())}
+        end
+      end
+    end)
+  end
+
+  @doc "POST /api/mobile/v1/dashboards/package/:slug/panels/:panel_id/layers/:layer_id/data"
+  def layer_data(conn, %{"slug" => slug, "panel_id" => panel_id, "layer_id" => layer_id} = params) do
+    scope = conn.assigns.current_scope
+
+    respond(conn, fn ->
+      with {:ok, _folder_id, variables, time} <- panel_params(params),
+           {:ok, opened} <- MobilePackage.open(scope, slug),
+           {:ok, panel} <- MobilePackage.panel(opened, panel_id),
+           {:ok, layer} <- MobilePackage.layer(panel, layer_id) do
+        {:ok, send_layer(conn, MobilePackage.layer_data(scope, opened, layer, variables, time))}
+      end
+    end)
+  end
+
+  defp send_layer(conn, {:ok, layer}) do
+    conn
+    |> put_resp_header("x-serviceradar-truncated", to_string(layer.truncated))
+    |> put_resp_header("x-serviceradar-unplaced", to_string(layer.unplaced))
+    |> put_resp_content_type("application/vnd.apache.arrow.file", nil)
+    |> send_resp(200, layer.arrow)
+  end
+
+  defp send_layer(conn, {:error, code}) do
+    conn |> put_status(Map.fetch!(@layer_errors, code)) |> json(%{error: MobilePanelJSON.error(code)})
   end
 
   @doc "POST /api/mobile/v1/dashboards/authored/:id/panels/:panel_id/data"
@@ -195,6 +255,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardController do
 
   defp respond(conn, answer) do
     case answer.() do
+      {:ok, %Plug.Conn{} = answered} -> answered
       {:ok, body} -> json(conn, body)
       {:error, {:invalid, message}} -> MobileErrors.invalid(conn, message)
       {:error, :not_found} -> MobileErrors.not_found(conn)

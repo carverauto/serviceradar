@@ -6,16 +6,6 @@ defmodule ServiceRadarWebNG.Dashboards.LayerDataTest do
 
   @moduletag :db_free
 
-  # The test passes its answer as the scope: a function of the query options.
-  defmodule FakeSRQL do
-    @moduledoc false
-    def query("in:wifi_sites", %{scope: answer} = opts), do: answer.(opts)
-
-    # What the real Arrow path returns for this entity: one column of objects.
-    def query_arrow("in:wifi_sites", _opts), do: Native.encode_arrow_json(["result"], ~s([{"result": {}}]))
-  end
-
-  @frame %{"id" => "sites", "query" => "in:wifi_sites", "limit" => 3, "encoding" => "arrow_ipc"}
   @points %{"id" => "sites", "type" => "scatterplot", "position" => ["longitude", "latitude"]}
 
   test "a layer gets its own columns once, with positions, size and sums as numbers" do
@@ -80,46 +70,11 @@ defmodule ServiceRadarWebNG.Dashboards.LayerDataTest do
 
     layer = %{"type" => "line", "source_position" => ["lng", "lat"], "target_position" => ["to_lng", "to_lat"]}
 
-    assert load(layer, rows, 10) ==
+    assert load(layer, rows) ==
              {:ok, %{arrow: arrow(~w(lng lat to_lng to_lat), [placed]), truncated: false, unplaced: 7}}
   end
 
-  test "one row over the limit is not delivered but reported" do
-    rows = for n <- 1..4, do: %{"longitude" => n + 0.5, "latitude" => 1.5}
-    expected = arrow(~w(longitude latitude), Enum.take(rows, 3))
-
-    assert load(@points, Enum.take(rows, 3)) == {:ok, %{arrow: expected, truncated: false, unplaced: 0}}
-    assert load(@points, rows) == {:ok, %{arrow: expected, truncated: true, unplaced: 0}}
-  end
-
-  test "rows from an interrupted walk are reported as truncated" do
-    answer = fn
-      %{cursor: "page-2"} ->
-        {:error, :connection_lost}
-
-      _opts ->
-        {:ok, %{"results" => [%{"longitude" => 1.5, "latitude" => 2.5}], "pagination" => %{"next_cursor" => "page-2"}}}
-    end
-
-    assert {:ok, %{truncated: true}} = LayerData.load(@frame, @points, answer, srql_module: FakeSRQL)
-  end
-
-  test "a failed query gives the code the app shows" do
-    for {answer, code} <- [
-          {{:error, :forbidden}, :forbidden},
-          {{:error, :starrocks_required}, :starrocks_required},
-          {{:error, "syntax error in in:wifi_sites"}, :query_failed},
-          {{:ok, %{"error" => "not a list of rows"}}, :query_failed}
-        ] do
-      assert LayerData.load(@frame, @points, fn _opts -> answer end, srql_module: FakeSRQL) == {:error, code}
-    end
-  end
-
-  # Answers like a database: never more rows than asked for.
-  defp load(layer, rows, limit \\ 3) do
-    answer = fn opts -> {:ok, %{"results" => Enum.take(rows, opts.limit)}} end
-    LayerData.load(%{@frame | "limit" => limit}, layer, answer, srql_module: FakeSRQL)
-  end
+  defp load(layer, rows), do: LayerData.encode(%{rows: rows, truncated: false}, layer)
 
   # Without a stated type, so these rows must already hold what a reader finds.
   defp arrow(columns, rows) do

@@ -290,6 +290,18 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
 
   def get_enabled_instance_by_slug(_slug, _opts), do: {:error, :not_found}
 
+  @doc """
+  The mobile view of a package whose dashboards may run, or nil.
+
+  The web page of a package that is not enabled and verified has no renderer to
+  load. The apps load none, so this is where they are held to the same rule.
+  """
+  @spec mobile_view(DashboardPackage.t()) :: map() | nil
+  def mobile_view(%DashboardPackage{status: :enabled, verification_status: "verified", manifest: manifest}),
+    do: manifest["mobile_view"]
+
+  def mobile_view(%DashboardPackage{}), do: nil
+
   @spec package_has_viewable_instance?(String.t(), keyword()) :: boolean()
   def package_has_viewable_instance?(package_id, opts \\ [])
 

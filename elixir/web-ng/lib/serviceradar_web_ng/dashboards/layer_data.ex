@@ -1,48 +1,17 @@
 defmodule ServiceRadarWebNG.Dashboards.LayerData do
-  @moduledoc """
-  The rows of one map layer of a mobile view, as an Arrow file.
-
-  The frame runs through the JSON path of `FrameRunner` even when the web version
-  asks for Arrow: only that path unwraps, projects and pages the rows.
-  """
+  @moduledoc "The rows of one map layer of a mobile view, as an Arrow file."
 
   alias ServiceRadarSRQL.Native
-  alias ServiceRadarWebNG.Dashboards.FrameRunner
-
-  @error_codes %{
-    "forbidden" => :forbidden,
-    "starrocks_required" => :starrocks_required,
-    "query_failed" => :query_failed
-  }
+  alias ServiceRadarWebNG.Dashboards.FrameRows
 
   @doc """
-  Runs `frame`, whose query already has its filters, for the stored `layer`.
+  Encodes what the stored `layer` uses of its frame's rows.
 
-  `truncated` says that the frame has more rows than its limit, or that not all
-  of them could be read. `unplaced` counts the rows left out because they have no
-  valid position. `opts` are those of `FrameRunner.run/3`.
+  `unplaced` counts the rows left out because they have no valid position.
   """
-  @spec load(map(), map(), term(), keyword()) ::
-          {:ok, %{arrow: binary(), truncated: boolean(), unplaced: non_neg_integer()}}
-          | {:error, :forbidden | :starrocks_required | :query_failed}
-  def load(%{"limit" => limit} = frame, layer, scope, opts \\ []) when is_integer(limit) do
-    # One row more than the limit shows whether rows are missing.
-    frame = Map.merge(frame, %{"encoding" => "json_rows", "limit" => limit + 1})
-
-    case FrameRunner.run([frame], scope, opts) do
-      [%{"status" => "error", "error_code" => code}] ->
-        {:error, Map.fetch!(@error_codes, code)}
-
-      # The answer was not a list of rows.
-      [%{"raw" => _response}] ->
-        {:error, :query_failed}
-
-      [%{"results" => rows} = result] ->
-        encode(Enum.take(rows, limit), layer, length(rows) > limit or result["truncated"] == true)
-    end
-  end
-
-  defp encode(rows, layer, truncated) do
+  @spec encode(FrameRows.t(), map()) ::
+          {:ok, %{arrow: binary(), truncated: boolean(), unplaced: non_neg_integer()}} | {:error, :query_failed}
+  def encode(%{rows: rows, truncated: truncated}, layer) do
     positions = positions(layer)
     numbers = Enum.flat_map(positions, &Tuple.to_list/1) ++ measures(layer)
     columns = Enum.uniq(numbers ++ other_fields(layer))

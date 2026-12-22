@@ -121,6 +121,9 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"POST", ~r{^/api/mobile/v1/dashboards/favorite$}},
       {"GET", ~r{^/api/mobile/v1/dashboards/authored/[^/]+$}},
       {"POST", ~r{^/api/mobile/v1/dashboards/authored/[^/]+/panels/[^/]+/data$}},
+      {"GET", ~r{^/api/mobile/v1/dashboards/package/[^/]+$}},
+      {"POST", ~r{^/api/mobile/v1/dashboards/package/[^/]+/panels/[^/]+/data$}},
+      {"POST", ~r{^/api/mobile/v1/dashboards/package/[^/]+/panels/[^/]+/layers/[^/]+/data$}},
       {"POST", ~r{^/api/query$}}
     ],
     # Short-lived bearer tokens minted over the private control-plane runtime

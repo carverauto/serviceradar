@@ -275,6 +275,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/mobile_dashboards_db_test.exs",
     "test/phoenix/mobile_oauth_rotation_db_test.exs",
     "test/phoenix/mobile_oauth_test.exs",
+    "test/phoenix/mobile_package_dashboards_db_test.exs",
     "test/phoenix/mobile_session_limits_db_test.exs",
     "test/phoenix/oauth_account_change_audit_db_test.exs",
     "test/phoenix/oauth_access_deadline_db_test.exs",

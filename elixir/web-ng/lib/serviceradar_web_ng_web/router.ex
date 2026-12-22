@@ -845,6 +845,9 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/dashboards/favorite", MobileDashboardController, :favorite)
     get("/dashboards/authored/:id", MobileDashboardController, :show)
     post("/dashboards/authored/:id/panels/:panel_id/data", MobileDashboardController, :panel_data)
+    get("/dashboards/package/:slug", MobileDashboardController, :show_package)
+    post("/dashboards/package/:slug/panels/:panel_id/data", MobileDashboardController, :package_panel_data)
+    post("/dashboards/package/:slug/panels/:panel_id/layers/:layer_id/data", MobileDashboardController, :layer_data)
   end
 
   scope "/api", ServiceRadarWebNGWeb.Api do

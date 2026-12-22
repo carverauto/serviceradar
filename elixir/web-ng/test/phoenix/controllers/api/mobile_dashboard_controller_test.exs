@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardControllerTest do
 
   test "malformed input is refused before anything is read" do
     panel = %{"id" => "site01", "panel_id" => "1"}
+    layer = %{"slug" => "terminal-map", "panel_id" => "1", "layer_id" => "sites"}
 
     for {action, params} <- [
           {:index, %{"page" => "-1"}},
@@ -31,7 +32,9 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardControllerTest do
           {:panel_data, Map.put(panel, "variables", nil)},
           {:panel_data, Map.put(panel, "variables", false)},
           {:panel_data, Map.put(panel, "variables", %{"site" => %{"a" => 1}})},
-          {:panel_data, Map.put(panel, "folder", 1)}
+          {:panel_data, Map.put(panel, "folder", 1)},
+          {:package_panel_data, Map.put(layer, "time", "last_90d")},
+          {:layer_data, Map.put(layer, "variables", %{"site" => %{"a" => 1}})}
         ] do
       assert %{"error" => "invalid_request"} = action |> call(params) |> json_response(400)
     end
@@ -46,6 +49,9 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardControllerTest do
           {:index, %{"folder" => folder}},
           {:search, %{"q" => "wall"}},
           {:show, %{"id" => "site01"}},
+          {:show_package, %{"slug" => "terminal-map"}},
+          {:package_panel_data, %{"slug" => "terminal-map", "panel_id" => "1"}},
+          {:layer_data, %{"slug" => "terminal-map", "panel_id" => "1", "layer_id" => "sites"}},
           {:panel_data, %{"id" => "site01", "panel_id" => "1", "time" => "last_1h"}},
           {:favorite, %{"type" => "package", "id" => "terminal-map", "favorite" => true}}
         ] do

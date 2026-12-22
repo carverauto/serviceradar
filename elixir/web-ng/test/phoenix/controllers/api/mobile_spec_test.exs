@@ -42,6 +42,8 @@ defmodule ServiceRadarWebNGWeb.Api.MobileSpecTest do
           {"dashboards_folder.json", "MobileDashboardLevel"},
           {"dashboards_search.json", "MobileDashboardSearch"},
           {"dashboard.json", "MobileDashboard"},
+          {"dashboard_package.json", "MobilePackageDashboard"},
+          {"panel_map.json", "MobileDashboardPanel"},
           {"panel_value.json", "MobileDashboardPanel"},
           {"panel_gauge.json", "MobileDashboardPanel"},
           {"panel_availability.json", "MobileDashboardPanel"},
@@ -61,7 +63,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileSpecTest do
   end
 
   # A cast rejects missing and mistyped fields but accepts extra ones.
-  defp undocumented(%{} = value, %{type: :object, properties: properties}) do
+  defp undocumented(%{} = value, %{type: :object, properties: %{} = properties}) do
     documented = Map.new(properties, fn {name, schema} -> {Atom.to_string(name), schema} end)
 
     Enum.flat_map(value, fn {name, field} ->
