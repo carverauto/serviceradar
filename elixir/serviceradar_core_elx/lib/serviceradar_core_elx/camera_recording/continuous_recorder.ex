@@ -61,6 +61,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ContinuousRecorder do
   alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Camera.RelaySessionManager
   alias ServiceRadarCoreElx.CameraRecording.ArchiveBlockJob
+  alias ServiceRadarCoreElx.CameraRecording.ClockMapping
   alias ServiceRadarCoreElx.CameraRecording.NVRRegistration
   alias ServiceRadarCoreElx.CameraRecording.NVRTargetConfig
   alias ServiceRadarCoreElx.CameraRecording.RecorderRenewal
@@ -238,6 +239,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ContinuousRecorder do
         anchor_id: nil,
         anchor_pts: nil,
         anchor_utc_us: nil,
+        anchor_time_basis: nil,
         force_reanchor?: false,
         # Previous completed block tracking
         prev_block_last_sequence: nil,
@@ -1044,7 +1046,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.ContinuousRecorder do
       "clock_epoch" => state.run_id,
       "timebase" => @timebase,
       "dts_source" => "pts_no_reordering",
-      "utc_mapping" => "unknown"
+      "utc_mapping" => ClockMapping.from_unit(unit)
     }
 
     case state.hooks.reserve_block_fn.(
@@ -1620,84 +1622,156 @@ defmodule ServiceRadarCoreElx.CameraRecording.ContinuousRecorder do
   end
 
   @doc false
-  def compute_time_basis_and_anchor(%{anchor_pts: nil} = state, block) do
-    anchor_id = "#{state.run_id}:#{block.record.block_sequence}"
-
-    attrs = %{
-      time_basis: :received,
-      first_unit_pts: block.first_pts,
-      first_unit_received_at: DateTime.from_unix!(block.first_admitted_at_us, :microsecond),
-      timeline_start_us: block.first_admitted_at_us,
-      run_id: state.run_id,
-      anchor_id: anchor_id,
-      reanchored: false,
-      contiguous_with_previous: false
-    }
-
-    next_state = %{
-      state
-      | anchor_id: anchor_id,
-        anchor_pts: block.first_pts,
-        anchor_utc_us: block.first_admitted_at_us
-    }
-
-    {attrs, next_state}
-  end
-
-  def compute_time_basis_and_anchor(state, %{force_reanchor?: true} = block) do
-    reanchor_block(state, block, false)
-  end
-
   def compute_time_basis_and_anchor(state, block) do
-    pts_delta = block.first_pts - state.anchor_pts
+    {time_basis, observed_utc_us, time_uncertainty_us} = block_time_observation(block)
+    anchor_basis = Map.get(state, :anchor_time_basis)
 
-    if pts_delta < 0 do
-      reanchor_block(state, block, false)
-    else
-      estimated_utc_us = state.anchor_utc_us + ticks_to_us(pts_delta)
-      drift_us = abs(block.first_admitted_at_us - estimated_utc_us)
+    cond do
+      state.anchor_pts == nil ->
+        anchor_id = "#{state.run_id}:#{block.record.block_sequence}"
 
-      if drift_us > state.drift_threshold_us do
-        reanchor_block(state, block, block.contiguous_with_previous)
-      else
-        attrs = %{
-          time_basis: :received,
-          first_unit_pts: block.first_pts,
-          first_unit_received_at: DateTime.from_unix!(block.first_admitted_at_us, :microsecond),
-          timeline_start_us: estimated_utc_us,
-          run_id: state.run_id,
-          anchor_id: state.anchor_id,
-          reanchored: false,
-          contiguous_with_previous: block.contiguous_with_previous
+        attrs =
+          build_time_attrs(
+            time_basis,
+            time_uncertainty_us,
+            block,
+            observed_utc_us,
+            state.run_id,
+            anchor_id,
+            false,
+            false
+          )
+
+        next_state = %{
+          state
+          | anchor_id: anchor_id,
+            anchor_pts: block.first_pts,
+            anchor_utc_us: observed_utc_us,
+            anchor_time_basis: time_basis
         }
 
-        {attrs, state}
-      end
+        {attrs, next_state}
+
+      Map.get(block, :force_reanchor?) == true ->
+        reanchor_block(state, block, time_basis, observed_utc_us, time_uncertainty_us, false)
+
+      anchor_basis != nil and anchor_basis != time_basis ->
+        reanchor_block(
+          state,
+          block,
+          time_basis,
+          observed_utc_us,
+          time_uncertainty_us,
+          block.contiguous_with_previous
+        )
+
+      true ->
+        pts_delta = block.first_pts - state.anchor_pts
+
+        if pts_delta < 0 do
+          reanchor_block(state, block, time_basis, observed_utc_us, time_uncertainty_us, false)
+        else
+          estimated_utc_us = state.anchor_utc_us + ticks_to_us(pts_delta)
+          drift_us = abs(observed_utc_us - estimated_utc_us)
+
+          if drift_us > state.drift_threshold_us do
+            reanchor_block(
+              state,
+              block,
+              time_basis,
+              observed_utc_us,
+              time_uncertainty_us,
+              block.contiguous_with_previous
+            )
+          else
+            attrs =
+              build_time_attrs(
+                time_basis,
+                time_uncertainty_us,
+                block,
+                estimated_utc_us,
+                state.run_id,
+                state.anchor_id,
+                false,
+                block.contiguous_with_previous
+              )
+
+            {attrs, state}
+          end
+        end
     end
   end
 
-  defp reanchor_block(state, block, contiguous?) do
+  defp reanchor_block(state, block, time_basis, observed_utc_us, time_uncertainty_us, contiguous?) do
     new_anchor_id = "#{state.run_id}:#{block.record.block_sequence}"
 
-    attrs = %{
-      time_basis: :received,
-      first_unit_pts: block.first_pts,
-      first_unit_received_at: DateTime.from_unix!(block.first_admitted_at_us, :microsecond),
-      timeline_start_us: block.first_admitted_at_us,
-      run_id: state.run_id,
-      anchor_id: new_anchor_id,
-      reanchored: true,
-      contiguous_with_previous: contiguous?
-    }
+    attrs =
+      build_time_attrs(
+        time_basis,
+        time_uncertainty_us,
+        block,
+        observed_utc_us,
+        state.run_id,
+        new_anchor_id,
+        true,
+        contiguous?
+      )
 
     next_state = %{
       state
       | anchor_id: new_anchor_id,
         anchor_pts: block.first_pts,
-        anchor_utc_us: block.first_admitted_at_us
+        anchor_utc_us: observed_utc_us,
+        anchor_time_basis: time_basis
     }
 
     {attrs, next_state}
+  end
+
+  defp block_time_observation(%{
+         record: %{
+           clock: %{
+             "utc_mapping" => %{
+               "origin_utc_usec" => origin_utc_us,
+               "uncertainty_usec" => uncertainty_us
+             }
+           }
+         }
+       })
+       when is_integer(origin_utc_us) and is_integer(uncertainty_us) and uncertainty_us >= 0 do
+    {:camera_reported, origin_utc_us, uncertainty_us}
+  end
+
+  defp block_time_observation(block) do
+    {:received, block.first_admitted_at_us, nil}
+  end
+
+  defp build_time_attrs(
+         time_basis,
+         time_uncertainty_us,
+         block,
+         timeline_start_us,
+         run_id,
+         anchor_id,
+         reanchored?,
+         contiguous?
+       ) do
+    base = %{
+      time_basis: time_basis,
+      first_unit_pts: block.first_pts,
+      first_unit_received_at: DateTime.from_unix!(block.first_admitted_at_us, :microsecond),
+      timeline_start_us: timeline_start_us,
+      run_id: run_id,
+      anchor_id: anchor_id,
+      reanchored: reanchored?,
+      contiguous_with_previous: contiguous?
+    }
+
+    if is_integer(time_uncertainty_us) do
+      Map.put(base, :time_uncertainty_us, time_uncertainty_us)
+    else
+      base
+    end
   end
 
   # ---------------------------------------------------------------------------

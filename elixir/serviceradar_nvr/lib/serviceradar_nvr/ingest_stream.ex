@@ -29,7 +29,7 @@ defmodule ServiceRadarNVR.IngestStream do
 
   @doc "The identity and clock of one canonical block header bound to this member's storage and generation."
   def decode_header(bytes, config) when is_binary(bytes) and byte_size(bytes) in 1..@max_header_bytes do
-    with {:ok, header} when is_map(header) and map_size(header) == 5 <- Jason.decode(bytes),
+    with {:ok, header} when is_map(header) <- Jason.decode(bytes),
          {:ok, ^bytes} <- ServiceRadarRecordingMetadata.CanonicalJSON.encode(header),
          %{
            "version" => 1,
@@ -38,9 +38,10 @@ defmodule ServiceRadarNVR.IngestStream do
            "identity" => identity,
            "clock_epoch" => clock_epoch
          } <- header,
+         {:ok, json_mapping, runtime_mapping} <- parse_header_utc_mapping(header),
          true <- storage == config.storage_id and generation == config.recovery_gate.generation,
          true <- is_map(identity) and not Map.has_key?(identity, "clock"),
-         true <- Descriptor.valid_identity?(Map.put(identity, "clock", clock_json(clock_epoch))) do
+         true <- Descriptor.valid_identity?(Map.put(identity, "clock", clock_json(clock_epoch, json_mapping))) do
       identity = %{
         source_id: identity["source_id"],
         profile: identity["profile"],
@@ -48,7 +49,7 @@ defmodule ServiceRadarNVR.IngestStream do
         block_sequence: identity["block_sequence"]
       }
 
-      clock = %{clock_epoch: clock_epoch, timebase: 90_000, dts_source: :pts_no_reordering, utc_mapping: :unknown}
+      clock = %{clock_epoch: clock_epoch, timebase: 90_000, dts_source: :pts_no_reordering, utc_mapping: runtime_mapping}
       {:ok, identity, clock}
     else
       _ -> {:error, :invalid_ingest_header}
@@ -79,12 +80,30 @@ defmodule ServiceRadarNVR.IngestStream do
 
   defp unit(_, _), do: {:error, :invalid_ingest_unit}
 
-  defp clock_json(clock_epoch),
+  defp parse_header_utc_mapping(header) when map_size(header) == 5 and not is_map_key(header, "utc_mapping") do
+    {:ok, "unknown", :unknown}
+  end
+
+  defp parse_header_utc_mapping(%{
+         "utc_mapping" =>
+           %{
+             "origin_media_ticks" => media,
+             "origin_utc_usec" => utc,
+             "uncertainty_usec" => uncertainty
+           } = mapping
+       } = header)
+       when map_size(header) == 6 and map_size(mapping) == 3 do
+    {:ok, mapping, %{origin_media_ticks: media, origin_utc_usec: utc, uncertainty_usec: uncertainty}}
+  end
+
+  defp parse_header_utc_mapping(_header), do: :error
+
+  defp clock_json(clock_epoch, utc_mapping),
     do: %{
       "clock_epoch" => clock_epoch,
       "timebase" => 90_000,
       "dts_source" => "pts_no_reordering",
-      "utc_mapping" => "unknown"
+      "utc_mapping" => utc_mapping
     }
 
   defp take(%{buffer: bytes} = stream, count) when byte_size(bytes) >= count do

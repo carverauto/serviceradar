@@ -52,6 +52,9 @@ defmodule Camera.MediaChunk do
   field :is_final, 10, type: :bool, json_name: "isFinal"
   field :codec, 11, type: :string
   field :payload_format, 12, type: :string, json_name: "payloadFormat"
+  field :has_camera_utc, 13, type: :bool, json_name: "hasCameraUtc"
+  field :camera_utc_usec, 14, type: :int64, json_name: "cameraUtcUsec"
+  field :camera_utc_uncertainty_usec, 15, type: :uint64, json_name: "cameraUtcUncertaintyUsec"
 end
 
 defmodule Camera.UploadMediaResponse do
