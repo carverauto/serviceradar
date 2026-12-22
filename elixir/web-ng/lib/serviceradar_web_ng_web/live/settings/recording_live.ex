@@ -728,7 +728,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
              socket
              |> refresh_scope_flags(scope)
              |> load_archive_data()
-             |> load_storage_and_health_data()
+             |> refresh_storage_and_health_data()
              |> assign(
                :storage_settings_form,
                CameraRecordingSettings.storage_settings_form_from_record(saved)
@@ -778,7 +778,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
              socket
              |> refresh_scope_flags(scope)
              |> load_archive_data()
-             |> load_storage_and_health_data()
+             |> refresh_storage_and_health_data()
              |> maybe_reload_selected_camera()
              |> put_flash(:info, "Recorded audited delete intent for quarantined block")}
 
@@ -815,7 +815,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
             {:noreply,
              socket
              |> refresh_scope_flags(scope)
-             |> load_storage_and_health_data()
+             |> refresh_storage_and_health_data()
              |> put_flash(:info, "Recorded audited export / preserve intent for quarantined block")}
 
           {:error, message} ->
@@ -872,7 +872,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
              socket
              |> refresh_scope_flags(scope)
              |> load_archive_data()
-             |> load_storage_and_health_data()
+             |> refresh_storage_and_health_data()
              |> maybe_reload_selected_camera()
              |> put_flash(:info, "Queued missing archive copy for re-archive")}
 
@@ -1356,19 +1356,20 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
           do: {member, limit}
 
     socket
-    |> assign_session_limits(session_limits_by_member)
+    |> assign(:session_limits_by_member, session_limits_by_member)
     |> assign(:storage_settings_rows, storage_settings_rows)
     |> assign(:health_summary, health_summary)
     |> assign(:storage_rows, storage_rows)
     |> assign(:storage_settings_form, next_st_form)
   end
 
-  defp assign_session_limits(socket, limits) do
-    if limits == socket.assigns.session_limits_by_member do
+  defp refresh_storage_and_health_data(socket) do
+    limits = socket.assigns.session_limits_by_member
+    socket = load_storage_and_health_data(socket)
+
+    if socket.assigns.session_limits_by_member == limits do
       socket
     else
-      socket = assign(socket, :session_limits_by_member, limits)
-
       what_if =
         deps(socket).what_if_policy_preview.(
           socket.assigns.current_scope,
@@ -1504,7 +1505,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
            |> refresh_scope_flags(scope)
            |> assign(:can_hold?, can_hold?)
            |> load_archive_data()
-           |> load_storage_and_health_data()
+           |> refresh_storage_and_health_data()
            |> maybe_reload_selected_camera()
            |> put_flash(:info, "Accepted missing archive copy loss (audited disposition recorded)")}
 
