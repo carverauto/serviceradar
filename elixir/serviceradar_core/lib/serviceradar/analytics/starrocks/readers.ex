@@ -55,56 +55,55 @@ defmodule ServiceRadar.Analytics.StarRocks.Readers do
 
   # Keep this boundary logic aligned with rust/srql/src/parser/tokens.rs.
   # Authorization and backend routing must inspect the same token stream as
-  # the compiler, including quoted values and bracketed lists with spaces.
+  # the compiler, including quoted values and bracketed lists with spaces. The
+  # compiler reads code points, so a quote and a combining mark after it are two
+  # characters here, not one grapheme.
   defp tokenize_query(query) do
     {tokens, current, _quote, _depth, _escape} =
       query
-      |> String.graphemes()
-      |> Enum.reduce({[], [], nil, 0, false}, &tokenize_grapheme/2)
+      |> String.codepoints()
+      |> Enum.reduce({[], [], nil, 0, false}, &tokenize_char/2)
 
     tokens
     |> push_token(current)
     |> Enum.reverse()
   end
 
-  defp tokenize_grapheme(grapheme, {tokens, current, quote, depth, true}) do
-    {tokens, [grapheme | current], quote, depth, false}
+  defp tokenize_char(char, {tokens, current, quote, depth, true}) do
+    {tokens, [char | current], quote, depth, false}
   end
 
-  defp tokenize_grapheme("\\" = grapheme, {tokens, current, quote, depth, false})
+  defp tokenize_char("\\" = char, {tokens, current, quote, depth, false})
        when not is_nil(quote) do
-    {tokens, [grapheme | current], quote, depth, true}
+    {tokens, [char | current], quote, depth, true}
   end
 
-  defp tokenize_grapheme(grapheme, {tokens, current, grapheme, depth, false}) do
-    {tokens, [grapheme | current], nil, depth, false}
+  defp tokenize_char(char, {tokens, current, char, depth, false}) do
+    {tokens, [char | current], nil, depth, false}
   end
 
-  defp tokenize_grapheme(grapheme, {tokens, current, nil, depth, false})
-       when grapheme in ["\"", "'", "`"] do
-    {tokens, [grapheme | current], grapheme, depth, false}
+  defp tokenize_char(char, {tokens, current, nil, depth, false}) when char in ["\"", "'", "`"] do
+    {tokens, [char | current], char, depth, false}
   end
 
-  defp tokenize_grapheme(grapheme, {tokens, current, nil, depth, false})
-       when grapheme in ["(", "["] do
-    {tokens, [grapheme | current], nil, depth + 1, false}
+  defp tokenize_char(char, {tokens, current, nil, depth, false}) when char in ["(", "["] do
+    {tokens, [char | current], nil, depth + 1, false}
   end
 
-  defp tokenize_grapheme(grapheme, {tokens, current, nil, depth, false})
-       when grapheme in [")", "]"] do
-    {tokens, [grapheme | current], nil, max(depth - 1, 0), false}
+  defp tokenize_char(char, {tokens, current, nil, depth, false}) when char in [")", "]"] do
+    {tokens, [char | current], nil, max(depth - 1, 0), false}
   end
 
-  defp tokenize_grapheme(grapheme, {tokens, current, nil, 0, false}) do
-    if String.trim(grapheme) == "" do
+  defp tokenize_char(char, {tokens, current, nil, 0, false}) do
+    if String.trim(char) == "" do
       {push_token(tokens, current), [], nil, 0, false}
     else
-      {tokens, [grapheme | current], nil, 0, false}
+      {tokens, [char | current], nil, 0, false}
     end
   end
 
-  defp tokenize_grapheme(grapheme, {tokens, current, quote, depth, false}) do
-    {tokens, [grapheme | current], quote, depth, false}
+  defp tokenize_char(char, {tokens, current, quote, depth, false}) do
+    {tokens, [char | current], quote, depth, false}
   end
 
   defp push_token(tokens, []), do: tokens
@@ -138,26 +137,26 @@ defmodule ServiceRadar.Analytics.StarRocks.Readers do
     raw = String.trim(raw)
 
     {out, _quote, escape, closed_by_last} =
-      Enum.reduce(String.graphemes(raw), {[], nil, false, nil}, fn grapheme,
-                                                                   {out, quote, escape, _closed} ->
+      Enum.reduce(String.codepoints(raw), {[], nil, false, nil}, fn char,
+                                                                    {out, quote, escape, _closed} ->
         cond do
           escape ->
-            {[grapheme | out], quote, false, nil}
+            {[char | out], quote, false, nil}
 
-          quote != nil and grapheme == "\\" ->
+          quote != nil and char == "\\" ->
             {out, quote, true, nil}
 
-          quote != nil and grapheme == quote ->
-            {[grapheme | out], nil, false, quote}
+          quote != nil and char == quote ->
+            {[char | out], nil, false, quote}
 
           quote != nil ->
-            {[grapheme | out], quote, false, nil}
+            {[char | out], quote, false, nil}
 
-          grapheme in ["\"", "'", "`"] ->
-            {[grapheme | out], grapheme, false, nil}
+          char in ["\"", "'", "`"] ->
+            {[char | out], char, false, nil}
 
           true ->
-            {[grapheme | out], nil, false, nil}
+            {[char | out], nil, false, nil}
         end
       end)
 
@@ -168,8 +167,8 @@ defmodule ServiceRadar.Analytics.StarRocks.Readers do
       |> IO.iodata_to_binary()
 
     opened_with =
-      case String.first(raw) do
-        quote when quote in ["\"", "'"] -> quote
+      case raw do
+        <<quote::binary-size(1), _rest::binary>> when quote in ["\"", "'"] -> quote
         _ -> nil
       end
 
@@ -183,10 +182,10 @@ defmodule ServiceRadar.Analytics.StarRocks.Readers do
   end
 
   defp drop_outer_quotes(value) do
-    length = String.length(value)
+    size = byte_size(value)
 
-    if length >= 2 do
-      String.slice(value, 1, length - 2)
+    if size >= 2 do
+      binary_part(value, 1, size - 2)
     else
       value
     end
