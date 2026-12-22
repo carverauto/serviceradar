@@ -127,7 +127,10 @@ type parsedInputLayout struct {
 	hasPaginated     bool
 	paginatedEmpty   bool
 	deviceInputNames []string
-	allInputsDevice  bool
+	// An explicit zero means the input is empty. Without a count, reserve
+	// room for at least one target until the host reports the total.
+	deviceInputCounts []int
+	allInputsDevice   bool
 }
 
 func inspectPluginInputsLayout(raw []byte) parsedInputLayout {
@@ -153,6 +156,11 @@ func inspectPluginInputsLayout(raw []byte) parsedInputLayout {
 		}
 		if name := strings.TrimSpace(in.Name); name != "" {
 			layout.deviceInputNames = append(layout.deviceInputNames, name)
+			count := max(len(in.Items), 1)
+			if in.ItemCount != nil {
+				count = *in.ItemCount
+			}
+			layout.deviceInputCounts = append(layout.deviceInputCounts, count)
 		}
 		if strings.EqualFold(strings.TrimSpace(in.Delivery), axisTargetDeliveryPaginatedKey) && len(in.Items) == 0 {
 			layout.hasPaginated = true
@@ -180,6 +188,7 @@ type batchHTTPExecutor struct {
 	batchUnsupported bool
 	usedBatchHTTP    bool
 	budget           axisFleetBudget
+	ptzSpent         time.Duration
 }
 
 func newBatchHTTPExecutor(cfg Config) *batchHTTPExecutor {
@@ -235,6 +244,17 @@ func (b *batchHTTPExecutor) toWireRequest(client *axisHTTPClient, req sdk.HTTPRe
 // env.http_request_batch and automatically performs one batched Digest/Basic
 // challenge-response retry for any camera that answered HTTP 401.
 func (b *batchHTTPExecutor) execute(cameras []*fleetCameraState, specs []batchCallSpec) ([]batchHTTPResult, error) {
+	return b.executeBefore(cameras, specs, nil)
+}
+
+// executeBefore is execute with an optional cutoff: no host call is made once
+// it has passed, and each one may use only what is left before it. Challenge
+// retries cut short by the cutoff leave their first answers.
+func (b *batchHTTPExecutor) executeBefore(
+	cameras []*fleetCameraState,
+	specs []batchCallSpec,
+	cutoff *axisFleetBudget,
+) ([]batchHTTPResult, error) {
 	if len(specs) == 0 {
 		return nil, nil
 	}
@@ -247,7 +267,7 @@ func (b *batchHTTPExecutor) execute(cameras []*fleetCameraState, specs []batchCa
 		wireReqs[i] = b.toWireRequest(cameras[spec.camIdx].client, spec.req)
 	}
 
-	results, nextBuf, _, err := executeHTTPRequestBatch(wireReqs, b.concurrency, b.respBuf)
+	results, nextBuf, _, err := executeHTTPRequestBatch(wireReqs, b.concurrency, b.respBuf, cutoff)
 	b.respBuf = nextBuf
 	if err != nil {
 		if errors.Is(err, errHostABIUnsupported) {
@@ -279,8 +299,11 @@ func (b *batchHTTPExecutor) execute(cameras []*fleetCameraState, specs []batchCa
 	}
 
 	if len(retryWire) > 0 {
-		retryResults, nextBuf, _, retryErr := executeHTTPRequestBatch(retryWire, b.concurrency, b.respBuf)
+		retryResults, nextBuf, _, retryErr := executeHTTPRequestBatch(retryWire, b.concurrency, b.respBuf, cutoff)
 		b.respBuf = nextBuf
+		if retryErr != nil && cutoff != nil {
+			return results, nil
+		}
 		if retryErr != nil {
 			return nil, retryErr
 		}
@@ -290,6 +313,18 @@ func (b *batchHTTPExecutor) execute(cameras []*fleetCameraState, specs []batchCa
 	}
 
 	return results, nil
+}
+
+// requestRounds is how many rounds of concurrent requests n requests take,
+// counting the chunks the host batch is split into.
+func (b *batchHTTPExecutor) requestRounds(n int) int {
+	rounds := 0
+	for n > 0 {
+		chunk := min(n, axisHTTPBatchMaxItems)
+		rounds += (chunk + b.concurrency - 1) / b.concurrency
+		n -= chunk
+	}
+	return rounds
 }
 
 type fleetCameraState struct {
@@ -347,6 +382,7 @@ func (b *batchHTTPExecutor) pollPage(
 	ctx context.Context,
 	targets []axisTarget,
 	eventMode string,
+	fleetCamerasLeft int,
 ) ([]*fleetCameraState, error) {
 	cameras := make([]*fleetCameraState, len(targets))
 	authMode := normalizeStreamAuthMode(b.baseCfg.StreamAuthMode, b.baseCfg.PasswordSecretRef)
@@ -406,11 +442,12 @@ func (b *batchHTTPExecutor) pollPage(
 		if b.baseCfg.CollectEvents && ctx.Err() == nil {
 			scheme, _ := b.baseCfg.NormalizedScheme()
 			wsPath := axisEventsWSPath(b.baseCfg.EventSources)
+			eventBudget := b.budget.withhold(b.unspentPTZReserve())
 			for i, cam := range cameras {
 				if cam.client == nil || len(cam.deviceInfo) == 0 {
 					continue
 				}
-				camCtx, camCfg, ok := b.budget.cameraWindow(ctx, cam.cfg, len(cameras)-i)
+				camCtx, camCfg, ok := eventBudget.cameraWindow(ctx, cam.cfg, fleetCamerasLeft-i)
 				if !ok {
 					cam.eventsSkipped = true
 					continue
@@ -1228,28 +1265,37 @@ type hostTargetPager struct {
 	seen       map[string]struct{}
 	primed     *targetPageSlice
 	exhausted  bool
+	// inputCounts is each input's target count, as the host reports it once
+	// the input is read and as the envelope announces it before.
+	inputCounts []int
+	// skipped counts the items read that were not new targets.
+	skipped int
 }
 
 func newHostTargetPager(layout parsedInputLayout, pageSize int) *hostTargetPager {
 	names := []string{""}
+	counts := []int{0}
 	if !layout.allInputsDevice && len(layout.deviceInputNames) > 0 {
 		names = layout.deviceInputNames
+		counts = append([]int(nil), layout.deviceInputCounts...)
 	}
 	return &hostTargetPager{
-		inputNames: names,
-		pageSize:   clampTargetPageSize(pageSize),
-		seen:       make(map[string]struct{}),
+		inputNames:  names,
+		inputCounts: counts,
+		pageSize:    clampTargetPageSize(pageSize),
+		seen:        make(map[string]struct{}),
 	}
 }
 
 func (p *hostTargetPager) fetchNextRawPage() (targetPageSlice, bool, error) {
 	for p.inputIdx < len(p.inputNames) {
-		inputName := p.inputNames[p.inputIdx]
-		resp, nextBuf, _, err := fetchTargetPage(p.cursor, p.pageSize, inputName, p.buf)
+		inputIdx := p.inputIdx
+		resp, nextBuf, _, err := fetchTargetPage(p.cursor, p.pageSize, p.inputNames[inputIdx], p.buf)
 		p.buf = nextBuf
 		if err != nil {
 			return targetPageSlice{}, false, err
 		}
+		p.inputCounts[inputIdx] = resp.Total
 
 		targets := make([]axisTarget, 0, len(resp.Items))
 		for _, item := range resp.Items {
@@ -1264,6 +1310,7 @@ func (p *hostTargetPager) fetchNextRawPage() (targetPageSlice, bool, error) {
 			p.seen[key] = struct{}{}
 			targets = append(targets, target)
 		}
+		p.skipped += len(resp.Items) - len(targets)
 
 		hasMoreInInput := resp.HasMore
 		if hasMoreInInput {
@@ -1276,18 +1323,39 @@ func (p *hostTargetPager) fetchNextRawPage() (targetPageSlice, bool, error) {
 			p.cursor = ""
 		}
 
-		hasMoreOverall := hasMoreInInput || p.inputIdx < len(p.inputNames)
+		hasMoreOverall := hasMoreInInput || p.laterInputsHaveTargets()
 		if len(targets) == 0 && hasMoreOverall {
 			continue
 		}
 		return targetPageSlice{
 			Targets: targets,
-			Total:   resp.Total,
+			Total:   p.expectedTargets(),
 			HasMore: hasMoreOverall,
 		}, true, nil
 	}
 	p.exhausted = true
 	return targetPageSlice{}, false, nil
+}
+
+// laterInputsHaveTargets is whether an input not yet read may hold targets,
+// which is every input except one the envelope announces as empty.
+func (p *hostTargetPager) laterInputsHaveTargets() bool {
+	for _, count := range p.inputCounts[p.inputIdx:] {
+		if count > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// expectedTargets estimates the fleet size for event scheduling. Duplicates
+// in unread pages still count until the pager encounters them.
+func (p *hostTargetPager) expectedTargets() int {
+	total := -p.skipped
+	for _, count := range p.inputCounts {
+		total += count
+	}
+	return total
 }
 
 func (p *hostTargetPager) firstPage() (targetPageSlice, bool, error) {
@@ -1404,7 +1472,8 @@ func runMultiCameraSweep(
 		}
 		pageCount++
 
-		cameras, batchErr := executor.pollPage(ctx, page.Targets, eventMode)
+		fleetCamerasLeft := max(page.Total-totalCameras, len(page.Targets))
+		cameras, batchErr := executor.pollPage(ctx, page.Targets, eventMode, fleetCamerasLeft)
 		if batchErr != nil {
 			if errors.Is(batchErr, errHostABIUnsupported) && pageCount == 1 {
 				// Host does not grant http_request_batch: drain remaining targets and
@@ -1424,6 +1493,7 @@ func runMultiCameraSweep(
 			}
 			return sdk.Unknown("batch http error: " + sanitizeAxisSecretText(batchErr.Error(), baseCfg.Password, baseCfg.MQTTPassword)), nil
 		}
+		executor.collectPagePTZ(cameras, page.HasMore, fleetCamerasLeft)
 
 		pageDescriptors := make([]CameraDescriptor, 0, len(cameras))
 		var pageStreams []StreamInfo

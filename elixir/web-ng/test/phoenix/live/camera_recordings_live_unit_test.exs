@@ -2198,16 +2198,17 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsLiveUnitTest do
       assert MapSet.member?(restored.assigns.roi_focus_cells, 5)
       assert MapSet.member?(restored.assigns.roi_ignore_cells, 12)
 
-      # PTZ camera detection helper and save guard
-      assert Recordings.ptz_camera?(%{metadata: %{"ptz" => true}})
-      assert Recordings.ptz_camera?(%{metadata: %{"capabilities" => ["pan_tilt_zoom"]}})
-      refute Recordings.ptz_camera?(%{metadata: %{"site" => "lab"}})
+      # A PTZ camera's zones cannot be saved
 
       ptz_deps =
         stub_deps(%{
           authorize_timeline_view: fn sock ->
             {:ok, sock.assigns.current_scope,
-             Map.put(synthetic_source(sock.assigns.camera_source_id), :metadata, %{"ptz" => true})}
+             Map.put(synthetic_source(sock.assigns.camera_source_id), :ptz_capabilities, %{
+               "pan_tilt" => true,
+               "zoom" => true,
+               "presets" => true
+             })}
           end
         })
 

@@ -242,6 +242,11 @@ _INBOX.media-worker
       {{- if eq (include "serviceradar.cameraRecordingEventsEnabled" .) "true" }}
       - "camera.recording.blocks.v1"
       {{- end }}
+      {{- if eq (include "serviceradar.auditEventsEnabled" .) "true" }}
+      - "audit.changes.v1.>"
+      - "audit.scope.v1"
+      - "audit.capture.v1.status"
+      {{- end }}
       {{- /* Exposure transitions and CVE/package dimensions, relayed from their
            outboxes into EXPOSURE_TRANSITIONS and EXPOSURE_DIMENSIONS, plus each
            relay's health metrics. Outbox publishes wait for a PubAck, so a

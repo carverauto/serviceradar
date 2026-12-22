@@ -93,7 +93,8 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
 {{- $unguarded := list (printf "CN=serviceradar-core%s" $suffix) (printf "CN=serviceradar-tools%s" $suffix) "O=ServiceRadar" -}}
 {{- $guard := list -}}
 {{- $recordingStreamApi := list -}}
-{{- range $stream := list "ADDON_RECORDS" "ADDON_RETURNS" "VANTAGE_STREAM_METADATA" "CAMERA_RECORDING_EVENTS" -}}
+{{- $auditStreamApi := list -}}
+{{- range $stream := list "ADDON_RECORDS" "ADDON_RETURNS" "VANTAGE_STREAM_METADATA" "CAMERA_RECORDING_EVENTS" "AUDIT_CHANGE_EVENTS" -}}
   {{- $streamGuard := list
         (printf "$JS.API.STREAM.*.%s" $stream)
         (printf "$JS.API.STREAM.*.*.%s" $stream)
@@ -108,6 +109,8 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
   {{- $guard = concat $guard $streamGuard -}}
   {{- if eq $stream "CAMERA_RECORDING_EVENTS" -}}
     {{- $recordingStreamApi = $streamGuard -}}
+  {{- else if eq $stream "AUDIT_CHANGE_EVENTS" -}}
+    {{- $auditStreamApi = $streamGuard -}}
   {{- end -}}
 {{- end -}}
 {{- $guard = append $guard "addons.returns.>" -}}
@@ -152,24 +155,32 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
     {{- end -}}
   {{- end -}}
   {{- /* Wildcard gateway and general reply subscriptions must not observe
-         live recordings or replies addressed to the scoped reader. */ -}}
+         live recordings, audit change events, or replies addressed to the scoped reader. */ -}}
   {{- $sub := default (dict) $user.subscribe -}}
   {{- $recordings := "camera.recording.>" -}}
+  {{- $auditEvents := "audit.>" -}}
   {{- $forwarderInbox := "_INBOX.serviceradar-integrity-forwarder.>" -}}
   {{- range $allow := default (list) $sub.allow -}}
     {{- /* Pull deliveries can carry the original subject to an inbox subscriber. */ -}}
     {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $forwarderInbox) -}}
-      {{- $_ := set $sub "deny" (uniq (concat (default (list) $sub.deny) (list $recordings $forwarderInbox))) -}}
-    {{- else if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $recordings) -}}
-      {{- $_ := set $sub "deny" (uniq (append (default (list) $sub.deny) $recordings)) -}}
+      {{- $_ := set $sub "deny" (uniq (concat (default (list) $sub.deny) (list $recordings $auditEvents $forwarderInbox))) -}}
+    {{- else -}}
+      {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $recordings) -}}
+        {{- $_ := set $sub "deny" (uniq (append (default (list) $sub.deny) $recordings)) -}}
+      {{- end -}}
+      {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $auditEvents) -}}
+        {{- $_ := set $sub "deny" (uniq (append (default (list) $sub.deny) $auditEvents)) -}}
+      {{- end -}}
     {{- end -}}
   {{- end -}}
-  {{- /* Only core publishes recording catalog events, and a downstream
-         receipt consumer records each one permanently. */ -}}
+  {{- /* Only core publishes recording catalog events and audit change events. */ -}}
   {{- if ne $user.user (printf "CN=serviceradar-core%s" $suffix) -}}
     {{- range $allow := default (list) (default (dict) $user.publish).allow -}}
       {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $recordings) -}}
         {{- $_ := set $user.publish "deny" (uniq (append (default (list) $user.publish.deny) $recordings)) -}}
+      {{- end -}}
+      {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $auditEvents) -}}
+        {{- $_ := set $user.publish "deny" (uniq (append (default (list) $user.publish.deny) $auditEvents)) -}}
       {{- end -}}
     {{- end -}}
   {{- end -}}
@@ -196,12 +207,12 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
     {{- $_ := set $publish "deny" (concat (default (list) $publish.deny) $guard) -}}
     {{- $_ := set $user "publish" $publish -}}
   {{- end -}}
-  {{- /* The guard above already covers the recording event stream for guarded
+  {{- /* The guard above already covers the recording and audit event streams for guarded
          identities; the otherwise unguarded legacy certificate is denied the
          same requests, leaving them to core and the operator tools pod. */ -}}
   {{- if eq $user.user "O=ServiceRadar" -}}
     {{- range $allow := default (list) $publish.allow -}}
-      {{- range $denied := $recordingStreamApi -}}
+      {{- range $denied := concat $recordingStreamApi $auditStreamApi -}}
         {{- if include "serviceradar.natsSubjectsIntersect" (list (toString $allow) $denied) -}}
           {{- $_ := set $publish "deny" (uniq (append (default (list) $publish.deny) $denied)) -}}
         {{- end -}}
@@ -289,7 +300,9 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
         "publish" (dict "allow" (uniq $publish))
         "subscribe" (dict "allow" (list (printf "%s.>" $inbox)))) -}}
 {{- end -}}
-{{- if eq (include "serviceradar.cameraRecordingEventsEnabled" .) "true" -}}
+{{- $recordingEventsOn := eq (include "serviceradar.cameraRecordingEventsEnabled" .) "true" -}}
+{{- $auditEventsOn := eq (include "serviceradar.auditEventsEnabled" .) "true" -}}
+{{- if or $recordingEventsOn $auditEventsOn -}}
   {{- /* Reuse the same mTLS identity when also enrolled for an add-on.
        The forwarder reads by sequence with STREAM.MSG.GET, or uses a pull consumer. */ -}}
   {{- $subject := printf "CN=serviceradar-integrity-forwarder%s" $suffix -}}
@@ -309,15 +322,27 @@ both NATS patterns in the two-element list it is given: `>` matches the rest,
     {{- $_ := set $reader.subscribe "allow" (append $reader.subscribe.allow $bundleRequest) -}}
     {{- $_ := set $reader.publish "allow" (append $reader.publish.allow $bundleResponse) -}}
   {{- end -}}
-  {{- $_ := set $reader.publish "allow" (concat $reader.publish.allow (list
-    $replay
-    "$JS.API.STREAM.INFO.CAMERA_RECORDING_EVENTS"
-    "$JS.API.STREAM.MSG.GET.CAMERA_RECORDING_EVENTS"
-    "$JS.API.CONSUMER.CREATE.CAMERA_RECORDING_EVENTS.>"
-    "$JS.API.CONSUMER.INFO.CAMERA_RECORDING_EVENTS.>"
-    "$JS.API.CONSUMER.MSG.NEXT.CAMERA_RECORDING_EVENTS.>"
-    "$JS.ACK.CAMERA_RECORDING_EVENTS.>"
-    "$JS.ACK.*.*.CAMERA_RECORDING_EVENTS.>")) -}}
+  {{- if $recordingEventsOn -}}
+    {{- $_ := set $reader.publish "allow" (concat $reader.publish.allow (list
+      $replay
+      "$JS.API.STREAM.INFO.CAMERA_RECORDING_EVENTS"
+      "$JS.API.STREAM.MSG.GET.CAMERA_RECORDING_EVENTS"
+      "$JS.API.CONSUMER.CREATE.CAMERA_RECORDING_EVENTS.>"
+      "$JS.API.CONSUMER.INFO.CAMERA_RECORDING_EVENTS.>"
+      "$JS.API.CONSUMER.MSG.NEXT.CAMERA_RECORDING_EVENTS.>"
+      "$JS.ACK.CAMERA_RECORDING_EVENTS.>"
+      "$JS.ACK.*.*.CAMERA_RECORDING_EVENTS.>")) -}}
+  {{- end -}}
+  {{- if $auditEventsOn -}}
+    {{- $_ := set $reader.publish "allow" (concat $reader.publish.allow (list
+      "$JS.API.STREAM.INFO.AUDIT_CHANGE_EVENTS"
+      "$JS.API.STREAM.MSG.GET.AUDIT_CHANGE_EVENTS"
+      "$JS.API.CONSUMER.CREATE.AUDIT_CHANGE_EVENTS.>"
+      "$JS.API.CONSUMER.INFO.AUDIT_CHANGE_EVENTS.>"
+      "$JS.API.CONSUMER.MSG.NEXT.AUDIT_CHANGE_EVENTS.>"
+      "$JS.ACK.AUDIT_CHANGE_EVENTS.>"
+      "$JS.ACK.*.*.AUDIT_CHANGE_EVENTS.>")) -}}
+  {{- end -}}
 {{- end -}}
 {{- toYaml $users -}}
 {{- end -}}

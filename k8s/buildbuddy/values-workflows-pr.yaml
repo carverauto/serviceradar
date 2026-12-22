@@ -17,11 +17,15 @@
 #   - required: not on k8s-cp3-worker3. Its executor failed 8 of its 11 Core Integration runs
 #     (the other three: 2/7, 4/9, 3/9). That VM has the most KSM-merged memory and memory-stall
 #     time on its Proxmox host. Drop this term once that host's memory overcommit is fixed;
+#   - required: not on k8s-cp2-worker1. The three k8s-cp2 workers share one Proxmox host whose
+#     assigned vCPUs are about 3.5 times its CPU threads, and CPU steal there reached 40 to 50%
+#     while timing-sensitive tests failed. Two executors on that host instead of three lowers
+#     the peak. This leaves four eligible nodes, so four replicas; a fifth would stay Pending;
 #   - preferred: away from the RBE executors (release `buildbuddy`) and StarRocks pods.
-#     Preferred, not required: five executors plus at least three RBE executors do not fit on
+#     Preferred, not required: four executors plus at least three RBE executors do not fit on
 #     six worker nodes one-per-node. Existing pods' preferred anti-affinity is scored for new
 #     pods too, so KEDA's RBE scale-ups also lean away from these executors.
-# Changing any of this changes the pod template, which rolls all five executors. Each drains
+# Changing any of this changes the pod template, which rolls all four executors. Each drains
 # its running task first (max_shutdown_duration below), and every new executor starts with a
 # cold /cache.
 affinity:
@@ -32,6 +36,7 @@ affinity:
             - key: kubernetes.io/hostname
               operator: NotIn
               values:
+                - k8s-cp2-worker1
                 - k8s-cp3-worker3
   podAntiAffinity:
     requiredDuringSchedulingIgnoredDuringExecution:
@@ -167,7 +172,7 @@ image:
   repository: gcr.io/flame-public/buildbuddy-executor-enterprise
   tag: enterprise-v2.290.0
 poolName: workflows-pr
-replicas: 5
+replicas: 4
 resources:
   limits:
     cpu: "12"

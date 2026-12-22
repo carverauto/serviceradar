@@ -132,10 +132,13 @@ camera stays in the removed list even after its last recording expires.
 The investigation console at `/cameras/:camera_source_id/recordings` pairs live
 viewing with noise-reduced event triage and precision scrubbing:
 
-- **Detection Zones (Focus and Ignore Regions):** For fixed cameras, operators
-  paint **Focus** and **Ignore** zones directly onto a camera snapshot to mask
-  high-traffic roadways, swaying foliage, or neighboring property before clips
-  and alerts are generated.
+- **Detection Zones (Focus and Ignore Regions):** Paint **Focus** and **Ignore**
+  zones on a snapshot to mask busy roads, swaying foliage, or neighboring
+  property. Zones stay editable until inventory reports pan and tilt, zoom,
+  or presets. Even a zoom-only or presets-only camera can change the view,
+  so the workspace disables zone editing while the camera is marked **PTZ**.
+  Inventory refreshes preserve your last saved selection, including a cleared
+  grid. They cannot recover zones lost before the upgrade.
 - **Reduced False Alerts:** Vantage suppresses repetitive alerts from stationary
   objects -- such as parked vehicles sitting in a driveway or lot -- while still
   triggering promptly when a vehicle arrives, moves, or departs.

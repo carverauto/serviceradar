@@ -1,9 +1,9 @@
 defmodule ServiceRadarWebNGWeb.CameraLive.Removed do
   @moduledoc """
-  Removed cameras: every retired camera source the user may view, most recently
-  removed first, with its recordings link and (for `devices.delete` holders with
-  live access to the camera) a restore action. Restore is refused while the
-  camera's device is deleted.
+  Lists retired cameras with live or playback access, most recently removed first.
+  Each recordings link requires playback access to that camera. Restore requires
+  `devices.delete` and live access to the camera and is refused while its device
+  is deleted.
   """
   use ServiceRadarWebNGWeb, :live_view
 

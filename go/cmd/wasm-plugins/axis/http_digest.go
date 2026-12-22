@@ -107,6 +107,17 @@ func (c *axisHTTPClient) PostJSONContext(ctx context.Context, path string, body 
 }
 
 func (c *axisHTTPClient) DoContext(ctx context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+	return c.doContextBefore(ctx, req, nil)
+}
+
+// doContextBefore is DoContext with an optional cutoff: the challenge retry is
+// sent only while a whole millisecond is left before it, with no longer a
+// timeout than what is left.
+func (c *axisHTTPClient) doContextBefore(
+	ctx context.Context,
+	req sdk.HTTPRequest,
+	cutoff *axisFleetBudget,
+) (*sdk.HTTPResponse, error) {
 	if c == nil || c.base == nil {
 		return nil, fmt.Errorf("axis http client is not initialized")
 	}
@@ -140,7 +151,15 @@ func (c *axisHTTPClient) DoContext(ctx context.Context, req sdk.HTTPRequest) (*s
 	if header == "" {
 		return resp, nil
 	}
-	return c.base.DoContext(ctx, cloneRequestWithAuth(req, header))
+	retry := cloneRequestWithAuth(req, header)
+	if cutoff != nil {
+		timeout, ok := cutoff.requestTimeout(time.Duration(retry.TimeoutMS)*time.Millisecond, 1)
+		if !ok {
+			return resp, nil
+		}
+		retry.TimeoutMS = int(timeout.Milliseconds())
+	}
+	return c.base.DoContext(ctx, retry)
 }
 
 func (c *axisHTTPClient) cachedAuthHeader(method, rawURL string) string {
@@ -187,10 +206,15 @@ func (c *axisHTTPClient) BuildWebSocketAuthHeader(ctx context.Context, wsPath st
 	if header := c.cachedAuthHeader(http.MethodGet, wsURL); header != "" {
 		return header
 	}
+	timeout, ok := axisStepTimeout(ctx, c.Timeout())
+	if !ok {
+		return c.basicHeader
+	}
 	resp, err := c.base.DoContext(ctx, sdk.HTTPRequest{
 		Method:       http.MethodGet,
 		URL:          wsURL,
 		ResponseMode: sdk.ResponseModeEnvelope,
+		TimeoutMS:    int(timeout.Milliseconds()),
 	})
 	if err == nil && resp != nil {
 		if challenge, ok := parseDigestChallenge(resp.Header("WWW-Authenticate")); ok {

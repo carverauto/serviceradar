@@ -83,6 +83,7 @@ type CameraDescriptor struct {
 	StreamProfiles     []CameraStreamProfile  `json:"stream_profiles,omitempty"`
 	Metadata           map[string]interface{} `json:"metadata,omitempty"`
 	AvailabilityStatus string                 `json:"availability_status,omitempty"`
+	PTZ                *CameraPTZ             `json:"ptz,omitempty"`
 }
 
 type CameraStreamProfile struct {
@@ -109,6 +110,7 @@ type ResultDetails struct {
 	InventoryComplete bool                   `json:"inventory_complete,omitempty"`
 	Enrichment        map[string]any         `json:"device_enrichment,omitempty"`
 	Metadata          map[string]interface{} `json:"metadata,omitempty"`
+	PTZ               *CameraPTZ             `json:"-"`
 }
 
 type metricPoint struct {
@@ -181,6 +183,8 @@ func run_check() {
 }
 
 func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.OCSFEvent, map[string]metricPoint, sdk.Status, error) {
+	ptzCutoff := newAxisFleetBudget().before(ctx)
+	eventCutoff := ptzCutoff.withhold(time.Until(ptzCutoff.deadline) / axisPTZReserveShare)
 	client, err := newAxisHTTPClient(cfg, 10*time.Second)
 	if err != nil {
 		return ResultDetails{}, nil, nil, sdk.StatusUnknown, err
@@ -236,12 +240,13 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 	var mqttStatus axisMQTTStatus
 	switch eventMode {
 	case axisEventModePullWebSocket:
-		if cfg.CollectEvents && ctx.Err() == nil {
+		eventCtx := axisDeadlineContext{Context: ctx, deadline: eventCutoff.deadline}
+		if cfg.CollectEvents && eventCtx.Err() == nil {
 			wsPath := axisEventsWSPath(cfg.EventSources)
-			authHeader := client.BuildWebSocketAuthHeader(ctx, wsPath)
+			authHeader := client.BuildWebSocketAuthHeader(eventCtx, wsPath)
 			events, eventRes :=
 				collectAxisEvents(
-					ctx,
+					eventCtx,
 					scheme,
 					axisHTTPBaseHost(cfg),
 					authHeader,
@@ -285,6 +290,10 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 		}
 	case axisEventModeDisabled:
 		// Intentionally suppress event collection.
+	}
+
+	if len(details.DeviceInfo) > 0 {
+		details.PTZ = collectAxisPTZ(ctx, client, ptzCutoff)
 	}
 
 	if client.UsedDigestAuth() {
@@ -347,12 +356,45 @@ const axisFleetRunBudget = 8 * time.Second
 
 const axisFleetBudgetExhausted = "fleet run budget exhausted before this camera was polled"
 
+// axisPTZReserveShare is the share of a budget event collection leaves to the
+// PTZ pass that follows it.
+const axisPTZReserveShare = 8
+
 type axisFleetBudget struct {
 	deadline time.Time
 }
 
 func newAxisFleetBudget() axisFleetBudget {
 	return axisFleetBudget{deadline: time.Now().Add(axisFleetRunBudget)}
+}
+
+// before moves the deadline up to ctx's deadline when that comes first.
+func (b axisFleetBudget) before(ctx context.Context) axisFleetBudget {
+	if deadline, ok := ctx.Deadline(); ok && deadline.Before(b.deadline) {
+		b.deadline = deadline
+	}
+	return b
+}
+
+// withhold is the budget ending d earlier.
+func (b axisFleetBudget) withhold(d time.Duration) axisFleetBudget {
+	b.deadline = b.deadline.Add(-d)
+	return b
+}
+
+// requestTimeout shares what is left of the budget between the rounds of
+// requests still to send, each round capped to timeout. ok is false once
+// nothing is left.
+func (b axisFleetBudget) requestTimeout(timeout time.Duration, rounds int) (time.Duration, bool) {
+	share := time.Until(b.deadline)
+	if rounds > 1 {
+		share /= time.Duration(rounds)
+	}
+	if timeout < share {
+		share = timeout
+	}
+	share = share.Truncate(time.Millisecond)
+	return share, share > 0
 }
 
 // cameraWindow gives the next camera an equal share of the remaining budget
@@ -375,6 +417,20 @@ func (b axisFleetBudget) cameraWindow(parent context.Context, cfg Config, camera
 	cfg.TimeoutMS = 0
 	cfg.Timeout = share.String()
 	return axisDeadlineContext{Context: parent, deadline: time.Now().Add(share)}, cfg, true
+}
+
+// axisStepTimeout is timeout cut to the whole milliseconds left before ctx's
+// deadline, since the host waits its own default for a zero timeout. ok is
+// false once no whole millisecond is left.
+func axisStepTimeout(ctx context.Context, timeout time.Duration) (time.Duration, bool) {
+	if ctx.Err() != nil {
+		return 0, false
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		return axisFleetBudget{deadline: deadline}.requestTimeout(timeout, 1)
+	}
+	timeout = timeout.Truncate(time.Millisecond)
+	return timeout, timeout > 0
 }
 
 // axisDeadlineContext reports its deadline through Err without the timer
@@ -656,7 +712,12 @@ func collectAxisEvents(
 	headers := axisEventHeaders(authHeader)
 
 	result := EndpointResult{Path: "/vapix/ws-data-stream"}
-	conn, err := axisEventWebSocketConnect(wsURL, headers, timeout, insecureSkipVerify)
+	connectTimeout, ok := axisStepTimeout(ctx, timeout)
+	if !ok {
+		result.Error = "websocket connect skipped: " + axisFleetBudgetExhausted
+		return nil, result
+	}
+	conn, err := axisEventWebSocketConnect(wsURL, headers, connectTimeout, insecureSkipVerify)
 	if err != nil {
 		result.Error = "websocket connect failed: " + err.Error()
 		return nil, result
@@ -674,15 +735,24 @@ func collectAxisEvents(
 	}
 
 	reqBytes, _ := json.Marshal(configReq)
-	if sendErr := conn.Send(reqBytes, timeout); sendErr != nil {
+	sendTimeout, ok := axisStepTimeout(ctx, timeout)
+	if !ok {
+		result.Error = "websocket configure skipped: " + axisFleetBudgetExhausted
+		return nil, result
+	}
+	if sendErr := conn.Send(reqBytes, sendTimeout); sendErr != nil {
 		result.Error = "websocket configure failed: " + sendErr.Error()
 		return nil, result
 	}
 
 	events := make([]sdk.OCSFEvent, 0, 4)
 	buf := make([]byte, 16384)
-	for i := 0; i < 8 && len(events) < 4 && ctx.Err() == nil; i++ {
-		n, recvErr := conn.Recv(buf, 800*time.Millisecond)
+	for i := 0; i < 8 && len(events) < 4; i++ {
+		read, ok := axisStepTimeout(ctx, 800*time.Millisecond)
+		if !ok {
+			break
+		}
+		n, recvErr := conn.Recv(buf, read)
 		if recvErr != nil || n <= 0 {
 			break
 		}
@@ -907,6 +977,7 @@ func buildCameraDescriptors(details ResultDetails) []CameraDescriptor {
 			"camera_host": details.CameraHost,
 			"plugin_id":   "axis-camera",
 		},
+		PTZ: details.PTZ,
 	}
 
 	if descriptor.DisplayName == "" {
@@ -926,6 +997,7 @@ func buildCameraDescriptors(details ResultDetails) []CameraDescriptor {
 				"source":                  stream.Source,
 			},
 		}
+		addAxisStreamSize(profile.Metadata, stream.URL)
 		if profile.ProfileName == "" {
 			profile.ProfileName = axisDefaultProfileID
 		}

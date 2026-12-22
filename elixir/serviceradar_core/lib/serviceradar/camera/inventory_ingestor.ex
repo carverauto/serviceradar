@@ -32,6 +32,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   alias ServiceRadar.Ash.Page
   alias ServiceRadar.Camera.InventoryIngestTally
   alias ServiceRadar.Camera.InventoryReconciliation
+  alias ServiceRadar.Camera.PtzCapabilities
   alias ServiceRadar.Camera.RetiredSourceObservation
   alias ServiceRadar.Camera.Source
   alias ServiceRadar.Camera.StreamAddressReduction
@@ -378,7 +379,15 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
        }
        |> maybe_put(:assigned_gateway_id, assigned_gateway_id)
        |> maybe_put(:discovery_assignment_id, provenance_assignment_id(status))
+       |> put_ptz_capabilities(descriptor)
        |> Map.merge(source_state)}
+    end
+  end
+
+  defp put_ptz_capabilities(attrs, descriptor) do
+    case PtzCapabilities.parse(value(descriptor, ["ptz"])) do
+      {:ok, capabilities} -> Map.put(attrs, :ptz_capabilities, capabilities)
+      :error -> attrs
     end
   end
 
@@ -496,10 +505,11 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   end
 
   defp upsert_source(attrs, actor) do
-    attrs
-    |> keep_known_discovery_assignment(actor)
-    |> preserve_source_local_metadata(actor)
-    |> Source.upsert_source(actor: actor)
+    attrs = keep_known_discovery_assignment(attrs, actor)
+
+    with {:ok, attrs} <- preserve_source_local_metadata(attrs, actor) do
+      Source.upsert_source(attrs, actor: actor)
+    end
   end
 
   # A result can arrive after its assignment was deleted (edge records are
@@ -525,21 +535,15 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
          actor
        )
        when is_binary(vendor) and is_binary(vendor_camera_id) do
-    existing_metadata =
+    stored =
       Source
       |> Ash.Query.filter(expr(vendor == ^vendor and vendor_camera_id == ^vendor_camera_id))
       |> Ash.read_one(actor: actor)
-      |> existing_metadata()
 
-    Map.update(
-      attrs,
-      :metadata,
-      existing_metadata || %{},
-      &merge_local_relay_metadata(existing_metadata, &1)
-    )
+    preserve_source_metadata(attrs, stored)
   end
 
-  defp preserve_source_local_metadata(attrs, _actor), do: attrs
+  defp preserve_source_local_metadata(attrs, _actor), do: {:ok, attrs}
 
   defp preserve_profile_local_metadata(
          %{camera_source_id: camera_source_id, profile_name: profile_name} = attrs,
@@ -567,6 +571,17 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
   defp existing_metadata({:ok, %{metadata: metadata}}) when is_map(metadata), do: metadata
   defp existing_metadata(_result), do: nil
 
+  # A camera source that cannot be read fails the upsert, so its saved metadata
+  # is never replaced by the plugin's.
+  @doc false
+  def preserve_source_metadata(attrs, stored) do
+    with {:ok, _record} <- stored do
+      existing = existing_metadata(stored)
+      merge = &merge_local_source_metadata(existing, &1)
+      {:ok, Map.update(attrs, :metadata, existing || %{}, merge)}
+    end
+  end
+
   @doc false
   def merge_local_relay_metadata(existing_metadata, incoming_metadata) do
     incoming = if is_map(incoming_metadata), do: incoming_metadata, else: %{}
@@ -582,6 +597,18 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
         end
       end
     end)
+  end
+
+  # An operator saves detection zones on the camera source, so a plugin's report
+  # never replaces them, and zones cleared to empty lists stay cleared.
+  @doc false
+  def merge_local_source_metadata(existing_metadata, incoming_metadata) do
+    merged = merge_local_relay_metadata(existing_metadata, incoming_metadata)
+
+    case existing_metadata do
+      %{"detection_roi_grid" => zones} -> Map.put(merged, "detection_roi_grid", zones)
+      _no_saved_zones -> merged
+    end
   end
 
   defp metadata_has_key?(metadata, string_key, atom_key) do

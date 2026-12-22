@@ -315,6 +315,8 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
 
     {:ok, view, _html} = live(log_in_user(conn, ctx.member), ~p"/cameras")
     render_async(view)
+    # Wait again because layout candidates can start :camera_recording_access during the first wait.
+    render_async(view)
 
     assert has_element?(view, "#camera-multiview-tile-link-#{ctx.granted.id}[href='/cameras/#{ctx.granted.id}']")
 

@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   alias Ecto.Adapters.SQL
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.ArchiveUploads
+  alias ServiceRadar.Camera.PtzCapabilities
   alias ServiceRadar.Camera.RecordingCatalogEntry
   alias ServiceRadar.Camera.RecordingEventClips
   alias ServiceRadar.Camera.RecordingHolds
@@ -1219,7 +1220,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   def handle_event("roi_save_grid", _params, socket) do
     with {:ok, scope, source} <- authorize_timeline_view(socket),
          true <- can_edit_detection_zones?(scope),
-         false <- ptz_camera?(source) do
+         false <- PtzCapabilities.ptz?(source) do
       roi_payload = build_roi_grid_payload(socket.assigns.roi_focus_cells, socket.assigns.roi_ignore_cells)
 
       case deps(socket).save_roi_grid.(source, roi_payload, scope) do
@@ -4581,45 +4582,4 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   defp default_save_roi_grid(source, roi_payload, _scope) when is_map(source) do
     {:ok, Map.put(source, :metadata, %{"detection_roi_grid" => roi_payload})}
   end
-
-  @doc false
-  def ptz_camera?(%{metadata: %{} = metadata}) do
-    ptz_flag? =
-      Enum.any?(
-        ["ptz", "ptz_capable", "has_ptz", "is_ptz", :ptz, :ptz_capable, :has_ptz, :is_ptz],
-        fn key -> truthy_meta?(Map.get(metadata, key)) end
-      )
-
-    ptz_capability? =
-      case Map.get(metadata, "capabilities") || Map.get(metadata, :capabilities) do
-        caps when is_list(caps) ->
-          Enum.any?(caps, fn cap ->
-            cap |> to_string() |> String.downcase() |> String.contains?("ptz") or
-              cap |> to_string() |> String.downcase() |> String.contains?("pan_tilt")
-          end)
-
-        %{} = caps ->
-          truthy_meta?(Map.get(caps, "ptz") || Map.get(caps, :ptz) || Map.get(caps, "pan_tilt"))
-
-        _ ->
-          false
-      end
-
-    ptz_type? =
-      ["camera_type", "model", :camera_type, :model]
-      |> Enum.map(&Map.get(metadata, &1))
-      |> Enum.any?(fn val ->
-        is_binary(val) and String.contains?(String.downcase(val), "ptz")
-      end)
-
-    ptz_flag? or ptz_capability? or ptz_type?
-  end
-
-  def ptz_camera?(_), do: false
-
-  defp truthy_meta?(true), do: true
-  defp truthy_meta?("true"), do: true
-  defp truthy_meta?("1"), do: true
-  defp truthy_meta?(1), do: true
-  defp truthy_meta?(_), do: false
 end

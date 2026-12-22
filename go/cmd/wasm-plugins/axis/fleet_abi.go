@@ -183,6 +183,7 @@ func executeHTTPRequestBatch(
 	reqs []batchHTTPRequestItem,
 	maxConcurrency int,
 	buf []byte,
+	cutoff *axisFleetBudget,
 ) ([]batchHTTPResult, []byte, int32, error) {
 	if len(reqs) == 0 {
 		return nil, buf, hostErrCodeOK, nil
@@ -199,7 +200,7 @@ func executeHTTPRequestBatch(
 		if end > len(reqs) {
 			end = len(reqs)
 		}
-		chunkResults, nextBuf, code, err := executeHTTPRequestBatchChunk(reqs[start:end], concurrency, buf)
+		chunkResults, nextBuf, code, err := executeHTTPRequestBatchChunk(reqs[start:end], concurrency, buf, cutoff)
 		buf = nextBuf
 		if err != nil {
 			return nil, buf, code, err
@@ -214,6 +215,7 @@ func executeHTTPRequestBatchChunk(
 	reqs []batchHTTPRequestItem,
 	concurrency int,
 	buf []byte,
+	cutoff *axisFleetBudget,
 ) ([]batchHTTPResult, []byte, int32, error) {
 	payload := batchHTTPRequestPayload{
 		Requests:       reqs,
@@ -226,6 +228,14 @@ func executeHTTPRequestBatchChunk(
 
 	startTime := time.Now()
 	for {
+		if cutoff != nil {
+			if !cutBatchTimeouts(reqs, concurrency, *cutoff) {
+				return nil, buf, hostErrCodeTimeout, errAxisBatchCutoff
+			}
+			if reqBytes, err = json.Marshal(payload); err != nil {
+				return nil, buf, hostErrCodeInvalid, err
+			}
+		}
 		n := callHostHTTPRequestBatch(reqBytes, buf)
 		if n == hostErrCodeTooLarge {
 			if len(buf) < axisHostMaxBufferBytes {
@@ -238,12 +248,12 @@ func executeHTTPRequestBatchChunk(
 			}
 			if len(reqs) > 1 {
 				mid := len(reqs) / 2
-				left, b1, code, lErr := executeHTTPRequestBatchChunk(reqs[:mid], concurrency, buf)
+				left, b1, code, lErr := executeHTTPRequestBatchChunk(reqs[:mid], concurrency, buf, cutoff)
 				buf = b1
 				if lErr != nil {
 					return nil, buf, code, lErr
 				}
-				right, b2, code, rErr := executeHTTPRequestBatchChunk(reqs[mid:], concurrency, buf)
+				right, b2, code, rErr := executeHTTPRequestBatchChunk(reqs[mid:], concurrency, buf, cutoff)
 				buf = b2
 				if rErr != nil {
 					return nil, buf, code, rErr
@@ -366,4 +376,21 @@ func emitCameraDescriptorChunk(descriptors []CameraDescriptor) (int, int, int32,
 		return 0, 0, code, sdk.HostError{Code: code, Op: "emit_inventory_batch"}
 	}
 	return len(descriptors), 1, hostErrCodeOK, nil
+}
+
+var errAxisBatchCutoff = errors.New("http_request_batch: no time left before the cutoff")
+
+// cutBatchTimeouts cuts every request's timeout to its share of what is left
+// before cutoff across the rounds the host runs reqs in, so the host call ends
+// by the cutoff. It is false once no whole millisecond is left.
+func cutBatchTimeouts(reqs []batchHTTPRequestItem, concurrency int, cutoff axisFleetBudget) bool {
+	rounds := (len(reqs) + concurrency - 1) / concurrency
+	for i := range reqs {
+		timeout, ok := cutoff.requestTimeout(time.Duration(reqs[i].TimeoutMS)*time.Millisecond, rounds)
+		if !ok {
+			return false
+		}
+		reqs[i].TimeoutMS = int(timeout.Milliseconds())
+	}
+	return true
 }
