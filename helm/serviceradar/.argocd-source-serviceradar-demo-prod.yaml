@@ -10,19 +10,19 @@ helm:
     value: "20261222010000"
     forcestring: true
   - name: image.digests.core
-    value: sha256:c21e82a183688d6aa6f816365565db8738a31f50e15cf5b673f630cbb5f1c73d
+    value: sha256:7dd4e396755caa8c3dc13fcb5d9c6f0480a3ebffa73ca4d1c2cdaa7faddf4d1d
     forcestring: true
   - name: image.digests.webNg
-    value: sha256:7583e8510b9e310defc735ece5a0f2de9abc39849855a7a4f6c3fa120275e5d6
+    value: sha256:0320e03ed26b373bab9945df04c731de87136e56cabc36693b4627b6348bb527
     forcestring: true
   - name: image.digests.agent
-    value: sha256:928cface306e2eebb98ba94e37fab13489929eb8f6343cc5a6e924255266a254
+    value: sha256:5cfc0eb50a9a8357a31443c90f66fd70ba90690ef0ada629f4b2b413f6667563
     forcestring: true
   - name: image.digests.agentGateway
-    value: sha256:5a3e8f073e51c8aa8ba9c5793176c320cbc7672b4c6d46645ae946c78bb5c01f
+    value: sha256:1310e2c5e9682c259ff6815b71d344b6285de78515cbc8df0ccb5780e59b8541
     forcestring: true
   - name: image.digests.tools
-    value: sha256:08933234b2e4a37ec6279aad8f5983d650bf4285106ebd1f5e9ce21a21939786
+    value: sha256:f0097ec98fc1437abd2ec43368fc869e02b336f8b57f8f4d1c602cb3f98f8b3c
     forcestring: true
   - name: core.extraEnv.EXPOSURE_RECOVERY_MODE
     value: isolated
