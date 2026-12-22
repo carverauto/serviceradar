@@ -196,14 +196,10 @@ impl Elk {
                 .context
                 .with(|ctx| ctx.eval::<bool, _>("__srDrain()"))
                 .map_err(|_| Error::LayoutUnavailable)?;
-            let mut jobs = false;
-            while self
-                .runtime
-                .execute_pending_job()
-                .map_err(|_| Error::LayoutUnavailable)?
-            {
-                jobs = true;
-            }
+            let jobs = self.runtime.is_job_pending();
+            self.context
+                .with(|ctx| ctx.drain_jobs())
+                .map_err(|_| Error::LayoutUnavailable)?;
             if !timers && !jobs {
                 let done = self
                     .context
