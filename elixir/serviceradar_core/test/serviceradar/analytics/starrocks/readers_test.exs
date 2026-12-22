@@ -13,6 +13,16 @@ defmodule ServiceRadar.Analytics.StarRocks.ReadersTest do
     assert Readers.entity_for_query("in:devices labels:[synthetic in:logs] limit:1") == "devices"
   end
 
+  # A quote and a combining mark after it are one grapheme but two characters to
+  # the compiler.
+  test "a combining mark after a quote does not end the quoted value" do
+    query = ~s(in:logs message:"\u0301 in:devices context:resource x")
+
+    assert Readers.entity_for_query(query) == "logs"
+    refute Readers.query_key?(query, "context")
+    assert Readers.entity_for_query(~s(in:"\u0301devices")) == "\u0301devices"
+  end
+
   test "query_key? matches top-level keys case-insensitively and ignores quoted literals" do
     assert Readers.query_key?("in:dashboards context:resource", "context")
     assert Readers.query_key?("in:dashboards Context:Resource", "context")
