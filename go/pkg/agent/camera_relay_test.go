@@ -908,9 +908,9 @@ func TestCameraRelayManagerSendsTheFirstKeyframeAtOnceAndOneHeartbeatPerInterval
 	gateway.mu.Lock()
 	defer gateway.mu.Unlock()
 
-	var uploaded [][]uint64
+	uploaded := make([][]uint64, 0, len(gateway.uploadBatches))
 	for _, batch := range gateway.uploadBatches {
-		var sequences []uint64
+		sequences := make([]uint64, 0, len(batch))
 		for _, chunk := range batch {
 			sequences = append(sequences, chunk.GetSequence())
 		}
