@@ -19,14 +19,17 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
   alias ServiceRadarWebNGWeb.CameraMultiview
 
   @doc """
-  A new request id, the callback that reports its viewports to `live_view`, and
-  the one that reports the candidates it loaded, in the order they are tried.
+  A new request id and the `CameraMultiview.open_preview_tiles/3` options that
+  report to `live_view` its viewports, the candidates it loaded in the order they
+  are tried, and each spare opened for a slot whose camera failed.
   """
   def start(live_view) do
     request = make_ref()
 
-    {request, fn {slot, tile} -> send(live_view, {:camera_layout_tile, request, slot, tile}) end,
-     fn candidates -> send(live_view, {:camera_layout_candidates, request, candidates}) end}
+    {request,
+     on_tile: fn {slot, tile} -> send(live_view, {:camera_layout_tile, request, slot, tile}) end,
+     on_candidates: fn candidates -> send(live_view, {:camera_layout_candidates, request, candidates}) end,
+     on_spare: fn {slot, candidate} -> send(live_view, {:camera_layout_spare, request, slot, candidate}) end}
   end
 
   @doc """
@@ -48,6 +51,24 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
     Enum.reduce(own_slot ++ moved, tiles, fn {candidate, slot}, tiles ->
       put_free(tiles, slot, opening_camera_tile(candidate, slot))
     end)
+  end
+
+  @doc """
+  Names the spare opened for `slot` in the viewport that named the camera which
+  failed there, else in a free one. A live viewport is never replaced, and a
+  spare already on the page or removed is not named again: the failed camera's
+  viewport is then only opening.
+  """
+  def show_spare(tiles, slot, spare, removed_camera_ids) do
+    tile =
+      if not removed?(spare, removed_camera_ids) and not Enum.any?(tiles, &same_camera?(&1, spare)),
+        do: opening_camera_tile(spare, slot)
+
+    case Enum.find_index(tiles, &(Map.get(&1, :opening_slot) == slot)) do
+      nil when is_nil(tile) -> tiles
+      nil -> put_free(tiles, slot, tile)
+      at -> List.replace_at(tiles, at, tile || opening_tile(at))
+    end
   end
 
   @doc """

@@ -176,6 +176,7 @@ export class CameraRelayViewer {
   //   reportState(role, value)  machine-readable state for a named role
   //   setSurfaceVisibility(transport)
   //   onStateChange(state, detail) one of CAMERA_VIEWER_STATES
+  //   onPlayingChange(playing)     whether a playback surface shows live media
   constructor(options = {}) {
     this.relaySessionId = options.relaySessionId || extractRelaySessionId(options.webrtcSignalingPath)
     this.streamPath = options.streamPath
@@ -190,6 +191,7 @@ export class CameraRelayViewer {
     this.reportState = options.reportState || noop
     this.setSurfaceVisibility = options.setSurfaceVisibility || noop
     this.onStateChange = options.onStateChange || noop
+    this.onPlayingChange = options.onPlayingChange || noop
 
     this.socket = null
     this.statusSocket = null
@@ -231,6 +233,7 @@ export class CameraRelayViewer {
     this.earlyMediaDone = false
     this.startedAt = null
     this.picturedTransports = new Set()
+    this.showingPicture = false
     this.state = null
   }
 
@@ -240,7 +243,14 @@ export class CameraRelayViewer {
     }
 
     this.state = state
+    if (state === CAMERA_VIEWER_STATES.FAILED || state === CAMERA_VIEWER_STATES.CLOSED) this.losePicture()
     this.onStateChange(state, detail)
+  }
+
+  losePicture() {
+    if (!this.showingPicture) return
+    this.showingPicture = false
+    this.onPlayingChange(false)
   }
 
   start() {
@@ -341,6 +351,7 @@ export class CameraRelayViewer {
         this.setState(CAMERA_VIEWER_STATES.FAILED, {reason: "stream_unavailable"})
       } else {
         this.report("transport-status", "Browser stream closed")
+        this.losePicture()
       }
     })
 
@@ -429,6 +440,11 @@ export class CameraRelayViewer {
   }
 
   handlePicture(transport) {
+    if (this.destroyedFlag) return
+    if (!this.showingPicture) {
+      this.showingPicture = true
+      this.onPlayingChange(true)
+    }
     this.setState(CAMERA_VIEWER_STATES.PLAYING, {transport})
 
     // Tells the server how long this start took: the first picture, and WebRTC
@@ -453,7 +469,8 @@ export class CameraRelayViewer {
       return
     }
 
-    this.statusSocket = new WebSocket(websocketUrl(this.streamPath))
+    const statusSocket = new WebSocket(websocketUrl(this.streamPath))
+    this.statusSocket = statusSocket
     this.statusSocket.binaryType = "arraybuffer"
 
     this.statusSocket.addEventListener("open", () => {
@@ -479,7 +496,9 @@ export class CameraRelayViewer {
 
     this.statusSocket.addEventListener("close", () => {
       this.stopSocketKeepalive("statusSocket")
-      if (this.player) this.report("transport-status", "Browser stream closed")
+      if (!this.player) return
+      this.report("transport-status", "Browser stream closed")
+      if (this.statusSocket === statusSocket) this.losePicture()
     })
   }
 
@@ -972,6 +991,7 @@ export class CameraRelayViewer {
       return
     }
 
+    this.losePicture()
     this.closeEarlyPlayer()
 
     if (this.statusSocket) {

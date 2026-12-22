@@ -112,6 +112,15 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
 
   def handle_info({:camera_relay_state, _payload}, socket), do: {:noreply, socket}
 
+  # The camera is read and its relay is being requested: name it, with its still.
+  def handle_info({:camera_source_read, tile}, socket) do
+    if socket.assigns.camera_tile[:opening] do
+      {:noreply, assign(socket, :camera_tile, Map.merge(tile, %{session: nil, error: "Opening camera relay"}))}
+    else
+      {:noreply, socket}
+    end
+  end
+
   def handle_info(:recheck_camera_access, socket) do
     CameraAccessRecheck.schedule()
     %{current_scope: scope, camera_source_id: camera_source_id} = socket.assigns
@@ -149,14 +158,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
   def handle_async(:camera_source_open, {:exit, reason}, socket) do
     Logger.warning("Camera relay open failed: #{inspect(reason, limit: 20, printable_limit: 200)}")
 
+    tile = socket.assigns.camera_tile
+    shown = if tile[:camera_source_id], do: tile, else: %{label: "Camera", detail: "Primary stream"}
+
     {:noreply,
-     assign(socket, :camera_tile, %{
-       camera_source_id: socket.assigns.camera_source_id,
-       label: "Camera",
-       detail: "Primary stream",
-       session: nil,
-       error: "Camera relay session could not be opened"
-     })}
+     assign(socket, :camera_tile, Map.merge(shown, %{session: nil, error: "Camera relay session could not be opened"}))}
   end
 
   # Opening the relay session runs in a task, as on the multiview, so the page
@@ -164,17 +170,19 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
   defp open_camera_source(socket, camera_source_id) do
     if CameraAccess.can_view?(socket.assigns.current_scope) do
       scope = socket.assigns.current_scope
+      live_view = self()
+      on_source = fn tile -> send(live_view, {:camera_source_read, tile}) end
 
       socket
       |> assign(:camera_tile, %{
-        camera_source_id: camera_source_id,
         label: "Camera Feed",
         detail: "Opening live camera relay.",
         session: nil,
-        error: "Opening camera relay"
+        error: "Opening camera relay",
+        opening: true
       })
       |> start_async(:camera_source_open, fn ->
-        CameraMultiview.open_source_preview(scope, camera_source_id)
+        CameraMultiview.open_source_preview(scope, camera_source_id, on_source: on_source)
       end)
     else
       assign(socket, :camera_tile, %{label: "Camera", detail: "Primary stream", session: nil, error: "Not authorized"})

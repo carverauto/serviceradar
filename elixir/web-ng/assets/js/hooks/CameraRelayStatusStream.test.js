@@ -625,13 +625,27 @@ describe("CameraRelayStatusStream", () => {
       const canvasHidden = () => viewer.element.roles.get("video-canvas").classList.contains("hidden")
       const pictures = () =>
         statusSocket.sent.filter((data) => data.startsWith("{")).map((data) => JSON.parse(data))
-      return {...viewer, statusSocket, receive, playWebRtc, canvasHidden, pictures, decoders: VideoDecoder.instances}
+      const announced = []
+      viewer.element.dispatchEvent = (event) => announced.push(event.detail.playing)
+      const playing = () => viewer.element.classList.contains("is-playing")
+      return {
+        ...viewer,
+        statusSocket,
+        receive,
+        playWebRtc,
+        canvasHidden,
+        pictures,
+        announced,
+        playing,
+        decoders: VideoDecoder.instances,
+      }
     }
 
     afterEach(() => vi.unstubAllGlobals())
 
     it("shows the replayed picture at once and hands over when WebRTC plays", async () => {
-      const {element, receive, playWebRtc, canvasHidden, pictures, statusSocket, decoders} = await mountWithEarlyMedia()
+      const {element, receive, playWebRtc, canvasHidden, pictures, statusSocket, decoders, announced} =
+        await mountWithEarlyMedia()
       expect(statusSocket.binaryType).toBe("arraybuffer")
       expect(canvasHidden()).toBe(true)
       await vi.advanceTimersByTimeAsync(120)
@@ -657,6 +671,38 @@ describe("CameraRelayStatusStream", () => {
         {type: "viewer_picture", transport: "websocket_h264_annexb_webcodecs", elapsed_ms: 120},
         {type: "viewer_picture", transport: "membrane_webrtc", elapsed_ms: 420},
       ])
+      expect(announced).toEqual([true])
+    })
+
+    it("uncovers the still when played WebRTC falls back, and covers it again on the next picture", async () => {
+      const {playWebRtc, peer, sockets, decoders, announced, playing} = await mountWithEarlyMedia()
+      playWebRtc()
+      expect(playing()).toBe(true)
+
+      peer.iceConnectionState = "failed"
+      peer.dispatchEvent(new Event("iceconnectionstatechange"))
+      expect(playing()).toBe(false)
+
+      const websocket = sockets[1]
+      websocket.emit("message", {data: encodeFrame({sequence: 1, keyframe: true, pts: 0})})
+      decoders.at(-1).outputAll()
+      expect(playing()).toBe(true)
+
+      websocket.emit("close")
+      expect(playing()).toBe(false)
+      expect(announced).toEqual([true, false, true, false])
+    })
+
+    it("uncovers the still when the status socket that carried the picture closes after WebRTC failed", async () => {
+      const {receive, peer, statusSocket, decoders, playing} = await mountWithEarlyMedia()
+      receive(1, true)
+      decoders[0].outputAll()
+      peer.iceConnectionState = "failed"
+      peer.dispatchEvent(new Event("iceconnectionstatechange"))
+      expect(playing()).toBe(true)
+
+      statusSocket.emit("close")
+      expect(playing()).toBe(false)
     })
 
     it("keeps the picture it already has when WebRTC fails", async () => {

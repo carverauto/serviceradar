@@ -689,6 +689,17 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
   def handle_info({:camera_layout_candidates, _request, _candidates}, socket), do: {:noreply, socket}
 
+  # A slot's camera failed to open: name the spare opened in its place.
+  def handle_info(
+        {:camera_layout_spare, request, slot, spare},
+        %{assigns: %{camera_layout_request: request}} = socket
+      ) do
+    removed = socket.assigns.removed_camera_ids
+    {:noreply, update(socket, :camera_tiles, &LayoutOpening.show_spare(&1, slot, spare, removed))}
+  end
+
+  def handle_info({:camera_layout_spare, _request, _slot, _spare}, socket), do: {:noreply, socket}
+
   # Fallback timer for one tile: re-read it and re-arm.
   def handle_info({:refresh_camera_multiview_relay_session, relay_session_id}, socket) do
     socket = update(socket, :camera_refresh_timers, &LayoutOpening.refresh_fired(&1, relay_session_id))
@@ -921,7 +932,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
         |> assign(:recording_access_request, nil)
       else
         scope = socket.assigns.current_scope
-        {request, on_tile, on_candidates} = LayoutOpening.start(self())
+        {request, reporters} = LayoutOpening.start(self())
 
         socket
         |> assign(:camera_layout_open_in_flight?, true)
@@ -931,11 +942,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
         |> assign(:pending_layout_request, nil)
         |> start_async(:camera_layout_open, fn ->
           {count,
-           CameraMultiview.open_preview_tiles(scope, count,
-             quality: quality,
-             on_tile: on_tile,
-             on_candidates: on_candidates
-           )}
+           CameraMultiview.open_preview_tiles(scope, count, [quality: quality] ++ reporters)}
         end)
       end
     else

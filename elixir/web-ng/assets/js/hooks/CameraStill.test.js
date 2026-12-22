@@ -2,7 +2,6 @@
 import {afterEach, beforeEach, describe, expect, it, vi} from "vitest"
 
 import {announceVideoState} from "../lib/camera_relay/stage"
-import {CAMERA_VIEWER_STATES} from "../lib/camera_relay/viewer"
 import CameraStill from "./CameraStill"
 
 const CAPTURED_AT = "2026-03-02T15:30:00.000000Z"
@@ -32,15 +31,17 @@ function mountStill({playing = false} = {}) {
   // The test DOM loads any source at once; here the test says when it loaded.
   const sources = []
   Object.defineProperty(image, "src", {set: (source) => sources.push(source)})
-  const reach = (state) => announceVideoState(player, CAMERA_VIEWER_STATES[state])
-  if (playing) reach("PLAYING")
+  const play = () => announceVideoState(player, true)
+  const lose = () => announceVideoState(player, false)
+  if (playing) play()
 
   const hook = Object.assign(Object.create(CameraStill), {el})
   hook.mounted()
   return {
     el,
     hook,
-    reach,
+    play,
+    lose,
     image,
     sources,
     caption: el.querySelector("figcaption"),
@@ -61,7 +62,7 @@ describe("CameraStill hook", () => {
   let fetchMock
 
   beforeEach(() => {
-    vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout"]})
+    vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout", "Date"]})
     fetchMock = vi.fn()
     vi.stubGlobal("fetch", fetchMock)
   })
@@ -139,7 +140,7 @@ describe("CameraStill hook", () => {
     await vi.advanceTimersByTimeAsync(60_000)
     expect(fetchMock).not.toHaveBeenCalled()
 
-    still.reach("FAILED")
+    still.lose()
     await loadImage(still)
     expect(still.shown()).toBe(true)
     expect(still.caption.hidden).toBe(false)
@@ -150,9 +151,23 @@ describe("CameraStill hook", () => {
     const still = mountStill()
     await vi.advanceTimersByTimeAsync(1_000)
 
-    still.reach("PLAYING")
+    still.play()
     await vi.advanceTimersByTimeAsync(60_000)
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it("waits out the rest of retry-after when video stops soon after it started", async () => {
+    fetchMock.mockResolvedValueOnce(noStill("pending", "5")).mockResolvedValueOnce(stillResponse())
+    const still = mountStill()
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    still.play()
+    await vi.advanceTimersByTimeAsync(1_000)
+    still.lose()
+    await vi.advanceTimersByTimeAsync(2_900)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(200)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 
   it("drops the time while video plays and brings the same still back when it fails or its session is replaced", async () => {
@@ -160,14 +175,12 @@ describe("CameraStill hook", () => {
     const still = mountStill()
     await loadImage(still)
 
-    still.reach("PLAYING")
+    still.play()
     expect(still.caption.hidden).toBe(true)
-    still.reach("ACTIVATING")
-    expect(still.caption.hidden).toBe(true)
-    still.reach("FAILED")
+    still.lose()
     expect(still.caption.hidden).toBe(false)
 
-    still.reach("PLAYING")
+    still.play()
     document.querySelector("#player").remove()
     still.el.dataset.relaySession = "session-2"
     still.hook.updated()

@@ -83,6 +83,7 @@ export default {
       reportState: (role, value) => setDataset(this.el, role, value),
       setSurfaceVisibility: (transport) => this.setSurfaceVisibility(transport),
       onStateChange: (state) => this.handleViewerStateChange(state),
+      onPlayingChange: (playing) => announceVideoState(this.el, playing),
     })
 
     if (supportsLiveViewEvents) {
@@ -104,8 +105,6 @@ export default {
   },
 
   handleViewerStateChange(state) {
-    announceVideoState(this.el, state)
-
     if (state === CAMERA_VIEWER_STATES.PLAYING) {
       const poster = this.el.querySelector("[data-role='video-poster']")
       poster?.classList?.add?.("opacity-0")

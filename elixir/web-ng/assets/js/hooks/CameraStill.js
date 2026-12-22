@@ -36,6 +36,7 @@ export default {
     this.stage = this.el.parentElement
     this.relaySession = this.el.dataset.relaySession
     this.requests = 0
+    this.retryAt = 0
     this.finished = false
     this.videoPlaying = hasPlayingVideo(this.stage)
     this.onVideoState = (event) => this.setVideoPlaying(event.detail.playing)
@@ -78,6 +79,11 @@ export default {
   async load() {
     if (this.finished || this.videoPlaying || this.request || this.retryTimer) return
     if (this.requests >= MAX_REQUESTS) return
+    const wait = this.retryAt - Date.now()
+    if (wait > 0) {
+      this.retryLater(wait)
+      return
+    }
 
     const request = new AbortController()
     this.request = request
@@ -112,6 +118,7 @@ export default {
   },
 
   retryLater(delay) {
+    this.retryAt = Date.now() + delay
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null
       this.load()

@@ -106,6 +106,37 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningTest do
     end
   end
 
+  describe "show_spare/4" do
+    test "names the spare in the viewport that named the camera which failed in its slot" do
+      # cam-a is opened for slot 0, which a live camera holds, so it is named elsewhere.
+      named = named(["cam-a", "cam-b"], [shown("cam-live", "live"), free(1), free(2)])
+
+      spared = LayoutOpening.show_spare(named, 0, candidate("cam-spare"), MapSet.new())
+
+      assert ["cam-live", "cam-b", "cam-spare"] = camera_ids(spared)
+      assert %{session: nil, label: "Label cam-spare"} = Enum.at(spared, 2)
+      respared = LayoutOpening.show_spare(spared, 0, candidate("cam-next"), MapSet.new())
+      assert ["cam-live", "cam-b", "cam-next"] = camera_ids(respared)
+    end
+
+    test "a spare already shown or removed is not named twice, and the failed camera is no longer named" do
+      named = named(["cam-a"], [free(0), shown("cam-live", "live")])
+
+      for {spare, removed} <- [{"cam-live", MapSet.new()}, {"cam-gone", MapSet.new(["cam-gone"])}] do
+        spared = LayoutOpening.show_spare(named, 0, candidate(spare), removed)
+
+        assert [nil, "cam-live"] = camera_ids(spared)
+        assert %{session: %{id: "live"}} = Enum.at(spared, 1)
+      end
+    end
+
+    test "never replaces a live viewport" do
+      tiles = [shown("cam-live", "live")]
+
+      assert LayoutOpening.show_spare(tiles, 0, candidate("cam-spare"), MapSet.new()) == tiles
+    end
+  end
+
   describe "finish/3" do
     test "empties cameras not among the results and removed ones, then fills failures into free slots" do
       tiles = [shown("cam-gone", "g"), shown("cam-removed", "r"), shown("cam-kept", "k"), free(3)]
