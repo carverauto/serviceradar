@@ -70,6 +70,7 @@ export function createHarnessCameraApi({
   const estate = harnessCameraEstate(nonNegativeInteger(cameras) ?? DEFAULT_HARNESS_CAMERA_COUNT, now())
   const byId = new Map(estate.map((camera) => [camera.camera_source_id, camera]))
   const handles = new Set()
+  const refused = new Set()
 
   // The server refuses a relay open after the request is made, so a refused
   // handle reports `requesting` and then `failed` with the reason. A missing
@@ -163,6 +164,7 @@ export function createHarnessCameraApi({
         canvas?.remove?.()
         canvas = null
         handles.delete(handle)
+        refused.delete(handle)
         onCall(`camera close ${cameraSourceId}`)
         emit({state: CAMERA_HANDLE_STATES.CLOSED})
         listeners.clear()
@@ -172,8 +174,10 @@ export function createHarnessCameraApi({
     onCall(`camera open ${cameraSourceId}`)
     emit({state: CAMERA_HANDLE_STATES.REQUESTING})
     if (refusal) {
+      refused.add(handle)
       Promise.resolve().then(() => {
-        if (stateOf() !== CAMERA_HANDLE_STATES.CLOSED) emit({state: CAMERA_HANDLE_STATES.FAILED, ...refusal})
+        if (!refused.delete(handle)) return
+        emit({state: CAMERA_HANDLE_STATES.FAILED, ...refusal})
       })
     } else {
       handles.add(handle)
@@ -210,7 +214,7 @@ export function createHarnessCameraApi({
     snapshot: views.snapshot,
     closeAll() {
       views.closeAll()
-      for (const handle of [...handles]) handle.close()
+      for (const handle of [...handles, ...refused]) handle.close()
     },
   }
 

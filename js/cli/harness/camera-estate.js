@@ -91,16 +91,17 @@ function wallPanelQuery(walls, wallId, panelId) {
 }
 
 const CURSOR_PREFIX = "harness:"
+const CURSOR_PATTERN = new RegExp(`^${CURSOR_PREFIX}(0|[1-9]\\d*)$`)
 
 function cursorOffset(cursor) {
   if (cursor == null) return 0
-  const offset = String(cursor).startsWith(CURSOR_PREFIX) ? Number(String(cursor).slice(CURSOR_PREFIX.length)) : NaN
-  if (!Number.isInteger(offset) || offset < 0) throw cameraSetError("invalid_request", `unknown camera set cursor "${cursor}"`)
-  return offset
+  const match = typeof cursor === "string" ? CURSOR_PATTERN.exec(cursor) : null
+  if (!match) throw cameraSetError("invalid_request", `unknown camera set cursor "${cursor}"`)
+  return Number(match[1])
 }
 
 function pageLimit(page) {
-  const limit = Number(page?.limit)
+  const limit = page?.limit
   if (!Number.isInteger(limit) || limit < 1) throw cameraSetError("invalid_request", "page.limit must be a positive integer")
   return Math.min(limit, MAX_CAMERA_SET_PAGE_SIZE)
 }

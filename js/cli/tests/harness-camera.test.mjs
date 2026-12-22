@@ -126,6 +126,11 @@ test("camera sets resolve group queries and wall panels to that terminal's camer
     {query: "in:cameras", wall_id: "concourses", page: {limit: 9, cursor: null}},
     {query: "in:cameras", page: {limit: 9, cursor: "not-a-cursor"}},
     {query: "in:cameras", page: {limit: 0, cursor: null}},
+    {query: "in:cameras", page: {limit: true, cursor: null}},
+    {query: "in:cameras", page: {limit: 9, cursor: ""}},
+    {query: "in:cameras", page: {limit: 9, cursor: "harness:"}},
+    {query: "in:cameras", page: {limit: 9, cursor: "harness:0x10"}},
+    {query: "in:cameras", page: {limit: 9, cursor: true}},
   ]) {
     await assert.rejects(camera.resolveSet(bad), (error) => error.code === CAMERA_API_ERRORS.INVALID_REQUEST)
   }
@@ -162,5 +167,24 @@ test("a live handle closed by its first listener delivers closed once and never 
 
   assert.deepEqual(first, ["requesting", "playing", "closed"])
   assert.deepEqual(second, ["requesting", "closed"])
+  assert.equal(camera.activeCount(), 0)
+})
+
+test("closeAll closes refused opens before their failure arrives, and no failure follows", async () => {
+  const camera = createHarnessCameraApi({budget: 4, heldElsewhere: 3, documentRef: fakeDocument()})
+  const live = openAndWatch(camera, {...request, camera_source_id: "cam-1"})
+  const refused = {
+    retired: openAndWatch(camera, {...request, camera_source_id: "harness-cam-017"}),
+    missing: openAndWatch(camera, {...request, camera_source_id: "harness-cam-011"}),
+    overBudget: openAndWatch(camera, {...request, camera_source_id: "cam-2"}),
+  }
+
+  camera.closeAll()
+  await settle()
+
+  assert.deepEqual(live.states.map((event) => event.state), ["requesting", "playing", "closed"])
+  for (const [kind, {states}] of Object.entries(refused)) {
+    assert.deepEqual(states.map((event) => event.state), ["requesting", "closed"], kind)
+  }
   assert.equal(camera.activeCount(), 0)
 })
