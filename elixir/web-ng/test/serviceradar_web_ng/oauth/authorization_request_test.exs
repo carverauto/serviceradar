@@ -2,13 +2,14 @@ defmodule ServiceRadarWebNG.OAuth.AuthorizationRequestTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadarWebNG.OAuth.AuthorizationRequest
+  alias ServiceRadarWebNG.OAuth.Pkce
 
   @moduletag :db_free
 
   @redirect_uri "com.serviceradar.mobile:/oauth/callback"
   @installation "5d2c1f5e-6f0a-4c55-9d0e-0a1b2c3d4e5f"
-  # 43 unpadded base64url characters, the length of a SHA-256 digest (RFC 7636).
-  @challenge "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_abcde"
+  # The S256 challenge of RFC 7636, appendix B.
+  @challenge "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
 
   test "a mobile request carries its installation and device name" do
     assert {:ok, client, request} = AuthorizationRequest.validate(params())
@@ -16,6 +17,13 @@ defmodule ServiceRadarWebNG.OAuth.AuthorizationRequestTest do
     assert request["installation_id"] == @installation
     assert request["device_name"] == "Test phone"
     assert request["scope"] == "mobile"
+  end
+
+  test "every challenge a client derives with S256 is accepted" do
+    for n <- 1..32 do
+      challenge = Pkce.challenge_s256("synthetic-verifier-#{n}-" <> String.duplicate("x", 40))
+      assert {:ok, _client, _request} = AuthorizationRequest.validate(params(%{"code_challenge" => challenge}))
+    end
   end
 
   test "a bad redirect is never redirected to" do
@@ -34,6 +42,7 @@ defmodule ServiceRadarWebNG.OAuth.AuthorizationRequestTest do
           {%{"code_challenge" => @challenge <> "\n"}, "invalid_request"},
           {%{"code_challenge" => String.slice(@challenge, 0, 42) <> "+"}, "invalid_request"},
           {%{"code_challenge" => String.slice(@challenge, 0, 42) <> "/"}, "invalid_request"},
+          {%{"code_challenge" => String.slice(@challenge, 0, 42) <> "N"}, "invalid_request"},
           {%{"scope" => "read"}, "invalid_scope"},
           {%{"installation_id" => nil}, "invalid_request"},
           {%{"installation_id" => "not-a-uuid"}, "invalid_request"},

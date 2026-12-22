@@ -1,8 +1,9 @@
 defmodule ServiceRadarWebNG.OAuth.Pkce do
   @moduledoc false
 
-  # RFC 7636: an S256 challenge is a SHA-256 digest in unpadded base64url.
-  @challenge ~r/\A[A-Za-z0-9_-]{43}\z/
+  # RFC 7636: an S256 challenge is a SHA-256 digest in unpadded base64url. Its
+  # 32 bytes leave the last of the 43 characters two bits that must be zero.
+  @challenge ~r/\A[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]\z/
 
   @spec challenge_s256(String.t()) :: String.t()
   defdelegate challenge_s256(verifier), to: Palisade.PKCE
