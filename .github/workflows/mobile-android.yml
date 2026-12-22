@@ -3,8 +3,6 @@ name: Mobile Android
 # The tests on an emulator. It needs KVM, which GitHub's Linux runners have. BazelCI Mobile builds
 # the app and runs every other test.
 on:
-  push:
-    branches: [feat/mobile-map-proof]
   workflow_dispatch:
   pull_request:
     branches: [staging]
