@@ -6,7 +6,6 @@ import com.serviceradar.mobile.core.Session
 import com.serviceradar.mobile.core.string
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -25,6 +24,12 @@ class SrqlResult private constructor(
     /** Text the user must see with the rows, for example that vulnerability data is out of date. */
     val notice: String?,
 ) : ResultPage<String> {
+    /** The page after the user changed something that is on it. */
+    fun mapRows(change: (SrqlRow) -> SrqlRow) = SrqlResult(columns, rows.map(change), next, notice)
+
+    /** The page as the last one, for a query that says itself how many rows it wants. */
+    fun asLastPage() = SrqlResult(columns, rows, next = null, notice)
+
     companion object {
         /** The column of an answer that names none and has bare values as rows. */
         private const val VALUE_COLUMN = "value"
@@ -51,7 +56,7 @@ class SrqlResult private constructor(
             val only = if (schema.isEmpty()) VALUE_COLUMN else schema.singleOrNull()
             return when {
                 element is JsonObject && (schema.size != 1 || only in element) ->
-                    element.mapValues { Cell.of(it.value) }
+                    srqlRow(element)
 
                 only != null -> mapOf(only to Cell.of(element))
 
@@ -61,8 +66,21 @@ class SrqlResult private constructor(
     }
 }
 
-/** Runs SRQL queries on the installation, and reads the answers on [decoding] as [DashboardsApi] does. */
-class SrqlApi(private val session: Session, private val decoding: CoroutineDispatcher = Dispatchers.Default) {
+/** The installation has no store for the data. What it sent before is out of date, so nobody should see it. */
+val ApiException.needsStarRocks: Boolean
+    get() = (this as? ApiException.Rejected)?.reason == "starrocks_required"
+
+/** The fields of [element] as a row, for answers that hold one outside a query. */
+fun srqlRow(element: JsonObject): SrqlRow = element.mapValues { Cell.of(it.value) }
+
+/** Runs SRQL queries on the installation, with the same rules as [DashboardsApi]. */
+class SrqlApi(
+    private val session: Session,
+    decoding: CoroutineDispatcher = Dispatchers.Default,
+    onSessionEnded: () -> Unit = {},
+) {
+    private val answers = Answers(decoding, onSessionEnded)
+
     /**
      * Returns the page of [query] that starts at [cursor], or the first page.
      *
@@ -76,8 +94,7 @@ class SrqlApi(private val session: Session, private val decoding: CoroutineDispa
                 put("limit", limit)
                 put("cursor", cursor)
             }
-        val body = session.post(PATH, request)
-        return withContext(decoding) { SrqlResult.decode(body) }
+        return answers.read(SrqlResult::decode) { session.post(PATH, request) }
     }
 
     private companion object {

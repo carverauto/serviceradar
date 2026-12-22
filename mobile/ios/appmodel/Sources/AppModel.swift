@@ -42,6 +42,7 @@ public final class AppModel {
     @ObservationIgnored private let digest: any SHA256Digest
     @ObservationIgnored private let deviceName: String
     @ObservationIgnored private let now: @Sendable () -> Date
+    @ObservationIgnored private let time: ScreenTime
 
     /// The work that decides the next screen. Cancelled when the user goes elsewhere.
     @ObservationIgnored private var work: Task<Void, Never>?
@@ -52,7 +53,8 @@ public final class AppModel {
 
     public init(
         storage: any InstallationStorage, transport: any HTTPTransport, browser: any SignInBrowser,
-        digest: any SHA256Digest, deviceName: String, lock: AppLock, now: @escaping @Sendable () -> Date = { Date() }
+        digest: any SHA256Digest, deviceName: String, lock: AppLock, now: @escaping @Sendable () -> Date = { Date() },
+        time: ScreenTime = .system
     ) {
         self.storage = storage
         self.transport = LockedTransport(lock: lock, transport: transport)
@@ -61,6 +63,7 @@ public final class AppModel {
         self.deviceName = deviceName
         self.lock = lock
         self.now = now
+        self.time = time
     }
 
     /// Opens the installation used last. Only the first call after launch does something.
@@ -217,11 +220,18 @@ public final class AppModel {
             return
         }
         let home = Home(bootstrap)
-        if let screens { return screens.show(home) }
-        let api = DashboardsAPI(client: connection.client) { [weak self] in
+        let access = ExploreAccess(bootstrap)
+        if let screens { return screens.show(home, access) }
+        let onSessionEnded: @Sendable () -> Void = { [weak self] in
             Task { @MainActor in self?.refresh() }
         }
-        screens = Screens(api: api, home: home)
+        let saved = SavedQueryStore(
+            storage: storage, installation: installation.id, user: bootstrap.userID, now: now)
+        screens = Screens(
+            api: DashboardsAPI(client: connection.client, onSessionEnded: onSessionEnded),
+            source: ExploreSource(
+                client: connection.client, saved: saved, time: time, now: now, onSessionEnded: onSessionEnded),
+            home: home, access: access)
     }
 
     private func showConnect() {
@@ -350,7 +360,9 @@ public final class AppModel {
     /// Ends the session on the server when that can be reached, and deletes the tokens and
     /// data either way. Returns whether they are gone.
     private func endSession(of installation: Installation) async -> Bool {
-        let isDataDeleted = (try? storage.deleteData(for: installation.id)) != nil
+        // Also the queries, which a session that ends by itself leaves for the next one.
+        let areQueriesDeleted = (try? storage.deleteSavedQueries(for: installation.id)) != nil
+        let isDataDeleted = (try? storage.deleteData(for: installation.id)) != nil && areQueriesDeleted
         let tokens = storage.tokens(for: installation.id)
         do {
             // Without tokens there is no session to end, and no need to wait for an answer. Tokens

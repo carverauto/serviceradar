@@ -15,6 +15,7 @@ swift_test(
     srcs = [
         "Scenario.swift",
         "ScenarioPhone.swift",
+        "ScenarioScreens.swift",
         "ScenarioServer.swift",
         "ScenarioTests.swift",
         "//ios/appmodel:memory_storage",
@@ -35,6 +36,7 @@ swift_test(
         "//ios/appmodel:ServiceRadarAppModel",
         "//ios/core:ServiceRadarCore",
         "//ios/dashboards:ServiceRadarDashboards",
+        "//ios/explore:ServiceRadarExplore",
     ],
 )
 

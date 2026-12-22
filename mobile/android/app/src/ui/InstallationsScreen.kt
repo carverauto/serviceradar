@@ -17,7 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
@@ -28,13 +28,14 @@ import com.serviceradar.mobile.R
 import com.serviceradar.mobile.appmodel.AppModel
 import com.serviceradar.mobile.appmodel.Installation
 import com.serviceradar.mobile.appmodel.Registry
+import java.util.UUID
 
 /** Lets the user open, add and remove installations. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun InstallationsScreen(registry: Registry, model: AppModel, onClose: () -> Unit) {
     val removing by model.removing.collectAsState()
-    var toRemove by remember { mutableStateOf<Installation?>(null) }
+    var toRemove by rememberSaveable { mutableStateOf<UUID?>(null) }
 
     BackHandler(onBack = onClose)
     Scaffold(
@@ -57,7 +58,7 @@ fun InstallationsScreen(registry: Registry, model: AppModel, onClose: () -> Unit
                         if (installation.id != registry.activeId) model.open(installation.id)
                         onClose()
                     },
-                    onRemove = { toRemove = installation },
+                    onRemove = { toRemove = installation.id },
                 )
             }
             item {
@@ -72,7 +73,7 @@ fun InstallationsScreen(registry: Registry, model: AppModel, onClose: () -> Unit
         }
     }
 
-    toRemove?.let { installation ->
+    registry.installations.find { it.id == toRemove }?.let { installation ->
         ConfirmDialog(
             title = stringResource(R.string.remove_title),
             text = stringResource(R.string.remove_message, installation.displayName),

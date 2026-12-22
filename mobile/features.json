@@ -72,7 +72,8 @@
       "requirement": "mobile-app: Credentials and cached data are protected",
       "scenarios": [
         "app_lock.json",
-        "app_lock_during_requests.json"
+        "app_lock_during_requests.json",
+        "app_lock_device_list.json"
       ],
       "ios": {
         "state": "planned",
@@ -250,6 +251,181 @@
         "instead": "The app does not mention surveys. They can be reviewed in the browser.",
         "approval": null,
         "review_by": "2027-06-30"
+      }
+    },
+    {
+      "id": "devices.list",
+      "title": "Find devices",
+      "requirement": "mobile-observability: Users can find and inspect devices",
+      "scenarios": [
+        "device_search.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "devices.detail",
+      "title": "See a device",
+      "requirement": "mobile-observability: Users can find and inspect devices",
+      "scenarios": [
+        "device_section_fails.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "observe.logs",
+      "title": "Read logs",
+      "requirement": "mobile-observability: Users can explore observability data",
+      "scenarios": [
+        "logs_filter_then_edit.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "observe.events",
+      "title": "Read events",
+      "requirement": "mobile-observability: Users can explore observability data",
+      "scenarios": [
+        "list_repeated_rows.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "observe.traces",
+      "title": "Read traces",
+      "requirement": "mobile-observability: Users can explore observability data",
+      "scenarios": [],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "observe.metrics",
+      "title": "Read request metrics",
+      "requirement": "mobile-observability: Users can explore observability data",
+      "scenarios": [],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "observe.flows",
+      "title": "Read network flows",
+      "requirement": "mobile-observability: Users can explore observability data",
+      "scenarios": [
+        "flows_need_starrocks.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "observe.query",
+      "title": "Write and run a query",
+      "requirement": "mobile-observability: Users can explore observability data",
+      "scenarios": [
+        "observe_menu.json",
+        "custom_query_kept.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "observe.saved_queries",
+      "title": "Save queries on the device",
+      "requirement": "mobile-observability: Users can explore observability data",
+      "scenarios": [
+        "saved_query.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "alerts.list",
+      "title": "See alerts",
+      "requirement": "mobile-observability: Users can act on alerts",
+      "scenarios": [
+        "alert_link_from_map.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "alerts.actions",
+      "title": "Acknowledge, snooze and resolve alerts",
+      "requirement": "mobile-observability: Users can act on alerts",
+      "scenarios": [
+        "alert_acknowledge.json",
+        "alert_already_acknowledged.json",
+        "alert_offline.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
       }
     }
   ]

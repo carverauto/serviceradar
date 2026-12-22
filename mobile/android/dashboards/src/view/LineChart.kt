@@ -31,7 +31,7 @@ data class LineChart(
         const val COLORS = 6
 
         /** Returns null when there is no value to draw. */
-        internal fun of(data: PanelData.Series, formats: Formats): LineChart? {
+        fun of(data: PanelData.Series, formats: Formats): LineChart? {
             val isArea = data.style == PanelData.Series.Style.AREA
             return of(data.series, isArea, data.unit, if (isArea) "Area chart" else "Line chart", formats)
         }

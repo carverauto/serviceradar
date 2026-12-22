@@ -1,0 +1,166 @@
+{
+  "error": null,
+  "pagination": {
+    "limit": 100,
+    "next_cursor": null,
+    "prev_cursor": null
+  },
+  "results": [
+    {
+      "component": "otel-collector",
+      "created_at": "2026-06-12T11:59:02.000000Z",
+      "duration_ms": 1250.5,
+      "duration_seconds": 1.2505,
+      "grpc_method": null,
+      "grpc_service": null,
+      "grpc_status_code": null,
+      "http_method": "POST",
+      "http_route": "/checkout",
+      "http_status_code": "502",
+      "ingest_agent_id": "",
+      "ingest_identity": "",
+      "ingest_partition": "",
+      "is_slow": true,
+      "level": "warn",
+      "metric_type": "http",
+      "service_name": "checkout-api",
+      "span_id": "0123456789abcdef",
+      "span_kind": "server",
+      "span_name": "POST /checkout",
+      "timestamp": "2026-06-12T11:59:00.000000Z",
+      "trace_id": "0123456789abcdef0123456789abcdef",
+      "unit": "ms"
+    },
+    {
+      "component": null,
+      "created_at": "2026-06-12T11:58:02.000000Z",
+      "duration_ms": null,
+      "duration_seconds": null,
+      "grpc_method": null,
+      "grpc_service": null,
+      "grpc_status_code": null,
+      "http_method": null,
+      "http_route": null,
+      "http_status_code": null,
+      "ingest_agent_id": "",
+      "ingest_identity": "",
+      "ingest_partition": "",
+      "is_slow": null,
+      "level": null,
+      "metric_type": "span",
+      "service_name": null,
+      "span_id": null,
+      "span_kind": null,
+      "span_name": null,
+      "timestamp": "2026-06-12T11:58:00.000000Z",
+      "trace_id": null,
+      "unit": null
+    }
+  ],
+  "schema": {
+    "columns": [
+      "timestamp",
+      "trace_id",
+      "span_id",
+      "service_name",
+      "span_name",
+      "span_kind",
+      "duration_ms",
+      "duration_seconds",
+      "metric_type",
+      "http_method",
+      "http_route",
+      "http_status_code",
+      "grpc_service",
+      "grpc_method",
+      "grpc_status_code",
+      "is_slow",
+      "component",
+      "level",
+      "unit",
+      "created_at",
+      "ingest_identity",
+      "ingest_agent_id",
+      "ingest_partition"
+    ]
+  },
+  "viz": {
+    "columns": [
+      {
+        "name": "timestamp",
+        "semantic": "time",
+        "type": "timestamptz"
+      },
+      {
+        "name": "trace_id",
+        "semantic": "id",
+        "type": "text"
+      },
+      {
+        "name": "span_id",
+        "semantic": "id",
+        "type": "text"
+      },
+      {
+        "name": "service_name",
+        "type": "text"
+      },
+      {
+        "name": "span_name",
+        "semantic": "label",
+        "type": "text"
+      },
+      {
+        "name": "duration_ms",
+        "semantic": "value",
+        "type": "float",
+        "unit": "ms"
+      },
+      {
+        "name": "metric_type",
+        "type": "text"
+      },
+      {
+        "name": "http_method",
+        "type": "text"
+      },
+      {
+        "name": "http_route",
+        "type": "text"
+      },
+      {
+        "name": "http_status_code",
+        "type": "text"
+      },
+      {
+        "name": "grpc_service",
+        "type": "text"
+      },
+      {
+        "name": "grpc_method",
+        "type": "text"
+      },
+      {
+        "name": "grpc_status_code",
+        "type": "text"
+      },
+      {
+        "name": "is_slow",
+        "type": "bool"
+      },
+      {
+        "name": "component",
+        "type": "text"
+      },
+      {
+        "name": "level",
+        "type": "text"
+      }
+    ],
+    "suggestions": [
+      {
+        "kind": "table"
+      }
+    ]
+  }
+}

@@ -14,10 +14,34 @@ enum class Feature(val id: String) {
     DASHBOARD_VARIABLES("dashboards.variables"),
     PACKAGE_DASHBOARD_LINK("dashboards.package_link"),
     APP_LOCK("app.lock"),
+    DEVICE_LIST("devices.list"),
+    DEVICE_DETAIL("devices.detail"),
+    LOGS("observe.logs"),
+    EVENTS("observe.events"),
+    TRACES("observe.traces"),
+    METRICS("observe.metrics"),
+    FLOWS("observe.flows"),
+    QUERY_EDITOR("observe.query"),
+    SAVED_QUERIES("observe.saved_queries"),
+    ALERT_LIST("alerts.list"),
+    ALERT_ACTIONS("alerts.actions"),
     ;
 
     companion object {
         /** Unfinished features. A store build does not offer them. */
-        val unreleased: Set<Feature> = setOf(APP_LOCK)
+        val unreleased: Set<Feature> = setOf(
+            APP_LOCK,
+            DEVICE_LIST,
+            DEVICE_DETAIL,
+            LOGS,
+            EVENTS,
+            TRACES,
+            METRICS,
+            FLOWS,
+            QUERY_EDITOR,
+            SAVED_QUERIES,
+            ALERT_LIST,
+            ALERT_ACTIONS,
+        )
     }
 }

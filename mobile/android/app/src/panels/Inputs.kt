@@ -42,7 +42,7 @@ fun DashboardInputs(open: OpenDashboard, inputs: PanelInputs, modifier: Modifier
     horizontalArrangement = Arrangement.spacedBy(Spacing.small),
     verticalArrangement = Arrangement.spacedBy(Spacing.xsmall),
 ) {
-    Choice(stringResource(R.string.time_range), inputs.time, TIME_RANGES, { it.label }, open::setTimeRange)
+    Choice(stringResource(R.string.time_range), inputs.time, TIME_RANGES, { it.label }, onChoose = open::setTimeRange)
     for (variable in open.dashboard.variables) {
         val value = inputs.variables.getValue(variable.name)
         if (variable.choices.isEmpty()) {
@@ -54,10 +54,17 @@ fun DashboardInputs(open: OpenDashboard, inputs: PanelInputs, modifier: Modifier
 }
 
 @Composable
-private fun <T> Choice(name: String, chosen: T, choices: List<T>, text: (T) -> String, onChoose: (T) -> Unit) {
+internal fun <T> Choice(
+    name: String,
+    chosen: T,
+    choices: List<T>,
+    text: (T) -> String,
+    label: String = stringResource(R.string.choice, name, text(chosen)),
+    onChoose: (T) -> Unit,
+) {
     var isOpen by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton({ isOpen = true }) { Text(stringResource(R.string.choice, name, text(chosen))) }
+        OutlinedButton({ isOpen = true }) { Text(label) }
         DropdownMenu(isOpen, onDismissRequest = { isOpen = false }) {
             for (choice in choices) {
                 DropdownMenuItem(

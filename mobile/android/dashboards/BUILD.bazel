@@ -16,6 +16,7 @@ kt_jvm_library(
     name = "test_support",
     testonly = True,
     srcs = glob(["tests/support/*.kt"]),
+    visibility = ["//android/explore:__pkg__"],
     deps = [
         ":dashboards",
         "//android/core",
@@ -72,6 +73,7 @@ kt_jvm_library(
         deps = [
             ":dashboards",
             "//android/core",
+            "//android/explore",
             "@mobile_maven//:com_code_intelligence_jazzer",
             "@mobile_maven//:com_code_intelligence_jazzer_api",
         ],

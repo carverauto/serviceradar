@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import ServiceRadarCore
 
@@ -29,12 +30,15 @@ public final class PagedList<Page: ResultPage> {
 
     public private(set) var pages: [Page] = []
     public private(set) var phase = Phase.idle
+    /// When the first page came. The others belong to it.
+    public private(set) var refreshedAt: Date?
 
     @ObservationIgnored private var load: Load?
     @ObservationIgnored private var request: Task<Void, Never>?
     @ObservationIgnored private var newestPart = Phase.loadingFirst
+    @ObservationIgnored private let now: @Sendable () -> Date
 
-    public init() {}
+    public init(now: @escaping @Sendable () -> Date = { Date() }) { self.now = now }
 
     public var hasMore: Bool { pages.last?.next != nil }
 
@@ -42,6 +46,7 @@ public final class PagedList<Page: ResultPage> {
     public func open(_ load: @escaping Load) async {
         self.load = load
         pages = []
+        refreshedAt = nil
         await fetch(.loadingFirst)
     }
 
@@ -50,6 +55,7 @@ public final class PagedList<Page: ResultPage> {
         request?.cancel()
         load = nil
         pages = []
+        refreshedAt = nil
         phase = .idle
     }
 
@@ -70,7 +76,7 @@ public final class PagedList<Page: ResultPage> {
 
     /// Repeats the request that failed.
     public func retry() async {
-        if case .failed = phase { await fetch(newestPart) }
+        if case .failed = phase { await fetch(pages.isEmpty ? .loadingFirst : newestPart) }
     }
 
     private func fetch(_ part: Phase) async {
@@ -91,8 +97,11 @@ public final class PagedList<Page: ResultPage> {
             switch answer {
             case .success(let page):
                 pages = part == .loadingFirst ? [page] : pages + [page]
+                if part == .loadingFirst { refreshedAt = now() }
                 phase = .idle
             case .failure(let error):
+                // The installation no longer has the place these rows came from.
+                if error == .rejected(reason: "starrocks_required") { pages = [] }
                 phase = .failed(error)
             }
         }

@@ -53,6 +53,8 @@ struct RowsView: View {
 
 struct RowItem: View {
     let row: RowView
+    /// A tap shows the whole texts.
+    var isShort = false
     @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
@@ -63,14 +65,22 @@ struct RowItem: View {
             : AnyLayout(HStackLayout(spacing: Spacing.small))
         VStack(alignment: .leading, spacing: Spacing.xsmall) {
             line {
-                Text(row.title).font(TypeScale.body).frame(maxWidth: .infinity, alignment: .leading)
+                Text(row.title)
+                    .font(TypeScale.body)
+                    .lineLimit(isShort ? 2 : nil)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 if let status = row.status {
                     StatusMark(severity: status, word: row.value)
                 } else if let value = row.value {
                     Text(value).font(TypeScale.body).foregroundStyle(Palette.muted)
                 }
             }
-            if let detail = row.detail { Text(detail).font(TypeScale.caption).foregroundStyle(Palette.muted) }
+            if let detail = row.detail {
+                Text(detail)
+                    .font(TypeScale.caption)
+                    .foregroundStyle(Palette.muted)
+                    .lineLimit(isShort && !textSize.isAccessibilitySize ? 1 : nil)
+            }
             if let bar = row.bar, let color = Palette.chart.first {
                 BarTrack(start: bar.start, end: bar.end, color: color).accessibilityHidden(true)
             }

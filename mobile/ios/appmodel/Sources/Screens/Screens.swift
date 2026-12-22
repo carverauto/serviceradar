@@ -1,6 +1,7 @@
 import Observation
 import ServiceRadarCore
 import ServiceRadarDashboards
+import ServiceRadarExplore
 
 /// The screens of the installation the user is signed in to. Each tab has a path from its first
 /// screen to the one it shows, and keeps it while the user is on another tab.
@@ -14,15 +15,31 @@ public final class Screens {
     /// Why the last change of a favorite was not saved.
     public private(set) var favoriteNotSaved: APIError?
 
-    private var paths: [AppTab: [Screen]]
+    /// What the user may see apart from dashboards.
+    public private(set) var access: ExploreAccess
+    public var savedQueries: SavedQueryStore { source.saved }
+
+    /// The IDs of the alerts that an action is changing.
+    public internal(set) var changingAlerts: Set<String> = []
+    /// How an action ended whose alert is no longer on any screen.
+    public internal(set) var alertResult: AlertResult?
+
+    var paths: [AppTab: [Screen]]
     @ObservationIgnored private var home: Home
     @ObservationIgnored private let api: DashboardsAPI
+    @ObservationIgnored let source: ExploreSource
     @ObservationIgnored private var changing: Set<Change> = []
 
-    init(api: DashboardsAPI, home: Home) {
+    init(api: DashboardsAPI, source: ExploreSource, home: Home, access: ExploreAccess) {
         self.api = api
+        self.source = source
         self.home = home
-        paths = [.dashboards: [.folder(FolderScreen(id: nil, title: "", api: api))]]
+        self.access = access
+        paths = [
+            .dashboards: [.folder(FolderScreen(id: nil, title: "", api: api))],
+            .devices: [.list(ListScreen(.devices, text: ExploreQuery(.devices).text, source: source))],
+            .observe: [.observe],
+        ]
         paths[.home] = [first(home)]
     }
 
@@ -92,8 +109,9 @@ public final class Screens {
 
     public func dismissFavoriteNotSaved() { favoriteNotSaved = nil }
 
-    /// The user's home may have changed since the app asked last.
-    func show(_ next: Home) {
+    /// The user's home or permissions may have changed since the app asked last.
+    func show(_ next: Home, _ access: ExploreAccess) {
+        self.access = access
         guard next != home else { return }
         home = next
         paths[.home] = [first(next)]

@@ -22,7 +22,7 @@ struct CatalogList<Page: ResultPage, Header: View>: View {
         List {
             header()
             if let message = view.message {
-                Section { problem(message) }.listRowBackground(Palette.surface)
+                Section { Problem(text: message, retry: retry) }.listRowBackground(Palette.surface)
             }
             ForEach(view.sections) { section in
                 Section(section.title) {
@@ -30,38 +30,17 @@ struct CatalogList<Page: ResultPage, Header: View>: View {
                 }
                 .listRowBackground(Palette.surface)
             }
-            if view.hasMore {
-                ProgressView()
-                    .accessibilityLabel("Loading")
-                    .frame(maxWidth: .infinity)
-                    .listRowBackground(Color.clear)
-                    // For each page, and again when a refresh took the place of the request for it.
-                    .id(list.pages.count)
-                    .task(id: list.phase) { await list.loadMore() }
-            }
+            if view.hasMore { NextPage(list: list) }
         }
         .screenBackground()
         .overlay {
             if view.isLoading { ProgressView().accessibilityLabel("Loading") }
         }
         .refreshable { await list.refresh() }
-        .safeAreaInset(edge: .top, spacing: 0) {
-            // Above the list, because the user can be at its end when the next page fails.
-            if let notice = view.notice {
-                VStack(alignment: .leading, spacing: Spacing.small) { problem(notice) }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(Spacing.medium)
-                    .background(Palette.canvas)
-            }
-        }
+        .notice(view.notice, retry: retry)
     }
 
-    @ViewBuilder private func problem(_ text: String) -> some View {
-        Text(text).font(TypeScale.body).foregroundStyle(Palette.muted)
-        if view.canRetry {
-            Button("Try again") { Task { await list.retry() } }.foregroundStyle(Palette.brand)
-        }
-    }
+    private var retry: (() -> Void)? { view.canRetry ? { Task { await list.retry() } } : nil }
 }
 
 private struct CatalogRow: View {

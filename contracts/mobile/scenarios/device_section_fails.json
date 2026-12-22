@@ -1,0 +1,55 @@
+{
+  "about": "One section of a device is refused. The others show what they have.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query": {
+          "json": {
+            "results": [],
+            "pagination": {
+              "next_cursor": null
+            }
+          }
+        },
+        "POST /api/query in:devices": {
+          "file": "query_devices.json"
+        },
+        "POST /api/query in:alerts": {
+          "file": "query_alerts.json"
+        },
+        "POST /api/query in:camera_sources": {
+          "file": "query_cameras.json"
+        },
+        "POST /api/query in:interfaces": {
+          "status": 403,
+          "json": {
+            "error": "forbidden"
+          }
+        }
+      }
+    },
+    {
+      "do": "open_tab",
+      "tab": "devices"
+    },
+    {
+      "do": "open_row",
+      "index": 0
+    },
+    {
+      "expect": {
+        "title": "host01.example.com",
+        "sections": {
+          "Availability": "empty",
+          "Open alerts": "shown",
+          "CPU": "empty",
+          "Memory": "empty",
+          "Disk (average)": "empty",
+          "Interfaces": "failed",
+          "Cameras": "shown"
+        }
+      }
+    }
+  ]
+}

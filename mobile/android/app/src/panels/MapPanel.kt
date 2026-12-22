@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -40,6 +41,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.R
+import com.serviceradar.mobile.appmodel.screens.PanelRow
 import com.serviceradar.mobile.core.map.MapLayerRows
 import com.serviceradar.mobile.core.map.MapPalette
 import com.serviceradar.mobile.dashboards.Basemap
@@ -54,11 +56,12 @@ import com.serviceradar.mobile.ui.LocalPalette
 
 private val MAP_HEIGHT = 320.dp
 
-/** A row that the user wants to know more about. It stays as it was when new rows arrive. */
-private class ChosenRow(val layer: MapView.Layer, val index: Int)
+/** The screens that a row leads to, and which of them the user may see. */
+class MapLinks(val canOpen: (MapLink) -> Boolean, val open: (MapLink, title: String) -> Unit)
 
 /**
- * A map, and the same rows in a list for who cannot see the map or finds it too crowded.
+ * A map, and the same rows in a list for who cannot see the map or finds it too crowded. [chosen] is the row
+ * that the user wants to know more about.
  *
  * With [fillsHeight] it takes all the room it is given, which a list of panels does not limit.
  */
@@ -66,13 +69,14 @@ private class ChosenRow(val layer: MapView.Layer, val index: Int)
 fun MapPanel(
     map: MapView,
     basemap: Basemap?,
-    onOpenLink: (MapLink, title: String) -> Unit,
+    links: MapLinks,
+    chosen: PanelRow?,
+    onChoose: (MapView.Layer, Int) -> Unit,
+    onClose: () -> Unit,
     fillsHeight: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    var isListOpen by remember { mutableStateOf(false) }
-    var chosen by remember { mutableStateOf<ChosenRow?>(null) }
-    val onChoose = { layer: MapView.Layer, index: Int -> chosen = ChosenRow(layer, index) }
+    var isListOpen by rememberSaveable { mutableStateOf(false) }
 
     Column(modifier) {
         // The page must stay reachable around the map on a phone that lies on its side.
@@ -85,13 +89,13 @@ fun MapPanel(
         )
         TextButton({ isListOpen = true }) { Text(stringResource(R.string.show_as_list)) }
     }
-    if (isListOpen) RowList(map.layers, onChoose, onClose = { isListOpen = false })
+    if (isListOpen) RowList(map.layers, links, onChoose, onClose = { isListOpen = false })
     chosen?.let { row ->
         val openLink = { link: MapLink, title: String ->
             isListOpen = false
-            onOpenLink(link, title)
+            links.open(link, title)
         }
-        RowSheet(row, openLink, onClose = { chosen = null })
+        RowSheet(row, links, openLink, onClose)
     }
 }
 
@@ -133,49 +137,57 @@ private fun MapWindow(map: MapView, basemap: Basemap?, onTap: (MapLayerRows, Int
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RowList(layers: List<MapView.Layer>, onChoose: (MapView.Layer, Int) -> Unit, onClose: () -> Unit) =
-    ModalBottomSheet(onClose) {
-        LazyColumn(Modifier.fillMaxSize().padding(horizontal = Spacing.medium)) {
-            // The uppermost layer is the most important one.
-            for (layer in layers.asReversed()) {
-                item {
-                    Text(
-                        stringResource(R.string.layer_rows, layer.title, layer.count),
-                        Modifier.padding(vertical = Spacing.small).semantics { heading() },
-                        style = MaterialTheme.typography.titleSmall,
-                    )
-                }
-                items(layer.count) { index ->
-                    val row = remember(layer, index) { layer.row(index) }
-                    val hasMore = row.fields.isNotEmpty() || layer.link(index) != null
-                    RowItem(row, onDetails = { onChoose(layer, index) }.takeIf { hasMore })
-                    HorizontalDivider()
-                }
+private fun RowList(
+    layers: List<MapView.Layer>,
+    links: MapLinks,
+    onChoose: (MapView.Layer, Int) -> Unit,
+    onClose: () -> Unit,
+) = ModalBottomSheet(onClose) {
+    LazyColumn(Modifier.fillMaxSize().padding(horizontal = Spacing.medium)) {
+        // The uppermost layer is the most important one.
+        for (layer in layers.asReversed()) {
+            item {
+                Text(
+                    stringResource(R.string.layer_rows, layer.title, layer.count),
+                    Modifier.padding(vertical = Spacing.small).semantics { heading() },
+                    style = MaterialTheme.typography.titleSmall,
+                )
+            }
+            items(layer.count) { index ->
+                val row = remember(layer, index) { layer.row(index) }
+                val hasMore = row.fields.isNotEmpty() || layer.link(index)?.let(links.canOpen) == true
+                RowItem(row, onDetails = { onChoose(layer, index) }.takeIf { hasMore })
+                HorizontalDivider()
             }
         }
     }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RowSheet(chosen: ChosenRow, onOpenLink: (MapLink, title: String) -> Unit, onClose: () -> Unit) =
-    ModalBottomSheet(onClose) {
-        val row = remember(chosen) { chosen.layer.row(chosen.index) }
-        Column(
-            Modifier.verticalScroll(rememberScrollState()).fillMaxWidth().padding(Spacing.medium),
-            verticalArrangement = Arrangement.spacedBy(Spacing.small),
-        ) {
-            Text(row.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-            Fields(row)
-            chosen.layer.link(chosen.index)?.let { link ->
-                TextButton(
-                    {
-                        onClose()
-                        onOpenLink(link, row.title)
-                    },
-                ) { Text(link.label) }
-            }
+private fun RowSheet(
+    chosen: PanelRow,
+    links: MapLinks,
+    onOpenLink: (MapLink, title: String) -> Unit,
+    onClose: () -> Unit,
+) = ModalBottomSheet(onClose) {
+    val row = chosen.row
+    Column(
+        Modifier.verticalScroll(rememberScrollState()).fillMaxWidth().padding(Spacing.medium),
+        verticalArrangement = Arrangement.spacedBy(Spacing.small),
+    ) {
+        Text(row.title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
+        Fields(row)
+        chosen.link?.takeIf(links.canOpen)?.let { link ->
+            TextButton(
+                {
+                    onClose()
+                    onOpenLink(link, row.title)
+                },
+            ) { Text(link.label) }
         }
     }
+}
 
 private fun mapPalette(palette: Palette, isDark: Boolean) = MapPalette(
     isDark = isDark,

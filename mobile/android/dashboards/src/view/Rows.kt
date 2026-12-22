@@ -24,7 +24,7 @@ data class RowView(
 /** A longer list shows this many rows until the user asks for all. */
 const val FIRST_ROWS = 10
 
-internal const val NO_VALUE = "-"
+const val NO_VALUE = "-"
 
 /** A phone has no room for more columns next to the first. The others are in the fields. */
 internal const val DETAIL_COLUMNS = 2
@@ -76,7 +76,8 @@ internal fun rows(data: PanelData.Pivot, formats: Formats): List<RowView> = data
     row(listOf(RowView.Field(data.rowLabel, row.label)) + cells)
 }
 
-private fun row(fields: List<RowView.Field>): RowView {
+/** The first field is the title, and the next ones are below it. */
+fun row(fields: List<RowView.Field>): RowView {
     val detail = fields.drop(1).take(DETAIL_COLUMNS).joinToString(", ") { "${it.label}: ${it.value}" }
     return RowView(
         title = fields.firstOrNull()?.value.orEmpty(),
@@ -85,7 +86,8 @@ private fun row(fields: List<RowView.Field>): RowView {
     )
 }
 
-private fun text(cell: Cell, type: ColumnType, formats: Formats): String = when (cell) {
+/** [cell] in words. A text is written as a time only in a column of times. */
+fun text(cell: Cell, type: ColumnType, formats: Formats): String = when (cell) {
     Cell.Empty -> NO_VALUE
 
     is Cell.Bool -> if (cell.value) "Yes" else "No"
@@ -93,7 +95,8 @@ private fun text(cell: Cell, type: ColumnType, formats: Formats): String = when 
     // The server writes a whole number of some types as "40.0".
     is Cell.Number -> cell.text.removeSuffix(".0")
 
-    is Cell.Text -> if (type == ColumnType.DATETIME) formats.dateTime(cell.value) else cell.value.ifEmpty { NO_VALUE }
+    is Cell.Text ->
+        (if (type == ColumnType.DATETIME) formats.dateTime(cell.value) else cell.value).ifEmpty { NO_VALUE }
 
     is Cell.Nested -> cell.value.toString()
 }

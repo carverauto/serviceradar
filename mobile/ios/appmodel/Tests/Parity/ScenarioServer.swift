@@ -1,6 +1,7 @@
 import Foundation
 import ServiceRadarAppModel
 import ServiceRadarCore
+import ServiceRadarExplore
 
 /// Gives the answers of a scenario and remembers what the app sent.
 @MainActor final class ScenarioServer: HTTPTransport {
@@ -21,8 +22,10 @@ import ServiceRadarCore
 
     func send(_ request: HTTPRequest) async throws(TransportError) -> HTTPResponse {
         let name = "\(request.method.rawValue) \(request.url.path)"
-        sent.append(describe(request, name))
-        guard let answer = answers[name] else {
+        let query = Self.query(request)
+        sent.append(query ?? describe(request, name))
+        let entity = (try? text(query.map(object)?["text"])).flatMap(SRQLText.entity)
+        guard let answer = entity.flatMap({ answers["\(name) in:\($0)"] }) ?? answers[name] else {
             problems.append("no answer for \(name)")
             throw .failed
         }
@@ -35,6 +38,16 @@ import ServiceRadarCore
             throw .failed
         }
         return try response.get()
+    }
+
+    /// A query as its text and the place where the page starts. Nil for all other requests.
+    private static func query(_ request: HTTPRequest) -> JSONValue? {
+        guard request.url.path == "/api/query",
+            case .object(let body)? = try? JSONDecoder().decode(JSONValue.self, from: request.body ?? Data())
+        else { return nil }
+        var fields = ["request": JSONValue.string("POST /api/query"), "text": body["query"] ?? .null]
+        if let cursor = body["cursor"], cursor != .null { fields["cursor"] = cursor }
+        return .object(fields)
     }
 
     private func describe(_ request: HTTPRequest, _ name: String) -> JSONValue {

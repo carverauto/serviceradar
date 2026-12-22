@@ -22,21 +22,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.R
 import com.serviceradar.mobile.appmodel.screens.DashboardScreen
+import com.serviceradar.mobile.appmodel.screens.Details
+import com.serviceradar.mobile.appmodel.screens.PanelRow
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.dashboards.OpenDashboard
 import com.serviceradar.mobile.dashboards.Panel
 import com.serviceradar.mobile.dashboards.PanelLayout
 import com.serviceradar.mobile.dashboards.WebPath
 import com.serviceradar.mobile.dashboards.tabletGrid
-import com.serviceradar.mobile.dashboards.view.Formats
-import com.serviceradar.mobile.dashboards.view.MapLink
 import com.serviceradar.mobile.dashboards.view.PanelView
 import com.serviceradar.mobile.dashboards.view.gridLines
 import com.serviceradar.mobile.dashboards.view.rows
@@ -45,7 +44,7 @@ import com.serviceradar.mobile.design.Spacing
 import com.serviceradar.mobile.ui.CenteredProgress
 import com.serviceradar.mobile.ui.LocalPalette
 import com.serviceradar.mobile.ui.TabText
-import java.time.ZoneId
+import com.serviceradar.mobile.ui.rememberFormats
 
 private val GRID_ROW = 56.dp
 
@@ -55,14 +54,14 @@ fun DashboardContent(
     screen: DashboardScreen,
     describe: (ApiException) -> String,
     onOpenPage: (WebPath) -> Unit,
-    onOpenLink: (MapLink, title: String) -> Unit,
+    links: MapLinks,
     modifier: Modifier = Modifier,
 ) {
     val state by screen.state.collectAsState()
     val open = state.open
     val failure = state.failure
     when {
-        open != null -> Panels(open, state.fullDashboard, describe, onOpenPage, onOpenLink, modifier)
+        open != null -> Panels(open, state.fullDashboard, screen.details, describe, onOpenPage, links, modifier)
 
         failure != null -> Column(modifier.verticalScroll(rememberScrollState())) {
             TabText(describe(failure))
@@ -87,28 +86,43 @@ private fun FullDashboardButton(page: WebPath, onOpenPage: (WebPath) -> Unit, mo
 private fun Panels(
     open: OpenDashboard,
     fullDashboard: WebPath?,
+    details: Details<PanelRow>,
     describe: (ApiException) -> String,
     onOpenPage: (WebPath) -> Unit,
-    onOpenLink: (MapLink, title: String) -> Unit,
+    links: MapLinks,
     modifier: Modifier,
 ) {
     val state by open.state.collectAsState()
+    val openRow by details.state.collectAsState()
     val dashboard = open.dashboard
-    val locale = LocalConfiguration.current.locales[0]
-    val formats = remember(locale) { Formats(ZoneId.systemDefault(), locale) }
+    val formats = rememberFormats()
 
     @Composable
     fun Card(panel: Panel, modifier: Modifier, isInGrid: Boolean) {
         val shown = state.panels.getValue(panel.id)
+        val chosen = openRow?.takeIf { it.panelId == panel.id }
         PanelCard(
             panel.title,
             remember(shown, formats) { PanelView.of(shown, formats, describe) },
+            chosen?.row,
+            onDetails = { if (it == null) details.close() else details.open(PanelRow(panel.id, it)) },
             onRetry = { open.reload(panel.id) },
             onOpenInBrowser = dashboard.webPath?.let { page -> { onOpenPage(page) } },
             modifier,
         ) { body ->
             val height = if (isInGrid) Modifier.weight(1f) else Modifier
-            MapPanel(body.map, dashboard.basemap, onOpenLink, fillsHeight = isInGrid, height)
+            MapPanel(
+                body.map,
+                dashboard.basemap,
+                links,
+                chosen,
+                onChoose = { layer, index ->
+                    details.open(PanelRow(panel.id, layer.row(index), layer.link(index)))
+                },
+                onClose = details::close,
+                fillsHeight = isInGrid,
+                height,
+            )
         }
     }
 

@@ -56,7 +56,7 @@ final class LooksTests: XCTestCase {
         phone.screenshot("dashboards-failed")
 
         phone.openTab("Observe")
-        phone.see(textWith: "Flows need StarRocks")
+        phone.see(text: "Flows")
         phone.screenshot("observe")
     }
 }

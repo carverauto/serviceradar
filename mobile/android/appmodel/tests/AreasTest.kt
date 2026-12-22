@@ -1,23 +1,32 @@
 package com.serviceradar.mobile.appmodel
 
 import com.serviceradar.mobile.core.Bootstrap
+import com.serviceradar.mobile.dashboards.view.MapLink
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AreasTest {
-    private fun bootstrap(features: Map<String, String?>, user: String = "{}"): Bootstrap {
+    private fun bootstrap(
+        features: Map<String, String?>,
+        user: String = "{}",
+        permissions: List<String> = emptyList(),
+    ): Bootstrap {
         val entries = features.map { (id, reason) ->
             """{"id":"$id","available":${reason == null},"reason":${reason?.let { "\"$it\"" }}}"""
         }
-        val document = """{"api_level":1,"user":$user,"permissions":[],"features":$entries,"home_dashboard":null}"""
+        val granted = permissions.map { "\"$it\"" }
+        val document =
+            """{"api_level":1,"user":$user,"permissions":$granted,"features":$entries,"home_dashboard":null}"""
         return Bootstrap.decode(document.toByteArray())
     }
 
     /** Everything is available except [reasons]. */
     private fun areas(vararg reasons: Pair<String, String>): Areas {
-        val all = listOf("dashboards", "devices", "observability", "flows", "cameras").associateWith { null }
-        return Areas(bootstrap(all + reasons))
+        val all = listOf("dashboards", "devices", "flows", "cameras").associateWith { null }
+        return Areas(bootstrap(all + reasons, permissions = permissions))
     }
+
+    private var permissions = emptyList<String>()
 
     @Test
     fun aTabWithoutPermissionIsAbsent() {
@@ -36,17 +45,24 @@ class AreasTest {
     }
 
     @Test
-    fun observeIsThereForEitherOfItsParts() {
-        val flowsMissing = areas("flows" to "starrocks_required")
-        assertEquals(Availability.AVAILABLE, flowsMissing[Tab.OBSERVE])
-        assertEquals(Availability.STARROCKS_REQUIRED, flowsMissing.flows)
+    fun observeIsThereWhenThereIsSomethingToRead() {
+        val noFlows = "flows" to "permission_required"
+        permissions = listOf("observability.logs.view", "observability.alerts.manage")
+        assertEquals(listOf("Logs", "SRQL query", "Saved queries"), areas(noFlows).observe.map { it.title })
+        // Queries alone would lead to nothing the user may see.
+        permissions = emptyList()
+        assertEquals(null, areas(noFlows)[Tab.OBSERVE])
+        assertEquals(Availability.AVAILABLE, areas("flows" to "starrocks_required")[Tab.OBSERVE])
+    }
 
-        val onlyFlows = areas("observability" to "permission_required", "flows" to "starrocks_required")
-        assertEquals(Availability.AVAILABLE, onlyFlows[Tab.OBSERVE])
-        assertEquals(null, onlyFlows.observability)
-
-        val neither = areas("observability" to "permission_required", "flows" to "permission_required")
-        assertEquals(null, neither[Tab.OBSERVE])
+    @Test
+    fun aMapLinksOnlyToWhatTheUserMayRead() {
+        val device = MapLink.Device("sr:1")
+        val alert = MapLink.Alert("a-1")
+        assertEquals(listOf(true, false), listOf(device, alert).map(areas()::canOpen))
+        permissions = listOf("observability.alerts.view")
+        val areas = areas("devices" to "permission_required")
+        assertEquals(listOf(false, true), listOf(device, alert).map(areas::canOpen))
     }
 
     @Test

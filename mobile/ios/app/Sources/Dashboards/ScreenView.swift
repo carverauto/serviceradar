@@ -40,12 +40,14 @@ struct ScreenView: View {
                 screen: dashboard, name: installation.name,
                 setFavorite: { screens.setFavorite($0, dashboard.type, id: dashboard.id) },
                 openPage: { openPage($0) },
-                openLink: { link, title in
-                    switch link {
-                    case .page(_, let webPath): openPage(webPath)
-                    case .dashboard(let type, let id): screens.openDashboard(type, id: id, title: title, in: tab)
-                    }
-                })
+                links: MapLinks(
+                    canOpen: { screens.access.canOpen($0) },
+                    open: { link, title in screens.open(link, title: title, in: tab) }))
+        case .list, .device, .interfaces, .interface, .trace, .record, .alert, .observe, .editor, .result,
+            .savedQueries:
+            ExploreScreenView(
+                screen: screen,
+                place: Place(tab: tab, screens: screens, installation: installation, openPage: { openPage($0) }))
         }
     }
 

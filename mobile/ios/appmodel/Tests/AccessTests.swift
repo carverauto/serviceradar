@@ -1,39 +1,63 @@
 import Foundation
 import ServiceRadarAppModel
 import ServiceRadarCore
+import ServiceRadarDashboards
 import Testing
 
 @MainActor @Suite struct AccessTests {
     @Test(arguments: [
-        (["dashboards", "devices", "observability", "flows", "cameras"], AppTab.allCases),
+        (["dashboards", "devices", "flows", "cameras"], [], AppTab.allCases),
         (
-            ["dashboards", "devices", "observability", "flows: starrocks_required", "cameras: permission_required"],
-            [.home, .dashboards, .devices, .observe]
+            ["dashboards", "devices", "flows: permission_required", "cameras: permission_required"],
+            ["observability.logs.manage"], [.home, .dashboards, .devices]
         ),
         (
             [
-                "dashboards: permission_required", "devices: permission_required",
-                "observability: permission_required", "flows: permission_required", "cameras: added_later",
-            ], [.home, .cameras]
+                "dashboards: permission_required", "devices: permission_required", "flows: permission_required",
+                "cameras: added_later",
+            ], [], [.home, .cameras]
         ),
-        // Observe holds two areas, and one is enough.
+        // Observe holds several lists, and one is enough, also one that is closed.
         (
             [
-                "dashboards: permission_required", "devices: permission_required",
-                "observability: permission_required", "flows: starrocks_required", "cameras: permission_required",
-            ], [.home, .observe]
+                "dashboards: permission_required", "devices: permission_required", "flows: starrocks_required",
+                "cameras: permission_required",
+            ], [], [.home, .observe]
+        ),
+        (
+            [
+                "dashboards: permission_required", "devices: permission_required", "flows: permission_required",
+                "cameras: permission_required",
+            ], ["observability.alerts.view"], [.home, .observe]
         ),
     ])
-    func hidesOnlyTheTabsTheUserMayNotUse(features: [String], tabs: [AppTab]) async throws {
-        #expect(AppTab.visible(for: try await bootstrap(features: features)) == tabs)
+    func hidesOnlyTheTabsTheUserMayNotUse(features: [String], permissions: [String], tabs: [AppTab]) async throws {
+        #expect(AppTab.visible(for: try await bootstrap(features: features, permissions: permissions)) == tabs)
+    }
+
+    /// The server refuses the rest, so a link to it would only lead to an error.
+    @Test func linksAndSectionsNeedTheirPermission() async throws {
+        let nothing = ExploreAccess(try await bootstrap(features: ["devices: permission_required"]))
+        #expect(!nothing.canOpen(.device(id: "a")) && !nothing.canOpen(.alert(id: "a")) && !nothing.canChangeAlerts)
+        #expect(nothing.canOpen(.dashboard(.authored, id: "a")))
+        #expect(DeviceSection.visible(for: nothing) == [.availability, .interfaces, .cameras])
+
+        let some = ExploreAccess(
+            try await bootstrap(
+                features: ["devices", "flows: starrocks_required"],
+                permissions: [
+                    "observability.alerts.view", "observability.alerts.manage", "observability.events.view",
+                ]))
+        #expect(some.canOpen(.device(id: "a")) && some.canOpen(.alert(id: "a")) && some.canChangeAlerts)
+        #expect(DeviceSection.visible(for: some) == [.availability, .alerts, .interfaces, .cameras, .links])
+        #expect(!some.canSee(.flows) && !some.canSee(.logs))
     }
 
     @Test func saysWhyAnAreaIsClosed() async throws {
         let bootstrap = try await bootstrap(features: [
-            "dashboards", "observability: permission_required", "flows: starrocks_required", "cameras: added_later",
+            "dashboards", "flows: starrocks_required", "cameras: added_later",
         ])
         #expect(bootstrap.access(to: .dashboards) == .available)
-        #expect(bootstrap.access(to: .observability) == .hidden)
         #expect(bootstrap.access(to: .flows) == .unavailable("Flows need StarRocks on this installation."))
         #expect(bootstrap.access(to: .cameras) == .unavailable("Cameras are not available on this installation."))
         // An installation that does not list the area does not offer it.
@@ -48,8 +72,11 @@ import Testing
         #expect(account.email == "operator@host01.example.com")
     }
 
-    private func bootstrap(displayName: String? = nil, features: [String] = []) async throws -> Bootstrap {
+    private func bootstrap(
+        displayName: String? = nil, features: [String] = [], permissions: [String] = []
+    ) async throws -> Bootstrap {
         let device = AppFixture()
+        device.network.permissions = permissions
         device.network.displayName = displayName
         device.network.features = features
         try await device.signIn(to: "host01.example.com")

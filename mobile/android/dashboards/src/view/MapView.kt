@@ -148,31 +148,33 @@ sealed interface MapLink {
     /** What the button says. */
     val label: String
 
-    /** A page that this app does not have. */
-    data class Page(override val label: String, val path: WebPath) : MapLink
+    data class Device(val uid: String) : MapLink {
+        override val label = "Open device"
+    }
+
+    data class Alert(val id: String) : MapLink {
+        override val label = "Open alert"
+    }
 
     data class OfDashboard(val type: DashboardType, val id: String) : MapLink {
         override val label = "Open dashboard"
     }
 
     companion object {
-        private val ID = Regex("[A-Za-z0-9_-][A-Za-z0-9._:@+,=-]*")
         private val UUID = Regex("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
-        /** Null when [id] is not an ID. The rows come from many sources, and a link must lead where it says. */
+        /** Null when [id] is not an ID. */
         internal fun of(type: MapLinkType, id: String): MapLink? {
-            if (!ID.matches(id)) return null
+            if (!WebPath.isId(id)) return null
             return when (type) {
-                MapLinkType.DEVICE -> page("Open device in browser", "/devices/$id")
+                MapLinkType.DEVICE -> Device(id)
 
-                MapLinkType.ALERT -> page("Open alert in browser", "/alerts/$id")
+                MapLinkType.ALERT -> Alert(id)
 
                 // Packages are known by a name, and all others by a number.
                 MapLinkType.DASHBOARD ->
                     OfDashboard(if (UUID.matches(id)) DashboardType.AUTHORED else DashboardType.PACKAGE, id)
             }
         }
-
-        private fun page(label: String, path: String): MapLink? = WebPath.parse(path)?.let { Page(label, it) }
     }
 }

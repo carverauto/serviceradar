@@ -114,7 +114,7 @@
       "title": "SITE01",
       "detail": "Status: up, Ap count: 12",
       "fields": [["Status", "up"], ["Ap count", "12"], ["Load", "0.5"], ["Guarded", "Yes"], ["Contact", "-"]],
-      "link": {"label": "Open device in browser", "web_path": "/devices/sr:host01.example.com"}
+      "link": {"label": "Open device", "type": "device", "id": "sr:host01.example.com"}
     },
     {
       "name": "a field is not listed twice",
@@ -127,7 +127,7 @@
       "title": "Sites 1",
       "detail": "Status: -",
       "fields": [["Status", "-"]],
-      "link": {"label": "Open alert in browser", "web_path": "/alerts/7"}
+      "link": {"label": "Open alert", "type": "alert", "id": "7"}
     },
     {
       "name": "labels without a sheet have their text as the title",

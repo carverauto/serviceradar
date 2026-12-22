@@ -15,7 +15,7 @@ private val DIGITS = MathContext(4)
 private val SCALES = listOf(1e12 to "T", 1e9 to "B", 1e6 to "M", 1e3 to "K")
 
 /** A number for an axis or a summary, such as "81.25" or "12.3K". The server formats all others. */
-internal fun numberText(value: Double): String {
+fun numberText(value: Double): String {
     if (value == 0.0) return "0"
     val rounded = BigDecimal(value).round(DIGITS)
     val size = abs(rounded.toDouble())
@@ -24,8 +24,21 @@ internal fun numberText(value: Double): String {
     return rounded.divide(BigDecimal(scale), DIGITS).stripTrailingZeros().toPlainString() + suffix
 }
 
+private val SIZES = listOf("bytes", "kB", "MB", "GB", "TB")
+
+/** A number of bytes, such as "12.5 kB". */
+fun sizeText(bytes: Double): String {
+    var value = bytes
+    var unit = 0
+    while (abs(value) >= 1000 && unit < SIZES.lastIndex) {
+        value /= 1000
+        unit++
+    }
+    return "${numberText(value)} ${SIZES[unit]}"
+}
+
 /** [text] with its [unit], as in "12 Mbps" and "75%". Some servers send the unit in the text too. */
-internal fun withUnit(text: String, unit: String?): String {
+fun withUnit(text: String, unit: String?): String {
     if (unit.isNullOrEmpty()) return text
     val ending = if (unit == "%") unit else " $unit"
     return if (text.endsWith(ending)) text else text + ending

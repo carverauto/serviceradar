@@ -235,6 +235,8 @@ struct LockedTransport: HTTPTransport {
 
     func send(_ request: HTTPRequest) async throws(TransportError) -> HTTPResponse {
         await lock.opened()
+        // The user may have come back to something newer.
+        if Task.isCancelled { throw .cancelled }
         return try await transport.send(request)
     }
 }

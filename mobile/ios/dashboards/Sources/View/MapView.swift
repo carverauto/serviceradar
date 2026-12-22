@@ -75,29 +75,35 @@ extension MapView {
 
 /// Where a row of a map leads.
 public enum MapLink: Equatable, Sendable {
-    /// A page that this app does not have. `InstallationAddress.pageURL` makes the path an address.
-    case page(label: String, webPath: String)
+    case device(id: String)
+    case alert(id: String)
     case dashboard(DashboardType, id: String)
 
     /// What the button says.
     public var label: String {
         switch self {
-        case .page(let label, _): label
+        case .device: "Open device"
+        case .alert: "Open alert"
         case .dashboard: "Open dashboard"
         }
     }
 
     /// Nil when `id` is not an ID. The rows come from many sources, and a link must lead where it says.
     init?(_ type: MapLinkType, _ id: String) {
-        guard id.wholeMatch(of: /[A-Za-z0-9_-][A-Za-z0-9._:@+,=-]*/) != nil else { return nil }
+        guard isID(id) else { return nil }
         switch type {
-        case .device: self = .page(label: "Open device in browser", webPath: "/devices/\(id)")
-        case .alert: self = .page(label: "Open alert in browser", webPath: "/alerts/\(id)")
+        case .device: self = .device(id: id)
+        case .alert: self = .alert(id: id)
         // Packages are known by a name, and all others by a number.
         case .dashboard: self = .dashboard(UUID(uuidString: id) == nil ? .package : .authored, id: id)
         }
     }
 }
+
+private func isID(_ text: String) -> Bool { text.wholeMatch(of: /[A-Za-z0-9_-][A-Za-z0-9._:@+,=-]*/) != nil }
+
+/// The page of one thing in the web interface, such as "/devices/d1". Nil when `id` is not an ID.
+public func webPagePath(_ directory: String, _ id: String) -> String? { isID(id) ? "\(directory)/\(id)" : nil }
 
 extension MapData {
     func body(_ state: OpenDashboard.PanelState, _ formats: Formats) -> PanelView.Body {

@@ -1,0 +1,141 @@
+{
+  "about": "A saved query stays on the device when a session ends by itself, and goes when the user signs out.",
+  "after": "sign_in.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:logs": {
+          "file": "query_logs.json"
+        },
+        "POST /oauth/revoke": {
+          "json": {}
+        }
+      }
+    },
+    {
+      "do": "open_tab",
+      "tab": "observe"
+    },
+    {
+      "do": "open_list",
+      "list": "logs"
+    },
+    {
+      "do": "edit_query",
+      "text": "in:logs  service_name:\"checkout api\"   time:last_2h"
+    },
+    {
+      "do": "save_query",
+      "name": " Checkout "
+    },
+    {
+      "expect": {
+        "saved_queries": [
+          "Checkout"
+        ]
+      }
+    },
+    {
+      "do": "restart"
+    },
+    {
+      "expect": {
+        "screen": "ready",
+        "saved_queries": [
+          "Checkout"
+        ]
+      }
+    },
+    {
+      "answers": {
+        "GET /api/mobile/v1/bootstrap": {
+          "status": 401,
+          "json": {
+            "error": "unauthorized"
+          }
+        },
+        "POST /oauth/token": {
+          "status": 400,
+          "json": {
+            "error": "invalid_grant"
+          }
+        }
+      }
+    },
+    {
+      "do": "refresh"
+    },
+    {
+      "expect": {
+        "screen": "sign_in",
+        "notice": "session_ended"
+      }
+    },
+    {
+      "answers": {
+        "GET /api/mobile/v1/bootstrap": {
+          "file": "bootstrap.json"
+        },
+        "POST /oauth/token": {
+          "json": {
+            "access_token": "access-2",
+            "refresh_token": "refresh-2",
+            "token_type": "Bearer",
+            "expires_in": 3600
+          }
+        }
+      }
+    },
+    {
+      "do": "sign_in",
+      "browser": "approve"
+    },
+    {
+      "expect": {
+        "screen": "ready",
+        "saved_queries": [
+          "Checkout"
+        ]
+      }
+    },
+    {
+      "do": "open_tab",
+      "tab": "observe"
+    },
+    {
+      "do": "open_saved_query",
+      "name": "Checkout"
+    },
+    {
+      "expect": {
+        "query": "in:logs  service_name:\"checkout api\"   time:last_2h",
+        "custom": true,
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:logs  service_name:\"checkout api\"   time:last_2h"
+          }
+        ]
+      }
+    },
+    {
+      "do": "sign_out"
+    },
+    {
+      "expect": {
+        "screen": "sign_in",
+        "notice": null
+      }
+    },
+    {
+      "do": "sign_in",
+      "browser": "approve"
+    },
+    {
+      "expect": {
+        "screen": "ready",
+        "saved_queries": []
+      }
+    }
+  ]
+}

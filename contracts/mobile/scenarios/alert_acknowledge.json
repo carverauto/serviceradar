@@ -1,0 +1,86 @@
+{
+  "about": "A user acknowledges an alert. The app sends it once and shows the state that the server answers.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:alerts": {
+          "json": {
+            "results": [
+              {
+                "id": "00000000-0000-4000-8000-0000000000e1",
+                "title": "CPU usage is high on host01.example.com",
+                "severity": "critical",
+                "status": "escalated",
+                "triggered_at": "2026-06-12T11:40:00Z",
+                "snooze_until": null
+              }
+            ],
+            "pagination": {
+              "next_cursor": null
+            }
+          }
+        }
+      }
+    },
+    {
+      "do": "open_tab",
+      "tab": "home"
+    },
+    {
+      "do": "open_list",
+      "list": "alerts"
+    },
+    {
+      "do": "open_row",
+      "index": 0
+    },
+    {
+      "expect": {
+        "title": "CPU usage is high on host01.example.com",
+        "message": null,
+        "actions": [
+          "Acknowledge",
+          "Snooze",
+          "Resolve"
+        ],
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:alerts status:(pending,escalated) time:last_7d sort:triggered_at:desc,id:desc"
+          },
+          {
+            "request": "POST /api/query",
+            "text": "in:alerts id:\"00000000-0000-4000-8000-0000000000e1\""
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-0000000000e1/acknowledge": {
+          "file": "alert_acknowledged.json"
+        }
+      }
+    },
+    {
+      "do": "alert_action",
+      "action": "acknowledge"
+    },
+    {
+      "expect": {
+        "title": "CPU usage is high on host01.example.com",
+        "message": "Acknowledged.",
+        "actions": [
+          "Resolve"
+        ],
+        "sent": [
+          {
+            "request": "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-0000000000e1/acknowledge",
+            "json": {}
+          }
+        ]
+      }
+    }
+  ]
+}

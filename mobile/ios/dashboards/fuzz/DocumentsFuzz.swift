@@ -9,9 +9,11 @@ public func fuzzDocuments(_ data: UnsafePointer<UInt8>?, _ size: Int) -> CInt {
     _ = try? SearchPage(document: input)
     if let dashboard = try? Dashboard(document: input) { checkLayout(of: dashboard.panels) }
     if let result = try? PanelResult(document: input) { check(result.data) }
-    if let result = try? SRQLResult(document: input), result.columns.isEmpty {
-        precondition(result.rows.allSatisfy(\.isEmpty))
+    if let result = try? SRQLResult(document: input) {
+        if result.columns.isEmpty { precondition(result.rows.allSatisfy(\.isEmpty)) }
+        checkRows(of: result)
     }
+    checkAnswers(input)
     return 0
 }
 

@@ -1,7 +1,6 @@
 package com.serviceradar.mobile.dashboards
 
 import com.serviceradar.mobile.core.ApiException
-import com.serviceradar.mobile.core.INSTALLATION
 import com.serviceradar.mobile.core.boolean
 import com.serviceradar.mobile.core.int
 import com.serviceradar.mobile.core.map.MapLayer
@@ -97,10 +96,9 @@ class MapViewTest {
 
     private fun json(link: MapLink) = JsonObject(
         when (link) {
-            is MapLink.Page -> mapOf(
-                "label" to link.label,
-                "web_path" to link.path.on(INSTALLATION).removePrefix("https://host01.example.com"),
-            )
+            is MapLink.Device -> mapOf("label" to link.label, "type" to "device", "id" to link.uid)
+
+            is MapLink.Alert -> mapOf("label" to link.label, "type" to "alert", "id" to link.id)
 
             is MapLink.OfDashboard ->
                 mapOf("label" to link.label, "type" to link.type.name.lowercase(), "id" to link.id)

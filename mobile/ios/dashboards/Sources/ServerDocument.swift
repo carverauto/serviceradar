@@ -20,7 +20,7 @@ extension ServerDocument {
 
 extension Date {
     /// Reads a time as the server writes it.
-    init?(serverText text: String) {
+    public init?(serverText text: String) {
         let style = Date.ISO8601FormatStyle(includingFractionalSeconds: text.contains("."))
         guard let date = try? style.parse(text) else { return nil }
         self = date

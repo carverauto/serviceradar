@@ -3,7 +3,7 @@ import Foundation
 private let scales: [(digits: Int, suffix: String)] = [(12, "T"), (9, "B"), (6, "M"), (3, "K")]
 
 /// A number for an axis or a summary, such as "81.25" or "12.3K". The server formats all others.
-func numberText(_ value: Double) -> String {
+public func numberText(_ value: Double) -> String {
     guard value != 0, value.isFinite else { return value == 0 ? "0" : "\(value)" }
     // Four digits count. All digits before the fifth are exact, so a half always goes up.
     let written = String(format: "%.20e", abs(value)).split(separator: "e")
@@ -20,6 +20,14 @@ func numberText(_ value: Double) -> String {
     return sign + plain(number, exponent: exponent - (scale?.digits ?? 0)) + (scale?.suffix ?? "")
 }
 
+/// A number of bytes, such as "12.5 kB".
+public func sizeText(_ bytes: Double) -> String {
+    let units = ["bytes", "kB", "MB", "GB", "TB"]
+    var (value, unit) = (bytes, 0)
+    while abs(value) >= 1000, unit < units.count - 1 { (value, unit) = (value / 1000, unit + 1) }
+    return "\(numberText(value)) \(units[unit])"
+}
+
 /// Writes a number of four digits whose first one counts `10^exponent`, without zeros at the end.
 private func plain(_ number: Int, exponent: Int) -> String {
     let digits = exponent < 0 ? String(repeating: "0", count: -exponent) + "\(number)" : "\(number)"
@@ -31,7 +39,7 @@ private func plain(_ number: Int, exponent: Int) -> String {
 }
 
 /// A text with its unit, as in "12 Mbps" and "75%". Some servers send the unit in the text too.
-func withUnit(_ text: String, _ unit: String?) -> String {
+public func withUnit(_ text: String, _ unit: String?) -> String {
     guard let unit, !unit.isEmpty else { return text }
     let ending = unit == "%" ? unit : " \(unit)"
     return text.hasSuffix(ending) ? text : text + ending

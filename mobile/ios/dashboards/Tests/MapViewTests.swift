@@ -131,25 +131,20 @@ private struct SharedCases: Decodable {
         let link: Link?
     }
 
-    /// Either a page or a dashboard.
     struct Link: Decodable {
         let label: String
         let link: MapLink
 
-        private enum CodingKeys: String, CodingKey {
-            case label, type, id
-            case webPath = "web_path"
-        }
+        private enum CodingKeys: String, CodingKey { case label, type, id }
 
         init(from decoder: any Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             label = try container.decode(String.self, forKey: .label)
-            if let webPath = try container.decodeIfPresent(String.self, forKey: .webPath) {
-                link = .page(label: label, webPath: webPath)
-            } else {
-                link = .dashboard(
-                    try container.decode(DashboardType.self, forKey: .type),
-                    id: try container.decode(String.self, forKey: .id))
+            let id = try container.decode(String.self, forKey: .id)
+            switch try container.decode(String.self, forKey: .type) {
+            case "device": link = .device(id: id)
+            case "alert": link = .alert(id: id)
+            default: link = .dashboard(try container.decode(DashboardType.self, forKey: .type), id: id)
             }
         }
     }

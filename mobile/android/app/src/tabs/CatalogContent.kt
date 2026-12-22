@@ -51,6 +51,8 @@ import com.serviceradar.mobile.dashboards.PagedList
 import com.serviceradar.mobile.design.Spacing
 import com.serviceradar.mobile.ui.CenteredProgress
 import com.serviceradar.mobile.ui.LocalPalette
+import com.serviceradar.mobile.ui.Notice
+import com.serviceradar.mobile.ui.RetryButton
 import com.serviceradar.mobile.ui.TabText
 
 /** What a tap in a list of dashboards does. A null folder is the root. */
@@ -167,17 +169,6 @@ private fun Catalog(view: CatalogView, list: PagedList<Int, *>, actions: Catalog
             }
         }
     }
-}
-
-@Composable
-private fun Notice(text: String, onRetry: () -> Unit) = Column {
-    Text(text, Modifier.padding(horizontal = Spacing.medium), color = LocalPalette.current.muted)
-    RetryButton(onRetry)
-}
-
-@Composable
-private fun RetryButton(onRetry: () -> Unit) = TextButton(onRetry, Modifier.padding(horizontal = Spacing.small)) {
-    Text(stringResource(R.string.try_again))
 }
 
 private fun LazyListScope.section(section: CatalogView.Section, actions: CatalogActions) {

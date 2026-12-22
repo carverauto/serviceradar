@@ -21,7 +21,10 @@ import com.serviceradar.mobile.appmodel.message
 
 /**
  * Shows [content] unless the app is locked. Then nothing of it exists, so nothing can be read and
- * nothing loads. The user comes back to the same tab and the same place in a list.
+ * nothing loads. That includes its dialogs, sheets and menus: each is a window of its own, which goes with
+ * what opened it. The user comes back to the same tab, the same place in a list and the same dialog or
+ * sheet, with what they typed. For that, keep what is open in `rememberSaveable` or in the model of the
+ * screen, never in `remember`. Only a menu stays closed.
  */
 @Composable
 fun Locked(lock: AppLock, content: @Composable () -> Unit) {

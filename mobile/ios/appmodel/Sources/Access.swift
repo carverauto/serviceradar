@@ -4,7 +4,6 @@ import ServiceRadarCore
 public enum Area: String, Sendable {
     case dashboards
     case devices
-    case observability
     case flows
     case cameras
 
@@ -12,7 +11,6 @@ public enum Area: String, Sendable {
         switch self {
         case .dashboards: "Dashboards"
         case .devices: "Devices"
-        case .observability: "Logs, metrics and events"
         case .flows: "Flows"
         case .cameras: "Cameras"
         }
@@ -63,25 +61,23 @@ public enum AppTab: CaseIterable, Identifiable, Sendable {
         switch self {
         case .home: .homeDashboard
         case .dashboards: .dashboardCatalog
-        case .devices, .observe, .cameras: nil
-        }
-    }
-
-    /// The areas behind the tab. Home has none, so it is always there.
-    private var areas: [Area] {
-        switch self {
-        case .home: []
-        case .dashboards: [.dashboards]
-        case .devices: [.devices]
-        case .observe: [.observability, .flows]
-        case .cameras: [.cameras]
+        case .devices: .deviceList
+        case .observe: .queryEditor
+        case .cameras: nil
         }
     }
 
     /// The tabs to show, in order.
     public static func visible(for bootstrap: Bootstrap) -> [AppTab] {
         allCases.filter { tab in
-            tab.areas.isEmpty || tab.areas.contains { bootstrap.access(to: $0) != .hidden }
+            switch tab {
+            case .home: true
+            case .dashboards: bootstrap.access(to: .dashboards) != .hidden
+            case .devices: bootstrap.access(to: .devices) != .hidden
+            // The menu says itself why it cannot open a part.
+            case .observe: !ObserveItem.lists(for: ExploreAccess(bootstrap)).isEmpty
+            case .cameras: bootstrap.access(to: .cameras) != .hidden
+            }
         }
     }
 }

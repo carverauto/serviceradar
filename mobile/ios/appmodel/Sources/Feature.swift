@@ -12,7 +12,21 @@ public enum Feature: String, CaseIterable, Sendable {
     case dashboardVariables = "dashboards.variables"
     case packageDashboardLink = "dashboards.package_link"
     case appLock = "app.lock"
+    case deviceList = "devices.list"
+    case deviceDetail = "devices.detail"
+    case logs = "observe.logs"
+    case events = "observe.events"
+    case traces = "observe.traces"
+    case metrics = "observe.metrics"
+    case flows = "observe.flows"
+    case queryEditor = "observe.query"
+    case savedQueries = "observe.saved_queries"
+    case alertList = "alerts.list"
+    case alertActions = "alerts.actions"
 
     /// Unfinished features. A store build does not offer them.
-    public static let unreleased: Set<Feature> = [.appLock]
+    public static let unreleased: Set<Feature> = [
+        .appLock, .deviceList, .deviceDetail, .logs, .events, .traces, .metrics, .flows, .queryEditor, .savedQueries,
+        .alertList, .alertActions,
+    ]
 }

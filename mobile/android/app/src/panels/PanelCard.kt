@@ -24,7 +24,6 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -35,6 +34,8 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.R
 import com.serviceradar.mobile.dashboards.Severity
@@ -46,11 +47,16 @@ import com.serviceradar.mobile.design.Spacing
 import com.serviceradar.mobile.design.Status
 import com.serviceradar.mobile.ui.LocalPalette
 
-/** One panel. [onOpenInBrowser] is null when the dashboard has no page there. [mapPanel] draws a map. */
+/**
+ * One panel. [details] is the row that the user has open, and [onDetails] opens another one or, with null, none.
+ * [onOpenInBrowser] is null when the dashboard has no page there. [mapPanel] draws a map.
+ */
 @Composable
 fun PanelCard(
     title: String,
     view: PanelView,
+    details: RowView?,
+    onDetails: (RowView?) -> Unit,
     onRetry: () -> Unit,
     onOpenInBrowser: (() -> Unit)?,
     modifier: Modifier = Modifier,
@@ -68,7 +74,7 @@ fun PanelCard(
                 Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
                 if (view.isLoading) SmallProgress()
             }
-            PanelBody(view.body) { mapPanel(it) }
+            PanelBody(view.body, details, onDetails) { mapPanel(it) }
             for (note in view.notes) Text(note, color = palette.muted, style = MaterialTheme.typography.bodySmall)
             if (view.canRetry) TextButton(onRetry) { Text(stringResource(R.string.try_again)) }
             if ((view.body as? PanelView.Body.Message)?.opensInBrowser == true && onOpenInBrowser != null) {
@@ -88,12 +94,17 @@ private fun SmallProgress() {
 }
 
 @Composable
-private fun PanelBody(body: PanelView.Body, mapPanel: @Composable (PanelView.Body.Map) -> Unit) = when (body) {
+private fun PanelBody(
+    body: PanelView.Body,
+    details: RowView?,
+    onDetails: (RowView?) -> Unit,
+    mapPanel: @Composable (PanelView.Body.Map) -> Unit,
+) = when (body) {
     PanelView.Body.Empty -> Unit
     is PanelView.Body.Message -> Text(body.text, color = LocalPalette.current.muted)
     is PanelView.Body.Figure -> Figure(body)
     is PanelView.Body.Chart -> LineChartView(body.chart)
-    is PanelView.Body.Rows -> Rows(body)
+    is PanelView.Body.Rows -> Rows(body, details, onDetails)
     is PanelView.Body.Map -> mapPanel(body)
 }
 
@@ -112,7 +123,7 @@ private fun Figure(figure: PanelView.Body.Figure) {
 
 /** A status is its icon and its [word]. The colour only helps. */
 @Composable
-private fun StatusMark(status: Status, word: String, modifier: Modifier = Modifier) {
+internal fun StatusMark(status: Status, word: String, modifier: Modifier = Modifier) {
     val colors = LocalPalette.current.status(status)
     Row(
         modifier
@@ -126,7 +137,7 @@ private fun StatusMark(status: Status, word: String, modifier: Modifier = Modifi
     }
 }
 
-private val Severity.status: Status
+internal val Severity.status: Status
     get() = when (this) {
         Severity.OK -> Status.OK
         Severity.WARNING -> Status.WARNING
@@ -135,39 +146,45 @@ private val Severity.status: Status
     }
 
 @Composable
-private fun Rows(body: PanelView.Body.Rows) {
+private fun Rows(body: PanelView.Body.Rows, details: RowView?, onDetails: (RowView?) -> Unit) {
     var showsAll by rememberSaveable { mutableStateOf(false) }
-    var details by remember { mutableStateOf<RowView?>(null) }
     val description = body.description
     Column(if (description == null) Modifier else Modifier.semantics { contentDescription = description }) {
         val shown = if (showsAll) body.rows else body.rows.take(FIRST_ROWS)
         shown.forEachIndexed { index, row ->
             if (index > 0) HorizontalDivider()
-            RowItem(row, onDetails = { details = row }.takeIf { row.fields.isNotEmpty() })
+            RowItem(row, onDetails = { onDetails(row) }.takeIf { row.fields.isNotEmpty() })
         }
         if (shown.size < body.rows.size) {
             TextButton({ showsAll = true }) { Text(stringResource(R.string.show_all, body.rows.size)) }
         }
     }
-    details?.let { row -> DetailsDialog(row, onClose = { details = null }) }
+    details?.let { row -> DetailsDialog(row, onClose = { onDetails(null) }) }
 }
 
-/** [onDetails] is null when there is nothing more to say about the row. */
+/**
+ * [onDetails] is null when there is nothing more to say about the row. A row that fills the screen from side
+ * to side has an [inset]. One that opens a screen [isShort], because that has all of the text.
+ */
 @Composable
-internal fun RowItem(row: RowView, onDetails: (() -> Unit)?) {
+internal fun RowItem(row: RowView, onDetails: (() -> Unit)?, inset: Dp = 0.dp, isShort: Boolean = false) {
     val palette = LocalPalette.current
     val label = stringResource(R.string.details)
     val action =
         if (onDetails == null) Modifier else Modifier.clickable(onClickLabel = label, onClick = onDetails)
     Column(
-        action.fillMaxWidth().padding(vertical = Spacing.small).semantics(mergeDescendants = true) {},
+        action
+            .fillMaxWidth()
+            .padding(horizontal = inset, vertical = Spacing.small)
+            .semantics(mergeDescendants = true) {},
         verticalArrangement = Arrangement.spacedBy(Spacing.xsmall),
     ) {
         Row(
             horizontalArrangement = Arrangement.spacedBy(Spacing.small),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(row.title, Modifier.weight(1f))
+            val titleLines = if (isShort) 2 else Int.MAX_VALUE
+            Text(row.title, Modifier.weight(1f), overflow = TextOverflow.Ellipsis, maxLines = titleLines)
             val status = row.status?.status
             if (status == null) {
                 row.value?.let { Text(it, color = palette.muted) }
@@ -175,13 +192,21 @@ internal fun RowItem(row: RowView, onDetails: (() -> Unit)?) {
                 StatusMark(status, row.value ?: status.word)
             }
         }
-        row.detail?.let { Text(it, color = palette.muted, style = MaterialTheme.typography.bodySmall) }
+        row.detail?.let {
+            Text(
+                it,
+                color = palette.muted,
+                overflow = TextOverflow.Ellipsis,
+                maxLines = if (isShort) 1 else Int.MAX_VALUE,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
         row.bar?.let { BarView(it) }
     }
 }
 
 @Composable
-private fun DetailsDialog(row: RowView, onClose: () -> Unit) = AlertDialog(
+internal fun DetailsDialog(row: RowView, onClose: () -> Unit) = AlertDialog(
     onDismissRequest = onClose,
     confirmButton = { TextButton(onClose) { Text(stringResource(R.string.ok)) } },
     title = { Text(row.title) },

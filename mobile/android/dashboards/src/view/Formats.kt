@@ -23,8 +23,10 @@ class Formats(private val zone: ZoneId, private val locale: Locale) {
         return format.format(start) to format.format(end)
     }
 
+    fun dateTime(at: Instant): String = dateTime.format(at)
+
     /** Returns [text] as it is when it is not a time. */
-    internal fun dateTime(text: String): String = try {
+    fun dateTime(text: String): String = try {
         dateTime.format(OffsetDateTime.parse(text))
     } catch (_: DateTimeException) {
         text

@@ -10,7 +10,7 @@ struct DashboardView: View {
     let name: String
     let setFavorite: (Bool) -> Void
     let openPage: (String) -> Void
-    let openLink: (MapLink, _ title: String) -> Void
+    let links: MapLinks
     @Environment(\.horizontalSizeClass) private var width
 
     var body: some View {
@@ -31,7 +31,7 @@ struct DashboardView: View {
     @ViewBuilder private var content: some View {
         if let open = screen.open {
             DashboardPanels(
-                open: open, fullDashboard: screen.fullDashboard, name: name, openPage: openPage, openLink: openLink
+                open: open, fullDashboard: screen.fullDashboard, name: name, openPage: openPage, links: links
             )
             // Another one when somebody changed the dashboard.
             .id(ObjectIdentifier(open))
@@ -58,7 +58,7 @@ private struct DashboardPanels: View {
     let fullDashboard: String?
     let name: String
     let openPage: (String) -> Void
-    let openLink: (MapLink, _ title: String) -> Void
+    let links: MapLinks
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.dynamicTypeSize) private var textSize
@@ -129,6 +129,6 @@ private struct DashboardPanels: View {
             title: panel.title, basemap: dashboard.basemap,
             view: PanelView(open.states[panel.id], formats) { $0.message(for: name) },
             retry: { Task { await open.reload(panel) } },
-            openInBrowser: { openPage(dashboard.webPath) }, openLink: openLink)
+            openInBrowser: { openPage(dashboard.webPath) }, links: links)
     }
 }

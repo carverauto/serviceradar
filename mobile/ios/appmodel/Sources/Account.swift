@@ -13,6 +13,9 @@ extension Bootstrap {
         return Account(name: text("display_name") ?? email ?? "Signed in", email: email)
     }
 
+    /// Tells apart what several users keep on one device.
+    var userID: String { text("id") ?? text("email") ?? "" }
+
     private func text(_ key: String) -> String? {
         guard case .object(let fields) = user, case .string(let value) = fields[key], !value.isEmpty else { return nil }
         return value

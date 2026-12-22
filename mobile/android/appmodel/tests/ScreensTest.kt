@@ -5,6 +5,7 @@ import com.serviceradar.mobile.appmodel.screens.DashboardScreen
 import com.serviceradar.mobile.appmodel.screens.FavoritesScreen
 import com.serviceradar.mobile.appmodel.screens.FolderScreen
 import com.serviceradar.mobile.appmodel.screens.NoDashboardsScreen
+import com.serviceradar.mobile.appmodel.screens.PanelRow
 import com.serviceradar.mobile.appmodel.screens.Screen
 import com.serviceradar.mobile.appmodel.screens.Screens
 import com.serviceradar.mobile.appmodel.screens.SearchScreen
@@ -13,6 +14,8 @@ import com.serviceradar.mobile.core.HttpRequest
 import com.serviceradar.mobile.core.HttpResponse
 import com.serviceradar.mobile.dashboards.DashboardEntry
 import com.serviceradar.mobile.dashboards.DashboardType
+import com.serviceradar.mobile.dashboards.view.MapLink
+import com.serviceradar.mobile.dashboards.view.RowView
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
@@ -154,14 +157,14 @@ class ScreensTest {
         assertEquals(true, shown.state.value.isFavorite)
 
         // A row of a map can lead to an authored dashboard with any ID.
-        screens.openDashboard(Tab.DASHBOARDS, DashboardType.AUTHORED, "d-4", "SITE01")
+        screens.open(Tab.DASHBOARDS, MapLink.OfDashboard(DashboardType.AUTHORED, "d-4"), "SITE01")
         assertEquals("SITE01", (phone.path(Tab.DASHBOARDS).last() as DashboardScreen).state.value.title)
         val authored = see<DashboardScreen>(phone, Tab.DASHBOARDS)
         assertEquals("/authored/d-4", asked.last())
         assertNull(authored.state.value.fullDashboard)
 
         // Or to a package that only the browser can show.
-        screens.openDashboard(Tab.DASHBOARDS, DashboardType.PACKAGE, "d-3", "SITE02")
+        screens.open(Tab.DASHBOARDS, MapLink.OfDashboard(DashboardType.PACKAGE, "d-3"), "SITE02")
         val unknown = see<DashboardScreen>(phone, Tab.DASHBOARDS).state.value
         assertTrue(unknown.failure is ApiException.NotFound)
         assertEquals("https://host01.example.com/dashboards/d-3", unknown.fullDashboard?.on(address))
@@ -200,6 +203,32 @@ class ScreensTest {
         phone.settle()
         assertNull(screen.state.value.open)
         assertTrue(screen.state.value.failure is ApiException.NotFound)
+    }
+
+    /** A panel can have other rows after that, and a map has none until it is loaded again. */
+    @Test
+    fun anOpenRowIsStillOpenAfterTheAppWasLocked() = runTest {
+        panels = listOf("p-1")
+        val phone = signedInPhone()
+        phone.app.lock.change(LockDelay.AT_ONCE)
+        phone.settle()
+        val root = see<FolderScreen>(phone, Tab.DASHBOARDS)
+        phone.screens.open(Tab.DASHBOARDS, root.view().entry("d-1"))
+        val row = PanelRow("p-1", RowView("SITE01"), MapLink.Device("device-1"))
+        see<DashboardScreen>(phone, Tab.DASHBOARDS).details.open(row)
+
+        phone.app.leftScreen()
+        phone.comeBackAfter(0)
+        assertEquals(AppLock.State.LOCKED, phone.app.lock.state.value)
+        // The lock screen takes the place of the dashboard.
+        phone.path(Tab.DASHBOARDS).last().left()
+        phone.app.lock.unlock()
+        phone.settle()
+
+        val details = see<DashboardScreen>(phone, Tab.DASHBOARDS).details
+        assertEquals(row, details.state.value)
+        details.close()
+        assertNull(details.state.value)
     }
 
     @Test
@@ -276,7 +305,7 @@ class ScreensTest {
         assertEquals("d-4", map.state.value.open?.dashboard?.id)
         assertEquals(Feature.HOME_DASHBOARD, map.feature)
         // A row of the map leads to the map itself.
-        phone.screens.openDashboard(Tab.HOME, DashboardType.PACKAGE, "d-4", "SITE01")
+        phone.screens.open(Tab.HOME, MapLink.OfDashboard(DashboardType.PACKAGE, "d-4"), "SITE01")
         assertTrue(phone.path(Tab.HOME).single() === map)
 
         // Only the browser can show this one, which the app learns when it asks.
