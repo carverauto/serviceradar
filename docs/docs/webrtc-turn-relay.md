@@ -309,7 +309,8 @@ recommended list.
    Each viewer should open TURN sessions from two client addresses: the
    gateway's (browser side) and a core-elx pod's (peer side). Raise
    `webrtc.turnServer.logLevel` to `debug` if the default level is too quiet.
-5. The viewer should show WebRTC playback, not the websocket fallback.
+5. Confirm the viewer switches to WebRTC once connected. An initial picture
+   over WebSocket alone does not confirm TURN connectivity.
 
 There is no setting yet to force relay-only ICE in the browser, so step 2
 relies on the network to rule out direct pairs.
@@ -319,7 +320,7 @@ relies on the network to rule out direct pairs.
 | Symptom | Likely cause and fix |
 | --- | --- |
 | `ice_credentials` is `not_configured` | `webrtc.iceCredentials.backend` is `none`. |
-| `ice_credentials` is `unavailable`, and web-ng or core-elx logs `WebRTC ICE credential mint failed: backend=... feature=... reason=...` | The provider could not mint (for example the secret file vanished). The viewer gets STUN only and falls back to the websocket. The log names the backend and reason and never includes the shared secret. |
+| `ice_credentials` is `unavailable`, and web-ng or core-elx logs `WebRTC ICE credential mint failed: backend=... feature=... reason=...` | The provider could not mint credentials (for example, the secret file vanished). The viewer gets STUN only and uses WebSocket playback if a direct connection fails. The log names the backend and reason and never includes the shared secret. |
 | `ice_credentials` is `rate_limited`, and the same warning names `reason=:rate_limited` | More than 30 browser mints per minute for one user and relay session, usually a reconnect loop. core-elx peer mints are limited per viewer session, so viewers of one camera do not share that bucket. |
 | web-ng or core-elx will not start, naming the WebRTC configuration | The secret file is missing or not 32 to 512 printable bytes, a TURN URL is malformed, or the TTL is out of range. |
 | eturnal logs authentication failures (401) | The TURN server and ServiceRadar disagree on the secret: they mount different Secrets, or the Secret was rotated and the TURN pod was not restarted. |
@@ -328,4 +329,4 @@ relies on the network to rule out direct pairs.
 | TURNS fails with a certificate error | The certificate does not cover `externalHostname`, or the gateway terminates TLS instead of passing it through. |
 | Relay candidates exist but the pair never connects | A NetworkPolicy or Calico policy blocks core-elx to the TURN pod, or the relay ports. Check `networkPolicy` and the policies listed above. |
 | Works for a few viewers, then new viewers fall back | The relay port range is exhausted. Widen `relayPortRange` (about four ports per concurrent viewer). |
-| Viewers still fall back after 8 seconds | Work through the rows above in order, starting with the signaling response. |
+| Viewers still use WebSocket after the WebRTC media deadline | Work through the rows above in order, starting with the signaling response. |
