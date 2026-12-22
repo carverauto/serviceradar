@@ -35,6 +35,8 @@ class DiscoveryTest {
                 "/oauth/token?next=1",
                 "/oauth/token#top",
                 "/oauth/to ken",
+                "/oauth%2Ftoken",
+                "/%2e%2e/oauth/token",
                 "",
             )
         for (path in paths) assertEquals(Problem.NOT_SERVICERADAR, problem("/oauth/token", path))

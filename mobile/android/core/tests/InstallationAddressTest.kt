@@ -20,6 +20,7 @@ class InstallationAddressTest {
             "  ServiceRadar.Example.com \n" to "https://serviceradar.example.com",
             "https://serviceradar.example.com:443/" to "https://serviceradar.example.com",
             "https://serviceradar.example.com/dashboard?tab=1#top" to "https://serviceradar.example.com",
+            "https://Bücher.example.com:8443/regal" to "https://xn--bcher-kva.example.com:8443",
             "192.0.2.10:8443" to "https://192.0.2.10:8443",
             "https://[2001:db8::1]:8443" to "https://[2001:db8::1]:8443",
         ).forEach { (input, origin) -> assertEquals(origin, InstallationAddress.parse(input).origin) }
@@ -31,7 +32,11 @@ class InstallationAddressTest {
             "   " to Problem.EMPTY,
             "http://serviceradar.example.com" to Problem.INSECURE_SCHEME,
             "https://user:secret@serviceradar.example.com" to Problem.EMBEDDED_CREDENTIALS,
+            "https://user:secret@bücher.example.com" to Problem.EMBEDDED_CREDENTIALS,
             "https://" to Problem.INVALID,
+            // Both would otherwise lead to another host than the one the user sees.
+            "straße.example.com" to Problem.INVALID,
+            "host01.example.com／.example.net" to Problem.INVALID,
             "serviceradar.example.com:70000" to Problem.INVALID,
         ).forEach { (input, problem) ->
             val refusal =

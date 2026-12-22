@@ -7,6 +7,7 @@ import java.time.ZoneOffset
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestCoroutineScheduler
+import kotlinx.coroutines.test.TestScope
 
 val DISCOVERY_JSON =
     """
@@ -35,4 +36,32 @@ class VirtualClock(private val scheduler: TestCoroutineScheduler) : Clock() {
 fun session(transport: HttpTransport, store: TokenStore, scope: CoroutineScope, clock: Clock): Session {
     val api = ApiClient(INSTALLATION, transport)
     return Session(api, OAuthClient(api, ENDPOINTS, clock), store, scope, clock)
+}
+
+/** A phone on [server]. Its access token expires after [EXPIRED_MILLIS]. */
+class Phone(scope: TestScope, signedIn: Boolean = true) {
+    val server = FakeServer(VirtualClock(scope.testScheduler))
+    val store = MemoryTokenStore(if (signedIn) server.signIn() else null)
+    val session = session(server, store, scope.backgroundScope, VirtualClock(scope.testScheduler))
+
+    init {
+        server.isStored = store::hasSeen
+    }
+
+    suspend fun request() = session.get(Bootstrap.PATH)
+
+    suspend fun failure(): Throwable? = runCatching { request() }.exceptionOrNull()
+
+    /** The user approves in the browser, and the app gets the callback. */
+    suspend fun signIn() {
+        val attempt = SignInAttempt.start()
+        session.signIn(attempt, server.approve(attempt.state))
+    }
+
+    companion object {
+        val EXPIRED_MILLIS = FakeServer.ACCESS_LIFETIME.toMillis()
+
+        /** From here on a request refreshes the token first. */
+        val EARLY_MILLIS = EXPIRED_MILLIS - 60_000
+    }
 }

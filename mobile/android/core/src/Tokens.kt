@@ -29,6 +29,10 @@ class Tokens(
  * storage that is excluded from backups.
  */
 interface TokenStore {
+    /**
+     * Returns null also when the stored tokens can never be read again, for example
+     * because the Keystore lost their key. Throws only when a later try may work.
+     */
     suspend fun load(): Tokens?
 
     /** Returns only when the tokens would survive a restart of the app. */

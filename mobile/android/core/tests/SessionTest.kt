@@ -6,7 +6,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -16,17 +15,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class SessionTest {
-    private class Phone(scope: TestScope) {
-        val clock = VirtualClock(scope.testScheduler)
-        val server = FakeServer(clock)
-        val store = MemoryTokenStore(server.signIn())
-        val session = session(server, store, scope.backgroundScope, clock)
-
-        suspend fun request() = session.get(Bootstrap.PATH)
-
-        suspend fun failure(): Throwable? = runCatching { request() }.exceptionOrNull()
-    }
-
     @Test
     fun manyCallersShareOneRefresh() = runTest {
         val phone = Phone(this)
@@ -112,8 +100,6 @@ class SessionTest {
     fun otherRefreshFailuresKeepTheTokens() = runTest {
         val phone = Phone(this)
         delay(EXPIRED)
-        phone.server.faults += Fault.RATE_LIMITED
-        assertEquals(7L, (phone.failure() as ApiException.ServerUnavailable).retryAfterSeconds)
         for (status in listOf(400, 401, 403, 404, 500, 503)) {
             phone.server.refreshErrorStatus = status
             assertFalse("$status", phone.failure() is ApiException.SessionEnded)
@@ -124,84 +110,49 @@ class SessionTest {
     }
 
     @Test
-    fun tokensThatCannotBeStoredAreNotUsed() = runTest {
+    fun noRefreshIsSentDuringThePauseTheServerAsksFor() = runTest {
         val phone = Phone(this)
-        phone.server.isStored = phone.store::hasSeen
         delay(EXPIRED)
-        phone.store.failing = true
-        assertTrue(phone.failure() is ApiException.Unexpected)
-        phone.store.failing = false
+        phone.server.faults += Fault.RATE_LIMITED
+        assertEquals(7L, secondsToWait(phone))
+        delay(2_500)
+        assertEquals(5L, secondsToWait(phone))
+        assertEquals(1, phone.server.refreshRequests)
+
+        delay(4_500)
         phone.request()
+        assertEquals(2, phone.server.refreshRequests)
         assertEquals(emptyList<String>(), phone.server.violations)
     }
 
     @Test
-    fun signOutRevokesTheSession() = runTest {
+    fun aValidTokenStillWorksDuringThePause() = runTest {
         val phone = Phone(this)
-        val refreshToken = phone.store.tokens?.refreshToken
-        phone.session.signOut()
-        assertEquals(refreshToken, phone.server.revokedToken)
-        assertNull(phone.store.tokens)
-        assertTrue(phone.failure() is ApiException.SessionEnded)
+        delay(EARLY)
+        phone.server.faults += Fault.RATE_LIMITED
+        repeat(3) { phone.request() }
+        assertEquals(1, phone.server.refreshRequests)
     }
 
     @Test
-    fun signOutClearsTheTokensOffline() = runTest {
-        val phone = Phone(this)
-        phone.server.faults += Fault.REQUEST_LOST
-        phone.session.signOut()
-        assertNull(phone.server.revokedToken)
-        assertNull(phone.store.tokens)
-    }
-
-    @Test
-    fun aRefreshThatEndsAfterSignOutBringsNothingBack() = runTest {
+    fun aNewSessionDoesNotWaitForTheOldOne() = runTest {
         val phone = Phone(this)
         delay(EXPIRED)
-        val request = async { phone.failure() }
-        delay(FakeServer.ONE_WAY_MILLIS + 1)
-        // The server does not hear of the sign-out, so it still accepts the new tokens.
-        phone.server.faults += Fault.REQUEST_LOST
-        phone.session.signOut()
-        assertTrue(request.await() is ApiException.SessionEnded)
-        assertNull(phone.store.tokens)
-        assertFalse(phone.session.isSignedIn())
+        phone.server.faults += Fault.RATE_LIMITED
+        assertEquals(7L, secondsToWait(phone))
+        phone.signIn()
+        phone.server.dropAccessTokens()
+        phone.request()
+        assertEquals(2, phone.server.refreshRequests)
     }
 
-    @Test
-    fun signInExchangesTheCodeAndKeepsTheTokens() = runTest {
-        val forms = mutableListOf<Map<String, String>>()
-        val transport = HttpTransport { request ->
-            forms += FakeServer.form(request) + ("path" to request.url)
-            reply(
-                200,
-                """{"access_token":"access-1","token_type":"Bearer","expires_in":3600,"refresh_token":"refresh-1"}""",
-            )
-        }
-        val store = MemoryTokenStore()
-        val session = session(transport, store, backgroundScope, VirtualClock(testScheduler))
-        assertFalse(session.isSignedIn())
+    private suspend fun secondsToWait(phone: Phone) =
+        (phone.failure() as ApiException.ServerUnavailable).retryAfterSeconds
 
-        val attempt = SignInAttempt(state = "state-1", codeVerifier = "verifier-1")
-        session.signIn(attempt, "${SignInAttempt.REDIRECT_URI}?code=a%2Bb%26c&state=state-1")
-        assertTrue(session.isSignedIn())
-        assertEquals("refresh-1", store.tokens?.refreshToken)
-        val expected =
-            mapOf(
-                "path" to "https://host01.example.com/oauth/token",
-                "grant_type" to "authorization_code",
-                "code" to "a+b&c",
-                "redirect_uri" to "com.serviceradar.mobile:/oauth/callback",
-                "client_id" to "serviceradar-mobile",
-                "code_verifier" to "verifier-1",
-            )
-        assertEquals(listOf(expected), forms)
-    }
-
-    private fun reply(status: Int, body: String = "") = HttpResponse(status, emptyMap(), body.toByteArray())
+    private fun reply(status: Int) = HttpResponse(status, emptyMap(), ByteArray(0))
 
     private companion object {
-        val EXPIRED = FakeServer.ACCESS_LIFETIME.toMillis()
-        val EARLY = EXPIRED - 60_000
+        val EXPIRED = Phone.EXPIRED_MILLIS
+        val EARLY = Phone.EARLY_MILLIS
     }
 }

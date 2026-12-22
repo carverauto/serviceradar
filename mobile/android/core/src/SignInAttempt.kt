@@ -1,6 +1,8 @@
 package com.serviceradar.mobile.core
 
-import java.net.URLDecoder
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.charset.CharacterCodingException
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -24,8 +26,16 @@ sealed class SignInException(message: String) : Exception(message) {
  *
  * Android may stop the app while the browser is open. The app keeps both values
  * in private storage until the callback arrives and then builds the attempt again.
+ *
+ * @throws IllegalArgumentException when the values cannot come from [start], for
+ *   example because the app found nothing in its storage.
  */
 class SignInAttempt(val state: String, val codeVerifier: String) {
+    init {
+        require(state.isNotEmpty()) { "no state" }
+        require(codeVerifier.length >= MIN_VERIFIER) { "code verifier too short" }
+    }
+
     /** The page to open in the system browser. */
     fun authorizationUrl(
         address: InstallationAddress,
@@ -56,18 +66,21 @@ class SignInAttempt(val state: String, val codeVerifier: String) {
      */
     fun codeFrom(callback: String): String {
         val start = "$REDIRECT_URI?"
-        if (!callback.startsWith(start) || '#' in callback) throw SignInException.MalformedCallback()
+        // A real URL is printable ASCII, and the server adds no fragment.
+        if (!callback.startsWith(start) || callback.any { it !in '!'..'~' || it == '#' }) {
+            throw SignInException.MalformedCallback()
+        }
         val fields = decodeQuery(callback.removePrefix(start))
 
-        val received = fields["state"].orEmpty()
-        if (!MessageDigest.isEqual(received.toByteArray(), state.toByteArray())) {
+        val received = fields["state"]
+        if (received == null || !MessageDigest.isEqual(received.toByteArray(), state.toByteArray())) {
             throw SignInException.StateMismatch()
         }
         val code = fields["code"]
         val error = fields["error"]
-        if (error.isNullOrEmpty() == code.isNullOrEmpty()) throw SignInException.MalformedCallback()
-        if (!error.isNullOrEmpty()) throw SignInException.Refused(error, fields["error_description"])
-        return checkNotNull(code)
+        // Exactly one of them is there, and it says something.
+        if ((code == null) == (error == null) || code == "" || error == "") throw SignInException.MalformedCallback()
+        return code ?: throw SignInException.Refused(checkNotNull(error), fields["error_description"])
     }
 
     private fun codeChallenge(): String =
@@ -77,7 +90,11 @@ class SignInAttempt(val state: String, val codeVerifier: String) {
         const val REDIRECT_URI = "com.serviceradar.mobile:/oauth/callback"
 
         private const val SECRET_BYTES = 32
+
+        /** The shortest verifier RFC 7636 allows. */
+        private const val MIN_VERIFIER = 43
         private const val MAX_DEVICE_NAME = 120
+        private const val HEX = 16
 
         /** Pass another [random] only in tests. */
         fun start(random: Random = SecureRandom()): SignInAttempt =
@@ -94,7 +111,7 @@ class SignInAttempt(val state: String, val codeVerifier: String) {
         /** Every parameter may appear once. A second one could hide what was checked. */
         private fun decodeQuery(query: String): Map<String, String> {
             val fields = mutableMapOf<String, String>()
-            for (part in query.split('&')) {
+            for (part in query.split('&').filter { it.isNotEmpty() }) {
                 val name = decode(part.substringBefore('='))
                 if (fields.put(name, decode(part.substringAfter('=', ""))) != null) {
                     throw SignInException.MalformedCallback()
@@ -103,12 +120,29 @@ class SignInAttempt(val state: String, val codeVerifier: String) {
             return fields
         }
 
-        private fun decode(text: String): String =
-            try {
-                URLDecoder.decode(text, "UTF-8")
-            } catch (_: IllegalArgumentException) {
+        /** Decodes ASCII text. URLDecoder would put other characters in place of broken UTF-8. */
+        private fun decode(text: String): String {
+            val bytes = ByteArrayOutputStream()
+            var next = 0
+            while (next < text.length) {
+                when (val char = text[next++]) {
+                    '+' -> bytes.write(' '.code)
+                    '%' -> {
+                        val high = hexDigit(text, next++)
+                        bytes.write(high * HEX + hexDigit(text, next++))
+                    }
+                    else -> bytes.write(char.code)
+                }
+            }
+            return try {
+                Charsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes.toByteArray())).toString()
+            } catch (_: CharacterCodingException) {
                 throw SignInException.MalformedCallback()
             }
+        }
+
+        private fun hexDigit(text: String, index: Int): Int =
+            text.getOrNull(index)?.digitToIntOrNull(HEX) ?: throw SignInException.MalformedCallback()
 
         /** The server takes 1 to 120 printable characters. Users can name a phone anything. */
         private fun acceptedDeviceName(name: String): String =

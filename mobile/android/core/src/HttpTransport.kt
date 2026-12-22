@@ -29,6 +29,7 @@ class ResponseTooLargeException : Exception("response too large")
  * - MUST stop reading and throw [ResponseTooLargeException] once the body is longer
  *   than [HttpRequest.maxResponseBytes].
  * - MUST throw [java.io.IOException] when no complete response arrives, also on a timeout.
+ *   For a refused certificate it passes on the platform's exception with its causes.
  * - MUST NOT write headers or bodies to logs, and MUST NOT ignore certificate errors.
  */
 fun interface HttpTransport {

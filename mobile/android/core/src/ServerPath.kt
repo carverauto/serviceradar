@@ -14,9 +14,12 @@ value class ServerPath private constructor(val value: String) {
     fun on(address: InstallationAddress): String = address.origin + value
 
     companion object {
-        /** Returns null when [text] is anything but a plain path that starts with one "/". */
+        /**
+         * Returns null when [text] is anything but a plain path that starts with one "/".
+         * A "%" is refused, because a proxy may decode it to another path.
+         */
         fun parse(text: String): ServerPath? {
-            if (!text.startsWith("/") || text.any { it !in '!'..'~' }) return null
+            if (!text.startsWith("/") || text.any { it !in '!'..'~' || it == '%' }) return null
             val uri =
                 try {
                     URI(text)

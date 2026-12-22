@@ -2,6 +2,10 @@ package com.serviceradar.mobile.core
 
 import com.serviceradar.mobile.core.IncompatibleInstallationException.Problem
 import java.io.IOException
+import java.security.cert.CertificateException
+import javax.net.ssl.SSLException
+import javax.net.ssl.SSLHandshakeException
+import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -47,11 +51,20 @@ class ApiClientTest {
         assertEquals(418, (getFailure { reply(418) } as ApiException.Unexpected).status)
 
         val waits =
-            mapOf("120" to 120L, "-1" to null, "Fri, 01 Jan 2027 00:00:00 GMT" to null).mapValues { (value, _) ->
+            listOf("120", "-1", "Fri, 01 Jan 2027 00:00:00 GMT", "${Long.MAX_VALUE}").map { value ->
                 (getFailure { reply(503, mapOf("retry-after" to value)) } as ApiException.ServerUnavailable)
                     .retryAfterSeconds
             }
-        assertEquals(mapOf("120" to 120L, "-1" to null, "Fri, 01 Jan 2027 00:00:00 GMT" to null), waits)
+        assertEquals(listOf(120L, null, null, 3600L), waits)
+    }
+
+    @Test
+    fun aRefusedCertificateIsNotOffline() = runTest {
+        val untrusted = SSLHandshakeException("no trust anchor").apply { initCause(CertificateException()) }
+        assertTrue(getFailure { throw untrusted } is ApiException.UntrustedCertificate)
+        assertTrue(getFailure { throw SSLPeerUnverifiedException("other host") } is ApiException.UntrustedCertificate)
+        // Android reports a connection that breaks under TLS this way.
+        assertTrue(getFailure { throw SSLException("connection reset") } is ApiException.Offline)
     }
 
     @Test

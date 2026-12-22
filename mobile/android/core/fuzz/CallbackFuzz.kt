@@ -5,8 +5,8 @@ import java.net.URLEncoder
 
 /** A callback gives a code only to the attempt whose state it carries. */
 object CallbackFuzz {
-    private val attempt = SignInAttempt("state-1", "verifier-1")
-    private val otherAttempt = SignInAttempt("state-2", "verifier-2")
+    private val attempt = SignInAttempt("state-1", "verifier-1".padEnd(43, 'x'))
+    private val otherAttempt = SignInAttempt("state-2", "verifier-2".padEnd(43, 'x'))
 
     @JvmStatic
     fun fuzzerTestOneInput(data: FuzzedDataProvider) {

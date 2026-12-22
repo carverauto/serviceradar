@@ -1,6 +1,8 @@
 package com.serviceradar.mobile.core
 
 import java.time.Clock
+import java.time.Duration
+import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -13,8 +15,11 @@ import kotlinx.coroutines.sync.withLock
  * The signed-in session on one installation.
  *
  * The app keeps one instance per saved installation, because two would refresh
- * against each other. [scope] must outlive every screen: refresh and sign-out run
- * in it, so a caller that goes away does not stop them for the others.
+ * against each other. [scope] must outlive every screen: sign-in, refresh and
+ * sign-out run in it, so a caller that goes away does not stop them halfway.
+ *
+ * Every call throws [ApiException.StorageUnavailable] when the tokens it needs cannot
+ * be read or stored. A later call tries again.
  */
 class Session(
     private val api: ApiClient,
@@ -23,28 +28,50 @@ class Session(
     private val scope: CoroutineScope,
     private val clock: Clock = Clock.systemUTC(),
 ) {
-    // The mutex guards the three fields below and every use of the store.
+    // The mutex guards the fields below and every use of the store.
     private val mutex = Mutex()
     private var loaded = false
+
+    /** The pair in use. It is always stored. */
     private var tokens: Tokens? = null
+
+    /** A pair the server issued that could not be stored yet. It replaces [tokens] once it is. */
+    private var unsaved: Tokens? = null
     private var refreshing: Deferred<Result<Tokens>>? = null
+
+    /** The server asked for no refresh before this time. */
+    private var refreshNotBefore: Instant? = null
+
+    /** Counts what the user did, so that a sign-in notices that a later action overtook it. */
+    private var handovers = 0
 
     suspend fun isSignedIn(): Boolean = storedTokens() != null
 
     /**
-     * Finishes [attempt] with the [callback] URL from the browser.
+     * Finishes [attempt] with the [callback] URL from the browser. After
+     * [ApiException.StorageUnavailable] the user is signed in, and the next call stores the tokens.
      *
      * @throws SignInException when the callback holds no code for this attempt.
+     * @throws ApiException.SessionEnded when the server refuses the code, or the user
+     *   signed out or in again meanwhile.
      * @throws ApiException when the server gives no tokens for the code.
      */
     suspend fun signIn(attempt: SignInAttempt, callback: String) {
-        val next = oauth.exchange(attempt.codeFrom(callback), attempt.codeVerifier)
-        catching {
+        val code = attempt.codeFrom(callback)
+        inScope {
+            val handover = mutex.withLock { ++handovers }
+            val next = oauth.exchange(code, attempt.codeVerifier)
             mutex.withLock {
-                store.save(next)
-                replaceTokens(next)
+                if (handover == handovers) {
+                    // The server ended the old session when it gave out the code.
+                    forget()
+                    adopt(next)
+                    return@inScope
+                }
             }
-        }.getOrThrow()
+            catching { revoke(next) }
+            throw ApiException.SessionEnded()
+        }
     }
 
     /**
@@ -66,21 +93,20 @@ class Session(
      * Forgets the tokens, then asks the server to end the session. The server may be
      * out of reach; the tokens are gone from this phone either way.
      *
-     * @throws ApiException.Unexpected when the store could not be cleared.
+     * @throws ApiException.StorageUnavailable when the stored tokens could not be read or
+     *   cleared. The user can sign out again.
      */
-    suspend fun signOut() {
-        scope.async {
-            catching {
-                val (last, cleared) =
-                    mutex.withLock {
-                        val last = catching { load() }.getOrNull()
-                        replaceTokens(null)
-                        last to catching { store.clear() }
-                    }
-                if (last != null) catching { oauth.revoke(last.refreshToken ?: last.accessToken) }
-                cleared.getOrThrow()
+    suspend fun signOut() = inScope {
+        val (last, cleared) =
+            mutex.withLock {
+                handovers++
+                // When this fails nothing is forgotten, so the next sign-out can still revoke.
+                val last = unsaved ?: load()
+                forget()
+                last to catching { storage { store.clear() } }
             }
-        }.await().getOrThrow()
+        if (last != null) catching { revoke(last) }
+        cleared.getOrThrow()
     }
 
     private suspend fun usableTokens(): Tokens {
@@ -101,11 +127,21 @@ class Session(
     private suspend fun refreshed(used: Tokens): Tokens {
         val refresh =
             mutex.withLock {
+                saveUnsaved()
                 val current = load() ?: throw ApiException.SessionEnded()
                 if (current !== used) return current
-                refreshing ?: scope.async { refresh(current) }.also { refreshing = it }
+                refreshing ?: startRefresh(current)
             }
         return refresh.await().getOrThrow()
+    }
+
+    private fun startRefresh(from: Tokens): Deferred<Result<Tokens>> {
+        val now = clock.instant()
+        refreshNotBefore?.takeIf { now < it }?.let { end ->
+            // Rounded up, so that a caller who waits this long is not early.
+            throw ApiException.ServerUnavailable(Duration.between(now, end).plusNanos(NANOS_ROUND_UP).seconds)
+        }
+        return scope.async { refresh(from) }.also { refreshing = it }
     }
 
     private suspend fun refresh(from: Tokens): Result<Tokens> {
@@ -115,18 +151,14 @@ class Session(
             if (tokens !== from) return@withLock Result.failure(ApiException.SessionEnded())
             refreshing = null
             answer.fold(
-                onSuccess = { next ->
-                    // Stored first: after a restart the server would soon refuse the old token.
-                    catching {
-                        store.save(next)
-                        tokens = next
-                        next
-                    }
-                },
+                onSuccess = { next -> catching { adopt(next) } },
                 onFailure = { reason ->
                     if (reason is ApiException.SessionEnded) {
-                        tokens = null
+                        forget()
                         catching { store.clear() }
+                    }
+                    if (reason is ApiException.ServerUnavailable) {
+                        refreshNotBefore = reason.retryAfterSeconds?.let { clock.instant().plusSeconds(it) }
                     }
                     answer
                 },
@@ -134,21 +166,62 @@ class Session(
         }
     }
 
-    private suspend fun storedTokens(): Tokens? = catching { mutex.withLock { load() } }.getOrThrow()
+    private suspend fun revoke(last: Tokens) = oauth.revoke(last.refreshToken ?: last.accessToken)
+
+    private suspend fun storedTokens(): Tokens? =
+        mutex.withLock {
+            try {
+                saveUnsaved()
+            } catch (e: ApiException.StorageUnavailable) {
+                // The access token of the pair before may still work.
+                if (tokens == null) throw e
+            }
+            load()
+        }
 
     private suspend fun load(): Tokens? {
         if (!loaded) {
-            tokens = store.load()
+            tokens = storage { store.load() }
             loaded = true
         }
         return tokens
     }
 
-    private fun replaceTokens(next: Tokens?) {
-        loaded = true
-        tokens = next
-        refreshing = null
+    private suspend fun saveUnsaved() {
+        unsaved?.let { adopt(it) }
     }
+
+    /**
+     * Stores [next], then puts it to use: after a restart the server would soon refuse the
+     * old refresh token. For the same reason a pair that cannot be stored is kept.
+     */
+    private suspend fun adopt(next: Tokens): Tokens {
+        unsaved = next
+        storage { store.save(next) }
+        unsaved = null
+        tokens = next
+        return next
+    }
+
+    private fun forget() {
+        loaded = true
+        tokens = null
+        unsaved = null
+        refreshing = null
+        refreshNotBefore = null
+    }
+
+    /** Runs [block] to its end, also when the caller goes away. */
+    private suspend fun inScope(block: suspend () -> Unit) =
+        scope.async { catching(block) }.await().getOrThrow()
+
+    private suspend fun <T> storage(block: suspend () -> T): T =
+        try {
+            block()
+        } catch (e: Exception) {
+            currentCoroutineContext().ensureActive()
+            throw ApiException.StorageUnavailable(e)
+        }
 
     /** Catches every failure except the cancellation of the calling coroutine. */
     private suspend fun <T> catching(block: suspend () -> T): Result<T> =
@@ -162,5 +235,6 @@ class Session(
     private companion object {
         const val UNAUTHORIZED = 401
         const val REFRESH_MARGIN_SECONDS = 60L
+        const val NANOS_ROUND_UP = 999_999_999L
     }
 }

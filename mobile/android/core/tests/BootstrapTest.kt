@@ -18,7 +18,8 @@ class BootstrapTest {
                  "permissions":["devices.view","teleport.use",7],
                  "features":[{"id":"flows","available":false,"reason":"starrocks_required"},
                              {"id":"teleport","available":true,"reason":null,"range":3},
-                             {"available":true},"text"],
+                             {"available":true},"text",
+                             {"id":"no_state"},{"id":"text_state","available":"yes"}],
                  "home_dashboard":null}
                 """,
             )

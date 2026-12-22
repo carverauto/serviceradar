@@ -37,9 +37,11 @@ class Bootstrap private constructor(
             )
         }
 
+        /** Returns null for a malformed entry. The other entries still count. */
         private fun feature(entry: JsonObject): Feature? {
             val id = entry.string("id") ?: return null
-            return Feature(id, entry.boolean("available") ?: false, entry.string("reason"))
+            val available = entry.boolean("available") ?: return null
+            return Feature(id, available, entry.string("reason"))
         }
 
         private fun stringOrNull(element: JsonElement): String? =

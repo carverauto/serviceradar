@@ -54,9 +54,19 @@ class SignInAttemptTest {
     }
 
     @Test
+    fun anAttemptNeedsItsSecrets() {
+        // What an app reads from storage that lost the values.
+        for ((state, verifier) in listOf("" to attempt.codeVerifier, "state-1" to "", "state-1" to "a".repeat(42))) {
+            assertThrows(IllegalArgumentException::class.java) { SignInAttempt(state, verifier) }
+        }
+    }
+
+    @Test
     fun readsTheCode() {
         val callback = "${SignInAttempt.REDIRECT_URI}?code=a%2Bb&state=state%201%2B%26%3D&iss=x"
         assertEquals("a+b", attempt.codeFrom(callback))
+        val untidy = "${SignInAttempt.REDIRECT_URI}?&code=%C3%A9&&&state=state+1%2B%26%3D&"
+        assertEquals("é", attempt.codeFrom(untidy))
     }
 
     @Test
@@ -92,7 +102,14 @@ class SignInAttemptTest {
                 "${SignInAttempt.REDIRECT_URI}?code=a&$state&state=other",
                 "${SignInAttempt.REDIRECT_URI}?code=a&error=access_denied&$state",
                 "${SignInAttempt.REDIRECT_URI}?code=&$state",
+                "${SignInAttempt.REDIRECT_URI}?code=a&error=&$state",
+                "${SignInAttempt.REDIRECT_URI}?code=&error=access_denied&$state",
+                "${SignInAttempt.REDIRECT_URI}?$state",
                 "${SignInAttempt.REDIRECT_URI}?code=%zz&$state",
+                "${SignInAttempt.REDIRECT_URI}?code=%+1&$state",
+                "${SignInAttempt.REDIRECT_URI}?$state&code=%4",
+                "${SignInAttempt.REDIRECT_URI}?code=%FF&$state",
+                "${SignInAttempt.REDIRECT_URI}?code=é&$state",
             )
         for (callback in callbacks) {
             assertThrows(callback, SignInException.MalformedCallback::class.java) { attempt.codeFrom(callback) }

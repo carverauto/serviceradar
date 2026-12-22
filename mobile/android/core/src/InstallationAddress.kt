@@ -1,5 +1,6 @@
 package com.serviceradar.mobile.core
 
+import java.net.IDN
 import java.net.URI
 import java.net.URISyntaxException
 
@@ -19,12 +20,18 @@ value class InstallationAddress private constructor(val origin: String) {
         private const val DEFAULT_PORT = 443
         private const val MAX_PORT = 65535
 
+        /** Group 1 is the host, without user info and port. */
+        private val HOST = Regex("""^[^/?#]*://(?:[^/?#]*@)?([^/?#@:]*)""")
+
+        /** [IDN] reads these letters as others, "ß" as "ss", which can be somebody else's host. */
+        private const val AMBIGUOUS = "ßς\u200C\u200D"
+
         /** @throws ParseException when [input] is not the address of an HTTPS origin. */
         fun parse(input: String): InstallationAddress {
             val text = input.trim()
             if (text.isEmpty()) refuse(Problem.EMPTY)
 
-            val uri = parseUri(if ("://" in text) text else "https://$text")
+            val uri = parseUri(withAsciiHost(if ("://" in text) text else "https://$text"))
             if (!uri.scheme.equals("https", ignoreCase = true)) refuse(Problem.INSECURE_SCHEME)
             if (uri.rawUserInfo != null) refuse(Problem.EMBEDDED_CREDENTIALS)
             // The host is null when the authority is not a plain host and port.
@@ -37,11 +44,26 @@ value class InstallationAddress private constructor(val origin: String) {
             }
         }
 
-        private fun parseUri(text: String): URI = try {
-            URI(text)
-        } catch (_: URISyntaxException) {
-            refuse(Problem.INVALID)
+        /** Gives a host such as "bücher.example.com" its "xn--" form. [URI] reads only ASCII hosts. */
+        private fun withAsciiHost(url: String): String {
+            val host = HOST.find(url)?.groups?.get(1) ?: return url
+            if (host.value.all { it < '\u0080' }) return url
+            if (host.value.lowercase().any { it in AMBIGUOUS }) refuse(Problem.INVALID)
+            val ascii =
+                try {
+                    IDN.toASCII(host.value, IDN.USE_STD3_ASCII_RULES)
+                } catch (_: IllegalArgumentException) {
+                    refuse(Problem.INVALID)
+                }
+            return url.replaceRange(host.range, ascii)
         }
+
+        private fun parseUri(text: String): URI =
+            try {
+                URI(text)
+            } catch (_: URISyntaxException) {
+                refuse(Problem.INVALID)
+            }
 
         private fun refuse(problem: Problem): Nothing = throw ParseException(problem)
     }
