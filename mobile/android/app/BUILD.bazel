@@ -1,0 +1,57 @@
+load("@rules_android//android:rules.bzl", "android_application")
+load("@rules_java//java:java_test.bzl", "java_test")
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+load("@rules_kotlin//kotlin:core.bzl", "kt_compiler_plugin")
+
+kt_compiler_plugin(
+    name = "compose_compiler",
+    id = "androidx.compose.compiler.plugins.kotlin",
+    target_embedded_compiler = True,
+    deps = ["@mobile_maven//:org_jetbrains_kotlin_kotlin_compose_compiler_plugin_embeddable"],
+)
+
+kt_android_library(
+    name = "app_lib",
+    srcs = glob(["src/**/*.kt"]),
+    custom_package = "com.serviceradar.mobile",
+    manifest = "AndroidManifest.xml",
+    plugins = [":compose_compiler"],
+    resource_files = glob(["res/**"]),
+    deps = [
+        "//android/core",
+        "@mobile_maven//:androidx_activity_activity_compose",
+        "@mobile_maven//:androidx_compose_foundation_foundation_layout",
+        "@mobile_maven//:androidx_compose_material3_material3",
+        "@mobile_maven//:androidx_compose_runtime_runtime",
+        "@mobile_maven//:androidx_compose_runtime_runtime_saveable",
+        "@mobile_maven//:androidx_compose_ui_ui",
+        "@mobile_maven//:androidx_compose_ui_ui_unit",
+    ],
+)
+
+# Unsigned: Play takes a bundle signed with the upload key, which only the release workflow has.
+android_application(
+    name = "ServiceRadar",
+    bundle_config_file = "bundle_config.pb.json",
+    manifest = "AndroidManifest.xml",
+    manifest_values = {
+        "applicationId": "com.serviceradar.mobile",
+        "versionCode": "1",
+        "versionName": "0.1.0",
+    },
+    deps = [":app_lib"],
+)
+
+# The check Play runs first on an upload.
+java_test(
+    name = "bundle_test",
+    size = "small",
+    args = [
+        "validate",
+        "--bundle=$(rootpath :ServiceRadar_unsigned.aab)",
+    ],
+    data = [":ServiceRadar_unsigned.aab"],
+    main_class = "com.android.tools.build.bundletool.BundleToolMain",
+    use_testrunner = False,
+    runtime_deps = ["@bundletool//jar"],
+)

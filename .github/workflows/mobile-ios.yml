@@ -4,8 +4,6 @@ name: Mobile iOS
 # on the Linux executors.
 on:
   workflow_dispatch:
-  push:
-    branches: [feat/mobile-build-proof] # TEMPORARY: remove before the PR
   pull_request:
     branches: [staging]
     paths:
