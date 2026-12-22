@@ -1447,6 +1447,11 @@ cnpg:
     enabled: false
     retentionPolicy: "30d"
     target: prefer-standby
+    # For CNPG-only object-store access, see cnpg.backup.egressCIDRs in
+    # README.md (Key Values) for policy prerequisites and range restrictions.
+    egressCIDRs: []
+    egressPort: 443
+    egressAlreadyRestricted: false
     barmanObjectStore:
       destinationPath: ""
       endpointURL: ""

@@ -1,0 +1,131 @@
+suite: CNPG backup egress is limited to the database pods and the object store
+templates:
+  - templates/cnpg-backup-egress-network-policy.yaml
+set:
+  networkPolicy.enabled: true
+  networkPolicy.podSelectorMatchAll: true
+  networkPolicy.calicoLogDenied.enabled: true
+  networkPolicy.calicoLogDenied.order: 1000
+  cnpg.backup.enabled: true
+  cnpg.backup.egressCIDRs: ["192.0.2.0/24", "2001:db8::/32"]
+tests:
+  - it: allows only the instance pods to reach the listed ranges on 443
+    documentSelector:
+      path: metadata.name
+      value: serviceradar-cnpg-backup-egress
+    asserts:
+      - equal:
+          path: spec
+          value:
+            podSelector:
+              matchLabels:
+                cnpg.io/cluster: cnpg
+                cnpg.io/podRole: instance
+            policyTypes: [Egress]
+            egress:
+              - to:
+                  - ipBlock: {cidr: 192.0.2.0/24}
+                  - ipBlock: {cidr: "2001:db8::/32"}
+                ports:
+                  - {protocol: TCP, port: 443}
+  - it: orders the Calico allow ahead of the final deny and splits address families
+    documentSelector:
+      path: metadata.name
+      value: serviceradar-cnpg-backup-egress-calico
+    asserts:
+      - equal:
+          path: spec
+          value:
+            order: 999
+            selector: "cnpg.io/cluster == 'cnpg' && cnpg.io/podRole == 'instance'"
+            types: [Egress]
+            egress:
+              - action: Allow
+                protocol: TCP
+                destination: {nets: [192.0.2.0/24], ports: [443]}
+              - action: Allow
+                protocol: TCP
+                destination: {nets: ["2001:db8::/32"], ports: [443]}
+  - it: renders nothing without destination ranges
+    set:
+      cnpg.backup.egressCIDRs: []
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: renders nothing while backups are off
+    set:
+      cnpg.backup.enabled: false
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: renders nothing without any network policy
+    set:
+      networkPolicy.enabled: false
+      networkPolicy.calicoLogDenied.enabled: false
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: refuses to guess when the release selector may not cover the CNPG pods
+    set:
+      networkPolicy.podSelectorMatchAll: false
+    asserts:
+      - failedTemplate: {errorPattern: egressAlreadyRestricted}
+  - it: refuses to guess when the CNPG pods run outside the release namespace
+    set:
+      cnpg.namespace: database
+    asserts:
+      - failedTemplate: {errorPattern: egressAlreadyRestricted}
+  - it: refuses to guess when only the Calico policy is enabled
+    set:
+      networkPolicy.enabled: false
+    asserts:
+      - failedTemplate: {errorPattern: egressAlreadyRestricted}
+  - it: refuses a quoted false as confirmation
+    set:
+      networkPolicy.podSelectorMatchAll: false
+      cnpg.backup.egressAlreadyRestricted: "false"
+    asserts:
+      - failedTemplate: {errorPattern: must be a boolean}
+  - it: does not ask about restrictions when there are no ranges
+    set:
+      networkPolicy.podSelectorMatchAll: false
+      cnpg.backup.egressCIDRs: []
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: adds both allows when a Calico selector alone restricts the CNPG pods
+    set:
+      networkPolicy.podSelectorMatchAll: false
+      networkPolicy.calicoLogDenied.selector: all()
+      cnpg.backup.egressAlreadyRestricted: true
+    asserts:
+      - hasDocuments: {count: 2}
+  - it: follows the CNPG pods to their own namespace
+    set:
+      cnpg.namespace: database
+      cnpg.backup.egressAlreadyRestricted: true
+    asserts:
+      - hasDocuments: {count: 2}
+      - equal: {path: metadata.namespace, value: database}
+  - it: adds only the Kubernetes allow for a policy from outside the chart
+    set:
+      networkPolicy.enabled: false
+      networkPolicy.calicoLogDenied.enabled: false
+      cnpg.backup.egressAlreadyRestricted: true
+    asserts:
+      - hasDocuments: {count: 1}
+      - isKind: {of: NetworkPolicy}
+  - it: rejects an IPv4 catch-all range
+    set:
+      cnpg.backup.egressCIDRs: ["0.0.0.0/0"]
+    asserts:
+      - failedTemplate:
+          errorPattern: catch-all
+  - it: rejects an IPv4 catch-all range written with a padded prefix
+    set:
+      cnpg.backup.egressCIDRs: ["0.0.0.0/00"]
+    asserts:
+      - failedTemplate:
+          errorPattern: catch-all
+  - it: rejects an IPv6 catch-all range written with a padded prefix
+    set:
+      cnpg.backup.egressCIDRs: ["::/00"]
+    asserts:
+      - failedTemplate:
+          errorPattern: catch-all
