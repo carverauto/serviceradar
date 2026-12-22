@@ -205,7 +205,7 @@ all pods.
 | `cnpg.backup.enabled` | Render CNPG native Barman object-store backup and scheduled base-backup resources | `false` |
 | `cnpg.backup.barmanObjectStore.destinationPath` | Object-store destination path for CNPG WAL archives and base backups | `""` |
 | `cnpg.backup.barmanObjectStore.s3Credentials.secretName` | Kubernetes Secret containing object-store access keys referenced by CNPG | `""` |
-| `cnpg.backup.egressCIDRs` | Object-store CIDRs the CNPG instance pods may reach on `cnpg.backup.egressPort` when `networkPolicy.enabled` is true | `[]` |
+| `cnpg.backup.egressCIDRs` | Object-store CIDRs the CNPG instance pods may reach on `cnpg.backup.egressPort` when `networkPolicy.enabled` and `networkPolicy.podSelectorMatchAll` are true and CNPG runs in the release namespace | `[]` |
 | `cnpg.backup.scheduledBackup.schedule` | Six-field CNPG ScheduledBackup cron expression | `"0 0 0 * * *"` |
 | `nats.persistence.storageClassName` | StorageClass for NATS JetStream file-store volumes. Defaults to `global.storage.encryptedStorageClassName` when empty. | `""` |
 | `nats.requireHybridClientKex` | [Hybrid TLS policy for the NATS client listener](../../docs/docs/tls-security.md#nats-cluster-routes-and-upstream-leaf-links) | [Chart defaults](values.yaml) |

@@ -1,21 +1,26 @@
 {{- /*
 Egress from the CNPG instance pods to the backup object store, and from nothing
-else. Needed only where the chart's egress policies are enabled; without it, WAL
-archiving and base backups time out there.
+else. Needed only where the chart's egress policies already select those pods
+(podSelectorMatchAll in the release namespace); without it, WAL archiving and
+base backups time out there. Anywhere else this policy would be the pods' first
+egress policy and would cut off DNS, replication and the Kubernetes API.
 */ -}}
 {{- $cnpg := include "serviceradar.effectiveCNPG" . | fromYaml -}}
 {{- $backup := default (dict) $cnpg.backup -}}
 {{- $cidrs := default (list) $backup.egressCIDRs -}}
 {{- $np := default (dict) .Values.networkPolicy -}}
-{{- if and (include "serviceradar.boolDefaultTrue" (list $cnpg "enabled") | eq "true") $backup.enabled $np.enabled $cidrs -}}
+{{- $cnpgNamespace := include "serviceradar.cnpgNamespace" . -}}
+{{- $cnpgPodsIsolated := and $np.enabled $np.podSelectorMatchAll (eq $cnpgNamespace .Release.Namespace) -}}
+{{- if and (include "serviceradar.boolDefaultTrue" (list $cnpg "enabled") | eq "true") $backup.enabled $cnpgPodsIsolated $cidrs -}}
 {{- $clusterName := include "serviceradar.cnpgClusterName" . -}}
 {{- $port := int (default 443 $backup.egressPort) -}}
 {{- $calico := default (dict) $np.calicoLogDenied -}}
 {{- $v4 := list -}}
 {{- $v6 := list -}}
 {{- range $cidr := $cidrs -}}
-  {{- if hasSuffix "/0" $cidr -}}
-    {{- fail (printf "cnpg.backup.egressCIDRs must not contain the catch-all CIDR %q" $cidr) -}}
+  {{- $prefix := trimPrefix "/" (regexFind "/[0-9]+$" $cidr) -}}
+  {{- if or (not $prefix) (eq (atoi $prefix) 0) -}}
+    {{- fail (printf "cnpg.backup.egressCIDRs must contain CIDRs with a non-zero prefix; %q is catch-all or not a CIDR" $cidr) -}}
   {{- end -}}
   {{- if contains ":" $cidr -}}
     {{- $v6 = append $v6 $cidr -}}
@@ -28,7 +33,7 @@ apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
   name: {{ include "serviceradar.fullname" . }}-cnpg-backup-egress
-  namespace: {{ include "serviceradar.cnpgNamespace" . }}
+  namespace: {{ $cnpgNamespace }}
   labels:
     app.kubernetes.io/part-of: serviceradar
     app.kubernetes.io/component: cnpg
@@ -56,7 +61,7 @@ apiVersion: projectcalico.org/v3
 kind: NetworkPolicy
 metadata:
   name: {{ include "serviceradar.fullname" . }}-cnpg-backup-egress-calico
-  namespace: {{ include "serviceradar.cnpgNamespace" . }}
+  namespace: {{ $cnpgNamespace }}
   labels:
     app.kubernetes.io/part-of: serviceradar
     app.kubernetes.io/component: cnpg
