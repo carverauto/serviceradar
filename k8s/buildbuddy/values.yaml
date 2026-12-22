@@ -50,6 +50,35 @@ resources:
 # with 329G free of 589G on that node. Leaving it excluded only stranded a 1.2T
 # cache disk. Do not put caches back on root.
 
+# Preferred placement: one executor per node, and away from the three k8s-cp2 workers. Those VMs
+# share one Proxmox host whose assigned vCPUs are about 3.5 times its CPU threads; CPU steal on
+# them reached 47 to 55% on 2026-12-22 while a PR test timed out, with two of these three
+# executors there. Preferred, not required, so KEDA can still scale to its maximum on any node.
+# matchLabelKeys compares only pods of one revision, so the outgoing pods of a rollout do not
+# push the new ones onto the wrong nodes.
+affinity:
+  nodeAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        preference:
+          matchExpressions:
+            - key: kubernetes.io/hostname
+              operator: NotIn
+              values:
+                - k8s-cp2-worker1
+                - k8s-cp2-worker2
+                - k8s-cp2-worker3
+  podAntiAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        podAffinityTerm:
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/instance: buildbuddy
+          matchLabelKeys:
+            - pod-template-hash
+          topologyKey: kubernetes.io/hostname
+
 extraVolumes:
   # Per-pod bounded emptyDir instead of a hostPath (/mnt/buildbuddy/cache). Each executor pod
   # instance creates its own <uuid> directory under /cache and never reclaims prior pods' UUID
