@@ -23,6 +23,7 @@
 - [ ] 4.2 swift-format and ktlint as Bazel targets and no-mistakes gates.
 - [ ] 4.3 Scheduled fuzzing and nightly real-installation sign-in.
 - [ ] 4.4 Dependency pinning, licence notices and Dependabot coverage.
+- [ ] 4.5 Source layout check as a Bazel test in the PR gate: file length limit, and no test code in shipped targets. Prove it fails on an oversized file and on an embedded test.
 
 ## 5. Release
 - [ ] 5.1 App records for `com.serviceradar.mobile` created in both stores.

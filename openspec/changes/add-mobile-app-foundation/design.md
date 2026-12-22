@@ -98,6 +98,13 @@ new inputs.
 UI tests run against a stub server that serves `contracts/mobile/`. One nightly
 flow signs in to a disposable real installation.
 
+Tests live beside the code in their own `Tests/` (Swift) or `src/test/`
+(Kotlin) directories and their own Bazel targets. No test, preview fixture or
+test double sits in a file that ships. Source and test files are kept near 500
+lines; when a file approaches that, split it by responsibility. A Bazel test
+enforces a hard limit of 600 lines and the separation, so the rule does not
+depend on reviewers.
+
 ### D8. CI and release
 
 Linux-capable targets run on BuildBuddy. Apple targets run on GitHub-hosted

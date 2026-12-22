@@ -1,5 +1,5 @@
 ## 1. OAuth
-- [ ] 1.1 Move `Mcp.OAuth` to `OAuth` with a client registry; MCP tests pass unmodified.
+- [ ] 1.1 Move `Mcp.OAuth` to `OAuth` with a client registry; MCP tests keep every assertion; only their module aliases change.
 - [ ] 1.2 Register `serviceradar-mobile`: private-use redirect, `mobile` scope, consent always shown, independent of the MCP flag.
 - [ ] 1.3 Migration: installation ID, device name and last-used on grants; uniqueness per installation.
 - [ ] 1.4 Grant ID claim and revoked-grant rejection on every bearer pipeline and on websocket upgrades.

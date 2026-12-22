@@ -79,7 +79,7 @@ are stale, and both apps decode the same files. All values are invented.
 
 ## Risks / Trade-offs
 
-- Renaming OAuth modules touches shipped MCP code. The MCP tests stay unchanged
+- Renaming OAuth modules touches shipped MCP code. The MCP tests keep every assertion (only module aliases change)
   and must pass.
 - An instance behind an authenticating gateway (`passive_proxy`) lets the
   browser through but blocks API calls. Discovery reports this mode and the app

@@ -6,7 +6,7 @@
 
 ## 2. Move
 - [ ] 2.1 Survey core library, tests on Linux; relocate the Arrow package and its regression tests.
-- [ ] 2.2 iOS capture and Sidekick modules; split oversized views.
+- [ ] 2.2 iOS capture and Sidekick modules; split the eight app files over 500 lines (`SignalMapView`, `ContentView`, `HomeShellView`, `SidekickClient`, `SidekickRelay`, `CompositeSurveyView`, `RealWiFiScanner`, `SettingsView`) by responsibility.
 - [ ] 2.3 App session for uploads; delete password storage and the password grant.
 - [ ] 2.4 Remove hard-coded device values and unused radio scanning with its permissions.
 - [ ] 2.5 Restyle to the app's design system; show the entry only on supported devices.

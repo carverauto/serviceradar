@@ -38,3 +38,15 @@ Promotion beyond internal testing MUST be a manual action.
 #### Scenario: Pull request from a fork
 - **WHEN** a fork's pull request runs CI
 - **THEN** no signing credential is available to it
+
+### Requirement: Small source files and separate test files
+Hand-written source and test files of the apps SHALL stay near 500 lines, and CI MUST fail a pull request that adds a hand-written file longer than 600 lines or grows one past that length.
+Tests, test doubles and test fixtures MUST live in test-only files and targets, never in a file that ships in an app. Generated files are exempt from the length limit.
+
+#### Scenario: Oversized file
+- **WHEN** a pull request adds a 700-line hand-written Swift or Kotlin file, source or test
+- **THEN** the layout check fails and names the file
+
+#### Scenario: Test code in a shipped file
+- **WHEN** a file in an app library target imports a test framework
+- **THEN** the layout check fails and names the file
