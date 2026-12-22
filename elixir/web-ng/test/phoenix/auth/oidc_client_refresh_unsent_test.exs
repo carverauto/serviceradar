@@ -38,6 +38,7 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClientRefreshUnsentTest do
       answer_posts([failure])
 
       assert OIDCClient.refresh_tokens("synthetic-refresh") == {:error, :token_request_not_sent}
+      answer_posts([failure])
       assert IdPSession.check(grant()) == :unanswered
     end
   end

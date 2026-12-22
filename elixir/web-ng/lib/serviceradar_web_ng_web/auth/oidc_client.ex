@@ -52,9 +52,6 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClient do
     :invalid_metadata
   ]
 
-  # Refused by `Palisade.OutboundFetch` while resolving and checking the target.
-  @unsent_post_errors [:disallowed_scheme, :disallowed_host, :disallowed_port, :invalid_url, :dns_resolution_failed]
-
   # Connection failures, which happen before anything is written.
   @unsent_transport_errors [:econnrefused, :nxdomain, :ehostunreach, :enetunreach]
 
@@ -296,7 +293,7 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClient do
     end
   end
 
-  defp unsent?({:error, reason}) when reason in @unsent_post_errors, do: true
+  defp unsent?({:error, reason}) when reason in @endpoint_policy_errors, do: true
   defp unsent?({:error, %Req.TransportError{reason: reason}}) when reason in @unsent_transport_errors, do: true
   defp unsent?(_result), do: false
 
