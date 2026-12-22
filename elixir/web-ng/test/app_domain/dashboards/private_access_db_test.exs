@@ -19,7 +19,7 @@ defmodule ServiceRadarWebNG.Dashboards.PrivateAccessDbTest do
   @query "devices.view"
 
   setup do
-    owner = scope!(["analytics.view", @query, "analytics.dashboards.create", @share])
+    owner = scope!(["analytics.view", @query, "analytics.dashboards.create", @share, "identity.user_groups.view"])
     {:ok, group} = UserGroup.create_group(%{name: "private-access-#{unique()}"}, actor: system_actor())
 
     %{owner: owner, group: group}
