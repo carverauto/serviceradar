@@ -219,6 +219,24 @@
       }
     },
     {
+      "id": "dashboards.map",
+      "title": "See the map of a package dashboard and its rows",
+      "requirement": "mobile-observability: Package dashboards stay reachable",
+      "scenarios": [],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/MapTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/MapTest.kt"
+        ]
+      }
+    },
+    {
       "id": "fieldsurvey",
       "title": "Capture, review, import and upload surveys",
       "requirement": "mobile-field-survey: FieldSurvey is part of the iOS app",
