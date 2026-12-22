@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
 	<key>application-identifier</key>
-	<string>com.serviceradar.mobile</string>
+	<string>SIMULATOR0.com.serviceradar.mobile</string>
 </dict>
 </plist>
