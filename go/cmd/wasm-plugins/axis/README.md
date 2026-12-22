@@ -2,7 +2,7 @@
 
 ServiceRadar TinyGo/WASM plugin for AXIS cameras running AXIS OS 10, 11, 12 or legacy firmware.
 
-## Current Scope (v0.2.0)
+## Current Scope (v0.2.1)
 - [Fleet polling and streaming inventory](#config) with batched VAPIX requests
 - VAPIX prefers SHA-256 Digest over MD5 Digest (including batched 401 challenge/response retries per page). It accepts challenges that offer `qop="auth"` or omit `qop`, skips challenges that offer only `auth-int`, and falls back to Basic if no supported Digest challenge remains.
 - Basic device identity polling via JSON-RPC `POST /axis-cgi/basicdeviceinfo.cgi` (`getAllProperties` with `getAllUnrestrictedProperties` fallback), enriched with `param.cgi` (`MACAddress`, `Soc`, `Architecture`) and legacy `GET` fallback

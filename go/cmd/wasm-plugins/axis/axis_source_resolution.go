@@ -60,78 +60,11 @@ func handleAxisSourceResolution(raw []byte) bool {
 }
 
 func resolveAxisCameraSource(ctx context.Context, raw []byte, request sdk.CameraSourceResolutionRequest) (string, *axisSourceFailure) {
-	cfg, batch, err := decodeTargets(raw)
-	if err != nil {
-		return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration is not readable"}
-	}
-	if len(batch.Targets) == 0 {
-		layout := inspectPluginInputsLayout(raw)
-		if layout.isEnvelope {
-			return resolveAxisSourceFromPaginatedFleet(ctx, cfg, layout, request)
-		}
-		return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
-	}
-
-	ctx, cfg, failure := selectAxisTarget(ctx, cfg, batch, request.VendorCameraID)
+	ctx, cfg, failure := selectAxisTarget(ctx, raw, request.VendorCameraID)
 	if failure != nil {
 		return "", failure
 	}
 	return resolveAxisSourceFromTarget(ctx, cfg, request.VendorProfileID)
-}
-
-// resolveAxisSourceFromPaginatedFleet scans get_target_page pages without
-// loading an entire fleet manifest into Wasm memory at once, matching
-// vendor_camera_id by direct identifier lookup on each page first and only
-// collecting MAC-less candidates if no direct match is found.
-func resolveAxisSourceFromPaginatedFleet(
-	ctx context.Context,
-	baseCfg Config,
-	layout parsedInputLayout,
-	request sdk.CameraSourceResolutionRequest,
-) (string, *axisSourceFailure) {
-	notFound := &axisSourceFailure{sdk.CameraSourceFailureNotFound, "no camera in this assignment matches the requested camera id"}
-	vendorCameraID := strings.TrimSpace(request.VendorCameraID)
-	if vendorCameraID == "" {
-		return "", notFound
-	}
-
-	pager := newHostTargetPager(layout, clampTargetPageSize(baseCfg.BatchSize))
-	var maclessCandidates []axisTarget
-	var sawAnyTarget bool
-
-	for {
-		page, ok, err := pager.Next()
-		if err != nil {
-			return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin target pages are not readable"}
-		}
-		if !ok {
-			break
-		}
-		if len(page.Targets) == 0 {
-			continue
-		}
-		sawAnyTarget = true
-		pageBatch := newAxisTargetBatch(page.Targets)
-		if target, found := pageBatch.lookup(vendorCameraID); found {
-			targetCfg := baseCfg
-			targetCfg.Host = target.Host
-			return resolveAxisSourceFromTarget(ctx, targetCfg, request.VendorProfileID)
-		}
-		for _, target := range page.Targets {
-			if target.MAC == "" {
-				maclessCandidates = append(maclessCandidates, target)
-			}
-		}
-		runtime.GC()
-	}
-
-	if !sawAnyTarget {
-		return "", &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
-	}
-	if len(maclessCandidates) == 0 {
-		return "", notFound
-	}
-	return resolveAxisSourceFromFleet(ctx, baseCfg, newAxisTargetBatch(maclessCandidates), request)
 }
 
 func resolveAxisSourceFromTarget(ctx context.Context, cfg Config, profileID string) (string, *axisSourceFailure) {
@@ -143,19 +76,78 @@ func resolveAxisSourceFromTarget(ctx context.Context, cfg Config, profileID stri
 }
 
 // selectAxisTarget returns the context and config to contact the camera a
-// vendor camera id names. A fleet envelope is always matched by identity, even
-// with one target, because inventory may not yet have marked a removed camera
-// missing; a standalone host is the camera itself.
-func selectAxisTarget(
-	ctx context.Context,
-	cfg Config,
-	batch axisTargetBatch,
-	vendorCameraID string,
-) (context.Context, Config, *axisSourceFailure) {
+// vendor camera id names. A fleet envelope, inline or paged, is always matched
+// by identity, even with one target, because inventory may not yet have marked
+// a removed camera missing; a standalone host is the camera itself.
+func selectAxisTarget(ctx context.Context, raw []byte, vendorCameraID string) (context.Context, Config, *axisSourceFailure) {
+	cfg, batch, err := decodeTargets(raw)
+	if err != nil {
+		return ctx, cfg, &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration is not readable"}
+	}
+	if len(batch.Targets) == 0 {
+		if layout := inspectPluginInputsLayout(raw); layout.isEnvelope {
+			return locatePagedAxisTarget(ctx, cfg, layout, vendorCameraID)
+		}
+		return ctx, cfg, &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
+	}
 	if !batch.fleet {
 		return ctx, cfg, nil
 	}
 	return locateAxisFleetTarget(ctx, cfg, batch, vendorCameraID)
+}
+
+// locatePagedAxisTarget scans get_target_page pages without loading an entire
+// fleet manifest into Wasm memory at once, matching the vendor camera id by
+// direct identifier lookup on each page first and only probing MAC-less
+// candidates if no direct match is found.
+func locatePagedAxisTarget(
+	ctx context.Context,
+	baseCfg Config,
+	layout parsedInputLayout,
+	vendorCameraID string,
+) (context.Context, Config, *axisSourceFailure) {
+	notFound := &axisSourceFailure{sdk.CameraSourceFailureNotFound, "no camera in this assignment matches the requested camera id"}
+	vendorCameraID = strings.TrimSpace(vendorCameraID)
+	if vendorCameraID == "" {
+		return ctx, baseCfg, notFound
+	}
+
+	pager := newHostTargetPager(layout, clampTargetPageSize(baseCfg.BatchSize))
+	var maclessCandidates []axisTarget
+	var sawAnyTarget bool
+
+	for {
+		page, ok, err := pager.Next()
+		if err != nil {
+			return ctx, baseCfg, &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin target pages are not readable"}
+		}
+		if !ok {
+			break
+		}
+		if len(page.Targets) == 0 {
+			continue
+		}
+		sawAnyTarget = true
+		if target, found := newAxisTargetBatch(page.Targets).lookup(vendorCameraID); found {
+			targetCfg := baseCfg
+			targetCfg.Host = target.Host
+			return ctx, targetCfg, nil
+		}
+		for _, target := range page.Targets {
+			if target.MAC == "" {
+				maclessCandidates = append(maclessCandidates, target)
+			}
+		}
+		runtime.GC()
+	}
+
+	if !sawAnyTarget {
+		return ctx, baseCfg, &axisSourceFailure{sdk.CameraSourceFailureConnectFailed, "the plugin configuration has no usable camera address"}
+	}
+	if len(maclessCandidates) == 0 {
+		return ctx, baseCfg, notFound
+	}
+	return locateAxisFleetTarget(ctx, baseCfg, newAxisTargetBatch(maclessCandidates), vendorCameraID)
 }
 
 // locateAxisFleetTarget finds the camera a vendor camera id names inside a

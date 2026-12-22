@@ -121,14 +121,21 @@ defmodule ServiceRadar.Camera.EdgeSnapshotDbTest do
   end
 
   test "the answer to a superseded request changes nothing", %{source: source} do
-    stale = request!(source)
+    assert {:none, "pending"} = poster(source, @now)
+    assert_receive {:dispatched, _, _, _, stale_opts}
     poster(source, DateTime.shift(@now, minute: 1))
     assert_receive {:dispatched, _, _, _, _}
 
-    deliver!(stale, true, %{"image_base64" => Base.encode64(@jpeg)})
+    source
+    |> command_for(stale_opts)
+    |> deliver!(true, %{"image_base64" => Base.encode64(@jpeg)})
+
     assert {:none, "pending"} = poster(source, DateTime.shift(@now, second: 61))
 
-    deliver!(stale, false, %{"failure_class" => "authentication_failed"})
+    source
+    |> command_for(stale_opts)
+    |> deliver!(false, %{"failure_class" => "authentication_failed"})
+
     assert {:none, "pending"} = poster(source, DateTime.shift(@now, second: 62))
     refute_received {:dispatched, _, _, _, _}
   end

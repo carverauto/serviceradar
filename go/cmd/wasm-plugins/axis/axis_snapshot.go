@@ -107,11 +107,7 @@ func handleAxisSnapshot(raw []byte) bool {
 }
 
 func fetchAxisSnapshot(ctx context.Context, raw []byte, cameraID string) ([]byte, string) {
-	cfg, batch, err := decodeTargets(raw)
-	if err != nil || len(batch.Targets) == 0 {
-		return nil, sdk.CameraSourceFailureConnectFailed
-	}
-	ctx, cfg, failure := selectAxisTarget(ctx, cfg, batch, cameraID)
+	ctx, cfg, failure := selectAxisTarget(ctx, raw, cameraID)
 	if failure != nil {
 		return nil, failure.class
 	}

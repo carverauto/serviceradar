@@ -779,7 +779,7 @@ in time is tried again after the minute. Reasons a client may show include:
 | `camera_missing` | The vendor system no longer reports the camera. |
 | `agent_offline` | The camera's agent was not connected when it was last asked. |
 | `agent_upgrade_required` | The agent is too old to fetch a still. |
-| `snapshot_unsupported` | No plugin assignment can fetch one, or the plugin is too old (needs AXIS camera 0.1.7 or UniFi Protect camera 0.1.6). |
+| `snapshot_unsupported` | No plugin assignment can fetch one, or the plugin is too old (needs AXIS camera 0.2.1 or UniFi Protect camera 0.1.6). |
 | `api_key_required` | The UniFi Protect assignment signs in with a username and password. Give it an API key. |
 | `authentication_failed` | The camera or controller refused the credential. |
 
