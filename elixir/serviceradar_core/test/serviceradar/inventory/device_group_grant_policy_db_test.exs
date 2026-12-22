@@ -17,6 +17,7 @@ defmodule ServiceRadar.Inventory.DeviceGroupGrantPolicyDbTest do
   alias ServiceRadar.Identity.DeviceGroupGrant
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RoleProfile
+  alias ServiceRadar.Identity.RoleProfileSeeder
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Identity.UserGroup
   alias ServiceRadar.Identity.UserGroupMembership
@@ -228,6 +229,8 @@ defmodule ServiceRadar.Inventory.DeviceGroupGrantPolicyDbTest do
   end
 
   test "built-in profiles holding devices.update also hold devices.groups.assign", ctx do
+    assert :ok = RoleProfileSeeder.seed()
+
     profiles =
       RoleProfile
       |> Ash.Query.filter(system == true)

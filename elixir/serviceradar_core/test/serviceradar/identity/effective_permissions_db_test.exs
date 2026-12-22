@@ -86,6 +86,8 @@ defmodule ServiceRadar.Identity.EffectivePermissionsDbTest do
       User.update_role_profile(stale, %{role_profile_id: new_profile.id}, actor: actor)
 
     RBAC.invalidate_user_cache(user.id)
+    # Drain pending invalidation broadcasts before caching the new profile.
+    :sys.get_state(RBAC.Cache)
 
     assert RBAC.permissions_for_user(stale) == MapSet.new(["devices.view"])
     assert {:ok, %{permissions: cached}} = RBAC.Cache.get(user.id)
