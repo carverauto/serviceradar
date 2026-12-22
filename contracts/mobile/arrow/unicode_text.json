@@ -1,0 +1,14 @@
+{"columns":[
+{"name":"id","type":"Int64"},
+{"name":"label","type":"Utf8"}
+],
+"rows":[
+[0,"Zürich"],
+[1,"東京"],
+[2,"Ελλάδα"],
+[3,"מרכז"],
+[4,"𝄞 clef"],
+[5,"é"],
+[6,"a \"quoted\" \\ name"],
+[7,"two\nlines\tand a tab"]
+]}

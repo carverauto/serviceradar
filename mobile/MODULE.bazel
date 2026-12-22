@@ -63,6 +63,16 @@ mobile_sources = use_repo_rule("//quality:sources.bzl", "mobile_sources")
 
 mobile_sources(name = "mobile_sources")
 
+new_local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "new_local_repository")
+
+# Arrow files written by the server's encoder. They are outside this module, and their own
+# BUILD file belongs to the root module.
+new_local_repository(
+    name = "arrow_files",
+    build_file = "//third_party/arrow_files:BUILD.overlay",
+    path = "../contracts/mobile/arrow",
+)
+
 register_toolchains("//toolchains:kotlin")
 
 maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")

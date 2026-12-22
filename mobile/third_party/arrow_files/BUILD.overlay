@@ -1,0 +1,17 @@
+# Tests find the other files next to this one.
+exports_files(["BUILD.bazel"])
+
+filegroup(
+    name = "arrow_files",
+    srcs = glob([
+        "*.arrow",
+        "*.json",
+    ]),
+    visibility = ["//visibility:public"],
+)
+
+filegroup(
+    name = "arrow",
+    srcs = glob(["*.arrow"]),
+    visibility = ["//visibility:public"],
+)
