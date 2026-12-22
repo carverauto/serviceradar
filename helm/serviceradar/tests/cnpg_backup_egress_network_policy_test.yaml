@@ -1,0 +1,63 @@
+suite: CNPG backup egress is limited to the database pods and the object store
+templates:
+  - templates/cnpg-backup-egress-network-policy.yaml
+set:
+  networkPolicy.enabled: true
+  networkPolicy.calicoLogDenied.enabled: true
+  networkPolicy.calicoLogDenied.order: 1000
+  cnpg.backup.enabled: true
+  cnpg.backup.egressCIDRs: ["172.232.0.0/19", "2600:3c06::/32"]
+tests:
+  - it: allows only the instance pods to reach the listed ranges on 443
+    documentSelector:
+      path: metadata.name
+      value: serviceradar-cnpg-backup-egress
+    asserts:
+      - equal:
+          path: spec
+          value:
+            podSelector:
+              matchLabels:
+                cnpg.io/cluster: cnpg
+                cnpg.io/podRole: instance
+            policyTypes: [Egress]
+            egress:
+              - to:
+                  - ipBlock: {cidr: 172.232.0.0/19}
+                  - ipBlock: {cidr: "2600:3c06::/32"}
+                ports:
+                  - {protocol: TCP, port: 443}
+  - it: orders the Calico allow ahead of the final deny and splits address families
+    documentSelector:
+      path: metadata.name
+      value: serviceradar-cnpg-backup-egress-calico
+    asserts:
+      - equal:
+          path: spec
+          value:
+            order: 999
+            selector: "cnpg.io/cluster == 'cnpg' && cnpg.io/podRole == 'instance'"
+            types: [Egress]
+            egress:
+              - action: Allow
+                protocol: TCP
+                destination: {nets: [172.232.0.0/19], ports: [443]}
+              - action: Allow
+                protocol: TCP
+                destination: {nets: ["2600:3c06::/32"], ports: [443]}
+  - it: renders nothing without destination ranges
+    set:
+      cnpg.backup.egressCIDRs: []
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: renders nothing while backups are off
+    set:
+      cnpg.backup.enabled: false
+    asserts:
+      - hasDocuments: {count: 0}
+  - it: rejects a catch-all range
+    set:
+      cnpg.backup.egressCIDRs: ["0.0.0.0/0"]
+    asserts:
+      - failedTemplate:
+          errorPattern: catch-all CIDR

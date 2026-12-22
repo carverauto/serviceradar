@@ -1447,6 +1447,11 @@ cnpg:
     enabled: false
     retentionPolicy: "30d"
     target: prefer-standby
+    # Object-store ranges the CNPG instance pods may reach. Set these when
+    # networkPolicy.enabled is true; otherwise archiving is blocked. Catch-all
+    # ranges are rejected.
+    egressCIDRs: []
+    egressPort: 443
     barmanObjectStore:
       destinationPath: ""
       endpointURL: ""
