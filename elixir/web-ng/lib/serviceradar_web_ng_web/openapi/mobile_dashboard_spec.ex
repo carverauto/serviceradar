@@ -231,7 +231,8 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDashboardSpec do
       basemap:
         nullable(
           basemap,
-          "Raster tiles of 256 pixels, as addresses with {z}, {x} and {y}. Null: draw the map without tiles."
+          "Raster tiles of 256 pixels, as addresses with {z}, {x} and {y}. Both are always set, and the same " <>
+            "when there is no source for dark mode. Null: no source is configured, so draw the map without tiles."
         )
     })
   end

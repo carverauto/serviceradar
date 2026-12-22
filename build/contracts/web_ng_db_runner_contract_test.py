@@ -232,6 +232,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/live/settings/device_enrichment_rules_live_test.exs",
     "test/phoenix/live/settings/endpoint_inventory_live_test.exs",
     "test/phoenix/live/settings/integrations_live_test.exs",
+    "test/phoenix/live/settings/map_tiles_live_test.exs",
     "test/phoenix/live/settings/mobile_devices_live_test.exs",
     "test/phoenix/live/settings/mtr_profiles_live_test.exs",
     "test/phoenix/live/settings/netflow_live_test.exs",

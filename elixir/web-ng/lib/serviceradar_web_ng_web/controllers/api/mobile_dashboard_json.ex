@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardJSON do
 
   alias ServiceRadar.Dashboards.AuthoredDashboard
   alias ServiceRadar.Dashboards.DashboardInstance
+  alias ServiceRadar.Integrations.MapboxSettings
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Homepage
   alias ServiceRadarWebNGWeb.Api.MobilePackage
@@ -64,10 +65,11 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardJSON do
 
   @doc """
   A package dashboard from `MobilePackage.open/2`, without panel data. `path`
-  holds the visible folders down to the one it is filed in.
+  holds the visible folders down to the one it is filed in, and `settings` the
+  tile source of its maps.
   """
-  @spec package_definition(MobilePackage.t(), [map()], MapSet.t()) :: map()
-  def package_definition(%{instance: instance} = opened, path, favorites) do
+  @spec package_definition(MobilePackage.t(), [map()], MapSet.t(), MapboxSettings.t() | nil) :: map()
+  def package_definition(%{instance: instance} = opened, path, favorites, settings) do
     %{
       id: instance.route_slug,
       title: Items.package_title(instance),
@@ -78,10 +80,17 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardJSON do
       folder: definition_folder(%{folder_id: instance.folder_id, path: path}),
       variables: variables(opened.variables, MobilePackage.values(opened, %{})),
       panels: opened.panels |> Enum.map(& &1.panel) |> panels(),
-      # Null: the app draws its own outline map. No tile source can be configured yet.
-      basemap: nil
+      basemap: basemap(settings)
     }
   end
+
+  # The apps need an address for dark mode too.
+  defp basemap(%{tile_url_light: light, tile_url_dark: dark, tile_attribution: attribution}) when is_binary(light) do
+    %{light_url: light, dark_url: dark || light, attribution: attribution}
+  end
+
+  # The apps draw their own outline map.
+  defp basemap(_settings), do: nil
 
   # The path ends with the folder itself unless the user may not list it.
   defp definition_folder(%{folder_id: id, path: path}) do

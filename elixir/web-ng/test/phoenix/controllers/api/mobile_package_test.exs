@@ -3,12 +3,14 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePackageTest do
 
   alias ServiceRadar.Dashboards.Manifest
   alias ServiceRadar.Identity.User
+  alias ServiceRadar.Integrations.MapboxSettings
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Dashboards.FrameCache
   alias ServiceRadarWebNGWeb.Api.MobileDashboardJSON
   alias ServiceRadarWebNGWeb.Api.MobilePackage
   alias ServiceRadarWebNGWeb.Api.MobilePanelJSON
   alias ServiceRadarWebNGWeb.MobilePackageContract
+  alias ServiceRadarWebNGWeb.OpenAPI.MobileSpec
 
   @moduletag :db_free
 
@@ -72,7 +74,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePackageTest do
     where = %{"region" => "$region", "status" => "$status"}
     opened = open([map([Map.put(@layer, "where", where)])], variables: variables)
 
-    definition = MobileDashboardJSON.package_definition(opened, [], MapSet.new())
+    definition = MobileDashboardJSON.package_definition(opened, [], MapSet.new(), nil)
     assert Map.new(definition.variables, &{&1.name, &1.default}) == %{"region" => "", "status" => "up"}
 
     assert layer_query(opened, %{}, nil) == ~s(in:wifi_sites status:"up")
@@ -95,7 +97,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePackageTest do
         settings: %{"retired" => false}
       )
 
-    definition = MobileDashboardJSON.package_definition(opened, [], MapSet.new())
+    definition = MobileDashboardJSON.package_definition(opened, [], MapSet.new(), nil)
     assert Map.new(definition.variables, &{&1.name, &1.default}) == %{"online" => "false", "retired" => "false"}
     assert layer_query(opened, %{}, nil) == "in:wifi_sites online:false retired:false"
   end
@@ -174,6 +176,27 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePackageTest do
     assert other != map
   end
 
+  test "the definition has the tile source when one is set, whether or not the web uses Mapbox" do
+    source = %MapboxSettings{
+      enabled: false,
+      tile_url_light: "https://tiles.example.com/light/{z}/{x}/{y}.png",
+      tile_url_dark: "https://tiles.example.com/dark/{z}/{x}/{y}.png",
+      tile_attribution: "Example Maps"
+    }
+
+    light = source.tile_url_light
+
+    assert basemap(source) == %{
+             "light_url" => light,
+             "dark_url" => source.tile_url_dark,
+             "attribution" => "Example Maps"
+           }
+
+    assert %{"light_url" => ^light, "dark_url" => ^light} = basemap(%{source | tile_url_dark: nil})
+    assert basemap(%MapboxSettings{enabled: true, tile_attribution: "Example Maps"}) == nil
+    assert basemap(nil) == nil
+  end
+
   test "the contract's example is a package that the server accepts" do
     assert {:ok, _manifest} = Manifest.from_map(MobilePackageContract.manifest())
   end
@@ -199,6 +222,14 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePackageTest do
         settings: Keyword.get(opts, :settings, %{}),
         dashboard_package: package
     })
+  end
+
+  # As the apps get it, after a check against the documented schema.
+  defp basemap(settings) do
+    definition = [map([@layer])] |> open([]) |> MobileDashboardJSON.package_definition([], MapSet.new(), settings)
+    document = definition |> Jason.encode!() |> Jason.decode!()
+    assert {:ok, _} = OpenApiSpex.cast_value(document, MobileSpec.schemas()["MobilePackageDashboard"])
+    document["basemap"]
   end
 
   defp map(layers), do: %{"title" => "Map", "visual_type" => "map", "layers" => layers}

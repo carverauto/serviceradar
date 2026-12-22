@@ -771,6 +771,7 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/phoenix/live/settings/composite_checks_visual_capture_test.exs",
         "test/phoenix/live/settings/device_groups_live_test.exs",
         "test/phoenix/live/settings/integrations_live_test.exs",
+        "test/phoenix/live/settings/map_tiles_live_test.exs",
         "test/phoenix/live/settings/netflow_live_test.exs",
         "test/phoenix/live/settings/networks_live_criteria_test.exs",
         "test/phoenix/live/settings/networks_live_test.exs",

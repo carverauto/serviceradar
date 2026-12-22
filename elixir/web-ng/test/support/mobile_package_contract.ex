@@ -123,7 +123,7 @@ defmodule ServiceRadarWebNGWeb.MobilePackageContract do
     path = [%{id: "00000000-0000-4000-8000-0000000000f1", name: "SITE01"}]
     folder_id = List.last(path).id
     favorites = MapSet.new(package: "terminal-map")
-    MobileDashboardJSON.package_definition(MobilePackage.build(instance(folder_id)), path, favorites)
+    MobileDashboardJSON.package_definition(MobilePackage.build(instance(folder_id)), path, favorites, nil)
   end
 
   def document("panel_map.json") do

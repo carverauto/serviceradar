@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardController do
   alias Ash.Error.Forbidden
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Dashboards.Catalog
+  alias ServiceRadarWebNG.Dashboards.MapTileSource
   alias ServiceRadarWebNG.Dashboards.QueryTokens
   alias ServiceRadarWebNGWeb.Api.MobileDashboardJSON
   alias ServiceRadarWebNGWeb.Api.MobileErrors
@@ -102,7 +103,8 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardController do
     respond(conn, fn ->
       with {:ok, %{instance: %{folder_id: folder_id}} = opened} <- MobilePackage.open(scope, slug) do
         path = scope |> Catalog.paths([folder_id]) |> Map.get(folder_id, [])
-        {:ok, MobileDashboardJSON.package_definition(opened, path, Items.favorite_keys(scope))}
+        favorites = Items.favorite_keys(scope)
+        {:ok, MobileDashboardJSON.package_definition(opened, path, favorites, MapTileSource.read())}
       end
     end)
   end

@@ -6,8 +6,10 @@ defmodule ServiceRadarWebNGWeb.MobilePackageDashboardsDbTest do
   import ServiceRadarWebNGWeb.MobileOAuthHelpers
 
   alias ServiceRadar.Dashboards.DashboardPackage
+  alias ServiceRadar.Integrations.MapboxSettings
   alias ServiceRadar.Repo
   alias ServiceRadarSRQL.Native
+  alias ServiceRadarWebNG.AccountsFixtures
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Dashboards.PackageFixtures
 
@@ -55,6 +57,20 @@ defmodule ServiceRadarWebNGWeb.MobilePackageDashboardsDbTest do
     answer = ctx.phone |> post_json("#{path}/panels/#{table}/data", body) |> json_response(200)
     assert %{"data" => %{"kind" => "table", "truncated" => false, "rows" => rows}} = answer
     assert Enum.sort(rows) == [["SITE01"], ["SITE02"], ["SITE03"]]
+  end
+
+  test "every viewer gets the tile source that an administrator set", ctx do
+    path = "#{@base}/package/#{instance!(ctx, visibility: :shared).route_slug}"
+    light = "https://tiles.example.com/{z}/{x}/{y}.png"
+    {:ok, settings} = MapboxSettings.get_settings(actor: system_actor())
+    source = %{tile_url_light: light, tile_attribution: "Example Maps"}
+    {:ok, _saved} = MapboxSettings.update_settings(settings, source, actor: system_actor())
+
+    # The helpdesk role may not read the settings themselves.
+    for token <- [ctx.phone, phone(AccountsFixtures.user_fixture(%{role: :helpdesk}))] do
+      assert %{"basemap" => basemap} = token |> get_json(path) |> json_response(200)
+      assert basemap == %{"light_url" => light, "dark_url" => light, "attribution" => "Example Maps"}
+    end
   end
 
   test "a query the viewer may not run is refused for that panel or layer alone", ctx do
