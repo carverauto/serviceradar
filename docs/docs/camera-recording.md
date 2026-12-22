@@ -753,6 +753,67 @@ max-age=300`. Playlist, init, and fragment endpoints forbid HTTP `Range` headers
 | `GET /api/cameras/:camera_source_id/timeline/blocks/:entry_id/fragments/:index?source=` | Serves verified fragment `0..4095` (`<= 4 MiB`) with `Content-Type: video/mp4` and `X-Recording-Copy`. |
 | `GET /api/cameras/:camera_source_id/timeline/thumbnails/:kind/:id.jpg` | Serves a bounded JPEG clip thumbnail (`<= 64 KiB`, `Content-Type: image/jpeg`, `Cache-Control: private, max-age=300`) for a playable non-quarantined `block` (`RecordingCatalogEntry`) scoped to `:camera_source_id` (`:id` accepts `<uuid>` or `<uuid>.jpg`). Returns `400 invalid_request` on invalid kind/UUID and `404 thumbnail_not_found` when absent, cross-camera, quarantined, or purged on terminal retention deletion. |
 
+#### Camera snapshots
+
+Use `GET /api/cameras/:camera_source_id/snapshot` to request a still without
+opening a live stream. You need `devices.cameras.view` and read access to the
+camera. Only viewers with `devices.cameras.recordings.view` can also receive
+playable recording thumbnails.
+
+For those viewers, ServiceRadar returns a recording thumbnail less than 5
+minutes old immediately. Otherwise it returns the newest image the viewer can
+access from the recording thumbnails and the cached edge still. Images older
+than 24 hours are excluded. If the selected image is at least 5 minutes old or
+no image is available, ServiceRadar requests a still from the agent in the
+background, subject to the limits below. The response never waits for it.
+
+A `200` response contains a JPEG with `Cache-Control: private, no-store`.
+`X-Camera-Image-Source` identifies how to interpret `X-Camera-Captured-At`:
+
+- `recording` uses the start of the recording block on the timeline.
+- `cache` uses the time core processed the agent result. The camera clock is
+  not used.
+
+Errors return JSON. An unknown camera returns `404`, while a removed camera
+returns `409 camera_retired`. For a known camera with no eligible image, look
+for `404` with `error` set to `snapshot_not_available`. The body includes
+`availability_status` and a `reason`. Follow `Retry-After` before polling again
+(5 seconds for `pending`, 60 seconds for other reasons). Each poll counts
+toward the [snapshot request budget](./api-reference.md#rate-limits).
+
+A live relay alone cannot supply a still. An unrecorded camera needs a plugin
+that can retrieve one.
+
+Replicas share one cached still per camera in CNPG. An hourly job removes
+expired images. No Helm setting is required.
+
+Upgrade core before web-ng and the agents. Older core workers can store image
+data in operator-readable command results. Updated core strips the image before
+storing or broadcasting the result. Plugins report failures by class and omit
+addresses, credentials and vendor error text from their responses.
+
+Upgrade the camera plugins before requesting stills. An older plugin may
+run inventory, including a controller
+sign-in, on the first request. The agent remembers unsupported plugin content
+until it restarts or the plugin changes.
+
+The agent runs the plugin assignment that discovered the camera, with that
+assignment's stored credential, and the plugin reads one image of at most 256
+KiB from the UniFi Protect snapshot API or VAPIX `jpg/image.cgi`. A camera is
+asked at most once a minute, and at most once every 5 minutes after it answers
+or fails, however many viewers there are. An agent too busy to ask the camera
+in time is tried again after the minute. Reasons a client may show include:
+
+| Reason | Meaning |
+| --- | --- |
+| `pending` | The camera is being asked. Ask again shortly. |
+| `camera_missing` | The vendor system no longer reports the camera. |
+| `agent_offline` | The camera's agent was not connected when it was last asked. |
+| `agent_upgrade_required` | The agent is too old to fetch a still. |
+| `snapshot_unsupported` | No plugin assignment can fetch one, or the plugin is too old (needs AXIS camera 0.2.1 or UniFi Protect camera 0.1.6). |
+| `api_key_required` | The UniFi Protect assignment signs in with a username and password. Give it an API key. |
+| `authentication_failed` | The camera or controller refused the credential. |
+
 #### Source modes, SHA-256 verification, and `X-Recording-Copy`
 
 - **`source=auto` (default):** Attempts a `present` local NVR copy first (`2 s`

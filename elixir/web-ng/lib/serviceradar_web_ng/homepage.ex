@@ -30,6 +30,7 @@ defmodule ServiceRadarWebNG.Homepage do
     exports: :all
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Dashboards.Checks.FolderGrant
   alias ServiceRadar.Identity.AuthorizationSettings
   alias ServiceRadar.Identity.Homepage
   alias ServiceRadar.Identity.User
@@ -225,9 +226,10 @@ defmodule ServiceRadarWebNG.Homepage do
   @doc """
   True when a dashboard homepage set for an audience (a group, or everyone
   when `group_id` is nil) is not visible to that whole audience: the
-  dashboard is not public and, for a group, lacks a group grant or is a
-  private authored dashboard. Packages retain the group grant check (D4).
-  Members who cannot open it fall through at sign-in, so this only warns.
+  dashboard is not public and, for a group, granted to it neither directly
+  nor through a folder grant it inherits (D4). A direct grant on a private
+  dashboard or instance confers nothing, so that is a gap. Members who cannot open
+  it fall through at sign-in, so this only warns.
   """
   @spec audience_gap?(term(), Homepage.t() | nil, String.t() | nil) :: boolean()
   def audience_gap?(scope, homepage, group_id) do
@@ -238,19 +240,26 @@ defmodule ServiceRadarWebNG.Homepage do
       {:ok, {_type, _target}} when is_nil(group_id) ->
         true
 
-      {:ok, {:authored, %{visibility: :private}}} ->
+      {:ok, {_type, %{visibility: :private}}} ->
         true
 
       {:ok, {:authored, dashboard}} ->
-        not granted_to_group?(fn -> Dashboards.list_authored_access_grants(scope, dashboard.id) end, group_id)
+        not (folder_granted_to_group?(dashboard, group_id) or
+               granted_to_group?(fn -> Dashboards.list_authored_access_grants(scope, dashboard.id) end, group_id))
 
       {:ok, {:package, instance}} ->
-        not granted_to_group?(fn -> Dashboards.list_instance_access_grants(scope, instance.id) end, group_id)
+        not (folder_granted_to_group?(instance, group_id) or
+               granted_to_group?(fn -> Dashboards.list_instance_access_grants(scope, instance.id) end, group_id))
 
       :error ->
         false
     end
   end
+
+  defp folder_granted_to_group?(%{visibility: :shared, folder_id: folder_id}, group_id) when not is_nil(folder_id),
+    do: FolderGrant.group_granted?(group_id, folder_id)
+
+  defp folder_granted_to_group?(_target, _group_id), do: false
 
   defp granted_to_group?(list_grants, group_id) do
     list_grants.() |> List.wrap() |> Enum.any?(&(Map.get(&1, :subject_group_id) == group_id))

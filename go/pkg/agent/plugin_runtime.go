@@ -166,6 +166,9 @@ type PluginManager struct {
 	// scheduled runs (see plugin_runtime_overrides.go).
 	runOverrides *runOverrideStore
 
+	// cameraSnapshots bounds on-demand camera stills (see camera_snapshot.go).
+	cameraSnapshots *cameraSnapshotGate
+
 	stateMu  sync.Mutex
 	states   map[string]*assignmentState
 	stateNow func() time.Time

@@ -82,6 +82,9 @@ func (item pluginInputItem) toTarget() axisTarget {
 type axisTargetBatch struct {
 	Targets []axisTarget
 	byID    map[string]int
+	// fleet is set for a plugin-inputs envelope, whatever its size; only a
+	// standalone single-host configuration carries no target list.
+	fleet bool
 }
 
 func newAxisTargetBatch(targets []axisTarget) axisTargetBatch {
@@ -187,8 +190,9 @@ func decodeTargets(raw []byte) (Config, axisTargetBatch, error) {
 	cfg := defaultConfig()
 	var targets []axisTarget
 	var err error
+	fleet := looksLikePluginInputs(raw)
 	if len(strings.TrimSpace(string(raw))) > 0 {
-		if looksLikePluginInputs(raw) {
+		if fleet {
 			targets, err = applyPluginInputs(raw, &cfg)
 		} else {
 			err = json.Unmarshal(raw, &cfg)
@@ -205,7 +209,9 @@ func decodeTargets(raw []byte) (Config, axisTargetBatch, error) {
 	} else if cfg.Host != "" {
 		targets = []axisTarget{{Host: cfg.Host}}
 	}
-	return cfg, newAxisTargetBatch(targets), nil
+	batch := newAxisTargetBatch(targets)
+	batch.fleet = fleet
+	return cfg, batch, nil
 }
 
 // applyPluginInputs merges the envelope template over the defaulted config and

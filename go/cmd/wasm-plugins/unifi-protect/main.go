@@ -13,7 +13,7 @@ import (
 //export run_check
 func run_check() {
 	raw, rawErr := loadRawConfigBytes()
-	if handleProtectSourceResolution(raw) {
+	if handleProtectSourceResolution(raw) || handleProtectSnapshot(raw) {
 		return
 	}
 

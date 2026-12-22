@@ -21,12 +21,12 @@ stay near 500 lines; split a module before it grows past that.
 - [ ] 2.4 Tests: scoped viewer sees only granted cameras on every surface; fleet-wide viewers unchanged; revocation applies on the next request.
 
 ## 3. Dashboard catalog (phase 3)
-- [ ] 3.1 `Dashboards.Folder` and `Dashboards.FolderAccessGrant` resources and migration; `folder_id` on `AuthoredDashboard` and `DashboardInstance`.
-- [ ] 3.2 Effective access to shared dashboards = own grants plus ancestor folder grants (recursive CTE); private dashboards stay owner/bypass only in listings, templates, search and export; reuse the instance access model from `add-dashboard-package-access-control`.
-- [ ] 3.3 Folder variables inherited by descendants; template flag; template resolution at a folder; preview before save.
-- [ ] 3.4 Hub: one level per request, breadcrumbs, move/reorder, paged search with folder paths.
-- [ ] 3.5 Folder subtree export/import (create-only, idempotent).
-- [ ] 3.6 Tests: inheritance, private dashboards not exposed by folder grants, revocation, variable precedence, template rendering, idempotent import.
+- [x] 3.1 `Dashboards.Folder` and `Dashboards.FolderAccessGrant` resources and migration; `folder_id` on `AuthoredDashboard` and `DashboardInstance`.
+- [x] 3.2 Effective access to shared dashboards = own grants plus ancestor folder grants (recursive CTE); private dashboards stay owner/bypass only in listings, templates, search and export; reuse the instance access model from `add-dashboard-package-access-control`.
+- [x] 3.3 Folder variables inherited by descendants; template flag; template resolution at a folder; preview before save.
+- [x] 3.4 Hub: one level per request, breadcrumbs, move/reorder, paged search with folder paths.
+- [x] 3.5 Folder subtree export/import (create-only, idempotent).
+- [x] 3.6 Tests: inheritance, private dashboards not exposed by folder grants, revocation, variable precedence, template rendering, idempotent import.
 
 ## 4. Camera walls (phase 4)
 - [ ] 4.1 `camera_grid` panel type in `DashboardPanel` and the definition format (query must be `in:cameras`; page sizes; pins; tour; offline handling); definition validation.
@@ -41,7 +41,9 @@ stay near 500 lines; split a module before it grows past that.
 - [ ] 5.2 `RelaySessionManager.request_open` enforces it and returns `live_budget_exhausted`; host exposes the budget.
 - [ ] 5.3 Client: IntersectionObserver admission, promote/demote, profile choice by tile size; replace the client constants in `dashboard_camera.js`.
 - [ ] 5.4 Snapshot endpoint: relay keyframe, then recording thumbnail, then cache.
+  - Built except the relay keyframe source, which stays in scope: a camera that is neither recorded nor able to return a still has no image without it. The keyframe is H.264, and the media worker that makes recording thumbnails takes only recorded blocks, so it needs a request path for one keyframe. A recording thumbnail also needs `devices.cameras.recordings.view`. Tick when that source is built and the database tests have passed in CI.
 - [ ] 5.5 Edge snapshot through the agent (UniFi Protect snapshot API, VAPIX `jpg/image.cgi`), rate-limited and cached per camera.
+  - Built. Tick when the database tests have passed in CI and a still has been fetched from a real UniFi Protect and AXIS camera.
 - [ ] 5.6 Tests and a load check: a 64-tile page with a budget of 16 opens at most 16 sessions (checked on the server).
 
 ## 6. Dashboard SDK (phase 6; `serviceradar-sdk-dashboard` and `js/cli`)

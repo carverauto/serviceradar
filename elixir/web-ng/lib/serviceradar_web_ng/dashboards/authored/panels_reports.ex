@@ -66,12 +66,10 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.PanelsReports do
       @spec update_panel(term(), DashboardPanel.t(), map()) ::
               {:ok, DashboardPanel.t()} | {:error, term()}
       def update_panel(scope, %DashboardPanel{} = panel, attrs) when is_map(attrs) do
-        attrs =
-          panel
-          |> existing_panel_attrs()
-          |> Map.merge(panel_attrs(attrs))
+        changes = panel_attrs(attrs)
+        attrs = panel |> existing_panel_attrs() |> Map.merge(changes)
 
-        with {:ok, attrs} <- validate_panel_attrs(scope, attrs) do
+        with {:ok, attrs} <- validate_panel_attrs(scope, attrs, changes) do
           panel
           |> Ash.Changeset.for_update(:update, Map.delete(attrs, :dashboard_id))
           |> update(scope)

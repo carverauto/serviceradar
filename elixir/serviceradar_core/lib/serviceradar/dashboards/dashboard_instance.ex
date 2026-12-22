@@ -12,6 +12,7 @@ defmodule ServiceRadar.Dashboards.DashboardInstance do
   alias ServiceRadar.Dashboards.Changes.RequireGroupAccessBoundary
   alias ServiceRadar.Dashboards.Checks.ActorCanAccessDashboardInstance
   alias ServiceRadar.Dashboards.Checks.ActorCanEditDashboardInstance
+  alias ServiceRadar.Dashboards.Checks.ActorCanEditFolderTarget
   alias ServiceRadar.Dashboards.Preparations.PolicyEditorAudience
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
@@ -21,6 +22,7 @@ defmodule ServiceRadar.Dashboards.DashboardInstance do
   @disable_check {ActorHasPermission, permission: "dashboards.packages.disable"}
   @publish_check {ActorHasPermission, permission: "dashboards.packages.publish"}
   @rbac_manage_check {ActorHasPermission, permission: "settings.rbac.manage"}
+  @folder_target_check {ActorCanEditFolderTarget, field: :folder_id}
   @upsert_fields [
     :dashboard_package_id,
     :name,
@@ -41,7 +43,8 @@ defmodule ServiceRadar.Dashboards.DashboardInstance do
     :visibility,
     :owner_id,
     :settings,
-    :metadata
+    :metadata,
+    :folder_id
   ]
 
   postgres do
@@ -53,6 +56,7 @@ defmodule ServiceRadar.Dashboards.DashboardInstance do
     references do
       reference :dashboard_package, on_delete: :delete
       reference :owner, on_delete: :nilify
+      reference :folder, on_delete: :restrict
     end
   end
 
@@ -193,6 +197,7 @@ defmodule ServiceRadar.Dashboards.DashboardInstance do
     end
 
     policy action_type(:create) do
+      forbid_unless @folder_target_check
       authorize_if @publish_check
       authorize_if @enable_check
     end
@@ -208,6 +213,7 @@ defmodule ServiceRadar.Dashboards.DashboardInstance do
     end
 
     policy action(:update) do
+      forbid_unless @folder_target_check
       authorize_if @share_check
       authorize_if @enable_check
       authorize_if ActorCanEditDashboardInstance
@@ -264,6 +270,11 @@ defmodule ServiceRadar.Dashboards.DashboardInstance do
       public? true
     end
 
+    attribute :folder_id, :uuid do
+      public? true
+      description "Catalog folder; nil files the instance at the root."
+    end
+
     attribute :settings, :map do
       allow_nil? false
       public? true
@@ -291,6 +302,13 @@ defmodule ServiceRadar.Dashboards.DashboardInstance do
       public? true
       define_attribute? false
       source_attribute :owner_id
+    end
+
+    belongs_to :folder, ServiceRadar.Dashboards.Folder do
+      attribute_writable? true
+      public? true
+      define_attribute? false
+      source_attribute :folder_id
     end
 
     has_many :access_grants, ServiceRadar.Dashboards.DashboardInstanceAccessGrant do
