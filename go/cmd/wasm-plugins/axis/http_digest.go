@@ -107,6 +107,17 @@ func (c *axisHTTPClient) PostJSONContext(ctx context.Context, path string, body 
 }
 
 func (c *axisHTTPClient) DoContext(ctx context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+	return c.doContextBefore(ctx, req, nil)
+}
+
+// doContextBefore is DoContext with an optional cutoff: the challenge retry is
+// sent only while a whole millisecond is left before it, with no longer a
+// timeout than what is left.
+func (c *axisHTTPClient) doContextBefore(
+	ctx context.Context,
+	req sdk.HTTPRequest,
+	cutoff *axisFleetBudget,
+) (*sdk.HTTPResponse, error) {
 	if c == nil || c.base == nil {
 		return nil, fmt.Errorf("axis http client is not initialized")
 	}
@@ -141,11 +152,12 @@ func (c *axisHTTPClient) DoContext(ctx context.Context, req sdk.HTTPRequest) (*s
 		return resp, nil
 	}
 	retry := cloneRequestWithAuth(req, header)
-	if deadline, ok := ctx.Deadline(); ok {
-		left := int(time.Until(deadline).Milliseconds())
-		if left > 0 && (retry.TimeoutMS <= 0 || retry.TimeoutMS > left) {
-			retry.TimeoutMS = left
+	if cutoff != nil {
+		timeout, ok := cutoff.requestTimeout(time.Duration(retry.TimeoutMS)*time.Millisecond, 1)
+		if !ok {
+			return resp, nil
 		}
+		retry.TimeoutMS = int(timeout.Milliseconds())
 	}
 	return c.base.DoContext(ctx, retry)
 }

@@ -114,3 +114,36 @@ func TestProtectPTZDecidedByBootstrapRecordOfPublicAPICamera(t *testing.T) {
 		})
 	}
 }
+
+// The controller's featureFlags are read for PTZ detection only; the cameras in
+// the result do not carry them.
+func TestProtectPTZFeatureFlagsStayOutOfTheResult(t *testing.T) {
+	config, controller := protectInventoryFixture("bootstrap")
+	controller.routes["GET "+fakeBootstrapPath] = fakeProtectRoute{
+		status: http.StatusOK,
+		body:   `{"cameras":[{"id":"` + fakeIntegrationCamID + `","mac":"02:00:5E:00:53:01","name":"Yard","state":"CONNECTED","featureFlags":{"isPtz":true,"hasInventedFeature":true}}]}`,
+	}
+
+	var result struct {
+		Details string `json:"details"`
+	}
+	if err := json.Unmarshal(runProtectCheck(t, config, controller).ResultJSON, &result); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	var details struct {
+		Cameras           []map[string]json.RawMessage `json:"cameras"`
+		CameraDescriptors []CameraDescriptor           `json:"camera_descriptors"`
+	}
+	if err := json.Unmarshal([]byte(result.Details), &details); err != nil {
+		t.Fatalf("decode details: %v", err)
+	}
+	if len(details.Cameras) != 1 || len(details.CameraDescriptors) != 1 {
+		t.Fatalf("cameras = %d, descriptors = %d, want one of each", len(details.Cameras), len(details.CameraDescriptors))
+	}
+	if _, found := details.Cameras[0]["featureFlags"]; found {
+		t.Fatalf("camera in the result carries featureFlags: %s", details.Cameras[0]["featureFlags"])
+	}
+	if got := details.CameraDescriptors[0].PTZ; !reflect.DeepEqual(got, &CameraPTZ{Presets: true}) {
+		t.Fatalf("ptz = %+v, want presets from the flag", got)
+	}
+}

@@ -238,8 +238,9 @@ func (b *batchHTTPExecutor) execute(cameras []*fleetCameraState, specs []batchCa
 	return b.executeBefore(cameras, specs, nil)
 }
 
-// executeBefore is execute with an optional cutoff: the challenge retries are
-// sent only while time is left before it, each with its share of that time.
+// executeBefore is execute with an optional cutoff: no host call is made once
+// it has passed, and each one may use only what is left before it. Challenge
+// retries cut short by the cutoff leave their first answers.
 func (b *batchHTTPExecutor) executeBefore(
 	cameras []*fleetCameraState,
 	specs []batchCallSpec,
@@ -257,7 +258,7 @@ func (b *batchHTTPExecutor) executeBefore(
 		wireReqs[i] = b.toWireRequest(cameras[spec.camIdx].client, spec.req)
 	}
 
-	results, nextBuf, _, err := executeHTTPRequestBatch(wireReqs, b.concurrency, b.respBuf)
+	results, nextBuf, _, err := executeHTTPRequestBatch(wireReqs, b.concurrency, b.respBuf, cutoff)
 	b.respBuf = nextBuf
 	if err != nil {
 		if errors.Is(err, errHostABIUnsupported) {
@@ -288,19 +289,12 @@ func (b *batchHTTPExecutor) executeBefore(
 		retryWire = append(retryWire, b.toWireRequest(client, retryReq))
 	}
 
-	if len(retryWire) > 0 && cutoff != nil {
-		timeout, ok := cutoff.requestTimeout(time.Duration(b.timeoutMS)*time.Millisecond, b.requestRounds(len(retryWire)))
-		if !ok {
+	if len(retryWire) > 0 {
+		retryResults, nextBuf, _, retryErr := executeHTTPRequestBatch(retryWire, b.concurrency, b.respBuf, cutoff)
+		b.respBuf = nextBuf
+		if retryErr != nil && cutoff != nil {
 			return results, nil
 		}
-		for i := range retryWire {
-			retryWire[i].TimeoutMS = min(retryWire[i].TimeoutMS, int(timeout.Milliseconds()))
-		}
-	}
-
-	if len(retryWire) > 0 {
-		retryResults, nextBuf, _, retryErr := executeHTTPRequestBatch(retryWire, b.concurrency, b.respBuf)
-		b.respBuf = nextBuf
 		if retryErr != nil {
 			return nil, retryErr
 		}
@@ -1456,9 +1450,11 @@ func runMultiCameraSweep(
 			}
 			return sdk.Unknown("batch http error: " + sanitizeAxisSecretText(batchErr.Error(), baseCfg.Password, baseCfg.MQTTPassword)), nil
 		}
-		if !page.HasMore {
-			executor.collectPTZBatch(cameras)
+		ptzCutoff := executor.budget
+		if page.HasMore {
+			ptzCutoff = ptzCutoff.fraction(4)
 		}
+		executor.collectPTZBatch(cameras, ptzCutoff)
 
 		pageDescriptors := make([]CameraDescriptor, 0, len(cameras))
 		var pageStreams []StreamInfo

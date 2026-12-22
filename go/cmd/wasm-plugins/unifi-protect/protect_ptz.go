@@ -49,7 +49,7 @@ func protectCameraPTZ(camera ProtectCamera) *CameraPTZ {
 	if camera.bootstrap != nil {
 		camera = *camera.bootstrap
 	}
-	flag, ok := protectPTZFlag(camera.FeatureFlags)
+	flag, ok := protectPTZFlag(camera.featureFlags)
 	if !ok {
 		return nil
 	}

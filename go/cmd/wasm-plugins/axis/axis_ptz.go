@@ -31,24 +31,23 @@ func collectAxisPTZ(ctx context.Context, client *axisHTTPClient, cutoff axisFlee
 	if !ok || ctx.Err() != nil {
 		return nil
 	}
-	resp, err := client.DoContext(axisDeadlineContext{Context: ctx, deadline: cutoff.deadline}, sdk.HTTPRequest{
+	resp, err := client.doContextBefore(axisDeadlineContext{Context: ctx, deadline: cutoff.deadline}, sdk.HTTPRequest{
 		Method:    http.MethodGet,
 		URL:       client.base.URL(axisParamPTZPath),
 		TimeoutMS: int(timeout.Milliseconds()),
-	})
+	}, &cutoff)
 	if err != nil {
 		return nil
 	}
 	return axisPTZFromEndpoint(EndpointResult{Status: resp.Status, Body: string(resp.Body)})
 }
 
-// collectPTZBatch fills in the PTZ report of every identified camera of the
-// run's last page, after its streams and events and within the fleet budget.
-// Each request may use only its share of the time left across the rounds of
-// requests still queued. A camera that does not answer or is not reached, a
-// batch that fails or a spent budget leaves no report and the cameras
-// otherwise healthy.
-func (b *batchHTTPExecutor) collectPTZBatch(cameras []*fleetCameraState) {
+// collectPTZBatch fills in the PTZ report of every identified camera of a
+// page, after its streams and events and before cutoff. Each request may use
+// only its share of the time left across the rounds of requests still queued.
+// A camera that does not answer or is not reached, a batch that fails or a
+// spent cutoff leaves no report and the cameras otherwise healthy.
+func (b *batchHTTPExecutor) collectPTZBatch(cameras []*fleetCameraState, cutoff axisFleetBudget) {
 	specs := make([]batchCallSpec, 0, len(cameras))
 	for i, cam := range cameras {
 		if cam.client == nil || len(cam.deviceInfo) == 0 {
@@ -62,14 +61,14 @@ func (b *batchHTTPExecutor) collectPTZBatch(cameras []*fleetCameraState) {
 	if len(specs) == 0 {
 		return
 	}
-	timeout, ok := b.budget.requestTimeout(time.Duration(b.timeoutMS)*time.Millisecond, b.requestRounds(len(specs)))
+	timeout, ok := cutoff.requestTimeout(time.Duration(b.timeoutMS)*time.Millisecond, b.requestRounds(len(specs)))
 	if !ok {
 		return
 	}
 	for i := range specs {
 		specs[i].req.TimeoutMS = int(timeout.Milliseconds())
 	}
-	results, err := b.executeBefore(cameras, specs, &b.budget)
+	results, err := b.executeBefore(cameras, specs, &cutoff)
 	if err != nil {
 		return
 	}

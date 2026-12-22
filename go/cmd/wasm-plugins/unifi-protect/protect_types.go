@@ -115,7 +115,6 @@ var protectEventDial = func(rawURL string, headers map[string]string, insecureSk
 
 type ProtectCamera struct {
 	ID              string           `json:"id"`
-	FeatureFlags    json.RawMessage  `json:"featureFlags"`
 	MAC             string           `json:"mac"`
 	Host            string           `json:"host"`
 	ConnectionHost  string           `json:"connectionHost"`
@@ -129,7 +128,25 @@ type ProtectCamera struct {
 	IsConnected     bool             `json:"isConnected"`
 	Channels        []ProtectChannel `json:"channels"`
 
-	bootstrap *ProtectCamera
+	featureFlags json.RawMessage
+	bootstrap    *ProtectCamera
+}
+
+// UnmarshalJSON keeps the controller's featureFlags for PTZ detection without
+// passing them on in the result.
+func (c *ProtectCamera) UnmarshalJSON(data []byte) error {
+	type plain ProtectCamera
+	if err := json.Unmarshal(data, (*plain)(c)); err != nil {
+		return err
+	}
+	var flags struct {
+		FeatureFlags json.RawMessage `json:"featureFlags"`
+	}
+	if err := json.Unmarshal(data, &flags); err != nil {
+		return err
+	}
+	c.featureFlags = flags.FeatureFlags
+	return nil
 }
 
 type ProtectChannel struct {
