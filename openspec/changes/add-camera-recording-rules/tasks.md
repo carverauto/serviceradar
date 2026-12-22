@@ -10,10 +10,10 @@ and should follow it. The other tasks can start now.
 
 ## 1. Inputs
 
-- [ ] 1.1 Read a stream's picture size and bitrate in one place, including the keys UniFi Protect already reports, and use it in the estimates.
+- [x] 1.1 Read a stream's picture size and bitrate in one place, including the keys UniFi Protect already reports, and use it in the estimates.
 - [ ] 1.2 The AXIS plugin reports size and bitrate for each stream where the camera gives them.
-- [ ] 1.3 `cameras` in `SRQLInputResolver`, with `in:cameras` paged by camera ID. Test a selection of several pages with a camera added and one renamed between pages.
-- [ ] 1.4 Projections use each recorder's reported session limit instead of a fixed 16.
+- [x] 1.3 `cameras` in `SRQLInputResolver`, with `in:cameras` paged by camera ID. Test a selection of several pages with a camera added and one renamed between pages.
+- [x] 1.4 Projections use each recorder's reported session limit instead of a fixed 16.
 
 ## 2. Rules
 

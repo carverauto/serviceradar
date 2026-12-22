@@ -19,7 +19,11 @@ struct CursorPayload {
 /// The unique, indexed keys an entity declares for keyset paging, as
 /// `(entity, column)`. A query whose effective order is one of these columns
 /// alone pages by key position instead of by row offset.
-pub const KEYSET_KEYS: &[(&str, &str)] = &[("devices", "uid"), ("agents", "uid")];
+pub const KEYSET_KEYS: &[(&str, &str)] = &[
+    ("devices", "uid"),
+    ("agents", "uid"),
+    ("camera_sources", "id"),
+];
 
 /// Direction of a keyset walk; the wire form is `"asc"` or `"desc"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

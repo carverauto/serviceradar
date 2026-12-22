@@ -196,9 +196,10 @@ the 90-day cap. Hourly rollups serve the aggregates that have a stored column.
 - A `devices` or `agents` query sorted by `uid` alone (`sort:uid:asc` or
   `sort:uid:desc`; repeating the same `sort:uid` token changes nothing), and
   with no `stats:`, `rollup_stats:`, or `bucket:`, is paged by key instead of
-  by row offset. Each page after the first reads only the rows after the
-  previous page's last `uid`, so a deep page costs the same as the first, and
-  the cursor-offset cap does not apply. These cursors only go forward:
+  by row offset. The same holds for a `cameras` query sorted by `id` alone. Each
+  page after the first reads only the rows after the previous page's last key,
+  so a deep page costs the same as the first, and the cursor-offset cap does not
+  apply. These cursors only go forward:
   `prev_cursor` is null, and `direction: "prev"` is rejected. A cursor issued
   for one order is rejected by a query with a different order or entity. An
   offset cursor for the same query is still read at that offset; when that
@@ -964,7 +965,7 @@ default exclusion. Missing cameras stay listed with `availability_status`
 | `include_retired` | | Control token: `true` also returns retired cameras |
 
 Each row also carries `missing_since`, `retired_at`, `retired_reason` and
-`lifecycle_state`, and can be sorted by `missing_since` or `retired_at`.
+`lifecycle_state`, and can be sorted by `id`, `missing_since` or `retired_at`.
 
 Each row carries `stream_profiles`: a list of `{id, profile_name, vendor_profile_id,
 codec_hint, container_hint, rtsp_transport, last_seen_at}` for relay-eligible

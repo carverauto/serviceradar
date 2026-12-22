@@ -60,6 +60,16 @@ defmodule ServiceRadar.Plugins.SRQLInputResolverTest do
            ]
   end
 
+  test "a camera selection is read whole in id order and returns the camera documents" do
+    cameras = Enum.map(1..1_200, &%{"id" => "camera-#{&1}", "vendor" => "axis"})
+    runner = PagedSRQLRunner.serving(Enum.map(cameras, &%{"payload" => &1}))
+    defs = [%{name: "rule", entity: "cameras", query: "in:cameras vendor:axis"}]
+
+    assert {:ok, [%{rows: ^cameras}]} = SRQLInputResolver.resolve(defs, runner: runner)
+
+    assert Enum.uniq(PagedSRQLRunner.queries()) == ["in:cameras vendor:axis sort:id:asc"]
+  end
+
   test "resolve rewrites query when declared entity mismatches input entity" do
     defs = [%{name: "interfaces", entity: "interfaces", query: "in:devices vendor:AXIS"}]
 

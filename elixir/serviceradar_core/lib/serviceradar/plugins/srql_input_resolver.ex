@@ -15,7 +15,7 @@ defmodule ServiceRadar.Plugins.SRQLInputResolver do
   alias ServiceRadar.Plugins.MapUtils
   alias ServiceRadar.Plugins.ValueUtils
 
-  @supported_entities MapSet.new(["agents", "devices", "interfaces"])
+  @supported_entities MapSet.new(["agents", "cameras", "devices", "interfaces"])
 
   # Input definitions arrive with atom keys from Elixir callers and tests,
   # and with string keys from JSON/DB-backed callers (e.g. the producer
@@ -85,6 +85,9 @@ defmodule ServiceRadar.Plugins.SRQLInputResolver do
   above still fails it past the window. These walks do not use the device
   default order (availability rank, then the first address parsed as `inet`,
   then uid), which is not served by an index.
+
+  Camera queries append `sort:id:asc` for the same reasons. A camera added or
+  renamed between two pages cannot push another one out of the selection.
   """
   @spec reduce_pages(input_definition(), acc, ([map()], acc -> {:cont | :halt, acc}), keyword()) ::
           {:ok, acc} | {:error, [String.t()]}
@@ -110,11 +113,15 @@ defmodule ServiceRadar.Plugins.SRQLInputResolver do
       |> Keyword.get(:query_opts, [])
       |> Keyword.put(:limit, @page_limit)
 
-    reduce_page(runner, paged_query(descriptor), query_opts, nil, acc, fun)
+    fold = fn rows, acc -> rows |> normalize_rows(descriptor.entity) |> fun.(acc) end
+
+    reduce_page(runner, paged_query(descriptor), query_opts, nil, acc, fold)
   end
 
   defp paged_query(%{entity: entity, query: query}) when entity in ["agents", "devices"],
     do: query <> " sort:uid:asc"
+
+  defp paged_query(%{entity: "cameras", query: query}), do: query <> " sort:id:asc"
 
   defp paged_query(%{query: query}), do: query
 
@@ -122,7 +129,7 @@ defmodule ServiceRadar.Plugins.SRQLInputResolver do
     page_opts = if cursor, do: Keyword.put(query_opts, :cursor, cursor), else: query_opts
 
     with {:ok, %{rows: rows} = page} <- runner.query_page(query, page_opts),
-         {:cont, acc} <- fun.(normalize_rows(rows), acc) do
+         {:cont, acc} <- fun.(rows, acc) do
       case Map.get(page, :next_cursor) do
         next when is_binary(next) and next != "" ->
           reduce_page(runner, query, query_opts, next, acc, fun)
@@ -250,9 +257,12 @@ defmodule ServiceRadar.Plugins.SRQLInputResolver do
     end
   end
 
-  defp normalize_rows(rows) do
-    Enum.map(rows, &MapUtils.stringify_keys/1)
+  # A camera row is one JSON document in a `payload` column.
+  defp normalize_rows(rows, "cameras") do
+    Enum.map(rows, fn %{"payload" => payload} -> MapUtils.stringify_keys(payload) end)
   end
+
+  defp normalize_rows(rows, _entity), do: Enum.map(rows, &MapUtils.stringify_keys/1)
 
   defp format_error(reason), do: "failed to execute SRQL input query: #{inspect(reason)}"
 end

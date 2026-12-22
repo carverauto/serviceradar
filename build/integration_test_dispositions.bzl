@@ -34,6 +34,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/automation/northbound/catalog_test.exs",
     "test/serviceradar/automation/northbound/history_test.exs",
     "test/serviceradar/bgp/ingestor_db_test.exs",
+    "test/serviceradar/camera/camera_selection_paging_db_test.exs",
     "test/serviceradar/camera/inventory_lifecycle_db_test.exs",
     "test/serviceradar/camera/lifecycle_db_test.exs",
     "test/serviceradar/camera/source_lifecycle_db_test.exs",
