@@ -30,7 +30,8 @@ From the library you can:
   paged and show only the parts of each path you can see.
 - open a dashboard by its generated seven-digit ID or optional slug;
 - mark dashboards as favorites;
-- set a personal default dashboard when more than one dashboard is available (this sets your sign-in homepage; see [Default Homepage After Sign-In](./auth-configuration.md#default-homepage-after-sign-in));
+- choose **Set as default** on a dashboard to make it your
+  [sign-in homepage](./auth-configuration.md#default-homepage-after-sign-in);
 - import a report from a first-party release, a GitHub repository, or an uploaded
   definition file (requires create and edit dashboard permissions).
 
@@ -80,8 +81,10 @@ import accepts; for a larger folder the export is refused, so export its
 subfolders separately.
 
 At the destination folder or root, choose **Import**, select the JSON file
-(up to 8 MiB) and choose **Import here**. **New dashboards are shared**,
-so check the destination's [folder grants](#sharing-and-access) first.
+(up to 8 MiB) and choose **Import here**. New folders keep the visibility
+recorded in the file. **New dashboards are shared**, even if they were
+private when exported. Check the destination's [folder grants](#sharing-and-access)
+first.
 Import matches folders by slug under each parent and dashboards by slug
 across the catalog. It keeps existing matches, even empty dashboards, and
 adds missing items under matching folders. A failed import leaves the
