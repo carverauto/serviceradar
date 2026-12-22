@@ -41,12 +41,15 @@ const axisTalkativeHost = "192.0.2.80"
 
 // axisQuietFleet is a fleet of quiet cameras followed by one with an event.
 // Zero batchSize and concurrency keep the plugin defaults; slowPTZHost, when
-// set, never answers its PTZ request.
+// set, never answers its PTZ request. With namedInputs the host pages the
+// quiet cameras and the talkative one as two named device inputs, beside an
+// input of another entity.
 type axisQuietFleet struct {
 	quiet       int
 	batchSize   int
 	concurrency int
 	slowPTZHost string
+	namedInputs bool
 }
 
 // axisQuietFleetRun polls the fleet with events on. It returns the run's
@@ -101,9 +104,24 @@ func axisQuietFleetRun(t *testing.T, batched bool, shape axisQuietFleet) (Result
 	if !batched {
 		hooks.httpRequestBatch = func(_, _ []byte) int32 { return hostErrCodeDenied }
 	}
+	env := multiCameraEnvelope(targets, false)
+	if shape.namedInputs {
+		byInput := map[string][]map[string]any{"quiet": targets[:shape.quiet], "talkative": targets[shape.quiet:]}
+		hooks.getTargetPage = func(reqBytes, respBuf []byte) int32 {
+			var req targetPageRequestPayload
+			if err := json.Unmarshal(reqBytes, &req); err != nil {
+				return hostErrCodeInvalid
+			}
+			return paginatedTargetPageHandler(byInput[req.InputName])(reqBytes, respBuf)
+		}
+		env["inputs"] = []map[string]any{
+			{"name": "uplinks", "entity": "interfaces", "items": []map[string]any{{"uid": "sr:if-1"}}},
+			{"name": "quiet", "entity": "devices", "delivery": "paginated", "item_count": shape.quiet, "items": []any{}},
+			{"name": "talkative", "entity": "devices", "delivery": "paginated", "item_count": 1, "items": []any{}},
+		}
+	}
 	installNativeHostABI(t, hooks)
 
-	env := multiCameraEnvelope(targets, false)
 	env["template"].(map[string]any)["collect_events"] = true
 	if shape.batchSize > 0 {
 		env["template"].(map[string]any)["batch_size"] = shape.batchSize
@@ -217,6 +235,23 @@ func TestAxisFleetSlowPTZOnQuietPageLeavesTheNextPageEventTime(t *testing.T) {
 	}
 	if len(details.CameraDescriptors) != 33 {
 		t.Fatalf("descriptors = %d, want 33", len(details.CameraDescriptors))
+	}
+	if limit := axisFleetRunBudget + 500*time.Millisecond; elapsed > limit {
+		t.Fatalf("run took %v, want within %v", elapsed, limit)
+	}
+}
+
+// Cameras paged as separate named device inputs share the event time as one
+// fleet, so the quiet cameras of the first input leave the camera of the
+// second its share.
+func TestAxisFleetQuietFirstInputLeavesTheNextInputEventTime(t *testing.T) {
+	details, _, eventHosts, elapsed := axisQuietFleetRun(t, true, axisQuietFleet{quiet: 9, namedInputs: true})
+
+	if strings.Join(eventHosts, ",") != axisTalkativeHost {
+		t.Fatalf("events from %v, want the one from %s in the second input", eventHosts, axisTalkativeHost)
+	}
+	if len(details.CameraDescriptors) != 10 {
+		t.Fatalf("descriptors = %d, want 10", len(details.CameraDescriptors))
 	}
 	if limit := axisFleetRunBudget + 500*time.Millisecond; elapsed > limit {
 		t.Fatalf("run took %v, want within %v", elapsed, limit)

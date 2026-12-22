@@ -127,7 +127,10 @@ type parsedInputLayout struct {
 	hasPaginated     bool
 	paginatedEmpty   bool
 	deviceInputNames []string
-	allInputsDevice  bool
+	// deviceInputCounts holds, per named device input, the number of targets
+	// the envelope announces, and at least one when it announces none.
+	deviceInputCounts []int
+	allInputsDevice   bool
 }
 
 func inspectPluginInputsLayout(raw []byte) parsedInputLayout {
@@ -153,6 +156,11 @@ func inspectPluginInputsLayout(raw []byte) parsedInputLayout {
 		}
 		if name := strings.TrimSpace(in.Name); name != "" {
 			layout.deviceInputNames = append(layout.deviceInputNames, name)
+			count := max(len(in.Items), 1)
+			if in.ItemCount != nil {
+				count = *in.ItemCount
+			}
+			layout.deviceInputCounts = append(layout.deviceInputCounts, count)
 		}
 		if strings.EqualFold(strings.TrimSpace(in.Delivery), axisTargetDeliveryPaginatedKey) && len(in.Items) == 0 {
 			layout.hasPaginated = true
@@ -1257,28 +1265,37 @@ type hostTargetPager struct {
 	seen       map[string]struct{}
 	primed     *targetPageSlice
 	exhausted  bool
+	// inputCounts is each input's target count, as the host reports it once
+	// the input is read and as the envelope announces it before.
+	inputCounts []int
+	// skipped counts the items read that were not new targets.
+	skipped int
 }
 
 func newHostTargetPager(layout parsedInputLayout, pageSize int) *hostTargetPager {
 	names := []string{""}
+	counts := []int{0}
 	if !layout.allInputsDevice && len(layout.deviceInputNames) > 0 {
 		names = layout.deviceInputNames
+		counts = append([]int(nil), layout.deviceInputCounts...)
 	}
 	return &hostTargetPager{
-		inputNames: names,
-		pageSize:   clampTargetPageSize(pageSize),
-		seen:       make(map[string]struct{}),
+		inputNames:  names,
+		inputCounts: counts,
+		pageSize:    clampTargetPageSize(pageSize),
+		seen:        make(map[string]struct{}),
 	}
 }
 
 func (p *hostTargetPager) fetchNextRawPage() (targetPageSlice, bool, error) {
 	for p.inputIdx < len(p.inputNames) {
-		inputName := p.inputNames[p.inputIdx]
-		resp, nextBuf, _, err := fetchTargetPage(p.cursor, p.pageSize, inputName, p.buf)
+		inputIdx := p.inputIdx
+		resp, nextBuf, _, err := fetchTargetPage(p.cursor, p.pageSize, p.inputNames[inputIdx], p.buf)
 		p.buf = nextBuf
 		if err != nil {
 			return targetPageSlice{}, false, err
 		}
+		p.inputCounts[inputIdx] = resp.Total
 
 		targets := make([]axisTarget, 0, len(resp.Items))
 		for _, item := range resp.Items {
@@ -1293,6 +1310,7 @@ func (p *hostTargetPager) fetchNextRawPage() (targetPageSlice, bool, error) {
 			p.seen[key] = struct{}{}
 			targets = append(targets, target)
 		}
+		p.skipped += len(resp.Items) - len(targets)
 
 		hasMoreInInput := resp.HasMore
 		if hasMoreInInput {
@@ -1311,12 +1329,21 @@ func (p *hostTargetPager) fetchNextRawPage() (targetPageSlice, bool, error) {
 		}
 		return targetPageSlice{
 			Targets: targets,
-			Total:   resp.Total,
+			Total:   p.expectedTargets(),
 			HasMore: hasMoreOverall,
 		}, true, nil
 	}
 	p.exhausted = true
 	return targetPageSlice{}, false, nil
+}
+
+// expectedTargets is the number of distinct targets across every input.
+func (p *hostTargetPager) expectedTargets() int {
+	total := -p.skipped
+	for _, count := range p.inputCounts {
+		total += count
+	}
+	return total
 }
 
 func (p *hostTargetPager) firstPage() (targetPageSlice, bool, error) {
