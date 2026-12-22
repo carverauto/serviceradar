@@ -33,7 +33,7 @@ defmodule ServiceRadarWebNGWeb.OAuthRememberedConsentRefusalDbTest do
     {:ok, grant, url} = Server.complete_authorization(user, request, sso("sid-a", "synthetic-remembered-a"))
     assert exchange(code(url), verifier)
 
-    bound = binding(grant)
+    bound = grant_binding(grant)
     codes = codes_for(user, request)
     later_login = sso("sid-b", "synthetic-remembered-b")
 
@@ -41,12 +41,12 @@ defmodule ServiceRadarWebNGWeb.OAuthRememberedConsentRefusalDbTest do
              {:error, :already_completed}
 
     assert codes_for(user, request) == codes
-    assert binding(grant) == bound
+    assert grant_binding(grant) == bound
 
     assert {:ok, _grant, url} = Server.complete_authorization(user, request, later_login)
     assert code(url)
     assert codes_for(user, request) == codes + 1
-    assert binding(grant).idp_refresh_token == "synthetic-remembered-b"
+    assert grant_binding(grant).idp_refresh_token == "synthetic-remembered-b"
   end
 
   test "a skipped consent page without an active grant is refused, and a click creates one", %{user: user} do
@@ -72,7 +72,7 @@ defmodule ServiceRadarWebNGWeb.OAuthRememberedConsentRefusalDbTest do
 
     assert {:ok, grant, _url} = Server.complete_authorization(user, request, later_login)
     assert grant.id != revoked.id
-    assert binding(grant).idp_refresh_token == "synthetic-revoked-b"
+    assert grant_binding(grant).idp_refresh_token == "synthetic-revoked-b"
     assert codes_for(user, request) == 1
   end
 
@@ -102,7 +102,7 @@ defmodule ServiceRadarWebNGWeb.OAuthRememberedConsentRefusalDbTest do
 
   defp code(url), do: url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query() |> Map.fetch!("code")
 
-  defp binding(grant) do
+  defp grant_binding(grant) do
     grant.id
     |> McpOAuthGrant.get_by_id!(actor: system_actor())
     |> Map.take([:auth_method, :idp_iss, :idp_sid, :idp_refresh_token, :revoked_at])

@@ -39,7 +39,7 @@ defmodule ServiceRadarWebNGWeb.OAuthConsentCompletedRequestDbTest do
     {:ok, grant, url} = Server.complete_authorization(user, request(challenge), sso("sid-b", "synthetic-token-b"))
     assert exchange(code(url), other_verifier)
 
-    bound = binding(grant)
+    bound = grant_binding(grant)
     tokens = refresh_tokens(grant)
     assert tokens != []
     codes = codes_for(user, pending)
@@ -48,7 +48,7 @@ defmodule ServiceRadarWebNGWeb.OAuthConsentCompletedRequestDbTest do
 
     assert html =~ "Approve"
     assert codes_for(user, pending) == codes
-    assert binding(grant) == bound
+    assert grant_binding(grant) == bound
     assert refresh_tokens(grant) == tokens
     assert Enum.all?(tokens, &is_nil(&1.revoked_at))
   end
@@ -127,7 +127,7 @@ defmodule ServiceRadarWebNGWeb.OAuthConsentCompletedRequestDbTest do
 
   defp code(url), do: url |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query() |> Map.fetch!("code")
 
-  defp binding(grant) do
+  defp grant_binding(grant) do
     grant.id
     |> McpOAuthGrant.get_by_id!(actor: system_actor())
     |> Map.take([:auth_method, :idp_iss, :idp_sid, :idp_refresh_token, :revoked_at])
