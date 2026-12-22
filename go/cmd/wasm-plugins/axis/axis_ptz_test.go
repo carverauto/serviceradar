@@ -311,7 +311,7 @@ func TestAxisPTZQueuedRequestsShareTheTimeLeft(t *testing.T) {
 	cfg.HTTPBatchConcurrency = 1
 	executor := newBatchHTTPExecutor(cfg)
 	targets := []axisTarget{{Host: "192.0.2.53"}, {Host: "192.0.2.54"}}
-	cameras, err := executor.pollPage(context.Background(), targets, axisEventModeDisabled)
+	cameras, err := executor.pollPage(context.Background(), targets, axisEventModeDisabled, len(targets))
 	if err != nil {
 		t.Fatalf("pollPage: %v", err)
 	}

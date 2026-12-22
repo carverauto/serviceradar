@@ -40,9 +40,10 @@ func (quietAxisEventWebSocket) Close() error { return nil }
 const axisTalkativeHost = "192.0.2.80"
 
 // axisQuietFleetRun polls ten quiet cameras and, last, one with an event, with
-// events on. It returns the run's details, the hosts that were asked for PTZ,
-// the hosts whose events arrived and how long the run took.
-func axisQuietFleetRun(t *testing.T, batched bool) (ResultDetails, map[string]bool, []string, time.Duration) {
+// events on, batchSize cameras to a page when it is above zero. It returns the
+// run's details, the hosts that were asked for PTZ, the hosts whose events
+// arrived and how long the run took.
+func axisQuietFleetRun(t *testing.T, batched bool, batchSize int) (ResultDetails, map[string]bool, []string, time.Duration) {
 	t.Helper()
 	origDial := axisEventWebSocketConnect
 	t.Cleanup(func() { axisEventWebSocketConnect = origDial })
@@ -91,6 +92,9 @@ func axisQuietFleetRun(t *testing.T, batched bool) (ResultDetails, map[string]bo
 
 	env := multiCameraEnvelope(targets, false)
 	env["template"].(map[string]any)["collect_events"] = true
+	if batchSize > 0 {
+		env["template"].(map[string]any)["batch_size"] = batchSize
+	}
 	raw, err := json.Marshal(env)
 	if err != nil {
 		t.Fatalf("marshal config: %v", err)
@@ -140,7 +144,7 @@ func axisQuietFleetRun(t *testing.T, batched bool) (ResultDetails, map[string]bo
 func TestAxisPTZQuietEventCamerasStillReportPTZ(t *testing.T) {
 	for _, batched := range []bool{true, false} {
 		t.Run(fmt.Sprintf("batched=%v", batched), func(t *testing.T) {
-			details, asked, eventHosts, elapsed := axisQuietFleetRun(t, batched)
+			details, asked, eventHosts, elapsed := axisQuietFleetRun(t, batched, 0)
 
 			if len(asked) != 11 {
 				t.Fatalf("ptz asked of %d cameras (%v), want all 11", len(asked), asked)
@@ -165,5 +169,21 @@ func TestAxisPTZQuietEventCamerasStillReportPTZ(t *testing.T) {
 				t.Fatalf("run took %v, want within %v", elapsed, limit)
 			}
 		})
+	}
+}
+
+// A page of quiet cameras shares the event time with the cameras on the pages
+// after it, so the camera alone on the second page still has its events read.
+func TestAxisFleetQuietFirstPageLeavesTheNextPageEventTime(t *testing.T) {
+	details, asked, eventHosts, elapsed := axisQuietFleetRun(t, true, 10)
+
+	if strings.Join(eventHosts, ",") != axisTalkativeHost {
+		t.Fatalf("events from %v, want the one from %s on page two", eventHosts, axisTalkativeHost)
+	}
+	if len(asked) != 11 || len(details.CameraDescriptors) != 11 {
+		t.Fatalf("ptz asked of %d and descriptors for %d cameras, want 11 each", len(asked), len(details.CameraDescriptors))
+	}
+	if limit := axisFleetRunBudget + 500*time.Millisecond; elapsed > limit {
+		t.Fatalf("run took %v, want within %v", elapsed, limit)
 	}
 }

@@ -373,6 +373,7 @@ func (b *batchHTTPExecutor) pollPage(
 	ctx context.Context,
 	targets []axisTarget,
 	eventMode string,
+	fleetCamerasLeft int,
 ) ([]*fleetCameraState, error) {
 	cameras := make([]*fleetCameraState, len(targets))
 	authMode := normalizeStreamAuthMode(b.baseCfg.StreamAuthMode, b.baseCfg.PasswordSecretRef)
@@ -437,7 +438,7 @@ func (b *batchHTTPExecutor) pollPage(
 				if cam.client == nil || len(cam.deviceInfo) == 0 {
 					continue
 				}
-				camCtx, camCfg, ok := eventBudget.cameraWindow(ctx, cam.cfg, len(cameras)-i)
+				camCtx, camCfg, ok := eventBudget.cameraWindow(ctx, cam.cfg, fleetCamerasLeft-i)
 				if !ok {
 					cam.eventsSkipped = true
 					continue
@@ -1431,7 +1432,7 @@ func runMultiCameraSweep(
 		}
 		pageCount++
 
-		cameras, batchErr := executor.pollPage(ctx, page.Targets, eventMode)
+		cameras, batchErr := executor.pollPage(ctx, page.Targets, eventMode, max(page.Total-totalCameras, len(page.Targets)))
 		if batchErr != nil {
 			if errors.Is(batchErr, errHostABIUnsupported) && pageCount == 1 {
 				// Host does not grant http_request_batch: drain remaining targets and
