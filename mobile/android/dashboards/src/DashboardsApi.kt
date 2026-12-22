@@ -6,6 +6,7 @@ import com.serviceradar.mobile.core.Session
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
@@ -28,17 +29,22 @@ data class PanelInputs(
 )
 
 /**
- * The dashboards of one installation. Every call throws [ApiException].
+ * The dashboards of one installation. Every call throws [ApiException], and calls [onSessionEnded]
+ * before it throws [ApiException.SessionEnded].
  *
  * Answers are read on [decoding], because a large one would stop the screen on the main thread.
  */
-class DashboardsApi(private val session: Session, private val decoding: CoroutineDispatcher = Dispatchers.Default) {
+class DashboardsApi(
+    private val session: Session,
+    private val decoding: CoroutineDispatcher = Dispatchers.Default,
+    private val onSessionEnded: () -> Unit = {},
+) {
     /** Returns a page of a folder, or of the root when [folderId] is null. Pages count from 0. */
     suspend fun folder(folderId: String?, page: Int = 0): FolderPage =
-        read(session.get(path(""), folderQuery(folderId) + ("page" to "$page")), FolderPage::decode)
+        get("", folderQuery(folderId) + ("page" to "$page"), FolderPage::decode)
 
     suspend fun search(text: String, page: Int = 0): SearchPage =
-        read(session.get(path("/search"), mapOf("q" to text, "page" to "$page")), SearchPage::decode)
+        get("/search", mapOf("q" to text, "page" to "$page"), SearchPage::decode)
 
     /** Returns what the server recorded. */
     suspend fun setFavorite(type: DashboardType, id: String, favorite: Boolean): Boolean {
@@ -48,12 +54,12 @@ class DashboardsApi(private val session: Session, private val decoding: Coroutin
                 put("id", id)
                 put("favorite", favorite)
             }
-        return decodeDocument(session.post(path("/favorite"), request)) { it.flag("favorite") }
+        return post("/favorite", request) { body -> decodeDocument(body) { it.flag("favorite") } }
     }
 
     /** Returns an authored dashboard as it is shown in [folderId]. */
     suspend fun dashboard(id: String, folderId: String?): Dashboard =
-        read(session.get(path("/authored/${segment(id)}"), folderQuery(folderId)), Dashboard::decode)
+        get("/authored/${segment(id)}", folderQuery(folderId), Dashboard::decode)
 
     suspend fun panel(dashboardId: String, panelId: String, inputs: PanelInputs): PanelResult {
         val request =
@@ -62,11 +68,26 @@ class DashboardsApi(private val session: Session, private val decoding: Coroutin
                 putJsonObject("variables") { inputs.variables.forEach { (name, value) -> put(name, value) } }
                 put("time", inputs.time?.code)
             }
-        val path = path("/authored/${segment(dashboardId)}/panels/${segment(panelId)}/data")
-        return read(session.post(path, request), PanelResult::decode)
+        val path = "/authored/${segment(dashboardId)}/panels/${segment(panelId)}/data"
+        return post(path, request, PanelResult::decode)
     }
 
-    private suspend fun <T> read(body: ByteArray, decode: (ByteArray) -> T): T = withContext(decoding) { decode(body) }
+    private suspend fun <T> get(rest: String, query: Map<String, String>, decode: (ByteArray) -> T): T =
+        read(decode) { session.get(path(rest), query) }
+
+    private suspend fun <T> post(rest: String, body: JsonObject, decode: (ByteArray) -> T): T =
+        read(decode) { session.post(path(rest), body) }
+
+    private suspend fun <T> read(decode: (ByteArray) -> T, request: suspend () -> ByteArray): T {
+        val body =
+            try {
+                request()
+            } catch (e: ApiException.SessionEnded) {
+                onSessionEnded()
+                throw e
+            }
+        return withContext(decoding) { decode(body) }
+    }
 
     private fun folderQuery(folderId: String?) = if (folderId == null) emptyMap() else mapOf("folder" to folderId)
 

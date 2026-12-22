@@ -16,7 +16,7 @@ class ApiClient(private val address: InstallationAddress, private val transport:
      *   installation this app can work with.
      */
     suspend fun discover(): Discovery {
-        val response = send(Method.GET, Discovery.PATH, emptyMap(), null)
+        val response = send(Method.GET, Discovery.PATH, emptyMap(), null, maxResponseBytes = MAX_DISCOVERY_BYTES)
         response.throwIfUnavailable()
         // A missing page, a redirect or a login page all mean the same here.
         return Discovery.decode(if (response.status == OK) response.body else ByteArray(0))
@@ -45,6 +45,7 @@ class ApiClient(private val address: InstallationAddress, private val transport:
         headers: Map<String, String>,
         body: ByteArray?,
         query: Map<String, String> = emptyMap(),
+        maxResponseBytes: Int = MAX_RESPONSE_BYTES,
     ): HttpResponse {
         val url = path.on(address)
         val request =
@@ -53,7 +54,7 @@ class ApiClient(private val address: InstallationAddress, private val transport:
                 if (query.isEmpty()) url else "$url?${formEncode(query)}",
                 headers + ("Accept" to "application/json"),
                 body,
-                MAX_RESPONSE_BYTES,
+                maxResponseBytes,
             )
         val response =
             try {
@@ -63,7 +64,7 @@ class ApiClient(private val address: InstallationAddress, private val transport:
             } catch (e: ResponseTooLargeException) {
                 throw ApiException.Unexpected(null, e)
             }
-        if (response.body.size > MAX_RESPONSE_BYTES) throw ApiException.Unexpected(response.status)
+        if (response.body.size > maxResponseBytes) throw ApiException.Unexpected(response.status)
         return response
     }
 
@@ -72,7 +73,10 @@ class ApiClient(private val address: InstallationAddress, private val transport:
         .any { it is CertificateException || it is SSLPeerUnverifiedException }
 
     private companion object {
-        const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
+        const val MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+
+        /** Room for the page of another web server, so that it is read and seen for what it is. */
+        const val MAX_DISCOVERY_BYTES = 1024 * 1024
     }
 }
 

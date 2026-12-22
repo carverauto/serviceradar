@@ -4,7 +4,9 @@ import com.serviceradar.mobile.core.InstallationAddress.Problem
 import io.kotest.property.Arb
 import io.kotest.property.arbitrary.Codepoint
 import io.kotest.property.arbitrary.alphanumeric
+import io.kotest.property.arbitrary.choice
 import io.kotest.property.arbitrary.int
+import io.kotest.property.arbitrary.of
 import io.kotest.property.arbitrary.string
 import io.kotest.property.checkAll
 import kotlinx.coroutines.runBlocking
@@ -22,6 +24,8 @@ class InstallationAddressTest {
             "https://serviceradar.example.com/dashboard?tab=1#top" to "https://serviceradar.example.com",
             "https://Bücher.example.com:8443/regal" to "https://xn--bcher-kva.example.com:8443",
             "192.0.2.10:8443" to "https://192.0.2.10:8443",
+            "Host_01.example.com:8443/login" to "https://host_01.example.com:8443",
+            "https://bü_01.example.com" to "https://xn--b_01-0ra.example.com",
             "https://[2001:db8::1]:8443" to "https://[2001:db8::1]:8443",
         ).forEach { (input, origin) -> assertEquals(origin, InstallationAddress.parse(input).origin) }
     }
@@ -51,7 +55,8 @@ class InstallationAddressTest {
     fun pastedPagesShareTheHostsOrigin() {
         runBlocking {
             val text = Codepoint.alphanumeric()
-            checkAll(Arb.string(1..20, text), Arb.int(1..65535), Arb.string(0..20, text)) { label, port, path ->
+            val label = Arb.choice(text, Arb.of(Codepoint('_'.code)))
+            checkAll(Arb.string(1..20, label), Arb.int(1..65535), Arb.string(0..20, text)) { label, port, path ->
                 val typed = InstallationAddress.parse("$label.example.com:$port")
                 val pasted = InstallationAddress.parse("HTTPS://${label.uppercase()}.EXAMPLE.COM:$port/$path")
                 assertEquals(typed, pasted)

@@ -173,13 +173,25 @@ class InstallationsTest {
         phone.restart()
         phone.storage.isLocked = true
         phone.app.start()
-        assertEquals(Problem.STORAGE_UNAVAILABLE, (phone.settle() as AppState.Failed).problem)
+        assertEquals(Problem.STORAGE_UNAVAILABLE, (phone.settle() as AppState.Failed).failure.problem)
         phone.app.remove(second)
         phone.settle()
         assertNull(phone.app.notRemoved.value)
         assertEquals(listOf(first), phone.ids())
         assertTrue(!phone.hasTokens(second))
         assertEquals(setOf(first), phone.storage.cached)
+    }
+
+    @Test
+    fun signingOutDeletesTokensThatCannotBeRead() = runTest {
+        val phone = phone()
+        val (_, second) = phone.ids()
+        phone.storage.isLocked = true
+        phone.app.signOut()
+        assertTrue(phone.settle() is AppState.SignIn)
+        assertTrue(!phone.hasTokens(second))
+        // The app still had them in memory.
+        assertEquals(0, other.sessions)
     }
 
     @Test
@@ -218,7 +230,7 @@ class InstallationsTest {
         val (_, second) = phone.ids()
         phone.storage.isReadOnly = true
         phone.app.signOut()
-        assertEquals(Problem.STORAGE_UNAVAILABLE, (phone.settle() as AppState.Failed).problem)
+        assertEquals(Problem.STORAGE_UNAVAILABLE, (phone.settle() as AppState.Failed).failure.problem)
         phone.storage.isReadOnly = false
         phone.app.retry()
         assertTrue(phone.settle() is AppState.SignIn)
@@ -250,5 +262,12 @@ class InstallationsTest {
         other.isReachable = false
         phone.app.refresh()
         assertEquals(ready, phone.settle())
+
+        // An administrator took the permission to use the app away.
+        other.isReachable = true
+        other.apiStatus = 403
+        phone.app.refresh()
+        assertEquals(Problem.NOT_ALLOWED, (phone.settle() as AppState.Failed).failure.problem)
+        assertEquals(ready.installation, phone.state.installation)
     }
 }

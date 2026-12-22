@@ -1,15 +1,22 @@
 package com.serviceradar.mobile.appmodel
 
+import com.serviceradar.mobile.appmodel.screens.Home
+import com.serviceradar.mobile.appmodel.screens.Screens
 import com.serviceradar.mobile.core.ApiException
+import com.serviceradar.mobile.core.Bootstrap
 import com.serviceradar.mobile.core.HttpTransport
 import com.serviceradar.mobile.core.InstallationAddress
+import com.serviceradar.mobile.core.Session
 import com.serviceradar.mobile.core.SignInAttempt
 import com.serviceradar.mobile.core.SignInException
 import com.serviceradar.mobile.core.bootstrap
+import com.serviceradar.mobile.dashboards.DashboardsApi
 import java.time.Clock
 import java.util.UUID
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.ensureActive
@@ -23,8 +30,9 @@ import kotlinx.coroutines.launch
 /**
  * Decides what the app shows. Views read the flows and call the methods.
  *
- * All calls and [scope] use one thread. At most one piece of [work] may change the
- * screen, and the next one cancels it, so a late answer never reaches the screen.
+ * All calls and [scope] use one thread. Only large answers are read on [decoding]. At most one
+ * piece of [work] may change the screen, and the next one cancels it, so a late answer never
+ * reaches the screen.
  */
 class AppModel(
     transport: HttpTransport,
@@ -32,6 +40,7 @@ class AppModel(
     private val scope: CoroutineScope,
     private val deviceName: String,
     private val clock: Clock = Clock.systemUTC(),
+    private val decoding: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val saved = SavedInstallations(storage.registry)
     private val connections = Connections(transport, storage, scope, clock)
@@ -79,7 +88,6 @@ class AppModel(
     fun retry() {
         when (val step = (shown.value as? AppState.Failed)?.during) {
             AppState.Step.Start -> start()
-            is AppState.Step.Check -> check(step.address)
             is AppState.Step.Open -> open(step.installation.id)
             is AppState.Step.SignOut -> signOut(step.installation)
             null -> Unit
@@ -88,7 +96,7 @@ class AppModel(
 
     /** Gives up a saved list that cannot be read, with the tokens and data of its installations. */
     fun startOver() {
-        if ((shown.value as? AppState.Failed)?.problem != Problem.SAVED_LIST_UNREADABLE) return
+        if ((shown.value as? AppState.Failed)?.failure?.problem != Problem.SAVED_LIST_UNREADABLE) return
         begin(AppState.Starting) {
             stored { storage.deleteEverything() }
             start()
@@ -97,19 +105,21 @@ class AppModel(
 
     // Installations
 
-    /** Lets the user enter an address, or correct the one being checked. */
+    /** Lets the user enter an address. */
     fun addInstallation() {
-        if (!isStarted) return
-        val current = shown.value
-        val address =
-            (current as? AppState.Checking)?.address
-                ?: ((current as? AppState.Failed)?.during as? AppState.Step.Check)?.address
-        show(AppState.Connect(address?.origin.orEmpty()))
+        if (isStarted) show(AppState.Connect())
     }
 
-    /** Leaves the connect screen for the active installation, when there is one. */
+    /**
+     * Stops the check of an address, so that the user can correct it. Without one, leaves the
+     * connect screen for the active installation, when there is one.
+     */
     fun cancelAdding() {
-        if (shown.value is AppState.Connect) openActive()
+        when (val current = shown.value) {
+            is AppState.Checking -> show(AppState.Connect(current.input))
+            is AppState.Connect -> openActive()
+            else -> Unit
+        }
     }
 
     /** Checks the address the user entered, or opens its installation when it is already saved. */
@@ -119,10 +129,10 @@ class AppModel(
             try {
                 InstallationAddress.parse(input)
             } catch (e: InstallationAddress.ParseException) {
-                return show(AppState.Connect(input, e.problem))
+                return show(AppState.Connect(input, ConnectProblem.NotAnAddress(e.problem)))
             }
         val known = saved(registry.value?.find(address)?.id)
-        if (known == null) check(address) else open(known.id)
+        if (known == null) check(input, address) else open(known.id)
     }
 
     /** Makes an installation the active one and shows it. */
@@ -143,7 +153,7 @@ class AppModel(
         // Not part of the work: it goes on when the user opens another installation.
         scope.launch {
             try {
-                connections.delete(installation)
+                connections.signOut(installation)
                 if (pending?.installationId == id) usePending()
                 saved.update { it.remove(id) }
                 connections.forget(id)
@@ -171,7 +181,7 @@ class AppModel(
         }
     }
 
-    private fun check(address: InstallationAddress) = begin(AppState.Checking(address)) {
+    private fun check(input: String, address: InstallationAddress) = begin(AppState.Checking(input, address)) {
         val endpoints = connections.discover(address)
         // An installation with this address may be on its way out.
         saved.load().find(address)?.let { known -> removing.first { known.id !in it } }
@@ -194,10 +204,15 @@ class AppModel(
         exchanges.remove(installation.id)?.join()
         if (!session.isSignedIn()) return showSignIn(installation, null)
         try {
-            replace(AppState.Ready(installation, session.bootstrap(), session))
+            replace(ready(installation, session.bootstrap(), session))
         } catch (_: ApiException.SessionEnded) {
             showSignIn(installation, SignInNotice.SESSION_ENDED)
         }
+    }
+
+    private fun ready(installation: Installation, bootstrap: Bootstrap, session: Session): AppState.Ready {
+        val api = DashboardsApi(session, decoding, onSessionEnded = ::refresh)
+        return AppState.Ready(installation, bootstrap, session, Screens(api, Home.of(bootstrap), scope, clock))
     }
 
     // Session
@@ -249,10 +264,14 @@ class AppModel(
         val ready = shown.value as? AppState.Ready ?: return
         begin(ready) {
             try {
-                replace(ready.copy(bootstrap = ready.session.bootstrap()))
+                val bootstrap = ready.session.bootstrap()
+                ready.screens.show(Home.of(bootstrap))
+                replace(ready.copy(bootstrap = bootstrap))
+            } catch (_: ApiException.SessionEnded) {
+                showSignIn(ready.installation, SignInNotice.SESSION_ENDED)
             } catch (e: ApiException) {
                 // After any other failure the user goes on with what is known.
-                if (e is ApiException.SessionEnded) showSignIn(ready.installation, SignInNotice.SESSION_ENDED)
+                if (e is ApiException.Forbidden) throw e
             }
         }
     }
@@ -336,20 +355,24 @@ class AppModel(
     private fun replace(next: AppState) {
         page.value = null
         isBrowserOpen = false
+        val left = (shown.value as? AppState.Ready)?.screens
+        if (left != (next as? AppState.Ready)?.screens) left?.close()
         shown.value = next
     }
 
     private fun fail(e: Exception) {
-        val problem = Problem.of(e) ?: throw e
+        val failure = Failure.of(e) ?: throw e
         val current = shown.value
+        if (current is AppState.Checking) {
+            return replace(AppState.Connect(current.input, ConnectProblem.CheckFailed(current.address, failure)))
+        }
         val installation = current.installation
         val step =
             when {
-                current is AppState.Checking -> AppState.Step.Check(current.address)
                 installation == null -> AppState.Step.Start
                 current is AppState.SigningOut -> AppState.Step.SignOut(installation)
                 else -> AppState.Step.Open(installation)
             }
-        replace(AppState.Failed(problem, step, (e as? ApiException.ServerUnavailable)?.retryAfterSeconds))
+        replace(AppState.Failed(failure, step))
     }
 }

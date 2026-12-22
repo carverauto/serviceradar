@@ -31,6 +31,12 @@ class DashboardTest {
     }
 
     @Test
+    fun theFirstOfTwoVariablesWithOneNameCounts() {
+        val body = Documents.read("dashboard").decodeToString().replace("\"name\": \"limit\"", "\"name\": \"site\"")
+        assertEquals(listOf("Site"), Dashboard.decode(body.toByteArray()).variables.map { it.label })
+    }
+
+    @Test
     fun aNewerPanelTypeKeepsItsName() {
         val cameras = Dashboard.decode(Documents.read("dashboard")).panels.last()
         assertEquals("camera_grid", cameras.type)

@@ -1,5 +1,6 @@
 package com.serviceradar.mobile.appmodel
 
+import com.serviceradar.mobile.appmodel.screens.Screens
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.core.Bootstrap
 import com.serviceradar.mobile.core.IncompatibleInstallationException
@@ -15,10 +16,10 @@ sealed interface AppState {
 
     data object Starting : AppState
 
-    /** The user enters an address. [problem] says why the last [input] is not one. */
-    data class Connect(val input: String = "", val problem: InstallationAddress.Problem? = null) : AppState
+    /** The user enters an address. [problem] says why the last [input] did not work. */
+    data class Connect(val input: String = "", val problem: ConnectProblem? = null) : AppState
 
-    data class Checking(val address: InstallationAddress) : AppState
+    data class Checking(val input: String, val address: InstallationAddress) : AppState
 
     data class SignIn(override val installation: Installation, val notice: SignInNotice? = null) : AppState
 
@@ -26,25 +27,21 @@ sealed interface AppState {
 
     data class Loading(override val installation: Installation) : AppState
 
-    data class Ready(override val installation: Installation, val bootstrap: Bootstrap, val session: Session) :
-        AppState {
+    data class Ready(
+        override val installation: Installation,
+        val bootstrap: Bootstrap,
+        val session: Session,
+        val screens: Screens,
+    ) : AppState {
         val areas = Areas(bootstrap)
         val account = Account.of(bootstrap)
     }
 
     data class SigningOut(override val installation: Installation) : AppState
 
-    data class Failed(val problem: Problem, val during: Step, private val retryAfterSeconds: Long? = null) : AppState {
-        /** How long the server asked the app to wait, rounded up. */
-        val waitMinutes: Int?
-            get() = retryAfterSeconds?.let { (it.coerceAtLeast(1) + SECONDS - 1) / SECONDS }?.toInt()
-
+    data class Failed(val failure: Failure, val during: Step) : AppState {
         override val installation: Installation?
             get() = during.installation
-
-        private companion object {
-            const val SECONDS = 60
-        }
     }
 
     /** What failed, and so what a retry repeats. */
@@ -54,12 +51,17 @@ sealed interface AppState {
 
         data object Start : Step
 
-        data class Check(val address: InstallationAddress) : Step
-
         data class Open(override val installation: Installation) : Step
 
         data class SignOut(override val installation: Installation) : Step
     }
+}
+
+/** Why the text in the address field did not lead to an installation. */
+sealed interface ConnectProblem {
+    data class NotAnAddress(val problem: InstallationAddress.Problem) : ConnectProblem
+
+    data class CheckFailed(val address: InstallationAddress, val failure: Failure) : ConnectProblem
 }
 
 /** Why the user has to sign in. There is none when it is simply the next step. */
@@ -69,6 +71,20 @@ enum class SignInNotice {
     /** The installation did not accept the browser's answer, or it was not for this sign-in. */
     NOT_ACCEPTED,
     NO_BROWSER,
+}
+
+data class Failure(val problem: Problem, private val retryAfterSeconds: Long? = null) {
+    /** How long the server asked the app to wait, rounded up. */
+    val waitMinutes: Int?
+        get() = retryAfterSeconds?.let { (it.coerceAtLeast(1) + SECONDS - 1) / SECONDS }?.toInt()
+
+    companion object {
+        private const val SECONDS = 60
+
+        /** Returns null for a programming error. */
+        internal fun of(e: Exception): Failure? =
+            Problem.of(e)?.let { Failure(it, (e as? ApiException.ServerUnavailable)?.retryAfterSeconds) }
+    }
 }
 
 enum class Problem {
@@ -95,7 +111,6 @@ enum class Problem {
     ;
 
     companion object {
-        /** Returns null for a programming error. */
         internal fun of(e: Exception): Problem? = when (e) {
             is IncompatibleInstallationException -> when (e.problem) {
                 IncompatibleInstallationException.Problem.NOT_SERVICERADAR -> NOT_SERVICERADAR

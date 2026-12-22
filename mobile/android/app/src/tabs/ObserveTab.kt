@@ -11,10 +11,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.R
 import com.serviceradar.mobile.appmodel.AppState
 import com.serviceradar.mobile.appmodel.Availability
+import com.serviceradar.mobile.design.Spacing
 import com.serviceradar.mobile.ui.TabText
 import com.serviceradar.mobile.ui.unavailableText
 
@@ -31,7 +31,7 @@ fun ObserveTab(state: AppState.Ready, modifier: Modifier = Modifier) {
 private fun Part(name: Int, availability: Availability) {
     Text(
         stringResource(name),
-        Modifier.padding(start = 24.dp, end = 24.dp, top = 24.dp).semantics { heading() },
+        Modifier.padding(start = Spacing.medium, end = Spacing.medium, top = Spacing.medium).semantics { heading() },
         style = MaterialTheme.typography.titleMedium,
     )
     val isAvailable = availability == Availability.AVAILABLE

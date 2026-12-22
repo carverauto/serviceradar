@@ -52,32 +52,28 @@ class Connections(
 
     /**
      * Deletes everything of [installation] except its entry in the list, and ends its session
-     * on the server when that can be reached.
+     * on the server when that can be reached. Tokens that cannot be read are deleted all the
+     * same; their session then lasts on the server until it runs out.
      *
      * @throws ApiException.StorageUnavailable when something could not be deleted.
      */
     suspend fun signOut(installation: Installation) {
         val cache = runCatching { stored { storage.deleteCache(installation.id) } }
-        val tokens = TokenDocument(storage.tokens(installation.id))
-        // Without tokens there is nothing to tell the server.
-        val session = open[installation.id]?.session ?: stored { tokens.load() }?.let { reachable(installation) }
-        if (session != null) session.signOut() else stored { tokens.clear() }
+        val document = TokenDocument(storage.tokens(installation.id))
+        val session = open[installation.id]?.session ?: if (hasTokens(document)) reachable(installation) else null
+        if (session != null) session.signOut() else stored { document.clear() }
         cache.getOrThrow()
-    }
-
-    /**
-     * As [signOut], but tokens that cannot be read are deleted all the same. Their session
-     * then lasts on the server until it runs out.
-     */
-    suspend fun delete(installation: Installation) = try {
-        signOut(installation)
-    } catch (_: ApiException.StorageUnavailable) {
-        stored { storage.tokens(installation.id).delete() }
-        stored { storage.deleteCache(installation.id) }
     }
 
     fun forget(id: UUID) {
         open.remove(id)
+    }
+
+    /** Without tokens there is nothing to tell the server. */
+    private suspend fun hasTokens(document: TokenDocument): Boolean = try {
+        stored { document.load() } != null
+    } catch (_: ApiException.StorageUnavailable) {
+        false
     }
 
     private suspend fun reachable(installation: Installation): Session? = try {

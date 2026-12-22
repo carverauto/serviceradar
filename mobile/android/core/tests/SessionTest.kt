@@ -1,6 +1,9 @@
 package com.serviceradar.mobile.core
 
 import com.serviceradar.mobile.core.FakeServer.Fault
+import java.time.Clock
+import java.time.Duration
+import java.time.ZoneId
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
@@ -122,7 +125,10 @@ class SessionTest {
         delay(EXPIRED)
         for (status in listOf(400, 401, 403, 404, 500, 503)) {
             phone.server.refreshErrorStatus = status
-            assertFalse("$status", phone.failure() is ApiException.SessionEnded)
+            val failure = phone.failure()
+            assertFalse("$status", failure is ApiException.SessionEnded)
+            // The code of a token error is no reason for the user to read.
+            assertFalse("$status", failure is ApiException.Rejected)
             assertNotNull("$status", phone.store.tokens)
         }
         phone.server.refreshErrorStatus = null
@@ -143,6 +149,28 @@ class SessionTest {
         phone.request()
         assertEquals(2, phone.server.refreshRequests)
         assertEquals(emptyList<String>(), phone.server.violations)
+    }
+
+    @Test
+    fun aClockThatIsMovedBackDoesNotMakeThePauseLonger() = runTest {
+        val real = VirtualClock(testScheduler)
+        var offset = Duration.ZERO
+        val clock =
+            object : Clock() {
+                override fun instant() = real.instant().plus(offset)
+
+                override fun getZone() = real.zone
+
+                override fun withZone(zone: ZoneId) = this
+            }
+        val server = FakeServer(real)
+        val session = session(server, MemoryTokenStore(server.signIn()), backgroundScope, clock)
+        delay(EXPIRED * 2)
+        server.faults += Fault.RATE_LIMITED
+        assertTrue(runCatching { session.get(Bootstrap.PATH) }.exceptionOrNull() is ApiException.ServerUnavailable)
+        offset = Duration.ofMillis(-EXPIRED / 2)
+        session.get(Bootstrap.PATH)
+        assertEquals(2, server.refreshRequests)
     }
 
     @Test

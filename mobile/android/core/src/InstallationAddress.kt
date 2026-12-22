@@ -23,6 +23,8 @@ value class InstallationAddress private constructor(val origin: String) {
         /** Group 1 is the host, without user info and port. */
         private val HOST = Regex("""^[^/?#]*://(?:[^/?#]*@)?([^/?#@:]*)""")
 
+        private val ASCII_HOST = Regex("[A-Za-z0-9._-]+")
+
         /** [IDN] reads these letters as others, "ß" as "ss", which can be somebody else's host. */
         private const val AMBIGUOUS = "ßς\u200C\u200D"
 
@@ -31,11 +33,15 @@ value class InstallationAddress private constructor(val origin: String) {
             val text = input.trim()
             if (text.isEmpty()) refuse(Problem.EMPTY)
 
-            val uri = parseUri(withAsciiHost(if ("://" in text) text else "https://$text"))
+            val url = withAsciiHost(if ("://" in text) text else "https://$text")
+            val written = HOST.find(url)?.groups?.get(1)
+            // DNS allows "_" and [URI] does not, so it reads a letter in its place.
+            val uri = parseUri(written?.let { url.replaceRange(it.range, it.value.replace('_', 'x')) } ?: url)
             if (!uri.scheme.equals("https", ignoreCase = true)) refuse(Problem.INSECURE_SCHEME)
             if (uri.rawUserInfo != null) refuse(Problem.EMBEDDED_CREDENTIALS)
             // The host is null when the authority is not a plain host and port.
-            val host = uri.host?.lowercase() ?: refuse(Problem.INVALID)
+            val read = uri.host ?: refuse(Problem.INVALID)
+            val host = (written?.value?.takeIf { '_' in it } ?: read).lowercase()
 
             return when (val port = uri.port) {
                 -1, DEFAULT_PORT -> InstallationAddress("https://$host")
@@ -51,10 +57,12 @@ value class InstallationAddress private constructor(val origin: String) {
             if (host.value.lowercase().any { it in AMBIGUOUS }) refuse(Problem.INVALID)
             val ascii =
                 try {
-                    IDN.toASCII(host.value, IDN.USE_STD3_ASCII_RULES)
+                    IDN.toASCII(host.value)
                 } catch (_: IllegalArgumentException) {
                     refuse(Problem.INVALID)
                 }
+            // Some letters turn into others that end a host, such as a wide "/".
+            if (!ASCII_HOST.matches(ascii)) refuse(Problem.INVALID)
             return url.replaceRange(host.range, ascii)
         }
 

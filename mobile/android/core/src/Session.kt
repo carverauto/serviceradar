@@ -40,13 +40,22 @@ class Session(
     private var unsaved: Tokens? = null
     private var refreshing: Deferred<Result<Tokens>>? = null
 
-    /** The server asked for no refresh before this time. */
-    private var refreshNotBefore: Instant? = null
+    /**
+     * The time in which the server asked for no further refresh. It has a start, so a clock
+     * that is moved back does not make it longer.
+     */
+    private var pause: OpenEndRange<Instant>? = null
 
     /** Counts what the user did, so that a sign-in notices that a later action overtook it. */
     private var handovers = 0
 
-    suspend fun isSignedIn(): Boolean = storedTokens() != null
+    /** Counts the sessions that ended. A request never goes on with the tokens of a later sign-in. */
+    private var ended = 0
+
+    /** The [tokens] a request uses, and the session they belong to. */
+    private class InUse(val tokens: Tokens, val session: Int)
+
+    suspend fun isSignedIn(): Boolean = mutex.withLock { storedTokens() } != null
 
     /**
      * Finishes [attempt] with the [callback] URL from the browser. After
@@ -66,6 +75,7 @@ class Session(
                 if (handover == handovers) {
                     // The server ended the old session when it gave out the code.
                     forget()
+                    loaded = true
                     adopt(next)
                     return@inScope
                 }
@@ -88,18 +98,17 @@ class Session(
         authorized { token -> api.postJson(path, token, body) }
 
     /**
-     * Forgets the tokens, then asks the server to end the session. The server may be
-     * out of reach; the tokens are gone from this phone either way.
+     * Deletes the tokens, then asks the server to end the session. The server may be out of
+     * reach, or the tokens unreadable; they are gone from this phone either way.
      *
-     * @throws ApiException.StorageUnavailable when the stored tokens could not be read or
-     *   cleared. The user can sign out again.
+     * @throws ApiException.StorageUnavailable when the stored tokens could not be deleted.
+     *   The user can sign out again.
      */
     suspend fun signOut() = inScope {
         val (last, cleared) =
             mutex.withLock {
                 handovers++
-                // When this fails nothing is forgotten, so the next sign-out can still revoke.
-                val last = unsaved ?: load()
+                val last = unsaved ?: catching { load() }.getOrNull()
                 forget()
                 last to catching { storage { store.clear() } }
             }
@@ -111,34 +120,36 @@ class Session(
     private suspend fun authorized(send: suspend (accessToken: String) -> ByteArray): ByteArray {
         val used = usableTokens()
         return try {
-            send(used.accessToken)
+            send(used.tokens.accessToken)
         } catch (e: ApiException.Unexpected) {
             if (e.status != UNAUTHORIZED) throw e
             send(refreshed(used).accessToken)
         }
     }
 
-    private suspend fun usableTokens(): Tokens {
-        val current = storedTokens() ?: throw ApiException.SessionEnded()
+    private suspend fun usableTokens(): InUse {
+        val used = mutex.withLock { InUse(storedTokens() ?: throw ApiException.SessionEnded(), ended) }
+        val current = used.tokens
         val refreshFrom = current.expiresAt.minusSeconds(REFRESH_MARGIN_SECONDS)
         // Without a refresh token only the server can say that the session is over.
-        if (current.refreshToken == null || clock.instant() < refreshFrom) return current
+        if (current.refreshToken == null || clock.instant() < refreshFrom) return used
         return try {
-            refreshed(current)
+            InUse(refreshed(used), used.session)
         } catch (e: ApiException) {
             if (e is ApiException.SessionEnded || clock.instant() >= current.expiresAt) throw e
             // The refresh was early. The old token still works for a moment.
-            current
+            used
         }
     }
 
     /** Returns tokens newer than [used]. All callers share one refresh request and its result. */
-    private suspend fun refreshed(used: Tokens): Tokens {
+    private suspend fun refreshed(used: InUse): Tokens {
         val refresh =
             mutex.withLock {
+                if (used.session != ended) throw ApiException.SessionEnded()
                 saveUnsaved()
                 val current = load() ?: throw ApiException.SessionEnded()
-                if (current !== used) return current
+                if (current !== used.tokens) return current
                 refreshing ?: startRefresh(current)
             }
         return refresh.await().getOrThrow()
@@ -146,9 +157,10 @@ class Session(
 
     private fun startRefresh(from: Tokens): Deferred<Result<Tokens>> {
         val now = clock.instant()
-        refreshNotBefore?.takeIf { now < it }?.let { end ->
+        pause?.takeIf { now in it }?.let {
             // Rounded up, so that a caller who waits this long is not early.
-            throw ApiException.ServerUnavailable(Duration.between(now, end).plusNanos(NANOS_ROUND_UP).seconds)
+            val left = Duration.between(now, it.endExclusive)
+            throw ApiException.ServerUnavailable(left.plusNanos(NANOS_ROUND_UP).seconds)
         }
         return scope.async { refresh(from) }.also { refreshing = it }
     }
@@ -167,7 +179,8 @@ class Session(
                         catching { store.clear() }
                     }
                     if (reason is ApiException.ServerUnavailable) {
-                        refreshNotBefore = reason.retryAfterSeconds?.let { clock.instant().plusSeconds(it) }
+                        val start = clock.instant()
+                        pause = reason.retryAfterSeconds?.let { start..<start.plusSeconds(it) }
                     }
                     answer
                 },
@@ -177,14 +190,14 @@ class Session(
 
     private suspend fun revoke(last: Tokens) = oauth.revoke(last.refreshToken ?: last.accessToken)
 
-    private suspend fun storedTokens(): Tokens? = mutex.withLock {
+    private suspend fun storedTokens(): Tokens? {
         try {
             saveUnsaved()
         } catch (e: ApiException.StorageUnavailable) {
             // The access token of the pair before may still work.
             if (tokens == null) throw e
         }
-        load()
+        return load()
     }
 
     private suspend fun load(): Tokens? {
@@ -212,11 +225,11 @@ class Session(
     }
 
     private fun forget() {
-        loaded = true
+        ended++
         tokens = null
         unsaved = null
         refreshing = null
-        refreshNotBefore = null
+        pause = null
     }
 
     /** Runs [block] to its end, also when the caller goes away. */

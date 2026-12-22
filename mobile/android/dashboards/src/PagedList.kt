@@ -56,6 +56,18 @@ class PagedList<K : Any, P : ResultPage<K>>(private val scope: CoroutineScope) {
         start(Loading.FIRST)
     }
 
+    /** Shows nothing until the next [open]. */
+    fun clear() {
+        request?.cancel()
+        load = null
+        current.value = PagedState()
+    }
+
+    /** Changes the pages that are here, for example after the user changed an entry. */
+    fun change(edit: (P) -> P) {
+        current.value = current.value.copy(pages = current.value.pages.map(edit))
+    }
+
     /** Starts the same list again. The old pages stay until the new first page is here. */
     fun refresh() {
         if (current.value.loading != Loading.FIRST) start(Loading.FIRST)
@@ -80,17 +92,17 @@ class PagedList<K : Any, P : ResultPage<K>>(private val scope: CoroutineScope) {
         val load = load ?: return
         request?.cancel()
         newest = loading
-        val shown = current.value.pages
-        current.value = PagedState(shown, loading)
-        val kept = if (loading == Loading.FIRST) emptyList() else shown
+        current.value = PagedState(current.value.pages, loading)
+        val cursor = if (loading == Loading.FIRST) null else current.value.pages.lastOrNull()?.next
         request =
             scope.launch {
-                val answer = attempt { load(kept.lastOrNull()?.next) }
+                val answer = attempt { load(cursor) }
                 // The answer can arrive although the request was cancelled.
                 ensureActive()
+                val shown = current.value.pages
                 current.value =
                     answer.fold(
-                        onSuccess = { PagedState(kept + it) },
+                        onSuccess = { PagedState(if (loading == Loading.FIRST) listOf(it) else shown + it) },
                         onFailure = { PagedState(shown, failure = it as ApiException) },
                     )
             }

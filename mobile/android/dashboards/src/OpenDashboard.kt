@@ -1,8 +1,11 @@
 package com.serviceradar.mobile.dashboards
 
 import com.serviceradar.mobile.core.ApiException
+import java.time.Clock
+import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -18,9 +21,14 @@ data class OpenDashboardState(val inputs: PanelInputs, val panels: Map<String, P
 /**
  * A dashboard on the screen: its variables, its time range and the data of its panels.
  *
- * It loads nothing until the first [reload]. Call it only from the thread that [scope] runs on.
+ * It loads nothing until [reload] or [keepFresh]. Call it only from the thread that [scope] runs on.
  */
-class OpenDashboard(val dashboard: Dashboard, private val api: DashboardsApi, private val scope: CoroutineScope) {
+class OpenDashboard(
+    val dashboard: Dashboard,
+    private val api: DashboardsApi,
+    private val scope: CoroutineScope,
+    private val clock: Clock = Clock.systemUTC(),
+) {
     private val current =
         MutableStateFlow(
             OpenDashboardState(
@@ -34,6 +42,9 @@ class OpenDashboard(val dashboard: Dashboard, private val api: DashboardsApi, pr
         )
     private val requests = mutableMapOf<String, Job>()
 
+    /** When each panel is loaded again without the user. A panel that was never loaded is missing. */
+    private val due = mutableMapOf<String, Instant>()
+
     val state: StateFlow<OpenDashboardState> = current.asStateFlow()
 
     /** Does nothing for a variable the dashboard does not have. */
@@ -45,6 +56,22 @@ class OpenDashboard(val dashboard: Dashboard, private val api: DashboardsApi, pr
     /** Null goes back to the time range of each panel's own query. */
     fun setTimeRange(range: TimeRange?) = change(current.value.inputs.copy(time = range))
 
+    /**
+     * Loads each panel when its refresh time has come. The caller cancels it while nobody
+     * sees the dashboard, and what became due meanwhile is loaded on the next call.
+     */
+    suspend fun keepFresh(): Nothing {
+        while (true) {
+            for (panel in dashboard.panels) if (isDue(panel)) reload(panel.id)
+            delay(CHECK_MILLIS)
+        }
+    }
+
+    private fun isDue(panel: Panel): Boolean {
+        val due = due[panel.id] ?: return true
+        return panel.refreshSeconds != null && clock.instant() >= due
+    }
+
     /** Loads every panel again. */
     fun reload() = current.value.panels.keys.forEach(::reload)
 
@@ -52,6 +79,8 @@ class OpenDashboard(val dashboard: Dashboard, private val api: DashboardsApi, pr
     fun reload(panelId: String) {
         val inputs = current.value.inputs
         val panel = current.value.panels[panelId] ?: return
+        val refreshSeconds = dashboard.panels.first { it.id == panelId }.refreshSeconds ?: 0
+        due[panelId] = clock.instant().plusSeconds(refreshSeconds.toLong())
         if (panel.loading) return
         update(panelId, panel.copy(loading = true, failure = null))
         requests[panelId] =
@@ -59,6 +88,8 @@ class OpenDashboard(val dashboard: Dashboard, private val api: DashboardsApi, pr
                 val answer = attempt { api.panel(dashboard.id, panelId, inputs) }
                 // The answer can arrive although the request was cancelled.
                 ensureActive()
+                val pause = (answer.exceptionOrNull() as? ApiException.ServerUnavailable)?.retryAfterSeconds
+                if (pause != null) due[panelId] = maxOf(due.getValue(panelId), clock.instant().plusSeconds(pause))
                 update(
                     panelId,
                     answer.fold(
@@ -80,5 +111,10 @@ class OpenDashboard(val dashboard: Dashboard, private val api: DashboardsApi, pr
     private fun update(panelId: String, panel: PanelState) {
         val state = current.value
         current.value = state.copy(panels = state.panels + (panelId to panel))
+    }
+
+    private companion object {
+        /** The server gives refresh times in whole seconds. */
+        const val CHECK_MILLIS = 1_000L
     }
 }

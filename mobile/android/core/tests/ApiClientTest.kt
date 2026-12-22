@@ -99,6 +99,11 @@ class ApiClientTest {
         // This transport ignores the limit it was given.
         val failure = getFailure { HttpResponse(200, emptyMap(), ByteArray(sent.last().maxResponseBytes + 1)) }
         assertTrue(failure is ApiException.Unexpected)
+        assertEquals(8 * MEBIBYTE, sent.last().maxResponseBytes)
+
+        val page = client { HttpResponse(200, emptyMap(), ByteArray(MEBIBYTE + 1)) }
+        assertTrue(runCatching { page.discover() }.exceptionOrNull() is ApiException.Unexpected)
+        assertEquals(MEBIBYTE, sent.last().maxResponseBytes)
     }
 
     @Test
@@ -114,5 +119,9 @@ class ApiClientTest {
         // A server that is down may still be ServiceRadar.
         val down = runCatching { client { reply(503) }.discover() }.exceptionOrNull()
         assertTrue(down is ApiException.ServerUnavailable)
+    }
+
+    private companion object {
+        const val MEBIBYTE = 1024 * 1024
     }
 }

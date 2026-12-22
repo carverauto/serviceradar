@@ -1,0 +1,159 @@
+package com.serviceradar.mobile.panels
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.dp
+import com.serviceradar.mobile.R
+import com.serviceradar.mobile.appmodel.screens.DashboardScreen
+import com.serviceradar.mobile.core.ApiException
+import com.serviceradar.mobile.dashboards.OpenDashboard
+import com.serviceradar.mobile.dashboards.Panel
+import com.serviceradar.mobile.dashboards.PanelLayout
+import com.serviceradar.mobile.dashboards.WebPath
+import com.serviceradar.mobile.dashboards.tabletGrid
+import com.serviceradar.mobile.dashboards.view.Formats
+import com.serviceradar.mobile.dashboards.view.PanelView
+import com.serviceradar.mobile.dashboards.view.gridLines
+import com.serviceradar.mobile.dashboards.view.rows
+import com.serviceradar.mobile.dashboards.view.showsGrid
+import com.serviceradar.mobile.design.Spacing
+import com.serviceradar.mobile.ui.CenteredProgress
+import com.serviceradar.mobile.ui.LocalPalette
+import com.serviceradar.mobile.ui.TabText
+import java.time.ZoneId
+
+private val GRID_ROW = 56.dp
+
+/** An authored dashboard, or why it is not here. [describe] tells the user why a request failed. */
+@Composable
+fun DashboardContent(
+    screen: DashboardScreen,
+    describe: (ApiException) -> String,
+    onOpenPage: (WebPath) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val state by screen.state.collectAsState()
+    val open = state.open
+    val failure = state.failure
+    when {
+        open != null -> Panels(open, describe, onOpenPage, modifier)
+
+        failure != null -> Column(modifier.verticalScroll(rememberScrollState())) {
+            TabText(describe(failure))
+            TextButton(screen::load, Modifier.padding(horizontal = Spacing.medium)) {
+                Text(stringResource(R.string.try_again))
+            }
+        }
+
+        else -> CenteredProgress(modifier)
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun Panels(
+    open: OpenDashboard,
+    describe: (ApiException) -> String,
+    onOpenPage: (WebPath) -> Unit,
+    modifier: Modifier,
+) {
+    val state by open.state.collectAsState()
+    val dashboard = open.dashboard
+    val locale = LocalConfiguration.current.locales[0]
+    val formats = remember(locale) { Formats(ZoneId.systemDefault(), locale) }
+
+    @Composable
+    fun Card(panel: Panel, modifier: Modifier) {
+        val shown = state.panels.getValue(panel.id)
+        PanelCard(
+            panel.title,
+            remember(shown, formats) { PanelView.of(shown, formats, describe) },
+            onRetry = { open.reload(panel.id) },
+            onOpenInBrowser = dashboard.webPath?.let { page -> { onOpenPage(page) } },
+            modifier,
+        )
+    }
+
+    @Composable
+    fun Header() = Column(verticalArrangement = Arrangement.spacedBy(Spacing.small)) {
+        dashboard.description?.ifBlank { null }?.let { Text(it, color = LocalPalette.current.muted) }
+        DashboardInputs(open, state.inputs)
+        if (dashboard.panels.isEmpty()) Text(stringResource(R.string.no_panels))
+    }
+
+    // Each panel shows its own progress, so the pull has none.
+    PullToRefreshBox(isRefreshing = false, onRefresh = open::reload, modifier.fillMaxSize()) {
+        BoxWithConstraints {
+            val textScale = LocalDensity.current.fontScale
+            if (showsGrid(maxWidth.value, textScale)) {
+                val panels = remember(dashboard) { dashboard.panels.tabletGrid() }
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Spacing.medium),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.medium),
+                ) {
+                    Header()
+                    PanelGrid(panels.map { it.layout }) { for (panel in panels) Card(panel, Modifier) }
+                }
+            } else {
+                val rows = remember(dashboard, textScale) { dashboard.panels.rows(textScale) }
+                LazyColumn(
+                    Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(Spacing.medium),
+                    verticalArrangement = Arrangement.spacedBy(Spacing.medium),
+                ) {
+                    item { Header() }
+                    items(rows) { row ->
+                        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(Spacing.medium)) {
+                            for (panel in row) Card(panel, Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Places each child of [content] at its layout. A row grows when the text in it needs more room. */
+@Composable
+private fun PanelGrid(layouts: List<PanelLayout>, content: @Composable () -> Unit) =
+    Layout(content, Modifier.fillMaxWidth()) { panels, constraints ->
+        val gap = Spacing.medium.roundToPx()
+        val column = (constraints.maxWidth + gap) / PanelLayout.COLUMNS
+        val widths = layouts.map { it.width * column - gap }
+        val needed = panels.mapIndexed { index, panel -> panel.minIntrinsicHeight(widths[index]) + gap }
+        val lines = gridLines(layouts, needed, GRID_ROW.roundToPx())
+        val placed =
+            panels.mapIndexed { index, panel ->
+                val (_, y, _, rows) = layouts[index]
+                panel.measure(Constraints.fixed(widths[index], lines[y + rows] - lines[y] - gap))
+            }
+        layout(constraints.maxWidth, lines.last()) {
+            placed.forEachIndexed { index, panel ->
+                panel.placeRelative(layouts[index].x * column, lines[layouts[index].y])
+            }
+        }
+    }

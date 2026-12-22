@@ -7,14 +7,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.R
 import com.serviceradar.mobile.appmodel.Availability
+import com.serviceradar.mobile.design.Spacing
 
 /** A sentence in place of the content of a tab. */
 @Composable
 fun TabText(text: String, modifier: Modifier = Modifier) {
-    Text(text, modifier.fillMaxWidth().padding(24.dp))
+    Text(text, modifier.fillMaxWidth().padding(Spacing.medium))
 }
 
 /** Why the installation does not offer the area called [name]. */

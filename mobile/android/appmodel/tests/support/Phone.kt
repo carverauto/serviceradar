@@ -7,6 +7,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
@@ -69,5 +70,6 @@ class Phone(private val test: TestScope, private val internet: HttpTransport) {
     /** The context of the test reports a crash of the app, so that the test fails. */
     private fun newProcess() = CoroutineScope(test.coroutineContext + SupervisorJob())
 
-    private fun newApp() = AppModel(internet, storage, process, "Phone", VirtualClock(test.testScheduler))
+    private fun newApp() =
+        AppModel(internet, storage, process, "Phone", VirtualClock(test.testScheduler), Dispatchers.Unconfined)
 }

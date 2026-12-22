@@ -48,8 +48,10 @@ class OAuthClient(
         // Taken before the request, so the tokens never look fresher than they are.
         val requestedAt = clock.instant()
         val response = api.postForm(endpoints.tokenPath, fields)
-        if (response.status == BAD_REQUEST && parseObject(response.body)?.string("error") == "invalid_grant") {
-            throw ApiException.SessionEnded()
+        if (response.status == BAD_REQUEST) {
+            // The other codes are about a mistake of the app, and are no text for the user.
+            val isEnded = parseObject(response.body)?.string("error") == "invalid_grant"
+            throw if (isEnded) ApiException.SessionEnded() else ApiException.Unexpected(response.status)
         }
         return Tokens.decode(response.bodyIfOk(), requestedAt) ?: throw ApiException.Unexpected(response.status)
     }

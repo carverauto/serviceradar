@@ -26,13 +26,13 @@ fun ConfirmDialog(title: String, text: String, confirm: String, onConfirm: () ->
     )
 }
 
-/** The installation called [name] is still in the list, because its data could not be deleted. */
+/** Says that something did not work. */
 @Composable
-fun NotRemovedDialog(name: String, onDismiss: () -> Unit) {
+fun MessageDialog(title: String, text: String, onDismiss: () -> Unit) {
     AlertDialog(
         onDismissRequest = onDismiss,
         confirmButton = { TextButton(onDismiss) { Text(stringResource(R.string.ok)) } },
-        title = { Text(stringResource(R.string.not_removed_title)) },
-        text = { Text(stringResource(R.string.not_removed, name)) },
+        title = { Text(title) },
+        text = { Text(text) },
     )
 }

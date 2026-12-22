@@ -76,6 +76,16 @@ class SessionStorageTest {
     }
 
     @Test
+    fun signOutDeletesTokensThatCannotBeRead() = runTest {
+        val phone = Phone(this)
+        phone.store.unreadable = true
+        phone.session.signOut()
+        assertNull(phone.store.tokens)
+        phone.store.unreadable = false
+        assertFalse(phone.session.isSignedIn())
+    }
+
+    @Test
     fun signOutEndsTheSessionWhenTheStoreCannotBeCleared() = runTest {
         val phone = Phone(this)
         phone.request()

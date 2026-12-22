@@ -1,0 +1,201 @@
+package com.serviceradar.mobile.panels
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import com.serviceradar.mobile.R
+import com.serviceradar.mobile.dashboards.Severity
+import com.serviceradar.mobile.dashboards.view.FIRST_ROWS
+import com.serviceradar.mobile.dashboards.view.PanelView
+import com.serviceradar.mobile.dashboards.view.RowView
+import com.serviceradar.mobile.design.Radius
+import com.serviceradar.mobile.design.Spacing
+import com.serviceradar.mobile.design.Status
+import com.serviceradar.mobile.ui.LocalPalette
+
+/** One panel. [onOpenInBrowser] is null when the dashboard has no page there. */
+@Composable
+fun PanelCard(
+    title: String,
+    view: PanelView,
+    onRetry: () -> Unit,
+    onOpenInBrowser: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+) {
+    val palette = LocalPalette.current
+    Surface(
+        modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(Radius.surface),
+        color = palette.surface,
+        border = BorderStroke(1.dp, palette.line),
+    ) {
+        Column(Modifier.padding(Spacing.medium), verticalArrangement = Arrangement.spacedBy(Spacing.small)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
+                if (view.isLoading) SmallProgress()
+            }
+            PanelBody(view.body)
+            for (note in view.notes) Text(note, color = palette.muted, style = MaterialTheme.typography.bodySmall)
+            if (view.canRetry) TextButton(onRetry) { Text(stringResource(R.string.try_again)) }
+            if ((view.body as? PanelView.Body.Message)?.opensInBrowser == true && onOpenInBrowser != null) {
+                TextButton(onOpenInBrowser) { Text(stringResource(R.string.open_in_browser)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SmallProgress() {
+    val label = stringResource(R.string.loading)
+    CircularProgressIndicator(
+        Modifier.size(16.dp).clearAndSetSemantics { contentDescription = label },
+        strokeWidth = 2.dp,
+    )
+}
+
+@Composable
+private fun PanelBody(body: PanelView.Body) = when (body) {
+    PanelView.Body.Empty -> Unit
+    is PanelView.Body.Message -> Text(body.text, color = LocalPalette.current.muted)
+    is PanelView.Body.Figure -> Figure(body)
+    is PanelView.Body.Chart -> LineChartView(body.chart)
+    is PanelView.Body.Rows -> Rows(body)
+}
+
+@Composable
+private fun Figure(figure: PanelView.Body.Figure) {
+    val palette = LocalPalette.current
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.xsmall)) {
+        Text(figure.text, style = MaterialTheme.typography.displaySmall)
+        figure.label?.let { Text(it, color = palette.muted) }
+        figure.status?.let { StatusMark(it.status, it.status.word) }
+        figure.meter?.let { MeterView(it, Modifier.padding(vertical = Spacing.xsmall)) }
+        figure.detail?.let { Text(it, color = palette.muted, style = MaterialTheme.typography.bodySmall) }
+        figure.trend?.let { TrendView(it) }
+    }
+}
+
+/** A status is its icon and its [word]. The colour only helps. */
+@Composable
+private fun StatusMark(status: Status, word: String, modifier: Modifier = Modifier) {
+    val colors = LocalPalette.current.status(status)
+    Row(
+        modifier
+            .background(colors.background, RoundedCornerShape(Radius.small))
+            .padding(horizontal = Spacing.small, vertical = Spacing.xsmall),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.xsmall),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(status.icon), contentDescription = null, Modifier.size(16.dp), tint = colors.foreground)
+        Text(word, color = colors.foreground, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+private val Severity.status: Status
+    get() = when (this) {
+        Severity.OK -> Status.OK
+        Severity.WARNING -> Status.WARNING
+        Severity.CRITICAL -> Status.CRITICAL
+        Severity.UNKNOWN -> Status.UNKNOWN
+    }
+
+@Composable
+private fun Rows(body: PanelView.Body.Rows) {
+    var showsAll by rememberSaveable { mutableStateOf(false) }
+    var details by remember { mutableStateOf<RowView?>(null) }
+    val description = body.description
+    Column(if (description == null) Modifier else Modifier.semantics { contentDescription = description }) {
+        val shown = if (showsAll) body.rows else body.rows.take(FIRST_ROWS)
+        shown.forEachIndexed { index, row ->
+            if (index > 0) HorizontalDivider()
+            RowItem(row, onDetails = { details = row })
+        }
+        if (shown.size < body.rows.size) {
+            TextButton({ showsAll = true }) { Text(stringResource(R.string.show_all, body.rows.size)) }
+        }
+    }
+    details?.let { row -> DetailsDialog(row, onClose = { details = null }) }
+}
+
+@Composable
+private fun RowItem(row: RowView, onDetails: () -> Unit) {
+    val palette = LocalPalette.current
+    val label = stringResource(R.string.details)
+    val action =
+        if (row.fields.isEmpty()) Modifier else Modifier.clickable(onClickLabel = label, onClick = onDetails)
+    Column(
+        action.fillMaxWidth().padding(vertical = Spacing.small).semantics(mergeDescendants = true) {},
+        verticalArrangement = Arrangement.spacedBy(Spacing.xsmall),
+    ) {
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(Spacing.small),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(row.title, Modifier.weight(1f))
+            val status = row.status?.status
+            if (status == null) {
+                row.value?.let { Text(it, color = palette.muted) }
+            } else {
+                StatusMark(status, row.value ?: status.word)
+            }
+        }
+        row.detail?.let { Text(it, color = palette.muted, style = MaterialTheme.typography.bodySmall) }
+        row.bar?.let { BarView(it) }
+    }
+}
+
+@Composable
+private fun DetailsDialog(row: RowView, onClose: () -> Unit) = AlertDialog(
+    onDismissRequest = onClose,
+    confirmButton = { TextButton(onClose) { Text(stringResource(R.string.ok)) } },
+    title = { Text(row.title) },
+    text = {
+        Column(
+            Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(Spacing.small),
+        ) {
+            for (field in row.fields) {
+                Column(Modifier.semantics(mergeDescendants = true) {}) {
+                    Text(
+                        field.label,
+                        color = LocalPalette.current.muted,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    Text(field.value)
+                }
+            }
+        }
+    },
+)

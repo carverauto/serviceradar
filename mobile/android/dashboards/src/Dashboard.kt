@@ -68,6 +68,7 @@ class Dashboard private constructor(
     /** Null when this app cannot open the address safely. */
     val webPath: WebPath?,
     val folder: DashboardFolder?,
+    /** The first of each name. */
     val variables: List<DashboardVariable>,
     /** In stored order. [phoneRows] and [tabletGrid] arrange them. */
     val panels: List<Panel>,
@@ -83,7 +84,7 @@ class Dashboard private constructor(
                 isTemplate = document.flag("template"),
                 webPath = WebPath.parse(document.text("web_path")),
                 folder = document.nestedOrNull("folder")?.let(DashboardFolder::decode),
-                variables = document.objects("variables", DashboardVariable::decode),
+                variables = document.objects("variables", DashboardVariable::decode).distinctBy { it.name },
                 panels = document.objects("panels", Panel::decode),
             )
         }

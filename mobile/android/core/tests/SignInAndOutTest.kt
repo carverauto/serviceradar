@@ -113,6 +113,44 @@ class SignInAndOutTest {
         assertFalse(phone.session.isSignedIn())
     }
 
+    @Test
+    fun aRequestOfTheOldSessionNeverGoesOnWithTheNewOne() = runTest {
+        val sent = mutableListOf<String>()
+        val clock = VirtualClock(testScheduler)
+        val server = FakeServer(clock)
+        val store = MemoryTokenStore(server.signIn())
+        val recording = HttpTransport { request ->
+            request.headers["Authorization"]?.let { sent += it }
+            server.send(request)
+        }
+        val session = session(recording, store, backgroundScope, clock)
+        val old = "Bearer ${store.tokens?.accessToken}"
+        val attempt = SignInAttempt.start()
+        val callback = server.approve(attempt.state)
+        val signIn = async { session.signIn(attempt, callback) }
+        // The new tokens are there before the old one is refused.
+        delay(FakeServer.ONE_WAY_MILLIS)
+        val request = async { runCatching { session.get(Bootstrap.PATH) }.exceptionOrNull() }
+        signIn.await()
+        assertTrue(request.await() is ApiException.SessionEnded)
+        assertEquals(listOf(old), sent)
+        session.get(Bootstrap.PATH)
+    }
+
+    @Test
+    fun aRequestThatWaitsForARefreshEndsWhenTheUserSignsInAgain() = runTest {
+        val phone = Phone(this)
+        delay(Phone.EXPIRED_MILLIS)
+        val attempt = SignInAttempt.start()
+        val callback = phone.server.approve(attempt.state)
+        val signIn = async { phone.session.signIn(attempt, callback) }
+        delay(FakeServer.ONE_WAY_MILLIS)
+        val request = async { phone.failure() }
+        signIn.await()
+        assertTrue(request.await() is ApiException.SessionEnded)
+        phone.request()
+    }
+
     private companion object {
         /** The server has handled a request, and its answer is on the way. */
         const val ANSWER_ON_THE_WAY = FakeServer.ONE_WAY_MILLIS + 1

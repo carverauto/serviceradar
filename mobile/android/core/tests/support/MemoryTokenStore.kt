@@ -8,6 +8,9 @@ class MemoryTokenStore(initial: Tokens? = null) : TokenStore {
         private set
     var failing = false
 
+    /** Tokens cannot be read, as while the phone is locked, but they can be deleted. */
+    var unreadable = false
+
     /** True once a call failed. */
     var hasFailed = false
         private set
@@ -18,6 +21,7 @@ class MemoryTokenStore(initial: Tokens? = null) : TokenStore {
 
     override suspend fun load(): Tokens? {
         failIfBroken()
+        if (unreadable) throw IOException("storage is locked")
         return tokens
     }
 

@@ -72,8 +72,19 @@ class CatalogTest {
     fun aWebPathStaysOnTheInstallation() {
         val page = "https://host01.example.com/dashboard/d-1?folder=f-1"
         assertEquals(page, WebPath.parse("/dashboard/d-1?folder=f-1")?.on(INSTALLATION))
+        val escaped = "/dashboard/d-1?site=Building%201%2FHall"
+        assertEquals("https://host01.example.com$escaped", WebPath.parse(escaped)?.on(INSTALLATION))
         val others =
-            listOf("", "//other.example.net/", "https://other.example.net/", "?folder=f-1", "/d?a=b#c", "/d?a b")
+            listOf(
+                "/dash%2Fboard",
+                "/d?a=%2",
+                "",
+                "//other.example.net/",
+                "https://other.example.net/",
+                "?folder=f-1",
+                "/d?a=b#c",
+                "/d?a b",
+            )
         others.forEach { assertNull(it, WebPath.parse(it)) }
     }
 }

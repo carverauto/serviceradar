@@ -170,4 +170,21 @@ class PagedListTest {
         assertEquals(FakeSrqlServer.rows(query).take(2), screen.rows)
         assertEquals(4, screen.server.requests)
     }
+
+    @Test
+    fun aChangeMadeWhileThePageAfterIsOnItsWayStays() = runTest {
+        val screen = Screen(this, FakeSrqlServer(listOf(2), listOf(10L)))
+        val query = FakeSrqlServer.query(1, rows = 4)
+        screen.open(query)
+        delay(20)
+        screen.list.loadMore()
+        screen.list.change { SrqlResult.decode("""{"results":["edited"]}""".toByteArray()) }
+        delay(20)
+        assertEquals(
+            listOf("edited") + FakeSrqlServer.rows(query).drop(2),
+            screen.state.pages.flatMap { page ->
+                page.rows.flatMap { it.values }.map { (it as Cell.Text).value }
+            },
+        )
+    }
 }

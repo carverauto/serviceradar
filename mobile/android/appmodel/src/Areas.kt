@@ -3,7 +3,14 @@ package com.serviceradar.mobile.appmodel
 import com.serviceradar.mobile.core.Bootstrap
 import kotlinx.serialization.json.JsonPrimitive
 
-enum class Tab { HOME, DASHBOARDS, DEVICES, OBSERVE, CAMERAS }
+/** [feature] is what the tab starts with, and null while the app has nothing to show there. */
+enum class Tab(val feature: Feature?) {
+    HOME(Feature.HOME_DASHBOARD),
+    DASHBOARDS(Feature.DASHBOARD_CATALOG),
+    DEVICES(null),
+    OBSERVE(null),
+    CAMERAS(null),
+}
 
 /** Whether the installation provides something that the user is allowed to use. */
 enum class Availability {

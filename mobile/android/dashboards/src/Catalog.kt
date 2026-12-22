@@ -41,6 +41,18 @@ class DashboardEntry private constructor(
     /** Null when this app cannot open the address safely. */
     val webPath: WebPath?,
 ) {
+    internal fun withFavorite(isFavorite: Boolean) = DashboardEntry(
+        type,
+        id,
+        title,
+        description,
+        isFavorite,
+        isTemplate,
+        folderId,
+        path,
+        webPath,
+    )
+
     internal companion object {
         fun decode(entry: JsonObject) = DashboardEntry(
             type = enumOrNull(entry.text("type")) ?: malformed(),
@@ -56,6 +68,9 @@ class DashboardEntry private constructor(
     }
 }
 
+private fun List<DashboardEntry>.withFavorite(type: DashboardType, id: String, isFavorite: Boolean) =
+    map { if (it.type == type && it.id == id) it.withFavorite(isFavorite) else it }
+
 /** One page of what a folder holds. */
 class FolderPage private constructor(
     /** Null at the root. */
@@ -69,6 +84,17 @@ class FolderPage private constructor(
     val favorites: List<DashboardEntry>,
     override val next: Int?,
 ) : ResultPage<Int> {
+    /** The page after the user changed a favorite. One that is new at the root comes with the next refresh. */
+    fun withFavorite(type: DashboardType, id: String, isFavorite: Boolean) = FolderPage(
+        folder,
+        breadcrumbs,
+        folders,
+        dashboards.withFavorite(type, id, isFavorite),
+        templates.withFavorite(type, id, isFavorite),
+        favorites.withFavorite(type, id, isFavorite).filter { it.isFavorite },
+        next,
+    )
+
     companion object {
         /** @throws ApiException.Unexpected when [body] is not a folder. */
         fun decode(body: ByteArray): FolderPage = decodeDocument(body) { document ->
@@ -91,6 +117,9 @@ class SearchPage private constructor(
     val dashboards: List<DashboardEntry>,
     override val next: Int?,
 ) : ResultPage<Int> {
+    fun withFavorite(type: DashboardType, id: String, isFavorite: Boolean) =
+        SearchPage(folders, dashboards.withFavorite(type, id, isFavorite), next)
+
     companion object {
         /** @throws ApiException.Unexpected when [body] is not a search answer. */
         fun decode(body: ByteArray): SearchPage = decodeDocument(body) { document ->

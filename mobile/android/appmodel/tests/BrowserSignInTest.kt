@@ -178,7 +178,7 @@ class BrowserSignInTest {
         // The attempt is used up, and the code is on its way.
         advanceTimeBy(FakeInternet.ONE_WAY_MILLIS)
         storage.isReadOnly = true
-        assertEquals(Problem.STORAGE_UNAVAILABLE, (phone.settle() as AppState.Failed).problem)
+        assertEquals(Problem.STORAGE_UNAVAILABLE, (phone.settle() as AppState.Failed).failure.problem)
         storage.isReadOnly = false
         phone.app.retry()
         assertTrue(phone.settle() is AppState.Ready)

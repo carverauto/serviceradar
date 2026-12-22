@@ -52,6 +52,24 @@ class SrqlTest {
     }
 
     @Test
+    fun aMalformedOptionalBlockIsIgnored() {
+        val blocks =
+            listOf(
+                """"schema":{"columns":7},"pagination":[]""",
+                """"schema":7,"pagination":{"next_cursor":7}""",
+                """"schema":{"columns":"id"},"pagination":{"next_cursor":""}""",
+            )
+        for (block in blocks) {
+            val result = SrqlResult.decode("""{"results":[{"title":"Uplinks","id":"d-1"}],$block}""".toByteArray())
+            assertEquals(block, listOf("id", "title"), result.columns)
+            assertEquals(block, 1, result.rows.size)
+            assertNull(block, result.next)
+        }
+        val repeated = """{"results":[],"schema":{"columns":["ip","id","ip"]}}"""
+        assertEquals(listOf("ip", "id"), SrqlResult.decode(repeated.toByteArray()).columns)
+    }
+
+    @Test
     fun asksForAPageAndReportsARefusedQuery() = runTest {
         val sent = mutableListOf<HttpRequest>()
         val api =

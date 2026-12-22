@@ -18,7 +18,14 @@ class ConnectTest {
     private val host = FakeInstallation("host01.example.com")
     private val internet = FakeInternet(host)
 
-    private fun Phone.failure(): AppState.Failed = settle() as? AppState.Failed ?: throw AssertionError("$state")
+    private fun Phone.failure(): Failure = (settle() as? AppState.Failed)?.failure ?: throw AssertionError("$state")
+
+    /** Why the check of [input] failed. The user can correct the address in its field. */
+    private fun Phone.failedCheck(input: String): Failure {
+        val screen = settle() as? AppState.Connect ?: throw AssertionError("$state")
+        assertEquals(input, screen.input)
+        return (screen.problem as ConnectProblem.CheckFailed).failure
+    }
 
     @Test
     fun theFirstLaunchAsksForAnAddressAndLaterOnesDoNot() = runTest {
@@ -27,7 +34,10 @@ class ConnectTest {
         assertEquals(AppState.Connect(), phone.settle())
 
         phone.app.connect(" Host01.example.com/login ")
-        assertEquals(AppState.Checking(InstallationAddress.parse("host01.example.com")), phone.state)
+        assertEquals(
+            AppState.Checking(" Host01.example.com/login ", InstallationAddress.parse("host01.example.com")),
+            phone.state,
+        )
         val added = (phone.settle() as AppState.SignIn).installation
         assertEquals("host01.example.com", added.displayName)
 
@@ -42,8 +52,8 @@ class ConnectTest {
         phone.app.start()
         phone.settle()
         phone.app.connect("http://host01.example.com")
-        val expected = AppState.Connect("http://host01.example.com", InstallationAddress.Problem.INSECURE_SCHEME)
-        assertEquals(expected, phone.settle())
+        val problem = ConnectProblem.NotAnAddress(InstallationAddress.Problem.INSECURE_SCHEME)
+        assertEquals(AppState.Connect("http://host01.example.com", problem), phone.settle())
         assertEquals(emptyList<String>(), host.paths)
     }
 
@@ -63,13 +73,9 @@ class ConnectTest {
         for ((document, problem) in cases) {
             host.discovery = document
             phone.app.connect(host.host)
-            assertEquals(problem, phone.failure().problem)
+            assertEquals(problem, phone.failedCheck(host.host).problem)
             assertEquals(emptyMap<String, String>(), phone.storage.texts)
         }
-
-        // The user corrects the address that failed.
-        phone.app.addInstallation()
-        assertEquals(AppState.Connect("https://host01.example.com"), phone.state)
     }
 
     @Test
@@ -79,32 +85,32 @@ class ConnectTest {
         phone.app.start()
         phone.settle()
         phone.app.connect(host.host)
-        assertEquals(Problem.UNTRUSTED_CERTIFICATE, phone.failure().problem)
+        assertEquals(Problem.UNTRUSTED_CERTIFICATE, phone.failedCheck(host.host).problem)
     }
 
     @Test
-    fun aRetryRepeatsTheCheck() = runTest {
+    fun aFailedCheckCanBeRepeated() = runTest {
         val phone = Phone(this, internet)
         phone.app.start()
         phone.settle()
         host.isReachable = false
         phone.app.connect(host.host)
-        assertEquals(Problem.OFFLINE, phone.failure().problem)
+        assertEquals(Problem.OFFLINE, phone.failedCheck(host.host).problem)
         host.isReachable = true
-        phone.app.retry()
+        phone.app.connect(host.host)
         assertTrue(phone.settle() is AppState.SignIn)
     }
 
     @Test
-    fun goingBackWhileTheListIsStoredStaysOnTheConnectScreen() = runTest {
+    fun aCheckThatIsStoppedWhileTheListIsStoredKeepsTheText() = runTest {
         val phone = Phone(this, internet)
         phone.app.start()
         phone.settle()
         phone.app.connect(host.host)
         advanceTimeBy(FakeInternet.ONE_WAY_MILLIS * 2 + MemoryStorage.CALL_MILLIS / 2)
         assertTrue(phone.state is AppState.Checking)
-        phone.app.addInstallation()
-        assertEquals(AppState.Connect("https://host01.example.com"), phone.settle())
+        phone.app.cancelAdding()
+        assertEquals(AppState.Connect(host.host), phone.settle())
     }
 
     @Test

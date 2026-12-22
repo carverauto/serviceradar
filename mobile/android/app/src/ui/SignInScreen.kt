@@ -8,21 +8,24 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import com.serviceradar.mobile.R
-import com.serviceradar.mobile.appmodel.AppState
+import com.serviceradar.mobile.appmodel.Installation
 import com.serviceradar.mobile.appmodel.SignInNotice
+import com.serviceradar.mobile.appmodel.displayName
+import com.serviceradar.mobile.appmodel.message
 
+/** While the user is in the browser, the screen [isBusy]. */
 @Composable
-fun SignInScreen(state: AppState.SignIn, onSignIn: () -> Unit, onInstallations: () -> Unit) {
-    MessageScreen(stringResource(R.string.sign_in_title, state.installation.displayName)) {
-        Text(stringResource(state.notice?.message ?: R.string.sign_in_hint))
-        Button(onSignIn, Modifier.fillMaxWidth()) { Text(stringResource(R.string.sign_in)) }
+fun SignInScreen(
+    installation: Installation,
+    notice: SignInNotice?,
+    isBusy: Boolean,
+    onSignIn: () -> Unit,
+    onInstallations: () -> Unit,
+) {
+    MessageScreen(stringResource(R.string.sign_in_title, installation.displayName)) {
+        Text(notice?.message ?: stringResource(R.string.sign_in_hint))
+        Button(onSignIn, Modifier.fillMaxWidth(), enabled = !isBusy) { Text(stringResource(R.string.sign_in)) }
+        if (isBusy) CenteredProgress()
         TextButton(onInstallations, Modifier.fillMaxWidth()) { Text(stringResource(R.string.installations)) }
     }
 }
-
-private val SignInNotice.message: Int
-    get() = when (this) {
-        SignInNotice.SESSION_ENDED -> R.string.session_ended
-        SignInNotice.NOT_ACCEPTED -> R.string.sign_in_not_accepted
-        SignInNotice.NO_BROWSER -> R.string.no_browser
-    }

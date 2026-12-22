@@ -22,10 +22,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.serviceradar.mobile.R
+import com.serviceradar.mobile.design.Spacing
 
 /** A screen with one message or question. It scrolls when large text does not fit. */
 @Composable
@@ -33,8 +36,10 @@ fun MessageScreen(title: String?, content: @Composable ColumnScope.() -> Unit) {
     Surface(Modifier.fillMaxSize()) {
         Box(Modifier.safeDrawingPadding(), contentAlignment = Alignment.Center) {
             Column(
-                Modifier.verticalScroll(rememberScrollState()).padding(24.dp).widthIn(max = 480.dp).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                Modifier.verticalScroll(
+                    rememberScrollState(),
+                ).padding(Spacing.large).widthIn(max = 480.dp).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(Spacing.medium),
             ) {
                 title?.let {
                     Text(it, Modifier.semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
@@ -56,5 +61,14 @@ fun WaitingScreen(message: String, action: Int? = null, onAction: () -> Unit = {
     )
     action?.let {
         TextButton(onAction, Modifier.align(Alignment.CenterHorizontally)) { Text(stringResource(it)) }
+    }
+}
+
+/** Stands in for something that is on its way. */
+@Composable
+fun CenteredProgress(modifier: Modifier = Modifier) {
+    val label = stringResource(R.string.loading)
+    Box(modifier.fillMaxWidth().padding(Spacing.large), Alignment.Center) {
+        CircularProgressIndicator(Modifier.clearAndSetSemantics { contentDescription = label })
     }
 }

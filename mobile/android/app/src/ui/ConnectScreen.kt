@@ -15,42 +15,56 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import com.serviceradar.mobile.R
-import com.serviceradar.mobile.appmodel.AppState
-import com.serviceradar.mobile.core.InstallationAddress.Problem
+import com.serviceradar.mobile.appmodel.ConnectProblem
+import com.serviceradar.mobile.appmodel.message
 
-/** The user enters the address of an installation. [onCancel] is null when there is nothing to go back to. */
+/**
+ * The user enters the address of an installation, and sees here what became of the [sent] one.
+ * [onCancel] is null when there is nothing to stop or to go back to.
+ */
 @Composable
-fun ConnectScreen(state: AppState.Connect, onConnect: (String) -> Unit, onCancel: (() -> Unit)?) {
-    var input by rememberSaveable(state.input) { mutableStateOf(state.input) }
-    val problem = state.problem.takeIf { input == state.input }
+fun ConnectScreen(
+    sent: String,
+    problem: ConnectProblem?,
+    isChecking: Boolean,
+    isFirst: Boolean,
+    onConnect: (String) -> Unit,
+    onCancel: (() -> Unit)?,
+) {
+    var input by rememberSaveable(sent) { mutableStateOf(sent) }
+    // It is about the text that was sent.
+    val message = problem?.takeIf { input == sent }?.message
 
     BackHandler(enabled = onCancel != null) { onCancel?.invoke() }
-    MessageScreen(stringResource(R.string.connect_title)) {
+    MessageScreen(stringResource(if (isFirst) R.string.app_name else R.string.add_installation)) {
         OutlinedTextField(
             value = input,
             onValueChange = { input = it },
             modifier = Modifier.fillMaxWidth(),
+            enabled = !isChecking,
             label = { Text(stringResource(R.string.installation_address)) },
             placeholder = { Text(stringResource(R.string.address_example)) },
-            supportingText = problem?.let { { Text(stringResource(it.message)) } },
-            isError = problem != null,
+            supportingText = {
+                Text(
+                    message ?: stringResource(R.string.address_hint),
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+            },
+            isError = message != null,
             keyboardOptions =
                 KeyboardOptions(autoCorrectEnabled = false, keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
             keyboardActions = KeyboardActions(onGo = { onConnect(input) }),
             singleLine = true,
         )
-        Button({ onConnect(input) }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.connect)) }
+        Button({ onConnect(input) }, Modifier.fillMaxWidth(), enabled = !isChecking && input.isNotEmpty()) {
+            Text(stringResource(if (isChecking) R.string.checking_address else R.string.connect))
+        }
         onCancel?.let { TextButton(it, Modifier.fillMaxWidth()) { Text(stringResource(R.string.cancel)) } }
     }
 }
-
-private val Problem.message: Int
-    get() = when (this) {
-        Problem.EMPTY -> R.string.address_empty
-        Problem.INSECURE_SCHEME -> R.string.address_insecure
-        Problem.EMBEDDED_CREDENTIALS -> R.string.address_credentials
-        Problem.INVALID -> R.string.address_invalid
-    }
