@@ -109,6 +109,7 @@ defmodule ServiceRadarWebNGWeb.UserTimezoneSurfaceContractTest do
       render_component(&WorkbenchComponents.dashboard_workbench/1,
         dashboard: %{
           id: "dashboard-timezone-preview",
+          folder_template: false,
           owner_id: "user-1",
           panels: [],
           metadata: %{},

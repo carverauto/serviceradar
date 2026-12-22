@@ -30,12 +30,18 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionSerializer do
   - `:builder_state` — transient UI state the builder reconstructs from the query
   - `:field_metadata` — cached display hints, repopulated on load
   - `:dataset_key` — inferred from the query by the compiler
-  - `:refresh_interval_seconds`, `:metadata` — installation-local configuration
+  - `:refresh_interval_seconds`, `:metadata` — installation-local configuration;
+    with `source_links: true` (catalog transfer) a panel carries only its
+    `metadata.source_query_id`, as `"source_query_id"`, and only when the
+    dashboard holds a usable source query with that id
+    (`Definition.stored_source?/1`); otherwise it is exported unlinked
 
   **Associated collections excluded entirely:** access grants and report schedules
   reference principals and schedules that need not exist in an importing
   installation.
   """
+
+  alias ServiceRadarWebNG.Dashboards.Definition
 
   @current_version 1
 
@@ -45,15 +51,17 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionSerializer do
   The returned map is ready to encode with `Jason.encode!/1` and will pass
   `Definition.validate/2`.
   """
-  @spec serialize(map()) :: map()
-  def serialize(dashboard) do
+  @spec serialize(map(), keyword()) :: map()
+  def serialize(dashboard, opts \\ []) do
+    source_ids = Keyword.get(opts, :source_links, false) && Definition.usable_source_ids(dashboard.metadata)
+
     panels =
       dashboard
       |> Map.get(:panels, [])
       |> List.wrap()
       |> Enum.sort_by(& &1.position)
       |> Enum.with_index()
-      |> Enum.map(fn {panel, idx} -> serialize_panel(panel, idx) end)
+      |> Enum.map(fn {panel, idx} -> serialize_panel(panel, idx, source_ids) end)
 
     %{
       "version" => @current_version,
@@ -67,8 +75,8 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionSerializer do
     }
   end
 
-  defp serialize_panel(panel, fallback_position) do
-    %{
+  defp serialize_panel(panel, fallback_position, source_ids) do
+    serialized = %{
       "title" => panel.title,
       "srql_query" => panel.srql_query,
       "visual_type" => to_string(panel.visual_type),
@@ -78,5 +86,11 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionSerializer do
       "layout" => panel.layout,
       "position" => panel.position || fallback_position
     }
+
+    id = source_ids && Map.get(Map.get(panel, :metadata) || %{}, "source_query_id")
+
+    if is_binary(id) and id in source_ids,
+      do: Map.put(serialized, "source_query_id", id),
+      else: serialized
   end
 end

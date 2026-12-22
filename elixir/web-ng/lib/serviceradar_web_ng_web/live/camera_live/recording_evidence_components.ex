@@ -153,6 +153,75 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingEvidenceComponents do
     """
   end
 
+  attr :hold, :map, required: true
+  attr :can_manage_holds, :boolean, required: true
+  attr :export_available?, :boolean, default: false
+  attr :exporting?, :boolean, default: false
+  attr :export_result, :any, default: nil
+
+  def hold_export_action(assigns) do
+    ~H"""
+    <div
+      :if={@can_manage_holds && @export_available? && @hold.state == :accepted}
+      id={"timeline-hold-export-#{@hold.id}"}
+      data-role="hold-evidence-export"
+      class="space-y-1.5 pt-1"
+    >
+      <button
+        id={"export-timeline-hold-#{@hold.id}"}
+        type="button"
+        phx-click="export_hold_evidence_bundle"
+        phx-value-hold_id={@hold.id}
+        disabled={@exporting?}
+        class="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-sr-brand/40 bg-sr-brand/10 px-2.5 py-1.5 text-xs font-medium text-sr-ink transition-colors hover:bg-sr-brand/20 disabled:cursor-wait disabled:opacity-60"
+      >
+        <.icon name="hero-arrow-down-tray" class="size-3.5 shrink-0 text-sr-brand" />
+        <span>{if(@exporting?, do: "Exporting evidence bundle…", else: "Export evidence bundle")}</span>
+      </button>
+
+      <div
+        :if={match?({:ok, _}, @export_result)}
+        id={"timeline-hold-export-result-#{@hold.id}"}
+        class="space-y-1 rounded border border-sr-brand/35 bg-sr-brand/10 px-2 py-1.5 text-[11px] text-sr-ink"
+      >
+        <% {:ok, bundle} = @export_result %>
+        <div class="flex flex-wrap items-center justify-between gap-1">
+          <a
+            href={bundle.download_url}
+            target="_blank"
+            rel="noopener noreferrer"
+            class="inline-flex items-center gap-1 font-medium text-sr-brand underline"
+          >
+            <.icon name="hero-lock-closed" class="size-3 shrink-0" />
+            <span>Download {bundle.filename}</span>
+          </a>
+          <span :if={bundle.expires_at} class="font-mono text-[10px] text-sr-muted">
+            Expires {bundle.expires_at}
+          </span>
+        </div>
+        <p :if={bundle.manifest_sha256} class="truncate font-mono text-[10px] text-sr-muted">
+          SHA-256: {String.slice(bundle.manifest_sha256, 0, 16)}…
+        </p>
+        <p
+          :if={bundle.missing_facility_attestation_blocks != []}
+          class="text-amber-700 dark:text-amber-300"
+        >
+          {length(bundle.missing_facility_attestation_blocks)} block(s) lack facility attestations.
+        </p>
+      </div>
+
+      <div
+        :if={match?({:error, _}, @export_result)}
+        id={"timeline-hold-export-error-#{@hold.id}"}
+        class="rounded border border-rose-500/40 bg-rose-500/10 px-2 py-1 text-[11px] text-rose-700 dark:text-rose-300"
+      >
+        <% {:error, message} = @export_result %>
+        {message}
+      </div>
+    </div>
+    """
+  end
+
   defp camera_lock_title("production", true),
     do: "Integrity has signed receipts for recorded footage on this camera (live frames are not covered until sealed)."
 

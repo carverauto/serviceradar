@@ -3,14 +3,33 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables do
 
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries
 
-  def list(%{variables: variables}) when is_map(variables) do
+  @name_pattern ~r/^[a-zA-Z][a-zA-Z0-9_-]*$/
+  @name_char ~r/^[a-zA-Z0-9_-]$/
+
+  @doc """
+  The dashboard's variables, with values inherited from its folder chain
+  (`resolved_folder_variables`, when loaded) replacing their defaults and adding
+  plain string variables for folder names the dashboard does not define.
+
+  The nearest folder's value for a name is ignored, and the dashboard's own
+  default stands, when it does not fit the type of the dashboard's variable.
+  """
+  def list(%{variables: _variables} = dashboard) do
+    dashboard
+    |> own_variables()
+    |> overlay_folder_values(folder_values(dashboard))
+  end
+
+  def list(_dashboard), do: []
+
+  defp own_variables(%{variables: variables}) when is_map(variables) do
     variables
     |> Enum.map(fn {name, config} -> variable(name, config) end)
     |> Enum.reject(&is_nil/1)
     |> Enum.sort_by(& &1.name)
   end
 
-  def list(%{variables: variables}) when is_list(variables) do
+  defp own_variables(%{variables: variables}) when is_list(variables) do
     variables
     |> Enum.map(fn
       %{"name" => name} = config -> variable(name, config)
@@ -21,7 +40,44 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables do
     |> Enum.reject(&is_nil/1)
   end
 
-  def list(_dashboard), do: []
+  defp own_variables(_dashboard), do: []
+
+  defp folder_values(%{resolved_folder_variables: values}) when is_map(values) and not is_struct(values), do: values
+  defp folder_values(_dashboard), do: %{}
+
+  defp overlay_folder_values(variables, values) when values == %{}, do: variables
+
+  defp overlay_folder_values(variables, values) do
+    defined = MapSet.new(variables, & &1.name)
+
+    overlaid =
+      Enum.map(variables, fn variable ->
+        case Map.fetch(values, variable.name) do
+          {:ok, value} -> folder_default(variable, value)
+          :error -> variable
+        end
+      end)
+
+    inherited =
+      values
+      |> Enum.reject(fn {name, _value} -> MapSet.member?(defined, name) end)
+      |> Enum.sort()
+      |> Enum.map(fn {name, value} -> variable(name, %{"default" => value}) end)
+      |> Enum.reject(&is_nil/1)
+
+    overlaid ++ inherited
+  end
+
+  # A folder value is the dashboard's default at that folder; when the dashboard
+  # restricts its options, the folder's value joins them so it stays selectable.
+  defp folder_default(variable, value) do
+    cond do
+      not typed_value_valid?(to_string(value), variable.type) -> variable
+      variable.options == [] -> %{variable | default: value}
+      value in variable.options -> %{variable | default: value}
+      true -> %{variable | default: value, options: variable.options ++ [value]}
+    end
+  end
 
   def values(variables, current_values) when is_list(variables) do
     current_values = current_values || %{}
@@ -80,13 +136,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables do
   defp substitute_tokens(["$", "{" | rest], values, variable_map, quote, acc) do
     case take_variable_name(rest, []) do
       {:ok, name, remaining} ->
-        replacement =
-          if is_nil(quote) do
-            replacement_value(name, values, variable_map)
-          else
-            escaped_string_content(Map.get(values, name, ""), quote)
-          end
-
+        replacement = replacement(name, values, variable_map, quote)
         substitute_tokens(remaining, values, variable_map, quote, [replacement | acc])
 
       :error ->
@@ -94,14 +144,29 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables do
     end
   end
 
+  defp substitute_tokens(["$" | rest], values, variable_map, quote, acc) do
+    {chars, remaining} = Enum.split_while(rest, &(&1 =~ @name_char))
+    name = Enum.join(chars)
+
+    if name =~ @name_pattern and Map.has_key?(values, name) do
+      replacement = replacement(name, values, variable_map, quote)
+      substitute_tokens(remaining, values, variable_map, quote, [replacement | acc])
+    else
+      substitute_tokens(rest, values, variable_map, quote, ["$" | acc])
+    end
+  end
+
   defp substitute_tokens([char | rest], values, variable_map, quote, acc) do
     substitute_tokens(rest, values, variable_map, quote, [char | acc])
   end
 
+  defp replacement(name, values, variable_map, nil), do: replacement_value(name, values, variable_map)
+  defp replacement(name, values, _variable_map, quote), do: escaped_string_content(Map.get(values, name, ""), quote)
+
   defp take_variable_name(["}" | rest], chars) do
     name = chars |> Enum.reverse() |> IO.iodata_to_binary()
 
-    if Regex.match?(~r/^[a-zA-Z][a-zA-Z0-9_-]*$/, name) do
+    if Regex.match?(@name_pattern, name) do
       {:ok, name, rest}
     else
       :error

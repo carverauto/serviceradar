@@ -71,6 +71,11 @@ message MediaChunk {
   bool is_final = 10;
   string codec = 11;
   string payload_format = 12;
+  // Optional bounded camera UTC timestamp derived from validated RTCP Sender Reports.
+  // Absent (has_camera_utc = false) when the source provides no plausible RTCP SR clock.
+  bool has_camera_utc = 13;
+  int64 camera_utc_usec = 14;
+  uint64 camera_utc_uncertainty_usec = 15;
 }
 
 message UploadMediaResponse {

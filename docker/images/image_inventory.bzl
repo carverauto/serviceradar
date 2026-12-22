@@ -21,7 +21,7 @@ PUBLISHABLE_IMAGES = [
     {
         "image": "cnpg_image_amd64",
         "repository": "registry.carverauto.dev/serviceradar/serviceradar-cnpg",
-        "static_tags": ["18.4.0-sr4"],
+        "static_tags": ["18.4.0-sr5"],
     },
 ]
 

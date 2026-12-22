@@ -539,6 +539,91 @@ defmodule ServiceRadarWebNGWeb.Api.CameraTimelineControllerDBTest do
     assert json_response(bad_id, 400) == %{"error" => "invalid_request"}
   end
 
+  test "a camera snapshot uses a recording thumbnail for a day, only for a viewer who may view recordings",
+       %{live_only_conn: live_only_conn, actor: actor} do
+    ctx = create_timeline_fixture(actor)
+    jpeg = <<0xFF, 0xD8, 0xFF, 0xE0, "synthetic-block-thumbnail", 0xFF, 0xD9>>
+
+    ctx.local_entry
+    |> Ash.Changeset.for_update(:set_thumbnail, %{thumbnail_jpeg: jpeg}, actor: actor)
+    |> Ash.update!(actor: actor)
+
+    {viewer, _profile} =
+      user_with_permissions(
+        ["devices.view", "devices.cameras.view", "devices.cameras.recordings.view"],
+        actor
+      )
+
+    path = "/api/cameras/#{ctx.source.id}/snapshot"
+
+    get_at = fn conn, now ->
+      conn |> put_private(:camera_poster_opts, now: now) |> get(path)
+    end
+
+    soon = DateTime.shift(@base_dt, minute: 1)
+    response = get_at.(authed_conn(viewer), soon)
+
+    assert response.status == 200
+    assert response.resp_body == jpeg
+    assert get_resp_header(response, "x-camera-image-source") == ["recording"]
+
+    assert get_resp_header(response, "x-camera-captured-at") == [
+             DateTime.to_iso8601(DateTime.shift(@base_dt, second: 5))
+           ]
+
+    assert %{"error" => "snapshot_not_available"} =
+             live_only_conn |> get_at.(soon) |> json_response(404)
+
+    # A block dated after now, as from a recorder whose clock runs ahead, is passed over.
+    earlier = <<0xFF, 0xD8, 0xFF, 0xE0, "synthetic-earlier-thumbnail", 0xFF, 0xD9>>
+
+    ctx.archived_entry
+    |> Ash.Changeset.for_update(:set_thumbnail, %{thumbnail_jpeg: earlier}, actor: actor)
+    |> Ash.update!(actor: actor)
+
+    response = get_at.(authed_conn(viewer), DateTime.shift(@base_dt, second: 3))
+    assert response.resp_body == earlier
+    assert get_resp_header(response, "x-camera-captured-at") == [DateTime.to_iso8601(@base_dt)]
+
+    # Nothing newer exists, so an hour later it is still the best image.
+    later = DateTime.shift(@base_dt, hour: 1)
+    response = get_at.(authed_conn(viewer), later)
+    assert response.status == 200
+    assert response.resp_body == jpeg
+
+    newer = <<0xFF, 0xD8, 0xFF, 0xE0, "synthetic-newer-still", 0xFF, 0xD9>>
+    store_snapshot!(ctx.source, newer, DateTime.shift(@base_dt, minute: 30), later, actor)
+    response = get_at.(authed_conn(viewer), later)
+    assert response.resp_body == newer
+    assert get_resp_header(response, "x-camera-image-source") == ["cache"]
+
+    assert %{"error" => "snapshot_not_available"} =
+             viewer |> authed_conn() |> get_at.(DateTime.shift(@base_dt, day: 2)) |> json_response(404)
+  end
+
+  defp store_snapshot!(source, image, captured_at, now, actor) do
+    next = DateTime.shift(now, hour: 1)
+
+    ServiceRadar.Camera.Snapshot
+    |> Ash.Changeset.for_create(
+      :claim,
+      %{
+        camera_source_id: source.id,
+        request_id: Ecto.UUID.generate(),
+        requested_at: now,
+        next_request_at: next
+      },
+      actor: actor
+    )
+    |> Ash.create!()
+    |> Ash.Changeset.for_update(
+      :store,
+      %{image: image, captured_at: captured_at, next_request_at: next},
+      actor: actor
+    )
+    |> Ash.update!()
+  end
+
   defp authed_conn(user), do: log_in_user(build_conn(), user)
 
   defp create_timeline_fixture(actor) do

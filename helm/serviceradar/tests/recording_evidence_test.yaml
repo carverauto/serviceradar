@@ -122,3 +122,34 @@ tests:
     asserts:
       - failedTemplate:
           errorMessage: webNg.recordingEvidence.exportEnabled requires webNg.recordingEvidence.enabled
+  - it: injects SERVICERADAR_RECORDING_EVIDENCE_EXPORT_ENABLED when exportEnabled is true
+    template: templates/web.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      cameraRecordingEvents.enabled: true
+      webNg.recordingEvidence.enabled: true
+      webNg.recordingEvidence.exportEnabled: true
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_RECORDING_EVIDENCE_EXPORT_ENABLED
+            value: "true"
+  - it: blocks extraEnv and extraEnvValueFrom from spoofing SERVICERADAR_RECORDING_EVIDENCE_EXPORT_ENABLED
+    template: templates/web.yaml
+    set:
+      cameraRecordingEvents.enabled: true
+      webNg.recordingEvidence.enabled: true
+      webNg.recordingEvidence.exportEnabled: false
+      webNg.extraEnv.SERVICERADAR_RECORDING_EVIDENCE_EXPORT_ENABLED: "true"
+      webNg.extraEnvValueFrom.SERVICERADAR_RECORDING_EVIDENCE_EXPORT_ENABLED.configMapKeyRef:
+        name: override
+        key: export
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_RECORDING_EVIDENCE_EXPORT_ENABLED
+          any: true

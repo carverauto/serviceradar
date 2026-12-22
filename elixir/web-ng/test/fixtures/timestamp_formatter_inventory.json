@@ -315,7 +315,7 @@
     "path": "lib/serviceradar_web_ng/dashboards/authored/validation.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 1,
-    "fingerprint": "00ccc3932b18e98874a7d85b2dfbb25a21381d5661bd7fea8ab5964457edfcab",
+    "fingerprint": "76b4e7a9e821b9cadcffb330d316d053bd26d197886072615df50333fac91e1b",
     "classification": "canonical_machine",
     "reason": null
   },
@@ -694,6 +694,14 @@
     "fingerprint": "190801743c129461dd74f3635785af10f474840bdf4a65ac14d536a0a78fd77a",
     "classification": "canonical_machine",
     "reason": null
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/controllers/api/camera_snapshot_controller.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 1,
+    "fingerprint": "759baaa19cb3a82d39714e5c0a16efcee810b08a722bcad6ff6b14ad75fe2c60",
+    "classification": "canonical_machine",
+    "reason": "ISO-8601 capture time in the snapshot API response header; the client localizes it."
   },
   {
     "path": "lib/serviceradar_web_ng_web/controllers/api/collector_controller.ex",
