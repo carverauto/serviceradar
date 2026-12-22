@@ -94,7 +94,7 @@ type cameraSnapshotGate struct {
 	slots chan struct{}
 
 	mu sync.Mutex
-	// unsupported holds the content hashes of plugin modules that answered a
+	// unsupported holds the identities of plugin modules that answered a
 	// snapshot request with something else. Such a plugin ran a whole
 	// inventory instead, so no assignment running that module is asked again
 	// until its code changes. Concurrent first requests may each probe the
@@ -114,19 +114,16 @@ func newCameraSnapshotGate() *cameraSnapshotGate {
 func (g *cameraSnapshotGate) isUnsupported(assignment *pluginAssignment) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	_, known := g.unsupported[assignment.ContentHash]
+	_, known := g.unsupported[assignmentStateContentHash(assignment)]
 	return known
 }
 
-// markUnsupported records the module. A module with no known hash cannot be
-// told apart from another, so it is not recorded.
+// markUnsupported records the module by its content hash, or by its package,
+// object and version when it declares no hash.
 func (g *cameraSnapshotGate) markUnsupported(assignment *pluginAssignment) {
-	if assignment.ContentHash == "" {
-		return
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	g.unsupported[assignment.ContentHash] = struct{}{}
+	g.unsupported[assignmentStateContentHash(assignment)] = struct{}{}
 }
 
 // capture returns one still, or the failure class that explains its absence.

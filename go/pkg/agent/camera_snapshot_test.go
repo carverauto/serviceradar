@@ -177,6 +177,22 @@ func TestCameraSnapshotAsksAnUnsupportingPluginOnceUntilItChanges(t *testing.T) 
 	updated := &pluginAssignment{AssignmentID: "assignment-example", ContentHash: "hash-new"}
 	_, _ = gate.capture(t.Context(), updated, "camera-vendor-1", run)
 	require.Equal(t, 2, runs)
+
+	// A package that declares no content hash is known by its object and version.
+	unhashed := &pluginAssignment{
+		AssignmentID: "assignment-unhashed", PackageID: "package-example", WasmObject: "plugin-example.wasm", Version: "0.1.0",
+	}
+	for range 3 {
+		_, class := gate.capture(t.Context(), unhashed, "camera-vendor-3", run)
+		require.Equal(t, "snapshot_unsupported", class)
+	}
+	require.Equal(t, 3, runs)
+
+	upgraded := &pluginAssignment{
+		AssignmentID: "assignment-unhashed", PackageID: "package-example", WasmObject: "plugin-example.wasm", Version: "0.1.1",
+	}
+	_, _ = gate.capture(t.Context(), upgraded, "camera-vendor-3", run)
+	require.Equal(t, 4, runs)
 }
 
 func TestCameraSnapshotConcurrencyAndDeadline(t *testing.T) {
