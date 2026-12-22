@@ -132,6 +132,7 @@ go_test(
         "opentext_nom_runtime_test.go",
         "proxmox_guest_runtime_state_runtime_test.go",
         "proxmox_runtime_test.go",
+        "rtsp_camera_runtime_test.go",
         "tinygo_reflection_runtime_test.go",
         "wasm_runtime_host_test.go",
     ],
@@ -141,6 +142,7 @@ go_test(
         ":http_synthetic_journey_wasm",
         ":opentext_nom_inventory_wasm",
         ":proxmox_inventory_wasm",
+        ":rtsp_camera_wasm",
         ":tinygo_reflection_probe_wasm",
     ],
     deps = [

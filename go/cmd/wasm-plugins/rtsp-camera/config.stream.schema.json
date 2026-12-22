@@ -1,0 +1,64 @@
+{
+  "type": "object",
+  "properties": {
+    "host": {
+      "type": "string",
+      "x-serviceradar-ui-hidden": true,
+      "x-serviceradar-credential-materialized": true,
+      "description": "Camera host or IP. Injected per target at runtime or derived from relay.source_url."
+    },
+    "rtsp_scheme": {
+      "type": "string",
+      "description": "RTSP transport scheme (rtsp or rtsps)",
+      "default": "rtsp",
+      "enum": ["rtsp", "rtsps"]
+    },
+    "rtsp_port": {
+      "type": "integer",
+      "description": "RTSP port",
+      "default": 554,
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "stream_path": {
+      "type": "string",
+      "description": "Default RTSP stream path when relay.source_url is omitted",
+      "default": "/stream1"
+    },
+    "username": {
+      "type": "string",
+      "x-serviceradar-ui-hidden": true,
+      "x-serviceradar-credential-materialized": true,
+      "description": "Optional RTSP username."
+    },
+    "password": {
+      "type": "string",
+      "x-serviceradar-ui-hidden": true,
+      "x-serviceradar-credential-materialized": true,
+      "description": "Optional RTSP password."
+    },
+    "password_secret_ref": {
+      "type": "string",
+      "x-serviceradar-ui-hidden": true,
+      "x-serviceradar-credential-materialized": true,
+      "description": "Secret reference for the RTSP password.",
+      "secretRef": true
+    },
+    "insecure_skip_verify": {
+      "type": "boolean",
+      "description": "Skip TLS certificate verification for rtsps:// connections",
+      "default": false
+    },
+    "timeout_ms": {
+      "type": "integer",
+      "description": "RTSP stream timeout in milliseconds",
+      "default": 10000
+    },
+    "relay": {
+      "type": "object",
+      "x-serviceradar-internal": true,
+      "x-serviceradar-ui-hidden": true,
+      "description": "Injected relay session context from the agent streaming runtime"
+    }
+  }
+}

@@ -1,0 +1,181 @@
+id: rtsp-camera
+name: Generic RTSP Camera
+version: 0.1.0
+description: Probes generic RTSP/RTSPS IP cameras and multi-path RTSP servers for camera inventory, stream profiles, and availability
+entrypoint: run_check
+runtime: wasi-preview1
+outputs: serviceradar.plugin_result.v1
+capabilities:
+  - get_config
+  - log
+  - submit_result
+  - emit_telemetry
+  - tcp_connect
+  - tcp_read
+  - tcp_write
+  - tcp_close
+permissions:
+  allowed_domains:
+    - "*"
+  # Domain wildcards never match literal-IP destinations; these ranges cover
+  # cameras addressed by private or carrier-grade NAT IP. Link-local
+  # (169.254.0.0/16) is excluded: a camera that fell back to an APIPA address
+  # is not a deliberate destination.
+  allowed_networks:
+    - "10.0.0.0/8"
+    - "172.16.0.0/12"
+    - "192.168.0.0/16"
+    - "100.64.0.0/10"
+  allowed_ports:
+    - 322
+    - 554
+    - 7441
+    - 7447
+    - 8322
+    - 8554
+resources:
+  requested_memory_mb: 64
+  requested_cpu_ms: 5000
+  max_open_connections: 2
+integrations:
+  credential_profiles:
+    - provider: rtsp-camera
+      label: Generic RTSP Camera
+      description: Camera inventory and live/recorded streams from generic RTSP or RTSPS IP cameras.
+      supports_rules: true
+      auth_methods:
+        - id: username_password
+          label: Username and password
+          credential_kind: username_password
+          fields:
+            - id: username
+              label: Username
+              control: text
+              required: true
+              secret: false
+              public: true
+            - id: password
+              label: Password
+              control: password
+              required: true
+              secret: true
+              public: false
+          payload:
+            format: scalar
+            field: password
+            username_field: username
+      purposes:
+        - camera_inventory
+        - camera_stream
+      scope_types:
+        - agent
+        - gateway
+        - partition
+      rule_defaults:
+        auth_method: username_password
+        purposes:
+          - camera_inventory
+          - camera_stream
+        target_query: 'in:devices'
+        scope_type: agent
+        allowed_ports: "554, 8554"
+        tls_policy: verify
+        ssh_host_key_policy: known_hosts
+      rule_controls:
+        allowed_ports: true
+        target_query: true
+        transport: true
+      provisioning:
+        mode: target_policy
+        consumers:
+          - purpose: camera_inventory
+            plugin_id: rtsp-camera
+            auth_methods:
+              - username_password
+            constraints: {}
+            grant:
+              grant_type: rtsp_camera
+              resolution_location: control_plane
+              ttl_seconds: 300
+            params:
+              credential_broker:
+                $source: grant
+              rtsp_scheme:
+                $source: metadata
+                key: rtsp_scheme
+                type: string
+                default: rtsp
+              rtsp_port:
+                $source: metadata
+                key: rtsp_port
+                type: integer
+                default: 554
+              stream_path:
+                $source: metadata
+                key: stream_path
+                type: string
+                default: /stream1
+              sub_stream_path:
+                $source: metadata
+                key: sub_stream_path
+                type: string
+                omit_if_blank: true
+              timeout_ms:
+                $source: metadata
+                key: timeout_ms
+                type: integer
+                default: 10000
+              insecure_skip_verify:
+                $source: rule
+                field: tls_policy
+                equals: skip_verify
+              credential_rule_id:
+                $source: rule
+                field: id
+              password_secret_ref:
+                $source: secret_ref
+              username:
+                $source: public_username
+          - purpose: camera_stream
+            plugin_id: rtsp-camera-stream
+            auth_methods:
+              - username_password
+            constraints: {}
+            grant:
+              grant_type: rtsp_camera
+              resolution_location: control_plane
+              ttl_seconds: 300
+            params:
+              credential_broker:
+                $source: grant
+              rtsp_scheme:
+                $source: metadata
+                key: rtsp_scheme
+                type: string
+                default: rtsp
+              rtsp_port:
+                $source: metadata
+                key: rtsp_port
+                type: integer
+                default: 554
+              stream_path:
+                $source: metadata
+                key: stream_path
+                type: string
+                default: /stream1
+              timeout_ms:
+                $source: metadata
+                key: timeout_ms
+                type: integer
+                default: 10000
+              insecure_skip_verify:
+                $source: rule
+                field: tls_policy
+                equals: skip_verify
+              credential_rule_id:
+                $source: rule
+                field: id
+              password_secret_ref:
+                $source: secret_ref
+              username:
+                $source: public_username
