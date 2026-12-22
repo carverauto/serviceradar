@@ -2,6 +2,8 @@ import Foundation
 
 public enum APIError: Error, Equatable {
     case offline
+    /// This device does not trust the server's certificate, or it is for another host.
+    case untrustedCertificate
     /// The server asked for a pause or cannot answer now. The session is unaffected.
     case serverUnavailable(retryAfter: TimeInterval?)
     /// There is no usable session. The user has to sign in again.
@@ -28,6 +30,7 @@ extension HTTPTransport {
             switch error {
             case .offline: throw APIError.offline
             case .cancelled: throw APIError.cancelled
+            case .untrustedCertificate: throw APIError.untrustedCertificate
             case .failed: throw APIError.unexpected(status: nil)
             }
         }

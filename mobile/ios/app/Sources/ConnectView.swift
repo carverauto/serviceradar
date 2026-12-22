@@ -1,24 +1,68 @@
-import ServiceRadarCore
+import Accessibility
+import ServiceRadarAppModel
 import SwiftUI
 
-/// First launch: the user enters the address of their installation.
+/// The user enters the address of an installation.
 struct ConnectView: View {
-    @State private var input = ""
+    @Bindable var model: AppModel
 
-    private var address: InstallationAddress? { try? InstallationAddress(input) }
+    private var isChecking: Bool {
+        if case .checking = model.state { return true }
+        return false
+    }
+
+    private var problem: String? {
+        if let problem = model.addressProblem { return problem.message }
+        guard case .failed(let failure, let step) = model.state else { return nil }
+        return failure.message(for: step.name)
+    }
 
     var body: some View {
-        Form {
-            Section("Installation address") {
-                TextField("serviceradar.example.com", text: $input)
-                    .keyboardType(.URL)
-                    .textContentType(.URL)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                if let address {
-                    Text(address.origin).foregroundStyle(.secondary)
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("serviceradar.example.com", text: $model.addressInput)
+                        .keyboardType(.URL)
+                        .textContentType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .submitLabel(.go)
+                        .onSubmit { model.connect() }
+                        .disabled(isChecking)
+                        .accessibilityLabel("Installation address")
+                } header: {
+                    Text("Installation address")
+                } footer: {
+                    if let problem {
+                        Label(problem, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                    } else {
+                        Text("The address you use to open ServiceRadar in the browser.")
+                    }
+                }
+                Section {
+                    Button {
+                        model.connect()
+                    } label: {
+                        HStack {
+                            Text(isChecking ? "Checking the address" : "Connect")
+                            Spacer()
+                            if isChecking { ProgressView() }
+                        }
+                    }
+                    .disabled(isChecking || model.addressInput.isEmpty)
                 }
             }
+            .navigationTitle(model.list.active == nil ? "ServiceRadar" : "Add installation")
+            .toolbar {
+                if isChecking || model.list.active != nil {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Cancel") { model.cancelAdding() }
+                    }
+                }
+            }
+        }
+        .onChange(of: problem) {
+            if let problem { AccessibilityNotification.Announcement(problem).post() }
         }
     }
 }

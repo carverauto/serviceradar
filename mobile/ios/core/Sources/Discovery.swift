@@ -4,7 +4,7 @@ public enum DiscoveryError: Error, Equatable {
     /// The address did not answer with a valid ServiceRadar discovery document.
     case notServiceRadar
     case incompatible(APILevelMismatch)
-    /// No answer to judge: the installation is offline or busy, or the caller was cancelled.
+    /// No answer to judge: the installation is offline, busy or not trusted, or the caller was cancelled.
     case unreachable(APIError)
 }
 
@@ -51,14 +51,16 @@ public struct Discovery: Equatable, Sendable {
         from address: InstallationAddress, using transport: any HTTPTransport
     ) async throws(DiscoveryError) -> Discovery {
         guard let url = address.url(path: path) else { throw .notServiceRadar }
+        // Room for the page of another web server, so that it is read and seen for what it is.
         let request = HTTPRequest(
-            method: .get, url: url, headers: ["Accept": "application/json"], body: nil, maximumResponseBytes: 64 * 1024)
+            method: .get, url: url, headers: ["Accept": "application/json"], body: nil,
+            maximumResponseBytes: 1024 * 1024)
         let body: Data
         do {
             body = try await transport.response(to: request).successBody()
         } catch {
             switch error {
-            case .offline, .cancelled, .serverUnavailable, .unexpected(status: nil):
+            case .offline, .untrustedCertificate, .cancelled, .serverUnavailable, .unexpected(status: nil):
                 throw DiscoveryError.unreachable(error)
             default: throw DiscoveryError.notServiceRadar
             }

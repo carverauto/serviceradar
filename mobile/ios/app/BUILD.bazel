@@ -4,11 +4,18 @@ load("@rules_swift//swift:swift.bzl", "swift_library")
 swift_library(
     name = "app_lib",
     srcs = glob(["Sources/**/*.swift"]),
-    copts = ["-warnings-as-errors"],
+    copts = [
+        "-swift-version",
+        "6",
+        "-warnings-as-errors",
+    ],
     module_name = "ServiceRadarApp",
     tags = ["manual"],
     target_compatible_with = ["@platforms//os:ios"],
-    deps = ["//ios/core:ServiceRadarCore"],
+    deps = [
+        "//ios/appmodel:ServiceRadarAppModel",
+        "//ios/core:ServiceRadarCore",
+    ],
 )
 
 # Needs Xcode, so it is manual and built by the macOS workflow.

@@ -75,9 +75,14 @@ import Testing
         (StubTransport(503, headers: ["retry-after": "30"]), .unreachable(.serverUnavailable(retryAfter: 30))),
         (StubTransport(500), .unreachable(.serverUnavailable(retryAfter: nil))),
         (StubTransport(failing: .cancelled), .unreachable(.cancelled)),
+        (StubTransport(failing: .untrustedCertificate), .unreachable(.untrustedCertificate)),
         (StubTransport(404), .notServiceRadar),
         (StubTransport(302, headers: ["Location": "https://host02.example.com/"]), .notServiceRadar),
-        (StubTransport(200, body: Data(count: 64 * 1024 + 1)), .notServiceRadar),
+        // A valid document that is longer than any real one.
+        (
+            StubTransport(200, body: discoveryDocument() + Data(repeating: UInt8(ascii: " "), count: 1024 * 1024)),
+            .notServiceRadar
+        ),
     ])
     func explainsAFailedFetch(transport: StubTransport, error: DiscoveryError) async {
         await #expect(throws: error) { try await Discovery.fetch(from: host01, using: transport) }

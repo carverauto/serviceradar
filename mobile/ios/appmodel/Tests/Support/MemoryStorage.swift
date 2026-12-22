@@ -1,0 +1,52 @@
+import Foundation
+import ServiceRadarAppModel
+import ServiceRadarCore
+import Synchronization
+
+final class MemoryStorage: InstallationStorage {
+    struct Unavailable: Error {}
+
+    /// What the device can refuse to read, write or delete.
+    enum Part: CaseIterable { case list, tokens, data }
+
+    struct Content {
+        var list: Data?
+        var tokens: [UUID: TokenPair] = [:]
+        var data: Set<UUID> = []
+        var locked: Set<Part> = []
+    }
+
+    private let state = Mutex(Content())
+
+    var content: Content { state.withLock { $0 } }
+    func change(_ edit: (inout Content) -> Void) { state.withLock { edit(&$0) } }
+    func lock(_ part: Part) { state.withLock { _ = $0.locked.insert(part) } }
+    func unlock() { state.withLock { $0.locked = [] } }
+
+    func loadList() throws -> Data? { try use(.list) { $0.list } }
+    func saveList(_ document: Data) throws { try use(.list) { $0.list = document } }
+    func tokens(for id: UUID) -> any TokenStore { Tokens(storage: self, id: id) }
+    func deleteData(for id: UUID) throws { try use(.data) { _ = $0.data.remove(id) } }
+
+    func deleteAll() throws {
+        try use(.tokens) { $0.tokens = [:] }
+        try use(.data) { $0.data = [] }
+        try use(.list) { $0.list = nil }
+    }
+
+    fileprivate func use<Value: Sendable>(_ part: Part, _ body: (inout Content) -> Value) throws -> Value {
+        try state.withLock {
+            guard !$0.locked.contains(part) else { throw Unavailable() }
+            return body(&$0)
+        }
+    }
+
+    private struct Tokens: TokenStore {
+        let storage: MemoryStorage
+        let id: UUID
+
+        func load() throws -> TokenPair? { try storage.use(.tokens) { $0.tokens[id] } }
+        func save(_ tokens: TokenPair) throws { try storage.use(.tokens) { $0.tokens[id] = tokens } }
+        func clear() throws { try storage.use(.tokens) { $0.tokens[id] = nil } }
+    }
+}

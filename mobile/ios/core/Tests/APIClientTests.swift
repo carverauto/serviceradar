@@ -57,6 +57,7 @@ import Testing
 
     @Test(arguments: [
         (StubTransport(failing: .offline), APIError.offline),
+        (StubTransport(failing: .untrustedCertificate), .untrustedCertificate),
         (StubTransport(failing: .failed), .unexpected(status: nil)),
         (StubTransport(403), .forbidden),
         (StubTransport(404), .notFound),
