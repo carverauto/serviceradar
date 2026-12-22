@@ -641,6 +641,9 @@ func TestSendControlHello_IncludesRuntimeMetadata(t *testing.T) {
 		proxmoxIdentityCapabilityV3,
 		proxmoxConsolePolicyBindingCapabilityV1,
 		pluginCapabilityGRPCRequest,
+		pluginCapabilityGetTargetPage,
+		pluginCapabilityHTTPRequestBatch,
+		pluginCapabilityEmitInventoryBatch,
 		cameraSourceResolutionCapability,
 		cameraSnapshotCapability,
 	} {

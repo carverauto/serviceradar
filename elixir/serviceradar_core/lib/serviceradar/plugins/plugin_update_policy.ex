@@ -17,9 +17,10 @@ defmodule ServiceRadar.Plugins.PluginUpdatePolicy do
   A new owner defaults by package provenance: a trusted first-party package
   tracks the latest approved version, anything else is pinned.
 
-  Credential-rule owners always follow the latest approved package and carry no
-  column of their own. Policy-materialized assignment rows (`source: :policy`)
-  follow their owner, so their own `update_policy` is not consulted.
+  Credential rules use `ServiceRadar.Plugins.LatestApprovedPluginPackage`
+  during reconciliation and have no update policy column. Policy-materialized
+  assignment rows (`source: :policy`) follow their owner, so their own
+  `update_policy` is not consulted.
   """
 
   alias ServiceRadar.Actors.SystemActor

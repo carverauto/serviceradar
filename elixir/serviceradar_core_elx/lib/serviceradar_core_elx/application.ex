@@ -56,6 +56,7 @@ defmodule ServiceRadarCoreElx.Application do
       ] ++
         metrics_children() ++
         [
+          {Task.Supervisor, name: ServiceRadarCoreElx.CameraRelay.ViewerRegistry.TaskSupervisor},
           ServiceRadarCoreElx.CameraRelay.ViewerRegistry,
           ServiceRadarCoreElx.CameraRelay.PipelineManager,
           ServiceRadarCoreElx.CameraRecording.Supervisor,

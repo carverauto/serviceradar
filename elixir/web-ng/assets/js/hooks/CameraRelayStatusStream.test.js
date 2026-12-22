@@ -1,6 +1,7 @@
 import {afterEach, describe, expect, it, vi} from "vitest"
 
 import CameraRelayStatusStream from "./CameraRelayStatusStream"
+import {encodeFrame, fakeVideoDecoder} from "../lib/camera_relay/test_media"
 
 function roleElement() {
   const classes = new Set()
@@ -600,6 +601,104 @@ describe("CameraRelayStatusStream", () => {
     expect(fetchMock.mock.calls[1][0]).toBe("/api/camera-relay-sessions/test/webrtc/session")
     expect(fetchMock.mock.calls[2][0]).toBe("/api/camera-relay-sessions/test/webrtc/session/viewer-wake/answer")
     expect(element.roles.get("transport-status").textContent).toBe("WebRTC answer applied")
+  })
+
+  describe("media on the status socket before WebRTC plays", () => {
+    async function mountWithEarlyMedia() {
+      const viewer = await mountWebRtcViewer()
+      const VideoDecoder = fakeVideoDecoder()
+      globalThis.window.VideoDecoder = VideoDecoder
+      vi.stubGlobal("VideoDecoder", VideoDecoder)
+      vi.stubGlobal("EncodedVideoChunk", class { constructor(init) { Object.assign(this, init) } })
+      viewer.element.roles.get("video-canvas").getContext = () => ({drawImage() {}})
+      const [statusSocket] = viewer.sockets
+      const receive = (sequence, keyframe) =>
+        statusSocket.emit("message", {data: encodeFrame({sequence, keyframe, pts: sequence * 33_000_000})})
+      const playWebRtc = () => {
+        const track = new Event("track")
+        track.streams = [{}]
+        viewer.peer.dispatchEvent(track)
+        viewer.video.dispatchEvent(new Event("playing"))
+      }
+      const canvasHidden = () => viewer.element.roles.get("video-canvas").classList.contains("hidden")
+      const pictures = () =>
+        statusSocket.sent.filter((data) => data.startsWith("{")).map((data) => JSON.parse(data))
+      return {...viewer, statusSocket, receive, playWebRtc, canvasHidden, pictures, decoders: VideoDecoder.instances}
+    }
+
+    afterEach(() => vi.unstubAllGlobals())
+
+    it("shows the replayed picture at once and hands over when WebRTC plays", async () => {
+      const {element, receive, playWebRtc, canvasHidden, pictures, statusSocket, decoders} = await mountWithEarlyMedia()
+      expect(statusSocket.binaryType).toBe("arraybuffer")
+      expect(canvasHidden()).toBe(true)
+      await vi.advanceTimersByTimeAsync(120)
+
+      receive(1, true)
+      receive(2, false)
+      decoders[0].outputAll()
+      expect(canvasHidden()).toBe(false)
+      expect(element.roles.get("video-poster").classList.contains("opacity-0")).toBe(true)
+
+      await vi.advanceTimersByTimeAsync(300)
+      playWebRtc()
+      expect(canvasHidden()).toBe(true)
+      expect(decoders[0].state).toBe("closed")
+      expect(statusSocket.sent).toContain("media:stop")
+
+      // Frames already on their way must not start a second decoder.
+      receive(3, true)
+      expect(decoders).toHaveLength(1)
+      expect(statusSocket.closed).toBe(false)
+
+      expect(pictures()).toEqual([
+        {type: "viewer_picture", transport: "websocket_h264_annexb_webcodecs", elapsed_ms: 120},
+        {type: "viewer_picture", transport: "membrane_webrtc", elapsed_ms: 420},
+      ])
+    })
+
+    it("keeps the picture it already has when WebRTC fails", async () => {
+      const {receive, canvasHidden, peer, sockets, statusSocket, decoders} = await mountWithEarlyMedia()
+      receive(1, true)
+      decoders[0].outputAll()
+
+      peer.iceConnectionState = "failed"
+      peer.dispatchEvent(new Event("iceconnectionstatechange"))
+      await vi.advanceTimersByTimeAsync(8000)
+      receive(2, false)
+
+      expect(sockets).toHaveLength(1)
+      expect(statusSocket.closed).toBe(false)
+      expect(peer.closed).toBe(true)
+      expect(canvasHidden()).toBe(false)
+      expect(decoders).toHaveLength(1)
+      expect(decoders[0].decodeQueueSize).toBe(1)
+    })
+
+    it("keeps the decoder that has the keyframe when WebRTC fails before its first picture", async () => {
+      const {receive, canvasHidden, peer, sockets, statusSocket, decoders} = await mountWithEarlyMedia()
+      receive(1, true)
+
+      peer.iceConnectionState = "failed"
+      peer.dispatchEvent(new Event("iceconnectionstatechange"))
+      await vi.advanceTimersByTimeAsync(8000)
+
+      expect(peer.closed).toBe(true)
+      expect(decoders).toHaveLength(1)
+      expect(decoders[0].state).not.toBe("closed")
+      decoders[0].outputAll()
+
+      expect(canvasHidden()).toBe(false)
+      expect(sockets).toHaveLength(1)
+      expect(statusSocket.closed).toBe(false)
+    })
+
+    it("asks for no media on the status socket when the browser has no WebCodecs", async () => {
+      const {statusSocket} = await mountWithEarlyMedia()
+      delete globalThis.window.VideoDecoder
+      statusSocket.emit("open")
+      expect(statusSocket.sent).toContain("media:stop")
+    })
   })
 
   it("fades out the video poster when WebRTC video starts playing", async () => {

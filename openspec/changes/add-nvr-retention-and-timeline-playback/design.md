@@ -1399,7 +1399,8 @@ window_k = min(age_k, T_low) to min(age_k, T_high)
   of C5 is a separate figure, the time until recording stops. The page says
   that local-only cameras are consuming space that cannot be freed.
 - With less than 15 minutes of history, `rate` is the sum of the assigned
-  profiles' relay-observed bitrates and the figure is labelled "estimated".
+  profiles' [bitrate estimates](../../../docs/docs/camera-recording.md#policy-fields)
+  and the figure is labelled "estimated".
 - With no enabled policy on the member the page says "not recording" rather
   than an infinite window. With policies enabled but no ingest in 15 minutes it
   says "no recent ingest" and uses `r6h` if there is one.
@@ -1413,11 +1414,11 @@ window_k = min(age_k, T_low) to min(age_k, T_high)
 **What-if before saving.** Editing a recording policy (adding or removing a
 camera, changing profile, member or storage mode) or the watermarks shows the
 projected window before saving: current rate minus the rates of the affected
-policies plus the new profiles' relay-observed bitrates (labelled "estimated";
-a profile never streamed shows "unknown until recorded"). The same panel shows
+policies plus the new profiles' estimated bitrates. The
+[policy preview](../../../docs/docs/camera-recording.md#pre-save-what-if-capacity-and-throughput-preview) shows
 the projected provider throughput needed (about twice the archived capture
 rate, A6) against measured provider throughput (A6), projected blocks per day
-against the block cap, and projected sessions against `SERVICERADAR_NVR_MAX_SESSIONS`.
+against the block cap, and projected sessions against the member's reported limit.
 It warns, but does not block, when the projected window is below the alert
 threshold (C8), compared as above.
 
@@ -1788,7 +1789,7 @@ Inputs per enabled archive policy c:
   24 h and the trailing 7-day daily mean. Copies deleted since still count, so
   overwriting does not erase the measurement. With under 24 h of history,
   `nominal_bitrate_c * 86,400 / 8 * 1.02` (CMAF and descriptor overhead),
-  labelled "estimated"; a profile never streamed is "unknown until recorded".
+  labelled "estimated" when a [profile bitrate](../../../docs/docs/camera-recording.md#policy-fields) is available.
 - `ret_c`: configured archive retention in days (policy override, else the
   deployment value; `unlimited` is infinity), bounded by the plan maximum in
   SaaS.
@@ -2326,7 +2327,7 @@ archive objects.
 Levers that do reduce stored bytes:
 
 1. **Recorded profile per policy.** Bytes scale with the recorded profile's
-   bitrate. The policy names the profile; the view shows observed bitrate and
+   bitrate. The policy names the profile; the view shows bitrate and
    estimated bytes per day for each relay-eligible profile before saving.
 2. **Retention per tier.** Two policies on one camera, for example the main
    profile with short object retention and a lower-bitrate profile with long

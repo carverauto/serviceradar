@@ -824,7 +824,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
     assert_receive {:srql_query, ~s|in:devices vendor_name:"Ubiquiti" include_inactive:true stats:"count() as total"|},
                    1_000
 
-    assert render(view) =~ "42 total"
+    # The query being sent does not mean its result has been applied yet.
+    assert render_async(view, 10_000) =~ "42 total"
   end
 
   @tag :web_ng_shared_fixture_db

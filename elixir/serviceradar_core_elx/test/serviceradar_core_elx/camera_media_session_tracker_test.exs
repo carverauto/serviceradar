@@ -5,6 +5,8 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTrackerTest do
   alias ServiceRadarCoreElx.CameraMediaSessionTracker
   alias ServiceRadarCoreElx.CameraRelay.PipelineManager
   alias ServiceRadarCoreElx.CameraRelay.ViewerRegistry
+  alias ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManager
+  alias ServiceRadarCoreElx.TestSupport.CameraMediaSessions
 
   defmodule RelaySessionLifecycleStub do
     @moduledoc false
@@ -15,6 +17,16 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTrackerTest do
 
     def heartbeat_session(relay_session_id, media_ingest_id, attrs, opts) do
       send(opts[:test_pid], {:heartbeat_session, relay_session_id, media_ingest_id, attrs})
+
+      # Holds the write open, as a stalled database does, until the test lets go.
+      if opts[:gate] == relay_session_id do
+        send(opts[:test_pid], {:write_blocked, self()})
+
+        receive do
+          :release -> :ok
+        end
+      end
+
       Keyword.get(opts, :heartbeat_result, {:ok, %{id: relay_session_id, media_ingest_id: media_ingest_id}})
     end
 
@@ -53,41 +65,50 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTrackerTest do
       do: exit({:timeout, {GenServer, :call, [:viewer_registry, :viewer_count, 5_000]}})
   end
 
+  # Stands in for the relay pipeline's WebRTC sink: answers a viewer with an offer.
+  defmodule OfferingPipelineManagerStub do
+    @moduledoc false
+    alias Membrane.WebRTC.Signaling
+
+    def add_webrtc_viewer(_relay_session_id, _viewer_session_id, signaling, _opts) do
+      :ok = Signaling.register_peer(signaling, message_format: :json_data, pid: self())
+      offer = %{"type" => "sdp_offer", "data" => %{"type" => "offer", "sdp" => "v=0\r\nstub-offer"}}
+      :ok = Signaling.signal(signaling, offer)
+    end
+
+    def remove_webrtc_viewer(_relay_session_id, _viewer_session_id), do: :ok
+  end
+
   defmodule AcceptingPipelineManagerStub do
     @moduledoc false
 
     def open_session(attrs), do: {:ok, %{relay_session_id: attrs.relay_session_id}}
-    def record_chunk(_relay_session_id, _attrs), do: :ok
+
+    def record_chunk(relay_session_id, attrs) do
+      send(
+        Application.fetch_env!(:serviceradar_core_elx, :camera_media_tracker_test_pid),
+        {:pipeline_chunk, relay_session_id, attrs}
+      )
+
+      :ok
+    end
   end
 
   setup do
-    previous_state =
-      CameraMediaSessionTracker
-      |> :sys.get_state()
-      |> clear_tracker_sessions()
-
     test_pid = self()
 
-    :sys.replace_state(CameraMediaSessionTracker, fn state ->
-      state
-      |> Map.put(:sessions, %{})
-      |> Map.put(:sync_module, RelaySessionLifecycleStub)
-      |> Map.put(:sync_opts, test_pid: test_pid)
-    end)
+    CameraMediaSessions.configure(
+      camera_relay_session_lifecycle: RelaySessionLifecycleStub,
+      camera_relay_session_lifecycle_opts: [test_pid: test_pid],
+      camera_media_session_timings: [renew_interval_ms: 0],
+      camera_media_ingress_notifier: IngressNotifierStub,
+      camera_media_tracker_test_pid: test_pid,
+      camera_relay_viewer_registry: ViewerRegistry,
+      camera_relay_pipeline_manager: PipelineManager
+    )
 
-    on_exit(fn ->
-      :telemetry.detach(telemetry_handler_id(test_pid))
-
-      CameraMediaSessionTracker
-      |> :sys.get_state()
-      |> clear_tracker_sessions()
-
-      :sys.replace_state(CameraMediaSessionTracker, fn _state -> previous_state end)
-    end)
-
+    on_exit(fn -> :telemetry.detach(telemetry_handler_id(test_pid)) end)
     :ok = attach_telemetry_handler(test_pid)
-
-    :ok
   end
 
   # credo:disable-for-next-line Jump.CredoChecks.TooManyAssertions
@@ -218,14 +239,24 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTrackerTest do
                     }}
   end
 
-  test "a failing viewer-count source does not crash the tracker or drop its sessions" do
-    tracker = Process.whereis(CameraMediaSessionTracker)
+  test "forwards camera UTC and uncertainty to the pipeline only when present" do
+    CameraMediaSessions.put(camera_relay_pipeline_manager: AcceptingPipelineManagerStub)
+    {relay, ingest} = open_relay()
+    timing = %{camera_utc_usec: 1_700_000_000_123_456, camera_utc_uncertainty_usec: 2_500}
 
-    :sys.replace_state(CameraMediaSessionTracker, fn state ->
-      state
-      |> Map.put(:viewer_registry, ExitingViewerRegistryStub)
-      |> Map.put(:pipeline_manager, AcceptingPipelineManagerStub)
-    end)
+    for {sequence, present, expected} <- [{1, true, timing}, {2, false, %{}}] do
+      attrs = sequence |> chunk() |> Map.merge(timing) |> Map.put(:has_camera_utc, present)
+      assert {:ok, _} = CameraMediaSessionTracker.record_chunk(relay, ingest, attrs)
+      assert_receive {:pipeline_chunk, ^relay, %{sequence: ^sequence} = forwarded}
+      assert Map.take(forwarded, [:camera_utc_usec, :camera_utc_uncertainty_usec]) == expected
+    end
+  end
+
+  test "a failing viewer-count source does not end the relay" do
+    CameraMediaSessions.put(
+      camera_relay_viewer_registry: ExitingViewerRegistryStub,
+      camera_relay_pipeline_manager: AcceptingPipelineManagerStub
+    )
 
     sessions =
       for camera <- ["camera-a", "camera-b"] do
@@ -248,8 +279,6 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTrackerTest do
                  payload: <<1, 2, 3>>
                })
     end
-
-    assert Process.whereis(CameraMediaSessionTracker) == tracker
 
     for session <- sessions do
       assert %{relay_session_id: id} = CameraMediaSessionTracker.fetch_session(session.relay_session_id)
@@ -413,64 +442,135 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTrackerTest do
              )
   end
 
-  test "transitions to closing or relay_closed without failure events when persisted session is already closing or closed" do
-    relay_session_id = unique_relay_session_id()
-    :ok = RelayPubSub.subscribe(relay_session_id)
-    test_pid = self()
-
-    assert {:ok, session} =
-             CameraMediaSessionTracker.open_session(%{
-               relay_session_id: relay_session_id,
-               agent_id: "agent-1",
-               gateway_id: "gateway-1",
-               camera_source_id: "camera-1",
-               stream_profile_id: "main"
-             })
-
-    assert_receive {:activate_session, ^relay_session_id, media_ingest_id, _attrs}
-    assert_receive {:camera_relay_state, %{relay_session_id: ^relay_session_id, status: "active"}}
-
-    :sys.replace_state(CameraMediaSessionTracker, fn state ->
-      Map.put(state, :sync_opts,
-        test_pid: test_pid,
+  test "a renewal that finds the relay closing starts the drain without a failure event" do
+    CameraMediaSessions.put(
+      camera_relay_session_lifecycle_opts: [
+        test_pid: self(),
         heartbeat_result: {:error, {:invalid_status, :closing}}
+      ]
+    )
+
+    {relay_session_id, media_ingest_id} = open_relay()
+    :ok = RelayPubSub.subscribe(relay_session_id)
+
+    assert {:ok, %{status: "active"}} = CameraMediaSessionTracker.heartbeat(relay_session_id, media_ingest_id)
+    assert_receive {:camera_relay_state, %{relay_session_id: ^relay_session_id, status: "closing"}}
+
+    assert {:ok, %{status: "closing"}} =
+             CameraMediaSessionTracker.record_chunk(relay_session_id, media_ingest_id, chunk(1))
+
+    refute_received {:telemetry_event, [:serviceradar, :camera_relay, :session, :failed], _, _}
+  end
+
+  for {label, result, reported, failure_event?} <- [
+        {"a relay the database already closed", {:error, {:invalid_status, :closed}}, :relay_closed, false},
+        {"a relay whose ownership moved", {:error, :ownership_lost}, :ownership_lost, true}
+      ] do
+    test "a renewal reports #{label} to the agent's uploads and heartbeats" do
+      CameraMediaSessions.put(
+        camera_relay_session_lifecycle_opts: [test_pid: self(), heartbeat_result: unquote(Macro.escape(result))]
       )
-    end)
 
-    assert {:ok, closing_session} =
-             CameraMediaSessionTracker.heartbeat(
-               relay_session_id,
-               media_ingest_id,
-               %{last_sequence: 11, sent_bytes: 64}
-             )
+      {relay_session_id, media_ingest_id} = open_relay()
+      assert {:ok, _session} = CameraMediaSessionTracker.heartbeat(relay_session_id, media_ingest_id)
 
-    assert closing_session.status == "closing"
-    refute_receive {:telemetry_event, [:serviceradar, :camera_relay, :session, :failed], _, _}, 50
+      assert {:error, unquote(reported)} =
+               until_error(fn ->
+                 CameraMediaSessionTracker.record_chunk(relay_session_id, media_ingest_id, chunk(1))
+               end)
 
-    :sys.replace_state(CameraMediaSessionTracker, fn state ->
-      state
-      |> put_in([:sessions, relay_session_id, :status], "active")
-      |> Map.put(:sync_opts,
-        test_pid: test_pid,
-        heartbeat_result: {:error, {:invalid_status, :closed}}
-      )
-    end)
+      assert {:error, unquote(reported)} = CameraMediaSessionTracker.heartbeat(relay_session_id, media_ingest_id)
 
-    assert {:error, :relay_closed} =
-             CameraMediaSessionTracker.heartbeat(
-               relay_session_id,
-               media_ingest_id,
-               %{last_sequence: 12, sent_bytes: 128}
-             )
+      failed = [:serviceradar, :camera_relay, :session, :failed]
 
-    refute_receive {:telemetry_event, [:serviceradar, :camera_relay, :session, :failed], _, _}, 50
+      if unquote(failure_event?),
+        do: assert_received({:telemetry_event, ^failed, _, %{stage: "heartbeat"}}),
+        else: refute_received({:telemetry_event, ^failed, _, _})
 
-    assert :ok =
-             CameraMediaSessionTracker.close_session(
-               session.relay_session_id,
-               session.media_ingest_id,
-               %{reason: "viewer closed device details"}
-             )
+      assert :ok = CameraMediaSessionTracker.close_session(relay_session_id, media_ingest_id)
+    end
+  end
+
+  test "media and viewers keep moving while a relay's database write is stalled" do
+    gated = unique_relay_session_id()
+    CameraMediaSessions.put(camera_relay_session_lifecycle_opts: [test_pid: self(), gate: gated])
+    {^gated, gated_ingest} = open_relay(gated)
+    {other, other_ingest} = open_relay()
+
+    assert {:ok, _session} = CameraMediaSessionTracker.heartbeat(gated, gated_ingest)
+    assert_receive {:write_blocked, writer}
+
+    calls =
+      Task.async(fn ->
+        [
+          CameraMediaSessionTracker.record_chunk(gated, gated_ingest, chunk(1)),
+          CameraMediaSessionTracker.heartbeat(gated, gated_ingest, %{last_sequence: 1}),
+          CameraMediaSessionTracker.record_chunk(other, other_ingest, chunk(1))
+        ]
+      end)
+
+    assert {:ok, [{:ok, _}, {:ok, _}, {:ok, _}]} = Task.yield(calls, 1_000) || Task.shutdown(calls)
+    assert %{relay_session_id: ^gated, last_sequence: 1} = CameraMediaSessionTracker.fetch_session(gated)
+
+    release_writers(writer)
+  end
+
+  test "a viewer of another relay gets its offer while a relay's database write is stalled" do
+    gated = unique_relay_session_id()
+    CameraMediaSessions.put(camera_relay_session_lifecycle_opts: [test_pid: self(), gate: gated])
+    {^gated, gated_ingest} = open_relay(gated)
+    {other, _other_ingest} = open_relay()
+
+    assert {:ok, _session} = CameraMediaSessionTracker.heartbeat(gated, gated_ingest)
+    assert_receive {:write_blocked, writer}
+
+    server = :"camera_media_tracker_signaling_#{System.unique_integer([:positive])}"
+
+    start_supervised!(
+      {WebRTCSignalingManager,
+       name: server,
+       session_tracker: CameraMediaSessionTracker,
+       pipeline_manager: OfferingPipelineManagerStub,
+       session_ttl_ms: 5_000}
+    )
+
+    viewer = Task.async(fn -> WebRTCSignalingManager.create_session(other, server: server) end)
+
+    assert {:ok, {:ok, %{offer_sdp: "v=0\r\nstub-offer", viewer_session_id: viewer_session_id}}} =
+             Task.yield(viewer, 1_000) || Task.shutdown(viewer)
+
+    release_writers(writer)
+    assert {:ok, _closed} = WebRTCSignalingManager.close_session(other, viewer_session_id, server: server)
+  end
+
+  test "renewals asked for while one is running collapse into a single further renewal" do
+    relay_session_id = unique_relay_session_id()
+    CameraMediaSessions.put(camera_relay_session_lifecycle_opts: [test_pid: self(), gate: relay_session_id])
+    {^relay_session_id, media_ingest_id} = open_relay(relay_session_id)
+
+    for sequence <- 1..5 do
+      assert {:ok, _} =
+               CameraMediaSessionTracker.heartbeat(relay_session_id, media_ingest_id, %{last_sequence: sequence})
+    end
+
+    assert_receive {:write_blocked, first}
+    refute_received {:write_blocked, _second}
+    release(first)
+    assert_receive {:write_blocked, second}
+    release(second)
+    refute_receive {:write_blocked, _third}, 50
+  end
+
+  test "an agent that heartbeats with every upload does not renew the database lease each time" do
+    CameraMediaSessions.put(camera_media_session_timings: [])
+    {relay_session_id, media_ingest_id} = open_relay()
+
+    for sequence <- 1..10 do
+      assert {:ok, %{last_sequence: ^sequence}} =
+               CameraMediaSessionTracker.heartbeat(relay_session_id, media_ingest_id, %{last_sequence: sequence})
+    end
+
+    refute_receive {:heartbeat_session, ^relay_session_id, _, _}, 50
   end
 
   test "drops late media chunks for a closing relay session" do
@@ -530,9 +630,9 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTrackerTest do
     :ok = RelayPubSub.subscribe(relay_session_id)
     test_pid = self()
 
-    :sys.replace_state(CameraMediaSessionTracker, fn state ->
-      Map.put(state, :sync_opts, test_pid: test_pid, persisted_close_reason: "viewer idle timeout")
-    end)
+    CameraMediaSessions.put(
+      camera_relay_session_lifecycle_opts: [test_pid: test_pid, persisted_close_reason: "viewer idle timeout"]
+    )
 
     assert {:ok, session} =
              CameraMediaSessionTracker.open_session(%{
@@ -610,41 +710,17 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTrackerTest do
              })
   end
 
-  test "the lease sweep closes a relay whose agent stopped renewing and releases its ingress" do
-    expired_id = unique_relay_session_id()
-    live_id = unique_relay_session_id()
-    previous_test_pid = Application.get_env(:serviceradar_core_elx, :camera_media_tracker_test_pid)
-    Application.put_env(:serviceradar_core_elx, :camera_media_tracker_test_pid, self())
+  test "a relay whose agent stopped renewing is closed and releases its ingress" do
+    {live_id, _live_ingest} = open_relay()
 
-    on_exit(fn ->
-      if previous_test_pid,
-        do: Application.put_env(:serviceradar_core_elx, :camera_media_tracker_test_pid, previous_test_pid),
-        else: Application.delete_env(:serviceradar_core_elx, :camera_media_tracker_test_pid)
-    end)
+    CameraMediaSessions.put(
+      camera_media_session_timings: [lease_seconds: -60, lease_grace_seconds: 30, lease_sweep_interval_ms: 1]
+    )
 
-    for relay_session_id <- [expired_id, live_id] do
-      assert {:ok, _session} =
-               CameraMediaSessionTracker.open_session(%{
-                 relay_session_id: relay_session_id,
-                 agent_id: "agent-1",
-                 gateway_id: "gateway-1",
-                 camera_source_id: "camera-1",
-                 stream_profile_id: "main"
-               })
-    end
+    {expired_id, expired_ingest} = open_relay()
 
-    assert_receive {:activate_session, ^expired_id, expired_media_ingest_id, _attrs}
-
-    :sys.replace_state(CameraMediaSessionTracker, fn state ->
-      state
-      |> Map.put(:ingress_notifier, IngressNotifierStub)
-      |> put_in([:sessions, expired_id, :lease_expires_at_unix], System.os_time(:second) - 120)
-    end)
-
-    send(CameraMediaSessionTracker, :sweep_expired_leases)
-
-    assert_receive {:close_session, ^expired_id, ^expired_media_ingest_id, %{close_reason: "relay lease expired"}}
     assert_receive {:lease_expired, ^expired_id}
+    assert_receive {:close_session, ^expired_id, ^expired_ingest, %{close_reason: "relay lease expired"}}
 
     assert CameraMediaSessionTracker.fetch_session(expired_id) == nil
     refute Map.has_key?(:sys.get_state(PipelineManager).sessions, expired_id)
@@ -653,13 +729,28 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTrackerTest do
     refute_received {:lease_expired, ^live_id}
   end
 
-  defp clear_tracker_sessions(state) do
-    state
-    |> Map.get(:sessions, %{})
-    |> Map.keys()
-    |> Enum.each(&PipelineManager.close_session/1)
+  defp open_relay(relay_session_id \\ unique_relay_session_id()) do
+    assert {:ok, session} =
+             CameraMediaSessionTracker.open_session(%{
+               relay_session_id: relay_session_id,
+               agent_id: "agent-1",
+               gateway_id: "gateway-1",
+               camera_source_id: "camera-1",
+               stream_profile_id: "main"
+             })
 
-    Map.put(state, :sessions, %{})
+    {relay_session_id, session.media_ingest_id}
+  end
+
+  defp chunk(sequence), do: %{sequence: sequence, codec: "h264", payload_format: "annexb", payload: <<1, 2, 3>>}
+
+  # The outcome of a background renewal reaches the session a moment after the
+  # write returns, so ask until it shows, up to a deadline.
+  defp until_error(fun, deadline \\ System.monotonic_time(:millisecond) + 2_000) do
+    case fun.() do
+      {:error, _reason} = error -> error
+      other -> if System.monotonic_time(:millisecond) < deadline, do: until_error(fun, deadline), else: other
+    end
   end
 
   defp unique_relay_session_id do
@@ -702,4 +793,20 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTrackerTest do
   end
 
   defp telemetry_handler_id(test_pid), do: {:camera_media_session_tracker_test, test_pid}
+
+  defp release(writer) do
+    ref = Process.monitor(writer)
+    send(writer, :release)
+    assert_receive {:DOWN, ^ref, :process, ^writer, _reason}, 1_000
+  end
+
+  defp release_writers(writer) do
+    release(writer)
+
+    receive do
+      {:write_blocked, next} -> release_writers(next)
+    after
+      100 -> :ok
+    end
+  end
 end

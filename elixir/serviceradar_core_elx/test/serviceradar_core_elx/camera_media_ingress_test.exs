@@ -6,6 +6,7 @@ defmodule ServiceRadarCoreElx.CameraMediaIngressTest do
   alias ServiceRadarCoreElx.CameraMediaIngressSession
   alias ServiceRadarCoreElx.CameraMediaIngressSupervisor
   alias ServiceRadarCoreElx.CameraMediaSessionTracker
+  alias ServiceRadarCoreElx.TestSupport.CameraMediaSessions
 
   defmodule RelaySessionLifecycleStub do
     @moduledoc false
@@ -41,29 +42,13 @@ defmodule ServiceRadarCoreElx.CameraMediaIngressTest do
   setup do
     clear_ingress_sessions()
 
-    previous_state =
-      CameraMediaSessionTracker
-      |> :sys.get_state()
-      |> Map.put(:sessions, %{})
+    on_exit(&clear_ingress_sessions/0)
 
-    test_pid = self()
-
-    :sys.replace_state(CameraMediaSessionTracker, fn state ->
-      state
-      |> Map.put(:sessions, %{})
-      |> Map.put(:sync_module, RelaySessionLifecycleStub)
-      |> Map.put(:sync_opts, test_pid: test_pid)
-    end)
-
-    on_exit(fn ->
-      clear_ingress_sessions()
-
-      :sys.replace_state(CameraMediaSessionTracker, fn _state ->
-        previous_state
-      end)
-    end)
-
-    :ok
+    CameraMediaSessions.configure(
+      camera_relay_session_lifecycle: RelaySessionLifecycleStub,
+      camera_relay_session_lifecycle_opts: [test_pid: self()],
+      camera_media_session_timings: [renew_interval_ms: 0]
+    )
   end
 
   # credo:disable-for-next-line Jump.CredoChecks.TooManyAssertions

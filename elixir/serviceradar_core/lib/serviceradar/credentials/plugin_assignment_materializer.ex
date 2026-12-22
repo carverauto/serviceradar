@@ -439,7 +439,12 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
          opts
        ) do
     if single_instance_owner?(consumer, rule, agent_id) do
-      case approved_plugin_package(CredentialIntegration.plugin_id(consumer), actor, opts) do
+      case approved_plugin_package(
+             CredentialIntegration.plugin_id(consumer),
+             fn -> resolve_agent_capabilities(agent_id, actor, opts) end,
+             actor,
+             opts
+           ) do
         {:ok, resolved_package} ->
           case reconcile_rule(
                  profile,
@@ -455,6 +460,9 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
             {:ok, result} -> {:cont, {:ok, merge_summary(acc, result)}}
             {:error, reason} -> maybe_skip_policy_rejection(consumer, reason, acc)
           end
+
+        {:error, {:no_compatible_plugin_package, _plugin_id}} ->
+          {:cont, {:ok, merge_summary(acc, skip_summary(:incompatible_agent_capabilities))}}
 
         {:error, reason} ->
           {:halt, {:error, reason}}
@@ -508,7 +516,16 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
            policy_for_rule(consumer, rule, package, purpose, agent_id, actor, opts),
          {:ok, input_defs} <- input_defs_for_rule(rule, purpose),
          {:ok, sharding_opts} <-
-           agent_sharding_opts(profile, rule, agent_id, purpose, single_assignment?, actor, opts) do
+           agent_sharding_opts(
+             profile,
+             consumer,
+             rule,
+             agent_id,
+             purpose,
+             single_assignment?,
+             actor,
+             opts
+           ) do
       paginated_targets? = package_supports_paginated_targets?(package)
 
       reconcile_opts =
@@ -536,11 +553,22 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
     end
   end
 
-  defp agent_sharding_opts(profile, rule, agent_id, purpose, single_assignment?, actor, opts) do
+  defp agent_sharding_opts(
+         profile,
+         consumer,
+         rule,
+         agent_id,
+         purpose,
+         single_assignment?,
+         actor,
+         opts
+       ) do
     if single_assignment? or not is_nil(rule_scope_agent(rule)) do
       {:ok, [target_agent_uid: agent_id]}
     else
-      case rule_sharding_pool(profile, rule, agent_id, purpose, actor, opts) do
+      plugin_id = CredentialIntegration.plugin_id(consumer)
+
+      case rule_sharding_pool(profile, plugin_id, rule, agent_id, purpose, actor, opts) do
         {:ok, [_only]} ->
           {:ok, [target_agent_uid: agent_id]}
 
@@ -555,10 +583,11 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
 
   # The sharding pool of a gateway- or partition-scoped rule: the agent being
   # reconciled, which already selected this rule, plus every other connected
-  # agent for which this rule is the per-query winner. Scheduled reconciliation
+  # agent for which this rule is the per-query winner and that can run an
+  # approved package of the rule's plugin. Scheduled reconciliation
   # and single-agent recovery derive the same pool, and a lookup failure is
   # returned rather than collapsing the pool to the current agent.
-  defp rule_sharding_pool(profile, rule, agent_id, purpose, actor, opts) do
+  defp rule_sharding_pool(profile, plugin_id, rule, agent_id, purpose, actor, opts) do
     with {:ok, candidates} <- candidate_agents(actor, opts) do
       current = Enum.find(candidates, agent_id, &(candidate_agent_uid(&1) == agent_id))
 
@@ -566,8 +595,11 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
       |> Enum.reject(&(candidate_agent_uid(&1) in [nil, "", agent_id]))
       |> Enum.uniq_by(&candidate_agent_uid/1)
       |> Enum.reduce_while({:ok, [current]}, fn candidate, {:ok, acc} ->
-        case candidate_selects_rule?(profile, rule, purpose, candidate, actor, opts) do
-          {:ok, true} -> {:cont, {:ok, acc ++ [candidate]}}
+        with {:ok, true} <-
+               candidate_selects_rule?(profile, rule, purpose, candidate, actor, opts),
+             {:ok, true} <- candidate_runs_plugin?(plugin_id, candidate, actor, opts) do
+          {:cont, {:ok, acc ++ [candidate]}}
+        else
           {:ok, false} -> {:cont, {:ok, acc}}
           {:error, _reason} = error -> {:halt, error}
         end
@@ -606,6 +638,21 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
         {:ok, false}
       end
     end
+  end
+
+  defp candidate_runs_plugin?(plugin_id, candidate, actor, opts) do
+    cached(opts, {:runs_plugin, plugin_id, candidate_agent_uid(candidate)}, fn ->
+      case approved_plugin_package(
+             plugin_id,
+             fn -> candidate_capabilities(candidate, actor, opts) end,
+             actor,
+             opts
+           ) do
+        {:ok, _package} -> {:ok, true}
+        {:error, {:no_compatible_plugin_package, _plugin_id}} -> {:ok, false}
+        {:error, _reason} = error -> error
+      end
+    end)
   end
 
   # A scheduled pass supplies `:candidate_selection_cache` so each candidate's
@@ -951,6 +998,48 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
       :error -> LatestApprovedPluginPackage.resolve(plugin_id, actor: actor)
     end
   end
+
+  defp approved_plugin_package(plugin_id, load_capabilities, actor, opts) do
+    case Keyword.fetch(opts, :plugin_package) do
+      {:ok, package} ->
+        {:ok, package}
+
+      :error ->
+        LatestApprovedPluginPackage.resolve(plugin_id,
+          actor: actor,
+          agent_capabilities: load_capabilities.()
+        )
+    end
+  end
+
+  defp resolve_agent_capabilities(agent_id, actor, opts) do
+    connected =
+      opts
+      |> Keyword.get(:connected_agents, [])
+      |> Enum.find(&(value_string(&1, [:uid, "uid", :agent_id, "agent_id"]) == agent_id))
+
+    case listed_capabilities(connected) do
+      {:ok, caps} ->
+        caps
+
+      :error ->
+        case load_agent(agent_id, actor) do
+          %Agent{capabilities: caps} when is_list(caps) -> caps
+          _ -> []
+        end
+    end
+  end
+
+  defp candidate_capabilities(candidate, actor, opts) do
+    case listed_capabilities(candidate) do
+      {:ok, caps} -> caps
+      :error -> resolve_agent_capabilities(candidate_agent_uid(candidate), actor, opts)
+    end
+  end
+
+  defp listed_capabilities(%{capabilities: caps}) when is_list(caps), do: {:ok, caps}
+  defp listed_capabilities(%{"capabilities" => caps}) when is_list(caps), do: {:ok, caps}
+  defp listed_capabilities(_agent), do: :error
 
   defp agent_scopes(agent_id, actor) do
     agent = load_agent(agent_id, actor)

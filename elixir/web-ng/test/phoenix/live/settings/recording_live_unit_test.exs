@@ -89,6 +89,22 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
     end
   end
 
+  test "links to the removed cameras for users who may see cameras" do
+    link = fn permissions ->
+      scope = scope_with_permissions(permissions)
+      assert {:ok, mounted} = RecordingLive.mount(%{}, %{}, base_socket(scope))
+
+      mounted
+      |> render_mounted()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query("#recording-removed-cameras-link")
+      |> LazyHTML.attribute("href")
+    end
+
+    assert link.(["settings.recording.view", "devices.view"]) == ["/cameras/removed"]
+    assert link.(["settings.recording.view"]) == []
+  end
+
   describe "explicit runtime, archive, and Stage B states" do
     test "not_installed state reports NVR is not installed and omits empty recorder/destination/block lists across roles" do
       runtime = %{
@@ -2357,7 +2373,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       end
     end
 
-    test "preview_policy computes live C1a warnings (window < alert threshold, >16 sessions, ~2x throughput) before saving" do
+    test "preview_policy computes live C1a warnings (window < alert threshold, reported session limit, ~2x throughput) before saving" do
       manager_scope = scope_with_permissions(["settings.recording.manage", "devices.view"])
       cand_cam_id = "00000000-0000-4000-8000-000000000450"
       cand_prof_id = "00000000-0000-4000-8000-000000000451"
@@ -2393,6 +2409,11 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
         metadata: %{"observed_bitrate_bps" => 4_000_000}
       }
 
+      storage_id = "00000000-0000-4000-8000-000000000452"
+
+      runtime =
+        put_in(installed_open_runtime(), [:core_elx, :members], [%{member: "nvr-0", storage_id: storage_id}])
+
       archive_settings =
         struct(RecordingArchiveSettings.default_settings(),
           archive_enabled: true,
@@ -2420,6 +2441,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
         end,
         list_relay_profiles: fn _scope, ^cand_cam_id -> [cand_profile] end,
         list_policies: fn _ -> existing_16 end,
+        fetch_nvr_member_statuses: fn _runtime -> %{storage_id => %{max_sessions: 8}} end,
         what_if_policy_preview: fn s, form, opts ->
           CameraRecordingSettings.what_if_policy_preview(
             s,
@@ -2441,7 +2463,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
 
       socket =
         manager_scope
-        |> mounted_with_runtime(installed_open_runtime(), deps)
+        |> mounted_with_runtime(runtime, deps)
         |> assign(:active_tab, "policy")
 
       {:noreply, previewed} =
@@ -2467,7 +2489,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       assert est_text =~ "4000 kbit/s (observed)"
       assert est_text =~ "3433 blocks/day"
 
-      assert doc |> LazyHTML.query("#what-if-member-sessions") |> LazyHTML.text() =~ "17 / 16 sessions"
+      assert doc |> LazyHTML.query("#what-if-member-sessions") |> LazyHTML.text() =~ "17 / 8 sessions"
       assert doc |> LazyHTML.query("#policy-warning-sessions_exceed_limit") |> Enum.count() == 1
       assert doc |> LazyHTML.query("#policy-warning-local_window_below_alert") |> Enum.count() == 1
       assert doc |> LazyHTML.query("#policy-warning-provider_throughput_exceeds_measured") |> Enum.count() == 1
@@ -2478,6 +2500,28 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
 
       obj_text = doc |> LazyHTML.query("#what-if-object-retention") |> LazyHTML.text() |> normalize_ws()
       assert obj_text =~ "capacity binds"
+
+      raised =
+        assign(
+          previewed,
+          :recording_deps,
+          Map.merge(previewed.assigns.recording_deps, %{
+            fetch_nvr_member_statuses: fn _runtime -> %{storage_id => %{max_sessions: 32}} end,
+            save_storage_settings: fn _scope, _sid, _params -> {:ok, %{storage_id: storage_id, revision: 2}} end
+          })
+        )
+
+      {:noreply, saved} =
+        RecordingLive.handle_event(
+          "save_storage_settings",
+          %{"storage_settings" => %{"storage_id" => storage_id}},
+          raised
+        )
+
+      assert saved.assigns.policy_form["camera_source_id"] == cand_cam_id
+      saved_doc = saved |> render_mounted() |> LazyHTML.from_fragment()
+      assert saved_doc |> LazyHTML.query("#what-if-member-sessions") |> LazyHTML.text() =~ "17 / 32 sessions"
+      assert saved_doc |> LazyHTML.query("#policy-warning-sessions_exceed_limit") |> Enum.count() == 0
     end
 
     test "save_policy creates and updates CameraRecordingPolicy revisions and surfaces field validation errors" do

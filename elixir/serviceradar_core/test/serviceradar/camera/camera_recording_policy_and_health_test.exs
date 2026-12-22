@@ -199,7 +199,7 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
                :local_only
     end
 
-    test "what_if_preview/2 projects local window, ~2x capture throughput, blocks/day, session limit 16, and object retention with warnings (C1a & C3a)" do
+    test "what_if_preview/2 projects local window, ~2x throughput, blocks/day, reported session limit and object retention with warnings (C1a & C3a)" do
       unpermitted = %{id: "u-none", role: :viewer, permissions: MapSet.new()}
 
       assert {:error, %Forbidden{}} =
@@ -269,14 +269,15 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
                  settings: settings,
                  local_budget_bytes: 16_800_000_000,
                  measured_archive_goodput_bytes_per_sec: 3_000_000.0,
+                 session_limits_by_member: %{"nvr-0" => 8, "nvr-1" => 32},
                  loaders: %{
                    policies_loader: fn -> {:ok, existing_policies} end
                  }
                )
 
-      # 17 continuous sessions > 16 limit
+      # 17 continuous sessions on nvr-0, which reports a limit of 8
       assert preview.projected_sessions == 17
-      assert preview.max_sessions == 16
+      assert preview.max_sessions == 8
       assert preview.sessions_exceed_limit? == true
 
       # Capture rate = 16 * 250 kB/s + 500 kB/s = 4,500,000 B/s; provider throughput = 2x = 9,000,000 B/s
@@ -302,6 +303,19 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
       assert :local_window_below_alert in preview.warnings
       assert :sessions_exceed_limit in preview.warnings
       assert :provider_throughput_exceeds_measured in preview.warnings
+
+      # A member that reports no limit gets no invented one
+      assert {:ok, unreported} =
+               CameraRecordingPolicies.what_if_preview(candidate,
+                 actor: viewer,
+                 settings: settings,
+                 session_limits_by_member: %{"nvr-1" => 32},
+                 loaders: %{policies_loader: fn -> {:ok, existing_policies} end}
+               )
+
+      assert unreported.projected_sessions == 17
+      assert unreported.max_sessions == nil
+      refute :sessions_exceed_limit in unreported.warnings
 
       # Footage left in a previous bucket does not fill the active one
       active_binding_id = settings.active_archive_binding_id

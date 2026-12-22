@@ -9,11 +9,17 @@ defmodule ServiceRadar.Plugins.SRQLInputResolver do
   silently cut every larger selection. `resolve/2` collects every row;
   `reduce_pages/4` folds them a page at a time, for a caller that needs only a
   count or a bounded sample and should not hold the whole selection.
+
+  Plugin inputs may select agents, devices and interfaces, and
+  `check_plugin_input/2` decides whether a definition does. Camera selections
+  are for camera recording rules only: the caller passes `camera_selection:
+  true`, and each row is then the camera document.
   """
 
   alias ServiceRadar.Observability.SRQLRunner
   alias ServiceRadar.Plugins.MapUtils
   alias ServiceRadar.Plugins.ValueUtils
+  alias ServiceRadar.SRQLTargetQuery
 
   @supported_entities MapSet.new(["agents", "devices", "interfaces"])
 
@@ -52,7 +58,7 @@ defmodule ServiceRadar.Plugins.SRQLInputResolver do
   def resolve(_input_defs, _opts), do: {:error, ["input definitions must be a list"]}
 
   defp resolve_input(input_def, opts) do
-    with {:ok, descriptor} <- descriptor(input_def),
+    with {:ok, descriptor} <- descriptor(input_def, opts),
          {:ok, pages} <-
            reduce_descriptor_pages(descriptor, [], &{:cont, [&1 | &2]}, opts) do
       {:ok, Map.put(descriptor, :rows, pages |> Enum.reverse() |> Enum.concat())}
@@ -85,20 +91,53 @@ defmodule ServiceRadar.Plugins.SRQLInputResolver do
   above still fails it past the window. These walks do not use the device
   default order (availability rank, then the first address parsed as `inet`,
   then uid), which is not served by an index.
+
+  Camera queries are ordered by `sort:id:asc` alone, placed directly after the
+  entity so that no filter text that follows, such as an unclosed quote or
+  bracket, can absorb it. A camera added or renamed between two pages cannot
+  push another one out of the selection.
   """
   @spec reduce_pages(input_definition(), acc, ([map()], acc -> {:cont | :halt, acc}), keyword()) ::
           {:ok, acc} | {:error, [String.t()]}
         when acc: term()
   def reduce_pages(input_def, acc, fun, opts \\ []) when is_function(fun, 2) do
-    with {:ok, descriptor} <- descriptor(input_def) do
+    with {:ok, descriptor} <- descriptor(input_def, opts) do
       reduce_descriptor_pages(descriptor, acc, fun, opts)
     end
   end
 
-  defp descriptor(input_def) do
+  defp descriptor(input_def, opts) do
     with {:ok, descriptor} <- normalize_input_def(input_def),
-         :ok <- validate_entity(descriptor.entity) do
+         :ok <- check_descriptor(descriptor, opts) do
       {:ok, descriptor}
+    end
+  end
+
+  defp check_descriptor(%{entity: "cameras", query: query}, opts) do
+    if Keyword.get(opts, :camera_selection, false) do
+      wrap_error(SRQLTargetQuery.check_selects(query, "cameras"))
+    else
+      {:error, ["unsupported input entity: cameras"]}
+    end
+  end
+
+  defp check_descriptor(%{entity: entity, query: query}, _opts),
+    do: wrap_error(check_plugin_input(entity, query))
+
+  defp wrap_error(:ok), do: :ok
+  defp wrap_error({:error, message}), do: {:error, [message]}
+
+  @doc """
+  Whether a plugin input definition may be read: its `entity` is one plugin
+  inputs may select, and its `query`, as the resolver runs it, selects that
+  entity. Plugin target policies are checked with it when saved.
+  """
+  @spec check_plugin_input(String.t(), String.t()) :: :ok | {:error, String.t()}
+  def check_plugin_input(entity, query) when is_binary(entity) and is_binary(query) do
+    if MapSet.member?(@supported_entities, entity) do
+      query |> normalize_query(entity) |> SRQLTargetQuery.check_selects(entity)
+    else
+      {:error, "unsupported input entity: #{entity}"}
     end
   end
 
@@ -110,11 +149,16 @@ defmodule ServiceRadar.Plugins.SRQLInputResolver do
       |> Keyword.get(:query_opts, [])
       |> Keyword.put(:limit, @page_limit)
 
-    reduce_page(runner, paged_query(descriptor), query_opts, nil, acc, fun)
+    fold = fn rows, acc -> rows |> normalize_rows(descriptor.entity) |> fun.(acc) end
+
+    reduce_page(runner, paged_query(descriptor), query_opts, nil, acc, fold)
   end
 
   defp paged_query(%{entity: entity, query: query}) when entity in ["agents", "devices"],
     do: query <> " sort:uid:asc"
+
+  defp paged_query(%{entity: "cameras", query: query}),
+    do: String.replace(query, ~r/^\S+/, "\\0 sort:id:asc", global: false)
 
   defp paged_query(%{query: query}), do: query
 
@@ -122,7 +166,7 @@ defmodule ServiceRadar.Plugins.SRQLInputResolver do
     page_opts = if cursor, do: Keyword.put(query_opts, :cursor, cursor), else: query_opts
 
     with {:ok, %{rows: rows} = page} <- runner.query_page(query, page_opts),
-         {:cont, acc} <- fun.(normalize_rows(rows), acc) do
+         {:cont, acc} <- fun.(rows, acc) do
       case Map.get(page, :next_cursor) do
         next when is_binary(next) and next != "" ->
           reduce_page(runner, query, query_opts, next, acc, fun)
@@ -226,14 +270,6 @@ defmodule ServiceRadar.Plugins.SRQLInputResolver do
   defp maybe_put_fields(descriptor, []), do: descriptor
   defp maybe_put_fields(descriptor, fields), do: Map.put(descriptor, :fields, fields)
 
-  defp validate_entity(entity) do
-    if MapSet.member?(@supported_entities, entity) do
-      :ok
-    else
-      {:error, ["unsupported input entity: #{entity}"]}
-    end
-  end
-
   defp normalize_query(query, entity) do
     trimmed = String.trim(query)
 
@@ -250,9 +286,12 @@ defmodule ServiceRadar.Plugins.SRQLInputResolver do
     end
   end
 
-  defp normalize_rows(rows) do
-    Enum.map(rows, &MapUtils.stringify_keys/1)
+  # A camera row is one JSON document in a `payload` column.
+  defp normalize_rows(rows, "cameras") do
+    Enum.map(rows, fn %{"payload" => payload} -> MapUtils.stringify_keys(payload) end)
   end
+
+  defp normalize_rows(rows, _entity), do: Enum.map(rows, &MapUtils.stringify_keys/1)
 
   defp format_error(reason), do: "failed to execute SRQL input query: #{inspect(reason)}"
 end
