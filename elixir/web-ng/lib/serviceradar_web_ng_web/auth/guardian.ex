@@ -178,17 +178,22 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
 
   # Tokens issued under an authorization grant die with it, on every path that
   # verifies a token, rather than living on until they expire. A grant that
-  # cannot be read counts as revoked.
+  # cannot be read refuses the token too, but is not reported as revoked.
   defp verify_grant(%{"grant_id" => grant_id}) when is_binary(grant_id) do
     case McpOAuthGrant.get_by_id(grant_id, actor: SystemActor.system(:oauth_token)) do
       {:ok, %McpOAuthGrant{revoked_at: nil}} -> :ok
-      _revoked_or_unreadable -> {:error, :grant_revoked}
+      {:ok, _revoked_or_missing} -> {:error, :grant_revoked}
+      {:error, error} -> if grant_missing?(error), do: {:error, :grant_revoked}, else: {:error, :grant_unavailable}
     end
   end
 
   defp verify_grant(%{"grant_id" => _malformed}), do: {:error, :grant_revoked}
 
   defp verify_grant(_claims), do: :ok
+
+  defp grant_missing?(%Ash.Error.Query.NotFound{}), do: true
+  defp grant_missing?(%{errors: errors}) when is_list(errors), do: Enum.any?(errors, &grant_missing?/1)
+  defp grant_missing?(_error), do: false
 
   @default_allowed_token_types ~w(access api)
 

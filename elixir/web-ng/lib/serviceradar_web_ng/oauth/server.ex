@@ -206,43 +206,44 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   # still works after use would escape rotation and reuse detection.
   defp issue(client, grant, family_id, spend \\ nil) do
     now = DateTime.utc_now()
+    ttl = SessionLimits.access_ttl_seconds(client, grant, now)
 
     case SessionLimits.refresh_expires_at(client, grant, now) do
       {:ok, expires_at} ->
         with {:ok, plaintext, new} <- insert_refresh(grant, family_id, expires_at),
              :ok <- if(spend, do: spend.(new), else: :ok),
-             {:ok, response} <- access_response(grant) do
+             {:ok, response} <- access_response(grant, ttl) do
           {:issued, grant, Map.put(response, :refresh_token, plaintext)}
         end
 
       :not_refreshable when is_nil(spend) ->
-        with {:ok, response} <- access_response(grant), do: {:issued, grant, response}
+        with {:ok, response} <- access_response(grant, ttl), do: {:issued, grant, response}
 
       _not_refreshable_or_expired ->
         {:refused, :invalid_grant}
     end
   end
 
-  defp access_response(grant) do
+  defp access_response(grant, ttl) do
     with {:ok, _} <- McpOAuthGrant.touch(grant, actor: @actor),
          {:ok, user} <- User.get_by_id(grant.user_id, actor: @actor),
-         {:ok, access, _claims} <- mint_access(user, grant) do
+         {:ok, access, _claims} <- mint_access(user, grant, ttl) do
       {:ok,
        %{
          access_token: access,
          token_type: "Bearer",
-         expires_in: OAuth.access_ttl_seconds(),
+         expires_in: ttl,
          scope: grant.scope
        }}
     end
   end
 
   # `grant_id` lets `Auth.Guardian` reject the token as soon as the grant is revoked.
-  defp mint_access(user, grant) do
+  defp mint_access(user, grant, ttl) do
     Guardian.create_api_token(user,
       scopes: String.split(grant.scope),
       claims: %{"client_id" => grant.client_id, "scope" => grant.scope, "grant_id" => grant.id},
-      ttl: {OAuth.access_ttl_seconds(), :second}
+      ttl: {ttl, :second}
     )
   end
 
@@ -372,6 +373,9 @@ defmodule ServiceRadarWebNG.OAuth.Server do
       {:ok, :ended} ->
         {:error, :invalid_grant}
 
+      {:ok, :unanswered} ->
+        {:error, :temporarily_unavailable}
+
       {:error, reason} ->
         unavailable(reason)
     end
@@ -383,8 +387,10 @@ defmodule ServiceRadarWebNG.OAuth.Server do
         fetch_grant(token.grant_id)
 
       {:error, :invalid_grant} ->
-        with {:ok, _user, %{"grant_id" => id}} <- Guardian.verify_token(plaintext, token_type: "api") do
-          fetch_grant(id)
+        case Guardian.verify_token(plaintext, token_type: "api") do
+          {:ok, _user, %{"grant_id" => id}} -> fetch_grant(id)
+          {:error, :grant_unavailable} -> {:error, :temporarily_unavailable}
+          _unknown -> {:error, :invalid_grant}
         end
 
       {:error, _} = error ->

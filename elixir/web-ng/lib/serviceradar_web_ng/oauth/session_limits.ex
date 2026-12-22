@@ -2,13 +2,14 @@ defmodule ServiceRadarWebNG.OAuth.SessionLimits do
   @moduledoc """
   How long a grant may be refreshed.
 
-  A refresh token lives for the client's idle limit, cut short by the grant's
-  absolute limit. An SSO sign-in whose identity provider issued no refresh token
+  A refresh token lives for the client's idle limit, and an access token for its
+  usual lifetime, both cut short by the grant's absolute limit. An SSO sign-in whose identity provider issued no refresh token
   cannot be re-checked later, so it gets the client's shorter limit, or no
   refresh token when the client defines none.
   """
 
   alias ServiceRadar.Identity.McpOAuthGrant
+  alias ServiceRadarWebNG.OAuth
   alias ServiceRadarWebNG.OAuth.Client
 
   @doc "Whether each refresh can ask the identity provider if the session is live."
@@ -25,6 +26,22 @@ defmodule ServiceRadarWebNG.OAuth.SessionLimits do
       :not_refreshable -> :not_refreshable
       nil -> {:ok, idle}
       seconds -> earliest(idle, DateTime.shift(grant.inserted_at, second: seconds), now)
+    end
+  end
+
+  @doc "Lifetime of an access token issued at `now`, cut short by the grant's absolute limit."
+  @spec access_ttl_seconds(Client.t(), McpOAuthGrant.t(), DateTime.t()) :: pos_integer()
+  def access_ttl_seconds(%Client{} = client, %McpOAuthGrant{} = grant, now) do
+    case absolute_seconds(client, grant) do
+      seconds when is_integer(seconds) ->
+        grant.inserted_at
+        |> DateTime.shift(second: seconds)
+        |> DateTime.diff(now)
+        |> min(OAuth.access_ttl_seconds())
+        |> max(1)
+
+      _none ->
+        OAuth.access_ttl_seconds()
     end
   end
 

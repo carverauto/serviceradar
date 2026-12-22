@@ -155,11 +155,12 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   Applies the identity provider's answer to the check the caller leased.
 
   `{:ok, token}` keeps the session and stores the provider's next refresh token,
-  if it sent one. `:error` ends the grant. If the user has signed in again
+  if it sent one. `:unanswered` releases the lease and keeps the grant. `:error`
+  ends the grant. If the user has signed in again
   meanwhile, the answer is about the old session and changes nothing.
   """
-  @spec finish_idp_check(McpOAuthGrant.t(), {:ok, String.t() | nil} | :error) ::
-          {:ok, :verified | :denied | :superseded | :ended} | {:error, term()}
+  @spec finish_idp_check(McpOAuthGrant.t(), {:ok, String.t() | nil} | :unanswered | :error) ::
+          {:ok, :verified | :unanswered | :denied | :superseded | :ended} | {:error, term()}
   def finish_idp_check(%McpOAuthGrant{idp_check_until: lease} = leased, answer) do
     transact(fn ->
       case lock(leased.id) do
@@ -177,6 +178,10 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
 
   defp apply_idp_answer(grant, {:ok, _}) do
     with {:ok, _} <- McpOAuthGrant.release_idp_check(grant, actor: @actor), do: :verified
+  end
+
+  defp apply_idp_answer(grant, :unanswered) do
+    with {:ok, _} <- McpOAuthGrant.release_idp_check(grant, actor: @actor), do: :unanswered
   end
 
   defp apply_idp_answer(grant, :error) do
@@ -306,19 +311,36 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
     |> Map.merge(%{user_id: user.id, client_id: client.id, scope: request["scope"]})
   end
 
+  # The stored IdP token and any check leased on it belong to the session the
+  # grant was bound to. A new session, or a password login, replaces both; the
+  # same session without a new token keeps them.
   defp rebind(grant, idp) do
-    attrs = %{
-      auth_method: Map.get(idp, :auth_method, grant.auth_method),
-      idp_iss: Map.get(idp, :idp_iss) || grant.idp_iss,
-      idp_sid: Map.get(idp, :idp_sid) || grant.idp_sid
-    }
+    attrs = binding(grant, idp)
+    token = Map.get(idp, :idp_refresh_token)
 
-    case Map.get(idp, :idp_refresh_token) do
-      token when is_binary(token) and token != "" ->
+    cond do
+      is_binary(token) and token != "" ->
         McpOAuthGrant.bind_idp_token(grant, Map.put(attrs, :idp_refresh_token, token), actor: @actor)
 
-      _ ->
-        McpOAuthGrant.bind_idp(grant, attrs, actor: @actor)
+      attrs != Map.take(grant, [:auth_method, :idp_iss, :idp_sid]) ->
+        McpOAuthGrant.bind_idp_token(grant, Map.put(attrs, :idp_refresh_token, nil), actor: @actor)
+
+      true ->
+        {:ok, grant}
+    end
+  end
+
+  defp binding(grant, idp) do
+    case Map.get(idp, :auth_method) || grant.auth_method do
+      :oidc ->
+        %{
+          auth_method: :oidc,
+          idp_iss: Map.get(idp, :idp_iss) || grant.idp_iss,
+          idp_sid: Map.get(idp, :idp_sid) || grant.idp_sid
+        }
+
+      method ->
+        %{auth_method: method, idp_iss: nil, idp_sid: nil}
     end
   end
 end
