@@ -21,6 +21,13 @@ const (
 	wantAxisStill4x3 = "GET /axis-cgi/jpg/image.cgi?compression=40&resolution=640x480"
 )
 
+// The device identity reads a standalone camera answers before its still: the
+// VAPIX basicdeviceinfo JSON-RPC call, then the legacy GET form.
+const (
+	wantAxisDeviceInfoPost = "POST /axis-cgi/basicdeviceinfo.cgi"
+	wantAxisDeviceInfoGet  = "GET /axis-cgi/basicdeviceinfo.cgi"
+)
+
 func TestAxisSnapshot(t *testing.T) {
 	fleet := multiCameraEnvelope([]map[string]any{
 		{"uid": "sr:cam-21", "ip": "192.0.2.21", "mac": "02:00:5E:10:00:21"},
@@ -80,6 +87,41 @@ func TestAxisSnapshot(t *testing.T) {
 			wantRequests: []string{wantAxisStill},
 		},
 		{
+			name:         "a camera named by its serial is identified before it is asked",
+			cameraID:     "INVENTED0001",
+			routes:       map[string]fakeAxisRoute{wantAxisStill: {status: http.StatusOK, body: fakeAxisStill}},
+			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet, wantAxisStill},
+		},
+		{
+			name:         "a replaced camera does not answer for the one it replaced",
+			cameraID:     "INVENTED0002",
+			routes:       map[string]fakeAxisRoute{wantAxisStill: {status: http.StatusOK, body: fakeAxisStill}},
+			wantClass:    sdk.CameraSourceFailureNotFound,
+			wantRequests: []string{wantAxisDeviceInfoPost, wantAxisDeviceInfoGet},
+		},
+		{
+			name:     "a camera whose identity cannot be read is not asked for a still",
+			cameraID: "INVENTED0001",
+			routes: map[string]fakeAxisRoute{
+				wantAxisDeviceInfoPost: {err: context.DeadlineExceeded},
+				wantAxisDeviceInfoGet:  {err: context.DeadlineExceeded},
+				wantAxisStill:          {status: http.StatusOK, body: fakeAxisStill},
+			},
+			wantClass: sdk.CameraSourceFailureConnectFailed,
+			wantRequests: []string{
+				wantAxisDeviceInfoPost,
+				wantAxisDeviceInfoGet,
+				"GET /axis-cgi/basicdeviceinfo.cgi?method=getAllProperties",
+				"GET " + axisParamDeviceInfoPath,
+			},
+		},
+		{
+			name:         "a camera known by its host is asked directly",
+			cameraID:     fakeAxisHost,
+			routes:       map[string]fakeAxisRoute{wantAxisStill: {status: http.StatusOK, body: fakeAxisStill}},
+			wantRequests: []string{wantAxisStill},
+		},
+		{
 			name:      "a request without a camera contacts nothing",
 			cameraID:  " ",
 			wantClass: cameraSnapshotFailureInvalidRequest,
@@ -111,7 +153,7 @@ func TestAxisSnapshot(t *testing.T) {
 			}
 			cameraID := tc.cameraID
 			if cameraID == "" {
-				cameraID = "INVENTED0001"
+				cameraID = fakeAxisHost
 			}
 			config[cameraSnapshotRequestConfigKey] = map[string]any{
 				"schema": cameraSnapshotRequestSchemaV1, "vendor_camera_id": cameraID,

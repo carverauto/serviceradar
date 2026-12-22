@@ -107,7 +107,7 @@ func handleAxisSnapshot(raw []byte) bool {
 }
 
 func fetchAxisSnapshot(ctx context.Context, raw []byte, cameraID string) ([]byte, string) {
-	ctx, cfg, failure := selectAxisTarget(ctx, raw, cameraID)
+	ctx, cfg, identified, failure := selectAxisTarget(ctx, raw, cameraID)
 	if failure != nil {
 		return nil, failure.class
 	}
@@ -115,7 +115,31 @@ func fetchAxisSnapshot(ctx context.Context, raw []byte, cameraID string) ([]byte
 	if err != nil {
 		return nil, sdk.CameraSourceFailureConnectFailed
 	}
+	ctx, cancel := context.WithTimeout(ctx, cameraSnapshotTimeout)
+	defer cancel()
+	if !identified {
+		if failure := checkAxisStandaloneCamera(ctx, client, cfg, cameraID); failure != nil {
+			return nil, failure.class
+		}
+	}
 	return fetchAxisSnapshotFromCamera(ctx, client)
+}
+
+// checkAxisStandaloneCamera confirms that the camera at a standalone
+// assignment's address is the one requested, so a camera replaced or
+// repointed since inventory ran does not answer for the old one.
+func checkAxisStandaloneCamera(ctx context.Context, client cameraHTTPGetter, cfg Config, cameraID string) *axisSourceFailure {
+	if strings.EqualFold(cameraID, strings.TrimSpace(cfg.Host)) {
+		return nil
+	}
+	info, endpoints := collectBasicDeviceInfo(ctx, client)
+	if len(info) == 0 {
+		return classifyProbeEndpointsFailure(endpoints)
+	}
+	if !deviceInfoMatchesVendorCameraID(info, cameraID, normalizeHexIdentifier(cameraID)) {
+		return &axisSourceFailure{sdk.CameraSourceFailureNotFound, "no camera in this assignment matches the requested camera id"}
+	}
+	return nil
 }
 
 func fetchAxisSnapshotFromCamera(ctx context.Context, client cameraHTTPGetter) ([]byte, string) {

@@ -147,7 +147,10 @@ credential or the vendor's error text.
 The image is `GET /axis-cgi/jpg/image.cgi?compression=40&resolution=640x360`. A
 camera that answers HTTP 400 because it does not offer that size is asked once
 more for `640x480`. The account needs only viewer rights. In a fleet, the camera
-is matched as it is for stream source resolution.
+is matched as it is for stream source resolution. A single-camera assignment
+first reads the camera's basic device information, unless the requested id is
+the configured host, and answers `source_not_found` when the camera at that address is
+a different one.
 
 ## Required Capabilities
 
