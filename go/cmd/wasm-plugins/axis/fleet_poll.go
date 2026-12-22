@@ -127,8 +127,8 @@ type parsedInputLayout struct {
 	hasPaginated     bool
 	paginatedEmpty   bool
 	deviceInputNames []string
-	// deviceInputCounts holds, per named device input, the number of targets
-	// the envelope announces, and at least one when it announces none.
+	// An explicit zero means the input is empty. Without a count, reserve
+	// room for at least one target until the host reports the total.
 	deviceInputCounts []int
 	allInputsDevice   bool
 }
@@ -1348,7 +1348,8 @@ func (p *hostTargetPager) laterInputsHaveTargets() bool {
 	return false
 }
 
-// expectedTargets is the number of distinct targets across every input.
+// expectedTargets estimates the fleet size for event scheduling. Duplicates
+// in unread pages still count until the pager encounters them.
 func (p *hostTargetPager) expectedTargets() int {
 	total := -p.skipped
 	for _, count := range p.inputCounts {

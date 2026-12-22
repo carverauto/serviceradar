@@ -41,12 +41,12 @@ func collectAxisPTZ(ctx context.Context, client *axisHTTPClient, cutoff axisFlee
 	return axisPTZFromEndpoint(EndpointResult{Status: resp.Status, Body: string(resp.Body)})
 }
 
-// axisPTZMinRequest is the least time a round of PTZ requests is given. A pass
-// whose time cannot give every round this much asks fewer cameras.
+// axisPTZMinRequest sizes a batch. Even with less time left, one round can
+// still run if the cutoff allows a whole millisecond.
 const axisPTZMinRequest = 50 * time.Millisecond
 
-// axisPTZFirstCamera picks the camera of a page that a pass asking fewer than
-// all of them starts at, so successive sweeps reach every camera.
+// axisPTZFirstCamera varies the starting point so partial sweeps do not
+// always favor the first cameras on a page.
 var axisPTZFirstCamera = func(n int) int { return int(time.Now().UnixNano() % int64(n)) }
 
 // collectPTZBatch fills in the PTZ report of identified cameras of a page,
@@ -95,8 +95,6 @@ func (b *batchHTTPExecutor) collectPTZBatch(cameras []*fleetCameraState, cutoff 
 	}
 }
 
-// ptzCamerasThatFit is how many of n cameras can be asked in left when every
-// round of requests is given at least axisPTZMinRequest, and at least one.
 func (b *batchHTTPExecutor) ptzCamerasThatFit(n int, left time.Duration) int {
 	rounds := max(int(left/axisPTZMinRequest), 1)
 	for n > 1 && b.requestRounds(n) > rounds {
