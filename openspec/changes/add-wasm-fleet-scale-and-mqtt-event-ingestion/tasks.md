@@ -23,10 +23,10 @@
 - [ ] 4.4 Add Helm template rendering tests, NATS authorization tests, and EventWriter unit tests with synthetic AXIS MQTT payloads
 
 ## 5. Dual-Mode AXIS Plugin (`axis-camera`) and Scale Validation
-- [ ] 5.1 Update `go/cmd/wasm-plugins/axis` to use `http_request_batch`, `emit_inventory_batch`, and `get_target_page` (with automatic fallback for older agents)
-- [ ] 5.2 Add `event_mode` (`pull_websocket`, `mqtt_push`, `disabled`) supporting both customer-managed MQTT and opt-in `manage_camera_mqtt_config` VAPIX MQTT client provisioning/health checks (`/axis-cgi/mqtt/client.cgi`, `/axis-cgi/mqtt/event.cgi`)
-- [ ] 5.3 Add synthetic benchmark/load test sweeping 1,000+ mock VAPIX endpoints through one `axis-camera` Wasm assignment and verifying sweep latency, Wasm memory ceiling, and streamed descriptor completeness
-- [ ] 5.4 Update plugin manifest, Elixir display contracts, and operator documentation for 8,000-camera sharded deployments and NATS MQTT event setup
+- [x] 5.1 Update `go/cmd/wasm-plugins/axis` to use `http_request_batch`, `emit_inventory_batch`, and `get_target_page` (with automatic fallback for older agents)
+- [x] 5.2 Add `event_mode` (`pull_websocket`, `mqtt_push`, `disabled`) supporting both customer-managed MQTT and opt-in `manage_camera_mqtt_config` VAPIX MQTT client provisioning/health checks (`/axis-cgi/mqtt/client.cgi`, `/axis-cgi/mqtt/event.cgi`)
+- [x] 5.3 Add synthetic benchmark/load test sweeping 1,000+ mock VAPIX endpoints through one `axis-camera` Wasm assignment and verifying sweep latency, Wasm memory ceiling, and streamed descriptor completeness
+- [x] 5.4 Update plugin manifest, Elixir display contracts, and operator documentation for 8,000-camera sharded deployments and NATS MQTT event setup
 
 ## 6. Bulk Camera Onboarding and SRQL Credential Rule Integration
 - [x] 6.1 Extend `DeviceLive.IndexCsvImport` (and shared bulk device import service) with camera-relevant columns (`mac`, `vendor_name`, `model`, `zone`, optional port metadata) and chunked Oban background bulk upsert supporting 8,000+ rows with progress reporting

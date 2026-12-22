@@ -609,6 +609,45 @@ that already own targets in the same policy. It then chooses inline or
 paginated delivery for each agent, so a change in an agent's pagination
 support alone does not move its targets.
 
+### AXIS camera fleets
+
+For an 8,000-camera deployment, split discovery across site edge agents using
+[scoped AXIS credential rules](./credentials.md#axis) and
+[Bulk Import Cameras](./device-configuration.md#bulk-import-cameras).
+Start with 500-2,000 cameras per discovery-only agent or 100-250 per recording
+agent and adjust for site capacity. The edge agent handles continuous
+RTSP/H.264/H.265 recording through `camera_relay_rtsp`.
+
+Before deploying `axis-camera` 0.2.0, check the
+[host requirements and fallback behavior](https://github.com/carverauto/serviceradar/blob/staging/go/cmd/wasm-plugins/axis/README.md#config).
+Grant `get_target_page`, `http_request_batch` and `emit_inventory_batch` for
+paginated discovery, concurrent polling and streamed inventory.
+
+Choose `event_mode` for the assignment:
+
+- `pull_websocket` is the default mode. Set `collect_events: true` to enable
+  collection when cameras cannot connect to a broker. With the default
+  `collect_events: false`, the plugin skips WebSocket connections.
+- `mqtt_push` skips WebSocket polling. Cameras publish directly to a hub or
+  site leaf broker. Configure the [native NATS MQTT listener](./helm-configuration.md#native-nats-mqtt)
+  and use a publish-only credential scoped to the site's
+  [AXIS event topics](./data-pipeline.md#axis-camera-events). For large
+  fleets, use `mqtt_qos: 0`.
+- `disabled` skips WebSocket collection and MQTT checks. It leaves existing
+  camera publishing settings intact.
+
+In `mqtt_push` mode the plugin checks `getClientStatus` without changing
+customer-managed settings by default. To let the plugin reconcile the client
+(`/axis-cgi/mqtt/client.cgi`) and event publication (`/axis-cgi/mqtt/event.cgi`),
+enable `manage_camera_mqtt_config`, supply
+`mqtt_broker_host` and set `mqtt_site_id` to match the credential's site.
+See the [managed configuration example](https://github.com/carverauto/serviceradar/blob/staging/go/cmd/wasm-plugins/axis/README.md#config).
+Firmware responses of HTTP 404, 405 or 501 on the MQTT endpoints produce a
+non-fatal warning and allow inventory discovery to continue.
+
+In the batch summary, compare `details.metadata.mqtt_active` with
+`mqtt_connected`. An active client can still be disconnected from its broker.
+
 ### Host-proxied unary gRPC (`grpc_request`)
 
 A plugin that declares the `grpc_request` capability can call the `grpc_unary`
