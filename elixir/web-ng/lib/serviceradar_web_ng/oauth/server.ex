@@ -46,9 +46,7 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   def complete_authorization(%User{} = user, request, idp) when is_map(request) and is_map(idp) do
     with {:ok, client} <- fetch_client(request["client_id"]),
          :ok <- ensure_permitted(user, client),
-         :ok <- ensure_not_completed(user, client, request),
-         {:ok, grant} <- Grants.open(user, client, request, idp),
-         {:ok, code} <- issue_code(grant, request) do
+         {:ok, grant, code} <- open_with_code(user, client, request, idp) do
       Audit.authorize_approved(
         actor_id: user.id,
         client_id: client.id,
@@ -59,6 +57,23 @@ defmodule ServiceRadarWebNG.OAuth.Server do
       )
 
       {:ok, grant, RedirectURI.append_query(request["redirect_uri"], %{"code" => code, "state" => request["state"]})}
+    end
+  end
+
+  # The grant and its code commit together: a code that cannot be stored must not
+  # leave the installation's earlier sign-in closed.
+  defp open_with_code(user, client, request, idp) do
+    fn ->
+      with {:ok, grant} <- Grants.open(user, client, request, idp),
+           {:ok, code} <- issue_code(grant, request) do
+        {:opened, grant, code}
+      end
+    end
+    |> Grants.transact()
+    |> case do
+      {:ok, {:opened, grant, code}} -> {:ok, grant, code}
+      {:ok, {:refused, reason}} -> {:error, reason}
+      {:error, _} = error -> error
     end
   end
 
@@ -80,6 +95,7 @@ defmodule ServiceRadarWebNG.OAuth.Server do
     with {:ok, plaintext} <- require_binary(params["refresh_token"]),
          {:ok, token} <- fetch_refresh(plaintext),
          {:ok, client} <- refresh_client(token, params["client_id"]),
+         :ok <- ensure_unexpired(token),
          {:ok, grant} <- active_grant(token.grant_id),
          :ok <- ensure_idp_session(token, grant) do
       fn -> refresh_locked(client, grant.id, plaintext) end
@@ -99,6 +115,7 @@ defmodule ServiceRadarWebNG.OAuth.Server do
          {:ok, plaintext} <- require_binary(params["token"]) do
       case grant_for_token(plaintext) do
         {:ok, %McpOAuthGrant{} = grant} when grant.client_id == client.id -> revoke_grant(grant)
+        {:error, :temporarily_unavailable} = error -> error
         _ -> :ok
       end
     else
@@ -363,35 +380,49 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   defp grant_for_token(plaintext) do
     case fetch_refresh(plaintext) do
       {:ok, token} ->
-        McpOAuthGrant.get_by_id(token.grant_id, actor: @actor)
+        fetch_grant(token.grant_id)
 
-      _ ->
+      {:error, :invalid_grant} ->
         with {:ok, _user, %{"grant_id" => id}} <- Guardian.verify_token(plaintext, token_type: "api") do
-          McpOAuthGrant.get_by_id(id, actor: @actor)
+          fetch_grant(id)
         end
+
+      {:error, _} = error ->
+        error
     end
   end
 
   defp active_grant(grant_id) do
-    case McpOAuthGrant.get_by_id(grant_id, actor: @actor) do
+    case fetch_grant(grant_id) do
       {:ok, %McpOAuthGrant{revoked_at: nil} = grant} -> {:ok, grant}
-      _ -> {:error, :invalid_grant}
+      {:ok, _revoked} -> {:error, :invalid_grant}
+      {:error, _} = error -> error
     end
   end
 
-  defp fetch_code(plaintext) do
-    case McpOAuthCode.get_by_code_hash(OAuth.sha256_hex(plaintext), actor: @actor) do
-      {:ok, %McpOAuthCode{} = code} -> {:ok, code}
-      _ -> {:error, :invalid_grant}
-    end
+  defp ensure_unexpired(%McpOAuthRefreshToken{revoked_at: nil, expires_at: expires_at}) do
+    if DateTime.after?(expires_at, DateTime.utc_now()), do: :ok, else: {:error, :invalid_grant}
   end
 
-  defp fetch_refresh(plaintext) do
-    case McpOAuthRefreshToken.get_by_token_hash(OAuth.sha256_hex(plaintext), actor: @actor) do
-      {:ok, %McpOAuthRefreshToken{} = token} -> {:ok, token}
-      _ -> {:error, :invalid_grant}
-    end
-  end
+  defp ensure_unexpired(_spent), do: :ok
+
+  defp fetch_grant(id), do: id |> McpOAuthGrant.get_by_id(actor: @actor) |> found()
+
+  defp fetch_code(plaintext),
+    do: plaintext |> OAuth.sha256_hex() |> McpOAuthCode.get_by_code_hash(actor: @actor) |> found()
+
+  defp fetch_refresh(plaintext),
+    do: plaintext |> OAuth.sha256_hex() |> McpOAuthRefreshToken.get_by_token_hash(actor: @actor) |> found()
+
+  # A missing record is the client's mistake. A failed read is not, and answering
+  # `invalid_grant` would make an app discard a sign-in that still works.
+  defp found({:ok, %_{} = record}), do: {:ok, record}
+  defp found({:ok, nil}), do: {:error, :invalid_grant}
+  defp found({:error, error}), do: if(not_found?(error), do: {:error, :invalid_grant}, else: unavailable(error))
+
+  defp not_found?(%Ash.Error.Query.NotFound{}), do: true
+  defp not_found?(%{errors: errors}) when is_list(errors), do: Enum.any?(errors, &not_found?/1)
+  defp not_found?(_error), do: false
 
   # MCP clients may omit client_id on refresh; the token names its client.
   defp refresh_client(token, client_id) when client_id in [nil, token.client_id], do: fetch_client(token.client_id)
@@ -406,17 +437,6 @@ defmodule ServiceRadarWebNG.OAuth.Server do
 
   defp ensure_permitted(user, client) do
     if permitted?(user, client), do: :ok, else: {:error, :forbidden}
-  end
-
-  # The browser keeps a finished request, so Back or a restored tab can approve it
-  # again. That would replace a sign-in the app is using with one it never gets.
-  # A request whose code was never exchanged may be approved again.
-  defp ensure_not_completed(user, client, request) do
-    case McpOAuthCode.completed_requests(user.id, client.id, request["code_challenge"], actor: @actor) do
-      {:ok, []} -> :ok
-      {:ok, _} -> {:error, :already_completed}
-      {:error, _} = error -> error
-    end
   end
 
   defp require_binary(value) when is_binary(value) and value != "", do: {:ok, value}

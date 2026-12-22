@@ -95,5 +95,11 @@ defmodule ServiceRadarWebNG.OAuth.Client do
     end
   end
 
+  def normalize_scope(%__MODULE__{id: "serviceradar-mcp"} = client, requested) when is_list(requested) do
+    if Enum.all?(requested, &is_binary/1),
+      do: normalize_scope(client, Enum.join(requested, " ")),
+      else: {:error, :invalid_scope}
+  end
+
   def normalize_scope(%__MODULE__{}, _requested), do: {:error, :invalid_scope}
 end

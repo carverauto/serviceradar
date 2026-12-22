@@ -2,7 +2,7 @@ defmodule ServiceRadar.Identity.CliAuthCleanupWorker do
   @moduledoc """
   Daily cleanup for the RFC 8628 CLI device-code flow.
 
-  Three jobs, all running off the same scheduled invocation:
+  Four jobs, all running off the same scheduled invocation:
 
   1. **Expire stale device authorizations** — `:pending` rows whose
      `expires_at` is in the past flip to `:expired`. The token endpoint
@@ -18,6 +18,8 @@ defmodule ServiceRadar.Identity.CliAuthCleanupWorker do
      retention window (default 90 days) get destroyed. The Settings UI
      stops surfacing them well before this since it filters on
      `expires_at`; this step keeps the table from growing unbounded.
+  4. **Delete expired IdP token claims** -- `oauth_idp_token_claims` rows
+     whose `expires_at` is in the past.
 
   Reschedules itself to run again 24 hours later. The `unique`
   constraint on the worker prevents double-scheduling.
@@ -34,6 +36,7 @@ defmodule ServiceRadar.Identity.CliAuthCleanupWorker do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.CliSession
   alias ServiceRadar.Identity.DeviceAuthorization
+  alias ServiceRadar.Identity.OAuthIdpTokenClaim
   alias ServiceRadar.Jobs.SelfScheduling
   alias ServiceRadar.SweepJobs.ObanSupport
 
@@ -70,6 +73,7 @@ defmodule ServiceRadar.Identity.CliAuthCleanupWorker do
     expire_active_cli_sessions(now)
     delete_old_device_authorizations(retention_cutoff)
     delete_old_cli_sessions(retention_cutoff)
+    delete_expired_idp_token_claims(now)
     schedule_next()
 
     :ok
@@ -182,6 +186,22 @@ defmodule ServiceRadar.Identity.CliAuthCleanupWorker do
       {:ok, %Keyset{results: rows}} -> Enum.each(rows, &destroy_row(&1, actor, "cli_session"))
       {:ok, rows} when is_list(rows) -> Enum.each(rows, &destroy_row(&1, actor, "cli_session"))
       {:error, reason} -> log_warning("read old CLI sessions", reason)
+    end
+  end
+
+  defp delete_expired_idp_token_claims(now) do
+    result =
+      OAuthIdpTokenClaim
+      |> Ash.Query.filter(expr(expires_at <= ^now))
+      |> Ash.bulk_destroy(:destroy, %{},
+        actor: SystemActor.system(:cli_auth_cleanup),
+        strategy: [:atomic, :stream],
+        return_errors?: true
+      )
+
+    case result do
+      %Ash.BulkResult{status: :success} -> :ok
+      %Ash.BulkResult{errors: errors} -> log_warning("delete expired IdP token claims", errors)
     end
   end
 

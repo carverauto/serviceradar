@@ -9,9 +9,12 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Ash.NotificationQueue
+  alias ServiceRadar.Identity.McpOAuthCode
   alias ServiceRadar.Identity.McpOAuthGrant
   alias ServiceRadar.Identity.McpOAuthRefreshToken
+  alias ServiceRadar.Identity.OAuthIdpTokenClaim
   alias ServiceRadar.Identity.User
+  alias ServiceRadarWebNG.OAuth
   alias ServiceRadarWebNG.OAuth.Audit
   alias ServiceRadarWebNG.OAuth.Client
 
@@ -19,6 +22,8 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   # Longer than the identity provider request can take. It only matters when the
   # process holding the lease dies.
   @idp_check_seconds 60
+  # Default absolute limit of a browser session, see `ServiceRadarWebNGWeb.UserAuth`.
+  @login_session_seconds 30 * 24 * 60 * 60
   @idp_keys [:auth_method, :idp_iss, :idp_sid, :idp_refresh_token]
 
   @spec active?(User.t(), String.t()) :: boolean()
@@ -28,33 +33,78 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
 
   def active?(_user, _client_id), do: false
 
-  @doc "Records the user's consent to `request`, a validated authorization request."
-  @spec open(User.t(), Client.t(), map(), map()) :: {:ok, McpOAuthGrant.t()} | {:error, term()}
+  @doc """
+  Records the user's consent to `request`, a validated authorization request.
+
+  Runs inside a transaction the caller owns, so a failure after this rolls the
+  replacement of an installation's earlier grant back. A request whose code the
+  client has already exchanged is refused with `{:refused, :already_completed}`:
+  the browser keeps a finished request, and approving it again would replace a
+  sign-in the app is using with one it never gets. For a per-installation client
+  that check holds the installation's lock, so an exchange cannot finish between
+  the check and the replacement.
+
+  The IdP refresh token of the login goes to this grant only if no other grant
+  has taken it. Otherwise the grant gets none.
+  """
+  @spec open(User.t(), Client.t(), map(), map()) ::
+          {:ok, McpOAuthGrant.t()} | {:refused, :already_completed} | {:error, term()}
   def open(user, %Client{per_installation?: true} = client, request, idp) do
     attrs =
       user
       |> new_attrs(client, request, idp)
       |> Map.merge(%{installation_id: request["installation_id"], device_name: request["device_name"]})
 
-    fn ->
-      with {:ok, previous} <- lock_installation(attrs),
-           :ok <- close(previous),
-           {:ok, grant} <- McpOAuthGrant.create(attrs, actor: @actor) do
-        {:opened, grant}
-      end
-    end
-    |> transact()
-    |> case do
-      {:ok, {:opened, grant}} -> {:ok, grant}
-      {:error, _} = error -> error
+    with {:ok, previous} <- lock_installation(attrs),
+         :ok <- ensure_not_completed(user, client, request),
+         :ok <- close(previous),
+         {:ok, attrs} <- claim_idp_token(attrs) do
+      McpOAuthGrant.create(attrs, actor: @actor)
     end
   end
 
   def open(user, %Client{} = client, request, idp) do
-    case McpOAuthGrant.active_for(user.id, client.id, actor: @actor) do
-      {:ok, %McpOAuthGrant{} = grant} -> rebind(grant, idp)
-      _ -> user |> new_attrs(client, request, idp) |> McpOAuthGrant.create(actor: @actor)
+    with :ok <- ensure_not_completed(user, client, request),
+         {:ok, idp} <- claim_idp_token(idp) do
+      case McpOAuthGrant.active_for(user.id, client.id, actor: @actor) do
+        {:ok, %McpOAuthGrant{} = grant} -> rebind(grant, idp)
+        _ -> user |> new_attrs(client, request, idp) |> McpOAuthGrant.create(actor: @actor)
+      end
     end
+  end
+
+  defp ensure_not_completed(user, client, request) do
+    case McpOAuthCode.completed_requests(user.id, client.id, request["code_challenge"], actor: @actor) do
+      {:ok, []} -> :ok
+      {:ok, _} -> {:refused, :already_completed}
+      {:error, _} = error -> error
+    end
+  end
+
+  # A claim that is still live belongs to another grant, so this one goes on
+  # without the token, under the client's limit for an SSO sign-in it cannot
+  # re-check.
+  defp claim_idp_token(%{idp_refresh_token: token} = attrs) when is_binary(token) and token != "" do
+    expires_at = DateTime.shift(DateTime.utc_now(), second: login_session_seconds())
+
+    case OAuthIdpTokenClaim.claim(OAuth.sha256_hex(token), expires_at, actor: @actor) do
+      {:ok, claim} ->
+        if Ash.Resource.get_metadata(claim, :upsert_skipped) == true,
+          do: {:ok, %{attrs | idp_refresh_token: nil}},
+          else: {:ok, attrs}
+
+      {:error, _} = error ->
+        error
+    end
+  end
+
+  defp claim_idp_token(attrs), do: {:ok, attrs}
+
+  # The login token lives in the browser session, which ends by this limit.
+  defp login_session_seconds do
+    :serviceradar_web_ng
+    |> Application.get_env(:session, [])
+    |> Keyword.get(:absolute_timeout_seconds, @login_session_seconds)
   end
 
   @doc "Reads a grant and holds its row lock until the surrounding transaction ends."
@@ -149,12 +199,27 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
     end
   end
 
+  @doc """
+  Ends the grants bound to an IdP session that the provider logged out.
+
+  The grants are selected under their row locks, so one that a new sign-in has
+  meanwhile bound to another session is left alone.
+  """
   @spec revoke_by_idp_sid(term(), term()) :: :ok | {:error, term()}
   def revoke_by_idp_sid(iss, sid) when is_binary(iss) and is_binary(sid) do
-    with {:ok, grants} <- McpOAuthGrant.by_idp_sid(iss, sid, actor: @actor) do
-      grants
-      |> Enum.map(&revoke_for_logout(&1, sid))
-      |> Enum.find(:ok, &match?({:error, _}, &1))
+    fn ->
+      with {:ok, grants} <- lock_by_idp_sid(iss, sid),
+           :ok <- close_all(grants) do
+        {:closed, grants}
+      end
+    end
+    |> transact()
+    |> case do
+      {:ok, {:closed, grants}} ->
+        Enum.each(grants, &audit_logout(&1, sid))
+
+      {:error, _} = error ->
+        error
     end
   end
 
@@ -162,7 +227,8 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
 
   @doc "Runs `fun` in one transaction over the authorization tables."
   @spec transact((-> term())) :: {:ok, term()} | {:error, term()}
-  def transact(fun), do: NotificationQueue.transact([McpOAuthGrant, McpOAuthRefreshToken], fun)
+  def transact(fun),
+    do: NotificationQueue.transact([McpOAuthGrant, McpOAuthRefreshToken, McpOAuthCode, OAuthIdpTokenClaim], fun)
 
   @doc "Revokes a grant inside a transaction the caller already owns."
   @spec revoke_locked(Ash.UUID.t()) :: :revoked | :already_revoked | {:error, term()}
@@ -201,11 +267,26 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
     end)
   end
 
-  defp revoke_for_logout(grant, sid) do
-    with :ok <- revoke(grant) do
-      Audit.slo_revoked(actor_id: grant.user_id, client_id: grant.client_id, grant_id: grant.id, idp_sid: sid)
-      :ok
-    end
+  defp lock_by_idp_sid(iss, sid) do
+    McpOAuthGrant
+    |> Ash.Query.for_read(:by_idp_sid, %{idp_iss: iss, idp_sid: sid}, actor: @actor)
+    |> Ash.Query.lock(:for_update)
+    |> Ash.read(actor: @actor)
+  end
+
+  defp close_all(grants) do
+    Enum.reduce_while(grants, :ok, fn grant, :ok ->
+      case close(grant) do
+        :ok -> {:cont, :ok}
+        {:error, _} = error -> {:halt, error}
+      end
+    end)
+  end
+
+  defp audit_logout(grant, sid) do
+    audit = [actor_id: grant.user_id, client_id: grant.client_id, grant_id: grant.id]
+    Audit.grant_revoked(audit)
+    Audit.slo_revoked([idp_sid: sid] ++ audit)
   end
 
   defp lock_installation(attrs) do

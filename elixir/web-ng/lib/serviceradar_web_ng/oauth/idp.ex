@@ -4,7 +4,10 @@ defmodule ServiceRadarWebNG.OAuth.IdP do
 
   The IdP refresh token of a web login may be single use, so it goes to one
   authorization only: `hand_over/1` moves it from the login to the pending
-  request. A later authorization finds none and needs a new IdP login.
+  request. A later authorization finds none and needs a new IdP login. Two
+  requests that read the cookie at the same time both find it, so
+  `ServiceRadarWebNG.OAuth.Grants.open/4` also claims it on the server, and only
+  one grant gets it.
   """
 
   import Plug.Conn, only: [delete_session: 2, get_session: 2, put_session: 3]

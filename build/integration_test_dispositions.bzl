@@ -332,6 +332,7 @@ SERIAL_INTEGRATION_MODULE_COUNTS = {
     "test/serviceradar/identity/effective_permissions_db_test.exs": 1,
     "test/serviceradar/identity/homepage_db_test.exs": 1,
     "test/serviceradar/identity/identity_cache_test.exs": 1,
+    "test/serviceradar/identity/oauth_idp_token_claim_cleanup_db_test.exs": 1,
     "test/serviceradar/identity/privilege_mutation_boundaries_db_test.exs": 1,
     "test/serviceradar/infrastructure/health_tracker_test.exs": 1,
     "test/serviceradar/integrations/armis_dire_e2e_test.exs": 1,
