@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileController do
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Homepage
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.Api.MobileErrors
   alias ServiceRadarWebNGWeb.Api.MobileJSON
   alias ServiceRadarWebNGWeb.Auth.ConfigCache
   alias ServiceRadarWebNGWeb.CameraAccess
@@ -27,7 +28,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileController do
       # API calls do not.
       {:ok, true} -> json(conn, MobileJSON.discovery("passive_proxy"))
       {:ok, false} -> json(conn, MobileJSON.discovery(nil))
-      {:error, _reason} -> settings_unavailable(conn)
+      {:error, _reason} -> MobileErrors.unavailable(conn)
     end
   end
 
@@ -44,13 +45,6 @@ defmodule ServiceRadarWebNGWeb.Api.MobileController do
         home_dashboard: Homepage.resolve(scope).dashboard
       })
     )
-  end
-
-  defp settings_unavailable(conn) do
-    conn
-    |> put_resp_header("retry-after", "5")
-    |> put_status(:service_unavailable)
-    |> json(%{error: "temporarily_unavailable", message: "Try again shortly"})
   end
 
   defp access(scope) do

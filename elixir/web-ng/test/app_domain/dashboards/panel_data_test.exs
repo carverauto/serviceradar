@@ -1,0 +1,178 @@
+defmodule ServiceRadarWebNG.Dashboards.PanelDataTest do
+  use ExUnit.Case, async: true
+
+  alias ServiceRadarWebNG.Dashboards.Authored.Visuals
+  alias ServiceRadarWebNG.Dashboards.PanelData
+
+  @moduletag :db_free
+
+  describe "gauge" do
+    test "shows the share of the total and the tone of the highest threshold it reached" do
+      display = %{
+        "thresholds" => [
+          %{"value" => 90, "tone" => "error"},
+          %{"at" => "70", "level" => "warning"},
+          %{"value" => "soon", "tone" => "success"}
+        ]
+      }
+
+      gauge = fn used ->
+        panel = panel(:gauge, %{"value_field" => "used", "denominator_field" => "size"}, display)
+        {:gauge, gauge} = build(panel, [%{"used" => used, "size" => 200}])
+        {gauge.text, gauge.tone, gauge.context}
+      end
+
+      assert gauge.(120) == {"60.0", "primary", "120 of 200 size"}
+      assert gauge.(140) == {"70.0", "warning", "140 of 200 size"}
+      assert gauge.(500) == {"100.0", "error", "500 of 200 size"}
+    end
+
+    test "a query without the number has none, instead of a real zero" do
+      panel = panel(:gauge, %{"value_field" => "used", "denominator_field" => "size"})
+
+      assert {:gauge, %{numerator: nil, denominator: nil, percent: +0.0}} = build(panel, [])
+      assert {:gauge, %{numerator: nil, denominator: 10.0}} = build(panel, [%{"used" => nil, "size" => 10}])
+      assert {:gauge, %{numerator: +0.0}} = build(panel, [%{"used" => 0, "size" => 10}])
+    end
+
+    test "availability adds up grouped rows and names what it counts" do
+      panel = panel(:availability, %{"value_field" => "count", "label_field" => "is_available"})
+
+      rows = [
+        %{"is_available" => false, "count" => 12},
+        %{"is_available" => "true", "count" => 3},
+        %{"is_available" => nil, "count" => 100}
+      ]
+
+      assert {:availability, gauge} = build(%{panel | srql_query: "in:gateways type:edge"}, rows)
+      assert %{numerator: 3.0, denominator: 15.0, text: "20.0"} = gauge
+      assert gauge.context == "3 of 15 gateways available"
+      assert {gauge.numerator_text, gauge.denominator_text} == {"3 available", "15 monitored"}
+    end
+  end
+
+  describe "charts" do
+    test "a line uses the time and a bar the name; rows without a number are left out" do
+      rows = [
+        %{"at" => ~N[2026-06-12 10:00:00], "site" => "SITE01", "value" => "7.5"},
+        %{"at" => ~N[2026-06-12 11:00:00], "site" => "SITE02", "value" => "n/a"},
+        %{"at" => ~N[2026-06-12 12:00:00], "site" => "", "value" => nil}
+      ]
+
+      binding = %{"value_field" => "value", "time_field" => "at", "label_field" => "site"}
+
+      assert {:series, %{points: points}} = build(panel(:line, binding), rows)
+      assert Enum.map(points, &{&1.name, &1.value}) == [{"2026-06-12T10:00:00Z", 7.5}, {"2026-06-12T12:00:00Z", nil}]
+
+      assert {:categories, %{points: points}} = build(panel(:bar, binding), rows)
+      assert Enum.map(points, &{&1.name, &1.value_text}) == [{"SITE01", "7.50"}, {"Row 3", "\u2014"}]
+    end
+
+    test "a line without a time has categories" do
+      rows = [%{"site" => "SITE01", "value" => 1}]
+      assert {:categories, %{points: [%{name: "SITE01"}]}} = build(panel(:line, %{}), rows)
+    end
+
+    test "true and false of an availability field become words" do
+      rows = [%{"is_available" => true, "count" => 1}, %{"is_available" => false, "count" => 2}]
+      panel = panel(:category, %{"label_field" => "is_available", "value_field" => "count"})
+
+      assert {:categories, %{points: [%{name: "Available"}, %{name: "Unavailable"}]}} = build(panel, rows)
+    end
+  end
+
+  describe "capacity forecast" do
+    @forecasts [
+      %{
+        "forecasted_at" => "2026-06-12T12:00:00Z",
+        "horizon_ends_at" => "2026-09-10T12:00:00Z",
+        "resource_label" => "uplink-a",
+        "current_value" => "63.5",
+        "projected_value" => 91.2,
+        "lower_bound" => 84,
+        "upper_bound" => 99,
+        "exhaustion_threshold" => 80,
+        "projected_exhaustion_at" => "2026-08-01T12:00:00Z"
+      },
+      %{
+        "forecasted_at" => "2026-06-11T12:00:00Z",
+        "horizon_ends_at" => "2026-09-09T12:00:00Z",
+        "resource_label" => "uplink-a",
+        "current_value" => 61,
+        "projected_value" => 87,
+        "exhaustion_threshold" => 80
+      }
+    ]
+
+    test "is recognized by its setting or by its fields" do
+      assert {:forecast, _} = build(panel(:line, %{}), @forecasts)
+      assert {:forecast, _} = build(panel(:area, %{}, %{"capacity_forecast" => true}), [])
+      assert {:series, _} = build(panel(:line, %{}), Enum.map(@forecasts, &Map.delete(&1, "horizon_ends_at")))
+      assert {:categories, _} = build(panel(:bar, %{}), @forecasts)
+    end
+
+    test "is sorted by time and keeps bounds, threshold and exhaustion" do
+      assert {:forecast, %{rows: [first, second]}} = build(panel(:line, %{}), @forecasts)
+
+      assert first.forecasted_at == "2026-06-11T12:00:00Z"
+      assert %{current: 61.0, lower: nil, exhaustion_at: nil} = first
+
+      assert %{
+               label: "uplink-a",
+               current: 63.5,
+               current_text: "63.50",
+               projected: 91.2,
+               lower: 84.0,
+               upper: 99.0,
+               threshold: 80.0,
+               threshold_text: "80",
+               exhaustion_at: "2026-08-01T12:00:00Z"
+             } = second
+    end
+  end
+
+  test "a status list finds the name and the state of each row" do
+    rows = [
+      %{"hostname" => "host01.example.com", "state" => "DOWN", "note" => "No answer"},
+      %{"hostname" => "host02.example.com", "state" => "standby", "note" => nil}
+    ]
+
+    assert {:status_list, %{items: items}} = build(panel(:status_list, %{"value_field" => "note"}), rows)
+
+    assert items == [
+             %{label: "host01.example.com", tone: :error, status_text: "DOWN", detail: "No answer"},
+             %{label: "host02.example.com", tone: :neutral, status_text: "standby", detail: nil}
+           ]
+  end
+
+  test "a trend has its points in time order, with epoch times as instants" do
+    rows = [%{"timestamp" => 1_782_211_800, "value" => 75}, %{"timestamp" => 1_782_211_200, "value" => 50}]
+    trend = {:ok, %{rows: rows, fields: Visuals.infer_fields(rows)}}
+    panel = panel(:stat, %{"value_field" => "value"})
+
+    assert {:value, %{trend: points}} = build(panel, [%{"value" => 75}], trend)
+    assert points == [{"2026-06-23T10:40:00Z", 50.0}, {"2026-06-23T10:50:00Z", 75.0}]
+
+    assert {:value, %{trend: nil}} = build(panel, [%{"value" => 75}], {:error, :syntax_error})
+  end
+
+  test "a type this version does not know is a table" do
+    assert {:table, %{rows: [%{"site" => "SITE01"}]}} = build(panel(:heatmap, %{}), [%{"site" => "SITE01"}])
+  end
+
+  defp build(panel, rows, trend \\ nil) do
+    PanelData.build(panel, %{rows: rows, fields: Visuals.infer_fields(rows)}, trend)
+  end
+
+  defp panel(type, binding, display \\ %{}) do
+    %{
+      id: "panel-1",
+      title: "Panel",
+      srql_query: "in:devices",
+      visual_type: type,
+      data_binding: binding,
+      display_config: display,
+      visual_config: %{}
+    }
+  end
+end

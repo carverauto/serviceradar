@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Preview do
   defmacro __using__(_opts) do
     quote do
       alias ServiceRadarWebNG.Dashboards.Authored.Visuals
+      alias ServiceRadarWebNG.Dashboards.QueryTokens
 
       require Ash.Query
 
@@ -57,7 +58,7 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Preview do
       def preview_query(_scope, _srql_query, _opts), do: {:error, :empty_query}
 
       defp bound_authored_query(query, limit) when is_binary(query) do
-        tokens = split_srql_tokens(query)
+        tokens = QueryTokens.split(query)
         has_time? = Enum.any?(tokens, &time_token?/1)
 
         tokens
@@ -67,65 +68,11 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Preview do
         |> Enum.join(" ")
       end
 
-      defp split_srql_tokens(query) do
-        {tokens, current, _quote, _escaped?} =
-          query
-          |> String.graphemes()
-          |> Enum.reduce({[], "", nil, false}, &split_srql_token/2)
-
-        tokens =
-          if current == "" do
-            tokens
-          else
-            [current | tokens]
-          end
-
-        Enum.reverse(tokens)
-      end
-
-      defp split_srql_token(char, {tokens, current, quote, true}) do
-        {tokens, current <> char, quote, false}
-      end
-
-      defp split_srql_token("\\", {tokens, current, quote, false}) when not is_nil(quote) do
-        {tokens, current <> "\\", quote, true}
-      end
-
-      defp split_srql_token(char, {tokens, current, quote, false}) when char == quote and not is_nil(quote) do
-        {tokens, current <> char, nil, false}
-      end
-
-      defp split_srql_token(char, {tokens, current, quote, false}) when not is_nil(quote) do
-        {tokens, current <> char, quote, false}
-      end
-
-      defp split_srql_token(char, {tokens, current, nil, false}) when char in ["\"", "'"] do
-        {tokens, current <> char, char, false}
-      end
-
-      defp split_srql_token(char, {tokens, current, nil, false}) when char in [" ", "\n", "\r", "\t"] do
-        if current == "" do
-          {tokens, "", nil, false}
-        else
-          {[current | tokens], "", nil, false}
-        end
-      end
-
-      defp split_srql_token(char, {tokens, current, quote, escaped?}) do
-        {tokens, current <> char, quote, escaped?}
-      end
-
       defp maybe_append_default_time(tokens, true), do: tokens
       defp maybe_append_default_time(tokens, false), do: tokens ++ ["time:#{"last_24h"}"]
 
       defp time_token?(token) do
-        key =
-          token
-          |> String.downcase()
-          |> String.split(":", parts: 2)
-          |> List.first()
-
-        key in ["time", "timeframe", "first_seen", "first_seen_time"]
+        QueryTokens.key(token) in ["time", "timeframe", "first_seen", "first_seen_time"]
       end
 
       defp limit_token?(token), do: token |> String.downcase() |> String.starts_with?("limit:")

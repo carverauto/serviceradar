@@ -840,6 +840,11 @@ defmodule ServiceRadarWebNGWeb.Router do
     pipe_through([:api_auth, :rate_limit_api_default])
 
     get("/bootstrap", MobileController, :bootstrap)
+    get("/dashboards", MobileDashboardController, :index)
+    get("/dashboards/search", MobileDashboardController, :search)
+    post("/dashboards/favorite", MobileDashboardController, :favorite)
+    get("/dashboards/authored/:id", MobileDashboardController, :show)
+    post("/dashboards/authored/:id/panels/:panel_id/data", MobileDashboardController, :panel_data)
   end
 
   scope "/api", ServiceRadarWebNGWeb.Api do

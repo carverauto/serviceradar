@@ -3,74 +3,11 @@ import {renderToStaticMarkup} from "react-dom/server"
 import {afterEach, describe, expect, it, vi} from "vitest"
 
 import * as DashboardPanelChart from "../src/DashboardPanelChart.jsx"
-import {
-  Component,
-  capacityForecastRows,
-  dashboardPanelCategoryLabel,
-  isCapacityForecastPanel,
-} from "../src/DashboardPanelChart.jsx"
+import {Component, dashboardPanelCategoryLabel} from "../src/DashboardPanelChart.jsx"
 
-const fields = [
-  {name: "forecasted_at", type: "datetime"},
-  {name: "horizon_ends_at", type: "datetime"},
-  {name: "resource_label", type: "string"},
-  {name: "current_value", type: "number"},
-  {name: "projected_value", type: "number"},
-  {name: "lower_bound", type: "number"},
-  {name: "upper_bound", type: "number"},
-  {name: "exhaustion_threshold", type: "number"},
-  {name: "projected_exhaustion_at", type: "datetime"},
-]
-
-describe("DashboardPanelChart capacity forecast helpers", () => {
+describe("DashboardPanelChart", () => {
   afterEach(() => {
     vi.unstubAllGlobals()
-  })
-
-  it("detects capacity forecast panels from display config or canonical fields", () => {
-    expect(isCapacityForecastPanel({display_config: {capacity_forecast: true}}, [])).toBe(true)
-    expect(isCapacityForecastPanel({display_config: {}}, fields)).toBe(true)
-    expect(isCapacityForecastPanel({display_config: {}}, [{name: "timestamp", type: "datetime"}])).toBe(false)
-  })
-
-  it("normalizes and sorts capacity forecast rows", () => {
-    const rows = capacityForecastRows(
-      [
-        {
-          forecasted_at: "2026-06-12T12:00:00Z",
-          horizon_ends_at: "2026-09-10T12:00:00Z",
-          resource_label: "uplink-a",
-          current_value: "63.5",
-          projected_value: 91.2,
-          lower_bound: 84,
-          upper_bound: 99,
-          exhaustion_threshold: 80,
-          projected_exhaustion_at: "2026-08-01T12:00:00Z",
-        },
-        {
-          forecasted_at: "2026-06-11T12:00:00Z",
-          horizon_ends_at: "2026-09-09T12:00:00Z",
-          resource_label: "uplink-a",
-          current_value: 61,
-          projected_value: 87,
-          exhaustion_threshold: 80,
-        },
-      ],
-      fields,
-    )
-
-    expect(rows).toHaveLength(2)
-    expect(rows[0].forecastedAt).toBe("2026-06-11T12:00:00Z")
-    expect(rows[0].name).toBe("2026-06-11T12:00:00Z")
-    expect(rows[1]).toMatchObject({
-      label: "uplink-a",
-      current: 63.5,
-      projected: 91.2,
-      lower: 84,
-      upper: 99,
-      threshold: 80,
-      exhaustionAt: "2026-08-01T12:00:00Z",
-    })
   })
 
   it("formats axis labels in the saved zone and tooltip labels with a numeric offset", () => {
@@ -96,7 +33,7 @@ describe("DashboardPanelChart capacity forecast helpers", () => {
 
   it("preserves numeric categories while localizing datetime categories", () => {
     expect(
-      dashboardPanelCategoryLabel(42, "port", {
+      dashboardPanelCategoryLabel("42", {
         fieldType: "number",
         timeZone: "America/Chicago",
         style: "axis",
@@ -104,7 +41,7 @@ describe("DashboardPanelChart capacity forecast helpers", () => {
     ).toBe("42")
 
     expect(
-      dashboardPanelCategoryLabel("2026-08-30T18:00:00Z", "observed_at", {
+      dashboardPanelCategoryLabel("2026-08-30T18:00:00Z", {
         fieldType: "datetime",
         timeZone: "America/Chicago",
         style: "axis",
@@ -115,21 +52,32 @@ describe("DashboardPanelChart capacity forecast helpers", () => {
   it("renders forecast ETA using the saved zone with numeric-offset context", () => {
     const html = renderToStaticMarkup(
       <Component
-        panel={{visual_type: "line", display_config: {capacity_forecast: true}}}
-        rows={[
-          {
-            forecasted_at: "2026-06-12T12:00:00Z",
-            horizon_ends_at: "2026-09-10T12:00:00Z",
-            current_value: 63.5,
-            projected_value: 91.2,
-            projected_exhaustion_at: "2026-08-01T12:00:00Z",
-          },
-        ]}
-        fields={fields}
+        chart={{
+          type: "forecast",
+          unit: "%",
+          rows: [
+            {
+              forecasted_at: "2026-06-12T12:00:00Z",
+              exhaustion_at: "2026-08-01T12:00:00Z",
+              label: "uplink-a",
+              status: "ok",
+              current: 63.5,
+              current_text: "63.50",
+              projected: 91.2,
+              projected_text: "91.20",
+              lower: null,
+              upper: null,
+              threshold: 80,
+              threshold_text: "80",
+            },
+          ],
+        }}
         timezone="America/Chicago"
       />,
     )
 
+    expect(html).toContain("63.50%")
+    expect(html).toContain("91.20%")
     expect(html).toContain("07:00:00 AM")
     expect(html).toMatch(/GMT-0?5(?::00)?/u)
     expect(html).toContain('dateTime="2026-08-01T12:00:00Z"')
@@ -144,6 +92,52 @@ describe("DashboardPanelChart capacity forecast helpers", () => {
     expect(html).toMatch(
       /aria-label="Time axis from Jun 12, 2026, 07:00:00 AM GMT-0?5(?::00)? to Jun 12, 2026, 07:00:00 AM GMT-0?5(?::00)?; display zone America\/Chicago; canonical UTC range 2026-06-12T12:00:00Z to 2026-06-12T12:00:00Z"/u,
     )
+  })
+
+  it("renders a gauge from its resolved texts", () => {
+    const html = renderToStaticMarkup(
+      <Component
+        chart={{
+          type: "gauge",
+          percent: 20,
+          text: "20.0",
+          unit: "%",
+          label: "Fleet",
+          tone: "error",
+          numerator_text: "3 available",
+          denominator_text: "15 monitored",
+          context: "3 of 15 devices available",
+        }}
+        trend={{direction: "down", percent_delta: -5, text: "4 -> 3 (-1)", label: "Compared to yesterday"}}
+      />,
+    )
+
+    expect(html).toContain("20.0<span")
+    expect(html).toContain("3 of 15 devices available")
+    expect(html).toContain("3 available")
+    expect(html).toContain("15 monitored")
+    expect(html).toContain("Down -5.0%")
+  })
+
+  it("describes the time axis of a line chart in the saved zone", () => {
+    const html = renderToStaticMarkup(
+      <Component
+        chart={{
+          type: "axis",
+          style: "line",
+          name_type: "datetime",
+          points: [
+            {name: "2026-06-12T12:00:00Z", value: 1, value_text: "1"},
+            {name: "2026-06-12T13:00:00Z", value: null, value_text: "—"},
+          ],
+        }}
+        timezone="America/Chicago"
+      />,
+    )
+
+    expect(html).toContain('data-time-axis-start="2026-06-12T12:00:00Z"')
+    expect(html).toContain('data-time-axis-end="2026-06-12T13:00:00Z"')
+    expect(html).toContain('data-time-axis-zone="America/Chicago"')
   })
 
   it("falls back to the canonical UTC instant when Intl is unavailable or unusable", () => {

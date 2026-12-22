@@ -94,7 +94,12 @@ defmodule ServiceRadarWebNGWeb.Components.AuthoredDashboardPanelComponentsTest d
 
     assert %{
              "timezone" => "America/Chicago",
-             "rows" => [%{"forecasted_at" => "2026-08-30T18:00:00Z"}]
+             "chart" => %{
+               "type" => "axis",
+               "style" => "line",
+               "name_type" => "datetime",
+               "points" => [%{"name" => "2026-08-30T18:00:00Z", "value" => 42.0, "value_text" => "42"}]
+             }
            } = Jason.decode!(encoded_props)
   end
 

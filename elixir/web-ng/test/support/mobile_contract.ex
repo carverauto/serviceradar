@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.MobileContract do
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.Api.MobileJSON
+  alias ServiceRadarWebNGWeb.MobileDashboardContract
   alias ServiceRadarWebNGWeb.MobileFeatures
 
   @permissions ~w(
@@ -34,6 +35,7 @@ defmodule ServiceRadarWebNGWeb.MobileContract do
 
   # The user's homepage is a page such as the overview, not a dashboard.
   def document("bootstrap_no_home_dashboard.json"), do: bootstrap(nil)
+  def document(name), do: MobileDashboardContract.document(name)
 
   defp bootstrap(home_dashboard) do
     user = %User{

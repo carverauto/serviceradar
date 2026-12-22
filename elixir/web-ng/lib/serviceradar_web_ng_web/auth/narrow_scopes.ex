@@ -116,6 +116,11 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
     # administration however privileged its user is.
     "mobile" => [
       {"GET", ~r{^/api/mobile/v1/bootstrap$}},
+      {"GET", ~r{^/api/mobile/v1/dashboards$}},
+      {"GET", ~r{^/api/mobile/v1/dashboards/search$}},
+      {"POST", ~r{^/api/mobile/v1/dashboards/favorite$}},
+      {"GET", ~r{^/api/mobile/v1/dashboards/authored/[^/]+$}},
+      {"POST", ~r{^/api/mobile/v1/dashboards/authored/[^/]+/panels/[^/]+/data$}},
       {"POST", ~r{^/api/query$}}
     ],
     # Short-lived bearer tokens minted over the private control-plane runtime

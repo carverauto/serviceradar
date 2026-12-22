@@ -18,12 +18,39 @@ defmodule ServiceRadarWebNGWeb.Api.MobileSpecTest do
     assert paths["/api/mobile/v1/bootstrap"]["get"]["operationId"] == "getMobileBootstrap"
   end
 
+  test "every route of the apps is documented, and nothing else is" do
+    routes =
+      for %{path: "/api/mobile/v1" <> _ = path, verb: verb} <- Phoenix.Router.routes(ServiceRadarWebNGWeb.Router) do
+        {verb, Regex.replace(~r/:(\w+)/, path, "{\\1}")}
+      end
+
+    documented =
+      for {"/api/mobile/v1" <> _ = path, item} <- MobileSpec.paths(), verb <- [:get, :post], Map.get(item, verb) do
+        {verb, path}
+      end
+
+    assert Enum.sort(documented) == Enum.sort(routes)
+  end
+
   test "the documented schemas match what the server sends" do
     for {name, schema} <- [
           {"discovery.json", "MobileDiscovery"},
           {"discovery_unavailable.json", "MobileDiscovery"},
           {"bootstrap.json", "MobileBootstrap"},
-          {"bootstrap_no_home_dashboard.json", "MobileBootstrap"}
+          {"bootstrap_no_home_dashboard.json", "MobileBootstrap"},
+          {"dashboards_root.json", "MobileDashboardLevel"},
+          {"dashboards_folder.json", "MobileDashboardLevel"},
+          {"dashboards_search.json", "MobileDashboardSearch"},
+          {"dashboard.json", "MobileDashboard"},
+          {"panel_value.json", "MobileDashboardPanel"},
+          {"panel_gauge.json", "MobileDashboardPanel"},
+          {"panel_availability.json", "MobileDashboardPanel"},
+          {"panel_series.json", "MobileDashboardPanel"},
+          {"panel_categories.json", "MobileDashboardPanel"},
+          {"panel_status_list.json", "MobileDashboardPanel"},
+          {"panel_table.json", "MobileDashboardPanel"},
+          {"panel_pivot.json", "MobileDashboardPanel"},
+          {"panel_error.json", "MobileDashboardPanel"}
         ] do
       document = name |> MobileContract.document() |> Jason.encode!() |> Jason.decode!()
       schema = Map.fetch!(MobileSpec.schemas(), schema)
@@ -43,6 +70,10 @@ defmodule ServiceRadarWebNGWeb.Api.MobileSpecTest do
         _ -> [name]
       end
     end)
+  end
+
+  defp undocumented(%{"kind" => kind} = value, %{oneOf: [_ | _] = schemas}) do
+    undocumented(value, Enum.find(schemas, &(&1.properties.kind.enum == [kind])))
   end
 
   defp undocumented(values, %{type: :array, items: schema}), do: Enum.flat_map(values, &undocumented(&1, schema))

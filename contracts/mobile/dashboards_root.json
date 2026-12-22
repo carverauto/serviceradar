@@ -1,0 +1,70 @@
+{
+  "breadcrumbs": [],
+  "dashboards": [
+    {
+      "description": null,
+      "favorite": false,
+      "folder_id": null,
+      "id": "00000000-0000-4000-8000-000000000003",
+      "path": [],
+      "template": true,
+      "title": "Hall wall",
+      "type": "authored",
+      "web_path": "/dashboard/hall-wall"
+    },
+    {
+      "description": "Live map of the terminals",
+      "favorite": true,
+      "folder_id": null,
+      "id": "terminal-map",
+      "path": [],
+      "template": false,
+      "title": "Terminal map",
+      "type": "package",
+      "web_path": "/dashboards/terminal-map"
+    }
+  ],
+  "favorites": [
+    {
+      "description": "Devices and traffic of SITE01",
+      "favorite": true,
+      "folder_id": null,
+      "id": "00000000-0000-4000-8000-000000000002",
+      "path": [
+        {
+          "id": "00000000-0000-4000-8000-0000000000f1",
+          "title": "SITE01"
+        },
+        {
+          "id": "00000000-0000-4000-8000-0000000000f2",
+          "title": "Hall A"
+        }
+      ],
+      "template": false,
+      "title": "SITE01 overview",
+      "type": "authored",
+      "web_path": "/dashboard/site01-overview"
+    },
+    {
+      "description": "Live map of the terminals",
+      "favorite": true,
+      "folder_id": null,
+      "id": "terminal-map",
+      "path": [],
+      "template": false,
+      "title": "Terminal map",
+      "type": "package",
+      "web_path": "/dashboards/terminal-map"
+    }
+  ],
+  "folder": null,
+  "folders": [
+    {
+      "id": "00000000-0000-4000-8000-0000000000f1",
+      "path": [],
+      "title": "SITE01"
+    }
+  ],
+  "next_page": null,
+  "templates": []
+}

@@ -1,0 +1,34 @@
+{
+  "data": {
+    "columns": [
+      "down",
+      "up",
+      "Total"
+    ],
+    "kind": "pivot",
+    "row_label": "Site",
+    "rows": [
+      {
+        "cells": [
+          2,
+          40,
+          42
+        ],
+        "label": "SITE01"
+      },
+      {
+        "cells": [
+          0,
+          17,
+          17
+        ],
+        "label": "SITE02"
+      }
+    ],
+    "truncated": false
+  },
+  "error": null,
+  "generated_at": "2026-06-12T12:00:05Z",
+  "panel_id": "00000000-0000-4000-8000-0000000000a0",
+  "type": "pivot"
+}
