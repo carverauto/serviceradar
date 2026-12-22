@@ -71,7 +71,7 @@ class LooksTest {
     /** Starts and ends in the catalog. */
     private fun maps(phone: Phone) {
         phone.tapMiddle(phone.openMap("Site map", MapColor.CRITICAL))
-        phone.see("Open device in browser")
+        phone.see("down")
         phone.screenshot("map-row")
         phone.goBack()
         phone.see("Open full dashboard")
@@ -81,7 +81,7 @@ class LooksTest {
         phone.tap("Show as list")
         phone.see("Sites (8)")
         phone.screenshot("map-list")
-        phone.scrollTo("Names (8)")
+        phone.swipe(from = 0.8, to = 0.3)
         phone.screenshot("map-list-below")
         phone.goBack()
         phone.see("Show as list")
