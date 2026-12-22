@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 import socket
+import struct
 import subprocess
 import unittest
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -150,9 +151,9 @@ class StubServerTest(unittest.TestCase):
 
         kinds = set()
         for entry, folder in seen:
-            if entry["type"] != "authored":
+            if entry["type"] == "package" and not entry["native"]:
                 continue
-            path = f"{DASHBOARDS}/authored/{entry['id']}"
+            path = f"{DASHBOARDS}/{entry['type']}/{entry['id']}"
             definition = self.call("GET", path + (f"?folder={folder}" if folder else ""), token=token)
             self.assertEqual(entry["title"], definition["title"])
             for panel in definition["panels"]:
@@ -161,8 +162,24 @@ class StubServerTest(unittest.TestCase):
                 self.assertEqual((panel["id"], panel["type"]), (answer["panel_id"], answer["type"]))
                 self.assertNotEqual(answer["data"] is None, answer["error"] is None)
                 kinds.add(answer["data"]["kind"] if answer["data"] else answer["error"]["code"])
-        contract = {"value", "gauge", "availability", "series", "categories", "status_list", "table", "pivot"}
+                if panel["type"] == "map":
+                    for layer in answer["data"]["layers"]:
+                        if layer["type"] in ("scatterplot", "text", "line", "arc"):
+                            self.check_layer(f"{path}/panels/{panel['id']}/layers/{layer['id']}/data", body, token)
+        contract = {"value", "gauge", "availability", "series", "categories", "status_list", "table", "pivot", "map"}
         self.assertEqual(contract | {"radar", "starrocks_required"}, kinds)
+
+    def check_layer(self, path, body, token):
+        response = self.request("POST", path, json.dumps(body), {"Authorization": f"Bearer {token}"})
+        content = response.read()
+        self.assertEqual("application/vnd.apache.arrow.file", response.headers["Content-Type"], path)
+        self.assertEqual((b"ARROW1", b"ARROW1"), (content[:6], content[-6:]), path)
+
+    def test_a_tile_is_a_picture(self):
+        response = self.request("GET", "/tiles/light/2/1/1.png")
+        content = response.read()
+        self.assertEqual("image/png", response.headers["Content-Type"])
+        self.assertEqual((b"\x89PNG\r\n\x1a\n", (256, 256)), (content[:8], struct.unpack(">II", content[16:24])))
 
     def test_a_favourite_shows_everywhere_until_a_reset(self):
         def favourites():

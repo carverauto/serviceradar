@@ -1,0 +1,72 @@
+{
+  "id": "site-map",
+  "title": "Site map",
+  "description": "Every site, its links and its access points",
+  "favorite": false,
+  "template": false,
+  "web_path": "/dashboards/site-map",
+  "folder": null,
+  "variables": [
+    {
+      "name": "region",
+      "label": "Region",
+      "type": "string",
+      "options": [
+        "north",
+        "south"
+      ],
+      "default": ""
+    }
+  ],
+  "panels": [
+    {
+      "id": "sites-map",
+      "title": "Sites",
+      "type": "map",
+      "layout": {
+        "x": 0,
+        "y": 0,
+        "w": 12,
+        "h": 8
+      },
+      "refresh_seconds": 60
+    },
+    {
+      "id": "sites-down",
+      "title": "Sites down",
+      "type": "stat",
+      "layout": {
+        "x": 0,
+        "y": 8,
+        "w": 3,
+        "h": 2
+      },
+      "refresh_seconds": 60
+    },
+    {
+      "id": "clients",
+      "title": "Clients",
+      "type": "stat",
+      "layout": {
+        "x": 3,
+        "y": 8,
+        "w": 3,
+        "h": 2
+      },
+      "refresh_seconds": 60
+    },
+    {
+      "id": "gateways",
+      "title": "Gateways",
+      "type": "table",
+      "layout": {
+        "x": 0,
+        "y": 10,
+        "w": 6,
+        "h": 6
+      },
+      "refresh_seconds": 60
+    }
+  ],
+  "basemap": null
+}

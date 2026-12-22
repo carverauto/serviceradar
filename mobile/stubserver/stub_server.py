@@ -33,6 +33,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from catalog import BadRequest, Catalog, NotFound
 from sign_in import Refused, SignIn
+from tiles import tile
 
 DASHBOARDS = "/api/mobile/v1/dashboards"
 
@@ -40,8 +41,8 @@ DASHBOARDS = "/api/mobile/v1/dashboards"
 @dataclass
 class Reply:
     status: int
-    # JSON, or the HTML of a page.
-    body: dict | str | None = None
+    # JSON, the HTML of a page, or a file with the type that is in the headers.
+    body: dict | str | bytes | None = None
     headers: dict[str, str] = field(default_factory=dict)
 
 
@@ -128,13 +129,19 @@ class Installation:
                 return Reply(200, catalog.set_favorite(parse_json(body)))
             case "POST", "/api/query":
                 return Reply(200, catalog.query(parse_json(body)))
-        if method == "GET" and path.startswith("/dashboard/"):
+        if method == "GET" and path.startswith(("/dashboard/", "/dashboards/", "/devices/")):
             return Reply(200, page("ServiceRadar in the browser", escape(path)))
-        match method, path.removeprefix(DASHBOARDS + "/authored/").split("/"):
-            case "GET", [dashboard]:
-                return Reply(200, catalog.definition(dashboard))
-            case "POST", [dashboard, "panels", panel, "data"]:
+        match method, path.removeprefix(DASHBOARDS + "/").split("/"):
+            case "GET", [("authored" | "package") as kind, dashboard]:
+                return Reply(200, catalog.definition(kind, dashboard))
+            case "POST", ["authored" | "package", dashboard, "panels", panel, "data"]:
                 return Reply(200, catalog.panel(dashboard, panel, parse_json(body)))
+            case "POST", ["package", dashboard, "panels", panel, "layers", layer, "data"]:
+                content, unplaced = catalog.layer(dashboard, panel, layer, parse_json(body))
+                headers = {"x-serviceradar-truncated": "false", "x-serviceradar-unplaced": str(unplaced)}
+                return Reply(200, content, headers | {"Content-Type": "application/vnd.apache.arrow.file"})
+            case "GET", ["", "tiles", ("light" | "dark") as theme, _, _, _]:
+                return Reply(200, tile(theme), {"Content-Type": "image/png"})
         raise NotFound
 
 
@@ -202,13 +209,18 @@ class Handler(BaseHTTPRequestHandler):
         return Reply(200)
 
     def _send(self, reply: Reply):
-        is_page = isinstance(reply.body, str)
-        text = "" if reply.body is None else reply.body if is_page else json.dumps(reply.body)
-        body = text.encode()
+        match reply.body:
+            case None:
+                body, content_type = b"", "application/json"
+            case bytes():
+                body, content_type = reply.body, "application/octet-stream"
+            case str():
+                body, content_type = reply.body.encode(), "text/html; charset=utf-8"
+            case _:
+                body, content_type = json.dumps(reply.body).encode(), "application/json"
         self.send_response(reply.status)
-        for name, value in reply.headers.items():
+        for name, value in ({"Content-Type": content_type} | reply.headers).items():
             self.send_header(name, value)
-        self.send_header("Content-Type", "text/html; charset=utf-8" if is_page else "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
