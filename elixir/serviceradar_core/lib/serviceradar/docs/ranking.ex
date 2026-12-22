@@ -6,6 +6,8 @@ defmodule ServiceRadar.Docs.Ranking do
   the CNPG image carries it and `shared_preload_libraries` lists it, and creating the
   extension may need a superuser. Where any of that is missing, search ranks with
   PostgreSQL's built-in `ts_rank_cd` and `ServiceRadar.Docs.health/0` reports it.
+  Operators must drop both BM25 indexes before disabling preload or removing
+  `pg_textsearch`, or PostgreSQL will reject even the fallback query.
   """
 
   alias ServiceRadar.Repo

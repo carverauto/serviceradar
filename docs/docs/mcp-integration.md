@@ -378,8 +378,23 @@ The `docs-search` health check warns if the loader finds no bundles or a
 load fails. A failed update leaves the previous docs searchable.
 
 Search uses BM25 when it can detect preloaded `pg_textsearch` and both
-search indexes. Otherwise, PostgreSQL full-text ranking keeps search
-available and the health check reports a warning.
+search indexes. If either index is missing, search uses PostgreSQL full-text
+ranking (`ts_rank_cd`) and the health check reports a warning. Without
+`pg_textsearch`, this fallback works only if the BM25 indexes were never
+created or have both been removed.
+
+Before removing `pg_textsearch` from `shared_preload_libraries` or switching
+to an image without it, drop both indexes while the library is still loaded.
+ServiceRadar does not drop them automatically.
+
+```sql
+DROP INDEX IF EXISTS platform.doc_chunks_body_bm25;
+DROP INDEX IF EXISTS platform.doc_chunks_title_bm25;
+```
+
+Restarting without the library while either index remains is unsupported.
+PostgreSQL refuses to query `platform.doc_chunks` (ERROR 55000), even when
+search selects `ts_rank_cd`.
 
 ## Resources (SRQL teaching documents)
 

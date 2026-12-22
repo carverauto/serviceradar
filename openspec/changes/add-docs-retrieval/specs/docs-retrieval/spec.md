@@ -48,6 +48,12 @@ After migrations, core SHALL load every shipped bundle whose checksum differs fr
 ### Requirement: BM25 docs search
 Docs search SHALL use BM25 when it detects preloaded `pg_textsearch` and both body and title indexes. Otherwise it SHALL use `ts_rank_cd` over the English text vectors and report a `docs-search` health warning. Both modes SHALL match any query term and rank by `body_score + 1.5 * title_score` before applying the result limit.
 
+Operators MUST drop both BM25 indexes while `pg_textsearch` is still loaded before disabling preload or switching to an image without the library. The application SHALL NOT drop these indexes.
+
+#### Scenario: Disable BM25
+- **WHEN** an operator drops both BM25 indexes and then restarts PostgreSQL without preloading `pg_textsearch`
+- **THEN** docs search returns matching pages ranked with `ts_rank_cd`
+
 #### Scenario: Keyword question
 - **WHEN** a client searches "configure RUM for a website"
 - **THEN** the top results include the RUM instrumentation docs, each with its published URL
