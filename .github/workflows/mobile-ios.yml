@@ -61,13 +61,9 @@ jobs:
         working-directory: mobile
         run: |
           set -euo pipefail
-          failed=0
           bazelisk test --config=ios_simulator --experimental_convenience_symlinks=normal \
-            --nozip_undeclared_test_outputs --test_filter=MapTests,LooksTests/testLargestText,LooksTests/testLight,MeasureTests \
-            //ios/app:phone_ui_tests || failed=1
-          bazelisk test --config=ios_simulator --experimental_convenience_symlinks=normal \
-            --nozip_undeclared_test_outputs //ios/app:dark_ui_tests //ios/app:tablet_ui_tests || failed=1
-          exit "$failed"
+            --nozip_undeclared_test_outputs \
+            //ios/app:phone_ui_tests //ios/app:dark_ui_tests //ios/app:tablet_ui_tests
 
       - name: Keep the screenshots
         if: ${{ !cancelled() }}
