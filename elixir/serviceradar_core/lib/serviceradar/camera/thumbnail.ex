@@ -104,18 +104,22 @@ defmodule ServiceRadar.Camera.Thumbnail do
   end
 
   @doc """
-  The newest playable thumbnail of a camera whose block started at or after
-  `since`, with the block's start as its capture time. The keyframe is from
+  The newest playable thumbnail of a camera whose block started between
+  `since` and `until`, with the block's start as its capture time. The keyframe is from
   that block, so the stated time is never later than the real one.
   """
-  @spec latest_for_camera(Ecto.UUID.t(), DateTime.t()) ::
+  @spec latest_for_camera(Ecto.UUID.t(), DateTime.t(), DateTime.t()) ::
           {:ok, %{image: binary(), captured_at: DateTime.t()}} | {:error, term()}
-  def latest_for_camera(camera_source_id, %DateTime{} = since) do
+  def latest_for_camera(camera_source_id, %DateTime{} = since, %DateTime{} = until) do
     since_us = DateTime.to_unix(since, :microsecond)
+    until_us = DateTime.to_unix(until, :microsecond)
 
     camera_source_id
     |> playable_query()
-    |> Ash.Query.filter(timeline_start_us >= ^since_us and not is_nil(thumbnail_jpeg))
+    |> Ash.Query.filter(
+      timeline_start_us >= ^since_us and timeline_start_us <= ^until_us and
+        not is_nil(thumbnail_jpeg)
+    )
     |> Ash.Query.select([:id, :thumbnail_jpeg, :timeline_start_us])
     |> Ash.Query.sort(timeline_start_us: :desc, id: :desc)
     |> Ash.Query.limit(1)

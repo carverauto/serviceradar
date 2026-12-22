@@ -140,7 +140,7 @@ defmodule ServiceRadar.Camera.EdgeSnapshotDbTest do
     refute_received {:dispatched, _, _, _, _}
   end
 
-  test "an offline agent is reported by the next request and asked again after a minute", %{
+  test "an offline agent is reported until it is asked again a minute later", %{
     source: source
   } do
     test_pid = self()
@@ -157,7 +157,7 @@ defmodule ServiceRadar.Camera.EdgeSnapshotDbTest do
 
     assert {:none, "agent_offline"} = poster(source, DateTime.shift(@now, second: 59))
     refute_received {:dispatched, _, _, _, _}
-    poster(source, DateTime.shift(@now, minute: 1))
+    assert {:none, "pending"} = poster(source, DateTime.shift(@now, minute: 1))
     assert_receive {:dispatched, _, _, _, _}
   end
 

@@ -58,7 +58,8 @@ defmodule ServiceRadar.Camera.Snapshot do
       description "Take the camera's next edge request, unless one is not due yet."
       accept [:camera_source_id, :request_id, :requested_at, :next_request_at]
       upsert? true
-      upsert_fields [:request_id, :requested_at, :next_request_at]
+      upsert_fields [:request_id, :requested_at, :next_request_at, :failure_class]
+      change set_attribute(:failure_class, nil)
       upsert_condition expr(next_request_at <= upsert_conflict(:requested_at))
       return_skipped_upsert? true
     end

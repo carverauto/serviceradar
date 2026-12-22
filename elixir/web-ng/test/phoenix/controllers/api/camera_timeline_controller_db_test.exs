@@ -574,6 +574,17 @@ defmodule ServiceRadarWebNGWeb.Api.CameraTimelineControllerDBTest do
     assert %{"error" => "snapshot_not_available"} =
              live_only_conn |> get_at.(soon) |> json_response(404)
 
+    # A block dated after now, as from a recorder whose clock runs ahead, is passed over.
+    earlier = <<0xFF, 0xD8, 0xFF, 0xE0, "synthetic-earlier-thumbnail", 0xFF, 0xD9>>
+
+    ctx.archived_entry
+    |> Ash.Changeset.for_update(:set_thumbnail, %{thumbnail_jpeg: earlier}, actor: actor)
+    |> Ash.update!(actor: actor)
+
+    response = get_at.(authed_conn(viewer), DateTime.shift(@base_dt, second: 3))
+    assert response.resp_body == earlier
+    assert get_resp_header(response, "x-camera-captured-at") == [DateTime.to_iso8601(@base_dt)]
+
     # Nothing newer exists, so an hour later it is still the best image.
     later = DateTime.shift(@base_dt, hour: 1)
     response = get_at.(authed_conn(viewer), later)

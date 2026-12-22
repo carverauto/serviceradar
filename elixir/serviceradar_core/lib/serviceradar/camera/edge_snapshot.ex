@@ -27,6 +27,7 @@ defmodule ServiceRadar.Camera.EdgeSnapshot do
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Camera.Poster
   alias ServiceRadar.Camera.Snapshot
   alias ServiceRadar.Camera.Source
   alias ServiceRadar.Edge.AgentCommand
@@ -38,7 +39,6 @@ defmodule ServiceRadar.Camera.EdgeSnapshot do
   @command_type "camera.capture_snapshot"
   @capability "camera_snapshot"
   @claim_seconds 60
-  @settled_seconds 5 * 60
   @ttl_seconds 45
   @task_supervisor ServiceRadar.Reload.TaskSupervisor
 
@@ -194,7 +194,7 @@ defmodule ServiceRadar.Camera.EdgeSnapshot do
         do: %{failure_class: failure_class},
         else: %{
           failure_class: failure_class,
-          next_request_at: DateTime.shift(received_at, second: @settled_seconds)
+          next_request_at: DateTime.shift(received_at, second: Poster.fresh_seconds())
         }
 
     fail(row, request_id, params)
@@ -207,7 +207,7 @@ defmodule ServiceRadar.Camera.EdgeSnapshot do
       %{
         image: image,
         captured_at: received_at,
-        next_request_at: DateTime.shift(received_at, second: @settled_seconds)
+        next_request_at: DateTime.shift(received_at, second: Poster.fresh_seconds())
       },
       actor: actor()
     )

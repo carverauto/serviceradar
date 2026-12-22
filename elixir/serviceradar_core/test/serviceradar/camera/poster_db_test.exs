@@ -43,6 +43,12 @@ defmodule ServiceRadar.Camera.PosterDbTest do
     assert {:none, _reason} = Poster.fetch(source, now: DateTime.shift(@now, hour: 2))
   end
 
+  test "a still dated after now is not served", %{source: source} do
+    source |> claim!(@now) |> store!(@jpeg, DateTime.shift(@now, minute: 10))
+
+    assert {:none, _reason} = Poster.fetch(source, now: @now)
+  end
+
   test "a camera's next request can be claimed once until it is due", %{source: source} do
     first = claim!(source, @now)
     refused = claim!(source, DateTime.shift(@now, second: 59))

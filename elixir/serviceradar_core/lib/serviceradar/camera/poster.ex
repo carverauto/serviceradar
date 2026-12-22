@@ -3,7 +3,7 @@ defmodule ServiceRadar.Camera.Poster do
   Picks the still image shown for a camera that is not playing live
   (OpenSpec `add-camera-walls-and-dashboard-catalog`, design D6).
 
-  The newer of two stills, each at most a day old:
+  The newer of two stills, each at most a day old and not dated after now:
 
     * the newest playable recording thumbnail, for a viewer who may view
       recordings;
@@ -93,7 +93,9 @@ defmodule ServiceRadar.Camera.Poster do
   defp recording_still(_source, false, _now), do: :none
 
   defp recording_still(source, true, now) do
-    case Thumbnail.latest_for_camera(source.id, DateTime.shift(now, second: -@max_age_seconds)) do
+    oldest = DateTime.shift(now, second: -@max_age_seconds)
+
+    case Thumbnail.latest_for_camera(source.id, oldest, now) do
       {:ok, still} -> {:ok, Map.put(still, :source, :recording)}
       {:error, :thumbnail_not_found} -> :none
       {:error, _reason} = error -> error
@@ -105,7 +107,9 @@ defmodule ServiceRadar.Camera.Poster do
     actor = SystemActor.system(:camera_poster)
 
     Snapshot
-    |> Ash.Query.filter(camera_source_id == ^source.id and captured_at >= ^oldest)
+    |> Ash.Query.filter(
+      camera_source_id == ^source.id and captured_at >= ^oldest and captured_at <= ^now
+    )
     |> Ash.Query.select([:camera_source_id, :image, :captured_at])
     |> Ash.read_one(actor: actor)
     |> case do
