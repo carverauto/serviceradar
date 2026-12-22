@@ -4,7 +4,7 @@ defmodule ServiceRadarWebNG.OAuth.RefreshRotation do
 
   Refresh tokens are single use. A phone can lose the response to a refresh that
   the server completed, so a client may allow the immediately preceding token
-  once more, for a short time, and only while its successor is unused. That
+  again for a short time, only while its successor is unused. That
   retry replaces the successor, so one usable token remains. Any other use of a
   spent token is reuse and ends the family.
 

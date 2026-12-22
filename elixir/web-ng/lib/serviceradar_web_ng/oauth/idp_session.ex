@@ -1,6 +1,6 @@
 defmodule ServiceRadarWebNG.OAuth.IdPSession do
   @moduledoc """
-  Confirms the identity-provider session bound to an MCP OAuth grant.
+  Confirms the identity-provider session bound to an OAuth grant.
 
   Tests may replace this with `Application.put_env(:serviceradar_web_ng,
   :mcp_idp_session_checker, fun)`.

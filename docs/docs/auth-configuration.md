@@ -91,9 +91,8 @@ web-ng is a confidential OIDC client: token exchange still sends the client
 secret. It also uses Proof Key for Code Exchange (PKCE) with
 `code_challenge_method=S256` on the authorization-code login at
 `GET /auth/oidc`. Configure the PKCE mode under **Settings -> Authentication**
-on the OIDC form. That is **not** the same flow as ServiceRadar's MCP OAuth
-authorization server (`GET /oauth/authorize`), where ServiceRadar is the
-authorization server and MCP clients must present PKCE.
+on the OIDC form. This setting applies only to the connection to the IdP.
+ServiceRadar always requires S256 from [MCP and mobile clients](#app-sign-ins).
 
 PKCE modes:
 
@@ -188,6 +187,41 @@ audience, the settings page warns you.
 group (see [Group Permission Mapping](./group-permission-mapping.md)) and set that group's
 homepage. Group memberships sync before the redirect is chosen, so a user's first SSO
 sign-in lands on the group homepage.
+
+## App Sign-Ins
+
+ServiceRadar acts as the OAuth authorization server for
+[MCP clients](./mcp-integration.md#connect-an-agent-sso) and the first-party
+mobile client. Both use the system browser and authorization codes with PKCE.
+An IdP refresh token can belong to only one grant, so the browser may return
+to the IdP for a fresh login when another grant already uses that token.
+
+To sign out, send the client ID as `client_id` and an access or refresh token
+as `token` to `POST /oauth/revoke`. This ends the entire grant. ServiceRadar
+rejects its access tokens on the next request or WebSocket upgrade. Changing
+or resetting a password or deactivating an account revokes all of that user's
+mobile and MCP grants and records each revocation in the audit log.
+
+### Mobile Sign-In
+
+The server accepts `serviceradar-mobile` even when MCP is off. The client
+opens `GET /oauth/authorize` on the installation URL with `response_type=code`,
+`client_id=serviceradar-mobile`, `scope=mobile`, the exact redirect URI
+`com.serviceradar.mobile:/oauth/callback`, an S256 code challenge, an
+`installation_id` (UUID) and a printable `device_name` (1 to 120 characters).
+The user signs in with a local account or SSO and approves every request.
+Approval replaces only that user's prior grant for the same installation.
+ServiceRadar tracks the device name and last use for each grant.
+
+Send the client ID with both code exchanges and refreshes at
+`POST /oauth/token`. If a refresh response is lost, retry the immediately
+preceding token within 60 seconds while its replacement is still unused.
+The retry replaces that unused token. Reuse outside this window or after
+the replacement has been used ends the installation's sign-in.
+
+Mobile refresh tokens expire after 30 days without a refresh. Sign-in lasts
+at most 90 days, or one day for Gateway Proxy sessions and other SSO sessions
+that ServiceRadar cannot recheck with the provider.
 
 ## Hostname And Redirects
 

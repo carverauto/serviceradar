@@ -147,17 +147,16 @@ ServiceRadar can keep the grant bound to the IdP session:
   that IdP session is still alive. Sign out of Authentik, or an IdP
   back-channel logout, and the next refresh is `invalid_grant` — run
   `mcp login` again.
-- If SSO produced no session id and no IdP refresh token, ServiceRadar
+- If the SSO grant has no IdP refresh token, even with a session ID, ServiceRadar
   issues the 1 hour access token only (fail closed). Add `offline_access`
   to the web OIDC scopes (Settings → Authentication) so Authentik issues a
   refresh token, and include the `sid` claim on the id_token.
 
-Revoke a grant under **Settings → MCP Sessions**. Its access tokens
-stop working on their next request, not when they expire. Access tokens
-issued before the upgrade that added this carry no grant, so they keep
-working until they expire, up to an hour after they were issued; revoking
-ends them only then. Changing or resetting
-your password, or deactivating the account, also ends its grants.
+All your MCP clients share one grant. Revoking it under **Settings -> MCP Sessions**
+signs them all out. See [App Sign-Ins](./auth-configuration.md#app-sign-ins)
+for token revocation and account changes. Older MCP access tokens issued
+without a grant identifier remain valid until expiry, up to one hour after
+issuance.
 
 ### Codex
 
@@ -227,10 +226,12 @@ as HTTP transport; do not add a Bearer header if you are using OAuth login.
 1. The client opens `/oauth/authorize` with PKCE S256.
 2. Redirect to `/users/log-in` if you are not signed in.
 3. Sign in (Enterprise SSO where configured, otherwise local password).
-4. ServiceRadar consent page → Approve.
+4. Approve the request if prompted. ServiceRadar remembers consent while the
+   grant is active. Repeating a request whose code was already exchanged
+   requires approval again.
 5. Browser returns to the client's loopback callback
    (`http://127.0.0.1:<port>/...`) or `https://antigravity.google/oauth-callback`.
-   The client stores a Guardian JWT with scopes `mcp` and `read`.
+   The client stores a Guardian JWT with the default scopes `mcp` and `read` unless a narrower scope was granted.
 
 If the browser lands on Authentik's own authorize/token URLs in the **MCP
 server config**, the config is wrong. Authentik is only the login UI.

@@ -5,7 +5,7 @@ defmodule ServiceRadarWebNG.OAuth.Client do
   Clients are code, not data: there are two, and a client added at runtime
   would be dynamic registration.
 
-    * `serviceradar-mcp` -- desktop MCP clients on a loopback redirect. One grant
+    * `serviceradar-mcp` -- desktop MCP clients using a registered redirect. One grant
       per user, consent remembered, gated on the MCP feature flag and permission.
     * `serviceradar-mobile` -- the iOS and Android apps. One grant per app
       installation and consent on every authorization: another app can claim the
