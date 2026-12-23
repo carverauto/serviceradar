@@ -22,6 +22,10 @@ defmodule ServiceRadar.Dashboards.MobileView do
   # The names the dashboard proxy reads when `api_proxy.auth` does not name its own.
   @default_upstream_settings ~w(api_key_secret_id api_base_url)
 
+  # The panel types the phone apps draw. A new type of authored dashboards is not one of them
+  # until the apps and the package routes can show it.
+  @visual_types ~w(table stat count gauge availability line area bar category status_list pivot map)
+
   @doc """
   Checks a mobile view against the rest of its manifest and returns the problems found.
 
@@ -113,6 +117,9 @@ defmodule ServiceRadar.Dashboards.MobileView do
       path = "mobile_view.variables.#{name}"
 
       cond do
+        String.trim(name) == "" ->
+          ["mobile_view.variables has a variable without a name"]
+
         name in private ->
           ["#{path} is named like a credential or address setting; choose another name"]
 
@@ -178,11 +185,9 @@ defmodule ServiceRadar.Dashboards.MobileView do
   end
 
   defp visual_type(type, path) do
-    allowed = Enum.map(Definition.allowed_visual_types(), &to_string/1) ++ ["map"]
-
-    if type in allowed,
+    if type in @visual_types,
       do: [],
-      else: ["#{path}.visual_type must be one of: #{Enum.join(allowed, ", ")}"]
+      else: ["#{path}.visual_type must be one of: #{Enum.join(@visual_types, ", ")}"]
   end
 
   defp source(%{"frame" => _frame, "srql_query" => _query}, path, _context),

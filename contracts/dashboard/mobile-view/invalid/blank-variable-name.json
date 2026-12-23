@@ -1,5 +1,6 @@
 {
-  "name": "radius-scale-zero",
+  "name": "blank-variable-name",
+  "error_path": "mobile_view.variables",
   "manifest": {
     "schema_version": 1,
     "id": "com.example.site-overview",
@@ -72,14 +73,25 @@
                 "longitude",
                 "latitude"
               ],
-              "radius_field": "ap_count",
-              "radius_scale": 0,
-              "radius_min": 1,
-              "radius_max": 64
+              "fill_color": "ok",
+              "radius": 8,
+              "where": {
+                "region": "$ "
+              }
             }
           ]
         }
-      ]
+      ],
+      "variables": {
+        " ": {
+          "label": "Region",
+          "type": "string",
+          "options": [
+            "east",
+            "west"
+          ]
+        }
+      }
     }
   }
 }

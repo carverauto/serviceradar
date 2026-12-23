@@ -109,12 +109,12 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables do
     |> values(current_values, opts)
   end
 
-  @doc "The SRQL literal for the value of the variable stored as `name`, or nil when the value is empty."
+  @doc "The SRQL literal for the value of the variable stored as `name`, or nil when the value is empty or the view has no such variable."
   @spec literal(String.t(), map(), [map()]) :: String.t() | nil
   def literal(name, values, variables) do
     name = normalize_name(name)
 
-    if Map.fetch!(values, name) != "" do
+    if Map.get(values, name, "") != "" do
       replacement_value(name, values, Map.new(variables, &{&1.name, &1}))
     end
   end

@@ -143,6 +143,8 @@ test("panels show the bound field, aggregated as in the web editor", () => {
   assert.equal(value("stat", {value_field: "aps"}), "29 APs")
   assert.equal(value("stat", {value_field: "aps", aggregate: "max"}), "16 APs")
   assert.equal(value("count", {value_field: "aps"}), "4 APs")
+  assert.equal(value("count", {}), "4 APs")
+  assert.equal(value("stat", {aggregate: "count"}), "4 APs")
 
   const list = panelContent({visual_type: "status_list", data_binding: {label_field: "name"}}, SITES)
   assert.deepEqual(list.items[1], {label: "SITE02", text: "down"})

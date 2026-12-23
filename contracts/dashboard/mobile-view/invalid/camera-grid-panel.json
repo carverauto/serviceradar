@@ -1,6 +1,6 @@
 {
-  "name": "colour-field-not-in-frame",
-  "error_path": "mobile_view.panels[0].layers[0].fill_color_field",
+  "name": "camera-grid-panel",
+  "error_path": "mobile_view.panels[0].visual_type",
   "manifest": {
     "schema_version": 1,
     "id": "com.example.site-overview",
@@ -62,24 +62,12 @@
       "version": 1,
       "panels": [
         {
-          "title": "Sites",
-          "visual_type": "map",
-          "layers": [
-            {
-              "id": "sites",
-              "type": "scatterplot",
-              "frame": "sites",
-              "position": [
-                "longitude",
-                "latitude"
-              ],
-              "radius": 8,
-              "fill_color_field": "health",
-              "fill_color_map": {
-                "up": "ok"
-              }
-            }
-          ]
+          "title": "Sites down",
+          "visual_type": "camera_grid",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
         }
       ]
     }

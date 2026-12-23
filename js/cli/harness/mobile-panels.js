@@ -56,10 +56,10 @@ export function panelContent(panel, rows) {
 }
 
 function aggregate(panel, rows, boundField, valueField) {
+  const how = panel.data_binding?.aggregate || (panel.visual_type === "count" ? "count" : "sum")
+  if (how === "count") return rows.length
   if (!boundField) return toNumber(rows[0][valueField])
   const values = rows.map((row) => toNumber(row[boundField])).filter((value) => value !== null)
-  const how = panel.data_binding.aggregate || (panel.visual_type === "count" ? "count" : "sum")
-  if (how === "count") return rows.length
   if (values.length === 0) return null
   const sum = values.reduce((total, value) => total + value, 0)
   switch (how) {

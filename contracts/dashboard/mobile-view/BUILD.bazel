@@ -1,3 +1,5 @@
+load("@aspect_bazel_lib//lib:copy_to_bin.bzl", "copy_to_bin")
+
 # Example dashboard manifests with a mobile view, shared by the tests of the server, the CLI
 # schema and the SDK. A file in valid/ must be accepted. A file in invalid/ breaks one rule, and
 # the refusal must start with its "error_path". All values are invented.
@@ -7,5 +9,12 @@ filegroup(
         "invalid/*.json",
         "valid/*.json",
     ]),
+    visibility = ["//visibility:public"],
+)
+
+# The same files in bazel-out, for js_test, which refuses a source file of another package.
+copy_to_bin(
+    name = "examples_bin",
+    srcs = [":examples"],
     visibility = ["//visibility:public"],
 )

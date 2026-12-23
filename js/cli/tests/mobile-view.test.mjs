@@ -11,7 +11,7 @@ import {installedCli} from "./support/installed-cli.mjs"
 
 const run = promisify(execFile)
 // The server and the SDK are tested with the same examples.
-const EXAMPLES = new URL("fixtures/mobile-view/", import.meta.url)
+const EXAMPLES = new URL("../../../contracts/dashboard/mobile-view/", import.meta.url)
 
 const MANIFEST = {
   id: "com.example.sites",

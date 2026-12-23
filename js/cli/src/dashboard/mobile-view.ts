@@ -14,6 +14,11 @@ import {errorMessage} from "../utils.js"
 const ROOT = "mobile_view"
 const MAX_LAYER_ROWS = 20000
 const DEFAULT_RADIUS = {min: 5, max: 24}
+// The words the SRQL parser reads as part of the query itself, as the server lists them.
+const CONTROL_WORDS = new Set([
+  "agg", "bounded", "bucket", "context", "downsample", "in", "limit", "mode", "order", "other",
+  "rollup_stats", "series", "sort", "stats", "time", "timeframe", "value_field", "window",
+])
 
 type Json = Record<string, any>
 
@@ -134,7 +139,9 @@ function checkReferences(view: Json, manifest: Json): string[] {
 
   const hidden = hiddenSettings(manifest)
   for (const name of Object.keys(view.variables || {})) {
-    if (hidden(name)) {
+    if (name.trim() === "") {
+      failures.push(`${ROOT}.variables has a variable without a name`)
+    } else if (hidden(name)) {
       failures.push(`${ROOT}.variables.${name} has the name of a setting that holds a credential or an upstream address`)
     }
   }
@@ -142,7 +149,9 @@ function checkReferences(view: Json, manifest: Json): string[] {
   const frames = new Map<string, Json>((manifest.data_frames || []).map((frame: Json) => [frame.id, frame]))
   const checkSource = (source: Json, path: string): Json | undefined => {
     for (const [field, value] of Object.entries(source.where || {})) {
-      if (typeof value === "string" && value.startsWith("$") && !Object.hasOwn(view.variables || {}, value.slice(1))) {
+      if (CONTROL_WORDS.has(field)) {
+        failures.push(`${path}.where.${field} is an SRQL control word, not a field`)
+      } else if (typeof value === "string" && value.startsWith("$") && !Object.hasOwn(view.variables || {}, value.slice(1))) {
         failures.push(`${path}.where.${field} names the variable "${value.slice(1)}", which is not in variables`)
       }
     }

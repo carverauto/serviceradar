@@ -82,6 +82,13 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePackageTest do
     assert layer_query(opened, %{"region" => "east", "status" => ""}, nil) == "in:wifi_sites"
   end
 
+  test "a stored view whose variable has a blank name runs without that filter" do
+    where = %{"region" => "$ ", "kind" => "gate"}
+    opened = open([map([Map.put(@layer, "where", where)])], variables: %{" " => %{"label" => "Region"}})
+
+    assert layer_query(opened, %{" " => "east"}, nil) == ~s(in:wifi_sites kind:"gate")
+  end
+
   test "false is a default like any other" do
     where = %{"online" => "$online", "retired" => "$retired"}
 

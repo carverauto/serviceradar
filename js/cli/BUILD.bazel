@@ -165,7 +165,10 @@ js_library(
 js_test(
     name = "mobile_view_test",
     size = "medium",
-    data = glob(["tests/fixtures/mobile-view/**"]) + [":installed_cli"],
+    data = [
+        ":installed_cli",
+        "//contracts/dashboard/mobile-view:examples_bin",
+    ],
     entry_point = "tests/mobile-view.test.mjs",
 )
 
