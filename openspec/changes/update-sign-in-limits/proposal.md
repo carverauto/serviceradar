@@ -45,7 +45,9 @@ administrator.
 - While the limit of an address is full, a new browser and the OAuth password
   grant are refused there, also with the right password. Behind a proxy that hides
   client addresses this is everybody but known browsers, so such a deployment must
-  let web-ng read the real address.
+  let web-ng read the real address. Docker Compose can now pass the two settings.
+- A client behind a trusted proxy can no longer count as the proxy by sending a
+  forwarding header that is too long.
 - After an administrator unlocks an account, only later failures count.
 - An account without a password costs a sign-in the same work as any other, and
   a long password costs no more than a short one. Sign-in and `/oauth` bodies are
@@ -68,7 +70,8 @@ threshold, the lockout on the OAuth password grant, and what clients receive whe
 - Affected specs: `platform-security`
 - Affected code: `ServiceRadar.Security.RateLimiter`, `Lockouts`, `AuthLockout`;
   `PasswordHash`; web-ng `RateLimit`, `LockoutCheck` and `SafeParsers` plugs,
-  sign-in and OAuth controllers, the new `KnownBrowser`, `OIDCClient`, `/auth/local`
+  sign-in and OAuth controllers, the new `KnownBrowser`, `OIDCClient`, `/auth/local`;
+  `Palisade.ClientIP`, whose requirement `extend-palisade-web-plugs` adds
 - `remove-saml-authentication` also modifies "Pipeline-attached rate-limiting on
   auth surfaces". This change builds on its text, without SAML. Archive that
   change first.

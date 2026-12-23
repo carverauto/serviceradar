@@ -151,3 +151,41 @@ separate change.
 - **THEN** its pipeline includes `LockoutCheck` with the
   `actor_id_param` path the form sends, so locked actors are
   short-circuited at the pipeline boundary, unless the browser is known
+
+### Requirement: Auth lockout with progressive backoff
+
+The system SHALL provide brute-force lockout on top of the rate limiter. Per-IP buckets that hit their limit MUST escalate through a progressive backoff schedule of `[1m, 5m, 30m, 24h]` before resetting after an hour of inactivity. When failed-login events for a single actor exceed a configured threshold (default 20) within a 1-hour window, the system MUST create a `ServiceRadar.Security.AuthLockout` row that short-circuits subsequent auth attempts for that actor, except those of a known browser on a web sign-in form (see "Known browsers"). Unlock MUST require the `:security_admin` capability and MUST emit a `SecurityEvent` of kind `:lockout_cleared`.
+
+#### Scenario: Repeated denials escalate the backoff window
+- **WHEN** a key is denied successively without recovery
+- **THEN** the denial window grows along the schedule until the maximum is reached
+
+#### Scenario: Cross-IP failed logins lock the actor
+- **WHEN** failed-login events for an actor exceed the configured threshold within 1 hour across any combination of source IPs
+- **THEN** an `AuthLockout` row is created and subsequent auth attempts for that actor are short-circuited with a generic message, except those of a known browser on a web sign-in form
+
+#### Scenario: Unlock requires admin capability
+- **WHEN** a user without `:security_admin` attempts to clear a lockout
+- **THEN** the action is denied and a `SecurityEvent` of kind `:policy_denied` is recorded
+- **AND WHEN** a user with `:security_admin` clears the lockout
+- **THEN** the row is updated, a `SecurityEvent` of kind `:lockout_cleared` is recorded, and the actor can authenticate again
+
+### Requirement: Plug pipeline ordering
+
+The web-ng router and endpoint pipelines SHALL apply security plugs in the following order so that subject attribution and short-circuiting work correctly: `accepts` → `fetch_session` (browser) → `protect_from_forgery` (browser) → `SecurityHeaders` → `KnownBrowser` (web password sign-in forms) → `RateLimit` → `LockoutCheck` (where credential paths exist) → route-specific plugs (`UploadGuard`). New web routes that accept user-supplied payloads MUST opt into a named rate-limit bucket; routes that accept binary uploads MUST opt into `UploadGuard`; routes that accept credentials MUST opt into the `LockoutCheck` plug with an appropriate `:actor_id_param` or `:actor_id_assign`.
+
+#### Scenario: SecurityHeaders runs before any controller writes a response
+- **WHEN** a controller writes a response on any pipeline that includes SecurityHeaders
+- **THEN** the response carries the configured security headers
+
+#### Scenario: RateLimit halts before controller work
+- **WHEN** RateLimit denies a request
+- **THEN** the controller body does not execute and no downstream Ash actions are invoked
+
+#### Scenario: LockoutCheck halts before the credential check runs
+- **WHEN** a request hits a credential route, the actor is currently locked, `LockoutCheck` is wired into the pipeline, and the request does not come from a known browser on a web sign-in form
+- **THEN** the controller does not see the request and the response is the configured locked-account message (HTTP 423 JSON or 303 HTML redirect, depending on Accept)
+
+#### Scenario: KnownBrowser runs before the checks it affects
+- **WHEN** a known browser with an attempt left posts a web sign-in form for a locked account
+- **THEN** `RateLimit` and `LockoutCheck` let the request through and the controller checks the password

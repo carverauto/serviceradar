@@ -90,7 +90,10 @@ An IPv6 address counts as its /64 network.
 A password or single sign-on that succeeds uses up nothing, and a right password
 clears the failures of that account at that address. Valid back-channel logout
 tokens are never limited. An attempt counts while it is being checked, so
-attempts sent at the same moment cannot pass a limit together.
+attempts sent at the same moment cannot pass a limit together on one web-ng
+replica. A burst spread over several replicas can fill the limit once on each.
+More than 30 password sign-ins at one moment from one address can therefore
+receive `429`, even with right passwords. A known browser (below) does not.
 
 Separately, 20 failed sign-ins for one account within an hour, over all
 addresses, lock the account for an hour. An account that does not exist is

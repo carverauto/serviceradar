@@ -86,17 +86,22 @@ config :serviceradar_core, ServiceRadar.Security.RateLimiter,
   }
 ```
 
-`config.exs` ships sensible defaults for all named buckets.
+`config.exs` ships sensible defaults for all named buckets. No environment
+variable or Helm value changes a bucket, so another number needs an image of
+your own.
 
-Sign-in buckets count failures, not people, so an office behind one address
-needs no higher number. `auth_password_address` and `auth_oidc_failure` are the
+Sign-in buckets count failures, not people, so most offices behind one address
+need no higher number. `auth_password_address` and `auth_oidc_failure` are the
 two that a whole address shares: 30 wrong passwords and 100 failed callbacks a
 minute. A request takes its place before the password or the identity provider is
 checked and gets it back on success, so more than 30 password sign-ins, or 100
-callbacks, in flight at one moment from one address can still be refused. A
-limit is exact on one web-ng node: a burst spread over several nodes can fill it
-once on each before they learn of each other. `auth_account_lockout` holds the
-number of failures, and the time they count for, that lock an account. The
+callbacks, in flight at one moment from one address can still be refused. A very
+large office can reach 30 when many people sign in at once from browsers that are
+not known (section 4), for example after `SECRET_KEY_BASE` has changed. They can
+sign in again after at most a minute. A limit is exact on one web-ng node: a
+burst spread over several nodes can fill it once on each before they learn of
+each other. `auth_account_lockout` holds the number of failures, and the time
+they count for, that lock an account. The
 [API reference](docs/api-reference.md#sign-in-and-token-requests) lists all of
 them.
 
@@ -124,9 +129,16 @@ which knows no browsers. Single sign-on has a limit of its own and still works.
 
 Behind an ingress or gateway that hides client addresses, web-ng sees one address
 for everybody. Anybody on the internet can then keep that limit full, and only
-known browsers can sign in with a password. Set
-`webNg.clientIp.trustXForwardedFor: true` and list the proxy in
-`webNg.clientIp.trustedProxyCidrs`.
+known browsers can sign in with a password. Let web-ng read the real address, and
+list only the proxy's own range:
+
+| | Helm | Docker Compose (`.env`) |
+| --- | --- | --- |
+| Trust the header | `webNg.clientIp.trustXForwardedFor: true` | `SERVICERADAR_TRUST_X_FORWARDED_FOR=true` |
+| The proxy | `webNg.clientIp.trustedProxyCidrs` | `SERVICERADAR_TRUSTED_PROXY_CIDRS` |
+
+The Caddy of the Compose stack hides client addresses until both are set. See
+[Client addresses](docs/docker-setup.md#client-addresses).
 
 While the limit is full, `/auth/local` shows a waiting message in place of the
 form. A browser that sends the cookie described below always gets the form. The
