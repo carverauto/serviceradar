@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net"
@@ -135,6 +136,24 @@ func TestConfigFromEnvDisabledWhenBrokerUnset(t *testing.T) {
 	}
 	if cfg.Enabled() {
 		t.Fatalf("expected emitter to be disabled when MQTT_BROKER_ADDR is empty")
+	}
+}
+
+// MQTT 3.1.1 section 3.1.2.9 [MQTT-3.1.2-22]: if the User Name Flag is 0,
+// the Password Flag MUST be 0.
+func TestConfigFromEnvRejectsPasswordWithoutUsername(t *testing.T) {
+	t.Setenv("MQTT_BROKER_ADDR", "broker.example.com:8883")
+	t.Setenv("MQTT_USERNAME", "")
+	t.Setenv("MQTT_USERNAME_FILE", "")
+	t.Setenv("MQTT_PASSWORD", "secret")
+	if _, err := ConfigFromEnv("demo-test", []string{"SYNTH-CAM-01"}); !errors.Is(err, errConfig) {
+		t.Fatalf("expected config error for password without username, got %v", err)
+	}
+}
+
+func TestEncodeConnectPacketRejectsPasswordWithoutUsername(t *testing.T) {
+	if _, err := encodeConnectPacket("demo-client", "", "secret", 30); err == nil {
+		t.Fatalf("expected CONNECT encoding to refuse a password without a username")
 	}
 }
 

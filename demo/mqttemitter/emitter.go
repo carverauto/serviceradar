@@ -84,6 +84,9 @@ func ConfigFromEnv(defaultClientID string, defaultSerials []string) (Config, err
 	if err != nil {
 		return Config{}, err
 	}
+	if password != "" && username == "" {
+		return Config{}, fmt.Errorf("%w: MQTT_PASSWORD requires MQTT_USERNAME", errConfig)
+	}
 
 	serials := parseCSV(os.Getenv("MQTT_CAMERA_SERIALS"))
 	if len(serials) == 0 {
@@ -268,12 +271,15 @@ func Run(ctx context.Context, cfg Config, logger *log.Logger) {
 			continue
 		}
 
-		backoff = time.Second
+		connectedAt := time.Now()
 		logger.Printf("connected to MQTT broker %s (client_id=%s)", cfg.BrokerAddr, cfg.ClientID)
 		err = emitLoop(ctx, conn, cfg, &seq, logger)
 		conn.close()
 		if ctx.Err() != nil {
 			return
+		}
+		if time.Since(connectedAt) >= maxBackoff {
+			backoff = time.Second
 		}
 		if err != nil {
 			logger.Printf("mqtt connection lost (retry in %s): %v", backoff, err)

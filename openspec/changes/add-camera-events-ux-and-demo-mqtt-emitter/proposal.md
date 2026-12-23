@@ -14,11 +14,11 @@ Operators who do not already know exact SRQL tokens (`in:events log_provider:axi
 - **Axis Plugin Descriptor Metadata (`go/cmd/wasm-plugins/axis`)**:
   - Always attach `event_mode` on emitted camera descriptors (`pull_websocket`, `mqtt_push`, or `disabled`), not only when `event_mode == "mqtt_push"`.
 - **Demo Camera Replayer MQTT Emitter (`demo/mqttemitter`, `demo/onvif-replayer`, `demo/rtsp-replayer`)**:
-  - Add a shared, stdlib-only MQTT 3.1.1 over TLS publisher package (`demo/mqttemitter`) that emits synthetic Axis-format MQTT event JSON to `<prefix>/<serial>` (default `mqtt/events/axis/<serial>`).
+  - Add a shared, stdlib-only MQTT 3.1.1 over TLS publisher package (`demo/mqttemitter`) that emits synthetic Axis-format MQTT event JSON to `<prefix>/<site>/<serial>/<event_slug>` (default `mqtt/events/axis/demo/<serial>/<event_slug>`).
   - Wire opt-in MQTT event emission (inactive unless `MQTT_BROKER_ADDR` is configured) into both `demo/onvif-replayer` and `demo/rtsp-replayer` so `demo` can continuously exercise NATS MQTT `:8883` -> JetStream `MQTT_EVENTS` -> `AxisMqttEvents` -> StarRocks `events` -> `/observability/events`.
 - **Documentation (`docs/docs/`)**:
   - Update `srql-language-reference.md` and `srql-cookbook.md` with `in:events` default time window behavior, `log_provider` / `log_name` / `device_uid` camera event filters, and `in:camera_sources` / `in:cameras` recipes.
-  - Update `wasm-plugins.md`, `camera-recording.md`, `credentials.md`, and `helm-configuration.md` with Axis fleet-scale polling, multi-rule consolidation, NATS MQTT ingestion, Bulk Camera Import, and camera event visibility.
+  - Update `wasm-plugins.md` and `vantage.md` with Axis event ingestion modes (`event_mode`), NATS MQTT ingestion, and camera event visibility from `/cameras` and `/cameras/:id`.
 
 ## Impact
 - Affected specs: `observability-signals`, `camera-streaming`, `axis-camera-plugin`, `nats-mqtt-event-ingestion`, `srql`

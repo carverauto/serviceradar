@@ -603,7 +603,7 @@ open this query directly from the **Events** button on `/cameras/:camera_source_
 ### High-severity camera tampering or storage faults
 
 ```srql
-in:events log_provider:axis-camera severity_id:>=4 time:last_7d sort:time:desc
+in:events log_provider:axis-camera severity:(High,Critical,Fatal) time:last_7d sort:time:desc
 ```
 
 Finds tampering, video loss, storage disruption, and hardware fault notifications

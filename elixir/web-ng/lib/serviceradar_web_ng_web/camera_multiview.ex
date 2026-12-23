@@ -80,7 +80,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
     case CameraSource.get_by_id(camera_source_id, load: [:stream_profiles], scope: scope) do
       # A retired camera is never streamed; its page shows the removed state.
       {:ok, %{retired_at: %DateTime{}} = source} ->
-        CameraLifecycleView.retired_tile(source)
+        source |> CameraLifecycleView.retired_tile() |> put_event_metadata(source)
 
       {:ok, source} ->
         source
@@ -379,7 +379,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
 
     cond do
       CameraLifecycleView.missing?(source) ->
-        CameraLifecycleView.missing_tile(source)
+        source |> CameraLifecycleView.missing_tile() |> put_event_metadata(source)
 
       is_nil(profile) ->
         nil
@@ -408,6 +408,14 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   end
 
   defp candidate_from_source(_source, _opts), do: nil
+
+  defp put_event_metadata(tile, source) do
+    Map.merge(tile, %{
+      device_uid: Map.get(source, :device_uid),
+      vendor: Map.get(source, :vendor),
+      event_ingestion: event_ingestion_summary(source)
+    })
+  end
 
   @doc """
   Selects the best relay-eligible stream profile for the requested `quality`

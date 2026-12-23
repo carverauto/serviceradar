@@ -176,6 +176,9 @@ func (c *mqttConn) writePacket(packet []byte) error {
 }
 
 func encodeConnectPacket(clientID, username, password string, keepalive uint16) ([]byte, error) {
+	if password != "" && username == "" {
+		return nil, errors.New("mqtt password requires a username")
+	}
 	var body bytes.Buffer
 	// Variable header: Protocol Name "MQTT", Protocol Level 4 (MQTT 3.1.1)
 	if err := writeMQTTString(&body, "MQTT"); err != nil {

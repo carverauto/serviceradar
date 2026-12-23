@@ -11,7 +11,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.EventSummary do
   """
 
   alias ServiceRadarWebNGWeb.DashboardLive.EventWindow
-  alias ServiceRadarWebNGWeb.NetflowLive.Visualize.TimeWindow
 
   @default_time "last_7d"
   # A plain events list query is capped at 90 days by SRQL
@@ -57,7 +56,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.EventSummary do
     now = DateTime.truncate(now, :second)
 
     with true <- is_binary(query),
-         {:ok, time} <- TimeWindow.time_token_from_query(query),
+         {:ok, time} <- explicit_time_token(query),
          {:ok, start_at, end_at} <- resolve(time, now) do
       {time, start_at, end_at}
     else
@@ -178,10 +177,15 @@ defmodule ServiceRadarWebNGWeb.LogLive.EventSummary do
   """
   @spec explicit_time_token(String.t() | nil) :: {:ok, String.t()} | :none
   def explicit_time_token(query) when is_binary(query) do
-    case TimeWindow.time_token_from_query(query) do
-      {:ok, token} -> {:ok, token}
-      _ -> :none
-    end
+    query
+    |> tokenize()
+    |> with_previous()
+    |> Enum.find_value(:none, fn {prev, token} ->
+      case time_filter_value(prev, token) do
+        value when is_binary(value) and value != "" -> {:ok, value}
+        _ -> nil
+      end
+    end)
   end
 
   def explicit_time_token(_query), do: :none
@@ -205,27 +209,19 @@ defmodule ServiceRadarWebNGWeb.LogLive.EventSummary do
   """
   @spec replace_time_window(String.t() | nil, String.t()) :: String.t()
   def replace_time_window(query, time_token) when is_binary(time_token) do
-    base =
-      case query do
-        q when is_binary(q) ->
-          q
-          |> String.trim()
-          |> strip_time_tokens()
+    tokens =
+      query
+      |> tokenize()
+      |> with_previous()
+      |> Enum.reject(fn {prev, token} -> time_filter_value(prev, token) != nil end)
+      |> Enum.map(&elem(&1, 1))
 
-        _ ->
-          ""
-      end
-
-    base = if base == "", do: "in:events sort:time:desc", else: base
+    tokens = if tokens == [], do: ["in:events", "sort:time:desc"], else: tokens
     time_clause = "time:#{format_time_token(time_token)}"
 
-    case Regex.run(~r/\A(.*?)\s+((?:sort|limit|stats):.*)\z/i, base) do
-      [_, head, tail] ->
-        String.trim("#{head} #{time_clause} #{tail}")
+    {head, tail} = Enum.split_while(tokens, &(token_key(&1) not in ~w(sort limit stats)))
 
-      _ ->
-        String.trim("#{base} #{time_clause}")
-    end
+    Enum.join(head ++ [time_clause | tail], " ")
   end
 
   @doc """
@@ -275,14 +271,16 @@ defmodule ServiceRadarWebNGWeb.LogLive.EventSummary do
   """
   @spec active_camera_preset(String.t() | nil) :: :axis_mqtt | :axis_vapix | :all_camera | nil
   def active_camera_preset(query) when is_binary(query) do
-    lower = String.downcase(query)
+    values =
+      query
+      |> tokenize()
+      |> Enum.map(fn token -> {token_key(token), token |> token_value() |> String.downcase()} end)
 
-    axis_provider? =
-      String.contains?(lower, "log_provider:axis-camera") or String.contains?(lower, ~s(log_provider:"axis-camera"))
+    axis_provider? = {"log_provider", "axis-camera"} in values
 
     cond do
-      axis_provider? and String.contains?(lower, "log_name:mqtt_events") -> :axis_mqtt
-      axis_provider? and String.contains?(lower, "log_name:vapix_events") -> :axis_vapix
+      axis_provider? and {"log_name", "mqtt_events"} in values -> :axis_mqtt
+      axis_provider? and {"log_name", "vapix_events"} in values -> :axis_vapix
       axis_provider? -> :all_camera
       true -> nil
     end
@@ -314,10 +312,65 @@ defmodule ServiceRadarWebNGWeb.LogLive.EventSummary do
     if String.contains?(time, " "), do: ~s("#{time}"), else: time
   end
 
-  defp strip_time_tokens(query) do
-    query
-    |> String.replace(~r/(?:^|\s)time:(?:"[^"]*"|'[^']*'|\[[^\]]*\]|\S+)/i, "")
-    |> String.replace(~r/\s+/, " ")
-    |> String.trim()
+  defp with_previous(tokens), do: Enum.zip([nil | tokens], tokens)
+
+  defp time_filter_value(prev, token) do
+    if token_key(token) in ~w(time timeframe) and not (is_binary(prev) and String.downcase(prev) == "by") do
+      token_value(token)
+    end
   end
+
+  defp token_key(token) do
+    case String.split(token, ":", parts: 2) do
+      [key, _value] -> String.downcase(key)
+      _ -> nil
+    end
+  end
+
+  defp token_value(token) do
+    case String.split(token, ":", parts: 2) do
+      [_key, value] -> unquote_value(String.trim(value))
+      _ -> ""
+    end
+  end
+
+  defp unquote_value(<<q::utf8, rest::binary>> = value) when q in [?", ?'] do
+    if String.ends_with?(rest, <<q::utf8>>), do: String.slice(rest, 0..-2//1), else: value
+  end
+
+  defp unquote_value(value), do: value
+
+  defp tokenize(nil), do: []
+
+  defp tokenize(query) when is_binary(query) do
+    {tokens, current, _quote, _depth, _escape} =
+      query
+      |> String.graphemes()
+      |> Enum.reduce({[], "", nil, 0, false}, &tokenize_char/2)
+
+    tokens |> push_token(current) |> Enum.reverse()
+  end
+
+  defp tokenize_char(ch, {tokens, current, quote, depth, true}), do: {tokens, current <> ch, quote, depth, false}
+
+  defp tokenize_char(ch, {tokens, current, quote, depth, false}) when is_binary(quote) do
+    cond do
+      ch == "\\" -> {tokens, current <> ch, quote, depth, true}
+      ch == quote -> {tokens, current <> ch, nil, depth, false}
+      true -> {tokens, current <> ch, quote, depth, false}
+    end
+  end
+
+  defp tokenize_char(ch, {tokens, current, nil, depth, false}) do
+    cond do
+      ch in ["\"", "'", "`"] -> {tokens, current <> ch, ch, depth, false}
+      ch in ["(", "["] -> {tokens, current <> ch, nil, depth + 1, false}
+      ch in [")", "]"] -> {tokens, current <> ch, nil, max(depth - 1, 0), false}
+      depth == 0 and String.trim(ch) == "" -> {push_token(tokens, current), "", nil, depth, false}
+      true -> {tokens, current <> ch, nil, depth, false}
+    end
+  end
+
+  defp push_token(tokens, ""), do: tokens
+  defp push_token(tokens, current), do: [current | tokens]
 end
