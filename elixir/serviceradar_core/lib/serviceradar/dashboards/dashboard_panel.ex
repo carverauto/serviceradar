@@ -150,7 +150,8 @@ defmodule ServiceRadar.Dashboards.DashboardPanel do
                     :bar,
                     :category,
                     :status_list,
-                    :pivot
+                    :pivot,
+                    :camera_grid
                   ]
     end
 

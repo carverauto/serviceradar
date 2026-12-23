@@ -68,6 +68,7 @@ defmodule ServiceRadarCoreElx.Application do
           {Task.Supervisor, name: ServiceRadarCoreElx.CameraRelay.AnalysisDispatchTaskSupervisor},
           ServiceRadarCoreElx.CameraRelay.AnalysisWorkerProbeManager,
           ServiceRadarCoreElx.CameraRelay.AnalysisDispatchManager,
+          ServiceRadarCoreElx.CameraRelay.MediaPorts,
           ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManager,
           {Registry, keys: :unique, name: ServiceRadarCoreElx.RemoteDesktop.DataChannelProvider.Registry},
           {DynamicSupervisor,

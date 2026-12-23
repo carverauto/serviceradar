@@ -21,6 +21,13 @@ defmodule ServiceRadar.Camera.RelayPubSub do
     end
   end
 
+  def unsubscribe(relay_session_id) do
+    case topic(relay_session_id) do
+      nil -> {:error, :invalid_relay_session_id}
+      topic -> Phoenix.PubSub.unsubscribe(@pubsub, topic)
+    end
+  end
+
   def viewer_control_topic, do: "camera:relay:viewers"
 
   def subscribe_viewer_control do

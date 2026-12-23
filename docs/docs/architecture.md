@@ -94,8 +94,8 @@ Camera live view can play over WebRTC. The sending peer is an ExWebRTC peer in
 `core` (the `serviceradar_core_elx` release). `web-ng` relays WebRTC signaling
 and serves the viewer's status and media WebSocket.
 A browser outside the cluster cannot reach that peer directly, so the chart can
-deploy an optional TURN relay (eturnal). Both sides allocate a relay address on
-it and video flows from core through TURN to the browser:
+deploy an optional TURN relay (eturnal). By default, both sides allocate a relay
+address on it and video flows from core through TURN to the browser:
 
 ```mermaid
 sequenceDiagram
@@ -120,8 +120,8 @@ sequenceDiagram
 
 Credentials are short-lived TURN REST HMAC credentials minted per viewer by the
 shared ICE credential provider from a shared secret that only web-ng, core and
-the TURN server mount. For playback during negotiation and fallback, see
-[WebRTC TURN Relay](./webrtc-turn-relay.md).
+the TURN server mount. For single-hop relay mode, playback during negotiation,
+and fallback, see [WebRTC TURN Relay](./webrtc-turn-relay.md).
 
 ## Notification Availability And The Failure Domain
 

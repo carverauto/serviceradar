@@ -1,6 +1,6 @@
 id: onvif-camera
 name: ONVIF Camera
-version: 0.1.0
+version: 0.1.1
 description: Discovers ONVIF Profile S/T camera device info, media profiles, and RTSP stream URIs via SOAP with WS-UsernameToken authentication
 entrypoint: run_check
 runtime: wasi-preview1

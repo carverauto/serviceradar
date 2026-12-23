@@ -550,8 +550,9 @@ _INBOX.media-worker
     {{- end }}
 {{- /* Vantage provider (serviceradar-vantage): serves web-ng RPC requests on
      vantage.rpc.>, dispatches visual-index jobs and text-embedding requests to
-     the media worker, and consumes visual-index results via JetStream. Active
-     when vantage.enabled is true. */}}
+     the media worker, and consumes visual-index results via JetStream. Records
+     point-of-sale activity as events on events.vantage.pos.<type>. Active when
+     vantage.enabled is true. */}}
 - user: "CN=serviceradar-vantage,OU=Kubernetes,O=ServiceRadar,L=San Francisco,ST=CA,C=US"
   publish:
     {{- if $vantageEnabled }}

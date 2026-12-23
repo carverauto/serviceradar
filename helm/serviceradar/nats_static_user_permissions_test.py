@@ -515,6 +515,9 @@ class VantagePermissionsTest(unittest.TestCase):
         vantage_on = self.vantage_enabled[VANTAGE]
         self.assertFalse(may_publish(vantage_on, "$SYS.REQ.SERVER.PING"))
         self.assertFalse(may_publish(vantage_on, NORMALIZED_SUBJECT))
+        # Point-of-sale events are its own; every other event has another producer.
+        self.assertFalse(may_publish(vantage_on, "events.synthetic"))
+        self.assertFalse(may_publish(vantage_on, "events.internal.synthetic"))
         self.assertFalse(may(vantage_on, "subscribe", "$SYS.REQ.SERVER.PING"))
 
 

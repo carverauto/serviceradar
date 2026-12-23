@@ -38,6 +38,7 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
 
   @view "devices.cameras.view"
   @recordings "devices.cameras.recordings.view"
+  @ptz "devices.cameras.ptz.control"
 
   setup do
     on_exit(&RBAC.invalidate_all_caches/0)
@@ -359,6 +360,27 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
       grant!(ctx.member, ctx.region, [@view])
       send(view.pid, :recheck_camera_access)
       assert has_element?(view, "#camera-timeline-live-button")
+    end
+
+    test "disables the live page's camera controls unless the move grant holds", %{conn: conn} = ctx do
+      camera = camera!([ctx.gate], %{ptz_capabilities: %{"pan_tilt" => true, "zoom" => true, "presets" => true}})
+      grant!(ctx.member, ctx.region, [@view])
+      grant!(ctx.member, ctx.region, [@recordings])
+      pad = "[data-fullscreen-stage] [data-role=camera-ptz-pad]"
+
+      {:ok, view, _html} = live(log_in_user(conn, ctx.member), ~p"/cameras/#{camera.id}/recordings?mode=live")
+      render_async(view)
+      assert has_element?(view, pad <> "[data-disabled=true]")
+      assert has_element?(view, "#camera-ptz-status", "You may not move this camera.")
+
+      grant = grant!(ctx.member, ctx.region, [@ptz])
+      send(view.pid, :recheck_camera_access)
+      # No plugin found this camera, so the pad says so instead of offering a press.
+      assert has_element?(view, "#camera-ptz-status", "is not running on its agent.")
+
+      revoke!(ctx.member, grant)
+      send(view.pid, :recheck_camera_access)
+      assert has_element?(view, "#camera-ptz-status", "You may not move this camera.")
     end
 
     test "reloads dashboard counts when a grant for a camera off the panel is revoked", %{conn: conn} = ctx do

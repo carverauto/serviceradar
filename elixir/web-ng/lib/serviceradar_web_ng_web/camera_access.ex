@@ -52,6 +52,18 @@ defmodule ServiceRadarWebNGWeb.CameraAccess do
   def fetch_recording_ids(scope, camera_source_ids),
     do: Access.fetch_allowed_ids(actor(scope), Access.recordings_permission(), camera_source_ids)
 
+  @doc """
+  Whether the caller may move this camera, which needs its live view too;
+  `{:error, _}` when the check could not run.
+  """
+  @spec fetch_can_move(term(), String.t()) :: {:ok, boolean()} | {:error, term()}
+  def fetch_can_move(scope, camera_source_id) do
+    with {:ok, viewable} <- fetch_viewable_ids(scope, [camera_source_id]),
+         {:ok, movable} <- Access.fetch_allowed_ids(actor(scope), Access.ptz_permission(), [camera_source_id]) do
+      {:ok, camera_source_id in viewable and camera_source_id in movable}
+    end
+  end
+
   @doc "Which of these cameras' recordings the caller may view, in one query."
   @spec recording_camera_ids(term(), [String.t()]) :: MapSet.t(String.t())
   def recording_camera_ids(scope, camera_source_ids),

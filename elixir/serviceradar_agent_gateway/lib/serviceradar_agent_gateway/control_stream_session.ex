@@ -8,6 +8,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
   alias ServiceRadar.AgentCommands.PubSub
   alias ServiceRadar.Automation.Ansible.AutomationResultSanitizer
   alias ServiceRadar.Automation.Ansible.SafeFailureEvidence
+  alias ServiceRadar.Camera.PtzPubSub
   alias ServiceRadar.Edge.ProxmoxConsolePubSub
   alias ServiceRadar.Edge.RemoteAccessFileTransfers
   alias ServiceRadar.Edge.RemoteAccessPubSub
@@ -35,6 +36,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
   @sweep_lease_refresh_retry_max_ms 60_000
   @config_push_chunks_capability "config_push_chunks"
   @sweep_lease_capability "sweep_lease_v1"
+  @camera_ptz_capability "camera_ptz"
   @sweep_lease_hello_digests_capability "sweep_lease_hello_digests:v1"
   # grpc-go's default client receive limit, which agents keep.
   @legacy_config_push_max_bytes 4 * 1024 * 1024
@@ -226,6 +228,20 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
 
   def handle_call({:send_console_frame, frame, expected_control_evidence}, _from, state) do
     dispatch_console_frame(frame, expected_control_evidence, state)
+  end
+
+  # Core's ServiceRadar.Camera.PtzSession decides who may move the camera.
+  def handle_call({:send_camera_ptz_request, %Monitoring.CameraPtzRequest{} = request}, _from, state) do
+    if @camera_ptz_capability in state.capabilities do
+      response = %Monitoring.ControlStreamResponse{payload: {:camera_ptz_request, request}}
+
+      case send_stream_reply(state.stream, response) do
+        {:ok, stream} -> {:reply, :ok, %{state | stream: stream}}
+        {:error, reason} -> {:reply, {:error, reason}, state}
+      end
+    else
+      {:reply, {:error, :agent_upgrade_required}, state}
+    end
   end
 
   # A sweep lease travels as SweepLeaseChunks, only to agents that advertise they reassemble
@@ -512,8 +528,8 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
         {:noreply, state} = refresh_control_registration(state)
         {:noreply, forward_config_ack(state, ack)}
 
-      {:console_frame, frame} ->
-        broadcast_console_frame(frame, state)
+      {kind, frame} when kind in [:console_frame, :camera_ptz_event] ->
+        broadcast_frame(frame, state)
         {:noreply, state}
 
       {kind, _message} = payload when kind in [:sweep_lease_ack, :sweep_lease_slot_refusal] ->
@@ -962,7 +978,11 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
     end
   end
 
-  defp broadcast_console_frame(%Monitoring.ConsoleFrame{} = frame, state) do
+  defp broadcast_frame(%Monitoring.CameraPtzEvent{} = event, state) do
+    if registered_agent?(state), do: PtzPubSub.broadcast_event(event, self())
+  end
+
+  defp broadcast_frame(%Monitoring.ConsoleFrame{} = frame, state) do
     session_id = to_string(frame.session_id || "")
 
     if session_id != "" and registered_agent?(state) do

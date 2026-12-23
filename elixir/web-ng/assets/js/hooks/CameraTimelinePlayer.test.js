@@ -1169,3 +1169,84 @@ it("renders escaped timed labels independently of boxes within a half-open inter
   })
   expect(segments[0].startSec).toBeCloseTo(33, 3)
 })
+
+it("preserves custom_detection and camera_event labels, cluster occurrence counts, and high-severity styling on the scrubber", () => {
+  const windowEvents = parseScrubberEvents(
+    JSON.stringify([
+      {
+        category: "custom_detection",
+        source_kind: "vantage_sdk",
+        label: "PPE Missing: Hard Hat",
+        severity_id: 4,
+        occurrence_count: 3,
+        start_offset_seconds: 12.0,
+        end_offset_seconds: 16.0,
+        confidence: 0.95,
+      },
+      {
+        category: "camera_event",
+        source_kind: "mqtt",
+        label: "MotionAlarm (+5)",
+        severity_id: 2,
+        occurrence_count: 6,
+        start_offset_seconds: 40.0,
+        end_offset_seconds: 44.0,
+      },
+    ])
+  )
+
+  const segments = buildScrubberEventSegments([], windowEvents, 120)
+  expect(segments).toHaveLength(2)
+
+  const ppe = segments.find(s => s.category === "custom_detection")
+  expect(ppe).toBeDefined()
+  expect(ppe.label).toBe("PPE Missing: Hard Hat")
+  expect(ppe.severityId).toBe(4)
+  expect(ppe.occurrenceCount).toBe(3)
+  expect(ppe.tooltip).toContain("PPE Missing: Hard Hat (3x)")
+
+  const mqtt = segments.find(s => s.category === "camera_event")
+  expect(mqtt).toBeDefined()
+  expect(mqtt.label).toBe("MotionAlarm (+5)")
+  expect(mqtt.occurrenceCount).toBe(6)
+  expect(mqtt.tooltip).toContain("MotionAlarm (+5)")
+  expect(mqtt.tooltip).not.toContain("(6x)")
+})
+
+it("does not double-count overlay frames inside a coalesced window event or keep stale cluster suffixes when merging", () => {
+  const windowEvents = parseScrubberEvents(
+    JSON.stringify([
+      {
+        category: "person",
+        label: "Person",
+        occurrence_count: 3,
+        start_offset_seconds: 10.0,
+        end_offset_seconds: 12.0,
+        confidence: 0.9,
+      },
+    ])
+  )
+  const [overlapping] = buildScrubberEventSegments(
+    [
+      {offsetSeconds: 10, objectClass: "person", score: 0.8},
+      {offsetSeconds: 11, objectClass: "person", score: 0.85},
+      {offsetSeconds: 12, objectClass: "person", score: 0.9},
+    ],
+    windowEvents,
+    60
+  )
+  expect(overlapping.occurrenceCount).toBe(3)
+  expect(overlapping.tooltip).toContain("Person (3x)")
+
+  const bucketed = parseScrubberEvents(
+    JSON.stringify([
+      {category: "person", label: "Person (+2)", occurrence_count: 3, start_offset_seconds: 20, end_offset_seconds: 21},
+      {category: "person", label: "Person (+1)", occurrence_count: 2, start_offset_seconds: 22, end_offset_seconds: 23},
+    ])
+  )
+  const [merged] = buildScrubberEventSegments([], bucketed, 60)
+  expect(merged.occurrenceCount).toBe(5)
+  expect(merged.label).toBe("Person")
+  expect(merged.tooltip).toContain("Person (5x)")
+  expect(merged.tooltip).not.toContain("(+2)")
+})

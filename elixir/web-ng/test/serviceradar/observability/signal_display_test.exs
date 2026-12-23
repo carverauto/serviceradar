@@ -165,36 +165,39 @@ defmodule ServiceRadarWebNG.Observability.SignalDisplayTest do
   end
 
   test "resolves and renders built-in Wasm plugin contract" do
-    event = %{
-      "message" => "AXIS event: tns1:Device/IO/VirtualInput",
-      "severity" => "Informational",
-      "log_provider" => "serviceradar-plugin",
-      "unmapped" => %{
-        "axis_ws_payload" => %{
-          "params" => %{
-            "notification" => %{
-              "topic" => "tns1:Device/IO/VirtualInput",
-              "source" => "camera.local"
+    for producer_version <- ["0.1.0", "0.3.0", "0.3.1"] do
+      event = %{
+        "message" => "AXIS event: tns1:Device/IO/VirtualInput",
+        "severity" => "Informational",
+        "log_provider" => "serviceradar-plugin",
+        "unmapped" => %{
+          "axis_ws_payload" => %{
+            "params" => %{
+              "notification" => %{
+                "topic" => "tns1:Device/IO/VirtualInput",
+                "source" => "camera.local"
+              }
+            }
+          }
+        },
+        "metadata" => %{
+          "service_radar" => %{
+            "signal_schema" => %{
+              "producer_id" => "axis-camera",
+              "producer_version" => producer_version,
+              "schema_id" => "com.carverauto.axis_camera.event_log",
+              "schema_version" => "1.0.0"
             }
           }
         }
-      },
-      "metadata" => %{
-        "service_radar" => %{
-          "signal_schema" => %{
-            "producer_id" => "axis-camera",
-            "producer_version" => "0.1.0",
-            "schema_id" => "com.carverauto.axis_camera.event_log",
-            "schema_version" => "1.0.0"
-          }
-        }
       }
-    }
 
-    assert {:ok, widgets} = SignalDisplay.render_record(event)
-    assert [%{type: :summary} = summary | _] = widgets
-    assert summary.title == "AXIS event: tns1:Device/IO/VirtualInput"
-    assert summary.message == "tns1:Device/IO/VirtualInput"
+      assert {:ok, _contract, :built_in} = SignalDisplay.resolve_contract_with_source(event)
+      assert {:ok, widgets} = SignalDisplay.render_record(event)
+      assert [%{type: :summary} = summary | _] = widgets
+      assert summary.title == "AXIS event: tns1:Device/IO/VirtualInput"
+      assert summary.message == "tns1:Device/IO/VirtualInput"
+    end
   end
 
   test "resolves schema refs from parsed log attributes" do
