@@ -3,13 +3,9 @@ defmodule ServiceRadar.Credentials.CredentialRuleConsumers do
   Derives per-rule materialization consumers from existing policy-derived
   plugin assignments.
 
-  The materializer stamps every assignment it writes with
-  `policy_id: "network-credential-rule:<rule id>[:<purpose>]"`, so a rule's
-  current consumers (agents, plugins, purposes, last materialization time) can
-  be answered from the `plugin_assignments` table alone — no new state.
-  An assignment consolidating several rules
-  (`network-credential-plugin:<plugin id>:<purpose>`) is attributed to every
-  rule in its `template.rule_bindings`.
+  The `plugin_assignments` table records the rule in the policy ID for
+  per-rule assignments and in `template.rule_bindings` for consolidated
+  assignments. Each bound rule counts the shared assignment as a consumer.
   """
 
   alias ServiceRadar.Actors.SystemActor
@@ -43,9 +39,7 @@ defmodule ServiceRadar.Credentials.CredentialRuleConsumers do
   @doc """
   Lists the agents/plugins a credential rule currently materializes for.
 
-  Queries policy assignments by the `network-credential-rule:<rule id>` prefix
-  (rule ids are fixed-length UUIDs, so a prefix match cannot collide with a
-  different rule).
+  Includes disabled assignments in the total and counts enabled ones separately.
   """
   @spec list_for_rule(String.t(), keyword()) :: {:ok, summary()} | {:error, term()}
   def list_for_rule(rule_id, opts \\ []) when is_binary(rule_id) do

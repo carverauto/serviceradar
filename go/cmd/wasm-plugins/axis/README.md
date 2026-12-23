@@ -59,8 +59,13 @@ For multiple targets, each capability has its own fallback:
   that grant the plugin embeds descriptors in `details.camera_descriptors`.
   Check `details.metadata.inventory_truncated` for incomplete embedded inventory.
 
-See the [configuration schema](config.schema.json) for page size and
-`http_batch_concurrency` limits and defaults.
+For [consolidated rules](../../../../docs/docs/wasm-plugins.md#consolidated-credential-rules),
+each camera's binding overrides the template defaults before the plugin
+applies the target address. The fleet shares one page size and one HTTP
+concurrency limit. For each of `batch_size` and `http_batch_concurrency`,
+a positive template value takes precedence. Otherwise the plugin uses the
+smallest positive value across bindings. See the
+[configuration schema](config.schema.json) for limits and defaults.
 
 Only cameras reporting `OK` or `WARNING` contribute camera descriptors. Each
 descriptor carries its own `availability_status` (`available` for `OK`,
@@ -111,6 +116,10 @@ status. See
 [Missing and removed cameras](../../../../docs/docs/vantage.md#missing-and-removed-cameras).
 
 ## Stream Source Resolution
+
+For consolidated assignments, the `stream_camera` relay matches the source
+URL host to a target address, including on paginated inputs. The identifier
+aliases below apply only to camera lookup by vendor ID.
 
 When a camera stream opens, the agent runs `run_check` with the host-owned
 config key `_serviceradar_camera_source_resolution_request`

@@ -2,12 +2,10 @@ defmodule ServiceRadar.Plugins.OwnedAssignmentRetraction do
   @moduledoc """
   Retracts plugin assignments whose owner no longer covers them.
 
-  A policy-materialized assignment is owned by a credential rule
-  (`policy_id` `network-credential-rule:<rule id>[:<purpose>]`) or by a plugin
-  target policy (`policy_id` is the policy UUID). The periodic reconcilers only
-  load enabled owners, so nothing they do ever reaches the assignments of an
-  owner that was disabled, deleted, or narrowed. Those assignments are
-  retracted here instead, in two ways:
+  A plugin target policy or one or more credential rules own each
+  policy-materialized assignment. Periodic reconcilers load only enabled
+  owners in scope, so assignments outside that scope need two other paths
+  for retraction:
 
     * **Owner lifecycle.** `ServiceRadar.Plugins.Changes.RetractOwnedAssignments`
       calls `retract_owner_assignments/4` and `retract_uncovered/3` from the

@@ -69,10 +69,8 @@ Rather than embedding `username`, `password`, `credential_broker`, and rule over
 
 `selected_rules_for_agent/4` already orders rules by `{priority, inserted_at}` and rejects equal-priority rules with identical `target_query`. When consolidating multiple rules with **different** `target_query` strings that overlap on the same resolved device (`uid` / canonical target key):
 
-1. For each target, take the lowest numeric priority among the rules that matched it, independent of the order rules are evaluated in.
-2. If two rules with **different priorities** match the same target, the lower numeric priority (higher precedence) rule wins and supplies that target's `credential_rule_id`.
-3. If two rules with **equal priority** match the same target with different secrets/rules, fail closed for that conflicting target (exclude it from the consolidated target set and record a `:conflicting_target_credential_rules` skip) rather than silently picking an arbitrary credential.
-4. Rules matching zero targets after deduplication/sharding are omitted from `template.rule_bindings` so unused credentials are never materialized onto an agent.
+1. Apply the [credential rule priority and tie rules](../../../docs/docs/credentials.md#priority) to each target. Record excluded targets as `:conflicting_target_credential_rules` skips.
+2. Tag each retained target with the winner's `credential_rule_id` and omit unused bindings so the agent receives credentials only for its assigned targets.
 
 ### Decision 4: Legacy per-rule assignment retraction on transition
 
@@ -109,7 +107,7 @@ In `go/cmd/wasm-plugins/axis/`:
 - For each target, resolve its effective `Config` by overlaying `rule_bindings[target.CredentialRuleID]` (when present) onto the base `Config`, then applying the target's address (`ip`). Transport settings (scheme, ports) come from the rule binding, not from target items.
 - If a target references a `credential_rule_id` missing from `rule_bindings`, fail that target cleanly with a descriptive non-secret error while continuing the rest of the batch.
 - In `fleet_poll.go` / `http_digest.go`, ensure each camera's batched Digest auth state uses that target's effective `Username` and `Password` (never reusing an HA1 computed for another rule's credentials across cameras).
-- In `axis_source_resolution.go` (`axis-camera-stream` and snapshot/still resolution), `selectAxisTarget` returns the target's effective `Config` with its `rule_bindings` overlay applied so live streaming, NVR recording, and still capture seamlessly use the matched rule's credentials inside one consolidated `axis-camera-stream` assignment.
+- Keep vendor ID lookup in `selectAxisTarget` separate from relay host matching in `findStreamTarget`. Both use the matched camera's binding. See [Stream Source Resolution](../../../go/cmd/wasm-plugins/axis/README.md#stream-source-resolution).
 
 ## Risks / Trade-offs
 
