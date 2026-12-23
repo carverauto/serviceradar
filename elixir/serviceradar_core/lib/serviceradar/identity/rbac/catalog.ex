@@ -258,6 +258,18 @@ defmodule ServiceRadar.Identity.RBAC.Catalog do
           default_roles: @all_roles
         },
         %{
+          key: "devices.cameras.ptz.control",
+          section: "devices",
+          resource: "devices.cameras.ptz",
+          action: "control",
+          label: "Move cameras",
+          description:
+            "Pan, tilt and zoom cameras and send them to presets, fleet-wide. A device group " <>
+              "grant gives the same control of the cameras of one device group. Moving a camera " <>
+              "also needs access to its live video.",
+          default_roles: @operator_roles
+        },
+        %{
           key: "devices.cameras.recordings.view",
           section: "devices",
           resource: "devices.cameras.recordings",

@@ -835,6 +835,7 @@ message ControlStreamRequest {
     SweepLeaseAck sweep_lease_ack = 7;
     // The agent refused to run one installed lease slot.
     SweepLeaseSlotRefusal sweep_lease_slot_refusal = 8;
+    CameraPtzEvent camera_ptz_event = 9;
   }
 }
 
@@ -851,7 +852,83 @@ message ControlStreamResponse {
     // One chunk of a sweep lease push, sent only to agents advertising the
     // sweep_lease_v1 capability.
     SweepLeaseChunk sweep_lease_chunk = 5;
+    CameraPtzRequest camera_ptz_request = 6;
   }
+}
+
+// CameraPtzRequest is one frame of a camera control session. Sent only to
+// agents advertising the camera_ptz capability.
+message CameraPtzRequest {
+  string session_id = 1;
+  uint64 seq = 2;                     // Increases within a session
+  oneof action {
+    CameraPtzOpen open = 3;
+    CameraPtzMove move = 4;
+    CameraPtzHold hold = 5;
+    CameraPtzStop stop = 6;
+    CameraPtzGotoPreset preset = 7;
+    CameraPtzClose close = 8;
+  }
+}
+
+message CameraPtzOpen {
+  string plugin_assignment_id = 1;
+  string vendor_camera_id = 2;
+}
+
+// Speeds are -100..100 of the camera's maximum; positive is right, up and in.
+message CameraPtzMove {
+  string hold_id = 1;                 // One press of a control
+  sint32 pan = 2;
+  sint32 tilt = 3;
+  sint32 zoom = 4;
+}
+
+// CameraPtzHold confirms the current move; it never starts one.
+message CameraPtzHold {
+  string hold_id = 1;
+}
+
+message CameraPtzStop {}
+
+message CameraPtzGotoPreset {
+  string preset_id = 1;               // "home" or an id from opened
+}
+
+message CameraPtzClose {}
+
+// CameraPtzEvent answers a session. seq is that of the frame it answers, or of
+// the last accepted frame when the agent acts by itself.
+message CameraPtzEvent {
+  string session_id = 1;
+  uint64 seq = 2;
+  oneof event {
+    CameraPtzOpened opened = 3;
+    CameraPtzApplied applied = 4;
+    CameraPtzStopped stopped = 5;
+    CameraPtzFailed failed = 6;
+  }
+}
+
+message CameraPtzPreset {
+  string id = 1;
+  string name = 2;
+}
+
+message CameraPtzOpened {
+  repeated CameraPtzPreset presets = 1;
+  string capabilities_json = 2;       // The plugin's ptz report, as in the camera descriptor
+}
+
+message CameraPtzApplied {}
+
+message CameraPtzStopped {
+  string reason = 1;                  // released, dead_man, closed, superseded, stream_lost, shutdown
+  bool confirmed = 2;                 // false: the camera has not accepted the stop yet; it is retried
+}
+
+message CameraPtzFailed {
+  string failure_class = 1;
 }
 
 // SweepLeaseChunk carries one slice of an encoded serviceradar.edge.v1.SweepLeaseV1.
