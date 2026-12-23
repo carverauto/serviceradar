@@ -99,6 +99,14 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeReplayTest do
       assert sent == [idr(4), p(4.5)]
     end
 
+    test "is not held after its pad attaches to a large keyframe that is the whole GOP" do
+      {sent, tee} = new() |> play([idr(0), idr(2, 2 * @megabyte)]) |> attach()
+      assert sent == [idr(2, 2 * @megabyte)]
+
+      {sent, _tee} = live(tee, [p(2.5)])
+      assert sent == [p(2.5)]
+    end
+
     test "gets only the keyframe when its pad attaches to a truncated stream, then waits for the next one" do
       {sent, tee} = [max_gop_buffers: 2] |> new() |> play([idr(0), p(1), p(2), p(3)]) |> attach()
       assert sent == [idr(0)]
@@ -146,7 +154,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeReplayTest do
   defp ctx, do: %{playback: :playing, pads: %{viewer() => %{direction: :output}}}
   defp viewer, do: Pad.ref(:push_output, :viewer)
 
-  defp idr(seconds), do: nal(0x65, seconds)
+  defp idr(seconds, bytes \\ 4), do: nal(0x65, seconds, bytes)
   defp p(seconds, bytes \\ 4), do: nal(0x41, seconds, bytes)
 
   defp nal(header, seconds, bytes \\ 4) do

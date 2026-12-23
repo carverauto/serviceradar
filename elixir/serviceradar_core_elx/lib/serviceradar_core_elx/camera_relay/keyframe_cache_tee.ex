@@ -140,7 +140,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeCacheTee do
         %{end_of_stream?: false} = state
       ) do
     cond do
-      GopCache.burst(state.cache) == [] -> {[event: {:input, event}], state}
+      GopCache.empty?(state.cache) -> {[event: {:input, event}], state}
       GopCache.truncated?(state.cache) or keyframe_due_soon?(state.cache) -> {[], state}
       true -> replay(pad, state)
     end
@@ -156,7 +156,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeCacheTee do
         %{playback: :playing} = ctx,
         %{end_of_stream?: false} = state
       ) do
-    if Map.has_key?(ctx.pads, pad) and GopCache.burst(state.cache) != [],
+    if Map.has_key?(ctx.pads, pad) and not GopCache.empty?(state.cache),
       do: replay(pad, state),
       else: {[], state}
   end
@@ -199,7 +199,8 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeCacheTee do
   end
 
   defp catch_up?(cache) do
-    not GopCache.truncated?(cache) and (cache.gop_bytes <= @max_catch_up_bytes or not keyframe_due_soon?(cache))
+    not GopCache.truncated?(cache) and
+      (cache.gop_count == cache.idr_count or cache.gop_bytes <= @max_catch_up_bytes or not keyframe_due_soon?(cache))
   end
 
   defp keyframe_due_soon?(cache) do

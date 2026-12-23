@@ -39,6 +39,9 @@ defmodule ServiceRadarCoreElx.CameraRelay.GopCache do
   @doc "Whether live buffers no longer follow the cached ones without a gap."
   def truncated?(cache), do: cache.gop_truncated?
 
+  @doc "Whether no GOP is cached."
+  def empty?(cache), do: cache.gop_count == 0
+
   @doc "Time between the last two IDRs in the stream's own time unit; nil until it is known."
   def keyframe_interval(cache), do: cache.keyframe_interval
 
