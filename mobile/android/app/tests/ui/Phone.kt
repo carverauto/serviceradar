@@ -357,7 +357,7 @@ class Phone(private val look: Look = Look.LIGHT) {
 
         const val MAX_KEYS = 3
 
-        const val MAX_PULLS = 5
+        const val MAX_PULLS = 20
 
         /** Longer than a sheet takes to close. */
         const val KEY_MS = 3_000L
