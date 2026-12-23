@@ -577,7 +577,7 @@ actions:
     self_hosted: true
 
     # The pull-request fleet: four executors (32Gi/8 CPU requests each, one runner apiece), Helm
-    # release `buildbuddy-workflows-pr`. BazelCI and its two database actions run on it in
+    # release `buildbuddy-workflows-pr`. The four pull-request BazelCI actions run on it in
     # parallel. Matched against the executor's `poolName`, so the two must match at all times.
     pool: "workflows-pr"
 
@@ -604,7 +604,7 @@ actions:
           - "usp-01-proposal"
 
     # UNITS: `GB` HERE MEANS GiB, NOT 10^9. Each workflows-pr executor requests 32Gi and 8 CPU,
-    # so one run of any of the three BazelCI actions fits beside the executor's own overhead.
+    # so one run of any of the four BazelCI actions fits beside the executor's own overhead.
     resource_requests:
       cpu: "7"
       memory: "28GB"
@@ -723,7 +723,7 @@ actions:
     self_hosted: true
 
     # The pull-request fleet: four executors (32Gi/8 CPU requests each, one runner apiece), Helm
-    # release `buildbuddy-workflows-pr`. BazelCI and its two database actions run on it in
+    # release `buildbuddy-workflows-pr`. The four pull-request BazelCI actions run on it in
     # parallel. Matched against the executor's `poolName`, so the two must match at all times.
     pool: "workflows-pr"
 
@@ -750,7 +750,7 @@ actions:
           - "usp-01-proposal"
 
     # UNITS: `GB` HERE MEANS GiB, NOT 10^9. Each workflows-pr executor requests 32Gi and 8 CPU,
-    # so one run of any of the three BazelCI actions fits beside the executor's own overhead.
+    # so one run of any of the four BazelCI actions fits beside the executor's own overhead.
     resource_requests:
       cpu: "7"
       memory: "28GB"
@@ -1062,7 +1062,7 @@ actions:
     self_hosted: true
 
     # The pull-request fleet: four executors (32Gi/8 CPU requests each, one runner apiece), Helm
-    # release `buildbuddy-workflows-pr`. BazelCI and its two database actions run on it in
+    # release `buildbuddy-workflows-pr`. The four pull-request BazelCI actions run on it in
     # parallel. Matched against the executor's `poolName`, so the two must match at all times.
     pool: "workflows-pr"
 
@@ -1083,7 +1083,7 @@ actions:
           - "staging"
 
     # UNITS: `GB` HERE MEANS GiB, NOT 10^9. Each workflows-pr executor requests 32Gi and 8 CPU,
-    # so one run of any of the three BazelCI actions fits beside the executor's own overhead.
+    # so one run of any of the four BazelCI actions fits beside the executor's own overhead.
     resource_requests:
       cpu: "7"
       memory: "28GB"
