@@ -449,13 +449,13 @@ defmodule ServiceRadarWebNGWeb.Router do
 
   # Per address: only for routes that take no signed-in user.
   pipeline :rate_limit_api_default do
-    plug(RateLimit, bucket: :api_default, subject: :ip)
+    plug(RateLimit, bucket: :api_default, subject: :ip, response_mode: :json)
   end
 
   # Per user as well as per address: everyone in one office shares an address.
   # Pipe it after a pipeline that requires a signed-in user.
   pipeline :rate_limit_api_user do
-    plug(RateLimit, bucket: :api_user, subject: :ip_and_actor)
+    plug(RateLimit, bucket: :api_user, subject: :ip_and_actor, response_mode: :json)
   end
 
   # Per user as well as per address: walls behind one office address must not

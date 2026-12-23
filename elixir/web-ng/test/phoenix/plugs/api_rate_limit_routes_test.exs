@@ -21,8 +21,17 @@ defmodule ServiceRadarWebNGWeb.Plugs.ApiRateLimitRoutesTest do
     "/api/security/csp-report"
   ]
 
+  # Pipelines that sign in the user for /api, /api/v2, recordings and playlists,
+  # the Horizon proxy and the session keepalive.
+  @signed_in [:api_auth, :archive_media_api, :archive_playlist_api, :horizon_proxy_api, :session_keepalive]
+
   # Signed-in API routes that have no request limit.
   @unlimited ["/api/admin/", "/v1/stream/"]
+
+  # Per-user buckets: the API limit, and camera snapshots keyed the same way.
+  @per_user_buckets [:api_user, :camera_snapshot]
+
+  @browser_accept "text/html,application/xhtml+xml,*/*;q=0.8"
 
   @office {192, 0, 2, 10}
   @elsewhere {198, 51, 100, 10}
@@ -54,25 +63,14 @@ defmodule ServiceRadarWebNGWeb.Plugs.ApiRateLimitRoutesTest do
     assert Enum.sort(paths) == @address_limited
   end
 
-  test "every signed-in API route has a request limit" do
-    signed_in =
-      for route <- routes(),
-          :rate_limit_api_user in route.pipe_through,
-          pipeline <- route.pipe_through -- [:rate_limit_api_user],
-          uniq: true,
-          do: pipeline
+  test "every signed-in pipeline serves routes outside the unlimited list" do
+    covered = for {pipelines, _path} <- per_user_scopes(), pipeline <- pipelines, uniq: true, do: pipeline
 
-    assert signed_in != []
-
-    for route <- routes(),
-        Enum.any?(route.pipe_through, &(&1 in signed_in)),
-        not String.starts_with?(route.path, @unlimited) do
-      assert Enum.any?(route.pipe_through, &limit?/1), "#{route.path} has no request limit"
-    end
+    for pipeline <- @signed_in, do: assert(pipeline in covered, "#{pipeline} serves no route outside @unlimited")
   end
 
-  test "every per-user scope counts each user apart and refuses anonymous requests first" do
-    shrink_user_limit(1)
+  test "every signed-in scope counts each user apart and refuses anonymous requests first" do
+    shrink_user_limits(1)
 
     for {pipelines, path} <- per_user_scopes() do
       clear_limiter()
@@ -82,12 +80,27 @@ defmodule ServiceRadarWebNGWeb.Plugs.ApiRateLimitRoutesTest do
 
       refute run(pipelines, @office, "alice").halted, path
       refute run(pipelines, @office, "bob").halted, path
-      assert run(pipelines, @office, "alice").status == 429, path
+      assert run(pipelines, @office, "alice").status == 429, "#{path} has no per-user limit"
+    end
+  end
+
+  test "a browser-shaped request over the limit gets 429, not a sign-in redirect" do
+    shrink_user_limits(1)
+
+    for {pipelines, path} <- per_user_scopes() do
+      clear_limiter()
+
+      refute run(pipelines, @office, "alice", @browser_accept).halted, path
+      denied = run(pipelines, @office, "alice", @browser_accept)
+
+      assert denied.status == 429, path
+      assert get_resp_header(denied, "location") == [], path
+      assert get_resp_header(denied, "retry-after") != [], path
     end
   end
 
   test "one user gets 600 requests a minute without using up a colleague's" do
-    [{pipelines, _path} | _] = per_user_scopes()
+    {pipelines, _path} = Enum.find(per_user_scopes(), fn {pipelines, _path} -> :api_auth in pipelines end)
 
     for _ <- 1..600, do: refute(run(pipelines, @office, "alice").halted)
 
@@ -102,7 +115,9 @@ defmodule ServiceRadarWebNGWeb.Plugs.ApiRateLimitRoutesTest do
 
       for _ <- 1..120, do: refute(run(pipelines, @office, nil).halted)
 
-      assert run(pipelines, @office, nil).status == 429
+      denied = run(pipelines, @office, nil, @browser_accept)
+      assert denied.status == 429, path
+      assert get_resp_header(denied, "location") == [], path
       refute run(pipelines, @elsewhere, nil).halted
     end
 
@@ -112,14 +127,15 @@ defmodule ServiceRadarWebNGWeb.Plugs.ApiRateLimitRoutesTest do
     end
   end
 
-  # One entry for each scope with its own pipelines, with a path to name it by.
+  # One entry for each limited signed-in scope with its own pipelines, with a
+  # path to name it by.
   defp per_user_scopes do
-    for route <- Enum.uniq_by(routes(), & &1.pipe_through),
-        :rate_limit_api_user in route.pipe_through,
-        do: {route.pipe_through, route.path}
+    routes()
+    |> Enum.filter(&Enum.any?(&1.pipe_through, fn pipeline -> pipeline in @signed_in end))
+    |> Enum.reject(&String.starts_with?(&1.path, @unlimited))
+    |> Enum.uniq_by(& &1.pipe_through)
+    |> Enum.map(&{&1.pipe_through, &1.path})
   end
-
-  defp limit?(pipeline), do: pipeline |> Atom.to_string() |> String.starts_with?("rate_limit_")
 
   # `forward` and socket routes answer any verb and are not matched by one.
   defp routes do
@@ -130,9 +146,10 @@ defmodule ServiceRadarWebNGWeb.Plugs.ApiRateLimitRoutesTest do
         do: %{path: path, pipe_through: info.pipe_through}
   end
 
-  defp run(pipelines, address, user_id) do
+  defp run(pipelines, address, user_id, accept \\ nil) do
     conn =
       %{Plug.Test.conn(:get, "/") | remote_ip: address}
+      |> put_accept(accept)
       |> Plug.Test.init_test_session(%{})
       |> fetch_query_params()
       |> sign_in(user_id)
@@ -143,6 +160,9 @@ defmodule ServiceRadarWebNGWeb.Plugs.ApiRateLimitRoutesTest do
     end)
   end
 
+  defp put_accept(conn, nil), do: conn
+  defp put_accept(conn, accept), do: put_req_header(conn, "accept", accept)
+
   defp sign_in(conn, nil), do: conn
 
   defp sign_in(conn, user_id) do
@@ -150,11 +170,15 @@ defmodule ServiceRadarWebNGWeb.Plugs.ApiRateLimitRoutesTest do
     assign(conn, :current_scope, Scope.for_user(user, permissions: MapSet.new()))
   end
 
-  defp shrink_user_limit(limit) do
+  defp shrink_user_limits(limit) do
     previous = Application.get_env(:serviceradar_core, RateLimiter)
     on_exit(fn -> restore_env(:serviceradar_core, RateLimiter, previous) end)
 
-    buckets = Map.put(Map.new((previous || [])[:buckets] || %{}), :api_user, limit: limit, window_seconds: 60)
+    buckets =
+      Enum.reduce(@per_user_buckets, Map.new((previous || [])[:buckets] || %{}), fn bucket, buckets ->
+        Map.put(buckets, bucket, limit: limit, window_seconds: 60)
+      end)
+
     Application.put_env(:serviceradar_core, RateLimiter, Keyword.put(previous || [], :buckets, buckets))
   end
 
