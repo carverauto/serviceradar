@@ -225,22 +225,33 @@ defmodule ServiceRadarWebNG.AlertActions do
 
   Reads through Ash so the caller's own read policy applies. Returns
   `{:error, :not_found}` for an alert the caller may not see, which is the same
-  answer it gets for an alert that does not exist.
+  answer it gets for an alert that does not exist. `{:error, :unavailable}`
+  means the alert could not be read at all; the cause goes to the log.
   """
-  @spec load(map(), String.t()) :: {:ok, Alert.t()} | {:error, :not_found}
+  @spec load(map(), String.t()) :: {:ok, Alert.t()} | {:error, :not_found | :unavailable}
   def load(scope, alert_id) when is_binary(alert_id) do
     Alert
     |> Ash.Query.for_read(:by_id, %{id: alert_id}, scope: scope)
     |> Ash.read_one(scope: scope)
     |> case do
       {:ok, %{} = alert} -> {:ok, alert}
-      _other -> {:error, :not_found}
+      {:ok, nil} -> {:error, :not_found}
+      {:error, error} -> read_failure(error)
     end
   rescue
-    _error -> {:error, :not_found}
+    error -> read_failure(error)
   end
 
   def load(_scope, _alert_id), do: {:error, :not_found}
+
+  # A refused read and an id that is not one say the same as a missing alert.
+  defp read_failure(%Ash.Error.Forbidden{}), do: {:error, :not_found}
+  defp read_failure(%Ash.Error.Invalid{}), do: {:error, :not_found}
+
+  defp read_failure(error) do
+    Logger.warning("Alert could not be read: #{Exception.format_banner(:error, error)}")
+    {:error, :unavailable}
+  end
 
   @doc """
   Acknowledges one alert and records who did it.
@@ -632,6 +643,7 @@ defmodule ServiceRadarWebNG.AlertActions do
   """
   def describe_error(:not_authorized), do: "You are not authorized to manage alerts"
   def describe_error(:not_found), do: "Alert is not available"
+  def describe_error(:unavailable), do: "Alerts cannot be read right now. Try again shortly."
   def describe_error(:not_in_current_results), do: "Not in the current result set"
   def describe_error(:empty_selection), do: "Select at least one alert"
 

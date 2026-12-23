@@ -57,6 +57,9 @@ defmodule ServiceRadarWebNGWeb.Api.MobileAlertController do
       {:error, :not_found} ->
         MobileErrors.not_found(conn)
 
+      {:error, :unavailable} ->
+        MobileErrors.unavailable(conn)
+
       {:error, {:not_allowed, _reason}} ->
         not_applied(conn, action, id)
 
@@ -73,7 +76,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileAlertController do
       json(conn, MobileAlertJSON.change(false, alert))
     else
       {:error, :not_found} -> MobileErrors.not_found(conn)
-      %{} -> MobileErrors.unavailable(conn)
+      _unavailable_or_enabled -> MobileErrors.unavailable(conn)
     end
   end
 end
