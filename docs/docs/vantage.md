@@ -141,8 +141,9 @@ camera stays in the removed list even after its last recording expires.
 
 ## Live camera limit
 
-One person can watch up to 16 live cameras at once, counted across all their
-tabs and devices. The same camera at the same quality counts once. Recording
+Each person can watch a limited number of live cameras at once, counted across
+all their tabs and devices. The default limit is 16. An administrator can set
+it from 1 to 256. The same camera at the same quality counts once. Recording
 does not count. A camera over the limit shows a message instead of video, and
 opening its relay through the API returns HTTP 409 (`live_budget_exhausted`).
 

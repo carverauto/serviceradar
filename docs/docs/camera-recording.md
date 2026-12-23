@@ -56,14 +56,14 @@ volumes.
 
 ### Install topology vs CNPG runtime settings
 
-No runtime recording or retention choice uses a Helm value. Install topology
-stays in Helm/deployment configuration (`nvr.enabled`, `nvr.replicas`, storage
-UUIDs, workload mTLS, `nvr.archive.providerEgress` network policies, and
+No runtime recording, retention, or live-view limit uses a Helm value. Install
+topology stays in Helm/deployment configuration (`nvr.enabled`, `nvr.replicas`,
+storage UUIDs, workload mTLS, `nvr.archive.providerEgress` network policies, and
 install capacity bounds `nvr.maxSpoolBytes` / `nvr.reserveBytes`). Operational
 choices -- archive destinations, selected `s3_compatible` credentials,
-per-camera recording policies, local and object retention rules, and per-member
-desired byte budgets -- persist in CNPG with deterministic code defaults when no
-row has been saved yet.
+per-camera recording policies, local and object retention rules, per-member
+desired byte budgets, and the per-person live camera limit -- persist in CNPG
+with deterministic code defaults when no row has been saved yet.
 
 ---
 
@@ -72,7 +72,7 @@ row has been saved yet.
 Open **Settings -> System -> Camera Recording -> Recording & Storage**
 (`/settings/recording`), or search the Settings command palette (`Ctrl+K` /
 `Cmd+K`) for `camera`, `nvr`, `vms`, `recording`, `archive`, `s3`, `bucket`,
-`storage`, `cost`, `retention`, or `playback`. Opening the view requires at least one of
+`storage`, `cost`, `retention`, `playback`, or `live`. Opening the view requires at least one of
 `settings.recording.view`, `settings.recording.manage`, or
 `settings.recording.operate`.
 
@@ -267,7 +267,13 @@ requires `devices.cameras.view`, fleet-wide or by device group):
   `time re-anchored` badge when receipt clock drift caused a re-anchor without a
   media gap. Quarantined entries display `Not playable (quarantined)`.
 
-### 5. Policy (`?tab=policy`)
+### 5. Live view (`?tab=live`)
+
+The **Live view** tab sets how many live cameras one person may watch at once.
+Counting, the default, and the refusal are in
+[Live camera limit](./vantage.md#live-camera-limit).
+
+### 6. Policy (`?tab=policy`)
 
 The **Policy** tab configures per-camera, per-profile continuous recording
 intent (`CameraRecordingPolicy`, `platform.camera_recording_policies`,
@@ -331,7 +337,7 @@ provider throughput exceeds measured throughput, the volume block cap binds
 before bytes, or `local_only` is chosen without a confirmed
 `local_only_full_policy`.
 
-### 6. Retention (`?tab=retention`)
+### 7. Retention (`?tab=retention`)
 
 The **Retention** tab manages deployment-wide local and object-tier retention on
 `RecordingArchiveSettings`, displays live CNPG usage and `RetentionCalculator`
@@ -530,7 +536,7 @@ the recorded footage prefix.
   reports total `Local only after archive` bytes and the timestamp of the oldest
   such block.
 
-### 7. Health (`?tab=health`)
+### 8. Health (`?tab=health`)
 
 The **Health** tab aggregates live CNPG backlog, capacity, reconciliation,
 disposition, gap, and alert state across NVR storage members:
