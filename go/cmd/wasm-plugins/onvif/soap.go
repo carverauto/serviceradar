@@ -137,7 +137,6 @@ func soapRequest(do httpDoFunc, target onvifTarget, endpointURL, soapBody string
 
 func parseDeviceInfoXML(data []byte) (onvifDeviceInfo, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
-	dec.CharsetReader = latin1CharsetReader
 	var info onvifDeviceInfo
 	for {
 		tok, err := dec.Token()
@@ -164,21 +163,6 @@ func parseDeviceInfoXML(data []byte) (onvifDeviceInfo, error) {
 			info.HardwareID = decodeCharData(dec, elem)
 		}
 	}
-}
-
-func latin1CharsetReader(label string, input io.Reader) (io.Reader, error) {
-	if !strings.EqualFold(label, "us-ascii") && !strings.EqualFold(label, "iso-8859-1") {
-		return nil, fmt.Errorf("unsupported charset %q", label)
-	}
-	raw, err := io.ReadAll(input)
-	if err != nil {
-		return nil, err
-	}
-	runes := make([]rune, len(raw))
-	for i, b := range raw {
-		runes[i] = rune(b)
-	}
-	return strings.NewReader(string(runes)), nil
 }
 
 func parseMediaXAddrXML(data []byte) string {

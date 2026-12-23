@@ -181,40 +181,6 @@ func TestONVIFInventoryNeverReportsACameraUnderAnotherIdentity(t *testing.T) {
 	}
 }
 
-func TestONVIFInventoryReadsIdentityDeclaredAsLatin1(t *testing.T) {
-	healthy := mockONVIFHTTP(t, "admin")
-	cfg, err := decodeConfig([]byte(`{
-		"host": "camera02.example.com",
-		"username": "admin",
-		"password": "example-credential"
-	}`))
-	if err != nil {
-		t.Fatalf("decodeConfig: %v", err)
-	}
-
-	details, total, available, err := collectInventory(cfg, true, func(req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
-		if strings.Contains(string(req.Body), "GetDeviceInformation") {
-			return &sdk.HTTPResponse{Status: 200, Body: []byte("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n" +
-				`<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl">
-					<env:Body><tds:GetDeviceInformationResponse>
-						<tds:Manufacturer>Exampl` + "\xe9" + `</tds:Manufacturer>
-						<tds:Model>EX-100</tds:Model>
-						<tds:SerialNumber>EX-LATIN1-0001</tds:SerialNumber>
-					</tds:GetDeviceInformationResponse></env:Body></env:Envelope>`)}, nil
-		}
-		return healthy(req)
-	})
-	if err != nil {
-		t.Fatalf("collectInventory: %v", err)
-	}
-	if total != 1 || available != 1 || len(details.CameraDescriptors) != 1 {
-		t.Fatalf("total=%d available=%d cameras=%d, want 1, 1, 1", total, available, len(details.CameraDescriptors))
-	}
-	if cam := details.CameraDescriptors[0]; cam.CameraID != "EX-LATIN1-0001" || cam.Vendor != "exampl\u00e9" {
-		t.Fatalf("reported %+v, want camera EX-LATIN1-0001 from vendor exampl\u00e9", cam)
-	}
-}
-
 func TestONVIFResolveCameraSource(t *testing.T) {
 	const (
 		testUser = "admin"
