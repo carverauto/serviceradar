@@ -1292,3 +1292,46 @@ it("buckets dense timed labels and coalesces dense events on long (>2m) playback
   expect(eventSegs.reduce((sum, s) => sum + s.occurrenceCount, 0)).toBe(120)
   expect(eventSegs.every(s => s.widthPct <= 3.5)).toBe(true)
 })
+
+it("keeps sparse motion bursts separate on long playback scrubbers instead of chaining them into one bar", () => {
+  const windowEvents = parseScrubberEvents(
+    JSON.stringify(
+      Array.from({length: 10}, (_, idx) => ({
+        category: "motion",
+        label: "Motion",
+        start_offset_seconds: idx * 50,
+        end_offset_seconds: idx * 50 + 2,
+      }))
+    )
+  )
+
+  const motionSegs = buildScrubberEventSegments([], windowEvents, 3600).filter(s => s.category === "motion")
+  expect(motionSegs).toHaveLength(10)
+})
+
+it("folds detections inside a wide server-bucketed event on a long window into that event without a duplicate bar", () => {
+  const windowEvents = parseScrubberEvents(
+    JSON.stringify([
+      {category: "person", label: "Person", occurrence_count: 4, start_offset_seconds: 0, end_offset_seconds: 145},
+    ])
+  )
+
+  const segments = buildScrubberEventSegments(
+    [{offsetSeconds: 50, objectClass: "person", score: 0.9}],
+    windowEvents,
+    3600
+  )
+  const personSegs = segments.filter(s => s.category === "person")
+  expect(personSegs).toHaveLength(1)
+  expect(personSegs[0].occurrenceCount).toBe(4)
+})
+
+it("leaves timed labels unmerged on short (<=2m) playback windows", () => {
+  const winStartUs = 1_700_000_000_000_000
+  const timedLabels = [10, 11, 12].map(sec => ({timed_label: "Sale", timeline_ts_us: winStartUs + sec * 1_000_000}))
+
+  const metaSegs = buildScrubberEventSegments([], [], 60, {timedLabels, windowStartUs: winStartUs}).filter(
+    s => s.category === "metadata"
+  )
+  expect(metaSegs).toHaveLength(3)
+})

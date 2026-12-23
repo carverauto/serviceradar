@@ -992,7 +992,7 @@ export function buildScrubberEventSegments(
   const effectiveMergeGap = longWindow ? Math.max(mergeGapSeconds, duration * 0.015) : mergeGapSeconds
   const maxSmartClusterSpan = longWindow ? duration * 0.03 : Number.POSITIVE_INFINITY
 
-  // Group by category and merge adjacent points within effectiveMergeGap
+  // Group by category and merge adjacent points within the category merge gap
   const byCategory = new Map()
   for (const pt of rawPoints) {
     if (!byCategory.has(pt.category)) byCategory.set(pt.category, [])
@@ -1021,14 +1021,15 @@ export function buildScrubberEventSegments(
   for (const [category, pts] of byCategory.entries()) {
     pts.sort((a, b) => a.startSec - b.startSec)
     const isMotion = SCRUBBER_CATEGORY_STYLES[category]?.tier === "motion"
+    const mergeGap = isMotion ? mergeGapSeconds : effectiveMergeGap
     const maxSpan = isMotion ? Number.POSITIVE_INFINITY : maxSmartClusterSpan
     let current = null
 
     for (const pt of pts) {
       const canMerge =
         current &&
-        pt.startSec <= current.endSec + effectiveMergeGap &&
-        Math.max(current.endSec, pt.endSec) - current.startSec <= maxSpan
+        pt.startSec <= current.endSec + mergeGap &&
+        (pt.endSec <= current.endSec || pt.endSec - current.startSec <= maxSpan)
       if (!current) {
         current = newScrubberSegment(category, pt)
       } else if (canMerge) {
@@ -1085,20 +1086,7 @@ export function buildScrubberEventSegments(
         segments.push(buckets.get(idx))
       }
     } else {
-      let currentMeta = null
-      for (const pt of metadataSegments) {
-        if (!currentMeta) {
-          currentMeta = {...pt}
-        } else if (pt.startSec <= currentMeta.endSec + mergeGapSeconds) {
-          currentMeta.endSec = Math.max(currentMeta.endSec, pt.endSec)
-          currentMeta.count += 1
-          currentMeta.showOccurrenceCount = true
-        } else {
-          segments.push(currentMeta)
-          currentMeta = {...pt}
-        }
-      }
-      if (currentMeta) segments.push(currentMeta)
+      segments.push(...metadataSegments)
     }
   }
 
