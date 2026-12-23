@@ -11,13 +11,14 @@ defmodule ServiceRadar.Camera.RecordingRuleQuery do
   alias ServiceRadar.SRQLTargetQuery
 
   # Every name SRQL accepts for: camera ID, device, name, vendor, vendor camera
-  # ID, agent, gateway, model, region and group.
+  # ID, sensor kind, agent, gateway, model, region and group.
   @allowed_fields ~w(
     id camera_source_id
     device_uid device_id uid
     display_name name
     vendor
     vendor_camera_id camera_id
+    sensor_kind
     assigned_agent_id agent_id
     assigned_gateway_id gateway_id
     model region group
@@ -86,6 +87,7 @@ defmodule ServiceRadar.Camera.RecordingRuleQuery do
 
   defp refusal(field) do
     "#{field} cannot be used in a recording rule. Filter on id, device_uid, name, " <>
-      "vendor, vendor_camera_id, agent_id, gateway_id, model, region, group or tags.<key>."
+      "vendor, vendor_camera_id, sensor_kind, agent_id, gateway_id, model, region, " <>
+      "group or tags.<key>."
   end
 end

@@ -161,7 +161,7 @@ The system SHALL require confirmation if any camera stops recording or any strea
 - **THEN** saving SHALL show the new preview and SHALL NOT apply the rule
 
 ### Requirement: Fields Allowed In Rule Queries
-A recording rule's query SHALL target `in:cameras` and filter only on a camera's identity, name, vendor, agent, gateway and device, and on the device's model, region, group and tags.
+A recording rule's query SHALL target `in:cameras` and filter only on a camera's identity, name, vendor, sensor kind, agent, gateway and device, and on the device's model, region, group and tags.
 Any other field or a time filter SHALL be refused with a message that names it, including availability, lifecycle, and the recording and retention fields that rules set.
 
 #### Scenario: Time filter
@@ -171,6 +171,10 @@ Any other field or a time filter SHALL be refused with a message that names it, 
 #### Scenario: Availability
 - **WHEN** an operator saves a rule for `in:cameras availability_status:available`
 - **THEN** it SHALL be refused, because recording would stop when a camera goes offline
+
+#### Scenario: Leaving radars out
+- **WHEN** an operator saves a rule for `in:cameras !sensor_kind:radar`
+- **THEN** it SHALL pick every camera, including one whose plugin reported no kind, and no radar
 
 #### Scenario: Large selection
 - **WHEN** a rule's query picks 8,000 cameras

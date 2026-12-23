@@ -1,13 +1,18 @@
 defmodule ServiceRadar.Camera.CameraRecordingRuleDbTest do
   @moduledoc """
   Recording rules as the database stores them: one name and one position each, a
-  history of every change, and the same checks on an update as on a create.
+  history of every change, the same checks on an update as on a create, and the
+  cameras a query picks.
   """
 
   use ServiceRadar.DataCase, async: true
 
+  import ServiceRadar.Test.CameraLifecycleFixtures, only: [create_device!: 1, unique: 0]
+
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.CameraRecordingRule
+  alias ServiceRadar.Camera.Source
+  alias ServiceRadar.Plugins.SRQLInputResolver
   alias ServiceRadar.TestSupport
 
   require Ash.Query
@@ -78,6 +83,44 @@ defmodule ServiceRadar.Camera.CameraRecordingRuleDbTest do
 
     assert versions |> Enum.map(& &1.version_action_type) |> Enum.sort() ==
              [:create, :destroy, :update]
+  end
+
+  test "a rule can pick only radars, or leave them out and keep sources without a kind" do
+    uid = "sr:camera-kind-#{unique()}"
+    create_device!(uid)
+
+    [radar, camera, unreported] =
+      for kind <- [:radar, :camera, nil], do: source!(uid, kind).id
+
+    for {filter, picked} <- [
+          {"sensor_kind:radar", [radar]},
+          {"!sensor_kind:radar", [camera, unreported]},
+          {"sensor_kind:camera", [camera, unreported]}
+        ] do
+      rule = create!(%{target_query: ~s(in:cameras device_uid:"#{uid}" #{filter})})
+      assert Enum.sort(cameras_of(rule)) == Enum.sort(picked), filter
+    end
+  end
+
+  # Sources are upserted here because only discovery reports a kind.
+  defp source!(device_uid, kind) do
+    Source.upsert_source!(
+      %{
+        device_uid: device_uid,
+        vendor: "synthetic-nvr",
+        vendor_camera_id: "cam-#{unique()}",
+        display_name: "Yard",
+        sensor_kind: kind
+      },
+      actor: @actor
+    )
+  end
+
+  # As the rules read their cameras: every page of the stored query.
+  defp cameras_of(rule) do
+    input = %{name: rule.name, entity: "cameras", query: rule.target_query}
+    assert {:ok, [%{rows: rows}]} = SRQLInputResolver.resolve([input], camera_selection: true)
+    Enum.map(rows, & &1["id"])
   end
 
   defp create!(attrs \\ %{}) do
