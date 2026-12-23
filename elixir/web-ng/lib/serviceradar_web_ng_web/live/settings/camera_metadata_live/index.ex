@@ -43,7 +43,6 @@ defmodule ServiceRadarWebNGWeb.Settings.CameraMetadataLive.Index do
         |> assign(:error_message, nil)
         |> assign(:settings, %{"tenant_id" => "", "publish" => false, "retry_seconds" => 3600})
         |> assign(:integrations, [])
-        |> assign(:recent_events, [])
         |> assign(:unmapped_terminals, [])
         |> assign(:generated_token, nil)
         |> assign(:generated_token_integration, nil)
@@ -345,11 +344,19 @@ defmodule ServiceRadarWebNGWeb.Settings.CameraMetadataLive.Index do
               <h1 class="text-2xl font-semibold tracking-normal">Stream Metadata &amp; POS</h1>
               <p class="max-w-3xl text-sm text-sr-ink/65">
                 Receive Shopify POS or generic webhook events on your deployment&apos;s public
-                endpoint, map register terminals to recorded camera streams, and inspect live
-                event-to-video linking.
+                endpoint and map register terminals to recorded camera streams. Live POS events are
+                searchable in Observability Events.
               </p>
             </div>
             <div class="flex items-center gap-2">
+              <.link
+                navigate={
+                  ~p"/observability/events?#{%{q: "in:events log_provider:vantage_pos time:last_24h sort:time:desc limit:20"}}"
+                }
+                class="sr-ops-button text-xs"
+              >
+                View POS events
+              </.link>
               <.link navigate={~p"/settings/recording"} class="sr-ops-button text-xs">
                 Recording &amp; storage
               </.link>
@@ -855,66 +862,6 @@ defmodule ServiceRadarWebNGWeb.Settings.CameraMetadataLive.Index do
                 </.form>
               </div>
             </section>
-
-            <%!-- 4. Recent Inbound Events & Link Status --%>
-            <section class="rounded-lg border border-sr-line bg-sr-surface p-4 space-y-3">
-              <div class="flex flex-wrap items-center justify-between gap-2">
-                <div>
-                  <h2 class="text-base font-semibold">Recent Inbound Events</h2>
-                  <p class="text-xs text-sr-muted">
-                    Latest verified webhook events and their recorded-video correlation status.
-                  </p>
-                </div>
-                <span class="text-xs text-sr-muted">{length(@recent_events)} shown</span>
-              </div>
-
-              <div
-                :if={@recent_events == []}
-                class="rounded border border-dashed border-sr-line p-4 text-xs text-sr-muted"
-              >
-                No inbound events received yet.
-              </div>
-
-              <div :if={@recent_events != []} class="overflow-x-auto">
-                <table class="w-full text-left text-xs">
-                  <thead class="border-b border-sr-line text-sr-muted">
-                    <tr>
-                      <th class="py-2 pr-3 font-medium">Status</th>
-                      <th class="py-2 pr-3 font-medium">Integration</th>
-                      <th class="py-2 pr-3 font-medium">Terminal</th>
-                      <th class="py-2 pr-3 font-medium">Event Type</th>
-                      <th class="py-2 pr-3 font-medium">Occurred At</th>
-                      <th class="py-2 text-right font-medium">Timeline</th>
-                    </tr>
-                  </thead>
-                  <tbody class="divide-y divide-sr-line/60">
-                    <tr :for={event <- @recent_events}>
-                      <td class="py-2 pr-3">
-                        <span class={status_badge_class(event["status"])}>
-                          {status_label(event["status"], event["reason"])}
-                        </span>
-                      </td>
-                      <td class="py-2 pr-3 font-mono">{event["integration_id"]}</td>
-                      <td class="py-2 pr-3 font-mono">{event["terminal_ref"]}</td>
-                      <td class="py-2 pr-3">{event["event_type"]}</td>
-                      <td class="py-2 pr-3 font-mono text-sr-muted">{event["occurred_at"]}</td>
-                      <td class="py-2 text-right">
-                        <.link
-                          :if={is_binary(event["camera_source_id"])}
-                          navigate={
-                            ~p"/cameras/#{event["camera_source_id"]}/recordings?mode=timeline"
-                          }
-                          class="text-sr-brand hover:underline"
-                        >
-                          View on Timeline
-                        </.link>
-                        <span :if={!is_binary(event["camera_source_id"])} class="text-sr-muted">—</span>
-                      </td>
-                    </tr>
-                  </tbody>
-                </table>
-              </div>
-            </section>
           </div>
         </div>
       </Shell.settings_chrome>
@@ -1043,7 +990,6 @@ defmodule ServiceRadarWebNGWeb.Settings.CameraMetadataLive.Index do
   defp apply_remote_state(socket, state) do
     settings = Map.get(state, "settings") || %{}
     integrations = List.wrap(Map.get(state, "integrations"))
-    recent_events = List.wrap(Map.get(state, "recent_events"))
     unmapped = List.wrap(Map.get(state, "unmapped_terminals"))
 
     mapping_params = socket.assigns.mapping_form.params
@@ -1060,7 +1006,6 @@ defmodule ServiceRadarWebNGWeb.Settings.CameraMetadataLive.Index do
     |> assign(:settings, settings)
     |> assign(:settings_form, build_settings_form(settings))
     |> assign(:integrations, integrations)
-    |> assign(:recent_events, recent_events)
     |> assign(:unmapped_terminals, unmapped)
     |> assign(:mapping_form, to_form(mapping_params, as: :mapping))
   end
@@ -1138,20 +1083,6 @@ defmodule ServiceRadarWebNGWeb.Settings.CameraMetadataLive.Index do
 
   defp format_uncertainty(us) when is_integer(us), do: "#{us} us"
   defp format_uncertainty(_), do: "—"
-
-  defp status_label("linked", _reason), do: "Linked"
-  defp status_label("pending", _reason), do: "Pending"
-  defp status_label("unlinked", reason) when is_binary(reason) and reason != "", do: "Unlinked (#{reason})"
-  defp status_label("unlinked", _reason), do: "Unlinked"
-  defp status_label(other, _reason), do: to_string(other)
-
-  defp status_badge_class("linked"),
-    do: "inline-flex rounded-full bg-emerald-500/15 px-2 py-0.5 font-medium text-emerald-400"
-
-  defp status_badge_class("pending"),
-    do: "inline-flex rounded-full bg-amber-500/15 px-2 py-0.5 font-medium text-amber-300"
-
-  defp status_badge_class(_), do: "inline-flex rounded-full bg-rose-500/15 px-2 py-0.5 font-medium text-rose-400"
 
   defp parse_checkbox(val) when val in [true, "true", "on", "1", 1], do: true
   defp parse_checkbox(_), do: false

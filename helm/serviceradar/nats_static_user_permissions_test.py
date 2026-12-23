@@ -485,6 +485,8 @@ class VantagePermissionsTest(unittest.TestCase):
             TEXT_EMBED_REQUEST,
             LIVE_JOBS,
             BACKFILL_JOBS,
+            "events.vantage.pos.sale",
+            "events.vantage.pos.refund",
             "$JS.API.STREAM.INFO.CAMERA_MEDIA_RESULTS",
             "$JS.ACK.CAMERA_MEDIA_RESULTS.vantage_projector.1.1.1.1700000000000000000.0",
         )

@@ -560,6 +560,7 @@ _INBOX.media-worker
       - "media.rpc.visual_text_embed.v1.>"
       - "media.jobs.visual_index.>"
       - "vantage.events.stream_metadata.v1"
+      - "events.vantage.>"
       - "$JS.API.>"
       - "$JS.ACK.>"
     deny: ["$SYS.>", "logs.normalized.>"]
