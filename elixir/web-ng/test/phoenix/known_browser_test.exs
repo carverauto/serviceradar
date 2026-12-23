@@ -114,14 +114,20 @@ defmodule ServiceRadarWebNGWeb.KnownBrowserTest do
 
       # Without the database nothing gets past the lockout check.
       refute pipeline(known("alice@example.com")).halted
-      assert RateLimiter.remaining(:auth_password_address, "192.0.2.10") == 94
+      # Only the 5 strangers count for the address.
+      assert RateLimiter.remaining(:auth_password_address, "192.0.2.10") == address_limit() - 5
     end
 
-    test "is stopped by the ceiling of its address and then uses up nothing" do
-      for _ <- 1..100, do: RateLimiter.record(:auth_password_address, "192.0.2.10")
+    test "passes a full limit of its address and is told about its own" do
+      for _ <- 1..address_limit(), do: RateLimiter.record(:auth_password_address, "192.0.2.10")
 
-      assert pipeline(known("alice@example.com")).halted
-      assert RateLimiter.remaining(:auth_known_browser, "browser-1") == 10
+      assert pipeline(request("alice@example.com")).halted
+
+      conn = pipeline(known("alice@example.com"))
+      refute conn.halted
+      {limit, _window} = RateLimiter.resolve_bucket(:auth_known_browser)
+      assert get_resp_header(conn, "x-ratelimit-limit") == ["#{limit}"]
+      assert get_resp_header(conn, "x-ratelimit-remaining") == ["#{limit - 1}"]
     end
 
     test "keeps its place only for a wrong password" do
@@ -183,6 +189,8 @@ defmodule ServiceRadarWebNGWeb.KnownBrowserTest do
   end
 
   defp pipeline(conn), do: Router.rate_limit_auth_local(conn, [])
+
+  defp address_limit, do: elem(RateLimiter.resolve_bucket(:auth_password_address), 0)
 
   defp decoded({:ok, text}), do: [text]
   defp decoded(:error), do: []

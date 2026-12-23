@@ -49,8 +49,8 @@ defmodule ServiceRadarWebNGWeb.SignInLimitsTest do
       refute password_form("alice@example.com", @elsewhere).halted
     end
 
-    test "one address gets 100 failures a minute over all accounts" do
-      for n <- 1..100, do: refute(password_form("user#{n}@example.com").halted)
+    test "one address gets 30 failures a minute over all accounts" do
+      for n <- 1..30, do: refute(password_form("user#{n}@example.com").halted)
 
       assert denied_password_form("alice@example.com").status == 303
       refute password_form("alice@example.com", @elsewhere).halted
@@ -65,7 +65,7 @@ defmodule ServiceRadarWebNGWeb.SignInLimitsTest do
       for _ <- 1..5, do: refute(password_form("alice@example.com").halted)
       assert denied_password_form("alice@example.com").status == 303
       # 4 failures before the success, 1 of a colleague, 5 after it.
-      assert RateLimiter.remaining(:auth_password_address, "192.0.2.10") == 90
+      assert RateLimiter.remaining(:auth_password_address, "192.0.2.10") == address_limit() - 10
     end
 
     test "the OAuth password grant and the forms share one count" do
@@ -88,12 +88,12 @@ defmodule ServiceRadarWebNGWeb.SignInLimitsTest do
 
     test "an attempt that nobody could judge uses up nothing" do
       conn = password_form("alice@example.com")
-      assert RateLimiter.remaining(:auth_password_address, "192.0.2.10") == 99
+      assert RateLimiter.remaining(:auth_password_address, "192.0.2.10") == address_limit() - 1
 
       # This test runs without the database.
       assert_raise Ash.Error.Unknown, fn -> PasswordLogin.verify(conn, "alice@example.com", "right", "password") end
 
-      assert RateLimiter.remaining(:auth_password_address, "192.0.2.10") == 100
+      assert RateLimiter.remaining(:auth_password_address, "192.0.2.10") == address_limit()
       for _ <- 1..5, do: refute(password_form("alice@example.com").halted)
     end
 
@@ -112,7 +112,7 @@ defmodule ServiceRadarWebNGWeb.SignInLimitsTest do
         assert conn.resp_body =~ "invalid_request"
       end
 
-      assert RateLimiter.remaining(:auth_password_address, "192.0.2.10") == 100
+      assert RateLimiter.remaining(:auth_password_address, "192.0.2.10") == address_limit()
     end
 
     test "an IPv6 network counts as one address" do
@@ -126,7 +126,7 @@ defmodule ServiceRadarWebNGWeb.SignInLimitsTest do
       for params <- [%{}, %{"user" => "x"}, %{"user" => %{"email" => ["x"]}}],
           do: refute(pipeline(:rate_limit_auth_local, request("/", params, @office)).halted)
 
-      assert RateLimiter.remaining(:auth_password_address, "192.0.2.10") == 97
+      assert RateLimiter.remaining(:auth_password_address, "192.0.2.10") == address_limit() - 3
     end
   end
 
@@ -159,7 +159,7 @@ defmodule ServiceRadarWebNGWeb.SignInLimitsTest do
   test "/auth/local shows its waiting message only when the address is over its ceiling" do
     refute local_page().rate_limited
 
-    for _ <- 1..99, do: RateLimiter.record(:auth_password_address, "192.0.2.10")
+    for _ <- 2..address_limit(), do: RateLimiter.record(:auth_password_address, "192.0.2.10")
     refute local_page().rate_limited
 
     RateLimiter.record(:auth_password_address, "192.0.2.10")
@@ -168,16 +168,27 @@ defmodule ServiceRadarWebNGWeb.SignInLimitsTest do
     refute local_page(@elsewhere).rate_limited
   end
 
+  test "/auth/local keeps its form for any browser with the cookie, and shows nothing about the cookie" do
+    for _ <- 1..address_limit(), do: RateLimiter.record(:auth_password_address, "192.0.2.10")
+
+    # Nobody can read this one, so the page cannot have looked inside.
+    refute local_page(@office, "damaged").rate_limited
+    # The cookie opens the page only. The form itself still needs a known browser.
+    assert denied_password_form("alice@example.com").status == 303
+  end
+
   test "/auth/local opens for a page that another release rendered without the address" do
     assert {:ok, _socket} = LocalSignIn.mount(%{}, %{}, %Socket{})
   end
 
   # Mounts the page with the session its route gives it.
-  defp local_page(address \\ @office) do
+  defp local_page(address \\ @office, cookie \\ nil) do
     %{phoenix_live_view: {LocalSignIn, _action, _opts, %{extra: %{session: {module, function, args}}}}} =
       Phoenix.Router.route_info(Router, "GET", "/auth/local", "host01.example.com")
 
-    session = apply(module, function, [request("/auth/local", %{}, address) | args])
+    conn = request("/auth/local", %{}, address)
+    conn = if cookie, do: put_req_header(conn, "cookie", "_serviceradar_web_ng_known_browser=#{cookie}"), else: conn
+    session = apply(module, function, [conn | args])
     {:ok, socket} = LocalSignIn.mount(%{}, session, %Socket{})
     socket.assigns
   end
@@ -203,6 +214,8 @@ defmodule ServiceRadarWebNGWeb.SignInLimitsTest do
     |> Plug.Test.init_test_session(%{})
     |> Phoenix.Controller.fetch_flash([])
   end
+
+  defp address_limit, do: elem(RateLimiter.resolve_bucket(:auth_password_address), 0)
 
   defp pipeline(name, conn), do: apply(Router, name, [conn, []])
 end

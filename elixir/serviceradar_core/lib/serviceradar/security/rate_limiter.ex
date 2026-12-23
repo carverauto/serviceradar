@@ -50,8 +50,8 @@ defmodule ServiceRadar.Security.RateLimiter do
   @built_in_buckets %{
     # Failed passwords, per account and address. All password sign-ins share it.
     auth_password_account: [limit: 5, window_seconds: 60],
-    # Failed passwords, per address over all accounts.
-    auth_password_address: [limit: 100, window_seconds: 60],
+    # Failed passwords, per address over all accounts, without those of known browsers.
+    auth_password_address: [limit: 30, window_seconds: 60],
     # Failed passwords of a browser that knows the account, per browser and account.
     auth_known_browser: [limit: 10, window_seconds: 3_600],
     # Failed sign-ins that lock an account, over all addresses. Read by `Lockouts`.

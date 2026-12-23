@@ -21,14 +21,12 @@ defmodule ServiceRadarWebNGWeb.SignInLimits do
   @doc """
   The limits of a password sign-in form.
 
-  A known browser holds a place of its own instead of one for account and
-  address, so nobody else at its address can use that one up.
+  A known browser already holds one of its own places (see `KnownBrowser`) and
+  counts nowhere else, so nobody else at its address can stop it.
   """
   @spec password_form(Plug.Conn.t()) :: limits()
   def password_form(conn) do
-    if KnownBrowser.known?(conn),
-      do: [auth_password_address: address(conn)],
-      else: password(conn, form_account(conn))
+    if KnownBrowser.known?(conn), do: [], else: password(conn, form_account(conn))
   end
 
   @doc "The limits of a password sign-in as `account`, whether or not it exists."
@@ -102,9 +100,12 @@ defmodule ServiceRadarWebNGWeb.SignInLimits do
   @spec bad_oauth_request(Plug.Conn.t()) :: limits()
   def bad_oauth_request(conn), do: [oauth_bad_request: address(conn)]
 
-  @doc "The LiveView session of the sign-in pages: the socket does not carry the client address."
+  @doc """
+  The LiveView session of the sign-in pages: the socket carries neither the client
+  address nor the cookie of a known browser.
+  """
   @spec live_session(Plug.Conn.t()) :: map()
-  def live_session(conn), do: %{"client_ip" => ClientIP.get(conn)}
+  def live_session(conn), do: %{"client_ip" => ClientIP.get(conn), "may_be_known" => KnownBrowser.cookie?(conn)}
 
   @doc "The key a client address counts under."
   @spec address_key(String.t()) :: String.t()

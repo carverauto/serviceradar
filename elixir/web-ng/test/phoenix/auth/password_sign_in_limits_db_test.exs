@@ -84,7 +84,8 @@ defmodule ServiceRadarWebNGWeb.Auth.PasswordSignInLimitsDbTest do
     end
 
     assert json_response(grant(email, @password), 200)["access_token"]
-    assert RateLimiter.remaining(:auth_password_address, @address) == 96
+    {limit, _window} = RateLimiter.resolve_bucket(:auth_password_address)
+    assert RateLimiter.remaining(:auth_password_address, @address) == limit - 4
 
     for _ <- 1..5, do: assert(json_response(grant(email, "wrong"), 401)["error"] == "invalid_grant")
     assert json_response(grant(email, "wrong"), 429)["error"] == "slow_down"

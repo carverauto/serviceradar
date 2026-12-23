@@ -140,6 +140,7 @@ defmodule ServiceRadar.Security.RateLimiterTest do
       end)
 
       assert {5, 60} = RateLimiter.resolve_bucket(:auth_password_account)
+      assert {30, 60} = RateLimiter.resolve_bucket(:auth_password_address)
       assert {5, 300} = RateLimiter.resolve_bucket(:auth_password_reset)
       assert {60, 60} = RateLimiter.resolve_bucket(:totally_unknown_bucket)
     end

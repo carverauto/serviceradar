@@ -128,7 +128,10 @@ defmodule ServiceRadarWebNGWeb.AuthLive.LocalSignIn do
     client_ip = Map.get(session, "client_ip", "unknown")
     Logger.info("Local admin login page accessed from IP: #{client_ip}")
 
-    {rate_limited, retry_after} = check_rate_limit(client_ip)
+    # The limit of the address does not stop a known browser. Only its request can
+    # show whether it is one, so any browser with the cookie gets the form.
+    {rate_limited, retry_after} =
+      if Map.get(session, "may_be_known", false), do: {false, 0}, else: check_rate_limit(client_ip)
 
     form = to_form(%{"email" => "", "password" => ""}, as: :user)
 

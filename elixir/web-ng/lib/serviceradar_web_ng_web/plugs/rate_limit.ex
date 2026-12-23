@@ -18,9 +18,10 @@ defmodule ServiceRadarWebNGWeb.Plugs.RateLimit do
       `:limits` is given.
     * `:limits` — 1-arity function of the conn returning `[{bucket, key}]`. The
       request takes one place in each or is denied. The controller returns
-      places with `give_back/2`, so that a limit counts failures only. The
-      informational headers describe the first limit. `:bucket`, `:subject`,
-      `:limit` and `:window_seconds` do not apply.
+      places with `give_back/2`, so that a limit counts failures only. The list
+      may be empty for a request that an earlier plug gave a place with `hold/2`.
+      The informational headers describe the first limit, or that place.
+      `:bucket`, `:subject`, `:limit` and `:window_seconds` do not apply.
     * `:subject` — `:ip` (default), `:ip_and_actor` to key the limit on
       `{ip, current_actor_id || :anonymous}` for password-spray defense, or
       `:oauth_client` to key the limit per authenticated OAuth client.
@@ -103,15 +104,14 @@ defmodule ServiceRadarWebNGWeb.Plugs.RateLimit do
 
   @impl true
   def call(conn, %{limits: limits} = config) when is_function(limits, 1) do
-    [first | _] = limits = limits.(conn)
-
-    case RateLimiter.take(limits) do
+    case RateLimiter.take(limits.(conn)) do
       {:ok, places} ->
-        conn |> hold(places) |> put_limit_headers(first, elem(RateLimiter.resolve_bucket(elem(first, 0)), 1))
+        conn = hold(conn, places)
+        [{bucket, key, _at} | _] = held(conn)
+        {_limit, window} = RateLimiter.resolve_bucket(bucket)
+        put_limit_headers(conn, {bucket, key}, window)
 
       {:error, limit, retry_after} ->
-        # A refused request uses up nothing, not even a place it took before.
-        conn |> held() |> RateLimiter.give_back()
         emit_denied(conn, limit, retry_after)
 
         conn

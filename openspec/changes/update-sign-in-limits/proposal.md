@@ -20,8 +20,9 @@ administrator.
 ## What Changes
 
 - Passwords: at most 5 failures a minute for one account from one address and
-  100 for one address over all accounts, shared by both web forms and the OAuth
-  password grant. A success uses up nothing.
+  30 for one address over all accounts, shared by both web forms and the OAuth
+  password grant. A success uses up nothing. A known browser (below) counts for
+  neither.
 - Single sign-on callbacks: 5 a minute for one login attempt, and 100 a minute
   for one address that sign nobody in.
 - `/oauth/authorize`: 60 a minute per user and address, 600 per address when not
@@ -35,11 +36,16 @@ administrator.
   account, and with several open lockouts. Failures count for it at once, not
   only when their events are stored.
 - A browser that signed in to an account with its password on a web form is known
-  for 90 days, by an encrypted cookie (the device cookies OWASP describes). A
-  lockout does not stop it, and it has its own limit of 10 wrong passwords an
-  hour. These do not count towards the lockout. Setting a password ends all
+  for 90 days, by an encrypted cookie (the device cookies OWASP describes).
+  Neither a lockout nor a full limit of its address stops it. It has its own limit
+  of 10 wrong passwords an hour, and these count towards nothing else. With none
+  left it is a stranger until the hour is over. Setting a password ends all
   earlier cookies of the account. A browser that deletes the cookie is a stranger
   again and gains nothing.
+- While the limit of an address is full, a new browser and the OAuth password
+  grant are refused there, also with the right password. Behind a proxy that hides
+  client addresses this is everybody but known browsers, so such a deployment must
+  let web-ng read the real address.
 - After an administrator unlocks an account, only later failures count.
 - An account without a password costs a sign-in the same work as any other, and
   a long password costs no more than a short one. Sign-in and `/oauth` bodies are

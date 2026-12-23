@@ -54,6 +54,32 @@ defmodule ServiceRadarWebNGWeb.Auth.KnownBrowserSignInDbTest do
     assert locked?(sign_in("/auth/sign-in", email, @password, cookie))
   end
 
+  test "a full limit of the address stops strangers, not a known browser with a place left", %{email: email} do
+    cookie = known_browser("/auth/sign-in", email)
+    {limit, _window} = RateLimiter.resolve_bucket(:auth_password_address)
+    for _ <- 1..limit, do: RateLimiter.record(:auth_password_address, "192.0.2.10")
+
+    for form <- @forms do
+      assert signed_in?(sign_in(form, email, @password, cookie))
+      for stranger <- [nil, "damaged"], do: assert(refused?(sign_in(form, email, @password, stranger)))
+    end
+
+    for _ <- 1..10, do: assert(wrong?(sign_in("/auth/sign-in", email, "wrong", cookie)))
+    assert refused?(sign_in("/auth/sign-in", email, @password, cookie))
+  end
+
+  test "wrong passwords of a known browser use none of the places others share", %{email: email} do
+    cookie = known_browser("/auth/sign-in", email)
+    for _ <- 1..10, do: assert(wrong?(sign_in("/auth/sign-in", email, "wrong", cookie)))
+
+    account = {"192.0.2.10", Lockouts.account_digest(email)}
+
+    for {bucket, key} <- [auth_password_address: "192.0.2.10", auth_password_account: account] do
+      {limit, _window} = RateLimiter.resolve_bucket(bucket)
+      assert RateLimiter.remaining(bucket, key) == limit
+    end
+  end
+
   test "wrong passwords of a known browser are recorded but do not lock the account", %{email: email} do
     cookie = known_browser("/auth/sign-in", email)
     for _ <- 1..10, do: sign_in("/auth/sign-in", email, "wrong", cookie)
@@ -138,6 +164,7 @@ defmodule ServiceRadarWebNGWeb.Auth.KnownBrowserSignInDbTest do
 
   defp signed_in?(conn), do: is_binary(get_session(conn, "user_token"))
   defp locked?(conn), do: not signed_in?(conn) and error(conn) =~ "locked"
+  defp refused?(conn), do: not signed_in?(conn) and error(conn) =~ "Too many login attempts"
   defp wrong?(conn), do: not signed_in?(conn) and error(conn) == "Invalid email or password."
 
   defp error(conn), do: Phoenix.Flash.get(conn.assigns.flash, :error)

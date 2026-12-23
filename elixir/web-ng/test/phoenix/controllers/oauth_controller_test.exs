@@ -25,7 +25,8 @@ defmodule ServiceRadarWebNGWeb.OAuthControllerTest do
   end
 
   test "password grant is rate limited", %{conn: conn} do
-    Enum.each(1..100, fn _ -> RateLimiter.record(@password_action, @ip) end)
+    {limit, _window} = RateLimiter.resolve_bucket(@password_action)
+    Enum.each(1..limit, fn _ -> RateLimiter.record(@password_action, @ip) end)
 
     conn =
       conn

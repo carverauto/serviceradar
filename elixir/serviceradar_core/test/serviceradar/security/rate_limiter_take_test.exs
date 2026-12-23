@@ -37,7 +37,8 @@ defmodule ServiceRadar.Security.RateLimiterTakeTest do
              RateLimiter.take(auth_password_account: "a", auth_password_address: "ip")
 
     assert retry_after in 1..60
-    assert RateLimiter.remaining(:auth_password_address, "ip") == 95
+    {limit, _window} = RateLimiter.resolve_bucket(:auth_password_address)
+    assert RateLimiter.remaining(:auth_password_address, "ip") == limit - 5
   end
 
   test "a place given back is free again and the others stay taken" do

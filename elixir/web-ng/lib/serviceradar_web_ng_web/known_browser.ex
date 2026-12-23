@@ -6,8 +6,8 @@ defmodule ServiceRadarWebNGWeb.KnownBrowser do
   `remember/2` gives such a browser an encrypted cookie. As a plug, before the
   limits of the web sign-in forms, this module takes one of the browser's own
   places for wrong passwords (`:auth_known_browser`). A request that holds one
-  passes the account's lockout and the limit for account and address, and its
-  wrong password does not count towards the lockout.
+  passes the account's lockout, the limit for account and address and the limit
+  its whole address shares. Its wrong password counts for none of them.
 
   A browser without a cookie, with one that is damaged, too old, for another
   account or from before the last password change, or with no place left is
@@ -60,6 +60,15 @@ defmodule ServiceRadarWebNGWeb.KnownBrowser do
   @doc "Whether this request comes from a known browser of its account that has a place left."
   @spec known?(Plug.Conn.t()) :: boolean()
   def known?(conn), do: RateLimit.holds?(conn, @bucket)
+
+  @doc """
+  Whether the request carries a cookie of this name, readable or not.
+
+  `/auth/local` asks this before anybody names an account. It must not look
+  inside: its page would then show whether the cookie still holds.
+  """
+  @spec cookie?(Plug.Conn.t()) :: boolean()
+  def cookie?(conn), do: is_map_key(fetch_cookies(conn).cookies, @cookie)
 
   @doc "Returns the place of a request whose password was right or was not judged."
   @spec give_back(Plug.Conn.t()) :: :ok

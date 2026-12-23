@@ -51,7 +51,8 @@ Land + observe in this order. Each step is independently revertible.
    side-effect on the device row; that's a protocol requirement,
    not a shim holdover. The `local_sign_in` LiveView's pre-render
    display calls `ServiceRadar.Security.RateLimiter.check/3`
-   directly, for the ceiling of its address.
+   directly, for the limit of its address, unless the browser sends the
+   known-browser cookie (section 4).
 8. **Flip CSP to enforce.** `config :serviceradar_web_ng,
    ServiceRadarWebNGWeb.Plugs.SecurityHeaders, csp_mode: :enforce`
    once report-only has been clean for ≥ 7 days. Keep the report URI
@@ -89,9 +90,10 @@ config :serviceradar_core, ServiceRadar.Security.RateLimiter,
 
 Sign-in buckets count failures, not people, so an office behind one address
 needs no higher number. `auth_password_address` and `auth_oidc_failure` are the
-two that a whole address shares. A request takes its place before the password
-or the identity provider is checked and gets it back on success, so more than
-100 sign-ins in flight at one moment from one address can still be refused. A
+two that a whole address shares: 30 wrong passwords and 100 failed callbacks a
+minute. A request takes its place before the password or the identity provider is
+checked and gets it back on success, so more than 30 password sign-ins, or 100
+callbacks, in flight at one moment from one address can still be refused. A
 limit is exact on one web-ng node: a burst spread over several nodes can fill it
 once on each before they learn of each other. `auth_account_lockout` holds the
 number of failures, and the time they count for, that lock an account. The
@@ -113,12 +115,23 @@ which makes every browser unknown. A new browser, a private window, deleted
 cookies and the OAuth password grant are not covered. Keep a second administrator
 account, and restrict `/auth/local` at the network.
 
-A known browser still shares the limit of its address: while somebody at the same
-address sends 100 wrong passwords a minute (`auth_password_address`), it is
-refused too. Behind an ingress or gateway that hides client addresses, web-ng
-sees one address for everybody, so anybody on the internet can do this. Set
+The limit of 30 wrong passwords a minute that a whole address shares
+(`auth_password_address`) does not stop a known browser either, and its wrong
+passwords do not count there. While that limit is full, every other password
+sign-in from the address is refused, also with the right password: browsers that
+are new or have used up their 10 wrong passwords, and the OAuth password grant,
+which knows no browsers. Single sign-on has a limit of its own and still works.
+
+Behind an ingress or gateway that hides client addresses, web-ng sees one address
+for everybody. Anybody on the internet can then keep that limit full, and only
+known browsers can sign in with a password. Set
 `webNg.clientIp.trustXForwardedFor: true` and list the proxy in
 `webNg.clientIp.trustedProxyCidrs`.
+
+While the limit is full, `/auth/local` shows a waiting message in place of the
+form. A browser that sends the cookie described below always gets the form. The
+page does not look inside the cookie, so it shows nobody whether an account
+exists or whether the cookie still holds.
 
 The browser is recognised by the cookie `_serviceradar_web_ng_known_browser`. It
 is encrypted with `SECRET_KEY_BASE`, `HttpOnly`, `SameSite=Lax`, limited to
