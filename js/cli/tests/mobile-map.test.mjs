@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import {initialVariables} from "../harness/mobile-data.js"
+import {initialVariables, sampleRows} from "../harness/mobile-data.js"
 import {colourOf, mapLayers, pointRadius, prepareMap, sheetFor, startView} from "../harness/mobile-map.js"
 import {panelContent} from "../harness/mobile-panels.js"
 
@@ -150,4 +150,26 @@ test("panels show the bound field, aggregated as in the web editor", () => {
   assert.deepEqual(list.items[1], {label: "SITE02", text: "down"})
   const table = panelContent({visual_type: "table", display_config: {table_columns: [{field: "name", label: "Site"}]}}, SITES)
   assert.deepEqual([table.columns, table.rows[0]], [["Site"], ["SITE01"]])
+})
+
+test("a map without points starts at its own view, and a tiny map still has a zoom", () => {
+  const view = {longitude: 1, latitude: 2, zoom: 3}
+  assert.deepEqual(startView({view}, prepare({where: {name: "none"}}), {width: 340, height: 340}), view)
+  for (const size of [{width: 0, height: 0}, {width: 60, height: 300}]) {
+    assert.ok(Number.isFinite(startView({}, prepare({}), size).zoom), JSON.stringify(size))
+  }
+})
+
+test("a panel without a bound field aggregates the field it shows, and a line without numbers has no data", () => {
+  const rows = [{name: "SITE01", aps: 3}, {name: "SITE02", aps: 7}]
+  assert.equal(panelContent({visual_type: "stat", data_binding: {aggregate: "avg"}}, rows).text, "5")
+  assert.equal(panelContent({visual_type: "stat", data_binding: {aggregate: "max"}}, rows).text, "7")
+  assert.equal(panelContent({visual_type: "line"}, [{name: "SITE01", aps: null}]).kind, "empty")
+})
+
+test("an empty cell matches no filter value, and a sample row that is not an object is skipped", () => {
+  const frames = [{id: "sites", results: [...SITES, null, "SITE05"]}]
+  const filtered = (where) => sampleRows({frame: "sites", where}, {frames, variables: {}, manifest: {}}).rows
+  assert.deepEqual(filtered({uid: "null"}), [])
+  assert.deepEqual(filtered({region: "west"}).map((row) => row.name), ["SITE03", "SITE04"])
 })

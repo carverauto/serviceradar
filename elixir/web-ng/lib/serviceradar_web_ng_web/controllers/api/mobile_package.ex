@@ -96,13 +96,15 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePackage do
 
   def panel_result(scope, opened, %{panel: panel}, requested, time) do
     time = time || default_time(opened, panel.srql_query)
-    RuntimeData.preview_panel_query(scope, panel, values(opened, requested), opened.variables, time: time)
+    RuntimeData.preview_panel_query(scope, panel, query_values(opened, requested), opened.variables, time: time)
   end
 
   @spec trend(term(), t(), panel(), map()) :: term()
   def trend(scope, opened, %{panel: panel}, requested) do
-    RuntimeData.preview_trend_query(scope, panel, values(opened, requested), opened.variables)
+    RuntimeData.preview_trend_query(scope, panel, query_values(opened, requested), opened.variables)
   end
+
+  defp query_values(opened, requested), do: DashboardVariables.values(opened.variables, requested)
 
   @doc "The Arrow file of a map layer; see `LayerData.encode/2`."
   @spec layer_data(term(), t(), map(), map(), String.t() | nil) :: {:ok, map()} | {:error, FrameRows.error()}

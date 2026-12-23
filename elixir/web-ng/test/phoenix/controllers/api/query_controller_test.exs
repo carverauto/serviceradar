@@ -54,7 +54,9 @@ defmodule ServiceRadarWebNGWeb.Api.QueryControllerTest do
           # What the add-on and plugin fleets, which are not SQL, answer.
           %Ash.Error.Invalid{errors: [%{message: "host01"}]},
           {:timeout, "host01"},
-          :connect_failed
+          %ServiceRadar.Dgraph.TransientError{operation: :query, kind: :transient, reason: "host01 has no leader"},
+          :connect_failed,
+          :provider_unavailable
         ] do
       {conn, log} = with_log(fn -> answer(reason) end)
 

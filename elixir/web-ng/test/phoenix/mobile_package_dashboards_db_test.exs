@@ -39,7 +39,7 @@ defmodule ServiceRadarWebNGWeb.MobilePackageDashboardsDbTest do
     assert %{"error" => nil, "data" => %{"kind" => "map", "layers" => [%{"id" => "sites"} = layer, _, _]}} = answer
     refute Map.has_key?(layer, "frame") or Map.has_key?(layer, "where")
 
-    layer = &post_json(ctx.phone, "#{path}/panels/#{map}/layers/#{&1}/data", &2)
+    layer = &post_arrow(ctx.phone, "#{path}/panels/#{map}/layers/#{&1}/data", &2)
 
     # The instance's settings hold the region.
     sites = layer.("sites", %{})
@@ -266,6 +266,14 @@ defmodule ServiceRadarWebNGWeb.MobilePackageDashboardsDbTest do
   defp post_json(token, path, body) do
     token
     |> signed_in()
+    |> put_req_header("content-type", "application/json")
+    |> post(path, Jason.encode!(body))
+  end
+
+  defp post_arrow(token, path, body) do
+    token
+    |> signed_in()
+    |> put_req_header("accept", "application/vnd.apache.arrow.file")
     |> put_req_header("content-type", "application/json")
     |> post(path, Jason.encode!(body))
   end

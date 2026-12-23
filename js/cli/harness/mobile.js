@@ -95,12 +95,13 @@ function variableInputs() {
       chosen[name] = event.target.value
       draw()
     }
-    const options = variableOptions(variable)
-    const input = options.length > 0
-      ? element("select", {}, element("option", {value: ""}, "All"),
-        ...options.map((option) => element("option", {value: String(option)}, String(option))))
+    const value = context().variables[name]
+    const listed = variableOptions(variable).map(String)
+    const input = listed.length > 0
+      ? element("select", {}, ...[...new Set(["", value, ...listed])]
+        .map((option) => element("option", {value: option}, option || "All")))
       : element("input", {type: "text"})
-    input.value = context().variables[name]
+    input.value = value
     input.addEventListener("change", change)
     return element("label", {class: "variable"}, String(variable?.label ?? name), input)
   })
@@ -120,11 +121,14 @@ function showProblems(messages) {
 
 /** Draws a view after the checks `dashboard validate` makes; a view that fails them is not drawn. */
 async function setView(next) {
-  if (next === null) return showProblems(["dashboard.config has no mobile view. Add one as `mobile`."])
-  const response = await fetch("/@harness/mobile-check", {method: "POST", body: JSON.stringify(next)})
-  const {failures} = await response.json()
+  let failures = ["dashboard.config has no mobile view. Add one as `mobile`, or give its module a default export."]
+  if (next !== null && next !== undefined) {
+    const response = await fetch("/@harness/mobile-check", {method: "POST", body: JSON.stringify(next)})
+    failures = (await response.json()).failures
+  }
   showProblems(failures)
   view = failures.length === 0 ? next : null
+  if (view) chosen = Object.fromEntries(Object.entries(chosen).filter(([name]) => Object.hasOwn(view.variables || {}, name)))
   draw()
 }
 

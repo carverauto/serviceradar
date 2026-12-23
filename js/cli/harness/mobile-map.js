@@ -220,7 +220,7 @@ function joinPoints(items, level, {radius_pixels: cell = 50, aggregate_fields: f
 export function startView(panel, prepared, {width, height}) {
   if (panel.fit === false) return panel.view ?? WORLD_VIEW
   const points = prepared.flatMap(({items}) => items.flatMap((item) => [item.position, item.target].filter(Boolean)))
-  if (points.length === 0) return WORLD_VIEW
+  if (points.length === 0) return panel.view ?? WORLD_VIEW
 
   const box = [Infinity, Infinity, -Infinity, -Infinity]
   for (const point of points) {
@@ -231,8 +231,8 @@ export function startView(panel, prepared, {width, height}) {
     box[3] = Math.max(box[3], y)
   }
   const zoom = Math.log2(Math.min(
-    (width - 2 * FIT_PADDING) / (box[2] - box[0]),
-    (height - 2 * FIT_PADDING) / (box[3] - box[1]),
+    Math.max(width - 2 * FIT_PADDING, 1) / (box[2] - box[0]),
+    Math.max(height - 2 * FIT_PADDING, 1) / (box[3] - box[1]),
   ))
   const [longitude, latitude] = fromWorld([(box[0] + box[2]) / 2, (box[1] + box[3]) / 2])
   return {longitude, latitude, zoom: Math.min(Math.max(zoom, 0), MAX_FIT_ZOOM)}

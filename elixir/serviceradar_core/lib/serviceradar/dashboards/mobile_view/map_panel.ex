@@ -66,6 +66,7 @@ defmodule ServiceRadar.Dashboards.MobileView.MapPanel do
       where(layer, path, context) ++
       number(layer, "min_zoom", path, @zoom) ++
       number(layer, "max_zoom", path, @zoom) ++
+      zoom_order(Map.get(layer, "min_zoom", 0), Map.get(layer, "max_zoom", 22), path) ++
       sheet(layer, path, frame) ++
       shape(layer, path, frame)
   end
@@ -125,7 +126,8 @@ defmodule ServiceRadar.Dashboards.MobileView.MapPanel do
 
   defp position(layer, key, path, frame) do
     case layer[key] do
-      [longitude, latitude] when is_binary(longitude) and is_binary(latitude) ->
+      [longitude, latitude]
+      when is_binary(longitude) and is_binary(latitude) and longitude != "" and latitude != "" ->
         known_fields([longitude, latitude], "#{path}.#{key}", frame)
 
       _ ->
@@ -137,7 +139,7 @@ defmodule ServiceRadar.Dashboards.MobileView.MapPanel do
     field(layer, "radius_field", path, frame) ++
       number(layer, "radius_min", path, @radius) ++
       number(layer, "radius_max", path, @radius) ++
-      number(layer, "radius_scale", path) ++
+      radius_scale(layer, path) ++
       boolean(layer, "radius_sqrt", path) ++
       radius_order(Map.get(layer, "radius_min", 5), Map.get(layer, "radius_max", 24), path)
   end
@@ -148,6 +150,16 @@ defmodule ServiceRadar.Dashboards.MobileView.MapPanel do
     do: ["#{path}.radius_min #{min} is above radius_max #{max}"]
 
   defp radius_order(_min, _max, _path), do: []
+
+  defp radius_scale(%{"radius_scale" => scale}, path) when is_number(scale) and scale < 0,
+    do: ["#{path}.radius_scale must be 0 or more"]
+
+  defp radius_scale(layer, path), do: number(layer, "radius_scale", path)
+
+  defp zoom_order(min, max, path) when is_number(min) and is_number(max) and min > max,
+    do: ["#{path}.min_zoom #{min} is above max_zoom #{max}"]
+
+  defp zoom_order(_min, _max, _path), do: []
 
   defp cluster(%{"cluster" => cluster}, path, frame) when is_map(cluster) do
     path = "#{path}.cluster"

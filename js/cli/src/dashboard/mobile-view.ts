@@ -14,11 +14,7 @@ import {errorMessage} from "../utils.js"
 const ROOT = "mobile_view"
 const MAX_LAYER_ROWS = 20000
 const DEFAULT_RADIUS = {min: 5, max: 24}
-// The words the SRQL parser reads as part of the query itself, as the server lists them.
-const CONTROL_WORDS = new Set([
-  "agg", "bounded", "bucket", "context", "downsample", "in", "limit", "mode", "order", "other",
-  "rollup_stats", "series", "sort", "stats", "time", "timeframe", "value_field", "window",
-])
+const DEFAULT_ZOOM = {min: 0, max: 22}
 
 type Json = Record<string, any>
 
@@ -87,14 +83,15 @@ async function checkShape(view: unknown): Promise<string[]> {
   }
   if (compiledSchema(view)) return []
   const messages = (compiledSchema.errors as ErrorObject[])
-    // "if" only repeats that one of the errors below it exists.
-    .filter((error) => error.keyword !== "if")
+    // "if" and "propertyNames" only repeat that one of the errors below them exists.
+    .filter((error) => error.keyword !== "if" && error.keyword !== "propertyNames")
     .map((error) => shapeMessage(error, view))
   return [...new Set(messages)]
 }
 
 function shapeMessage(error: ErrorObject, view: unknown): string {
-  const path = readablePath(error.instancePath, view)
+  const name = error.propertyName
+  const path = readablePath(error.instancePath, view) + (name ? `.${name}` : "")
   const params = error.params as Json
   switch (error.keyword) {
     case "required":
@@ -139,9 +136,7 @@ function checkReferences(view: Json, manifest: Json): string[] {
 
   const hidden = hiddenSettings(manifest)
   for (const name of Object.keys(view.variables || {})) {
-    if (name.trim() === "") {
-      failures.push(`${ROOT}.variables has a variable without a name`)
-    } else if (hidden(name)) {
+    if (hidden(name)) {
       failures.push(`${ROOT}.variables.${name} has the name of a setting that holds a credential or an upstream address`)
     }
   }
@@ -149,9 +144,7 @@ function checkReferences(view: Json, manifest: Json): string[] {
   const frames = new Map<string, Json>((manifest.data_frames || []).map((frame: Json) => [frame.id, frame]))
   const checkSource = (source: Json, path: string): Json | undefined => {
     for (const [field, value] of Object.entries(source.where || {})) {
-      if (CONTROL_WORDS.has(field)) {
-        failures.push(`${path}.where.${field} is an SRQL control word, not a field`)
-      } else if (typeof value === "string" && value.startsWith("$") && !Object.hasOwn(view.variables || {}, value.slice(1))) {
+      if (typeof value === "string" && value.startsWith("$") && !Object.hasOwn(view.variables || {}, value.slice(1))) {
         failures.push(`${path}.where.${field} names the variable "${value.slice(1)}", which is not in variables`)
       }
     }
@@ -174,6 +167,9 @@ function checkReferences(view: Json, manifest: Json): string[] {
         }
         if (layer.radius_field && (layer.radius_min ?? DEFAULT_RADIUS.min) > (layer.radius_max ?? DEFAULT_RADIUS.max)) {
           failures.push(`${layerPath}.radius_min is above radius_max`)
+        }
+        if ((layer.min_zoom ?? DEFAULT_ZOOM.min) > (layer.max_zoom ?? DEFAULT_ZOOM.max)) {
+          failures.push(`${layerPath}.min_zoom is above max_zoom`)
         }
         failures.push(...unknownFields(layerFields(layer), frame, layerPath))
       })
@@ -233,7 +229,7 @@ function holdsSecret(schema: any, root: Json, seen = new Set<unknown>()): boolea
   if (!schema || typeof schema !== "object" || seen.has(schema)) return false
   seen.add(schema)
   if (schema.secretRef === true || schema.format === "password") return true
-  const parts = [...(schema.allOf || []), ...(schema.anyOf || []), ...(schema.oneOf || [])]
+  const parts = [schema.allOf, schema.anyOf, schema.oneOf].flatMap((list) => (Array.isArray(list) ? list : []))
   if (typeof schema.$ref === "string" && schema.$ref.startsWith("#/")) {
     parts.push(schema.$ref.slice(2).split("/").reduce((value: any, key: string) => value?.[key], root))
   }

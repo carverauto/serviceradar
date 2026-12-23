@@ -180,9 +180,11 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(:require_authenticated_user_api)
   end
 
-  # HorizonProxy forwards client Accept headers (JSON, Arrow IPC, CSV, gzip)
-  # to horizon-server rather than rejecting non-JSON Accept headers with 406.
-  pipeline :horizon_proxy_api do
+  # Signed-in API routes that answer in a format other than JSON: the Horizon
+  # proxy forwards client Accept headers (JSON, Arrow IPC, CSV, gzip) to
+  # horizon-server, and mobile map layers answer an Arrow file. Rejecting a
+  # non-JSON Accept header with 406 would break both.
+  pipeline :api_auth_any_format do
     plug(SecurityHeaders)
     plug(:fetch_session)
     plug(:skip_csrf_protection_for_bearer_auth)
@@ -847,15 +849,20 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/dashboards/authored/:id/panels/:panel_id/data", MobileDashboardController, :panel_data)
     get("/dashboards/package/:slug", MobileDashboardController, :show_package)
     post("/dashboards/package/:slug/panels/:panel_id/data", MobileDashboardController, :package_panel_data)
-    post("/dashboards/package/:slug/panels/:panel_id/layers/:layer_id/data", MobileDashboardController, :layer_data)
     post("/alerts/:id/acknowledge", MobileAlertController, :acknowledge)
     post("/alerts/:id/snooze", MobileAlertController, :snooze)
     post("/alerts/:id/unsnooze", MobileAlertController, :unsnooze)
     post("/alerts/:id/resolve", MobileAlertController, :resolve)
   end
 
+  scope "/api/mobile/v1", ServiceRadarWebNGWeb.Api do
+    pipe_through([:api_auth_any_format, :rate_limit_api_user])
+
+    post("/dashboards/package/:slug/panels/:panel_id/layers/:layer_id/data", MobileDashboardController, :layer_data)
+  end
+
   scope "/api", ServiceRadarWebNGWeb.Api do
-    pipe_through([:horizon_proxy_api, :rate_limit_api_user])
+    pipe_through([:api_auth_any_format, :rate_limit_api_user])
 
     get("/horizon/:version/*path", HorizonProxyController, :proxy)
     post("/horizon/:version/*path", HorizonProxyController, :proxy)

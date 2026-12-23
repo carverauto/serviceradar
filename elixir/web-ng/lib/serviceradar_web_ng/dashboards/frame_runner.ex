@@ -211,7 +211,13 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
             {schema, viz}
           )
         else
-          finish_json_pages(base, combined, pagination, schema, viz, device_resolver, fields, query)
+          frame = finish_json_pages(base, combined, pagination, schema, viz, device_resolver, fields, query)
+
+          if still_remaining > 0 and length(results) >= opts.limit do
+            Map.put(frame, "truncated", true)
+          else
+            frame
+          end
         end
 
       {:ok, response} ->

@@ -46,7 +46,7 @@ export function sampleRows(source, {frames, variables, manifest}) {
   if (!sample) return {rows: [], notes: [`There is no sample frame "${source.frame}".`]}
 
   const notes = []
-  let rows = sample.results ?? sample.rows ?? []
+  let rows = (sample.results ?? sample.rows ?? []).filter((row) => row !== null && typeof row === "object")
   for (const [field, value] of Object.entries(source.where || {})) {
     const isVariable = typeof value === "string" && value.startsWith("$")
     const wanted = isVariable ? variables[value.slice(1)] ?? "" : value
@@ -56,7 +56,7 @@ export function sampleRows(source, {frames, variables, manifest}) {
       notes.push(`The sample rows have no "${field}", so they are not filtered by it.`)
       continue
     }
-    rows = rows.filter((row) => String(row[field]) === String(wanted))
+    rows = rows.filter((row) => row[field] !== null && row[field] !== undefined && String(row[field]) === String(wanted))
   }
 
   const limit = manifest?.data_frames?.find((frame) => frame.id === source.frame)?.limit

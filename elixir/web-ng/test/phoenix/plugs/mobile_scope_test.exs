@@ -39,8 +39,10 @@ defmodule ServiceRadarWebNGWeb.Plugs.MobileScopeTest do
 
       refute route =~ "*", "#{path} only matches a catch-all"
 
-      if String.starts_with?(path, "/api/mobile/v1/") do
-        assert pipe_through == [:api_auth, :rate_limit_api_user]
+      cond do
+        path =~ ~r{/layers/[^/]+/data$} -> assert pipe_through == [:api_auth_any_format, :rate_limit_api_user]
+        String.starts_with?(path, "/api/mobile/v1/") -> assert pipe_through == [:api_auth, :rate_limit_api_user]
+        true -> :ok
       end
     end
   end

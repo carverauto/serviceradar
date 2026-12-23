@@ -82,6 +82,21 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePackageTest do
     assert layer_query(opened, %{"region" => "east", "status" => ""}, nil) == "in:wifi_sites"
   end
 
+  test "an empty value in a panel's own query takes the variable's default, as on the web" do
+    variables = %{
+      "least" => %{"type" => "integer", "default" => 5},
+      "online" => %{"type" => "boolean", "default" => true}
+    }
+
+    query = "in:devices ap_count:$least online:$online"
+    panels = [map([@layer]), %{"title" => "Own", "visual_type" => "table", "srql_query" => query}]
+    opened = open(panels, variables: variables)
+
+    own = List.last(opened.panels)
+    assert {:ok, _} = MobilePackage.panel_result(scope(), opened, own, %{"least" => "", "online" => ""}, "last_1h")
+    assert_received {:ran, "in:devices ap_count:5 online:true" <> _}
+  end
+
   test "a stored view whose variable has a blank name runs without that filter" do
     where = %{"region" => "$ ", "kind" => "gate"}
     opened = open([map([Map.put(@layer, "where", where)])], variables: %{" " => %{"label" => "Region"}})

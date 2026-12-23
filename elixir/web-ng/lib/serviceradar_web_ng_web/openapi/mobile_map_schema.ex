@@ -55,7 +55,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileMapSchema do
 
   defp sheet do
     link = object(%{type: one_of(~w(device alert dashboard)), field: string()})
-    optional(%{fields: array(string())}, %{title_field: string(), link: link})
+    optional(%{fields: array(string()), title_field: string()}, %{link: link})
   end
 
   defp cluster do

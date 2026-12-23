@@ -97,6 +97,23 @@ defmodule ServiceRadarWebNGWeb.MobileAlertActionsDbTest do
     end
   end
 
+  test "a snooze or unsnooze decided on an alert read before it changed writes nothing", %{alert: alert} do
+    snooze = fn read, until ->
+      read |> Ash.Changeset.for_update(:snooze, %{snooze_until: until}, actor: system_actor()) |> Ash.update()
+    end
+
+    unsnooze = fn read -> read |> Ash.Changeset.for_update(:unsnooze, %{}, actor: system_actor()) |> Ash.update() end
+
+    {:ok, snoozed} = snooze.(alert, DateTime.shift(DateTime.utc_now(), hour: 1))
+    acknowledged = Ash.Changeset.for_update(snoozed, :acknowledge, %{acknowledged_by: "user01"}, actor: system_actor())
+    {:ok, _acknowledged} = Ash.update(acknowledged)
+
+    # Both reads still say pending and snoozed.
+    assert {:error, _stale} = snooze.(alert, DateTime.shift(DateTime.utc_now(), hour: 4))
+    assert {:error, _stale} = unsnooze.(snoozed)
+    assert %{status: :acknowledged, snooze_until: nil} = stored(alert)
+  end
+
   test "an alert that does not exist is not found" do
     phone = phone(operator_user_fixture())
 

@@ -155,6 +155,29 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQLTest do
              {:error, :deadline}
   end
 
+  test "waiting for a free connection is a failed connection, not a slow statement" do
+    name = :"starrocks_busy_frontend_#{System.unique_integer([:positive])}"
+    pool = [name: name, pool_size: 1, recorder: self(), queue_target: 1, queue_interval: 1]
+    start_supervised!(%{id: name, start: {DBConnection, :start_link, [RecordingFrontend, pool]}})
+
+    test = self()
+
+    holder =
+      spawn_link(fn ->
+        DBConnection.run(name, fn _conn ->
+          send(test, :held)
+
+          receive do
+            :release -> :ok
+          end
+        end)
+      end)
+
+    assert_receive :held
+    assert MySQL.query("SELECT 1", conn: name, timeout: 1) == {:error, :connect_failed}
+    send(holder, :release)
+  end
+
   test "a connection lost before the timeout is a failed connection", %{conn: conn} do
     assert MySQL.query("SELECT 1 FROM closed_after_0", conn: conn, timeout: 15_000) ==
              {:error, :connect_failed}

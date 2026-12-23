@@ -74,6 +74,9 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQL do
           {:ok, result} ->
             {:ok, to_postgrex(result)}
 
+          {:error, %DBConnection.ConnectionError{reason: :queue_timeout}} ->
+            {:error, :connect_failed}
+
           # The pool closes the connection of a statement that ran out of time, which
           # the driver reports like any other lost connection.
           {:error, %DBConnection.ConnectionError{}} ->

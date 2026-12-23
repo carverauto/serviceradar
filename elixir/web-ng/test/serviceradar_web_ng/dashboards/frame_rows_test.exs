@@ -48,6 +48,35 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRowsTest do
     assert {:ok, %{rows: ^rows, truncated: true}} = load(frame, page.("page-2"))
   end
 
+  test "a provider's frame with a larger limit asks for no more than 100 rows and reports the rest" do
+    frame = @frame |> Map.put("query", "in:cases") |> Map.delete("limit")
+
+    answer = fn
+      %{limit: limit} when limit <= 100 ->
+        rows = List.duplicate(%{"title" => "Case"}, limit)
+        {:ok, %{"results" => rows, "pagination" => %{"next_cursor" => "page-2"}}}
+
+      _opts ->
+        {:error, "provider refuses more than 100 rows"}
+    end
+
+    assert {:ok, %{rows: rows, truncated: true}} = load(frame, answer)
+    assert length(rows) == 100
+  end
+
+  # Statistics and fleet queries answer one page and never a cursor.
+  test "a frame larger than one page of a query without cursors is reported as truncated" do
+    frame = Map.put(@frame, "limit", 10_000)
+    answer = fn opts -> {:ok, %{"results" => List.duplicate(%{"n" => 1}, opts.limit)}} end
+
+    assert {:ok, %{rows: rows, truncated: true}} = load(frame, answer)
+    assert rows != [] and length(rows) < 10_000
+
+    few = fn _opts -> {:ok, %{"results" => List.duplicate(%{"n" => 1}, 30)}} end
+    assert {:ok, %{rows: rows, truncated: false}} = load(frame, few)
+    assert length(rows) == 30
+  end
+
   test "rows from an interrupted walk are reported as truncated" do
     answer = fn
       %{cursor: "page-2"} -> {:error, :connection_lost}

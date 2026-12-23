@@ -16,6 +16,8 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRows do
     "query_failed" => :query_failed
   }
 
+  @provider_max_rows 100
+
   @type t :: %{rows: [map()], truncated: boolean(), viz: map() | nil}
   @type error :: :forbidden | :starrocks_required | :query_failed
 
@@ -31,7 +33,7 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRows do
     provider? = frame["query"] |> EntityAccess.extract_entity() |> Provider.entity?()
     # One row more than the limit shows whether rows are missing. A provider refuses more
     # than 100 rows, but its next cursor says the same.
-    asked = if provider?, do: limit, else: limit + 1
+    asked = if provider?, do: min(limit, @provider_max_rows), else: limit + 1
     frame = Map.merge(frame, %{"encoding" => "json_rows", "limit" => asked})
 
     case FrameRunner.run([frame], scope, opts) do

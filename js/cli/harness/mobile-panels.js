@@ -21,7 +21,7 @@ export function panelContent(panel, rows) {
     case "count":
     case "gauge":
     case "availability":
-      return {kind: "value", text: withUnit(aggregate(panel, rows, binding.value_field, valueField))}
+      return {kind: "value", text: withUnit(aggregate(panel, rows, valueField))}
     case "bar":
     case "category":
       return {
@@ -33,8 +33,10 @@ export function panelContent(panel, rows) {
         })),
       }
     case "line":
-    case "area":
-      return {kind: "line", unit, points: rows.map((row) => toNumber(row[valueField])).filter((value) => value !== null)}
+    case "area": {
+      const points = rows.map((row) => toNumber(row[valueField])).filter((value) => value !== null)
+      return points.length > 0 ? {kind: "line", unit, points} : {kind: "empty"}
+    }
     case "status_list": {
       const status = binding.status_field || STATUS_FIELDS.find((name) => names.includes(name))
       const label = binding.label_field || names.find((name) => name !== status)
@@ -55,11 +57,10 @@ export function panelContent(panel, rows) {
   }
 }
 
-function aggregate(panel, rows, boundField, valueField) {
+function aggregate(panel, rows, field) {
   const how = panel.data_binding?.aggregate || (panel.visual_type === "count" ? "count" : "sum")
   if (how === "count") return rows.length
-  if (!boundField) return toNumber(rows[0][valueField])
-  const values = rows.map((row) => toNumber(row[boundField])).filter((value) => value !== null)
+  const values = rows.map((row) => toNumber(row[field])).filter((value) => value !== null)
   if (values.length === 0) return null
   const sum = values.reduce((total, value) => total + value, 0)
   switch (how) {

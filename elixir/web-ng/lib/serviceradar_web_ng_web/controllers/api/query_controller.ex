@@ -5,7 +5,7 @@ defmodule ServiceRadarWebNGWeb.Api.QueryController do
 
   require Logger
 
-  @unreachable [:connect_failed, :starrocks_mysql_not_started]
+  @unreachable [:connect_failed, :starrocks_mysql_not_started, :provider_unavailable]
 
   def execute(conn, params) do
     case ServiceRadarWebNG.Api.Access.execute_query(conn.assigns[:current_scope], params) do
