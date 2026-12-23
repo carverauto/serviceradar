@@ -1,5 +1,5 @@
 ## 1. Server
-- [ ] 1.1 Alert snooze JSON:API route; alert actions in the `mobile` allowlist.
+- [ ] 1.1 Alert acknowledge, snooze, unsnooze and resolve under `/api/mobile/v1/alerts`; the routes in the `mobile` allowlist.
 - [ ] 1.2 Record SRQL gaps found while building each screen; fix them in `rust/srql`.
 
 ## 2. Dashboards (both platforms)
