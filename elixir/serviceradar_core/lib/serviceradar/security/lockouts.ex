@@ -59,7 +59,9 @@ defmodule ServiceRadar.Security.Lockouts do
     name =
       account |> String.trim() |> String.downcase() |> String.replace(~r/i(\xCC\x87)+/, "i")
 
-    if byte_size(name) <= @max_key_bytes, do: name, else: "sha256:" <> sha256(name)
+    if byte_size(name) <= @max_key_bytes and not String.contains?(name, <<0>>),
+      do: name,
+      else: "sha256:" <> sha256(name)
   end
 
   @doc "Returns the digest of `account_key/1`, which limiter state holds in place of the name."

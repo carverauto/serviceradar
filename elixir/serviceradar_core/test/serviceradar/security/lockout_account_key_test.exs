@@ -30,6 +30,13 @@ defmodule ServiceRadar.Security.LockoutAccountKeyTest do
     refute Lockouts.account_key(long) == Lockouts.account_key(long <> "b")
   end
 
+  test "a name with a NUL byte, which PostgreSQL text cannot hold, has a key without one" do
+    key = Lockouts.account_key("alice\0@example.com")
+
+    refute String.contains?(key, <<0>>)
+    refute key == Lockouts.account_key("alice@example.com")
+  end
+
   test "a lockout added under another spelling is stored under the account's key" do
     changeset =
       Ash.Changeset.for_create(AuthLockout, :lock, %{actor_id: "Alice@Example.com"},
