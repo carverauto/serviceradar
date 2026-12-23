@@ -150,7 +150,9 @@ sessions per agent.
   confirmations delayed by the network cannot restart the camera. A delayed
   `move` can run for at most one more second.
 - Requests to one camera are serialized. A stop replaces any move still waiting
-  and runs after one already in flight. Each run has a 2 second limit.
+  and runs after one already in flight. Each run has a 2 second limit, or 10
+  seconds when it must first find the camera: on open, and for a stop after an
+  agent restart.
 - A failed stop is retried every 500 ms, then every 5 seconds after 30 seconds,
   until the camera accepts it. The UI says "Camera may still be moving".
 - The browser also releases on pointer up, pointer cancel, window blur and page

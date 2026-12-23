@@ -18,11 +18,11 @@ no-mistakes gate. Load `test-audit` before writing tests. Fixtures are invented.
 - [x] 2.6 Tests: each request against a synthetic VAPIX server, including digest auth and error bodies.
 
 ## 3. Agent control session
-- [ ] 3.1 Proto: `CameraPtzRequest` and `CameraPtzEvent` on the control stream; advertise `camera_ptz`.
-- [ ] 3.2 Session manager: one session per camera, newest wins, four per agent, serialized runs, latest move wins, stop first.
-- [ ] 3.3 Dead-man: 1 second lease, stop on stream loss and shutdown, retries, dead `hold_id`.
-- [ ] 3.4 In-motion marker file, and stop marked cameras on start before other work.
-- [ ] 3.5 Tests with a controlled clock: lost holds, late holds, stop during a slow move, failed stop retried, restart with a marker, full plugin limit does not block a stop.
+- [x] 3.1 Proto: `CameraPtzRequest` and `CameraPtzEvent` on the control stream; advertise `camera_ptz`.
+- [x] 3.2 Session manager: one session per camera, newest wins, four per agent, serialized runs, latest move wins, stop first.
+- [x] 3.3 Dead-man: 1 second lease, stop on stream loss and shutdown, retries, dead `hold_id`.
+- [x] 3.4 In-motion marker file, and stop marked cameras on start before other work.
+- [x] 3.5 Tests with a controlled clock: lost holds, late holds, stop during a slow move, failed stop retried, restart with a marker, full plugin limit does not block a stop.
 
 ## 4. Core session, permission and audit
 - [x] 4.1 `devices.cameras.ptz.control` in the catalog; add it to the scopable keys and widen the `device_group_grants` check constraint; amend the key list in `add-device-group-grants` in the same PR.
