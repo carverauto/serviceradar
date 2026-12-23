@@ -319,9 +319,9 @@ defmodule ServiceRadar.Plugins.PluginAssignment do
     attribute :update_policy_source, :atom do
       allow_nil? false
       public? true
-      default :operator
-      constraints one_of: [:migration_default, :operator]
-      description "Who chose update_policy; only migration_default rows are backfilled."
+      default :default
+      constraints one_of: [:migration_default, :default, :operator]
+      description "Who chose update_policy; see ServiceRadar.Plugins.PluginUpdatePolicy."
     end
 
     attribute :disabled_reason, :atom do

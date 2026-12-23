@@ -35,18 +35,18 @@ defmodule ServiceRadar.Plugins.PluginUpdatePolicyDbTest do
     third_party = approved_package!(ctx, "third-party", :third_party)
     upload = approved_package!(ctx, "upload", :upload)
 
-    assert %{update_policy: :track_latest_approved, update_policy_source: :operator} =
+    assert %{update_policy: :track_latest_approved, update_policy_source: :default} =
              manual_assignment!(ctx, trusted)
 
-    assert %{update_policy: :pinned, update_policy_source: :operator} =
+    assert %{update_policy: :pinned, update_policy_source: :default} =
              manual_assignment!(ctx, upload)
 
-    assert %{update_policy: :track_latest_approved, update_policy_source: :operator} =
+    assert %{update_policy: :track_latest_approved, update_policy_source: :default} =
              target_policy!(trusted)
 
     # Every catalog repository imports as source_type :first_party; only the
     # built-in repository is the first-party trust anchor.
-    assert %{update_policy: :pinned, update_policy_source: :operator} =
+    assert %{update_policy: :pinned, update_policy_source: :default} =
              target_policy!(third_party)
 
     assert %{update_policy: :pinned, update_policy_source: :operator} =
@@ -56,6 +56,7 @@ defmodule ServiceRadar.Plugins.PluginUpdatePolicyDbTest do
   test "an operator choosing a version or a policy is recorded as the operator's", ctx do
     current = approved_package!(ctx, "versions", :trusted, version: "1.0.0")
     newer = approved_package!(ctx, "versions", :trusted, version: "1.1.0", plugin?: false)
+    _latest = approved_package!(ctx, "versions", :trusted, version: "1.2.0", plugin?: false)
 
     assignment = manual_assignment!(ctx, current)
     policy = target_policy!(current)
@@ -95,6 +96,29 @@ defmodule ServiceRadar.Plugins.PluginUpdatePolicyDbTest do
     update!(stale, %{plugin_package_id: newer.id})
 
     assert policy_of(PluginAssignment, stale) == {:pinned, :operator}
+  end
+
+  test "moving an owner to the latest approved version keeps its update policy", ctx do
+    current = approved_package!(ctx, "upgrade", :trusted, version: "1.0.0")
+    latest = approved_package!(ctx, "upgrade", :trusted, version: "1.1.0", plugin?: false)
+
+    _prerelease =
+      approved_package!(ctx, "upgrade", :trusted, version: "1.2.0-rc.1", plugin?: false)
+
+    latest_id = latest.id
+
+    for owner <- [manual_assignment!(ctx, current), target_policy!(current)] do
+      assert %{
+               plugin_package_id: ^latest_id,
+               update_policy: :track_latest_approved,
+               update_policy_source: :default
+             } = update!(owner, %{plugin_package_id: latest_id})
+    end
+
+    pinned = target_policy!(current, update_policy: :pinned)
+
+    assert %{update_policy: :pinned, update_policy_source: :operator} =
+             update!(pinned, %{plugin_package_id: latest_id})
   end
 
   test "a reconciler moving a policy-owned assignment records no operator choice", ctx do

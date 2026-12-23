@@ -18,8 +18,8 @@
 
 ## 2. Update policy
 
-- [x] 2.1 Migration: add `update_policy` (`track_latest_approved | pinned`, default `pinned`) and `update_policy_source` (`migration_default | operator`) to `plugin_assignments` and `plugin_target_policies`. Mark rows that exist at migration time `migration_default`; new rows record `operator`. Catalog-only DDL, startup-safe.
-- [x] 2.2 Ash: expose `update_policy` on the create and update actions. Any operator action (pin, track, version change) sets `update_policy_source` to `operator`. Selecting a concrete version from the UI sets `pinned`.
+- [x] 2.1 Migration: add `update_policy` (`track_latest_approved | pinned`, default `pinned`) and `update_policy_source` (`migration_default | default | operator`) to `plugin_assignments` and `plugin_target_policies`. Mark rows that exist at migration time `migration_default`; new rows record `default`. Catalog-only DDL, startup-safe.
+- [x] 2.2 Ash: expose `update_policy` on the create and update actions. Any operator choice (pin, track, a version other than the latest approved) sets `update_policy_source` to `operator`. Choosing such a version sets `pinned`; upgrading to the latest approved version keeps the update policy.
 - [x] 2.3 Resolve tracking owners to the latest approved package with the same `plugin_id`, using one shared resolver also used by `PluginAssignmentMaterializer.approved_plugin_package/3`.
 - [ ] 2.4 One-shot Oban backfill: manual and target-policy owners on signed, verified first-party packages whose `update_policy_source` is still `migration_default` become `track_latest_approved`; everything else is left unchanged. Run it in bounded, skip-locked batches that re-check `migration_default` inside each batch, so an operator pin made before or during the backfill is never overwritten. The one-click Pin is task 2.5 and is not a gate: automatic rollouts already ship on (design.md, "Step E as built").
 - [ ] 2.5 UI: show the update policy per owner, with a "Track latest" / "Pin to version" control.
@@ -36,6 +36,7 @@
   - pause, resume and cancel;
   - rollback to the previous stable package.
 - [x] 3.5 Trigger a rollout for tracking owners when a newer eligible package is approved, automatically or manually.
+- [x] 3.5.1 Blame a candidate only for a health problem the previous package did not have, and retry once the candidates blamed without that comparison (design.md, "Step C as built").
 - [ ] 3.6 Credential-rule owners resolve through the rollout stable/candidate overlay instead of floating instantly.
 - [ ] 3.7 Bulk "Upgrade to latest", per plugin and across all plugins, for selected pinned owners. It previews compatible, incompatible, unavailable and already-current targets, then executes through rollouts.
 

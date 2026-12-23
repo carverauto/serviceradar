@@ -9,10 +9,12 @@ defmodule ServiceRadar.Plugins.PluginUpdatePolicy do
     the same `plugin_id` (see `ServiceRadar.Plugins.LatestApprovedPluginPackage`).
   * `:pinned` - the owner keeps its selected package until an operator changes it.
 
-  `update_policy_source` records who chose the value: `:operator` for anything a
-  person or a caller set, `:migration_default` for rows that existed when the
-  column was introduced. Only `:migration_default` rows may be changed by
-  `ServiceRadar.Plugins.PluginUpdatePolicyBackfillWorker`.
+  `update_policy_source` records who chose the value: `:operator` when a person
+  or a caller set it, `:default` when creating the owner took the default below,
+  and `:migration_default` for rows that existed when the column was introduced.
+  Only `:migration_default` rows may be changed by
+  `ServiceRadar.Plugins.PluginUpdatePolicyBackfillWorker`. Owners created before
+  `:default` existed say `:operator` either way.
 
   A new owner defaults by package provenance: a trusted first-party package
   tracks the latest approved version, anything else is pinned.

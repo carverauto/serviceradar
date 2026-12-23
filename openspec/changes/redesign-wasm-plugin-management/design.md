@@ -74,19 +74,21 @@ documented as `track_latest_approved`, which is their existing behaviour, and
 the UI shows them that way.
 
 Alongside it, add a durable `update_policy_source`
-(`migration_default | operator`), as add-on Decision 1 does, so the migration
+(`migration_default | default | operator`), as add-on Decision 1 does, so the migration
 can tell a default it assigned from an operator's choice:
 - the schema migration marks only rows that exist at migration time as
   `migration_default`;
-- any operator action on an owner (pin, track, version change) sets
-  `operator`;
+- any operator action on an owner (pin, track, choosing a version other than
+  the latest approved) sets `operator`. Upgrading to the latest approved version
+  is not such a choice and changes neither the policy nor its source;
+- a new owner that took the provenance default records `default`;
 - the backfill (Migration Plan step 2) changes only rows that are still
   `migration_default`.
 
 - **Defaults:**
   - signed, verified `first_party` packages default to `track_latest_approved`;
   - `upload`, `github` and third-party repository packages default to `pinned`;
-  - selecting a specific version in the UI sets `pinned`.
+  - selecting a version other than the latest approved sets `pinned`.
 - **Resolution:** the config generator and reconcilers resolve the package of a
   tracking owner as the latest approved package with the same `plugin_id`. This
   is the rule `PluginAssignmentMaterializer.approved_plugin_package/3` already
@@ -228,7 +230,22 @@ collaborators, so the generalization is an engine/adapter split (a
   them. Add-on targets still pause.
 - Health classification of a provenance-stamped result: `OK`, `WARNING` and
   `CRITICAL` mean the plugin ran (a critical target is not a failed plugin);
-  `UNKNOWN`, failed downstream ingest or another module's hash is a failure.
+  `UNKNOWN` and failed downstream ingest are problems, and another module's
+  hash is a failure.
+- A problem fails the candidate only when the previous package did not have it.
+  Originally every problem did, so a plugin nobody configured, which reports
+  `UNKNOWN` on every version, could never update: each new version was rolled
+  back and stayed blocked. The previous package's problems are those of its
+  newest settled result received in the day before the override, stamped with its
+  id and hash. They are read only for a target whose results show a problem, in
+  the same evidence read, so a failed read makes the evidence unavailable. The
+  target passes the soak as `unhealthy_before_update`, never as verified.
+  Problems are compared by kind, not by message.
+- Rollouts record the comparison in their policy snapshot (`health_baseline`).
+  A `candidate_reported_unhealthy` rollback without it no longer blocks its
+  candidate, so the owner gets exactly one more rollout, which records it. This
+  needs no migration, and nodes of both releases can run side by side. It also
+  retries versions that were blamed rightly, once.
   Results are classified per observation: a downstream-ingest row carries its
   observation's timestamp and payload digest, and the latest one decides that
   observation regardless of row order (a failure fails it, a later recovery
@@ -387,8 +404,8 @@ They share function components. Rules:
 
 1. Schema: add `update_policy` (default `pinned`) and `update_policy_source`
    to assignments and target policies, plus the rollout artifact kind. Rows
-   that exist at migration time are marked `migration_default`; new rows and
-   every later operator action record `operator`. Migrations are catalog-only
+   that exist at migration time are marked `migration_default`; new rows record
+   `default` and every later operator choice `operator`. Migrations are catalog-only
    (constant defaults), per startup-safety rules.
 2. One-shot Oban backfill: manual and target-policy owners whose package is
    signed, verified `first_party` and whose `update_policy_source` is still
