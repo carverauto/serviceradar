@@ -30,19 +30,6 @@ enum class Feature(val id: String) {
 
     companion object {
         /** Unfinished features. A store build does not offer them. */
-        val unreleased: Set<Feature> = setOf(
-            APP_LOCK,
-            DEVICE_LIST,
-            DEVICE_DETAIL,
-            LOGS,
-            EVENTS,
-            TRACES,
-            METRICS,
-            FLOWS,
-            QUERY_EDITOR,
-            SAVED_QUERIES,
-            ALERT_LIST,
-            ALERT_ACTIONS,
-        )
+        val unreleased: Set<Feature> = emptySet()
     }
 }

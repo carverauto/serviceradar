@@ -26,8 +26,5 @@ public enum Feature: String, CaseIterable, Sendable {
     case alertActions = "alerts.actions"
 
     /// Unfinished features. A store build does not offer them.
-    public static let unreleased: Set<Feature> = [
-        .appLock, .deviceList, .deviceDetail, .logs, .events, .traces, .metrics, .flows, .queryEditor, .savedQueries,
-        .alertList, .alertActions,
-    ]
+    public static let unreleased: Set<Feature> = []
 }
