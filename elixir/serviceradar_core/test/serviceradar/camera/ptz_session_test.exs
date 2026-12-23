@@ -15,6 +15,7 @@ defmodule ServiceRadar.Camera.PtzSessionTest do
   alias Monitoring.CameraPtzStopped
   alias ServiceRadar.Camera.PtzPubSub
   alias ServiceRadar.Camera.PtzSession
+  alias ServiceRadar.Camera.PtzSession.Server
 
   setup do
     {:ok, _apps} = Application.ensure_all_started(:phoenix_pubsub)
@@ -94,6 +95,33 @@ defmodule ServiceRadar.Camera.PtzSessionTest do
       assert_receive {:audit, %{event_kind: :control_released, reason: "agent_offline"}}
       assert_receive {:audit, %{event_kind: :refused, reason: "agent_offline"}}
       refute_received {:camera_ptz, _id, _event}
+    end
+
+    # Run in this process, which outlives the reply, so nothing else frees the name.
+    for refusal <- [:unavailable, :agent_offline] do
+      test "frees the camera before it answers #{refusal}", ctx do
+        id = ctx.target.camera_source_id
+        if unquote(refusal) == :agent_offline, do: GenServer.stop(ctx.stream)
+        written = if unquote(refusal) == :unavailable, do: {:error, :unwritable}, else: {:ok, nil}
+
+        {:ok, state} =
+          Server.init(%{
+            owner: self(),
+            actor: ctx.operator,
+            controller: %{user_id: "user-a", name: "Operator A"},
+            target: ctx.target,
+            control_pid: ctx.stream,
+            opts: [record_audit: fn _row -> written end]
+          })
+
+        :yes = :global.register_name({PtzSession, id}, self())
+        assert Server.whereis(id) == self()
+
+        assert {:stop, :normal, {:error, unquote(refusal)}, _state} =
+                 Server.handle_call(:take_control, nil, state)
+
+        assert Server.whereis(id) == nil
+      end
     end
   end
 

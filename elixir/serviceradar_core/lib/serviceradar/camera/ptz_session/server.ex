@@ -77,7 +77,7 @@ defmodule ServiceRadar.Camera.PtzSession.Server do
   def handle_call(:take_control, _from, state) do
     case Audit.write(row(state, %{event_kind: :control_taken}), state.opts) do
       :ok -> open_on_agent(state)
-      {:error, _reason} -> {:stop, :normal, {:error, :unavailable}, state}
+      {:error, _reason} -> {:stop, :normal, {:error, :unavailable}, free_name(state)}
     end
   end
 
@@ -151,7 +151,7 @@ defmodule ServiceRadar.Camera.PtzSession.Server do
       do: {:noreply, schedule_recheck(state)}
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{owner_ref: ref, seq: 0} = state),
-    do: {:stop, :normal, state}
+    do: {:stop, :normal, free_name(state)}
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{owner_ref: ref} = state),
     do: stop(state, :released)
@@ -172,7 +172,7 @@ defmodule ServiceRadar.Camera.PtzSession.Server do
 
       {:error, reason, state} ->
         Audit.write_later([released_row(state, reason)], state.opts)
-        {:stop, :normal, {:error, reason}, state}
+        {:stop, :normal, {:error, reason}, free_name(state)}
     end
   end
 
@@ -330,10 +330,16 @@ defmodule ServiceRadar.Camera.PtzSession.Server do
       state.opts
     )
 
-    camera_source_id = state.target.camera_source_id
-    :global.unregister_name(global_name(camera_source_id))
-    PtzPubSub.broadcast_control(camera_source_id, nil)
+    free_name(state)
+    PtzPubSub.broadcast_control(state.target.camera_source_id, nil)
     notify(state, {:closed, reason})
+    state
+  end
+
+  # The registry drops a dead process's name a moment later, so an immediate
+  # retry would find the camera in use.
+  defp free_name(state) do
+    :global.unregister_name(global_name(state.target.camera_source_id))
     state
   end
 
