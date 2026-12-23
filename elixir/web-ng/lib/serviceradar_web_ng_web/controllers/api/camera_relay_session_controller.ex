@@ -11,6 +11,8 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
   alias ServiceRadarWebNG.CameraRelayWebRTC
   alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.CameraLifecycleView
+  alias ServiceRadarWebNGWeb.CameraLiveBudget
+  alias ServiceRadarWebNGWeb.CameraTileProfile
 
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
@@ -18,10 +20,11 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
     with :ok <- require_authenticated(conn),
          :ok <- CameraAccess.authorize_view(get_scope(conn)),
          {:ok, request} <- normalize_create_request(params),
+         {:ok, stream_profile_id} <- requested_profile(request, get_scope(conn)),
          {:ok, session} <-
            relay_session_manager().request_open(
              request.camera_source_id,
-             request.stream_profile_id,
+             stream_profile_id,
              scope: get_scope(conn),
              insecure_skip_verify: request.insecure_skip_verify
            ) do
@@ -38,6 +41,11 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
         conn
         |> put_status(:conflict)
         |> json(%{error: "camera_retired", message: CameraLifecycleView.relay_refused_message()})
+
+      {:error, :live_budget_exhausted} ->
+        conn
+        |> put_status(:conflict)
+        |> json(%{error: "live_budget_exhausted", message: CameraLiveBudget.refused_message()})
 
       {:error, reason} when is_binary(reason) ->
         conn
@@ -180,15 +188,37 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
     fetch_relay_session(relay_session_id, scope)
   end
 
+  # A caller names a profile, or gives the pixel size of the tile that will show
+  # the camera and gets the profile that fits it.
+  defp normalize_profile(%{"stream_profile_id" => _id} = params), do: named_profile(params)
+
+  defp normalize_profile(%{"tile" => %{"width" => width, "height" => height}})
+       when is_integer(width) and width > 0 and is_integer(height) and height > 0,
+       do: {:ok, {:tile, %{width: width, height: height}}}
+
+  defp normalize_profile(%{"tile" => _tile}),
+    do: {:error, :invalid_request, "tile must have a positive integer width and height"}
+
+  defp normalize_profile(params), do: named_profile(params)
+
+  defp named_profile(params) do
+    with {:ok, id} <- normalize_uuid_param(Map.get(params, "stream_profile_id"), "stream_profile_id"),
+         do: {:ok, {:id, id}}
+  end
+
+  defp requested_profile(%{profile: {:id, id}}, _scope), do: {:ok, id}
+
+  defp requested_profile(%{profile: {:tile, tile}} = request, scope),
+    do: CameraTileProfile.resolve(scope, request.camera_source_id, tile)
+
   defp normalize_create_request(params) when is_map(params) do
     with {:ok, camera_source_id} <-
            normalize_uuid_param(Map.get(params, "camera_source_id"), "camera_source_id"),
-         {:ok, stream_profile_id} <-
-           normalize_uuid_param(Map.get(params, "stream_profile_id"), "stream_profile_id") do
+         {:ok, profile} <- normalize_profile(params) do
       {:ok,
        %{
          camera_source_id: camera_source_id,
-         stream_profile_id: stream_profile_id,
+         profile: profile,
          insecure_skip_verify: parse_boolean_param(Map.get(params, "insecure_skip_verify")) == true
        }}
     end

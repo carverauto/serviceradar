@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraRelayRuntime do
   alias ServiceRadar.Camera.RelaySourceFailure
   alias ServiceRadarWebNGWeb.CameraAccessRecheck
   alias ServiceRadarWebNGWeb.CameraLifecycleView
+  alias ServiceRadarWebNGWeb.CameraLiveBudget
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.DeviceLive.CameraComponents
 
@@ -130,6 +131,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraRelayRuntime do
 
   def format_error(:invalid_uuid, _format_fallback), do: "Invalid camera relay request"
   def format_error(:camera_retired, _format_fallback), do: CameraLifecycleView.relay_refused_message()
+  def format_error(:live_budget_exhausted, _format_fallback), do: CameraLiveBudget.refused_message()
   def format_error(reason, _format_fallback) when is_binary(reason), do: RelaySourceFailure.describe(reason) || reason
   def format_error(reason, format_fallback) when is_function(format_fallback, 1), do: format_fallback.(reason)
 

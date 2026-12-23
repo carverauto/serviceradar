@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
   alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.CameraAccessRecheck
   alias ServiceRadarWebNGWeb.CameraLifecycleView
+  alias ServiceRadarWebNGWeb.CameraLiveBudget
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelayComponents
 
@@ -247,6 +248,7 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
   defp format_camera_relay_error(:forbidden), do: "You are not authorized for camera relay access"
   defp format_camera_relay_error(:invalid_uuid), do: "Invalid camera relay request"
   defp format_camera_relay_error(:camera_retired), do: CameraLifecycleView.relay_refused_message()
+  defp format_camera_relay_error(:live_budget_exhausted), do: CameraLiveBudget.refused_message()
   defp format_camera_relay_error(reason) when is_binary(reason), do: RelaySourceFailure.describe(reason) || reason
   defp format_camera_relay_error(reason), do: inspect(reason)
 
@@ -281,6 +283,15 @@ defmodule ServiceRadarWebNGWeb.TopologyLive.GodViewCameraRelay do
       title: "Camera Removed",
       detail: CameraLifecycleView.relay_refused_message(),
       hint: "Open the camera's recordings to review its retained footage."
+    }
+  end
+
+  defp viewer_state_from_error(:live_budget_exhausted) do
+    %{
+      kind: :unavailable,
+      title: "Live Camera Limit Reached",
+      detail: CameraLiveBudget.refused_message(),
+      hint: "Live cameras open in your other tabs and devices count too."
     }
   end
 

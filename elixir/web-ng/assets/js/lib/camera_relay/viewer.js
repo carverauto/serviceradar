@@ -41,6 +41,12 @@ const STREAM_RECONNECT_DELAY_MS = 1000
 const STREAM_RECONNECT_MAX_ATTEMPTS = 60
 const WEBSOCKET_KEEPALIVE_INTERVAL_MS = 20_000
 
+// While WebRTC media lives, a dropped status socket is reopened after this long.
+const STATUS_RECONNECT_DELAY_MS = 2_000
+// Close reason of `/stream`, and failure reason of the viewer, when the user
+// already watches as many live cameras as they are allowed.
+export const LIVE_BUDGET_EXHAUSTED = "live_budget_exhausted"
+
 export const CAMERA_VIEWER_STATES = Object.freeze({
   CONNECTING: "connecting",
   ACTIVATING: "activating",
@@ -198,6 +204,7 @@ export class CameraRelayViewer {
     this.statusSocket = null
     this.socketKeepaliveTimer = null
     this.statusSocketKeepaliveTimer = null
+    this.statusReconnectTimer = null
     this.peerConnection = null
     this.webrtcViewerSessionId = null
     this.webrtcMediaTimer = null
@@ -245,6 +252,7 @@ export class CameraRelayViewer {
     }
 
     this.state = state
+    if (state === CAMERA_VIEWER_STATES.FAILED && this.pictureSource) this.reportPlayerStatus("Live video stopped")
     if (state === CAMERA_VIEWER_STATES.FAILED || state === CAMERA_VIEWER_STATES.CLOSED) this.losePicture()
     this.onStateChange(state, detail)
   }
@@ -281,6 +289,7 @@ export class CameraRelayViewer {
   endStream(source) {
     if (this.destroyedFlag) return
     if (this.pictureSource === source) this.pictureSource = null
+    this.reportPlayerStatus("Live video stopped")
     this.onPlayingChange(false, true)
   }
 
@@ -324,6 +333,7 @@ export class CameraRelayViewer {
     this.destroyedFlag = true
     window.removeEventListener?.("pagehide", this.pageHideHandler)
     this.clearStreamReconnectTimer()
+    clearTimeout(this.statusReconnectTimer)
     this.stopSocketKeepalive("socket")
     this.stopSocketKeepalive("statusSocket")
 
@@ -366,9 +376,14 @@ export class CameraRelayViewer {
       )
     })
 
-    this.socket.addEventListener("close", () => {
+    this.socket.addEventListener("close", (event) => {
       this.stopSocketKeepalive("socket")
       this.socket = null
+
+      if (event?.reason === LIVE_BUDGET_EXHAUSTED) {
+        this.stopForLiveBudget()
+        return
+      }
 
       if (!this.receivedRelaySnapshot && !this.receivedMediaChunk) {
         if (this.scheduleStreamReconnect("Waiting for relay stream activation...")) {
@@ -504,7 +519,7 @@ export class CameraRelayViewer {
 
     const statusSocket = new WebSocket(websocketUrl(this.streamPath))
     this.statusSocket = statusSocket
-    this.statusSocket.binaryType = "arraybuffer"
+    statusSocket.binaryType = "arraybuffer"
 
     this.statusSocket.addEventListener("open", () => {
       this.startSocketKeepalive("statusSocket")
@@ -527,14 +542,48 @@ export class CameraRelayViewer {
       }
     })
 
-    this.statusSocket.addEventListener("close", () => {
+    this.statusSocket.addEventListener("close", (event) => {
+      if (this.statusSocket !== statusSocket) return
       this.stopSocketKeepalive("statusSocket")
-      const current = this.statusSocket === statusSocket
-      if (current) this.statusSocket = null
-      if (this.player) this.report("transport-status", "Browser stream closed")
-      if (current && this.player) this.endStream(statusSocket)
-      else if (this.pictureSource === statusSocket) this.losePicture()
+      this.statusSocket = null
+
+      if (event?.reason === LIVE_BUDGET_EXHAUSTED) {
+        this.stopForLiveBudget()
+        return
+      }
+
+      if (this.player) {
+        this.report("transport-status", "Browser stream closed")
+        this.endStream(statusSocket)
+      } else if (this.pictureSource === statusSocket) {
+        this.losePicture()
+      }
+      this.scheduleStatusReconnect(event?.code)
     })
+  }
+
+  // WebRTC media does not pass through this socket, so it can keep playing after
+  // the socket drops. The socket is also what keeps the session counted against
+  // the viewer's live budget, so it is reopened while media lives. Codes 1000
+  // and 1008 are the server ending the session.
+  scheduleStatusReconnect(code) {
+    if (this.destroyedFlag || !this.receivedRelaySnapshot || !this.peerConnection) return
+    if (code === 1000 || code === 1008) return
+
+    clearTimeout(this.statusReconnectTimer)
+    this.statusReconnectTimer = setTimeout(() => {
+      if (!this.destroyedFlag && this.peerConnection) this.connectStatusWebsocket()
+    }, STATUS_RECONNECT_DELAY_MS)
+  }
+
+  stopForLiveBudget() {
+    this.destroyedFlag = true
+    this.statusSocket = null
+    this.destroyWebRtc()
+    this.losePicture()
+    this.report("transport-status", "Live camera limit reached")
+    this.report("player-status", "Close another live camera to watch this one.")
+    this.setState(CAMERA_VIEWER_STATES.FAILED, {reason: LIVE_BUDGET_EXHAUSTED})
   }
 
   async connectWebRtc() {

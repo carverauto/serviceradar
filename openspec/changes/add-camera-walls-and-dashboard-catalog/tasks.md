@@ -37,14 +37,14 @@ stay near 500 lines; split a module before it grows past that.
 - [ ] 4.6 Tests: paging over a large synthetic camera set, tours, pins, preferences, card counts above 100.
 
 ## 5. Live at scale (phase 5)
-- [ ] 5.1 Camera settings: per-viewer live limit (default 16), in the database, editable in settings.
-- [ ] 5.2 `RelaySessionManager.request_open` enforces it and returns `live_budget_exhausted`; host exposes the budget.
-- [ ] 5.3 Client: IntersectionObserver admission, promote/demote, profile choice by tile size; replace the client constants in `dashboard_camera.js`.
+- [ ] 5.1 Camera settings: per-viewer live limit (default 16), in the database, editable in settings. Written; tick when CI passes `live_budget_db_test.exs` and `recording_live_budget_db_test.exs` (they need a database).
+- [ ] 5.2 `RelaySessionManager.request_open` enforces it and returns `live_budget_exhausted`; host exposes the budget. Written; tick when CI passes `live_budget_db_test.exs` and `live_budget_race_db_test.exs`.
+- [x] 5.3 Client: IntersectionObserver admission, promote/demote, profile choice by tile size; replace the client constants in `dashboard_camera.js`.
 - [ ] 5.4 Snapshot endpoint: relay keyframe, then recording thumbnail, then cache.
   - Built except the relay keyframe source, which stays in scope: a camera that is neither recorded nor able to return a still has no image without it. The keyframe is H.264, and the media worker that makes recording thumbnails takes only recorded blocks, so it needs a request path for one keyframe. A recording thumbnail also needs `devices.cameras.recordings.view`. Tick when that source is built and the database tests have passed in CI.
 - [ ] 5.5 Edge snapshot through the agent (UniFi Protect snapshot API, VAPIX `jpg/image.cgi`), rate-limited and cached per camera.
   - Built. Tick when the database tests have passed in CI and a still has been fetched from a real UniFi Protect and AXIS camera.
-- [ ] 5.6 Tests and a load check: a 64-tile page with a budget of 16 opens at most 16 sessions (checked on the server).
+- [ ] 5.6 Tests and a load check: a 64-tile page with a budget of 16 opens at most 16 sessions (checked on the server). Written; the 64-tile check is in `live_budget_db_test.exs`, so tick when CI passes it.
 
 ## 6. Dashboard SDK (phase 6; `serviceradar-sdk-dashboard` and `js/cli`)
 - [ ] 6.1 Host API: `camera.resolveSet`, `camera.budget`, `camera.wall`, `camera.playback`, `camera.snapshot`; `camera.recordings.view` and `camera.snapshot.view` in the manifest allowlist and staged-import review.

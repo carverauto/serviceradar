@@ -11,11 +11,12 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.RecordingLive.Components
   alias ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents
+  alias ServiceRadarWebNGWeb.Settings.RecordingLive.LiveViewComponent
   alias ServiceRadarWebNGWeb.Settings.RecordingLive.StorageComponents
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   @path "/settings/recording"
-  @supported_tabs ~w(recorders archive storage cameras policy retention health)
+  @supported_tabs ~w(recorders archive storage cameras live policy retention health)
   @recording_permissions [
     "settings.recording.view",
     "settings.recording.manage",
@@ -1029,6 +1030,14 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive do
             object_retention_enforced?={@object_retention_enforced?}
             selected_retention_label={@selected_retention_label}
             timezone={user_timezone(@current_scope)}
+          />
+
+          <.live_component
+            :if={@active_tab == "live"}
+            module={LiveViewComponent}
+            id="recording-tab-panel-live"
+            scope={@current_scope}
+            can_manage?={@can_manage?}
           />
 
           <Components.health_panel

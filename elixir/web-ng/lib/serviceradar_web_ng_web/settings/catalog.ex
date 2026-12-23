@@ -1359,6 +1359,18 @@ defmodule ServiceRadarWebNGWeb.Settings.Catalog do
           ]
         },
         %{
+          id: :live,
+          tab: "live",
+          title: "Live view",
+          route: "/settings/recording?tab=live",
+          keywords: ["live", "live view", "limit", "camera wall", "streams", "viewer"],
+          permission: [
+            "settings.recording.view",
+            "settings.recording.manage",
+            "settings.recording.operate"
+          ]
+        },
+        %{
           id: :policy,
           tab: "policy",
           title: "Policy",

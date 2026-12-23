@@ -208,6 +208,55 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
              ] = CameraMultiview.open_preview_tiles(nil, 2)
     end
 
+    test "a wall over the live budget plays what fits and asks for no camera beyond its viewports" do
+      parent = self()
+      previous_settle = Application.get_env(:serviceradar_web_ng, :camera_live_budget_settle_ms)
+      on_exit(fn -> restore_env(:camera_live_budget_settle_ms, previous_settle) end)
+      Application.put_env(:serviceradar_web_ng, :camera_live_budget_settle_ms, 0)
+
+      Application.put_env(:serviceradar_web_ng, :camera_relay_candidate_loader, fn _scope, _limit ->
+        for index <- 1..64, do: preview_candidate("camera-#{index}", "Camera #{index}")
+      end)
+
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_session_manager_open_result,
+        fn camera_source_id, _stream_profile_id, _opts ->
+          send(parent, {:asked, camera_source_id})
+
+          if camera_source_id in ["camera-1", "camera-2"],
+            do: {:ok, %{id: "session-#{camera_source_id}", status: :opening}},
+            else: {:error, :live_budget_exhausted}
+        end
+      )
+
+      tiles = CameraMultiview.open_preview_tiles(nil, 4)
+
+      assert Enum.map(tiles, & &1.camera_source_id) == for(index <- 1..4, do: "camera-#{index}")
+      {playing, waiting} = Enum.split(tiles, 2)
+      assert Enum.all?(playing, & &1.session)
+      assert Enum.all?(waiting, &(&1.session == nil and &1.error =~ "as many live cameras as you are allowed"))
+      assert_received {:asked, "camera-4"}
+      refute_received {:asked, "camera-5"}
+    end
+
+    test "a page that replaces another gets the budget the old page lets go of" do
+      previous_settle = Application.get_env(:serviceradar_web_ng, :camera_live_budget_settle_ms)
+      on_exit(fn -> restore_env(:camera_live_budget_settle_ms, previous_settle) end)
+      Application.put_env(:serviceradar_web_ng, :camera_live_budget_settle_ms, 0)
+      {:ok, answers} = Agent.start_link(fn -> [{:error, :live_budget_exhausted}, {:ok, %{id: "session-1"}}] end)
+
+      Application.put_env(:serviceradar_web_ng, :camera_relay_candidate_loader, fn _scope, _limit ->
+        [preview_candidate("camera-1", "Camera 1")]
+      end)
+
+      Application.put_env(:serviceradar_web_ng, :camera_relay_session_manager_open_result, fn _camera, _profile, _ ->
+        Agent.get_and_update(answers, fn [answer | rest] -> {answer, rest} end)
+      end)
+
+      assert [%{session: %{id: "session-1"}, error: nil}] = CameraMultiview.open_preview_tiles(nil, 1)
+    end
+
     test "passes selected quality and layout_count to arity-3 candidate loaders" do
       parent = self()
 

@@ -9,6 +9,11 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
   it at once. A browser that then plays over WebRTC sends `media:stop`, and the
   socket carries only state from there on. The browser also reports when its
   picture appeared, which is the only measure of a start as the user saw it.
+
+  The socket also carries the viewer's claim on their live camera budget: it
+  takes the claim when it connects, renews it while it is open and releases it
+  when it ends, so a tab that goes away stops counting. A viewer over budget is
+  closed with code 1008 and the reason `live_budget_exhausted`.
   """
 
   @behaviour WebSock
@@ -19,10 +24,14 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
   alias ServiceRadar.Camera.RelaySourceFailure
   alias ServiceRadar.Telemetry
   alias ServiceRadarWebNG.CameraRelayWebRTC
+  alias ServiceRadarWebNGWeb.CameraLiveBudget
 
   require Logger
 
   @default_poll_interval_ms 1_000
+  # A third of the claim's 45 second life, so two failed renewals do not lose it.
+  @budget_renew_interval_ms 15_000
+  @budget_refusal {1008, "live_budget_exhausted"}
   @media_frame_magic "SRCM"
   @media_frame_version 1
   @media_frame_keyframe_flag 0x01
@@ -60,19 +69,24 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
             :camera_relay_browser_stream_poll_interval_ms,
             @default_poll_interval_ms
           )
-        )
+        ),
+      budget_renew_interval_ms: Keyword.get(options, :budget_renew_interval_ms, @budget_renew_interval_ms),
+      budget_renew_at: nil
     }
 
-    case current_snapshot(state) do
-      {:ok, snapshot} ->
-        :ok = subscribe(relay_session_id)
-        :ok = subscribe_viewer(relay_session_id, viewer_id)
-        :ok = RelayPubSub.viewer_join(relay_session_id, viewer_id)
-        schedule_poll(state.poll_interval_ms)
-        {:push, {:text, Jason.encode!(snapshot)}, %{state | last_snapshot: snapshot}}
-
+    with {:ok, snapshot} <- current_snapshot(state),
+         {:ok, state} <- claim_budget(state, snapshot) do
+      :ok = subscribe(relay_session_id)
+      :ok = subscribe_viewer(relay_session_id, viewer_id)
+      :ok = RelayPubSub.viewer_join(relay_session_id, viewer_id)
+      schedule_poll(state.poll_interval_ms)
+      {:push, {:text, Jason.encode!(snapshot)}, %{state | last_snapshot: snapshot}}
+    else
       {:error, :not_found} ->
         {:stop, :normal, {1008, "relay session not found"}, state}
+
+      {:error, :live_budget_exhausted} ->
+        {:stop, :normal, @budget_refusal, state}
 
       {:error, reason} ->
         Logger.warning("Camera relay websocket init failed",
@@ -102,24 +116,27 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
 
   @impl true
   def handle_info(:poll, state) do
-    case current_snapshot(state) do
-      {:ok, snapshot} ->
-        snapshot = prefer_snapshot(state.last_snapshot, snapshot)
-        schedule_poll(state.poll_interval_ms)
+    with {:ok, snapshot} <- current_snapshot(state),
+         snapshot = prefer_snapshot(state.last_snapshot, snapshot),
+         {:ok, state} <- renew_budget(state, snapshot) do
+      schedule_poll(state.poll_interval_ms)
 
-        cond do
-          snapshot == state.last_snapshot ->
-            {:ok, state}
+      cond do
+        snapshot == state.last_snapshot ->
+          {:ok, state}
 
-          terminal_snapshot?(snapshot) ->
-            {:stop, :normal, 1000, [{:text, Jason.encode!(snapshot)}], %{state | last_snapshot: snapshot}}
+        terminal_snapshot?(snapshot) ->
+          {:stop, :normal, 1000, [{:text, Jason.encode!(snapshot)}], %{state | last_snapshot: snapshot}}
 
-          true ->
-            {:push, {:text, Jason.encode!(snapshot)}, %{state | last_snapshot: snapshot}}
-        end
-
+        true ->
+          {:push, {:text, Jason.encode!(snapshot)}, %{state | last_snapshot: snapshot}}
+      end
+    else
       {:error, :not_found} ->
         {:stop, :normal, {1008, "relay session not found"}, state}
+
+      {:error, :live_budget_exhausted} ->
+        {:stop, :normal, @budget_refusal, state}
 
       {:error, reason} ->
         Logger.warning("Camera relay websocket refresh failed",
@@ -227,7 +244,8 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
 
   @impl true
   def terminate(reason, state) do
-    _state = stop_media(state)
+    state = stop_media(state)
+    release_budget(state)
 
     Logger.info("Camera relay websocket closed",
       relay_session_id: state.relay_session_id,
@@ -236,6 +254,48 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
     )
 
     :ok
+  end
+
+  defp renew_budget(state, snapshot) do
+    if System.monotonic_time(:millisecond) >= state.budget_renew_at,
+      do: claim_budget(state, snapshot),
+      else: {:ok, state}
+  end
+
+  # Only a refusal ends the viewer. A claim that could not be written is tried
+  # again at the next renewal: a database hiccup must not stop live video.
+  defp claim_budget(state, snapshot) do
+    renew_at = System.monotonic_time(:millisecond) + state.budget_renew_interval_ms
+    state = %{state | budget_renew_at: renew_at}
+
+    if terminal_snapshot?(snapshot) do
+      {:ok, state}
+    else
+      case CameraLiveBudget.hold(state.scope, state.relay_session_id, state.viewer_id) do
+        :ok ->
+          {:ok, state}
+
+        {:error, :live_budget_exhausted} = refused ->
+          refused
+
+        {:error, reason} ->
+          Logger.warning("Camera live budget claim failed",
+            relay_session_id: state.relay_session_id,
+            reason: inspect(reason)
+          )
+
+          {:ok, state}
+      end
+    end
+  end
+
+  defp release_budget(state) do
+    with {:error, reason} <- CameraLiveBudget.release(state.scope, state.relay_session_id, state.viewer_id) do
+      Logger.warning("Camera live budget release failed; the claim expires on its own",
+        relay_session_id: state.relay_session_id,
+        reason: inspect(reason)
+      )
+    end
   end
 
   defp stop_media(%{receiving_media?: false} = state), do: state

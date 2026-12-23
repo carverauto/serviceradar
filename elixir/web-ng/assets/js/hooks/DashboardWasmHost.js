@@ -624,6 +624,7 @@ const DashboardWasmHost = {
     this._cameraApi = createDashboardCameraApi({
       capabilityAllowed,
       permitted: host?.permissions?.camera_stream_view === true,
+      liveLimit: host?.camera?.live_limit,
     })
     return this._cameraApi.publicApi()
   },

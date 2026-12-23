@@ -15,6 +15,7 @@ defmodule ServiceRadar.Camera.RelayOwnership do
 
   alias ServiceRadar.Camera.ConsumerLease
   alias ServiceRadar.Camera.IngestOwnership
+  alias ServiceRadar.Camera.LiveBudget
   alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Camera.Source
 
@@ -22,7 +23,13 @@ defmodule ServiceRadar.Camera.RelayOwnership do
 
   @ttl_ms 30_000
 
-  def reserve_open(source, profile_id, attrs, opts) do
+  @doc """
+  Reserves the live relay of a camera profile, or a new one, for `requester`.
+
+  Refuses with `{:error, :live_budget_exhausted}` when the requester already
+  holds as many live sessions as `ServiceRadar.Camera.LiveBudget` allows.
+  """
+  def reserve_open(source, profile_id, attrs, requester, opts) do
     IngestOwnership.with_source_profile(
       source.id,
       profile_id,
@@ -32,7 +39,9 @@ defmodule ServiceRadar.Camera.RelayOwnership do
              {:ok, selected} <- select_relay(owner, sessions),
              :ok <-
                assignment_matches(selected, source.assigned_agent_id, source.assigned_gateway_id) do
-          reserve(owner, selected, attrs, opts)
+          LiveBudget.reserve(requester, selected && selected.id, fn ->
+            reserve(owner, selected, attrs, opts)
+          end)
         end
       end,
       opts
