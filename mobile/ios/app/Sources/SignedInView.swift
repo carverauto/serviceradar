@@ -109,7 +109,7 @@ struct SignedInView: View {
     private var homeBar: some ToolbarContent {
         HomeBar(
             name: installation.name, account: bootstrap.account, tone: homeTone, isTablet: isTablet,
-            openInstallations: openInstallations,
+            hasLargestText: textSize.isAccessibilitySize, openInstallations: openInstallations,
             addInstallation: { model.addInstallation() }, openAbout: openAbout, signOut: { model.signOut() })
     }
 }

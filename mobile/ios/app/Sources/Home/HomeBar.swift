@@ -31,6 +31,8 @@ struct HomeBar: ToolbarContent {
     let tone: HomeTone
     /// A tablet has the tabs in the middle of the bar, and the installation stands on the page.
     let isTablet: Bool
+    /// The bar tells its own views a smaller text size than the page has.
+    let hasLargestText: Bool
     let openInstallations: () -> Void
     let addInstallation: () -> Void
     let openAbout: () -> Void
@@ -44,28 +46,58 @@ struct HomeBar: ToolbarContent {
                 ToolbarItem(placement: .topBarLeading) { installation }
             }
         }
-        TopButton(tone: tone.tone) { menu }
+        TopButton(tone: tone.tone) {
+            AccountMenu(
+                account: account, installation: name, hasLargestText: hasLargestText,
+                openInstallations: openInstallations, addInstallation: addInstallation, openAbout: openAbout,
+                signOut: signOut)
+        }
     }
 
     private var installation: some View {
         // In line with the page below.
         InstallationButton(name: name, tone: tone, open: openInstallations).padding(.leading, 4)
     }
+}
 
-    private var menu: some View {
+/// Who is signed in, and what they can do with the installation.
+private struct AccountMenu: View {
+    let account: Account
+    let installation: String
+    let hasLargestText: Bool
+    let openInstallations: () -> Void
+    let addInstallation: () -> Void
+    let openAbout: () -> Void
+    let signOut: () -> Void
+
+    var body: some View {
         Menu {
-            Section {
-                Text(account.name)
-                if let email = account.email, email != account.name { Text(email) }
-                Text(name)
+            // The names alone would fill the screen, and nothing would show that there is more below.
+            if hasLargestText {
+                actions
+                user
+            } else {
+                user
+                actions
             }
-            Button("Switch installation", systemImage: "arrow.left.arrow.right", action: openInstallations)
-            Button("Add installation", systemImage: "plus", action: addInstallation)
-            Button("About ServiceRadar", systemImage: "info.circle", action: openAbout)
-            Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive, action: signOut)
         } label: {
             Label("Account", systemImage: "person")
         }
+    }
+
+    private var user: some View {
+        Section {
+            Text(account.name)
+            if let email = account.email, email != account.name { Text(email) }
+            Text(installation)
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        Button("Switch installation", systemImage: "arrow.left.arrow.right", action: openInstallations)
+        Button("Add installation", systemImage: "plus", action: addInstallation)
+        Button("About ServiceRadar", systemImage: "info.circle", action: openAbout)
+        Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive, action: signOut)
     }
 }
 
