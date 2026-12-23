@@ -266,7 +266,7 @@ defmodule ServiceRadar.Plugins.CredentialBrokerDelivery do
           {:error, reason} ->
             Logger.warning(
               "Failed to refresh rule-binding credential broker grant for plugin config delivery: #{inspect(reason)}",
-              credential_rule_id: rule_id
+              rule_id: rule_id
             )
 
             {{rule_id, binding}, acc}

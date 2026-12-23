@@ -2669,7 +2669,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       {:error, errors} ->
         Logger.warning(
           "Failed to resolve rule-binding plugin secret refs for assignment #{assignment.id}: #{Enum.join(errors, "; ")}",
-          credential_rule_id: rule_id
+          rule_id: rule_id
         )
 
         SecretRefs.public_params(binding)
