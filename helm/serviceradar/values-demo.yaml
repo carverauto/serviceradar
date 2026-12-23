@@ -702,13 +702,15 @@ cameraRecordingEvents:
   enabled: true
 
 # Grant the Integrity connector pull access to relayed facility signer records
-# (ADDON_RECORDS) and return delivery (ADDON_RETURNS) using its dedicated mTLS CN.
+# (ADDON_RECORDS), return delivery (ADDON_RETURNS), and stream metadata
+# (VANTAGE_STREAM_METADATA) using its dedicated mTLS CN.
 addonRecords:
   consumers:
     - identity: serviceradar-integrity-forwarder
       addons:
         - integrity-edge-signer
       returns: true
+      streamMetadata: true
 
 # Secrets named below. See docs/nvr-ingest.md and docs/nvr-runtime.md.
 nvr:
