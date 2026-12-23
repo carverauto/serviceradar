@@ -6,6 +6,7 @@ import (
 	"crypto/sha1" //nolint:gosec // OASIS WS-Security UsernameToken PasswordDigest requires SHA-1.
 	"encoding/base64"
 	"encoding/xml"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -353,7 +354,7 @@ func queryTargetONVIF(do httpDoFunc, target onvifTarget, timeout time.Duration) 
 
 	devRaw, _, err := soapRequest(do, target, devURL, `<tds:GetDeviceInformation/>`, timeout)
 	if err != nil {
-		return onvifDeviceInfo{}, "", "", nil, fmt.Errorf("GetDeviceInformation: %w", err)
+		return onvifDeviceInfo{}, "", "", nil, fmt.Errorf("%w: GetDeviceInformation: %w", errDeviceInfoUnread, err)
 	}
 	devInfo := parseDeviceInfoXML(devRaw)
 
@@ -401,9 +402,19 @@ func collectInventory(cfg Config, omitAddresses bool, do httpDoFunc) (InventoryD
 	descriptors := make([]CameraDescriptor, 0, len(targets))
 	availableCount := 0
 	allHealthy := true
+	var unread []string
 
 	for _, target := range targets {
 		devInfo, mediaURL, mac, profiles, err := queryTargetONVIF(do, target, timeout)
+		if errors.Is(err, errDeviceInfoUnread) {
+			// The serial number and manufacturer that identify the camera come from
+			// this call. Without them the descriptor would name a different camera,
+			// and one outage would add a duplicate, so report nothing: an incomplete
+			// inventory leaves the known camera as it is.
+			allHealthy = false
+			unread = append(unread, target.Host+": "+err.Error())
+			continue
+		}
 		camID := deriveONVIFCameraID(target, devInfo, mac)
 		deviceUID := firstNonEmpty(target.DeviceUID, "onvif:"+camID)
 		vendor := normalizeVendor(devInfo.Manufacturer)
@@ -543,7 +554,8 @@ func collectInventory(cfg Config, omitAddresses bool, do httpDoFunc) (InventoryD
 	return InventoryDetails{
 		CameraDescriptors: descriptors,
 		InventoryComplete: allHealthy && len(descriptors) > 0,
-	}, len(descriptors), availableCount, nil
+		CollectionError:   strings.Join(unread, "; "),
+	}, len(targets), availableCount, nil
 }
 
 func resolveONVIFCameraSource(cfg Config, req sdk.CameraSourceResolutionRequest, do httpDoFunc) (string, string, error) {

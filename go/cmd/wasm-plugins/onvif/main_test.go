@@ -122,6 +122,55 @@ func TestONVIFInventoryAndOmitAddresses(t *testing.T) {
 	}
 }
 
+// An outage must not change which camera is reported: the serial number and vendor
+// come from GetDeviceInformation, and a descriptor built without them is taken for
+// another camera.
+func TestONVIFInventoryNeverReportsACameraUnderAnotherIdentity(t *testing.T) {
+	healthy := mockONVIFHTTP(t, "admin")
+	for _, tc := range []struct {
+		name, failing string
+		wantCameras   int
+	}{
+		{"camera unreachable", "GetDeviceInformation", 0},
+		{"media service down", "GetProfiles", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := decodeConfig([]byte(`{
+				"host": "camera01.example.com",
+				"username": "admin",
+				"password": "example-credential"
+			}`))
+			if err != nil {
+				t.Fatalf("decodeConfig: %v", err)
+			}
+
+			details, total, available, err := collectInventory(cfg, true, func(req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+				if strings.Contains(string(req.Body), tc.failing) {
+					return &sdk.HTTPResponse{Status: 503, Body: []byte("unavailable")}, nil
+				}
+				return healthy(req)
+			})
+			if err != nil {
+				t.Fatalf("collectInventory: %v", err)
+			}
+			if total != 1 || available != 0 || details.InventoryComplete {
+				t.Fatalf("total=%d available=%d complete=%v, want 1, 0, false", total, available, details.InventoryComplete)
+			}
+			if len(details.CameraDescriptors) != tc.wantCameras {
+				t.Fatalf("reported %d cameras, want %d: %+v", len(details.CameraDescriptors), tc.wantCameras, details.CameraDescriptors)
+			}
+			for _, cam := range details.CameraDescriptors {
+				if cam.CameraID != "SR-ONVIF-CHECKOUT-01" || cam.Vendor != "serviceradar" || cam.AvailabilityStatus != "unavailable" {
+					t.Fatalf("reported under another identity: %+v", cam)
+				}
+			}
+			if tc.wantCameras == 0 && !strings.Contains(details.CollectionError, "camera01.example.com") {
+				t.Fatalf("collection error %q does not name the unread camera", details.CollectionError)
+			}
+		})
+	}
+}
+
 func TestONVIFResolveCameraSource(t *testing.T) {
 	const (
 		testUser = "admin"
