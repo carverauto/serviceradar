@@ -29,8 +29,10 @@ class AlertTest {
         phone.scrollTo("You acknowledged it")
         phone.goBack()
 
-        phone.see("Also not acknowledged")
+        // The list is still where the alert was.
+        phone.see("No answer to ping on host03.example.com")
         assertNull(phone.find(CPU))
+        phone.pullUntil("Also not acknowledged")
         phone.pullUntil("Snoozed 1")
         phone.tap("Snoozed 1")
         phone.tap("Disk is almost full on host02.example.com")

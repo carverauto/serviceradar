@@ -57,8 +57,7 @@ import XCTest
         guard installations.exists else { return }
         installations.tap()
         if wasLocked { chooseLock("Off") }
-        // The name of a row, and what the app says about it.
-        let row = app.buttons.matching(NSPredicate(format: "label MATCHES %@", "[^ ,]+:8443(, .+)?")).firstMatch
+        let row = savedInstallation("[^ ,]+:8443")
         see(row)
         while row.exists { removeInstallation(String(row.label.prefix { $0 != "," })) }
         see(connect)
@@ -146,14 +145,21 @@ import XCTest
         waitUntil("the question is closed") { !app.alerts.firstMatch.exists }
     }
 
+    /// A row of the list: the name, and what the app says about it. The page below has the name in its header.
+    private func savedInstallation(_ pattern: String) -> XCUIElement {
+        app.collectionViews.buttons
+            .matching(NSPredicate(format: "label MATCHES %@", pattern + "(, .+)?")).firstMatch
+    }
+
     /// In the list of installations.
     func removeInstallation(_ name: String) {
-        see(text: name).swipeLeft()
+        let row = savedInstallation(NSRegularExpression.escapedPattern(for: name))
+        see(row).swipeLeft()
         tap("Remove")
         // The question has a button with the same name.
         see(text: "Remove this installation?")
         app.buttons.matching(identifier: "Remove").allElementsBoundByIndex.last(where: \.isHittable)?.tap()
-        waitUntil("\(name) is gone") { !element(name).exists }
+        waitUntil("\(name) is gone") { !row.exists }
     }
 
     func goBack() { see(app.navigationBars.buttons.firstMatch).tap() }
@@ -231,11 +237,23 @@ import XCTest
     @discardableResult
     func scroll(to element: XCUIElement) -> XCUIElement {
         for _ in 0..<40 {
-            if element.exists, element.isHittable { return element }
+            if element.exists, element.isHittable, !isBelowRedBar(element) { return element }
             swipe(from: 0.7, to: 0.4)
         }
         XCTFail("not found by scrolling: \(element)")
         return element
+    }
+
+    /// It scrolls away with the list, at the top of which it is.
+    func scrollToSearchField() -> XCUIElement {
+        for _ in 0..<40 where !(searchField.exists && searchField.isHittable) { swipe(from: 0.3, to: 0.7) }
+        return searchField
+    }
+
+    /// The bar lies over the page. A tap in the middle of something below it would open its alert.
+    private func isBelowRedBar(_ element: XCUIElement) -> Bool {
+        let bar = app.buttons["Red bar"]
+        return bar.exists && element.frame.midY > bar.frame.minY - 8
     }
 
     /// Without the speed at the end that would carry the list on.

@@ -41,10 +41,22 @@ private struct NarrowText: ViewModifier {
     func body(content: Content) -> some View {
         let text = content.font(style.font(size: size).monospacedDigit()).tracking(-0.012 * size)
         if #available(iOS 26, *) {
-            text.lineHeight(.exact(points: size * style.line / style.size))
+            text.lineHeight(.exact(points: size * style.line / style.size)).textRenderer(WholeLetters(size: size))
         } else {
             // The system gives no smaller line before iOS 26.
             text.font(style.font(size: size).monospacedDigit().leading(.tight))
         }
+    }
+}
+
+/// iOS 26 cuts off what is outside the lines, and in lines this small that is the lower end of a "g".
+@available(iOS 18, *)
+private struct WholeLetters: TextRenderer {
+    let size: CGFloat
+
+    var displayPadding: EdgeInsets { EdgeInsets(top: size * 0.3, leading: 0, bottom: size * 0.3, trailing: 0) }
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        for line in layout { context.draw(line) }
     }
 }

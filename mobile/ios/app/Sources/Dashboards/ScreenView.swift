@@ -64,8 +64,6 @@ struct ScreenView: View {
                 .environment(\.pageSide, isTablet ? Spacing.wideSide : Spacing.side)
                 .navigationTitle("")
                 .navigationBarTitleDisplayMode(.inline)
-                // A phone needs the room for the picture and the day.
-                .toolbar(isTablet ? .automatic : .hidden, for: .tabBar)
         }
     }
 

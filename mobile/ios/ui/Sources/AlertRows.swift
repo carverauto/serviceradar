@@ -148,6 +148,7 @@ public struct AlertBar: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(AlertSign.critical.word), \(title), \(detail)")
+            .accessibilityIdentifier("Red bar")
             if isLarge {
                 Image(systemName: "chevron.forward").padding(.trailing, Spacing.medium).accessibilityHidden(true)
             } else if let onAcknowledge {

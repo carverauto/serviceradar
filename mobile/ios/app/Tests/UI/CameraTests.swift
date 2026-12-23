@@ -18,13 +18,13 @@ final class CameraTests: XCTestCase {
 
         phone.tap("Search")
         phone.tap("Availability")
-        phone.tap("Offline")
+        phone.tap("Not online")
         phone.seeNoLonger(phone.element(entrance))
         let offline = phone.see(text: "SITE01 gate 12")
         phone.waitUntil("why there is no still") {
             offline.label.contains("No picture. The agent of this camera is offline.")
         }
-        phone.tap("Availability: Offline")
+        phone.tap("Availability: Not online")
         phone.tap("Any")
         phone.see(text: entrance)
         phone.tap("Vendor")

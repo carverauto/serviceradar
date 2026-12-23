@@ -62,7 +62,19 @@ struct SignedInView: View {
             NavigationStack(path: path) {
                 root(of: tab).navigationDestination(for: Screen.self) { page($0, tab) }
             }
+            .toolbar(isBarHidden(on: tab) ? .hidden : .automatic, for: .tabBar)
             .stateStrips(screens, on: tab)
+        }
+    }
+
+    /// On a phone the answers to an alert have the place of the tab bar, and a camera needs the room. The pages do not
+    /// hide it themselves: iOS 26 can leave the bar there when the red bar goes at the same time.
+    private func isBarHidden(on tab: AppTab) -> Bool {
+        guard !isTablet else { return false }
+        return switch screens.path(of: tab).last {
+        case .alert, .camera: true
+        case .device(let device): device.hasAnswers
+        default: false
         }
     }
 

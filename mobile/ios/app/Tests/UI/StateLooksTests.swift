@@ -62,6 +62,7 @@ final class StateLooksTests: XCTestCase {
         phone.screenshot("alerts")
         phone.scroll(to: phone.app.buttons["Open"]).tap()
         phone.see(text: "History of this alert")
+        phone.seeNoLonger(phone.app.tabBars.firstMatch)
         phone.screenshot("alert")
         phone.scroll(to: phone.element("All details"))
         phone.screenshot("alert-below")

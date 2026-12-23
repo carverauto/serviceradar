@@ -11,8 +11,9 @@ extension Phone {
     func openMap(_ dashboard: String, withPoint color: MapColor) -> XCUIElement {
         openCatalog()
         scroll(to: element(dashboard)).tap()
-        let map = see(labelled("Map. "))
-        // With large text it starts under the tab bar. A slow simulator scrolls further than the finger moves.
+        // With large text it starts below the screen, where the page has not made it yet.
+        let map = scroll(to: labelled("Map. "))
+        // A slow simulator scrolls further than the finger moves.
         for _ in 0..<20 {
             let middle = map.frame.midY / app.frame.height
             if middle > 0.6 { swipe(from: 0.6, to: 0.45) } else if middle < 0.3 { swipe(from: 0.45, to: 0.6) }

@@ -89,6 +89,9 @@ public struct DevicePage: Sendable {
 }
 
 extension DeviceScreen {
+    /// Whether the page has answers to an alert at its end.
+    public var hasAnswers: Bool { identity.value != nil && answeredAlert != nil }
+
     /// Nil before the device is here.
     public func page(_ context: RowContext) -> DevicePage? {
         guard let row = identity.value else { return nil }
@@ -110,7 +113,7 @@ extension DeviceScreen {
                 let lines = rows.compactMap(LogLine.init)
                 return lines.isEmpty ? nil : lines
             },
-            alerts: alerts, answered: alerts.value.flatMap(Self.answered),
+            alerts: alerts, answered: answeredAlert,
             uptime: DeviceSection(changes) { DeviceUptime(row, changes: $0, now: context.now) },
             ports: ports(context), portsNote: portsNote,
             measures: measureNames,

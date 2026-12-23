@@ -49,8 +49,6 @@ struct DevicePageView: View {
                 }
                 if let page { TopButton { menu(page) } }
             }
-            // The answers have its place.
-            .toolbar(page?.answered == nil || isTablet ? .automatic : .hidden, for: .tabBar)
     }
 
     private func answers(to alert: ServiceRadarExplore.Alert, _ page: DevicePage?) -> some View {

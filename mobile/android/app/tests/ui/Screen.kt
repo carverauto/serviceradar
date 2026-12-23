@@ -58,8 +58,11 @@ class Screen(private val automation: UiAutomation) {
     fun hasSystemField(): Boolean =
         nodes { it.type == AccessibilityWindowInfo.TYPE_SYSTEM }.any { it.isEditable && it.isFocused }
 
-    /** Also while it still slides in. */
-    fun hasKeyboard(): Boolean = nodes { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }.isNotEmpty()
+    /** Whether the keyboard is there and hides nothing of this. */
+    fun isAboveKeyboard(item: Item): Boolean {
+        val keyboard = automation.windows.find { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } ?: return false
+        return item.bounds.bottom <= Rect().also(keyboard::getBoundsInScreen).top
+    }
 
     private fun below(node: AccessibilityNodeInfo): List<AccessibilityNodeInfo> =
         listOf(node) + (0 until node.childCount).mapNotNull(node::getChild).flatMap(::below)

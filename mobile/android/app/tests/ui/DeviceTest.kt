@@ -24,7 +24,7 @@ class DeviceTest {
         // Not on the first page, so only the server can find it.
         phone.write("host21")
         phone.see("host21.example.com")
-        assertNull(phone.find("host01.example.com"))
+        assertNull(phone.find("host02.example.com"))
         phone.write("192.0.2.10")
         phone.see("host10.example.com")
         phone.write("nothing like this")

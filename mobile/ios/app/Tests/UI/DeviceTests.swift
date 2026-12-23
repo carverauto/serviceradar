@@ -17,13 +17,12 @@ final class DeviceTests: XCTestCase {
         phone.see(textWith: "localhost:8443 cannot answer right now. Try again in a moment.")
         phone.screenshot("devices-failed")
         phone.tap("Try again")
-        // It is on the third page of the whole list.
         phone.see(text: "host42.example.com")
         XCTAssertFalse(phone.element("host01.example.com").exists)
         phone.tap("Availability: Offline")
         phone.tap("Any")
 
-        let field = phone.searchField
+        let field = phone.scrollToSearchField()
         phone.write("host21", in: field)
         phone.see(text: "host21.example.com")
         phone.seeNoLonger(phone.element("host02.example.com"))

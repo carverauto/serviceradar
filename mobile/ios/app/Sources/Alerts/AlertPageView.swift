@@ -49,8 +49,6 @@ struct AlertPageView: View {
             .navigationTitle(isFieldGone ? title : "")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarColorScheme(ground == .critical && !isFieldGone && !isTablet ? .dark : nil, for: .navigationBar)
-            // The answers have its place.
-            .toolbar(isTablet ? .automatic : .hidden, for: .tabBar)
     }
 
     /// How the last answer ended.

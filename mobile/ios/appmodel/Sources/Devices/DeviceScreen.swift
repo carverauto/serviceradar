@@ -84,8 +84,10 @@ public final class DeviceScreen: ScreenModel {
     }
 
     /// What the alert of the answer bar is about.
-    private var measureOfAlert: DeviceMeasure? {
-        alerts.value.flatMap { Self.answered($0.map(Alert.init).filter(\.isUnresolved)) }.flatMap(DeviceMeasure.init)
+    private var measureOfAlert: DeviceMeasure? { answeredAlert.flatMap(DeviceMeasure.init) }
+
+    var answeredAlert: Alert? {
+        alerts.value.flatMap { Self.answered($0.map(Alert.init).filter(\.isUnresolved)) }
     }
 
     public func choose(_ measure: DeviceMeasure) {

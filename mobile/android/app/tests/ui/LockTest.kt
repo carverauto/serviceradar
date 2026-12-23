@@ -64,7 +64,7 @@ class LockTest {
         // The usual look is the last one, and stays.
         for (look in Look.entries.reversed()) {
             val same = Phone(look)
-            same.startInLook()
+            same.changeLook()
             same.see(TITLE)
             same.screenshot("locked")
         }

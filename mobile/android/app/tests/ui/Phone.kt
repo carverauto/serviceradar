@@ -39,24 +39,25 @@ class Phone(private val look: Look = Look.LIGHT) {
         // Android gives the network only to an app on the screen, and the tests run in the app.
         startAnew()
         StubServer.reset()
-        startInLook()
+        startAnew()
+        changeLook()
         leaveInstallations()
         return this
     }
 
-    /** The app starts on the first screen, but is still signed in or locked. */
-    fun startInLook() {
+    /**
+     * The app must be on the screen already. The home screen of Android builds itself anew after a change, and an app
+     * that starts meanwhile can stay hidden, as can all apps after it.
+     */
+    fun changeLook() {
         screen.run("cmd uimode night ${look.nightMode}")
         screen.run("settings put system font_scale ${look.fontScale}")
         screen.run("wm size ${look.tablet ?: "reset"}")
         screen.run("wm density ${if (look.tablet != null) "320" else "reset"}")
-        // Android can keep an app hidden that starts while the look changes.
-        waitFor("the look") { items -> items.firstOrNull()?.takeIf { isInLook() } }
-        startAnew()
+        waitUntil("the look") { UiTests.running.startedLooks().singleOrNull()?.let(::isInLook) == true }
     }
 
-    private fun isInLook(): Boolean {
-        val now = UiTests.running.targetContext.resources.configuration
+    private fun isInLook(now: Configuration): Boolean {
         val isDark = now.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         return isDark == (look == Look.DARK) &&
             now.fontScale == look.fontScale.toFloat() &&
@@ -107,10 +108,10 @@ class Phone(private val look: Look = Look.LIGHT) {
         seeTabs()
     }
 
-    /** The user is signed in. Every user has these two tabs. */
+    /** The user is signed in. Every user has this tab, and no other screen has the account. */
     fun seeTabs() {
         see("Home")
-        see("Explore")
+        see("Account")
     }
 
     fun openHomeDashboard() {
@@ -132,10 +133,11 @@ class Phone(private val look: Look = Look.LIGHT) {
         scrollAndTap(name)
     }
 
-    /** The tabs are at the bottom. Other things can have the same name. */
+    /** The tabs are at the bottom, on a tablet at the left. Other things can have the same name. */
     fun openTab(name: String) = tap(
         waitFor(name) { items ->
-            items.filter { it.label == name }.maxByOrNull { it.bounds.bottom }
+            val named = items.filter { it.label == name }
+            if (look.tablet != null) named.minByOrNull { it.bounds.left } else named.maxByOrNull { it.bounds.bottom }
         },
     )
 
@@ -147,7 +149,7 @@ class Phone(private val look: Look = Look.LIGHT) {
 
     /** In the editor. */
     fun saveQueryAs(name: String) {
-        tap("Save")
+        tapAboveKeyboard("Save")
         see(NAME_HINT)
         write(name)
         tap("Save")
@@ -206,6 +208,13 @@ class Phone(private val look: Look = Look.LIGHT) {
     fun seePart(part: String): Item = waitFor(part) { items -> items.find { part in it.label } }
 
     fun tap(label: String) = tap(see(label))
+
+    /** While the keyboard slides in, a tap on a button that it moves up would hit a key. */
+    fun tapAboveKeyboard(label: String) = tap(
+        waitFor("$label above the keyboard") { items ->
+            items.find { it.label == label && screen.isAboveKeyboard(it) }
+        },
+    )
 
     /** Takes a [choice] from the menu of a button. [first] is only in the menu, and says that it is open. */
     fun choose(button: String, choice: String, first: String = "Any") {
@@ -339,7 +348,7 @@ class Phone(private val look: Look = Look.LIGHT) {
 
         const val MAX_KEYS = 3
 
-        const val MAX_PULLS = 5
+        const val MAX_PULLS = 20
 
         /** Longer than a sheet takes to close. */
         const val KEY_MS = 3_000L
