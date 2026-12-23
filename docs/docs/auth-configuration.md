@@ -184,8 +184,8 @@ With SSO, ServiceRadar asks the identity provider at each refresh whether the
 user's session is still valid. It needs a refresh token from the identity
 provider to do that. With one, disabling an account at the identity provider
 also ends the user's mobile sign-in, within about an hour. Without one,
-ServiceRadar cannot check, so the 24-hour limit applies and users sign in every
-day.
+ServiceRadar cannot check, so the **SSO without offline access** limit applies
+(24 hours by default).
 
 To get a refresh token:
 
@@ -270,7 +270,7 @@ rejects its access tokens on the next request or WebSocket upgrade. Changing
 or resetting a password or deactivating an account revokes all of that user's
 mobile and MCP grants and records each revocation in the audit log.
 
-### Mobile Sign-In
+### Mobile OAuth Client
 
 The server accepts `serviceradar-mobile` even when MCP is off. The client
 opens `GET /oauth/authorize` on the installation URL with `response_type=code`,
@@ -289,9 +289,9 @@ preceding token within 60 seconds while its replacement is still unused.
 The retry replaces that unused token. Reuse outside this window or after
 the replacement has been used ends the installation's sign-in.
 
-Mobile refresh tokens expire after 30 days without a refresh. Sign-in lasts
-at most 90 days, or one day for Gateway Proxy sessions and other SSO sessions
-that ServiceRadar cannot recheck with the provider.
+See [Session Limits](#session-limits) for idle, total, and unverified SSO
+session lifetimes, and [Lost Or Replaced Devices](#lost-or-replaced-devices)
+for viewing and revoking signed-in devices.
 
 ## Hostname And Redirects
 

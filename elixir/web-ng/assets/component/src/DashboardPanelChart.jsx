@@ -478,7 +478,6 @@ function trendChange(trend) {
 function TrendBadge({trend}) {
   if (!trend) return null
 
-
   return (
     <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-5">
       <span className={`font-semibold ${trendTone(trend)}`}>
