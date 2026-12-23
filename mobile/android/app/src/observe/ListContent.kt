@@ -153,8 +153,8 @@ private fun SearchField(screen: ListScreen) {
             screen.search(it)
         },
         modifier = Modifier.fillMaxWidth(),
-        label = { Text(stringResource(R.string.search)) },
-        placeholder = { Text(screen.list.search.placeholder) },
+        // A placeholder would show only once the field has the focus.
+        label = { Text(screen.list.search.placeholder) },
         supportingText = state.hint?.let { { Text(it) } },
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
         singleLine = true,
