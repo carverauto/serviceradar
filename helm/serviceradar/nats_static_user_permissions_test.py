@@ -485,6 +485,7 @@ class VantagePermissionsTest(unittest.TestCase):
             TEXT_EMBED_REQUEST,
             LIVE_JOBS,
             BACKFILL_JOBS,
+            "events.vantage.pos.sale",
             "$JS.API.STREAM.INFO.CAMERA_MEDIA_RESULTS",
             "$JS.ACK.CAMERA_MEDIA_RESULTS.vantage_projector.1.1.1.1700000000000000000.0",
         )
@@ -513,6 +514,9 @@ class VantagePermissionsTest(unittest.TestCase):
         vantage_on = self.vantage_enabled[VANTAGE]
         self.assertFalse(may_publish(vantage_on, "$SYS.REQ.SERVER.PING"))
         self.assertFalse(may_publish(vantage_on, NORMALIZED_SUBJECT))
+        # Point-of-sale events are its own; every other event has another producer.
+        self.assertFalse(may_publish(vantage_on, "events.synthetic"))
+        self.assertFalse(may_publish(vantage_on, "events.internal.synthetic"))
         self.assertFalse(may(vantage_on, "subscribe", "$SYS.REQ.SERVER.PING"))
 
 
