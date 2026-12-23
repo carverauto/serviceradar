@@ -13,6 +13,6 @@ class RestartTest {
     fun isStillSignedIn() {
         val phone = Phone()
         phone.returnToApp()
-        phone.see(SIGNED_IN)
+        phone.see("SITE01 overview")
     }
 }

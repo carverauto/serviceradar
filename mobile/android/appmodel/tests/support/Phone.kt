@@ -7,6 +7,7 @@ import java.time.ZoneId
 import java.time.ZoneOffset
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
@@ -107,6 +108,6 @@ class Phone(private val test: TestScope, private val internet: HttpTransport) {
                 passcodeAnswer
             }
         val clock = VirtualClock(test.testScheduler)
-        return AppModel(internet, storage, process, "Phone", lock, clock)
+        return AppModel(internet, storage, process, "Phone", lock, clock, Dispatchers.Unconfined)
     }
 }

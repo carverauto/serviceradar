@@ -27,6 +27,25 @@ import Testing
         #expect(throws: error) { try InstallationAddress(input) }
     }
 
+    @Test(arguments: [
+        ("/dashboard/7", "https://host01.example.com/dashboard/7"),
+        ("/dashboard/7?folder=f-1&q=%20", "https://host01.example.com/dashboard/7?folder=f-1&q=%20"),
+        ("/dashboard/%2e%2e", nil),
+        ("/dashboard?a=%2", nil),
+        ("/dashboard?a=%zz", nil),
+        ("https://host02.example.com/", nil),
+        ("//host02.example.com/", nil),
+        (".host02.example.com/", nil),
+        ("@host02.example.com/", nil),
+        ("/dashboard#top", nil),
+        ("/dashboard?tab=1#top", nil),
+        ("/dashboard?a b", nil),
+        ("", nil),
+    ])
+    func aPageStaysOnTheInstallation(reference: String, url: String?) throws {
+        #expect(try InstallationAddress("host01.example.com").pageURL(reference)?.absoluteString == url)
+    }
+
     @Test func pastedPagesShareTheHostsOrigin() async {
         let label = Gen.letterOrNumber.string(of: 1...20)
         let port = Gen.int(in: 1...65535)

@@ -10,6 +10,7 @@ filegroup(
     name = "test_support",
     testonly = True,
     srcs = glob(["Tests/Support/*.swift"]),
+    visibility = ["//ios/dashboards:__pkg__"],
 )
 
 # Platform-free: no UIKit, SwiftUI or OS frameworks, so it builds and tests on Linux.
@@ -34,7 +35,13 @@ swift_test(
         "6",
         "-warnings-as-errors",
     ],
+    data = [
+        "//design:tokens.json",
+        "//map:shared_cases",
+        "@arrow_files",
+    ],
     discover_tests = False,
+    env = {"ARROW_FIXTURES": "$(rootpaths @arrow_files)"},
     deps = [
         ":ServiceRadarCore",
         "@swift_property_based//:PropertyBased",

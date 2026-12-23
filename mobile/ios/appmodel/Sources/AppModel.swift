@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import ServiceRadarCore
+import ServiceRadarDashboards
 
 /// Decides what the app shows. Views read the properties and call the methods.
 ///
@@ -13,7 +14,9 @@ public final class AppModel {
         let client: APIClient
     }
 
-    public private(set) var state = AppState.starting
+    public private(set) var state = AppState.starting { didSet { updateScreens() } }
+    /// The screens of the installation that is `ready`.
+    public private(set) var screens: Screens?
     public private(set) var list = InstallationList()
     /// Installations that are being signed out and deleted.
     public var removing: Set<UUID> { Set(removals.keys) }
@@ -174,7 +177,8 @@ public final class AppModel {
         }
     }
 
-    /// Asks again what the user may do. Called when the app comes back to the front.
+    /// Asks again what the user may do. Called when the app comes back to the front, and when
+    /// a request of any screen ends with `APIError.sessionEnded`.
     public func refresh() {
         guard case .ready(let installation, let known) = state, let connection = connections[installation.id] else {
             return
@@ -209,6 +213,22 @@ public final class AppModel {
     private func show(_ next: AppState) {
         work?.cancel()
         state = next
+    }
+
+    /// Nothing of one installation's screens stays when the user leaves it.
+    private func updateScreens() {
+        guard case .ready(let installation, let bootstrap) = state, let connection = connections[installation.id]
+        else {
+            screens = nil
+            return
+        }
+        let home = Home(bootstrap)
+        if let screens { return screens.show(home) }
+        let onSessionEnded: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in self?.refresh() }
+        }
+        screens = Screens(
+            api: DashboardsAPI(client: connection.client, onSessionEnded: onSessionEnded), home: home)
     }
 
     private func showConnect() {
@@ -264,6 +284,8 @@ public final class AppModel {
     }
 
     private func load(_ installation: Installation) async -> AppState {
+        // Its removal ends this work only when the screen is about it.
+        state = .loading(installation)
         do {
             let connection = try await connection(to: installation)
             // The user may have left during the sign-in and come back before it was done.
@@ -303,7 +325,6 @@ public final class AppModel {
             exchanges[installation.id] = exchange
             try await exchange.value
             guard !Task.isCancelled else { return state }
-            state = .loading(installation)
             return await load(installation)
         } catch SignInError.refused(error: "access_denied", description: _) {
             // The user said no on the page, which is one more way to cancel.

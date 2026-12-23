@@ -15,6 +15,7 @@ kt_jvm_library(
     name = "test_support",
     testonly = True,
     srcs = glob(["tests/support/*.kt"]),
+    visibility = ["//android/dashboards:__pkg__"],
     deps = [
         ":core",
         "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
@@ -28,6 +29,12 @@ kt_jvm_library(
         name = name,
         size = "small",
         srcs = ["tests/%s.kt" % name],
+        data = [
+            "//map:shared_cases",
+            "@arrow_files//:BUILD.bazel",
+            "@arrow_files//:arrow_files",
+        ],
+        jvm_flags = ["-Darrow.files=$(rootpath @arrow_files//:BUILD.bazel)"],
         test_class = "com.serviceradar.mobile.core." + name,
         deps = [
             ":core",
@@ -45,7 +52,41 @@ kt_jvm_library(
     ]
 ]
 
-# One target for each fuzz class, named after its file, with its own seeds in fuzz/corpus.
+# The Arrow files of the contract as one line with commas, the form Jazzer reads seeds from.
+genrule(
+    name = "arrow_seeds",
+    testonly = True,
+    srcs = ["@arrow_files//:arrow"],
+    outs = ["arrow_seeds.txt"],
+    cmd = "echo $(rootpaths @arrow_files//:arrow) | tr -d '\\n' | tr ' ' ',' > $@",
+)
+
+kt_jvm_test(
+    name = "ArrowFuzz",
+    size = "small",
+    srcs = ["fuzz/ArrowFuzz.kt"],
+    args = [
+        "--target_class=com.serviceradar.mobile.core.ArrowFuzz",
+        "--instrumentation_includes=com.serviceradar.**",
+        "-runs=50000",
+        "-max_len=16384",
+        "-seed=1",
+        "-seed_inputs=@$(rootpath :arrow_seeds)",
+    ],
+    data = [
+        ":arrow_seeds",
+        "@arrow_files//:arrow",
+    ],
+    main_class = "com.code_intelligence.jazzer.Jazzer",
+    deps = [
+        ":core",
+        ":test_support",
+        "@mobile_maven//:com_code_intelligence_jazzer",
+        "@mobile_maven//:com_code_intelligence_jazzer_api",
+    ],
+)
+
+# One target for each other fuzz class, named after its file, with its own seeds in fuzz/corpus.
 # Jazzer instruments the core while it loads it.
 [
     kt_jvm_test(
@@ -70,7 +111,10 @@ kt_jvm_library(
     )
     for name in [
         path.removeprefix("fuzz/").removesuffix(".kt")
-        for path in glob(["fuzz/*Fuzz.kt"])
+        for path in glob(
+            ["fuzz/*Fuzz.kt"],
+            exclude = ["fuzz/ArrowFuzz.kt"],
+        )
     ]
     for seeds in [glob(["fuzz/corpus/%s/*" % name])]
 ]

@@ -1,0 +1,2 @@
+{"panel_id": "panel-1", "type": "gauge", "generated_at": "2026-05-04T10:20:30.123456Z", "error": null,
+ "data": {"kind": "gauge", "value": 75, "min": 50, "max": 100, "text": "75 %", "unit": "%", "label": "CPU", "severity": "ok"}}

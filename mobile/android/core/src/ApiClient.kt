@@ -32,6 +32,25 @@ class ApiClient(private val address: InstallationAddress, private val transport:
         return send(Method.POST, path, headers, body.toString().toByteArray()).bodyIfOk()
     }
 
+    /**
+     * Sends [body] and asks for a file of the media [type]. Returns every answer except 401, because the
+     * body of another one can say why there is no file. [bodyIfOk] turns the others into an [ApiException].
+     */
+    suspend fun postForFile(
+        path: ServerPath,
+        accessToken: String,
+        body: JsonObject,
+        type: String,
+        maxResponseBytes: Int,
+    ): HttpResponse {
+        val headers =
+            bearer(accessToken) + mapOf("Content-Type" to "application/json", "Accept" to "$type, application/json")
+        val bytes = body.toString().toByteArray()
+        val response = send(Method.POST, path, headers, bytes, maxResponseBytes = maxResponseBytes)
+        if (response.status == UNAUTHORIZED) throw ApiException.Unexpected(response.status)
+        return response
+    }
+
     internal suspend fun postForm(path: ServerPath, fields: Map<String, String>): HttpResponse {
         val headers = mapOf("Content-Type" to "application/x-www-form-urlencoded")
         return send(Method.POST, path, headers, formEncode(fields).toByteArray())
@@ -92,7 +111,7 @@ private const val FIRST_SERVER_ERROR = 500
 private const val MAX_RETRY_AFTER_SECONDS = 3600L
 
 /** @throws ApiException when the answer is not a plain success. */
-internal fun HttpResponse.bodyIfOk(): ByteArray {
+fun HttpResponse.bodyIfOk(): ByteArray {
     throwIfUnavailable()
     when (status) {
         OK -> return body

@@ -26,12 +26,12 @@ class LockTest {
         phone.screenshot("lock-setting")
         phone.tap("Back")
 
-        phone.see(SIGNED_IN)
+        phone.see("SITE01 overview")
         leaveAndFindItLocked()
         unlock()
-        phone.see(SIGNED_IN)
+        phone.see("SITE01 overview")
 
-        // A dialog is a window of its own.
+        // A dialog and a sheet are windows of their own.
         phone.openAccountMenu("Switch installation")
         phone.tap("Remove ${StubServer.ADDRESS}")
         phone.see(QUESTION)
@@ -41,6 +41,16 @@ class LockTest {
         phone.tap("Cancel")
         phone.seeNoLonger(QUESTION)
         phone.tap("Back")
+
+        phone.openTab("Dashboards")
+        phone.scrollAndTap("Site map")
+        phone.scrollAndTap("Show as list")
+        phone.see("Sites (8)")
+        leaveAndFindItLocked()
+        unlock()
+        phone.see("Sites (8)")
+        phone.goBack()
+        phone.seeNoLonger("Sites (8)")
 
         leaveAndFindItLocked()
         // The usual look is the last one, and stays.
@@ -52,6 +62,7 @@ class LockTest {
         }
         unlock()
 
+        phone.openTab("Home")
         phone.openAccountMenu("Switch installation")
         phone.choose("App lock", "Off", first = "After 1 minute")
         phone.typePin()

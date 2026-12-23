@@ -1,0 +1,5 @@
+{"results": [{"uid": "device-1", "device_id": "device-1", "ip": "192.0.2.10", "is_available": true, "octets": 9007199254740993, "metadata": {"role": "edge"}},
+             {"uid": "device-2", "device_id": "device-2", "ip": null, "is_available": false, "octets": 1.5, "metadata": {}}],
+ "pagination": {"next_cursor": "cursor-2", "prev_cursor": null, "limit": 2},
+ "schema": {"columns": ["device_id", "ip", "is_available", "octets", "metadata"]}, "viz": null, "error": null,
+ "notice": "Vulnerabilities have not been checked yet."}

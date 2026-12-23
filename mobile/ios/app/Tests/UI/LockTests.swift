@@ -14,14 +14,14 @@ final class LockTests: XCTestCase {
 
         // An app that starts anew.
         try lockAndUnlock(phone) { phone.app.launch() }
-        phone.see(text: Phone.signedIn)
+        phone.see(text: "SITE01 overview")
 
         phone.openAccountMenu("Switch installation")
         phone.chooseLock("Off")
         phone.tap("Done")
         phone.leaveApp()
         phone.app.activate()
-        phone.see(text: Phone.signedIn)
+        phone.see(text: "SITE01 overview")
         XCTAssertFalse(phone.isLocked)
     }
 

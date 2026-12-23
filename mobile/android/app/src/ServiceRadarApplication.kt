@@ -10,6 +10,7 @@ import com.serviceradar.mobile.appmodel.FileStorage
 import com.serviceradar.mobile.appmodel.UrlConnectionTransport
 import com.serviceradar.mobile.platform.KeystoreKey
 import com.serviceradar.mobile.platform.PhoneAuthentication
+import com.serviceradar.mobile.platform.PhoneStorage
 import com.serviceradar.mobile.platform.deviceTime
 import java.io.File
 import kotlinx.coroutines.Dispatchers
@@ -29,7 +30,7 @@ class ServiceRadarApplication : Application() {
         val scope = MainScope()
         val setting = FileDocument(File(noBackupFilesDir, "app-lock.json"), Dispatchers.IO)
         val lock = AppLock(setting, scope, ::deviceTime, PhoneAuthentication(this))
-        model = AppModel(UrlConnectionTransport(Dispatchers.IO), files, scope, deviceName, lock)
+        model = AppModel(UrlConnectionTransport(Dispatchers.IO), PhoneStorage(this, files), scope, deviceName, lock)
         model.start()
     }
 }

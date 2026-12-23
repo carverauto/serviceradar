@@ -1,5 +1,6 @@
 load("@rules_swift//swift:swift.bzl", "swift_binary", "swift_test")
 
+# A package of its own, because the runner also needs the dashboards library.
 package(default_testonly = True)
 
 COPTS = [
@@ -33,6 +34,7 @@ swift_test(
     deps = [
         "//ios/appmodel:ServiceRadarAppModel",
         "//ios/core:ServiceRadarCore",
+        "//ios/dashboards:ServiceRadarDashboards",
     ],
 )
 

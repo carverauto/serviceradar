@@ -6,6 +6,7 @@ import http.client
 import json
 import os
 import socket
+import struct
 import subprocess
 import unittest
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -13,7 +14,10 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 REDIRECT_URI = "com.serviceradar.mobile:/oauth/callback"
 CLIENT = {"client_id": "serviceradar-mobile"}
 VERIFIER = "stub-server-test-verifier-with-enough-characters"
+HOME = "00000000-0000-4000-8000-000000000002"
+SITE01 = "00000000-0000-4000-8000-000000000010"
 BOOTSTRAP = "/api/mobile/v1/bootstrap"
+DASHBOARDS = "/api/mobile/v1/dashboards"
 
 
 def challenge(verifier: str) -> str:
@@ -128,31 +132,103 @@ class StubServerTest(unittest.TestCase):
                 self.call("GET", "/oauth/authorize?" + urlencode(params), status=400)
 
     def test_every_api_path_needs_a_token(self):
-        for path in (BOOTSTRAP, "/api/added/later"):
+        for method, path in (
+            ("GET", BOOTSTRAP),
+            ("GET", DASHBOARDS),
+            ("GET", "/api/added/later"),
+        ):
             with self.subTest(path=path):
-                self.call("GET", path, status=401)
-                self.call("GET", path, token="unknown", status=401)
+                self.call(method, path, status=401)
+                self.call(method, path, token="unknown", status=401)
+
+    def test_browsing_reaches_every_dashboard_and_panel(self):
+        token = self.sign_in()["access_token"]
+        pending, seen = [None], []
+        while pending:
+            folder = pending.pop()
+            page = 0
+            while page is not None:
+                query = urlencode({"page": page} | ({"folder": folder} if folder else {}))
+                level = self.call("GET", f"{DASHBOARDS}?{query}", token=token)
+                pending += [child["id"] for child in level["folders"]]
+                seen += [(entry, entry["folder_id"]) for entry in level["dashboards"] + level["templates"]]
+                page = level["next_page"]
+
+        kinds = set()
+        for entry, folder in seen:
+            if entry["type"] == "package" and not entry["native"]:
+                continue
+            path = f"{DASHBOARDS}/{entry['type']}/{entry['id']}"
+            definition = self.call("GET", path + (f"?folder={folder}" if folder else ""), token=token)
+            self.assertEqual(entry["title"], definition["title"])
+            for panel in definition["panels"]:
+                body = {"folder": folder, "variables": {}, "time": None}
+                answer = self.call("POST", f"{path}/panels/{panel['id']}/data", body, token=token)
+                self.assertEqual((panel["id"], panel["type"]), (answer["panel_id"], answer["type"]))
+                self.assertNotEqual(answer["data"] is None, answer["error"] is None)
+                kinds.add(answer["data"]["kind"] if answer["data"] else answer["error"]["code"])
+                if panel["type"] == "map":
+                    for layer in answer["data"]["layers"]:
+                        if layer["type"] in ("scatterplot", "text", "line", "arc"):
+                            self.check_layer(f"{path}/panels/{panel['id']}/layers/{layer['id']}/data", body, token)
+        contract = {"value", "gauge", "availability", "series", "categories", "status_list", "table", "pivot", "map"}
+        self.assertEqual(contract | {"radar", "starrocks_required"}, kinds)
+
+    def check_layer(self, path, body, token):
+        response = self.request("POST", path, json.dumps(body), {"Authorization": f"Bearer {token}"})
+        content = response.read()
+        self.assertEqual("application/vnd.apache.arrow.file", response.headers["Content-Type"], path)
+        self.assertEqual((b"ARROW1", b"ARROW1"), (content[:6], content[-6:]), path)
+
+    def test_a_tile_is_a_picture(self):
+        response = self.request("GET", "/tiles/light/2/1/1.png")
+        content = response.read()
+        self.assertEqual("image/png", response.headers["Content-Type"])
+        self.assertEqual((b"\x89PNG\r\n\x1a\n", (256, 256)), (content[:8], struct.unpack(">II", content[16:24])))
+
+    def test_a_favourite_shows_everywhere_until_a_reset(self):
+        def favourites():
+            token = self.sign_in()["access_token"]
+            return [entry["title"] for entry in self.call("GET", DASHBOARDS, token=token)["favorites"]]
+
+        before = favourites()
+        token = self.sign_in()["access_token"]
+        self.call("POST", f"{DASHBOARDS}/favorite", {"type": "authored", "id": HOME, "favorite": False}, token)
+        self.assertEqual((["SITE01 overview"], []), (before, favourites()))
+        token = self.sign_in()["access_token"]
+        self.assertFalse(self.call("GET", f"{DASHBOARDS}/authored/{HOME}", token=token)["favorite"])
+        found = self.call("GET", f"{DASHBOARDS}/search?q=site01", token=token)
+        self.assertEqual([False], [entry["favorite"] for entry in found["dashboards"]])
+        self.assertEqual([SITE01], [folder["id"] for folder in found["folders"]])
+        self.call("POST", "/_stub/reset")
+        self.assertEqual(before, favourites())
 
     def test_a_test_can_see_what_was_asked(self):
         token = self.sign_in()["access_token"]
-        self.add_fault(BOOTSTRAP, status=503)
-        self.call("GET", f"{BOOTSTRAP}?page=0", token=token, status=503)
-        self.call("POST", "/api/added/later", {"name": "value"}, token, status=404)
+        self.add_fault(f"{DASHBOARDS}/favorite", status=503)
+        self.call("POST", f"{DASHBOARDS}/favorite", {"id": HOME}, token, status=503)
+        self.call("GET", f"{DASHBOARDS}?page=0", token=token)
         requests = self.call("GET", "/_stub/requests")["requests"]
         self.assertEqual(
             [
                 {"method": "GET", "path": "/oauth/authorize"},
                 {"method": "POST", "path": "/oauth/token"},
-                {"method": "GET", "path": BOOTSTRAP, "query": {"page": "0"}, "body": None},
-                {"method": "POST", "path": "/api/added/later", "query": {}, "body": {"name": "value"}},
+                {"method": "POST", "path": f"{DASHBOARDS}/favorite", "query": {}, "body": {"id": HOME}},
+                {"method": "GET", "path": DASHBOARDS, "query": {"page": "0"}, "body": None},
             ],
             requests,
         )
         self.call("POST", "/_stub/reset")
         self.assertEqual([], self.call("GET", "/_stub/requests")["requests"])
 
-    def test_an_unknown_path_is_not_found(self):
-        self.call("GET", "/api/admin/users", token=self.sign_in()["access_token"], status=404)
+    def test_bad_requests_and_unknown_names(self):
+        token = self.sign_in()["access_token"]
+        panel = f"{DASHBOARDS}/authored/{HOME}/panels/cpu/data"
+        self.call("POST", panel, {"time": "yesterday"}, token, status=400)
+        self.call("POST", panel, {"variables": {"limit": 10}}, token, status=400)
+        self.call("GET", f"{DASHBOARDS}?folder=..%2Fbootstrap", token=token, status=404)
+        self.call("GET", f"{DASHBOARDS}/authored/missing", token=token, status=404)
+        self.call("GET", "/api/admin/users", token=token, status=404)
 
     def test_a_status_fault_answers_without_doing_the_work(self):
         tokens = self.sign_in()
@@ -164,10 +240,10 @@ class StubServerTest(unittest.TestCase):
 
     def test_a_dropped_answer_is_lost_after_the_work(self):
         token = self.sign_in()["access_token"]
-        self.add_fault("/oauth/revoke", drop=True, times=1)
+        self.add_fault(f"{DASHBOARDS}/favorite", drop=True, times=1)
         with self.assertRaises(http.client.RemoteDisconnected):
-            self.call("POST", "/oauth/revoke", CLIENT | {"token": token})
-        self.call("GET", BOOTSTRAP, token=token, status=401)
+            self.call("POST", f"{DASHBOARDS}/favorite", {"type": "authored", "id": HOME, "favorite": False}, token)
+        self.assertEqual([], self.call("GET", DASHBOARDS, token=token)["favorites"])
 
     def test_a_delay_holds_back_only_its_own_path(self):
         self.add_fault(BOOTSTRAP, delay_ms=300_000)

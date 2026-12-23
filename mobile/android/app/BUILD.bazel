@@ -1,5 +1,6 @@
 load("@rules_android//android:rules.bzl", "android_application", "android_binary")
 load("@rules_java//java:java_binary.bzl", "java_binary")
+load("@rules_java//java:java_library.bzl", "java_library")
 load("@rules_java//java:java_test.bzl", "java_test")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("@rules_kotlin//kotlin:core.bzl", "kt_compiler_plugin")
@@ -23,19 +24,26 @@ kt_android_library(
     deps = [
         "//android/appmodel",
         "//android/core",
+        "//android/dashboards",
+        "//android/map",
         "//design:tokens_kotlin",
         "@mobile_maven//:androidx_activity_activity",
         "@mobile_maven//:androidx_activity_activity_compose",
+        "@mobile_maven//:androidx_annotation_annotation_jvm",
         "@mobile_maven//:androidx_compose_foundation_foundation",
         "@mobile_maven//:androidx_compose_foundation_foundation_layout",
         "@mobile_maven//:androidx_compose_material3_material3",
         "@mobile_maven//:androidx_compose_runtime_runtime",
         "@mobile_maven//:androidx_compose_runtime_runtime_saveable",
         "@mobile_maven//:androidx_compose_ui_ui",
+        "@mobile_maven//:androidx_compose_ui_ui_geometry",
+        "@mobile_maven//:androidx_compose_ui_ui_graphics",
         "@mobile_maven//:androidx_compose_ui_ui_text",
         "@mobile_maven//:androidx_compose_ui_ui_unit",
+        "@mobile_maven//:androidx_lifecycle_lifecycle_common_jvm",
         "@mobile_maven//:androidx_lifecycle_lifecycle_runtime_android",
         "@mobile_maven//:androidx_lifecycle_lifecycle_runtime_compose_android",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
         "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
     ],
 )
@@ -81,13 +89,36 @@ android_binary(
     deps = [":app_lib"],
 )
 
+# What the tests use of the app. They run in it, so a copy in their own package would hide what the app has. A
+# java_library passes on only the classes, and not the native libraries, resources and assets.
+java_library(
+    name = "ui_test_app_api",
+    testonly = True,
+    neverlink = True,
+    exports = [
+        "//android/core",
+        "//android/map",
+        "@mobile_maven//:androidx_activity_activity",
+        "@mobile_maven//:androidx_activity_activity_compose",
+        "@mobile_maven//:androidx_compose_foundation_foundation_layout",
+        "@mobile_maven//:androidx_compose_runtime_runtime",
+        "@mobile_maven//:androidx_compose_ui_ui",
+        "@mobile_maven//:androidx_compose_ui_ui_unit",
+        "@mobile_maven//:org_maplibre_gl_android_sdk_vulkan_opengl",
+    ],
+)
+
 kt_android_library(
     name = "ui_test_lib",
     testonly = True,
     srcs = glob(["tests/ui/*.kt"]),
     custom_package = "com.serviceradar.mobile.uitests",
     manifest = "tests/AndroidManifest.xml",
-    deps = ["@mobile_maven//:junit_junit"],
+    plugins = [":compose_compiler"],
+    deps = [
+        ":ui_test_app_api",
+        "@mobile_maven//:junit_junit",
+    ],
 )
 
 android_binary(
@@ -140,6 +171,12 @@ py_test(
     name = "bundle_content_test",
     size = "small",
     srcs = ["tests/bundle_content_test.py"],
-    data = [":bundle_manifest"],
-    env = {"MANIFEST": "$(rootpath :bundle_manifest)"},
+    data = [
+        ":ServiceRadar_unsigned.aab",
+        ":bundle_manifest",
+    ],
+    env = {
+        "BUNDLE": "$(rootpath :ServiceRadar_unsigned.aab)",
+        "MANIFEST": "$(rootpath :bundle_manifest)",
+    },
 )

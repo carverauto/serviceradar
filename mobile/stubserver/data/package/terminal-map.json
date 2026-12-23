@@ -1,0 +1,40 @@
+{
+  "basemap": {
+    "light_url": "https://localhost:8443/tiles/light/{z}/{x}/{y}.png",
+    "dark_url": "https://localhost:8443/tiles/dark/{z}/{x}/{y}.png",
+    "attribution": "Tiles of the stub server"
+  },
+  "description": "Live map of the terminals",
+  "favorite": false,
+  "folder": null,
+  "id": "terminal-map",
+  "panels": [
+    {
+      "id": "b43f703f-46f8-52a4-aba0-1ae359b294bd",
+      "layout": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "refresh_seconds": 60,
+      "title": "Sites",
+      "type": "map"
+    }
+  ],
+  "template": false,
+  "title": "Terminal map",
+  "variables": [
+    {
+      "default": "",
+      "label": "Region",
+      "name": "region",
+      "options": [
+        "north",
+        "south"
+      ],
+      "type": "string"
+    }
+  ],
+  "web_path": "/dashboards/terminal-map"
+}

@@ -31,6 +31,19 @@ def adb(*arguments: str) -> str:
     return done.stdout
 
 
+def become_root() -> None:
+    """The emulator can drop the connection while it still starts, also in the middle of `adb root`."""
+    answers = []
+    for _ in range(5):
+        root = subprocess.run(["adb", "root"], capture_output=True, text=True)
+        adb("wait-for-device")
+        user = subprocess.run(["adb", "shell", "id -u"], capture_output=True, text=True)
+        if user.stdout.strip() == "0":
+            return
+        answers += [root.stdout, root.stderr, user.stdout, user.stderr]
+    raise RuntimeError(f"the emulator does not allow adb root: {''.join(answers)}")
+
+
 def trust(authority: Path, scratch: Path) -> None:
     """Installs it where the settings of the phone would put it."""
     name = subprocess.run(
@@ -56,8 +69,7 @@ class UiTest(unittest.TestCase):
         cls.addClassCleanup(server.wait)
         cls.addClassCleanup(server.terminate)
 
-        adb("root")
-        adb("wait-for-device")
+        become_root()
         adb("reverse", f"tcp:{port}", f"tcp:{port}")
         trust(installation.authority(directory), Path(scratch.name))
         # Without its welcome, which asks for an account. Only a debugged Chrome reads the file.

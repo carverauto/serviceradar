@@ -7,9 +7,19 @@ import com.serviceradar.mobile.appmodel.LockDelay
 import com.serviceradar.mobile.appmodel.Phone
 import com.serviceradar.mobile.appmodel.displayName
 import com.serviceradar.mobile.core.SignInAttempt
+import com.serviceradar.mobile.dashboards.DashboardsApi
+import com.serviceradar.mobile.dashboards.FolderPage
+import com.serviceradar.mobile.dashboards.OpenDashboard
+import com.serviceradar.mobile.dashboards.PagedList
+import com.serviceradar.mobile.dashboards.PanelData
+import com.serviceradar.mobile.dashboards.PanelState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.test.TestScope
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.int
@@ -20,7 +30,10 @@ import kotlinx.serialization.json.jsonPrimitive
 class ScenarioPhone(test: TestScope) {
     val server = ScenarioServer()
     private val phone = Phone(test, server)
+    private val screens = CoroutineScope(test.coroutineContext + SupervisorJob())
     private var codes = 0
+    private var folder: PagedList<Int, FolderPage>? = null
+    private var dashboard: OpenDashboard? = null
 
     init {
         server.whileAnswering = {
@@ -58,6 +71,21 @@ class ScenarioPhone(test: TestScope) {
 
             "sign_out" -> phone.app.signOut()
 
+            "open_folder" -> {
+                val (id, api) = parameter("folder") to dashboards()
+                folder = PagedList<Int, FolderPage>(screens).apply { open { api.folder(id, it ?: 0) } }
+            }
+
+            "load_more" -> checkNotNull(folder).loadMore()
+
+            "open_dashboard" -> {
+                val api = dashboards()
+                val found = api.dashboard(parameter("dashboard"), parameter("folder"))
+                dashboard = OpenDashboard(found, api, screens).apply { reload() }
+            }
+
+            "set_variable" -> checkNotNull(dashboard).setVariable(parameter("name"), parameter("value"))
+
             else -> error("unknown action $action")
         }
         phone.settle()
@@ -80,6 +108,9 @@ class ScenarioPhone(test: TestScope) {
         }
     }
 
+    /** The dashboards of the installation the user is signed in to. */
+    private fun dashboards() = DashboardsApi((phone.state as AppState.Ready).session, Dispatchers.Unconfined)
+
     /** What went wrong, on its own screen or under the address field. */
     private fun failure() = when (val state = phone.state) {
         is AppState.Failed -> state.failure
@@ -97,15 +128,29 @@ class ScenarioPhone(test: TestScope) {
 
         "notice" -> JsonPrimitive((phone.state as? AppState.SignIn)?.notice?.name?.lowercase())
 
-        "installations" -> JsonArray(
-            phone.app.registry.value?.installations.orEmpty().map { JsonPrimitive(it.displayName) },
-        )
+        "installations" -> texts(phone.app.registry.value?.installations.orEmpty().map { it.displayName })
 
         "locked" -> JsonPrimitive(phone.app.lock.state.value == AppLock.State.LOCKED)
 
         "signed_in" -> JsonPrimitive(phone.storage.texts.keys.any { it.startsWith("tokens/") })
 
         "sent" -> server.takeSent()
+
+        "pages" -> JsonArray(
+            checkNotNull(folder).state.value.pages.map { page ->
+                texts(page.dashboards.map { it.title })
+            },
+        )
+
+        "more" -> JsonPrimitive(checkNotNull(folder).state.value.hasMore)
+
+        "variables" -> JsonObject(
+            checkNotNull(dashboard).state.value.inputs.variables.mapValues {
+                JsonPrimitive(it.value)
+            },
+        )
+
+        "panels" -> JsonObject(checkNotNull(dashboard).state.value.panels.mapValues { describe(it.value) })
 
         else -> error("unknown expectation $key")
     }
@@ -121,4 +166,19 @@ class ScenarioPhone(test: TestScope) {
         is AppState.SigningOut -> "signing_out"
         is AppState.Failed -> "failed"
     }
+
+    private fun describe(panel: PanelState): JsonElement {
+        panel.failure?.let { return fields("failure" to it.toString()) }
+        panel.result?.error?.let { return fields("error" to it.code.name.lowercase(), "message" to it.message) }
+        val value = panel.result?.data as? PanelData.Value ?: return JsonNull
+        return fields("text" to value.text)
+    }
+
+    private fun texts(items: List<String>) = JsonArray(items.map(::JsonPrimitive))
+
+    private fun fields(vararg pairs: Pair<String, String>) = JsonObject(
+        pairs.toMap().mapValues {
+            JsonPrimitive(it.value)
+        },
+    )
 }

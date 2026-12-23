@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import ServiceRadarAppModel
 import ServiceRadarCore
 import Testing
@@ -258,6 +259,20 @@ import Testing
         try await device.settle()
         #expect(app.notRemoved == nil && app.list.installations.count == 1)
         #expect(device.storage.content.tokens[other.id] == nil && !device.storage.content.data.contains(other.id))
+    }
+
+    @Test func aNewInstallationCanBeRemovedAsSoonAsItIsInTheList() async throws {
+        app.start()
+        app.addressInput = host
+        withObservationTracking {
+            _ = app.list
+        } onChange: { [app] in
+            Task { @MainActor in if let added = app.list.active { app.remove(added) } }
+        }
+        app.connect()
+        try await device.settle()
+        try await device.letLateAnswersArrive()
+        #expect(app.state == .connect && app.list.installations.isEmpty)
     }
 
     // MARK: The stored list

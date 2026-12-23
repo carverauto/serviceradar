@@ -1,0 +1,13 @@
+{"columns":[
+{"name":"name","type":"Utf8"},
+{"name":"longitude","type":"Float64"},
+{"name":"latitude","type":"Float64"},
+{"name":"load","type":"Float64"},
+{"name":"version","type":"Utf8"}
+],
+"rows":[
+["SITE01",-12.5,40.25,12.5,"1.50"],
+["SITE02",8.0,-33.75,3.0,"2.00"],
+["SITE03",0.0,0.0,null,null],
+["SITE04",179.5,-89.5,null,"10"]
+]}

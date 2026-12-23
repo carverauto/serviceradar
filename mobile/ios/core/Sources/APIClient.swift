@@ -30,10 +30,20 @@ public struct APIClient: Sendable {
         return try await answer(.post, path, body: body)
     }
 
+    /// The answer to a JSON body, whatever its status. For a file of the media type `type`, whose headers
+    /// count and whose request can fail with a reason of its own.
+    public func postForFile(
+        _ path: String, json: some Encodable, type: String, maximumBytes: Int
+    ) async throws(APIError) -> HTTPResponse {
+        guard let body = try? JSONEncoder().encode(json) else { throw .unexpected(status: nil) }
+        return try await response(.post, path, body: body, type: type, maximumBytes: maximumBytes)
+    }
+
     private func answer(
         _ method: HTTPRequest.Method, _ path: String, query: [String: String] = [:], body: Data? = nil
     ) async throws(APIError) -> Data {
-        let response = try await response(method, path, query: query, body: body)
+        let response = try await response(
+            method, path, query: query, body: body, type: Self.json, maximumBytes: Self.maximumResponseBytes)
         if response.status == 400 {
             throw .rejected(reason: (try? JSONDecoder().decode(Refusal.self, from: response.body))?.error)
         }
@@ -47,17 +57,19 @@ public struct APIClient: Sendable {
     /// A token the server refuses is replaced once. With a 401 the server did nothing yet, so
     /// a POST can be sent again too.
     private func response(
-        _ method: HTTPRequest.Method, _ path: String, query: [String: String], body: Data?
+        _ method: HTTPRequest.Method, _ path: String, query: [String: String] = [:], body: Data?, type: String,
+        maximumBytes: Int
     ) async throws(APIError) -> HTTPResponse {
         guard let url = address.url(path: path, query: query) else { throw .unexpected(status: nil) }
 
         func send(_ token: String) async throws(APIError) -> HTTPResponse {
-            var headers = ["Accept": Self.json, "Authorization": "Bearer \(token)"]
+            // A failed request for a file is answered with JSON.
+            let accepted = type == Self.json ? type : "\(type), \(Self.json)"
+            var headers = ["Accept": accepted, "Authorization": "Bearer \(token)"]
             if body != nil { headers["Content-Type"] = Self.json }
             return try await transport.response(
                 to: HTTPRequest(
-                    method: method, url: url, headers: headers, body: body,
-                    maximumResponseBytes: Self.maximumResponseBytes))
+                    method: method, url: url, headers: headers, body: body, maximumResponseBytes: maximumBytes))
         }
 
         let token = try await session.accessToken()

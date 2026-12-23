@@ -1,0 +1,5 @@
+{"results":[{"uid":"sr:1","hostname":"host01.example.com","ip":"192.0.2.10","is_active":false,"availability_state":"available","availability_changed_at":"2026-06-12T11:00:00Z","os":{"name":"Linux","version":"6"},"discovery_sources":["snmp","sweep"]},
+{"id":"a-1","title":"Disk full","severity":"critical","status":"pending","triggered_at":"2026-06-12T11:00:00Z","snooze_until":"2026-06-12T13:00:00Z","threshold_value":"90.0","comparison":">"},
+{"id":"l-1","body":"\nconnection refused\nretry","severity_text":"SEVERITY_NUMBER_ERROR2","severity_number":18,"timestamp":"2026-06-12T11:00:00Z","trace_id":"0123456789ABCDEF0123456789ABCDEF","attributes":{"b":1,"a":[true]}},
+{"id":"e-1","message":"login","severity_id":3,"time":"2026-06-12T11:00:00Z","device":{"uid":"sr:1"}}],
+"pagination":{"next_cursor":"4"},"schema":{"columns":["id"]}}

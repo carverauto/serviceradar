@@ -1,6 +1,7 @@
 package com.serviceradar.mobile.uitests
 
 import android.content.res.Configuration
+import android.graphics.Point
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
@@ -9,14 +10,17 @@ import android.view.accessibility.AccessibilityNodeInfo
 private const val PATIENCE_MS = 20_000L
 private const val PAUSE_MS = 150L
 
-/** What the app shows of an installation after the sign-in. */
-const val SIGNED_IN = "This part of the app is not ready yet. Use ServiceRadar in the browser."
-
 enum class Look(val nightMode: String = "no", val fontScale: String = "1.0", val isTablet: Boolean = false) {
     LIGHT,
     DARK(nightMode = "yes"),
     LARGEST_TEXT(fontScale = "2.0"),
     TABLET(isTablet = true),
+}
+
+/** What a point on a map is drawn in, as in `design/tokens.json`. */
+enum class MapColor(val light: Int, val dark: Int) {
+    OK(0x0a7043, 0x74dfa6),
+    CRITICAL(0xc23b42, 0xf2666b),
 }
 
 /** The emulator, used the way a person does: by what is on the screen. */
@@ -94,8 +98,15 @@ class Phone(private val look: Look = Look.LIGHT) {
     fun signInFromStart() {
         connect(StubServer.ADDRESS)
         signIn()
-        see(SIGNED_IN)
+        see("SITE01 overview")
     }
+
+    /** The tabs are at the bottom. Other things can have the same name. */
+    fun openTab(name: String) = tap(
+        waitFor(name) { items ->
+            items.filter { it.label == name }.maxByOrNull { it.bounds.bottom }
+        },
+    )
 
     fun openAccountMenu(item: String) {
         tap("Account")
@@ -108,6 +119,25 @@ class Phone(private val look: Look = Look.LIGHT) {
         see("Remove this installation?")
         tap("Remove")
         seeNoLonger("Remove $name")
+    }
+
+    /** A sheet or dialog takes keys only a moment after it is on the screen, and a key before that is lost. */
+    fun goBack() {
+        waitUntil("keys for the front window") { screen.hasFocusInFront() }
+        screen.run("input keyevent KEYCODE_BACK")
+    }
+
+    /** Closes the sheet that has the [label]. Android can lose a key that comes just as a sheet opens. */
+    fun closeSheet(label: String) {
+        repeat(MAX_KEYS) {
+            goBack()
+            val end = SystemClock.uptimeMillis() + KEY_MS
+            while (SystemClock.uptimeMillis() < end) {
+                if (find(label) == null) return
+                SystemClock.sleep(PAUSE_MS)
+            }
+        }
+        seeNoLonger(label)
     }
 
     fun leaveApp() {
@@ -151,13 +181,64 @@ class Phone(private val look: Look = Look.LIGHT) {
         check(field.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) { "$text was not written" }
     }
 
+    /** Opens a dashboard from the catalog. Its map has a point of this colour in the middle. */
+    fun openMap(dashboard: String, point: MapColor): Item {
+        openTab("Dashboards")
+        scrollTo(dashboard)
+        tap(dashboard)
+        return seeMap(point)
+    }
+
+    /** A map is one picture for a screen reader, so the tests look at its colours. */
+    fun seeMap(point: MapColor): Item = waitFor("the map with its points") { items ->
+        findMap(items)?.takeIf { shows(point, it) }
+    }
+
+    fun findMap(items: List<Item> = screen.items()): Item? = items.find { it.label.startsWith("Map. ") }
+
+    /** Whether there is something of this colour in the middle of the item. */
+    fun shows(color: MapColor, item: Item): Boolean =
+        screen.shows(if (look == Look.DARK) color.dark else color.light, item.bounds)
+
+    fun tapMiddle(item: Item) = tap(item)
+
+    /** Both fingers go to the right. */
+    fun moveMap(map: Item) {
+        val bounds = map.bounds
+        val (left, step) = bounds.left to bounds.width() / 6
+        val (above, below) = bounds.centerY() - step to bounds.centerY() + step
+        screen.drag(
+            Point(left + step, above) to Point(left + 4 * step, above),
+            Point(left + step, below) to Point(left + 4 * step, below),
+        )
+    }
+
+    /** The fingers move apart. */
+    fun enlargeMap(map: Item) {
+        val (middle, y) = map.bounds.centerX() to map.bounds.centerY()
+        val (near, far) = map.bounds.width() / 14 to map.bounds.width() * 6 / 14
+        screen.drag(
+            Point(middle - near, y) to Point(middle - far, y),
+            Point(middle + near, y) to Point(middle + far, y),
+        )
+    }
+
     /** Moves down until something with this text is on the screen. */
-    fun scrollTo(part: String): Item {
+    fun scrollTo(part: String): Item = scrollUntil(part) { part in it.label }
+
+    fun scrollAndTap(label: String) {
+        scrollUntil(label) { it.label == label }
+        tap(label)
+    }
+
+    private fun scrollUntil(what: String, isIt: (Item) -> Boolean): Item {
         repeat(MAX_SWIPES) {
-            screen.items().find { part in it.label }?.let { return it }
+            // Rows that arrive after a swipe would be above the screen.
+            waitUntil("the end of loading") { find("Loading") == null }
+            screen.items().find(isIt)?.let { return it }
             swipe(from = 0.7, to = 0.4)
         }
-        throw AssertionError("not found by scrolling: $part")
+        throw AssertionError("not found by scrolling: $what")
     }
 
     /** Slow, so that the list stops where the finger does. Both are parts of the height. */
@@ -195,6 +276,11 @@ class Phone(private val look: Look = Look.LIGHT) {
 
         /** The width of the tablet above. */
         const val TABLET_DP = 800
+
+        const val MAX_KEYS = 3
+
+        /** Longer than a sheet takes to close. */
+        const val KEY_MS = 3_000L
 
         /** The last line is the size in use. */
         val SCREEN_SIZE = Regex("""(\d+)x(\d+)""")

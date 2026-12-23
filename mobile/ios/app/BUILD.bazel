@@ -18,6 +18,8 @@ swift_library(
         "//design:tokens_swift",
         "//ios/appmodel:ServiceRadarAppModel",
         "//ios/core:ServiceRadarCore",
+        "//ios/dashboards:ServiceRadarDashboards",
+        "//ios/map:ServiceRadarMap",
     ],
 )
 

@@ -1,0 +1,161 @@
+import MapLibre
+import ServiceRadarCore
+import UIKit
+
+/// Brings a MapLibre map to the state of the latest `MapDrawing`.
+@MainActor
+final class MapEngine: NSObject {
+    /// Without a style of its own, a new map loads one from maplibre.org.
+    let view = MLNMapView(frame: .zero, styleJSON: #"{"version": 8, "sources": {}, "layers": []}"#)
+    var onTap: (MapLayerRows, Int) -> Void = { _, _ in }
+
+    private var drawing: MapDrawing?
+    private var camera: MapCamera?
+
+    private var requestedStyle: String?
+    private var style: MLNStyle?
+    /// What each source of `style` contains, or will contain once it is parsed.
+    private var sent: [String: DrawnLayer] = [:]
+
+    private var place: Place?
+    private var movedByUser = false
+
+    /// Where the map was last moved to.
+    private enum Place: Equatable {
+        case camera(MapCamera)
+        case bounds(MapBounds)
+    }
+
+    override init() {
+        super.init()
+        view.delegate = self
+        view.maximumZoomLevel = MapStyle.maxZoom
+        view.isRotateEnabled = false
+        view.isPitchEnabled = false
+        view.showsCompassView = false
+        view.showsLogoView = false
+        view.showsAttributionButton = false
+
+        // One finger scrolls the page around the map. Without this, nobody gets past a map that fills the screen.
+        for case let pan as UIPanGestureRecognizer in view.gestureRecognizers ?? [] {
+            pan.maximumNumberOfTouches = 2
+            pan.minimumNumberOfTouches = 2
+        }
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        // The map has its own tap gestures, such as a double tap to zoom. They come first.
+        for case let other as UITapGestureRecognizer in view.gestureRecognizers ?? [] { tap.require(toFail: other) }
+        view.addGestureRecognizer(tap)
+    }
+
+    func show(_ drawing: MapDrawing, camera: MapCamera?) {
+        self.drawing = drawing
+        self.camera = camera
+        update()
+    }
+
+    private func update() {
+        guard let drawing else { return }
+        move(drawing)
+        if drawing.style != requestedStyle {
+            requestedStyle = drawing.style
+            style = nil
+            sent = [:]
+            view.styleJSON = drawing.style
+        }
+        guard style != nil else { return }
+        let changed = drawing.layers.filter { sent[$0.source.layer.id] !== $0 }
+        for layer in changed { sent[layer.source.layer.id] = layer }
+        // One after the other: a parsed layer of 20,000 rows takes many times the memory of its text.
+        Task { for layer in changed { await fill(layer) } }
+    }
+
+    /// Parses the rows away from the main thread, and drops them when newer ones have arrived meanwhile.
+    private func fill(_ layer: DrawnLayer) async {
+        let id = layer.source.layer.id
+        guard sent[id] === layer else { return }
+        let parsed = await Task.detached { ParsedShape(layer.features.geoJSON) }.value
+        guard sent[id] === layer, let source = style?.source(withIdentifier: id) as? MLNShapeSource else { return }
+        source.shape = parsed.shape
+    }
+
+    private func move(_ drawing: MapDrawing) {
+        guard !movedByUser, !view.bounds.isEmpty,
+            let next = camera.map(Place.camera) ?? drawing.bounds.map(Place.bounds), next != place
+        else { return }
+        place = next
+        switch next {
+        case .camera(let camera):
+            view.setCenter(
+                CLLocationCoordinate2D(latitude: camera.latitude, longitude: camera.longitude), zoomLevel: camera.zoom,
+                animated: false)
+        case .bounds(let bounds):
+            let area = MLNCoordinateBounds(
+                sw: CLLocationCoordinate2D(latitude: bounds.south, longitude: bounds.west),
+                ne: CLLocationCoordinate2D(latitude: bounds.north, longitude: bounds.east))
+            let padding = UIEdgeInsets(top: 32, left: 32, bottom: 32, right: 32)
+            view.setVisibleCoordinateBounds(area, edgePadding: padding, animated: false, completionHandler: nil)
+        }
+    }
+
+    /// Tries exactly the tapped spot first, then the area of a finger; in both, the uppermost layer wins.
+    @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
+        let spot = recognizer.location(in: view)
+        let targets = drawing?.tapTargets ?? []
+        for radius in [1.0, 22.0] {
+            let area = CGRect(x: spot.x - radius, y: spot.y - radius, width: 2 * radius, height: 2 * radius)
+            for target in targets where hit(target, area) { return }
+        }
+    }
+
+    private func hit(_ target: TapTarget, _ area: CGRect) -> Bool {
+        let source = target.source
+        let feature = view.visibleFeatures(in: area, styleLayerIdentifiers: [target.styleLayerID]).first
+        if target.isCluster {
+            guard let cluster = feature as? MLNPointFeatureCluster else { return false }
+            zoom(into: cluster, of: source.layer.id)
+            return true
+        }
+        guard let feature, let row = feature.attribute(forKey: MapFeatures.row) as? NSNumber
+        else { return false }
+        // For a moment after new rows arrived, the map still shows the ones before them.
+        if row.intValue < source.rows.count { onTap(source, row.intValue) }
+        return true
+    }
+
+    private func zoom(into cluster: MLNPointFeatureCluster, of sourceID: String) {
+        guard let source = style?.source(withIdentifier: sourceID) as? MLNShapeSource else { return }
+        let zoom = source.zoomLevel(forExpanding: cluster)
+        guard zoom >= 0 else { return }
+        movedByUser = true
+        view.setCenter(cluster.coordinate, zoomLevel: zoom, animated: true)
+    }
+}
+
+// MapLibre calls its delegate on the main thread, but its Objective-C protocol does not say so.
+extension MapEngine: MLNMapViewDelegate {
+    nonisolated func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
+        MainActor.assumeIsolated {
+            self.style = view.style
+            update()
+        }
+    }
+
+    nonisolated func mapView(
+        _ mapView: MLNMapView, regionWillChangeWith reason: MLNCameraChangeReason, animated: Bool
+    ) {
+        let gestures: MLNCameraChangeReason = [
+            .gesturePan, .gesturePinch, .gestureZoomIn, .gestureZoomOut, .gestureOneFingerZoom,
+        ]
+        if reason.isDisjoint(with: gestures) { return }
+        MainActor.assumeIsolated { movedByUser = true }
+    }
+}
+
+/// A shape that one task makes and hands over to the main thread.
+private struct ParsedShape: @unchecked Sendable {
+    let shape: MLNShape?
+
+    init(_ geoJSON: String) {
+        shape = try? MLNShape(data: Data(geoJSON.utf8), encoding: String.Encoding.utf8.rawValue)
+    }
+}

@@ -308,7 +308,7 @@ class InstallationsTest {
         phone.app.refresh()
         assertTrue(phone.state is AppState.Ready)
         val ready = phone.settle() as AppState.Ready
-        assertTrue(ready.bootstrap.features.none { it.available })
+        assertTrue(Tab.DASHBOARDS !in ready.areas.tabs)
 
         other.isReachable = false
         phone.app.refresh()

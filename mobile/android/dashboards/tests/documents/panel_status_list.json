@@ -1,0 +1,4 @@
+{"panel_id": "panel-1", "type": "status_list", "generated_at": "2026-05-04T10:20:30.123456Z", "error": null,
+ "data": {"kind": "status_list", "truncated": false,
+          "items": [{"label": "host01.example.com", "status": "critical", "status_text": "Down", "detail": "192.0.2.10"},
+                    {"label": "host02.example.com", "status": null, "status_text": "Not checked", "detail": null}]}}

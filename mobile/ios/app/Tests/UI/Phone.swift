@@ -8,9 +8,6 @@ import XCTest
         case largestText = "largest-text"
     }
 
-    /// What the app shows of an installation after the sign-in.
-    static let signedIn = "This part of the app is not ready yet. Use ServiceRadar in the browser."
-
     let app = XCUIApplication()
     let look: Look
     /// The simulators of GitHub can be very slow.
@@ -89,7 +86,13 @@ import XCTest
     func signInFromStart() {
         connect(to: StubServer.address)
         signIn()
-        see(text: Self.signedIn)
+        see(text: "SITE01 overview")
+    }
+
+    func openTab(_ name: String) {
+        // On an iPad the tabs are not in a tab bar.
+        let bar = app.tabBars.firstMatch
+        see((bar.exists ? bar.buttons[name] : app.buttons[name]).firstMatch).tap()
     }
 
     func openAccountMenu(_ item: String) {
@@ -106,6 +109,8 @@ import XCTest
         app.buttons.matching(identifier: "Remove").allElementsBoundByIndex.last(where: \.isHittable)?.tap()
         waitUntil("\(name) is gone") { !element(name).exists }
     }
+
+    func goBack() { see(app.navigationBars.buttons.firstMatch).tap() }
 
     func leaveApp() {
         XCUIDevice.shared.press(.home)
@@ -134,6 +139,13 @@ import XCTest
         see(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch)
     }
 
+    /// The page of the stub server that says this. Safari starts slowly the first time.
+    func seeInBrowser(_ text: String) {
+        let browser = XCUIApplication(bundleIdentifier: "com.apple.mobilesafari")
+        XCTAssertTrue(browser.wait(for: .runningForeground, timeout: Self.patience), "the browser is not open")
+        see(browser.staticTexts[text])
+    }
+
     func tap(_ button: String) { see(app.buttons[button].firstMatch).tap() }
 
     /// Replaces what the field holds.
@@ -145,7 +157,7 @@ import XCTest
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: count) + text)
     }
 
-    /// Anything a screen reader says.
+    /// Anything a screen reader says, such as the description of a chart.
     func labelled(_ start: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch
     }

@@ -1,0 +1,11 @@
+{
+  "tiles": "https://tiles.example.com/light/{z}/{x}/{y}.png?key=example",
+  "layers": [{"id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"]}],
+  "source": {
+    "type": "raster",
+    "tiles": ["https://tiles.example.com/light/{z}/{x}/{y}.png?key=example"],
+    "tileSize": 256
+  },
+  "style_layer": {"id": "map:tiles", "type": "raster", "source": "map:tiles"},
+  "order": ["map:sea", "map:land", "map:borders", "map:tiles", "sites"]
+}

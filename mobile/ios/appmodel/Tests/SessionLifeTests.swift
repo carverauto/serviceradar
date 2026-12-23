@@ -75,6 +75,7 @@ import Testing
         device.network.set(.accessDenied, for: host)
         app.refresh()
         try await device.wait { app.state == .failed(.notAllowed, during: .open(installation)) }
+        #expect(app.screens == nil)
         #expect(device.storage.content.tokens[installation.id] != nil)
     }
 

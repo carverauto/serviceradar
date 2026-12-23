@@ -1,6 +1,7 @@
 import Foundation
 import ServiceRadarAppModel
 import ServiceRadarCore
+import ServiceRadarDashboards
 
 /// The app on a device, used and read in the words of the scenarios.
 @MainActor final class ScenarioPhone {
@@ -13,6 +14,8 @@ import ServiceRadarCore
     private let storage = MemoryStorage()
     private let user = PasscodeUser()
     private var app: AppModel
+    private var folder: PagedList<FolderPage>?
+    private var dashboard: OpenDashboard?
 
     init() {
         app = Self.launch(storage, server, browser, user)
@@ -51,6 +54,21 @@ import ServiceRadarCore
         case "leave": user.leave(app, for: try known(try seconds(parameters["seconds"])))
         case "unlock": app.lock.unlock()
         case "sign_out": app.signOut()
+        case "open_folder":
+            let (id, api) = (try text(parameters["folder"]), try dashboards())
+            let list = PagedList<FolderPage>()
+            folder = list
+            await list.open { page async throws(APIError) in try await api.folder(id, page: page ?? 0) }
+        case "load_more": await (try shown(folder)).loadMore()
+        case "open_dashboard":
+            let api = try dashboards()
+            let found = try await api.dashboard(
+                try text(parameters["dashboard"]), folder: try text(parameters["folder"]))
+            let opened = OpenDashboard(found, api: api)
+            dashboard = opened
+            await opened.reload()
+        case "set_variable":
+            try shown(dashboard).setVariable(try text(parameters["name"]), to: try text(parameters["value"]))
         default: throw ScenarioError("unknown action \(action)")
         }
         try await settle()
@@ -67,7 +85,12 @@ import ServiceRadarCore
         case "locked": .bool(app.lock.isLocked)
         case "signed_in": .bool(!storage.content.tokens.isEmpty)
         case "sent": .array(server.takeSent())
-        default: throw ScenarioError("unknown word \(key)")
+        case "pages":
+            .array(try shown(folder).pages.map { page in .array(page.dashboards.map { .string($0.title) }) })
+        case "more": .bool(try shown(folder).hasMore)
+        case "variables": .object(try shown(dashboard).inputs.variables.mapValues(JSONValue.string))
+        case "panels": .object(try shown(dashboard).states.mapValues(describe))
+        default: throw ScenarioError("unknown expectation \(key)")
         }
     }
 
@@ -85,6 +108,21 @@ import ServiceRadarCore
         return value
     }
 
+    private func shown<Model>(_ model: Model?) throws -> Model {
+        guard let model else { throw ScenarioError("nothing of this kind is open") }
+        return model
+    }
+
+    /// The dashboards of the installation the user is signed in to.
+    private func dashboards() throws -> DashboardsAPI {
+        guard case .ready(let installation, _) = app.state else { throw ScenarioError("not signed in") }
+        let discovery = try Discovery(
+            document: Data(contentsOf: contract("discovery.json")), address: installation.address)
+        guard case .available(let endpoints) = discovery.signIn else { throw ScenarioError("no sign-in") }
+        let session = Session(endpoints: endpoints, transport: server, store: storage.tokens(for: installation.id))
+        return DashboardsAPI(client: APIClient(address: installation.address, transport: server, session: session))
+    }
+
     /// Waits until nothing has been under way for a while.
     private func settle() async throws {
         var quiet = 0
@@ -98,6 +136,8 @@ import ServiceRadarCore
     private var isAtRest: Bool {
         // The app waits for the user.
         if app.lock.isLocked { return true }
+        guard folder?.phase != .loadingFirst, folder?.phase != .loadingMore else { return false }
+        guard dashboard?.states.values.contains(where: \.isLoading) != true else { return false }
         return switch app.state {
         case .connect, .signIn, .ready, .failed: true
         case .starting, .checking, .signingIn, .loading, .signingOut: false
@@ -144,5 +184,14 @@ import ServiceRadarCore
         case .notAccepted: "not_accepted"
         case .noBrowser: "no_browser"
         }
+    }
+
+    private func describe(_ panel: OpenDashboard.PanelState) -> JSONValue {
+        if let failure = panel.failure { return .object(["failure": .string("\(failure)")]) }
+        if let error = panel.result?.error {
+            return .object(["error": .string(error.code.rawValue), "message": .string(error.message)])
+        }
+        guard case .value(let value) = panel.result?.data else { return .null }
+        return .object(["text": .string(value.text)])
     }
 }

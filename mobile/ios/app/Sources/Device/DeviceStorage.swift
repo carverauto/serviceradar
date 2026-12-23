@@ -1,6 +1,7 @@
 import Foundation
 import ServiceRadarAppModel
 import ServiceRadarCore
+import ServiceRadarMap
 
 /// Tokens in the Keychain, everything else in files.
 struct DeviceStorage: InstallationStorage {
@@ -24,9 +25,13 @@ struct DeviceStorage: InstallationStorage {
 
     func tokens(for id: UUID) -> any TokenStore { KeychainTokenStore(id: id) }
 
-    func deleteData(for id: UUID) throws { try delete(data.appending(path: id.uuidString)) }
+    func deleteData(for id: UUID) throws {
+        Task { @MainActor in deleteMapTiles() }
+        try delete(data.appending(path: id.uuidString))
+    }
 
     func deleteAll() throws {
+        Task { @MainActor in deleteMapTiles() }
         try KeychainTokenStore.deleteAll()
         try delete(data)
         try delete(directory)
