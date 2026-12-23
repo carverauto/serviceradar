@@ -94,12 +94,16 @@
       "requirement": "mobile-app: The apps link to the pages of their maker",
       "scenarios": [],
       "ios": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/AboutTests.swift"
+        ]
       },
       "android": {
-        "state": "planned",
-        "issue": null
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/AboutTest.kt"
+        ]
       }
     },
     {

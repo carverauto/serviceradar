@@ -35,6 +35,6 @@ public enum Feature: String, CaseIterable, Sendable {
 
     /// Unfinished features. A store build does not offer them.
     public static let unreleased: Set<Feature> = [
-        .about, .homeState, .homeLastHours, .alertOverview, .alertTimeline, .cameraList, .cameraLive, .cameraRecordings,
+        .homeState, .homeLastHours, .alertOverview, .alertTimeline, .cameraList, .cameraLive, .cameraRecordings,
     ]
 }
