@@ -480,6 +480,31 @@ declare_multiarch_image_index(
 )
 
 declare_service_container_amd64(
+    name = "turn_relay_image_amd64",
+    entrypoint = ["/usr/local/bin/serviceradar-turn-relay"],
+    exposed_ports = [
+        "3478/tcp",
+        "3478/udp",
+        "5349/tcp",
+        "9478/tcp",
+    ],
+    files = {
+        "//go/cmd/turn-relay:turn-relay": "usr/local/bin/serviceradar-turn-relay",
+    },
+    image_title = "serviceradar-turn-relay",
+    modes = {
+        "usr/local/bin/serviceradar-turn-relay": "0755",
+    },
+    repo_tags = ["registry.carverauto.dev/serviceradar/serviceradar-turn-relay:local"],
+    runtime = "scratch",
+)
+
+declare_multiarch_image_index(
+    name = "turn_relay_image_multiarch",
+    image = ":turn_relay_image_amd64",
+)
+
+declare_service_container_amd64(
     name = "datasvc_image_amd64",
     empty_dirs = [
         "var/lib/serviceradar",
@@ -897,6 +922,7 @@ _MULTIARCH_INDEXES = [
     "tools_image_multiarch",
     "trapd_image_multiarch",
     "trivy_sidecar_image_multiarch",
+    "turn_relay_image_multiarch",
     "web_ng_image_multiarch",
 ]
 
@@ -916,6 +942,7 @@ _DISTROLESS_INDEXES = [
     "nvr_image_multiarch",
     "trapd_image_multiarch",
     "trivy_sidecar_image_multiarch",
+    "turn_relay_image_multiarch",
     "web_ng_image_multiarch",
 ]
 
