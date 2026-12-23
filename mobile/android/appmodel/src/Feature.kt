@@ -17,6 +17,7 @@ enum class Feature(val id: String) {
     PACKAGE_DASHBOARD_LINK("dashboards.package_link"),
     DASHBOARD_MAP("dashboards.map"),
     APP_LOCK("app.lock"),
+    ABOUT("app.about"),
     DEVICE_LIST("devices.list"),
     DEVICE_DETAIL("devices.detail"),
     LOGS("observe.logs"),
@@ -38,6 +39,7 @@ enum class Feature(val id: String) {
     companion object {
         /** Unfinished features. A store build does not offer them. */
         val unreleased: Set<Feature> = setOf(
+            ABOUT,
             HOME_STATE,
             HOME_LAST_HOURS,
             ALERT_OVERVIEW,

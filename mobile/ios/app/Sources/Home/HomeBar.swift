@@ -33,6 +33,7 @@ struct HomeBar: ToolbarContent {
     let isTablet: Bool
     let openInstallations: () -> Void
     let addInstallation: () -> Void
+    let openAbout: () -> Void
     let signOut: () -> Void
 
     var body: some ToolbarContent {
@@ -60,6 +61,7 @@ struct HomeBar: ToolbarContent {
             }
             Button("Switch installation", systemImage: "arrow.left.arrow.right", action: openInstallations)
             Button("Add installation", systemImage: "plus", action: addInstallation)
+            Button("About ServiceRadar", systemImage: "info.circle", action: openAbout)
             Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive, action: signOut)
         } label: {
             Label("Account", systemImage: "person")

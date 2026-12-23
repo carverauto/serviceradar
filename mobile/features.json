@@ -89,6 +89,20 @@
       }
     },
     {
+      "id": "app.about",
+      "title": "See the version, the privacy policy, the terms and the support page",
+      "requirement": "mobile-app: The apps link to the pages of their maker",
+      "scenarios": [],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
       "id": "home.dashboard",
       "title": "See the home dashboard or the favourites",
       "requirement": "mobile-observability: The app browses the dashboard folder tree",

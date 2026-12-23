@@ -70,6 +70,10 @@ class LooksTest {
         phone.scrollTo("App lock")
         phone.screenshot("app-lock")
         phone.tap("Back")
+        phone.openAccountMenu("About ServiceRadar")
+        phone.seePart("Version ")
+        phone.screenshot("about")
+        phone.tap("Back")
 
         // A new session loads every list anew.
         phone.openAccountMenu("Sign out")

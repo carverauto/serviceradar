@@ -18,7 +18,7 @@ import com.serviceradar.mobile.appmodel.Feature
 import com.serviceradar.mobile.appmodel.displayName
 import com.serviceradar.mobile.design.Spacing
 
-/** Shows the screen that [model] is on, or the list of installations over it. */
+/** Shows the screen that [model] is on, or the list of installations or the page about the app over it. */
 @Composable
 fun AppScreen(model: AppModel) {
     val registry by model.registry.collectAsState()
@@ -36,17 +36,19 @@ fun AppScreen(model: AppModel) {
     LaunchedEffect(registry) { if (registry?.installations?.isEmpty() == true) over = null }
 
     fun open(feature: Feature) = when (feature) {
-        Feature.MANAGE_INSTALLATIONS -> over = feature
+        Feature.MANAGE_INSTALLATIONS, Feature.ABOUT -> over = feature
         Feature.SESSION_END -> model.signOut()
         else -> Unit
     }
 
     val listed = saved.takeIf { over == Feature.MANAGE_INSTALLATIONS }
+    val isAbout = over == Feature.ABOUT
     // The screen below stays, so that the user comes back to the same tab.
     CompositionLocalProvider(LocalPageSide provides if (isWide()) Spacing.wideSide else Spacing.side) {
         Box {
-            CurrentScreen(model, isFirst = saved == null, isCovered = listed != null, ::open)
+            CurrentScreen(model, isFirst = saved == null, isCovered = listed != null || isAbout, ::open)
             listed?.let { InstallationsScreen(it, model, onClose = { over = null }) }
+            if (isAbout) AboutScreen(onClose = { over = null })
         }
     }
 }

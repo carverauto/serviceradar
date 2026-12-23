@@ -67,6 +67,10 @@ final class LooksTests: XCTestCase {
         queries(phone)
         devices(phone)
         cameras(phone)
+        phone.openAccountMenu("About ServiceRadar")
+        phone.see(phone.labelled("Version "))
+        phone.screenshot("about")
+        phone.tap("Done")
         lock(phone)
     }
 

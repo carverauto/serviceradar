@@ -9,8 +9,8 @@ struct RootView: View {
     /// What is open over the screen.
     @State private var opened: Feature?
 
-    private var isShowingInstallations: Binding<Bool> {
-        Binding(get: { opened == .manageInstallations }, set: { if !$0 { opened = nil } })
+    private func isShowing(_ feature: Feature) -> Binding<Bool> {
+        Binding(get: { opened == feature }, set: { if !$0, opened == feature { opened = nil } })
     }
 
     var body: some View {
@@ -19,9 +19,10 @@ struct RootView: View {
             screen
         }
         .pageSides()
-        .sheet(isPresented: isShowingInstallations) { InstallationsView(model: model).pageSides() }
-        // The sheet shows it itself, because nothing can appear over it from here.
-        .notRemovedAlert(for: opened == .manageInstallations ? nil : model.notRemoved, in: model)
+        .sheet(isPresented: isShowing(.manageInstallations)) { InstallationsView(model: model).pageSides() }
+        .sheet(isPresented: isShowing(.about)) { AboutView().pageSides() }
+        // Nothing can appear over a sheet from here. The installations show it themselves.
+        .notRemovedAlert(for: opened == nil ? model.notRemoved : nil, in: model)
         .tint(Palette.brand)
         .foregroundStyle(Palette.ink)
         .onAppear { model.start() }
@@ -56,7 +57,7 @@ struct RootView: View {
             if let screens = model.screens {
                 SignedInView(
                     model: model, installation: installation, bootstrap: bootstrap, screens: screens,
-                    openInstallations: { opened = .manageInstallations }
+                    openInstallations: { opened = .manageInstallations }, openAbout: { opened = .about }
                 )
                 // Nothing of one installation's screens may stay when the user opens another.
                 .id(installation.id)

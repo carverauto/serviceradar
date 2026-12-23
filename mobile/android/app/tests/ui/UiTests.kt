@@ -77,6 +77,7 @@ class UiTests : Instrumentation() {
                 StateLooksTest::class.java,
                 SessionTest::class.java,
                 InstallationsTest::class.java,
+                AboutTest::class.java,
                 CatalogTest::class.java,
                 DashboardTest::class.java,
                 MapTest::class.java,

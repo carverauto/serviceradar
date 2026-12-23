@@ -51,6 +51,7 @@ fun AccountMenu(state: AppState.Ready, onOpen: (Feature) -> Unit, onAdd: () -> U
             HorizontalDivider()
             Item(R.string.switch_installation) { onOpen(Feature.MANAGE_INSTALLATIONS) }
             Item(R.string.add_installation, onAdd)
+            Item(R.string.about) { onOpen(Feature.ABOUT) }
             Item(R.string.sign_out) { onOpen(Feature.SESSION_END) }
         }
     }

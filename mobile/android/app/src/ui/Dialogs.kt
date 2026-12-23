@@ -36,3 +36,8 @@ fun MessageDialog(title: String, text: String, onDismiss: () -> Unit) {
         text = { Text(text) },
     )
 }
+
+/** Says that the browser did not open. */
+@Composable
+fun PageNotOpened(onDismiss: () -> Unit) =
+    MessageDialog(stringResource(R.string.page_not_opened_title), stringResource(R.string.page_not_opened), onDismiss)

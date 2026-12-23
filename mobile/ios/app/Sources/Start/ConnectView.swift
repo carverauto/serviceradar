@@ -9,7 +9,6 @@ struct ConnectView: View {
     @Bindable var model: AppModel
     @FocusState private var isTyping: Bool
     @Environment(\.dynamicTypeSize) private var textSize
-    @Environment(\.verticalSizeClass) private var height
     @Environment(\.pageSide) private var side
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -29,9 +28,15 @@ struct ConnectView: View {
     /// The bar has only the way back.
     private var hasBar: Bool { isChecking || !isFirst }
 
-    /// The large mark needs the room that the keyboard, a problem or large text takes.
-    private var isSmall: Bool {
-        isTyping || isChecking || problem != nil || !isFirst || textSize.isAccessibilitySize || height == .compact
+    /// What the address, the button and the links need below the large field, and the space at its end.
+    @ScaledMetric private var belowField: CGFloat = 330
+
+    /// The height of the large field, which takes only what is left, so that all below it is on the screen too.
+    /// Nil when the keyboard, a problem or large text needs the room.
+    private func largeField(in room: CGFloat) -> CGFloat? {
+        let height = min(room * 0.62, room - belowField)
+        let needsRoom = isTyping || isChecking || problem != nil || !isFirst || textSize.isAccessibilitySize
+        return needsRoom || height < 240 ? nil : height
     }
 
     var body: some View {
@@ -54,13 +59,17 @@ struct ConnectView: View {
 
     private var page: some View {
         GeometryReader { screen in
+            let field = largeField(in: screen.size.height)
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
-                    StartField(isSmall: isSmall, hasBar: hasBar, height: screen.size.height * 0.62)
+                    StartField(largeHeight: field, hasBar: hasBar)
                     form.frame(maxWidth: 420 + 2 * side, alignment: .leading)
+                    Spacer(minLength: 0)
+                    makerLinks
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .animation(reduceMotion ? nil : .spring(duration: 0.35), value: isSmall)
+                // The links stand at the bottom, or after everything else when that needs more than the screen.
+                .frame(maxWidth: .infinity, minHeight: screen.size.height, alignment: .topLeading)
+                .animation(reduceMotion ? nil : .spring(duration: 0.35), value: field == nil)
             }
             .fullWidth()
             .scrollBounceBehavior(.basedOnSize)
@@ -106,6 +115,21 @@ struct ConnectView: View {
         .padding(.bottom, Spacing.large)
     }
 
+    /// For those who want to read them before they sign in.
+    private var makerLinks: some View {
+        FlowLayout(spacing: Spacing.large, lineSpacing: 0) {
+            ForEach([MakerPage.privacy, .support], id: \.self) { page in
+                MakerPageLink(page: page) {
+                    Text(page.title).font(TypeScale.label).frame(minHeight: 44).contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Palette.brand)
+            }
+        }
+        .padding(.horizontal, side)
+        .padding(.bottom, Spacing.small)
+    }
+
     private var input: some View {
         TextField("serviceradar.example.com", text: $model.addressInput)
             .keyboardType(.URL)
@@ -134,10 +158,9 @@ struct ConnectView: View {
 
 /// The mark and the name of the app on green. While it is large, the mark runs off the screen.
 private struct StartField: View {
-    let isSmall: Bool
+    /// Nil for the small one.
+    let largeHeight: CGFloat?
     let hasBar: Bool
-    /// Of the large one.
-    let height: CGFloat
     /// The height of the navigation bar, which has no title here.
     private static let bar: CGFloat = 44
     @State private var turn = Angle.degrees(-360)
@@ -146,7 +169,16 @@ private struct StartField: View {
 
     var body: some View {
         StateField(.calm) {
-            if isSmall {
+            if let largeHeight {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("ServiceRadar").narrow(.verdict).accessibilityAddTraits(.isHeader)
+                    Text("Know what broke, and what broke first.").font(TypeScale.body)
+                        .foregroundStyle(Palette.Field.muted)
+                }
+                .padding(.horizontal, side)
+                .frame(maxWidth: .infinity, minHeight: largeHeight, alignment: .bottomLeading)
+                .background(alignment: .top) { mark(in: largeHeight) }
+            } else {
                 HStack(spacing: Spacing.medium) {
                     BrandMark(.field, size: 56)
                     Text("ServiceRadar").narrow(.smallFault).accessibilityAddTraits(.isHeader)
@@ -156,20 +188,11 @@ private struct StartField: View {
                 .dynamicTypeSize(...DynamicTypeSize.xLarge)
                 // Beside the button in the bar.
                 .padding(.top, hasBar ? -Self.bar : 0)
-            } else {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("ServiceRadar").narrow(.verdict).accessibilityAddTraits(.isHeader)
-                    Text("Know what broke, and what broke first.").font(TypeScale.body)
-                        .foregroundStyle(Palette.Field.muted)
-                }
-                .padding(.horizontal, side)
-                .frame(maxWidth: .infinity, minHeight: height, alignment: .bottomLeading)
-                .background(alignment: .top) { mark }
             }
         }
     }
 
-    private var mark: some View {
+    private func mark(in height: CGFloat) -> some View {
         GeometryReader { space in
             let size = min(space.size.width * 1.095, height + Self.bar - 90)
             BrandMark(.field, size: size, turn: turn)
