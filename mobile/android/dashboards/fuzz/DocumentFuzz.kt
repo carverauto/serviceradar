@@ -37,18 +37,26 @@ object DocumentFuzz {
 
     private fun checkData(data: PanelData) = when (data) {
         is PanelData.Value -> check((data.trend.orEmpty().map { it.value } + data.value).all(::canBeDrawn))
+
         is PanelData.Gauge -> check(canBeDrawn(data.fraction))
+
         is PanelData.Availability -> check(canBeDrawn(data.ratio))
+
         is PanelData.Series -> check(data.series.all { line -> line.points.all { canBeDrawn(it.value) } })
+
         is PanelData.Categories -> check(data.items.all { canBeDrawn(it.value) })
+
         is PanelData.Table -> check(data.rows.all { it.size == data.columns.size })
+
         is PanelData.Pivot -> check(data.rows.all { it.cells.size == data.columns.size })
+
         is MapData -> {
             val camera = data.camera
-            check(camera == null || camera.latitude in -90.0..90.0 && camera.longitude in -180.0..180.0)
+            check(camera == null || (camera.latitude in -90.0..90.0 && camera.longitude in -180.0..180.0))
             check(camera == null || camera.zoom in 0.0..MAX_MAP_ZOOM)
             check(data.layers.size <= MapData.MAX_LAYERS && data.layers.distinctBy { it.id } == data.layers)
         }
+
         is PanelData.StatusList, is PanelData.Unsupported -> Unit
     }
 

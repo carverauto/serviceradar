@@ -36,11 +36,7 @@ sealed interface MapColor {
 }
 
 /** One colour for every row, or a colour for each value of [field]. */
-data class ColorRule(
-    val field: String?,
-    private val colors: Map<String, MapColor>,
-    private val default: MapColor,
-) {
+data class ColorRule(val field: String?, private val colors: Map<String, MapColor>, private val default: MapColor) {
     /** [value] is the text of the row's [field]. */
     fun color(value: String?, palette: MapPalette): String = (colors[value] ?: default).value(palette)
 

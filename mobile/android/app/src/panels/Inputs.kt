@@ -45,12 +45,14 @@ fun DashboardInputs(open: OpenDashboard, inputs: PanelInputs, modifier: Modifier
     verticalArrangement = Arrangement.spacedBy(Spacing.xsmall),
 ) {
     Choice(stringResource(R.string.time_range), inputs.time, TIME_RANGES, { it.label }, onChoose = open::setTimeRange)
-    for (variable in open.dashboard.variables) key(variable.name) {
-        val value = inputs.variables.getValue(variable.name)
-        if (variable.choices.isEmpty()) {
-            TextValue(variable, value) { open.setVariable(variable.name, it) }
-        } else {
-            Choice(variable.label, value, variable.choices, ::choiceLabel) { open.setVariable(variable.name, it) }
+    for (variable in open.dashboard.variables) {
+        key(variable.name) {
+            val value = inputs.variables.getValue(variable.name)
+            if (variable.choices.isEmpty()) {
+                TextValue(variable, value) { open.setVariable(variable.name, it) }
+            } else {
+                Choice(variable.label, value, variable.choices, ::choiceLabel) { open.setVariable(variable.name, it) }
+            }
         }
     }
 }

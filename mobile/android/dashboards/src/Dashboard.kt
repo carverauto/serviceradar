@@ -76,7 +76,7 @@ data class Basemap private constructor(
     fun tiles(isDark: Boolean): String = if (isDark) darkUrl else lightUrl
 
     internal companion object {
-        /** Without a host, user or password in the address. */
+        /** HTTPS with a host, and without a user or password in the address. */
         private val TILES = Regex("https://[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?([/?#]\\S*)?")
 
         /** Null when a part is missing or unsafe, so that maps show the app's own outline. */

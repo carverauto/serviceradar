@@ -27,7 +27,7 @@ public struct Basemap: Decodable, Equatable, Sendable {
 
     public func tiles(isDark: Bool) -> String { isDark ? darkUrl : lightUrl }
 
-    /// Without a host, user or password in the address.
+    /// HTTPS with a host, and without a user or password in the address.
     private static func isTiles(_ address: String) -> Bool {
         address.wholeMatch(of: /https:\/\/[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?([\/?#]\S*)?/) != nil
     }

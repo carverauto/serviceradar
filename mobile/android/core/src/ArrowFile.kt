@@ -34,7 +34,11 @@ internal fun decodeArrowFile(bytes: ByteArray): ArrowTable {
     if (bytes.size > ArrowTable.MAX_BYTES) unsupported("${bytes.size} bytes, the limit is ${ArrowTable.MAX_BYTES}")
     val file = ByteRange(bytes)
     val end = file.size - MAGIC.length.toLong()
-    if (file.size < MIN_FILE_BYTES || file.text(0, 6) != MAGIC || file.text(end, 6) != MAGIC) throw ArrowException("not an Arrow file")
+    if (file.size < MIN_FILE_BYTES || file.text(0, 6) != MAGIC ||
+        file.text(end, 6) != MAGIC
+    ) {
+        throw ArrowException("not an Arrow file")
+    }
 
     // magic, padding, messages, footer, length of the footer, magic
     val footerLength = file.int(end - 4).toLong()

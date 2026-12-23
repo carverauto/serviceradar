@@ -6,8 +6,8 @@ import com.serviceradar.mobile.core.ArrowTable
 import com.serviceradar.mobile.core.HttpResponse
 import com.serviceradar.mobile.core.bodyIfOk
 import com.serviceradar.mobile.core.double
-import com.serviceradar.mobile.core.map.MapCamera
 import com.serviceradar.mobile.core.map.MAX_MAP_ZOOM
+import com.serviceradar.mobile.core.map.MapCamera
 import com.serviceradar.mobile.core.map.MapLayer
 import com.serviceradar.mobile.core.parseObject
 import kotlinx.serialization.json.JsonObject

@@ -34,11 +34,10 @@ class ServerLimitsTest {
         document["basemap"] = JsonObject(present.toMap())
     }.basemap
 
-    private fun map(data: String) =
-        PanelResult.decode(
-            """{"panel_id":"map-1","type":"map","generated_at":"2027-01-02T10:20:30Z","error":null,"data":$data}"""
-                .toByteArray(),
-        ).data as MapData
+    private fun map(data: String) = PanelResult.decode(
+        """{"panel_id":"map-1","type":"map","generated_at":"2027-01-02T10:20:30Z","error":null,"data":$data}"""
+            .toByteArray(),
+    ).data as MapData
 
     @Test
     fun aBasemapIsAnHttpsAddressWithAnAttribution() {
