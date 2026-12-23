@@ -341,9 +341,11 @@ defmodule ServiceRadarCoreElx.CameraStorageTest do
   @tag purposes: [:init, :media, :manifest]
   test "one installed workload verifies all three purpose-specific objects without widening a receipt", ctx do
     for kind <- [:init, :media, :manifest] do
+      await_session_idle!()
       assert {:ok, %{status: 200, body: body}} = upload_role(ctx, kind)
       assert Jason.decode!(body)["status"] == "#{kind}_verified"
       assert Jason.decode!(body)["archive_readiness"] == "unavailable"
+      await_session_idle!()
       assert {:ok, %{status: 503}} = upload_role(ctx, kind)
     end
 
@@ -413,6 +415,7 @@ defmodule ServiceRadarCoreElx.CameraStorageTest do
   test "an expired purpose challenge cannot borrow another purpose's window", ctx do
     Process.sleep(20)
     assert {:ok, %{status: 503}} = upload_role(ctx, :manifest)
+    await_session_idle!()
     assert {:ok, %{status: 200}} = upload_role(ctx, :init)
     state = Agent.get(ctx.store, & &1)
     refute Enum.any?(state.core, fn {path, _} -> path == "/v1/manifest-uploads/prepare" end)
@@ -422,6 +425,7 @@ defmodule ServiceRadarCoreElx.CameraStorageTest do
   @tag purposes: [:init, :media, :manifest], modes: %{manifest: :denied_grant}
   test "a denied purpose grant cannot consume an independent purpose's authority", ctx do
     assert {:ok, %{status: 503}} = upload_role(ctx, :manifest)
+    await_session_idle!()
     assert {:ok, %{status: 200}} = upload_role(ctx, :init)
     state = Agent.get(ctx.store, & &1)
     assert [%{target: target}] = Enum.filter(state.provider, &(&1.method == "PUT"))
@@ -1080,6 +1084,19 @@ defmodule ServiceRadarCoreElx.CameraStorageTest do
 
   defp as_role(ctx, kind) do
     %{ctx | kind: kind, bytes: Map.fetch!(ctx.payloads, kind), url: "https://localhost:#{ctx.port}/v1/#{kind}-uploads"}
+  end
+
+  defp await_session_idle! do
+    assert eventually(fn ->
+             case Process.whereis(Session) do
+               nil ->
+                 true
+
+               pid ->
+                 state = :sys.get_state(pid)
+                 state.stage == nil and state.task == nil and state.draining_token == nil
+             end
+           end)
   end
 
   defp upload_role(ctx, :init), do: upload(as_role(ctx, :init))
