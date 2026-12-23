@@ -15,5 +15,5 @@
 
 ## 3. Verification
 
-- [ ] 3.1 Run focused Elixir (`serviceradar_core`) and Go (`go/cmd/wasm-plugins/axis`, `go/pkg/agent`) test suites and `no-mistakes` gate.
-- [ ] 3.2 Roll to `demo`, approve `axis-camera` `0.3.0` and `axis-camera-stream` `0.2.0`, and verify `/services` consolidates the 3 per-camera Axis credential rules into 1 `AXIS Camera` and 1 `AXIS Camera Stream` assignment on the agent with all cameras polling and recording cleanly.
+- [x] 3.1 Run focused Elixir (`serviceradar_core`) and Go (`go/cmd/wasm-plugins/axis`, `go/pkg/agent`) test suites and `no-mistakes` gate.
+- [x] 3.2 Roll to `demo`, approve `axis-camera` `0.3.0` and `axis-camera-stream` `0.2.0`, and verify `/services` consolidates the 3 per-camera Axis credential rules into 1 `AXIS Camera` and 1 `AXIS Camera Stream` assignment on the agent with all cameras polling and recording cleanly.
