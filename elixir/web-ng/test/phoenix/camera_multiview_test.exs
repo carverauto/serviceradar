@@ -372,6 +372,40 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
       assert ["spare-camera", "online-camera"] = layout |> Task.await() |> Enum.map(& &1.camera_source_id)
     end
 
+    test "a viewport whose camera fails with no camera left is reported before a slow one opens" do
+      parent = self()
+      put_candidates(["slow-camera", "offline-camera"])
+
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_session_manager_open_result,
+        fn
+          "slow-camera", _stream_profile_id, _opts ->
+            send(parent, {:open_blocked, self()})
+
+            receive do
+              :go -> {:ok, %{id: "session-slow-camera", status: :opening}}
+            end
+
+          _camera_source_id, _stream_profile_id, _opts ->
+            {:error, {:agent_offline, "agent-invented-01"}}
+        end
+      )
+
+      layout =
+        Task.async(fn ->
+          CameraMultiview.open_preview_tiles(nil, 2, on_tile: &send(parent, {:tile_opened, &1}))
+        end)
+
+      assert_receive {:open_blocked, slow}
+
+      assert_receive {:tile_opened, {1, %{camera_source_id: "offline-camera", session: nil, error: error}}}
+      assert error == "Assigned agent agent-invented-01 is offline"
+
+      send(slow, :go)
+      Task.await(layout)
+    end
+
     test "an open that does not finish in time becomes a failed viewport without failing the others" do
       put_candidates(["stuck-camera", "fast-camera"])
 

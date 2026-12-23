@@ -86,6 +86,19 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningTest do
       assert [nil, "cam-b"] = ids(LayoutOpening.place(named, 1, shown("cam-b", "b")))
     end
 
+    test "a camera that failed with no camera left shows its failure in the viewport that named it" do
+      named = named(["cam-a", "cam-b"], [free(0), free(1)])
+
+      assert %{camera_source_id: "cam-b", error: "Relay open failed"} =
+               named |> LayoutOpening.place(1, failed("cam-b")) |> Enum.at(1)
+    end
+
+    test "a failed open never replaces its camera's live viewport" do
+      tiles = [shown("cam-a", "a"), free(1)]
+
+      assert LayoutOpening.place(tiles, 1, failed("cam-a")) == tiles
+    end
+
     test "a named camera that was replaced, or never opened, is gone when the layout finishes" do
       named = named(["cam-a", "cam-b"], [free(0), free(1)])
 

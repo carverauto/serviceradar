@@ -92,13 +92,18 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
   refreshed session or a later close stays; any other
   tile of that camera is replaced where it is; a camera not on the page takes
   the preferred slot when that is free, else the first free slot, else nothing
-  changes.
+  changes. A failed open replaces its camera's tile unless that is live.
   """
   def place(tiles, preferred_slot, tile) do
-    replace_camera(tiles, preferred_slot, tile, fn shown ->
-      CameraMultiview.session_id(shown) == CameraMultiview.session_id(tile) or
-        (live?(shown) and same_profile?(shown, tile))
-    end)
+    case CameraMultiview.session_id(tile) do
+      nil ->
+        replace_camera(tiles, preferred_slot, tile, &live?/1)
+
+      session_id ->
+        replace_camera(tiles, preferred_slot, tile, fn shown ->
+          CameraMultiview.session_id(shown) == session_id or (live?(shown) and same_profile?(shown, tile))
+        end)
+    end
   end
 
   @doc """
@@ -118,9 +123,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
         if Enum.any?(results, fn {result, _slot} -> same_camera?(tile, result) end), do: tile, else: empty_tile(slot)
       end)
 
-    tiles = Enum.reduce(opened, tiles, fn {tile, slot}, tiles -> place(tiles, slot, tile) end)
-
-    Enum.reduce(failed, tiles, fn {tile, slot}, tiles -> replace_camera(tiles, slot, tile, &live?/1) end)
+    Enum.reduce(opened ++ failed, tiles, fn {tile, slot}, tiles -> place(tiles, slot, tile) end)
   end
 
   @doc "Empties the slots of removed cameras and leaves every other viewport where it is."

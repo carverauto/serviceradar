@@ -241,7 +241,7 @@ describe("CameraRelayCanvasPlayer", () => {
 
 describe("CameraRelayMsePlayer", () => {
   function mountPlayer() {
-    const video = new EventTarget()
+    const video = Object.assign(new EventTarget(), {currentTime: 0})
     const onFirstFrame = vi.fn()
     const onFailure = vi.fn()
     const player = new CameraRelayMsePlayer({video, onFirstFrame, onFailure})
@@ -267,10 +267,32 @@ describe("CameraRelayMsePlayer", () => {
     expect(onFailure).toHaveBeenCalledTimes(3)
   })
 
+  it("counts playback moving past a failed frame as a new picture without another playing event", () => {
+    const {player, video, feed, onFirstFrame, onFailure} = mountPlayer()
+    const timeupdate = (currentTime) => {
+      video.currentTime = currentTime
+      video.dispatchEvent(new Event("timeupdate"))
+    }
+    feed(1, true)
+    video.dispatchEvent(new Event("playing"))
+    timeupdate(4)
+
+    player.consume(new Uint8Array([1, 2, 3]).buffer)
+    expect(onFailure).toHaveBeenCalledWith("Browser playback error: camera relay media frame is truncated")
+    timeupdate(4)
+    expect(onFirstFrame).toHaveBeenCalledTimes(1)
+
+    timeupdate(4.5)
+    timeupdate(5)
+    expect(onFirstFrame).toHaveBeenCalledTimes(2)
+  })
+
   it("reports its first picture when the video element plays, not when media is fed", () => {
     const {video, feed, onFirstFrame} = mountPlayer()
     feed(1, true)
     feed(2)
+    video.currentTime = 1
+    video.dispatchEvent(new Event("timeupdate"))
     expect(onFirstFrame).not.toHaveBeenCalled()
 
     video.dispatchEvent(new Event("playing"))

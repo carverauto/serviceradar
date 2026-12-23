@@ -35,7 +35,8 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   Opens up to `count` viewports at once, one relay per slot. A slot whose
   camera fails to open is retried with the next unused candidate and keeps its
   failure tile when none is left. `:on_tile` is called with `{slot, tile}` as
-  each viewport opens, so a caller can show it before the rest are ready.
+  each viewport opens, or fails with no candidate left, so a caller can show it
+  before the rest are ready.
   Each open fails after `:open_timeout_ms` (30 s). Returns the tiles in slot order.
   `:on_candidates` is called once with every loaded candidate, in the order they
   are tried, before the first relay opens; `:on_spare` with `{slot, candidate}`
@@ -204,19 +205,14 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   end
 
   defp place(slot, tile, {running, rest, done}, ctx) do
-    cond do
-      session_id(tile) ->
-        ctx.on_tile.({slot, tile})
-        {running, rest, Map.put(done, slot, tile)}
-
-      rest == [] ->
-        {running, rest, Map.put(done, slot, tile)}
-
-      true ->
-        [next | rest] = rest
-        ctx.on_spare.({slot, next})
-        {ref, open} = start_open(next, slot, ctx)
-        {Map.put(running, ref, open), rest, done}
+    if session_id(tile) || rest == [] do
+      ctx.on_tile.({slot, tile})
+      {running, rest, Map.put(done, slot, tile)}
+    else
+      [next | rest] = rest
+      ctx.on_spare.({slot, next})
+      {ref, open} = start_open(next, slot, ctx)
+      {Map.put(running, ref, open), rest, done}
     end
   end
 

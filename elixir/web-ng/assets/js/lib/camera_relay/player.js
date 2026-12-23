@@ -459,11 +459,14 @@ export class CameraRelayCanvasPlayer extends CameraRelayPlayer {
   }
 }
 
-// Its picture is the video element playing.
+// Its picture is the video element playing, or after a failure its playback
+// position moving past where it failed, as playback may continue without
+// another playing event.
 export class CameraRelayMsePlayer extends CameraRelayPlayer {
   constructor({video, ...callbacks}) {
     super(callbacks)
     this.video = video
+    this.failedAt = Infinity
     this.muxer = null
     this.lastTimestampUs = null
     this.fedFrameCount = 0
@@ -482,17 +485,29 @@ export class CameraRelayMsePlayer extends CameraRelayPlayer {
   }
 
   watchPlayback() {
-    this.playingHandler = () => this.showPicture()
+    this.playingHandler = (event) => {
+      if (this.pictured || (event.type === "timeupdate" && !(this.video.currentTime > this.failedAt))) return
+      this.showPicture()
+    }
     this.errorHandler = () => this.fail("MSE video element error")
     this.video.addEventListener("playing", this.playingHandler)
+    this.video.addEventListener("timeupdate", this.playingHandler)
     this.video.addEventListener("error", this.errorHandler)
   }
 
   stopWatchingPlayback() {
-    if (this.playingHandler) this.video.removeEventListener("playing", this.playingHandler)
+    if (this.playingHandler) {
+      this.video.removeEventListener("playing", this.playingHandler)
+      this.video.removeEventListener("timeupdate", this.playingHandler)
+    }
     if (this.errorHandler) this.video.removeEventListener("error", this.errorHandler)
     this.playingHandler = null
     this.errorHandler = null
+  }
+
+  fail(message) {
+    this.failedAt = this.video?.currentTime ?? 0
+    super.fail(message)
   }
 
   feed(data) {
