@@ -167,7 +167,7 @@ picture when it plays, and closes the first. The cached GOP makes that quick.
   sink creates tracks without one, so the offer must be given a common id, and
   the player must keep both tracks in one stream; today a second track would
   replace the first. Target: sound within 100 ms of the picture.
-- **Pacing.** `RTPPacer` (PR #7660, merged after this branch was cut) sits after the H.264 payloader on the video pad only.
+- **Pacing.** `RTPPacer` (in `WebRTCViewerBin`, merged in PR #7660) sits after the H.264 payloader on the video pad only.
   The audio pad has its own payloader and must never pass through the pacer. The
   pacer delays the last packets of a frame by at most 50 ms, inside the target.
 - **One unmuted tile.** Unmuting a tile mutes the other. Tiles start muted on
@@ -290,15 +290,16 @@ every 60 seconds and closed if access is gone.
 
 ### D13. Audit
 
-New append-only `platform.camera_audio_audits`, with the trigger and 90-day
-retention of `camera_ptz_audits`: a `BEFORE UPDATE OR DELETE` trigger refuses
-every update, and every delete of a row younger than 90 days, measured by the
-database clock. A daily Oban prune worker, like `PtzAuditPruneWorker`, deletes
-rows older than 90 days. Tests use the boxed sandbox, whose rollback the trigger
-does not see, and age rows by inserting an old `inserted_at`; they never delete
-a young row. Rows: listening started
-and ended, talk taken, each press (start, end, reason), talk released, refused,
-and settings changed with old and new values.
+New append-only `platform.camera_audio_audits`, keeping the 90-day retention
+window of `camera_ptz_audits` with a retention-compatible trigger: a
+`BEFORE UPDATE OR DELETE` trigger refuses every update, and every delete of a
+row younger than 90 days, measured by the database clock. A daily Oban prune
+worker (scheduled on the `:maintenance` queue, like
+`OtelServiceCatalogPruneWorker`) deletes rows older than 90 days. Tests use the
+boxed sandbox, whose rollback the trigger does not see, and age rows by
+inserting an old `inserted_at`; they never delete a young row. Rows: listening
+started and ended, talk taken, each press (start, end, reason), talk released,
+refused, and settings changed with old and new values.
 
 - The row for listening or talk is written before any sound flows. If it cannot
   be written, the request is refused.

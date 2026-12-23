@@ -69,9 +69,9 @@ By vendor:
     same PR, as the PTZ change does.
   - `add-vms-storage-playback-engine`: this change supplies the audio part of its
     tasks 0.4 and 2.4. HEVC and clip search stay there.
-  - `fix/camera-webrtc-pacing` (PR #7660): adds `RTPPacer`, which spreads a video
-    frame's packets. It merged to `staging` after this branch was cut. Phase 3
-    starts from a `staging` that has it, because sound must bypass the pacer.
+  - `fix/camera-webrtc-pacing` (PR #7660, already merged on `staging`): adds
+    `RTPPacer` in `WebRTCViewerBin` to spread a video frame's packets; phase 3
+    bypasses the pacer for sound.
   - `harden-remote-access-security`: no pending change modifies "Hardened response
     headers", but this one's `edge-architecture` scenario "Browser surface mirrors
     backend policy" wants the microphone denied in the header of desktop
