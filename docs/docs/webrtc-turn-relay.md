@@ -92,7 +92,8 @@ What changes:
   a relay cannot reach a pod address.
 - A camera viewer that finds no free media port is refused with the error
   `webrtc_capacity` and plays over the WebSocket. The counter
-  `serviceradar_camera_relay_viewer_refused_count` counts refusals by `reason`.
+  `serviceradar_camera_relay_viewer_refused_count` counts refusals by `reason`
+  and `transport`.
 - Remote desktop sessions use the same port range. The browser gets the TURN
   servers of `remoteAccess.desktop.rdp.webRTC.iceServers`; core-elx allocates on
   those servers too, except on the one at `webrtc.turnServer.externalHostname`,
@@ -101,7 +102,8 @@ What changes:
   has it under `transport="webrtc_desktop_media"`.
 
 Turning the switch on or off restarts the TURN pod and rolls core-elx. Open
-viewers fall back to the WebSocket while that happens.
+camera viewers fall back to the WebSocket while that happens; remote desktop
+sessions have to reconnect.
 
 ## Which features use it
 
@@ -403,7 +405,7 @@ relies on the network to rule out direct pairs.
 | TURNS fails with a certificate error | The certificate does not cover `externalHostname`, or the gateway terminates TLS instead of passing it through. |
 | Relay candidates exist but the pair never connects | A NetworkPolicy or Calico policy blocks core-elx to the TURN pod, or the relay ports. Check `networkPolicy` and the policies listed above. |
 | Works for a few viewers, then new viewers fall back | The relay port range is exhausted. Widen `relayPortRange` (about four ports per concurrent viewer, or three with `singleHop`). |
-| New viewers fall back with `webrtc_capacity` | core-elx has no free media port. Widen `webrtc.media.portRange`. |
-| New viewers fall back with `no_webrtc_media_address` | No address of the core-elx pod is inside `mediaPeerCIDRs`. Set it to the pod network. |
+| New camera viewers fall back, or remote desktop sessions fail to open, with `webrtc_capacity` | core-elx has no free media port. Widen `webrtc.media.portRange`. |
+| New camera viewers fall back, or remote desktop sessions fail to open, with `no_webrtc_media_address` | No address of the core-elx pod is inside `mediaPeerCIDRs`. Set it to the pod network. |
 | The TURN pod stays in `Init` and `check-egress` logs that the NetworkPolicy is not enforced | The network plugin ignores NetworkPolicy, or another policy gives the pod egress. Fix that, or turn `singleHop` off. |
 | Viewers still use WebSocket after the WebRTC media deadline | Work through the rows above in order, starting with the signaling response. |
