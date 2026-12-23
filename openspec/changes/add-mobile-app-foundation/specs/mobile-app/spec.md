@@ -72,6 +72,23 @@ The app SHALL compare the installation's API level with the range it supports an
 - **WHEN** the installation's API level is below the supported range
 - **THEN** the app says the server must be upgraded and does not attempt sign-in
 
+### Requirement: The apps link to the pages of their maker
+The app SHALL show its version and link to the ServiceRadar privacy policy, terms of service and support page from the account menu. It SHALL link to the privacy policy and the support page before the first sign-in.
+These links SHALL lead to serviceradar.cloud for every installation, because the maker of the app answers for them and not the operator of the installation.
+
+#### Scenario: Before the first sign-in
+- **WHEN** a user opens the app for the first time
+- **THEN** the first screen links to the privacy policy and the support page
+
+#### Scenario: Signed in to a self-hosted installation
+- **WHEN** the user opens "About ServiceRadar" in the account menu
+- **THEN** the app shows its version and the three links
+- **AND** each link opens the page on serviceradar.cloud in the browser
+
+#### Scenario: Page does not open
+- **WHEN** no browser opens the page
+- **THEN** the app says that the page could not be opened
+
 ### Requirement: The app is accessible
 The app SHALL support screen readers, system text scaling, light and dark appearance, and SHALL convey status by text or shape as well as colour.
 

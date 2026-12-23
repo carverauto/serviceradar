@@ -20,6 +20,7 @@
 - [ ] 3.5 Biometric lock and app-switcher privacy screen.
 - [ ] 3.6 Accessibility pass: screen reader labels, large text, contrast.
 - [ ] 3.7 Screenshot and UI tests for setup, sign-in and the shell.
+- [ ] 3.8 "About ServiceRadar" with the version, privacy policy, terms and support, and the links on the first screen.
 
 ## 4. CI
 - [ ] 4.1 BuildBuddy action for Linux targets; GitHub workflow for macOS and the emulator; path filters and the docs-only contract updated.
