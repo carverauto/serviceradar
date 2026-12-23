@@ -47,6 +47,8 @@ defmodule ServiceRadarWebNG.AlertActions do
     deps: [ServiceRadarWebNG.RBAC],
     exports: :all
 
+  alias Ash.Error.Forbidden
+  alias Ash.Error.Invalid
   alias ServiceRadar.Monitoring.Alert
   alias ServiceRadar.Notifications.NotificationAcknowledgement
   alias ServiceRadar.Notifications.NotificationDelivery
@@ -245,8 +247,8 @@ defmodule ServiceRadarWebNG.AlertActions do
   def load(_scope, _alert_id), do: {:error, :not_found}
 
   # A refused read and an id that is not one say the same as a missing alert.
-  defp read_failure(%Ash.Error.Forbidden{}), do: {:error, :not_found}
-  defp read_failure(%Ash.Error.Invalid{}), do: {:error, :not_found}
+  defp read_failure(%Forbidden{}), do: {:error, :not_found}
+  defp read_failure(%Invalid{}), do: {:error, :not_found}
 
   defp read_failure(error) do
     Logger.warning("Alert could not be read: #{Exception.format_banner(:error, error)}")
@@ -654,9 +656,9 @@ defmodule ServiceRadarWebNG.AlertActions do
   def describe_error({:engine, reason}), do: engine_message(reason)
   def describe_error(_reason), do: "The action could not be completed"
 
-  defp engine_message(%Ash.Error.Forbidden{}), do: "You are not authorized to manage alerts"
+  defp engine_message(%Forbidden{}), do: "You are not authorized to manage alerts"
 
-  defp engine_message(%Ash.Error.Invalid{errors: errors}) when is_list(errors) do
+  defp engine_message(%Invalid{errors: errors}) when is_list(errors) do
     errors
     |> Enum.map(&error_message/1)
     |> Enum.reject(&is_nil/1)
