@@ -86,13 +86,15 @@ What changes:
   NetworkPolicy.** An init container (`check-egress`) tests this each time the pod
   starts: while the pod can reach the Kubernetes API, it logs the reason every
   few seconds and the TURN pod does not become ready.
-- core-elx mints no credential for the chart-managed server and does not mount the
-  shared secret. If `peerTurnUrls` names a relay outside the cluster, core-elx
-  still allocates there, because such a relay cannot reach a pod address.
+- core-elx mints no credential for the chart-managed server and, unless
+  `peerTurnUrls` names a relay outside the cluster, does not mount the shared
+  secret. If `peerTurnUrls` is set, core-elx still allocates there, because such
+  a relay cannot reach a pod address.
 - A camera viewer that finds no free media port is refused with the error
   `webrtc_capacity` and plays over the WebSocket. The counter
   `serviceradar_camera_relay_viewer_refused_count` counts refusals by `reason`.
-- Remote desktop sessions do not use the media port range.
+- Remote desktop sessions do not use the media port range yet, so they cannot
+  relay through the chart-managed TURN server while `singleHop` is enabled.
 
 Turning the switch on or off restarts the TURN pod and rolls core-elx. Open
 viewers fall back to the WebSocket while that happens.
@@ -180,10 +182,11 @@ start.
 | `webrtc.networkPolicy` | disabled | Additive core-elx egress to an external TURN or STUN server. `remoteAccess.desktop.rdp.webRTC.networkPolicy` is an alias; set only one. |
 
 The chart refuses to render when the backend is unknown, the TTL is out of
-range, `static_secret` has no Secret, no browser TURN URL or no core-elx TURN
-URL, a TURN URL carries credentials, the TURN server is enabled without an
-external hostname or without `static_secret`, or `singleHop` is set without
-`mediaPeerCIDRs`.
+range, `static_secret` has no Secret, no browser TURN URL, no core-elx TURN URL
+(when `singleHop` is false), a TURN URL carries credentials, the TURN server is
+enabled without an external hostname or without `static_secret`, or `singleHop`
+is set without valid non-catch-all `mediaPeerCIDRs`, with `deniedPeerCIDRs`, or
+with `webrtc.media.portRange` outside `1025..65535`.
 
 The values reach the releases as environment variables:
 `SERVICERADAR_WEBRTC_ICE_BACKEND`, `SERVICERADAR_WEBRTC_ICE_CREDENTIAL_TTL_SECONDS`,
@@ -394,7 +397,7 @@ relies on the network to rule out direct pairs.
 | No relay candidates at all in `webrtc-internals` | The browser cannot reach `externalHostname` on 3478: DNS, the edge firewall, or the gateway listener. Test with TLS 5349 if UDP is blocked. |
 | TURNS fails with a certificate error | The certificate does not cover `externalHostname`, or the gateway terminates TLS instead of passing it through. |
 | Relay candidates exist but the pair never connects | A NetworkPolicy or Calico policy blocks core-elx to the TURN pod, or the relay ports. Check `networkPolicy` and the policies listed above. |
-| Works for a few viewers, then new viewers fall back | The relay port range is exhausted. Widen `relayPortRange` (about four ports per concurrent viewer). |
+| Works for a few viewers, then new viewers fall back | The relay port range is exhausted. Widen `relayPortRange` (about four ports per concurrent viewer, or three with `singleHop`). |
 | New viewers fall back with `webrtc_capacity` | core-elx has no free media port. Widen `webrtc.media.portRange`. |
 | New viewers fall back with `no_webrtc_media_address` | No address of the core-elx pod is inside `mediaPeerCIDRs`. Set it to the pod network. |
 | The TURN pod stays in `Init` and `check-egress` logs that the NetworkPolicy is not enforced | The network plugin ignores NetworkPolicy, or another policy gives the pod egress. Fix that, or turn `singleHop` off. |
