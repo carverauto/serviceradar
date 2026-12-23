@@ -328,11 +328,11 @@ event (`log_name: "camera.analysis.detection"`) with `device.uid`,
 `metadata.camera_source_id`, `metadata.detection_kind`,
 `metadata.detection_label`, `metadata.detection_confidence`, and optional
 `unmapped.detection.bbox`. The camera timeline loads these events alongside
-Visual AI detections, Axis/ONVIF MQTT events (`mqtt_events`), and VAPIX/plugin
-events (`vapix_events`), projects them into the **Custom SDK**
-(`custom_detection`) category, displays a direct **Inspect event** link to
-`/events/:event_id`, and exposes the normalized label (`ppe_missing_hard_hat`)
-in the interactive timeline label filter bar.
+Visual AI detections, Axis/ONVIF MQTT events (`mqtt_events`), VAPIX events
+(`vapix_events`), and other camera-attributed plugin events, projects them into
+the **Custom SDK** (`custom_detection`) category, displays a direct **Inspect
+event** link to `/events/:event_id`, and exposes the normalized label
+(`ppe_missing_hard_hat`) in the interactive timeline label filter bar.
 
 ### Querying Camera Observations with SRQL (`in:camera_observations`)
 

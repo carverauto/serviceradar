@@ -156,9 +156,63 @@ clip_specs = [
   {"rec-seg-2", :recording, :basic, "Recording", nil, nil, 120, to_us - 1_800_000_000, :not_required, :local_only},
   {"rec-seg-3", :recording, :basic, "Recording", nil, nil, 90, to_us - 2_040_000_000, :pending, :pending_archive},
   {"rec-seg-4", :recording, :basic, "Recording", nil, nil, 120, to_us - 2_280_000_000, :verified, :local_and_archived},
-  {"rec-seg-5", :recording, :basic, "Recording", nil, nil, 60, to_us - 2_520_000_000, :not_required, :local_only},
-  {"rec-seg-6", :recording, :basic, "Recording", nil, nil, 120, to_us - 2_760_000_000, :verified, :local_and_archived},
-  {"rec-seg-7", :recording, :basic, "Recording", nil, nil, 120, to_us - 3_000_000_000, :verified, :local_and_archived}
+  {"rec-seg-5", :recording, :basic, "Recording", nil, nil, 60, to_us - 2_520_000_000, :not_required, :local_only}
+]
+
+unified_clips = [
+  %{
+    id: "evt-sdk-ppe-1",
+    camera_source_id: source_id,
+    started_at: DateTime.from_unix!(from_us + 1_802_000_000, :microsecond),
+    ended_at: DateTime.from_unix!(from_us + 1_804_000_000, :microsecond),
+    start_us: from_us + 1_802_000_000,
+    end_us: from_us + 1_804_000_000,
+    peak_ts_us: from_us + 1_803_000_000,
+    duration_seconds: 2,
+    category: :custom_detection,
+    smart_type: :smart,
+    source_kind: :vantage_sdk,
+    label: "PPE Missing: Hard Hat",
+    label_key: "ppe_missing_hard_hat",
+    severity_id: 4,
+    occurrence_count: 3,
+    event_id: "99999999-9999-4999-8999-999999999901",
+    bbox: [0.22, 0.14, 0.39, 0.61],
+    confidence: 0.94,
+    attributes: %{dominant_colors: [], frame_count: 1},
+    visual_frame_id: nil,
+    catalog_entry_id: "33333333-3333-4333-8333-333333333302",
+    archive_state: :verified,
+    local_state: :present,
+    copy_state: :local_and_archived,
+    thumbnail_url: nil
+  },
+  %{
+    id: "evt-mqtt-1",
+    camera_source_id: source_id,
+    started_at: DateTime.from_unix!(to_us - 860_000_000, :microsecond),
+    ended_at: DateTime.from_unix!(to_us - 845_000_000, :microsecond),
+    start_us: to_us - 860_000_000,
+    end_us: to_us - 845_000_000,
+    peak_ts_us: to_us - 855_000_000,
+    duration_seconds: 15,
+    category: :camera_event,
+    smart_type: :basic,
+    source_kind: :mqtt,
+    label: "MotionAlarm",
+    label_key: "motionalarm",
+    severity_id: 2,
+    occurrence_count: 4,
+    event_id: "99999999-9999-4999-8999-999999999902",
+    confidence: nil,
+    attributes: %{dominant_colors: [], frame_count: 1},
+    visual_frame_id: nil,
+    catalog_entry_id: "33333333-3333-4333-8333-333333333303",
+    archive_state: :verified,
+    local_state: :present,
+    copy_state: :local_and_archived,
+    thumbnail_url: nil
+  }
 ]
 
 event_clips =
@@ -176,7 +230,11 @@ event_clips =
       duration_seconds: dur,
       category: cat,
       smart_type: smart_type,
+      source_kind: :visual_ai,
       label: label,
+      label_key: String.downcase(label),
+      severity_id: 1,
+      occurrence_count: 1,
       confidence: conf,
       attributes: %{dominant_colors: [], frame_count: 1},
       visual_frame_id: fid,
@@ -186,7 +244,7 @@ event_clips =
       copy_state: copy,
       thumbnail_url: nil
     }
-  end)
+  end) ++ unified_clips
 
 event_markers =
   (event_clips
@@ -196,7 +254,12 @@ event_markers =
        id: clip.id,
        category: clip.category,
        smart_type: clip.smart_type,
+       source_kind: Map.get(clip, :source_kind, :visual_ai),
        label: clip.label,
+       label_key: Map.get(clip, :label_key),
+       severity_id: Map.get(clip, :severity_id, 1),
+       occurrence_count: Map.get(clip, :occurrence_count, 1),
+       event_id: Map.get(clip, :event_id),
        confidence: clip.confidence,
        start_us: clip.start_us,
        end_us: clip.end_us,
@@ -206,10 +269,29 @@ event_markers =
    end)) ++
     [
       %{
+        id: "evt-cluster-partner",
+        category: :vehicle,
+        smart_type: :smart,
+        source_kind: :visual_ai,
+        label: "Vehicle",
+        label_key: "vehicle",
+        severity_id: 2,
+        occurrence_count: 1,
+        confidence: 0.86,
+        start_us: to_us - 432_000_000,
+        end_us: to_us - 425_000_000,
+        peak_ts_us: to_us - 430_000_000,
+        visual_frame_id: nil
+      },
+      %{
         id: "evt-offpage-person",
         category: :person,
         smart_type: :smart,
+        source_kind: :visual_ai,
         label: "Person",
+        label_key: "person",
+        severity_id: 1,
+        occurrence_count: 1,
         confidence: 0.91,
         start_us: from_us + 240_000_000,
         end_us: from_us + 252_000_000,
@@ -382,15 +464,41 @@ assigns = %{
   timeline_clips_total_pages: 3,
   timeline_clips_counts: %{
     all: 30,
-    smart: 8,
-    basic: 22,
+    smart: 9,
+    basic: 21,
     person: 3,
     vehicle: 2,
     animal: 1,
     package: 2,
+    custom_detection: 1,
     motion: 2,
-    recording: 20
+    camera_event: 1,
+    recording: 18
   },
+  timeline_label_counts: [
+    %{
+      label_key: "ppe_missing_hard_hat",
+      label: "PPE Missing: Hard Hat",
+      source_kind: :vantage_sdk,
+      count: 3,
+      max_severity_id: 4
+    },
+    %{label_key: "motionalarm", label: "MotionAlarm", source_kind: :mqtt, count: 4, max_severity_id: 2},
+    %{label_key: "person", label: "Person", source_kind: :visual_ai, count: 3, max_severity_id: 1},
+    %{label_key: "vehicle", label: "Vehicle", source_kind: :visual_ai, count: 2, max_severity_id: 2},
+    %{label_key: "motion", label: "Motion", source_kind: :visual_ai, count: 14, max_severity_id: 1}
+  ],
+  timeline_source_counts: %{
+    visual_ai: 5,
+    vantage_sdk: 1,
+    mqtt: 1,
+    vapix: 0,
+    plugin: 0
+  },
+  timeline_muted_labels: ["motion"],
+  timeline_muted_sources: [],
+  timeline_min_severity: 0,
+  can_edit_detection_zones: true,
   timeline_selected_clip_id: "evt-person-1",
   gaps_page: 1,
   gaps_per_page: 10,

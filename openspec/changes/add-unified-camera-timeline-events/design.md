@@ -10,23 +10,24 @@
 2. **Extensible Event Clip Shape (No Hardcoded Category Ceiling)**
    - Keep existing built-in `:person`, `:vehicle`, `:animal`, `:package`, `:motion`, and `:recording` categories intact for backwards compatibility.
    - Add two first-class timeline categories for OCSF-backed camera events:
-     - `:camera_event` — camera/device-originated events (`source_kind: :mqtt | :vapix | :plugin`, e.g., Axis VMD, motion, digital input, tampering, storage disruption).
-     - `:custom_detection` — Vantage SDK / Solution Pack / analysis worker detections (`source_kind: :vantage_sdk`, e.g., `PPE Missing`, `Hard Hat`, `Forklift Zone`, `ALPR`).
-   - Every clip/marker carries a normalized `label` (display text), `label_key` (slug for stable filtering/muting, e.g., `"ppe_missing"`, `"person"`, `"vmd"`), `source_kind`, `severity_id` (`1..6`), `occurrence_count`, optional `event_id` (linking directly to `/events/:event_id`), optional `bbox`, and `playable_block_id` (the covering `RecordingCatalogEntry`, if footage exists at that timestamp; events without covering footage still render on the timeline with an explicit "no recording" indicator so operators never miss an alert during a recording gap).
+     - `:camera_event` -- camera/device-originated events (`source_kind: :mqtt | :vapix | :plugin`, e.g., Axis VMD, motion, digital input, tampering, storage disruption).
+     - `:custom_detection` -- Vantage SDK / Solution Pack / analysis worker detections (`source_kind: :vantage_sdk`, e.g., `PPE Missing`, `Hard Hat`, `Forklift Zone`, `ALPR`).
+   - Every clip/marker carries a normalized `label` (display text), `label_key` (slug for stable filtering/muting, e.g., `"ppe_missing"`, `"person"`, `"vmd"`), `source_kind`, `severity_id` (`1..6`), `occurrence_count`, optional `event_id` (linking directly to `/events/:event_id`), optional `bbox`, and `catalog_entry_id` (the covering `RecordingCatalogEntry`, if footage exists at that timestamp; events without covering footage still render on the timeline with `copy_state: :no_recording` so operators never miss an alert during a recording gap).
 
 3. **Three-Layer Noise Control for Busy Cameras**
    - **Layer 1: Server-side burst coalescing**
      - Group OCSF events for the camera by `{source_kind, label_key}` and coalesce consecutive events within `event_coalesce_gap_us` (default `15_000_000` us / 15s) into a single span (`start_us`, `end_us`, `peak_ts_us`, `max_severity_id`, `occurrence_count`, `representative_event_id`).
-     - Bounded per-window event fetch (`max_events`, default `2_000` ordered by `time DESC`) prevents unbounded scans on high-chatter cameras; when truncated, surface a subtle indicator suggesting narrower filters or a shorter window.
+     - Bounded per-window event fetch (`max_events`, default `2_000`, capped at `5_000`, ordered by `time DESC`, excluding internal `camera.relay.*` control events) prevents unbounded scans on high-chatter cameras.
    - **Layer 2: Interactive timeline filters (URL-persisted)**
      - Filter parameters supported by `RecordingEventClips.list_page/3` and `/cameras/:camera_source_id/recordings`:
        - `sources`: comma-separated active source layers (`visual_ai`, `mqtt`, `vapix`, `vantage_sdk`, `plugin`)
+       - `muted_sources`: comma-separated muted source layers
        - `muted_labels`: comma-separated `label_key` values to exclude from the rail and clips strip (for example `muted_labels=person,motion`)
-       - `min_severity`: minimum OCSF `severity_id` (`0` = All, `2` = Low+, `3` = Medium+, `4` = High+)
-     - Dynamic label facet counts returned in `list_page/3` (`label_counts: [%{label_key, label, source_kind, count, max_severity_id}]`) allow the UI to render clickable mute/filter chips for whatever labels exist in the window (including newly deployed Vantage SDK PPE labels) without hardcoding them.
+       - `min_severity`: minimum OCSF `severity_id` (`0` = All, `2` = Low+, `3` = Med+, `4` = High+)
+     - Dynamic label facet counts returned in `list_page/3` (`label_counts: [%{label_key, label, source_kind, category, count, max_severity_id}]`) allow the UI to render clickable mute/filter chips for whatever labels exist in the window (including newly deployed Vantage SDK PPE labels) without hardcoding them.
    - **Layer 3: Resolution-aware rail clustering**
-     - Replace the current silent-drop loop in `RecordingsComponents.build_event_markers/4` with deterministic proximity bucketing (`min_gap_pct`, default `2.4%` on the vertical rail and `1.8%` on the horizontal scrubber).
-     - Adjacent markers within `min_gap_pct` merge into a single cluster marker carrying `cluster_count`, `max_severity_id`, `labels` summary, and `range_start_us..range_end_us`. Clicking a single marker seeks directly to `ts_us`; clicking a cluster marker zooms/focuses the timeline window around that cluster (or opens its coalesced clips) so every event remains reachable without overlapping ticks.
+     - Replace the current silent-drop loop in `RecordingsComponents.build_event_markers/4` with deterministic proximity bucketing (`min_gap` of `2.2%` on the vertical rail and up to `60` buckets in `cluster_dense_scrubber_events/3` on the horizontal scrubber).
+     - Adjacent vertical rail markers within `min_gap` merge into a single cluster marker carrying `merged_count` (number of rail markers merged), `cluster_count` (total occurrences), `max_severity_id`, `labels` summary, and `range_start_us..range_end_us`. Clicking a single marker (`merged_count == 1`) opens its clip modal; clicking a cluster marker (`merged_count > 1`) zooms the timeline window around that cluster so every event remains reachable without overlapping ticks.
    - **Per-camera default visibility preferences**
      - Store optional `timeline_visibility` defaults (`muted_labels`, `muted_sources`, `min_severity`) on per-camera recording settings (or `camera_sources.metadata["timeline_visibility"]` via an authorized operator update action) so an operator can mute `person` and `motion` once for a high-traffic mall camera and have the clean view apply on every subsequent open, while explicit URL query params still override per-session.
      - Muting on the timeline never suppresses event ingestion, SRQL queries, or alert rule evaluation.

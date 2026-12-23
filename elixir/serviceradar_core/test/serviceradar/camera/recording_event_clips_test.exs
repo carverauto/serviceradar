@@ -714,6 +714,7 @@ defmodule ServiceRadar.Camera.RecordingEventClipsTest do
           starrocks_enabled?: true,
           starrocks_query_fn: fn sql ->
             assert sql =~ "FROM events"
+            assert sql =~ "NOT LIKE 'camera.relay.%'"
             assert sql =~ "GET_JSON_STRING(device, '$.uid') = 'sr:cam-01'"
             {:ok, %{rows: [row]}}
           end,
@@ -731,6 +732,7 @@ defmodule ServiceRadar.Camera.RecordingEventClipsTest do
           starrocks_query_fn: fn _sql -> flunk("must not query StarRocks when disabled") end,
           cnpg_query_fn: fn sql, params ->
             assert sql =~ "FROM platform.ocsf_events"
+            assert sql =~ "NOT LIKE 'camera.relay.%'"
             assert "sr:cam-01" in params
             {:ok, %{rows: [row]}}
           end

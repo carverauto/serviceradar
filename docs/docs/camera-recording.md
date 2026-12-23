@@ -709,8 +709,9 @@ sources on one timeline:
    - **Custom SDK (`custom_detection`, Smart):** Vantage SDK detections
      (`camera_analysis_result.v1`, `log_name: "camera.analysis.detection"`),
      such as warehouse PPE compliance violations (`PPE Missing: Hard Hat`).
-   - **Camera Events (`camera_event`, Basic):** Camera MQTT (`mqtt_events`) and
-     VAPIX/plugin (`vapix_events`) events attributed to the camera's
+   - **Camera Events (`camera_event`, Basic):** Camera MQTT (`mqtt_events`),
+     VAPIX (`vapix_events`), and other camera-attributed plugin OCSF events
+     (excluding internal `camera.relay.*` control events) matched by
      `device_uid` or `camera_source_id`.
 3. **Recording fallback segments** (`recording`, Basic): Playable
    non-quarantined `RecordingCatalogEntry` blocks not covered by another clip.

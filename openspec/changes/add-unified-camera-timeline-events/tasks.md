@@ -10,8 +10,8 @@
 - [x] 2.2 Ensure timeline muting only filters timeline projection and never suppresses event ingestion, SRQL queries, or alert evaluation.
 
 ## 3. Timeline Rail Clustering & Filter Bar UI (`elixir/web-ng`)
-- [x] 3.1 Wire `camera_events_loader` into `CameraLive.Recordings` and add URL-persisted filter params (`sources`, `muted_labels`, `min_severity`) initialized from per-camera defaults when unset in the URL.
-- [x] 3.2 Add a compact timeline event filter bar in `CameraLive.RecordingsComponents` with source-layer toggles (`Visual AI`, `MQTT / VAPIX`, `Custom SDK`), clickable dynamic label mute/unmute chips (showing counts), and a minimum-severity selector (`All`, `Low+`, `Medium+`, `High+`), plus a "Save as camera default" action for authorized operators.
+- [x] 3.1 Wire `camera_events_loader` into `CameraLive.Recordings` and add URL-persisted filter params (`sources`, `muted_sources`, `muted_labels`, `min_severity`) initialized from per-camera defaults when unset in the URL.
+- [x] 3.2 Add a compact timeline event filter bar in `CameraLive.RecordingsComponents` with source-layer toggles (`Visual AI`, `Custom SDK`, `MQTT`, `VAPIX`, `Plugin`), clickable dynamic label mute/unmute chips (showing counts), and a minimum-severity selector (`All`, `Low+`, `Med+`, `High+`), plus a "Save as camera default" action for authorized operators.
 - [x] 3.3 Replace silent marker dropping in `build_event_markers/4` with deterministic resolution-aware clustering for both vertical and horizontal timelines, rendering cluster count badges and highest-severity styling with zoom/focus on click.
 - [x] 3.4 Render source/severity badges, optional `bbox` frame overlay, and direct `/events/:event_id` links on camera event and custom SDK detection clip cards.
 - [x] 3.5 Add DB-free LiveView/component tests covering rail clustering on high-density inputs (e.g., 500+ person detections), label muting, severity filtering, and custom PPE detection rendering.

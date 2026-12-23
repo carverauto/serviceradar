@@ -3769,8 +3769,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
     case source do
       %{id: source_id} when is_binary(source_id) ->
         overlay_detections =
-          resolve_overlay_detections(
-            socket,
+          socket
+          |> resolve_overlay_detections(
             scope,
             source_id,
             socket.assigns.timeline_play_from_us,

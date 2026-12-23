@@ -1,22 +1,29 @@
 defmodule ServiceRadar.Camera.RecordingEventClips do
   @moduledoc """
-  Query and projection service for per-camera event clips over detection
-  frames and playable `RecordingCatalogEntry` segments.
+  Query and projection service for per-camera event clips over visual detection
+  frames, camera-attributed OCSF events, and playable `RecordingCatalogEntry`
+  segments.
 
   `list_clips/3` projects coalesced event clips (`:person`, `:vehicle`,
-  `:animal`, `:package`, `:motion`, and `:recording` fallback segments) for a
-  camera coverage window using separate bounded queries for detection and
-  motion-only frames. `list_page/3` and `paginate_clips/2` return a bounded
+  `:animal`, `:package`, `:custom_detection`, `:motion`, `:camera_event`, and
+  `:recording` fallback segments) for a camera coverage window. Visual AI
+  detection and motion frames coalesce within `8 s` (by default), while camera
+  and Vantage SDK OCSF events coalesce by `{source_kind, label_key}` within
+  `15 s` (by default). `list_page/3` and `paginate_clips/2` return a bounded
   server-side page (`12` per page by default, capped at `48`) alongside
-  full-window mode/category counts and lightweight timeline event markers.
-  `category_counts/1` and `filter_clips/2` provide in-memory mode
-  (`:all | :smart | :basic`) and category counting and filtering.
+  full-window mode/category counts, dynamic `label_counts` and `source_counts`
+  facets, and lightweight timeline event markers. `category_counts/1` and
+  `filter_clips/2` provide in-memory mode (`:all | :smart | :basic`), category,
+  confidence, and timeline visibility (`sources`, `muted_sources`,
+  `muted_labels`, `min_severity`) counting and filtering.
 
-  Detection and motion frames come only from a detection provider passed as
-  `loaders.visual_frames_loader/4` (`camera_source_id, stream_profile_id,
-  from_us, to_us -> {:ok, frames}`). ServiceRadar ships none: detections come
-  from the commercial Vantage addon. Without a provider, only `:recording`
-  segments over playable `RecordingCatalogEntry` blocks are listed.
+  Visual detection and motion frames come only from a detection provider passed
+  as `loaders.visual_frames_loader/4` (`camera_source_id, stream_profile_id,
+  from_us, to_us -> {:ok, frames}`). ServiceRadar ships none: visual detections
+  come from the commercial Vantage addon. Camera and custom SDK OCSF events come
+  from `loaders.camera_events_loader/3` (`camera_source_id, from_us, to_us ->
+  {:ok, events}`). Without either loader, only `:recording` segments over
+  playable `RecordingCatalogEntry` blocks are listed.
 
   Supports both live CNPG execution and `:loaders` injection for `:db_free`
   unit test suites in `serviceradar_core` and `web-ng`.
@@ -68,7 +75,7 @@ defmodule ServiceRadar.Camera.RecordingEventClips do
   @spec smart_categories() :: [category()]
   def smart_categories, do: @smart_categories
 
-  @doc "Categories classified as `:basic` (motion or recorded segment fallback)."
+  @doc "Categories classified as `:basic` (motion, camera events, or recorded segment fallback)."
   @spec basic_categories() :: [category()]
   def basic_categories, do: @basic_categories
 
@@ -168,12 +175,18 @@ defmodule ServiceRadar.Camera.RecordingEventClips do
 
   @doc """
   Lists a server-side paginated and filtered slice of event clips for
-  `camera_source_id` within `[from_us, to_us]`, together with full window
-  category/mode counts and lightweight timeline event markers.
+  `camera_source_id` within `[from_us, to_us]`, together with full-window
+  category/mode counts, dynamic `label_counts`/`source_counts` facets, and
+  lightweight timeline event markers.
 
   Supports:
   - `mode`: `:all | :smart | :basic` (or string equivalents, default `:all`)
   - `category`: `:all | category()` (or string equivalents, default `:all`)
+  - `min_confidence`: optional confidence threshold (`0.0..1.0` or `0..100`)
+  - `sources`: optional CSV or list of allowed source kinds
+  - `muted_sources`: optional CSV or list of muted source kinds
+  - `muted_labels`: optional CSV or list of muted `label_key` slugs
+  - `min_severity`: minimum OCSF `severity_id` (`0` = all, `1..6`)
   - `page`: 1-indexed page number (default `1`, clamped to `1..total_pages`)
   - `per_page`: page size (default `12`, capped at `48`)
   """
@@ -224,7 +237,8 @@ defmodule ServiceRadar.Camera.RecordingEventClips do
   end
 
   @doc """
-  Computes full counts, applies mode/category/confidence filters, and returns a single
+  Computes full mode/category, `label_counts`, and `source_counts` facets,
+  applies mode/category/confidence and visibility filters, and returns a single
   bounded page slice of clips.
   """
   @spec paginate_clips([map()], map() | keyword()) :: map()
