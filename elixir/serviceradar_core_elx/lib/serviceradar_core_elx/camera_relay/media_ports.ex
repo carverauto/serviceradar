@@ -1,6 +1,7 @@
 defmodule ServiceRadarCoreElx.CameraRelay.MediaPorts do
   @moduledoc """
-  Hands each WebRTC viewer its own UDP port from the configured media range.
+  Hands each WebRTC viewer, camera or remote desktop, its own UDP port from the
+  configured media range.
 
   With a range configured, a TURN server and a NetworkPolicy can admit exactly
   those ports of this pod, and a viewer that finds none free is refused instead
@@ -40,6 +41,13 @@ defmodule ServiceRadarCoreElx.CameraRelay.MediaPorts do
   def checkout(server \\ __MODULE__), do: GenServer.call(server, :checkout)
 
   @doc """
+  Whether `address` and `port` are inside the configured media networks and port
+  range. Always false when no range is configured.
+  """
+  @spec media_socket?(GenServer.server(), :inet.ip_address(), :inet.port_number()) :: boolean()
+  def media_socket?(server \\ __MODULE__, address, port), do: GenServer.call(server, {:media_socket?, address, port})
+
+  @doc """
   Parses the settings. Raises on a malformed value, so a bad setting stops the
   boot rather than unbounding the ports.
   """
@@ -52,7 +60,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.MediaPorts do
   def init(%{port_range: range, cidrs: cidrs}) do
     {:ok,
      %{
-       bounded?: range != nil,
+       range: range,
        free: :queue.from_list(Enum.to_list(range || [])),
        in_use: %{},
        cidrs: cidrs
@@ -60,7 +68,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.MediaPorts do
   end
 
   @impl true
-  def handle_call(:checkout, _from, %{bounded?: false} = state), do: {:reply, {:ok, []}, state}
+  def handle_call(:checkout, _from, %{range: nil} = state), do: {:reply, {:ok, []}, state}
 
   def handle_call(:checkout, {owner, _tag}, state) do
     case media_addresses(state.cidrs) do
@@ -80,6 +88,10 @@ defmodule ServiceRadarCoreElx.CameraRelay.MediaPorts do
             {:reply, {:ok, options}, %{state | free: free, in_use: in_use}}
         end
     end
+  end
+
+  def handle_call({:media_socket?, address, port}, _from, state) do
+    {:reply, state.range != nil and port in state.range and media_address?(address, state.cidrs), state}
   end
 
   @impl true

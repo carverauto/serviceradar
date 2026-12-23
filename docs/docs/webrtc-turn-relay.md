@@ -64,9 +64,9 @@ buffer, which then drops packets of every camera it is relaying.
 By default every relayed packet crosses the TURN server twice: core-elx sends it
 to its own allocation, which forwards it to the browser's allocation on the same
 pod. `webrtc.turnServer.singleHop: true` removes the first crossing. core-elx
-binds one UDP port per camera viewer inside `webrtc.media.portRange` and sends
-straight to the browser's relay address. The relay does half the work and needs
-about three ports per viewer instead of four.
+binds one UDP port per camera viewer or remote desktop session inside
+`webrtc.media.portRange` and sends straight to the browser's relay address. The
+relay does half the work and needs about three ports per viewer instead of four.
 
 ```yaml
 webrtc:
@@ -93,8 +93,12 @@ What changes:
 - A camera viewer that finds no free media port is refused with the error
   `webrtc_capacity` and plays over the WebSocket. The counter
   `serviceradar_camera_relay_viewer_refused_count` counts refusals by `reason`.
-- Remote desktop sessions do not use the media port range yet, so they cannot
-  relay through the chart-managed TURN server while `singleHop` is enabled.
+- Remote desktop sessions use the same port range. The browser gets the TURN
+  servers of `remoteAccess.desktop.rdp.webRTC.iceServers`; core-elx allocates on
+  those servers too, except on the one at `webrtc.turnServer.externalHostname`,
+  which it sends to directly. A session that finds no free port fails to open with
+  the same errors, because remote desktop has no WebSocket playback. The counter
+  has it under `transport="webrtc_desktop_media"`.
 
 Turning the switch on or off restarts the TURN pod and rolls core-elx. Open
 viewers fall back to the WebSocket while that happens.
@@ -161,7 +165,7 @@ start.
 | `webrtc.turnServer.enabled` | `false` | Deploy the chart-managed TURN server (eturnal). Requires `backend: static_secret`. |
 | `webrtc.turnServer.singleHop` | `false` | Let core-elx send straight to the browser's relay address. See [Single hop](#single-hop). |
 | `webrtc.turnServer.mediaPeerCIDRs` | `[]` | Pod networks core-elx runs in, the only peers the TURN server relays to. Required with `singleHop`; a `/0` network fails chart render. |
-| `webrtc.media.portRange.min` / `.max` | `20000` / `20499` | UDP ports core-elx binds for camera viewers, one per viewer and pod. Applies with `singleHop`. |
+| `webrtc.media.portRange.min` / `.max` | `20000` / `20499` | UDP ports core-elx binds for camera viewers and remote desktop sessions, one each per pod. Applies with `singleHop`. |
 | `webrtc.turnServer.image.repository` / `.tag` | `ghcr.io/processone/eturnal` / `1.12.3` | TURN server image. |
 | `webrtc.turnServer.externalHostname` | `""` | Required. The DNS name browsers dial. |
 | `webrtc.turnServer.externalPorts.udp` / `.tcp` / `.tls` | `3478` / `3478` / `5349` | Ports browsers dial. Gateway listeners use them. With `exposure: service` they are the LoadBalancer Service ports. |
@@ -205,7 +209,8 @@ With `singleHop`, core-elx gets no URL of the chart-managed server. It gets
 `SERVICERADAR_WEBRTC_MEDIA_PORT_RANGE` (`20000-20499`) and
 `SERVICERADAR_WEBRTC_MEDIA_CIDRS` (comma separated) instead. When they are unset,
 viewers bind ephemeral ports on every address. A malformed value stops core-elx at
-startup.
+startup. `SERVICERADAR_WEBRTC_SINGLE_HOP_TURN_HOST` carries `externalHostname`, so
+that remote desktop peers do not allocate on that server.
 
 ### Example: chart-managed gateway
 

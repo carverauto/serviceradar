@@ -28,6 +28,13 @@ tests:
         documentSelector: &deployment
           path: kind
           value: Deployment
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_SINGLE_HOP_TURN_HOST
+          any: true
+        template: templates/core.yaml
+        documentSelector: *deployment
       - contains:
           path: spec.template.spec.containers[0].env
           content:
@@ -56,6 +63,13 @@ tests:
           content:
             name: SERVICERADAR_WEBRTC_MEDIA_CIDRS
             value: "192.0.2.0/24"
+        template: templates/core.yaml
+        documentSelector: *deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_SINGLE_HOP_TURN_HOST
+            value: turn.example.com
         template: templates/core.yaml
         documentSelector: *deployment
       - contains:

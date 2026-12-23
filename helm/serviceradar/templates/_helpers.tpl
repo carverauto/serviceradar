@@ -1616,15 +1616,20 @@ ICE credential provider env for web-ng (audience "browser") or core-elx
 {{- end -}}
 
 {{/*
-Media port range env for core-elx. Nothing renders unless the TURN server runs
-single hop, so core-elx keeps binding ephemeral ports otherwise.
+Media port range env for core-elx, and the host of the TURN server that relays
+to those ports: remote desktop peers get the browser's ICE servers and must not
+allocate on that one. Nothing renders unless the TURN server runs single hop, so
+core-elx keeps binding ephemeral ports otherwise.
+  {{ include "serviceradar.webrtcMediaEnv" (dict "ice" $webrtcIce "values" .Values) }}
 */}}
 {{- define "serviceradar.webrtcMediaEnv" -}}
-{{- if .singleHop -}}
+{{- if .ice.singleHop -}}
 - name: SERVICERADAR_WEBRTC_MEDIA_PORT_RANGE
-  value: {{ printf "%d-%d" (int .mediaPortMin) (int .mediaPortMax) | quote }}
+  value: {{ printf "%d-%d" (int .ice.mediaPortMin) (int .ice.mediaPortMax) | quote }}
 - name: SERVICERADAR_WEBRTC_MEDIA_CIDRS
-  value: {{ join "," .mediaCIDRs | quote }}
+  value: {{ join "," .ice.mediaCIDRs | quote }}
+- name: SERVICERADAR_WEBRTC_SINGLE_HOP_TURN_HOST
+  value: {{ .values.webrtc.turnServer.externalHostname | quote }}
 {{- end -}}
 {{- end -}}
 

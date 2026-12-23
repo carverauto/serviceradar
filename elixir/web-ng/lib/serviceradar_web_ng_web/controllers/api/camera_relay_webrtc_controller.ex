@@ -36,11 +36,6 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayWebRTCController do
                 message: "webrtc viewer session was not found"
               })
 
-            {:error, reason} when reason in [:webrtc_capacity, :no_webrtc_media_address] ->
-              conn
-              |> put_status(:service_unavailable)
-              |> json(%{error: to_string(reason), message: refusal_message(reason)})
-
             {:error, reason} when is_binary(reason) ->
               conn
               |> put_status(:unprocessable_entity)
@@ -190,10 +185,6 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayWebRTCController do
       "signaling_path" => CameraRelayWebRTC.signaling_path(relay_session_id)
     })
   end
-
-  # The player shows the message and plays over the websocket instead.
-  defp refusal_message(:webrtc_capacity), do: "the media server has no free WebRTC port for another viewer"
-  defp refusal_message(:no_webrtc_media_address), do: "the media server has no address on the WebRTC media network"
 
   defp render_missing_or_activating(conn, %{status: status})
        when status in [:requested, :opening, "requested", "opening"] do
