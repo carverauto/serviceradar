@@ -290,18 +290,18 @@ defmodule ServiceRadarWebNGWeb.Settings.CatalogTest do
       assert Enum.any?(Catalog.visible_categories(scope), &(&1.id == :system))
     end
 
-    test "a scope with no permissions sees no fully-gated category" do
+    test "a scope with no permissions sees only the user's own mobile devices" do
       scope = %Scope{permissions: MapSet.new([])}
 
       category_ids = Enum.map(Catalog.visible_categories(scope), & &1.id)
 
-      # Every System / Network / Edge view is permission-gated (Profile is
-      # nav-hidden), so an empty scope sees no settings category at all.
-      refute :system in category_ids
+      # Every user manages their own mobile sign-ins. Every other System /
+      # Network / Edge view is permission-gated (Profile is nav-hidden).
+      assert :system in category_ids
       refute :network_services in category_ids
       refute :edge_ops in category_ids
 
-      assert Catalog.visible_views(scope, :system) == []
+      assert Enum.map(Catalog.visible_views(scope, :system), & &1.id) == [:mobile_devices]
       assert Catalog.visible_views(scope, :network_services) == []
       assert Catalog.visible_views(scope, :edge_ops) == []
     end

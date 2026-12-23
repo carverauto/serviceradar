@@ -191,6 +191,9 @@ defmodule ServiceRadar.Application do
         # task, so a failed load never blocks startup.
         docs_bundle_loader_child(),
 
+        # Camera control sessions opened on this node.
+        camera_ptz_session_child(),
+
         # Horde registries (always started for registration support)
         registry_children(),
 
@@ -274,6 +277,10 @@ defmodule ServiceRadar.Application do
     if Application.get_env(:serviceradar_core, :vault_enabled, true) do
       ServiceRadar.Vault
     end
+  end
+
+  defp camera_ptz_session_child do
+    if repo_enabled?(), do: ServiceRadar.Camera.PtzSession.Supervisor
   end
 
   defp repo_child do

@@ -4,9 +4,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
 
   alias ServiceRadar.Camera.PtzCapabilities
   alias ServiceRadar.Camera.Thumbnail
+  alias ServiceRadar.Camera.TimelineVisibility
   alias ServiceRadarWebNG.CameraRecordingEvidence
   alias ServiceRadarWebNGWeb.CameraLifecycleView
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
+  alias ServiceRadarWebNGWeb.CameraLive.PtzComponents
   alias ServiceRadarWebNGWeb.CameraLive.RecordingEvidenceComponents, as: Evidence
   alias ServiceRadarWebNGWeb.CameraRelayComponents
 
@@ -26,6 +28,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   attr :stream_profiles, :list, default: []
   attr :live_mode?, :boolean, default: false
   attr :live_tile, :map, default: nil
+  attr :ptz, :map, default: nil
   attr :roi_drawer_open?, :boolean, default: false
   attr :roi_paint_mode, :string, default: "focus"
   attr :roi_focus_cells, :any, default: nil
@@ -70,6 +73,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   attr :timeline_clips_total_count, :integer, default: 0
   attr :timeline_clips_total_pages, :integer, default: 1
   attr :timeline_clips_counts, :map, default: %{}
+  attr :timeline_label_counts, :list, default: []
+  attr :timeline_source_counts, :map, default: %{}
+  attr :timeline_muted_labels, :list, default: []
+  attr :timeline_muted_sources, :list, default: []
+  attr :timeline_min_severity, :integer, default: 0
+  attr :timeline_visibility_feedback, :string, default: nil
   attr :timeline_selected_clip_id, :string, default: nil
   attr :clip_modal, :map, default: nil
   attr :gaps_page, :integer, default: 1
@@ -241,6 +250,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
         stream_profiles={@stream_profiles}
         live_mode?={@live_mode?}
         live_tile={@live_tile}
+        ptz={@ptz}
         roi_drawer_open?={@roi_drawer_open?}
         roi_paint_mode={@roi_paint_mode}
         roi_focus_cells={@roi_focus_cells}
@@ -285,6 +295,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
         timeline_clips_total_count={@timeline_clips_total_count}
         timeline_clips_total_pages={@timeline_clips_total_pages}
         timeline_clips_counts={@timeline_clips_counts}
+        timeline_label_counts={@timeline_label_counts}
+        timeline_source_counts={@timeline_source_counts}
+        timeline_muted_labels={@timeline_muted_labels}
+        timeline_muted_sources={@timeline_muted_sources}
+        timeline_min_severity={@timeline_min_severity}
+        timeline_visibility_feedback={@timeline_visibility_feedback}
         timeline_selected_clip_id={@timeline_selected_clip_id}
         clip_modal={@clip_modal}
         gaps_page={@gaps_page}
@@ -460,6 +476,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   attr :stream_profiles, :list, required: true
   attr :live_mode?, :boolean, default: false
   attr :live_tile, :map, default: nil
+  attr :ptz, :map, default: nil
   attr :roi_drawer_open?, :boolean, default: false
   attr :roi_paint_mode, :string, default: "focus"
   attr :roi_focus_cells, :any, default: nil
@@ -504,6 +521,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   attr :timeline_clips_total_count, :integer, default: 0
   attr :timeline_clips_total_pages, :integer, default: 1
   attr :timeline_clips_counts, :map, default: %{}
+  attr :timeline_label_counts, :list, default: []
+  attr :timeline_source_counts, :map, default: %{}
+  attr :timeline_muted_labels, :list, default: []
+  attr :timeline_muted_sources, :list, default: []
+  attr :timeline_min_severity, :integer, default: 0
+  attr :timeline_visibility_feedback, :string, default: nil
   attr :timeline_selected_clip_id, :string, default: nil
   attr :clip_modal, :map, default: nil
   attr :gaps_page, :integer, default: 1
@@ -610,10 +633,36 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
         active_source_id
       )
 
+    muted_labels_set = MapSet.new(assigns.timeline_muted_labels || [])
+    muted_sources_set = MapSet.new(assigns.timeline_muted_sources || [])
+
+    has_active_visibility_filters? =
+      MapSet.size(muted_labels_set) > 0 or
+        MapSet.size(muted_sources_set) > 0 or
+        (assigns.timeline_min_severity || 0) > 0
+
+    current_visibility =
+      TimelineVisibility.normalize(%{
+        muted_labels: assigns.timeline_muted_labels || [],
+        muted_sources: assigns.timeline_muted_sources || [],
+        min_severity: assigns.timeline_min_severity || 0
+      })
+
+    saved_visibility = TimelineVisibility.from_source(assigns.source)
+
+    visibility_dirty? =
+      Enum.sort(current_visibility.muted_labels) != Enum.sort(saved_visibility.muted_labels) or
+        Enum.sort(current_visibility.muted_sources) != Enum.sort(saved_visibility.muted_sources) or
+        current_visibility.min_severity != saved_visibility.min_severity
+
     roi_total_cells = (assigns.roi_grid_cols || 12) * (assigns.roi_grid_rows || 8)
 
     assigns =
       assigns
+      |> assign(:muted_labels_set, muted_labels_set)
+      |> assign(:muted_sources_set, muted_sources_set)
+      |> assign(:has_active_visibility_filters?, has_active_visibility_filters?)
+      |> assign(:visibility_dirty?, visibility_dirty?)
       |> assign(:coverage, coverage)
       |> assign(:buckets, buckets)
       |> assign(:vertical_buckets, vertical_buckets)
@@ -1164,7 +1213,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 ></span>
               </div>
 
-              <%!-- Brighter Rounded Object Detection Pills Overlaid on the 10px Track --%>
+              <%!-- Brighter Rounded Object Detection & Camera Event Pills (clustered at dense intervals) --%>
               <button
                 :for={marker <- @event_markers}
                 id={"camera-timeline-event-marker-#{marker.idx}"}
@@ -1172,15 +1221,30 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 data-role="event-clip-marker"
                 data-clip-category={to_string(marker.category)}
                 data-event-ts-us={marker.ts_us}
-                phx-click="select_event_clip"
+                data-merged-count={marker.merged_count}
+                data-cluster-count={marker.cluster_count}
+                data-severity-id={marker.max_severity_id}
+                phx-click={
+                  if(marker.merged_count > 1, do: "select_event_cluster", else: "select_event_clip")
+                }
                 phx-value-clip_id={marker.clip_id}
+                phx-value-start_us={marker.range_start_us}
+                phx-value-end_us={marker.range_end_us}
                 title={marker.title}
                 style={"top: #{marker.top_pct}%"}
                 class={[
-                  "absolute left-[7px] z-[7] h-2 w-[12px] -translate-y-1/2 rounded-full shadow-xs ring-1 ring-black/60 transition-all hover:scale-125 hover:ring-white",
-                  event_marker_color_class(marker.category)
+                  "absolute left-[7px] z-[7] -translate-y-1/2 rounded-full shadow-xs ring-1 ring-black/60 transition-all hover:scale-125 hover:ring-white",
+                  if(marker.merged_count > 1,
+                    do:
+                      "inline-flex h-4 min-w-[1.25rem] items-center justify-center px-1 font-mono text-[8px] font-bold leading-none text-zinc-950",
+                    else: "h-2 w-[12px]"
+                  ),
+                  event_marker_color_class(marker.category, marker.max_severity_id)
                 ]}
               >
+                <span :if={marker.merged_count > 1} data-role="event-cluster-count">
+                  {marker.cluster_count}
+                </span>
                 <span class="sr-only">{marker.title}</span>
               </button>
 
@@ -1511,7 +1575,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 </button>
               </div>
 
-              <div class="overflow-hidden rounded-lg border border-sr-line bg-black">
+              <div
+                id="camera-timeline-live-screen"
+                data-fullscreen-stage
+                class="sr-camera-live-stage overflow-hidden rounded-lg border border-sr-line bg-black"
+              >
                 <CameraRelayComponents.relay_player
                   :if={@live_tile && @live_tile.session}
                   session={@live_tile.session}
@@ -1556,6 +1624,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                     <span>{(@live_tile && @live_tile.error) || "Opening live camera relay..."}</span>
                   </div>
                 </div>
+                <PtzComponents.pad :if={@ptz} ptz={@ptz} />
               </div>
             </div>
 
@@ -2222,6 +2291,147 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
           </div>
         </div>
 
+        <%!-- Noise Control & Source Visibility Filter Bar --%>
+        <div
+          id="camera-timeline-visibility-filters"
+          aria-label="Timeline event visibility filters"
+          class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sr-line bg-sr-canvas/70 px-2.5 py-1.5 text-[11px]"
+        >
+          <div class="flex flex-wrap items-center gap-2">
+            <%!-- Source Layer Toggles --%>
+            <div
+              id="camera-timeline-source-filters"
+              role="group"
+              aria-label="Event source layers"
+              class="inline-flex flex-wrap items-center gap-1"
+            >
+              <span class="text-[10px] font-medium uppercase tracking-wide text-sr-muted">
+                Sources
+              </span>
+              <button
+                :for={{src_key, src_label, src_atom} <- timeline_source_filter_specs()}
+                id={"camera-timeline-source-toggle-#{src_key}"}
+                type="button"
+                phx-click="toggle_timeline_muted_source"
+                phx-value-source_kind={src_key}
+                data-muted={to_string(MapSet.member?(@muted_sources_set, src_key))}
+                aria-pressed={to_string(not MapSet.member?(@muted_sources_set, src_key))}
+                class={[
+                  "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors",
+                  if(MapSet.member?(@muted_sources_set, src_key),
+                    do:
+                      "border-sr-line bg-sr-surface text-sr-muted line-through opacity-60 hover:opacity-90",
+                    else: "border-sr-brand/50 bg-sr-brand/10 text-sr-ink hover:border-sr-brand"
+                  )
+                ]}
+              >
+                <span>{src_label}</span>
+                <span class="font-mono text-[9px] opacity-75">
+                  {Map.get(@timeline_source_counts || %{}, src_atom, 0)}
+                </span>
+              </button>
+            </div>
+
+            <%!-- Minimum Severity Threshold --%>
+            <div
+              id="camera-timeline-severity-filters"
+              role="group"
+              aria-label="Minimum event severity"
+              class="inline-flex items-center gap-0.5 rounded-md border border-sr-line bg-sr-surface p-0.5"
+            >
+              <button
+                :for={{sev_val, sev_label} <- [{0, "All"}, {2, "Low+"}, {3, "Med+"}, {4, "High+"}]}
+                id={"camera-timeline-severity-#{sev_val}"}
+                type="button"
+                phx-click="set_timeline_min_severity"
+                phx-value-min_severity={sev_val}
+                aria-pressed={to_string((@timeline_min_severity || 0) == sev_val)}
+                class={[
+                  "rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors",
+                  if((@timeline_min_severity || 0) == sev_val,
+                    do: "bg-sr-ink text-sr-surface",
+                    else: "text-sr-muted hover:text-sr-ink"
+                  )
+                ]}
+              >
+                {sev_label}
+              </button>
+            </div>
+
+            <%!-- Dynamic Clickable Label Mute/Unmute Chips --%>
+            <div
+              :if={@timeline_label_counts != []}
+              id="camera-timeline-label-filters"
+              role="group"
+              aria-label="Mute or unmute event labels"
+              class="flex flex-wrap items-center gap-1"
+            >
+              <span class="text-[10px] font-medium uppercase tracking-wide text-sr-muted">
+                Labels
+              </span>
+              <button
+                :for={facet <- @timeline_label_counts}
+                id={"camera-timeline-label-chip-#{facet.label_key}"}
+                type="button"
+                data-role="timeline-label-chip"
+                data-label-key={facet.label_key}
+                data-muted={to_string(MapSet.member?(@muted_labels_set, facet.label_key))}
+                phx-click="toggle_timeline_muted_label"
+                phx-value-label_key={facet.label_key}
+                aria-pressed={to_string(MapSet.member?(@muted_labels_set, facet.label_key))}
+                title={
+                  if(MapSet.member?(@muted_labels_set, facet.label_key),
+                    do: "Click to unmute #{facet.label} on this timeline",
+                    else: "Click to mute #{facet.label} on this timeline (events still recorded)"
+                  )
+                }
+                class={[
+                  "inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors",
+                  if(MapSet.member?(@muted_labels_set, facet.label_key),
+                    do:
+                      "border-sr-line bg-sr-surface text-sr-muted line-through opacity-60 hover:opacity-90",
+                    else: "border-sr-line bg-sr-surface text-sr-ink hover:border-rose-400/70"
+                  )
+                ]}
+              >
+                <span>{facet.label}</span>
+                <span class="font-mono text-[9px] text-sr-muted">{facet.count}</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <span
+              :if={@timeline_visibility_feedback}
+              id="camera-timeline-visibility-feedback"
+              role="status"
+              class="text-[10px] font-medium text-emerald-600 dark:text-emerald-400"
+            >
+              {@timeline_visibility_feedback}
+            </span>
+            <.ui_button
+              :if={@has_active_visibility_filters?}
+              id="camera-timeline-visibility-clear"
+              type="button"
+              phx-click="reset_event_clip_filters"
+              variant="ghost"
+              size="xs"
+            >
+              Clear mutes
+            </.ui_button>
+            <.ui_button
+              :if={@can_edit_detection_zones and @visibility_dirty?}
+              id="camera-timeline-visibility-save"
+              type="button"
+              phx-click="save_timeline_visibility_defaults"
+              variant="outline"
+              size="xs"
+            >
+              Save as camera default
+            </.ui_button>
+          </div>
+        </div>
+
         <div
           :if={@filtered_event_clips == []}
           id="camera-clips-empty"
@@ -2253,102 +2463,134 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
           id="camera-clips-grid"
           class="grid grid-cols-2 gap-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6"
         >
-          <button
-            :for={clip <- @filtered_event_clips}
-            id={"camera-clip-card-#{clip.id}"}
-            type="button"
-            data-role="event-clip-card"
-            data-clip-category={to_string(clip.category)}
-            data-clip-smart-type={to_string(clip.smart_type)}
-            phx-click="select_event_clip"
-            phx-value-clip_id={clip.id}
-            aria-pressed={
-              to_string(
-                clip_selected?(
-                  clip,
-                  @timeline_selected_clip_id,
-                  @timeline_play_from_us,
-                  @timeline_play_to_us
+          <div :for={clip <- @filtered_event_clips} class="flex flex-col gap-1">
+            <button
+              id={"camera-clip-card-#{clip.id}"}
+              type="button"
+              data-role="event-clip-card"
+              data-clip-category={to_string(clip.category)}
+              data-clip-smart-type={to_string(clip.smart_type)}
+              data-clip-source={to_string(Map.get(clip, :source_kind, :visual_ai))}
+              phx-click="select_event_clip"
+              phx-value-clip_id={clip.id}
+              aria-pressed={
+                to_string(
+                  clip_selected?(
+                    clip,
+                    @timeline_selected_clip_id,
+                    @timeline_play_from_us,
+                    @timeline_play_to_us
+                  )
                 )
-              )
-            }
-            class={[
-              "group flex flex-col overflow-hidden rounded-lg border bg-sr-canvas text-left transition-all hover:border-sr-brand/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sr-brand",
-              if(
-                clip_selected?(
-                  clip,
-                  @timeline_selected_clip_id,
-                  @timeline_play_from_us,
-                  @timeline_play_to_us
-                ),
-                do: "border-sr-brand ring-2 ring-sr-brand/70",
-                else: "border-sr-line"
-              )
-            ]}
-          >
-            <div class="relative aspect-video w-full overflow-hidden bg-zinc-950">
-              <%= if is_binary(clip.thumbnail_url) and clip.thumbnail_url != "" do %>
-                <img
-                  src={clip.thumbnail_url}
-                  alt={"#{clip.label} detection clip"}
-                  loading="lazy"
-                  class="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
-                />
-              <% else %>
-                <div class="flex h-full w-full items-center justify-center bg-gradient-to-br from-zinc-900 via-zinc-950 to-zinc-900 text-zinc-500">
-                  <.icon
-                    name={clip_category_icon(clip.category)}
-                    class="size-5 transition-transform duration-200 group-hover:scale-110 group-hover:text-zinc-300"
+              }
+              class={[
+                "group flex flex-col overflow-hidden rounded-lg border bg-sr-canvas text-left transition-all hover:border-sr-brand/70 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-sr-brand",
+                if(
+                  clip_selected?(
+                    clip,
+                    @timeline_selected_clip_id,
+                    @timeline_play_from_us,
+                    @timeline_play_to_us
+                  ),
+                  do: "border-sr-brand ring-2 ring-sr-brand/70",
+                  else: "border-sr-line"
+                )
+              ]}
+            >
+              <div class="relative aspect-video w-full overflow-hidden bg-zinc-950">
+                <%= if is_binary(clip.thumbnail_url) and clip.thumbnail_url != "" do %>
+                  <img
+                    src={clip.thumbnail_url}
+                    alt={"#{clip.label} detection clip"}
+                    loading="lazy"
+                    class="h-full w-full object-cover transition-transform duration-200 group-hover:scale-105"
                   />
-                </div>
-              <% end %>
+                <% else %>
+                  <div class="flex h-full w-full items-center justify-center bg-gradient-to-br from-zinc-900 via-zinc-950 to-zinc-900 text-zinc-500">
+                    <.icon
+                      name={clip_category_icon(clip.category)}
+                      class="size-5 transition-transform duration-200 group-hover:scale-110 group-hover:text-zinc-300"
+                    />
+                  </div>
+                <% end %>
 
-              <%!-- Top-left relative time pill --%>
-              <span class="absolute top-1 left-1 rounded bg-black/75 px-1 py-0.5 text-[10px] font-medium leading-none text-white backdrop-blur-xs">
-                {format_relative_age(clip.start_us, @now_us)}
-              </span>
-
-              <%!-- Top-right duration pill --%>
-              <span class="absolute top-1 right-1 rounded bg-black/75 px-1 py-0.5 font-mono text-[10px] leading-none text-zinc-200 backdrop-blur-xs">
-                {format_clip_duration(clip.duration_seconds)}
-              </span>
-
-              <%!-- Bottom-left compact type badge --%>
-              <span class={[
-                "absolute bottom-1 left-1 inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium leading-none text-white backdrop-blur-xs",
-                clip_badge_bg_class(clip.category)
-              ]}>
-                <.icon name={clip_category_icon(clip.category)} class="size-2.5 shrink-0" />
-                <span>{clip.label}</span>
-                <span
-                  :if={is_number(Map.get(clip, :confidence))}
-                  class="font-mono text-[9px] opacity-85"
-                >
-                  {format_confidence_pct(clip.confidence)}
+                <%!-- Top-left relative time pill --%>
+                <span class="absolute top-1 left-1 rounded bg-black/75 px-1 py-0.5 text-[10px] font-medium leading-none text-white backdrop-blur-xs">
+                  {format_relative_age(clip.start_us, @now_us)}
                 </span>
-              </span>
 
-              <%!-- Bottom-right Integrity receipt lock badge --%>
-              <Evidence.clip_lock
-                :if={CameraRecordingEvidence.clip_covered?(@recording_evidence, clip)}
-                profile={@recording_evidence.profile}
-              />
-            </div>
+                <%!-- Top-right duration & occurrence count pills --%>
+                <div class="absolute top-1 right-1 flex items-center gap-1">
+                  <span
+                    :if={(Map.get(clip, :occurrence_count) || 1) > 1}
+                    data-role="clip-occurrence-count"
+                    class="rounded bg-amber-500/90 px-1 py-0.5 font-mono text-[9px] font-bold leading-none text-zinc-950 backdrop-blur-xs"
+                  >
+                    {clip.occurrence_count}&times;
+                  </span>
+                  <span class="rounded bg-black/75 px-1 py-0.5 font-mono text-[10px] leading-none text-zinc-200 backdrop-blur-xs">
+                    {format_clip_duration(clip.duration_seconds)}
+                  </span>
+                </div>
 
-            <div class="flex items-center justify-between gap-1 px-1.5 py-1 text-[10px]">
-              <span class="truncate text-sr-ink">
-                <.user_time
-                  id={"camera-clip-time-#{clip.id}"}
-                  value={clip.started_at}
-                  timezone={@timezone}
-                  style={:compact}
+                <%!-- Bottom-left compact type badge --%>
+                <span class={[
+                  "absolute bottom-1 left-1 inline-flex max-w-[82%] items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium leading-none text-white backdrop-blur-xs",
+                  clip_badge_bg_class(clip.category, Map.get(clip, :severity_id, 1))
+                ]}>
+                  <.icon name={clip_category_icon(clip.category)} class="size-2.5 shrink-0" />
+                  <span class="truncate">{clip.label}</span>
+                  <span
+                    :if={is_number(Map.get(clip, :confidence))}
+                    class="font-mono text-[9px] opacity-85"
+                  >
+                    {format_confidence_pct(clip.confidence)}
+                  </span>
+                </span>
+
+                <%!-- Bottom-right Integrity receipt lock badge --%>
+                <Evidence.clip_lock
+                  :if={CameraRecordingEvidence.clip_covered?(@recording_evidence, clip)}
+                  profile={@recording_evidence.profile}
                 />
+              </div>
+
+              <div class="flex items-center justify-between gap-1 px-1.5 py-1 text-[10px]">
+                <span class="truncate text-sr-ink">
+                  <.user_time
+                    id={"camera-clip-time-#{clip.id}"}
+                    value={clip.started_at}
+                    timezone={@timezone}
+                    style={:compact}
+                  />
+                </span>
+                <span class="shrink-0 font-mono text-[9px] text-sr-muted">
+                  {clip_source_or_storage_badge(clip)}
+                </span>
+              </div>
+            </button>
+
+            <div
+              :if={is_binary(Map.get(clip, :event_id)) and Map.get(clip, :event_id) != ""}
+              class="flex items-center justify-between px-1 text-[10px]"
+            >
+              <span
+                :if={source_tag = clip_source_tag(Map.get(clip, :source_kind))}
+                data-role="clip-source-tag"
+                class="rounded border border-sr-line bg-sr-surface px-1 py-0.5 font-mono text-[9px] text-sr-muted"
+              >
+                {source_tag}
               </span>
-              <span class="shrink-0 font-mono text-[9px] text-sr-muted">
-                {clip_storage_badge(clip)}
-              </span>
+              <.link
+                id={"camera-clip-event-link-#{clip.id}"}
+                data-role="clip-event-link"
+                navigate={~p"/events/#{clip.event_id}"}
+                class="truncate font-medium text-sr-brand hover:underline"
+              >
+                Inspect event &rarr;
+              </.link>
             </div>
-          </button>
+          </div>
         </div>
       </section>
 
@@ -2923,7 +3165,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
               id="camera-clip-modal-class-badge"
               class={[
                 "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium leading-none text-white",
-                clip_badge_bg_class(@modal.category)
+                clip_badge_bg_class(@modal.category, Map.get(@modal, :severity_id, 1))
               ]}
             >
               <.icon name={clip_category_icon(@modal.category)} class="size-3 shrink-0" />
@@ -2935,6 +3177,20 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
               >
                 {format_confidence_pct(@modal.confidence)}
               </span>
+            </span>
+            <span
+              :if={source_tag = clip_source_tag(Map.get(@modal, :source_kind))}
+              id="camera-clip-modal-source-tag"
+              class="rounded border border-sr-line bg-sr-canvas px-1.5 py-0.5 font-mono text-[10px] text-sr-muted"
+            >
+              {source_tag}
+            </span>
+            <span
+              :if={(Map.get(@modal, :occurrence_count) || 1) > 1}
+              id="camera-clip-modal-occurrence-count"
+              class="rounded bg-amber-500/90 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-zinc-950"
+            >
+              {@modal.occurrence_count}&times;
             </span>
             <span
               :if={Map.get(@modal, :started_at)}
@@ -2949,6 +3205,14 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
           </div>
 
           <div class="flex shrink-0 items-center gap-1.5">
+            <.link
+              :if={is_binary(Map.get(@modal, :event_id)) and Map.get(@modal, :event_id) != ""}
+              id="camera-clip-modal-event-link"
+              navigate={~p"/events/#{@modal.event_id}"}
+              class="sr-ops-button text-xs"
+            >
+              Inspect Event
+            </.link>
             <.ui_button
               id="camera-clip-modal-open-timeline"
               type="button"
@@ -3599,7 +3863,19 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
       {"vehicle", "Vehicle", "hero-truck", :vehicle},
       {"animal", "Animal", "hero-sparkles", :animal},
       {"package", "Package", "hero-cube", :package},
+      {"custom_detection", "Custom SDK", "hero-cpu-chip", :custom_detection},
+      {"camera_event", "Events", "hero-bell-alert", :camera_event},
       {"motion", "Motion", "hero-bolt", :motion}
+    ]
+  end
+
+  defp timeline_source_filter_specs do
+    [
+      {"visual_ai", "Visual AI", :visual_ai},
+      {"vantage_sdk", "Custom SDK", :vantage_sdk},
+      {"mqtt", "MQTT", :mqtt},
+      {"vapix", "VAPIX", :vapix},
+      {"plugin", "Plugin", :plugin}
     ]
   end
 
@@ -3607,28 +3883,55 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   defp clip_category_icon(:vehicle), do: "hero-truck"
   defp clip_category_icon(:animal), do: "hero-sparkles"
   defp clip_category_icon(:package), do: "hero-cube"
+  defp clip_category_icon(:custom_detection), do: "hero-cpu-chip"
+  defp clip_category_icon(:camera_event), do: "hero-bell-alert"
   defp clip_category_icon(:motion), do: "hero-bolt"
   defp clip_category_icon(:recording), do: "hero-video-camera"
   defp clip_category_icon(_), do: "hero-film"
 
-  defp clip_badge_bg_class(:person), do: "bg-sky-600/85"
-  defp clip_badge_bg_class(:vehicle), do: "bg-emerald-600/85"
-  defp clip_badge_bg_class(:animal), do: "bg-amber-600/85"
-  defp clip_badge_bg_class(:package), do: "bg-violet-600/85"
-  defp clip_badge_bg_class(:motion), do: "bg-zinc-700/85"
-  defp clip_badge_bg_class(_), do: "bg-black/75"
+  defp clip_badge_bg_class(_category, sev) when is_integer(sev) and sev >= 4, do: "bg-rose-600/90"
+  defp clip_badge_bg_class(:person, _sev), do: "bg-sky-600/85"
+  defp clip_badge_bg_class(:vehicle, _sev), do: "bg-emerald-600/85"
+  defp clip_badge_bg_class(:animal, _sev), do: "bg-amber-600/85"
+  defp clip_badge_bg_class(:package, _sev), do: "bg-violet-600/85"
+  defp clip_badge_bg_class(:custom_detection, _sev), do: "bg-fuchsia-600/90"
+  defp clip_badge_bg_class(:camera_event, _sev), do: "bg-teal-600/90"
+  defp clip_badge_bg_class(:motion, _sev), do: "bg-zinc-700/85"
+  defp clip_badge_bg_class(_, _sev), do: "bg-black/75"
 
-  defp event_marker_color_class(:person), do: "bg-sky-400"
-  defp event_marker_color_class(:vehicle), do: "bg-cyan-400"
-  defp event_marker_color_class(:animal), do: "bg-amber-400"
-  defp event_marker_color_class(:package), do: "bg-violet-400"
-  defp event_marker_color_class(_), do: "bg-slate-200"
+  defp event_marker_color_class(_category, sev) when is_integer(sev) and sev >= 4, do: "bg-rose-400"
+  defp event_marker_color_class(:person, _sev), do: "bg-sky-400"
+  defp event_marker_color_class(:vehicle, _sev), do: "bg-cyan-400"
+  defp event_marker_color_class(:animal, _sev), do: "bg-amber-400"
+  defp event_marker_color_class(:package, _sev), do: "bg-violet-400"
+  defp event_marker_color_class(:custom_detection, _sev), do: "bg-fuchsia-400"
+  defp event_marker_color_class(:camera_event, _sev), do: "bg-teal-400"
+  defp event_marker_color_class(_, _sev), do: "bg-slate-200"
 
   defp event_thumb_border_class(:person), do: "border-sky-400/80"
   defp event_thumb_border_class(:vehicle), do: "border-cyan-400/80"
   defp event_thumb_border_class(:animal), do: "border-amber-400/80"
   defp event_thumb_border_class(:package), do: "border-violet-400/80"
+  defp event_thumb_border_class(:custom_detection), do: "border-fuchsia-400/80"
+  defp event_thumb_border_class(:camera_event), do: "border-teal-400/80"
   defp event_thumb_border_class(_), do: "border-sr-line"
+
+  defp clip_source_tag(:mqtt), do: "MQTT"
+  defp clip_source_tag("mqtt"), do: "MQTT"
+  defp clip_source_tag(:vapix), do: "VAPIX"
+  defp clip_source_tag("vapix"), do: "VAPIX"
+  defp clip_source_tag(:vantage_sdk), do: "SDK"
+  defp clip_source_tag("vantage_sdk"), do: "SDK"
+  defp clip_source_tag(:plugin), do: "Plugin"
+  defp clip_source_tag("plugin"), do: "Plugin"
+  defp clip_source_tag(_), do: nil
+
+  defp clip_source_or_storage_badge(clip) do
+    case clip_source_tag(Map.get(clip, :source_kind)) do
+      nil -> clip_storage_badge(clip)
+      tag -> tag
+    end
+  end
 
   defp span_zoom_index("7d"), do: 0
   defp span_zoom_index("24h"), do: 1
@@ -3637,8 +3940,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   defp span_zoom_index("15m"), do: 4
   defp span_zoom_index(_), do: 3
 
-  @smart_marker_categories [:person, :animal, :vehicle, :package]
-  @scrubber_event_categories [:person, :animal, :vehicle, :package, :object, :motion]
+  @smart_marker_categories [:person, :animal, :vehicle, :package, :custom_detection, :camera_event]
+  @scrubber_event_categories [:person, :animal, :vehicle, :package, :object, :custom_detection, :camera_event, :motion]
 
   defp object_detection_marker?(clip) when is_map(clip) do
     Map.get(clip, :category) in @smart_marker_categories
@@ -3655,7 +3958,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   defp build_event_markers(clips, from_us, to_us, now_us)
        when is_list(clips) and is_integer(from_us) and is_integer(to_us) and to_us > from_us do
     span_us = to_us - from_us
-    max_markers = 24
     min_gap = 2.2
 
     clips
@@ -3666,8 +3968,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
     end)
     |> Enum.map(fn clip ->
       ts = clip[:peak_ts_us] || clip[:start_us]
+      start_us = clip[:start_us] || ts
+      end_us = clip[:end_us] || ts
       # Vertical timeline: top (0%) = to_us (newest), bottom (100%) = from_us (oldest)
       top_pct = Float.round(min(max((to_us - ts) / span_us * 100.0, 0.5), 99.5), 2)
+      occ = max(Map.get(clip, :occurrence_count) || 1, 1)
+      sev = Map.get(clip, :severity_id) || 1
 
       conf_suffix =
         if is_number(clip[:confidence]), do: " (#{format_hit_score(clip[:confidence])})", else: ""
@@ -3677,30 +3983,81 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
       %{
         clip_id: clip.id,
         category: clip.category,
+        label: clip.label || to_string(clip.category),
         ts_us: ts,
+        range_start_us: start_us,
+        range_end_us: end_us,
         top_pct: top_pct,
+        merged_count: 1,
+        cluster_count: occ,
+        max_severity_id: sev,
+        labels: %{to_string(clip.label || clip.category) => occ},
         title: "#{clip.label}#{conf_suffix} — #{age_label}"
       }
     end)
     |> Enum.sort_by(& &1.top_pct)
-    |> Enum.reduce([], fn candidate, kept ->
-      cond do
-        length(kept) >= max_markers ->
-          kept
+    |> Enum.reduce([], fn candidate, acc ->
+      case acc do
+        [cluster | rest] when abs(candidate.top_pct - cluster.top_pct) < min_gap ->
+          [merge_vertical_marker_cluster(cluster, candidate) | rest]
 
-        Enum.any?(kept, fn existing -> abs(existing.top_pct - candidate.top_pct) < min_gap end) ->
-          kept
-
-        true ->
-          [candidate | kept]
+        _ ->
+          [candidate | acc]
       end
     end)
     |> Enum.reverse()
     |> Enum.with_index()
-    |> Enum.map(fn {marker, idx} -> Map.put(marker, :idx, idx) end)
+    |> Enum.map(fn {marker, idx} ->
+      marker
+      |> finalize_vertical_marker_title(now_us)
+      |> Map.put(:idx, idx)
+    end)
   end
 
   defp build_event_markers(_clips, _from_us, _to_us, _now_us), do: []
+
+  defp merge_vertical_marker_cluster(cluster, candidate) do
+    next_sev = max(cluster.max_severity_id, candidate.max_severity_id)
+
+    dominant_category =
+      if candidate.max_severity_id > cluster.max_severity_id do
+        candidate.category
+      else
+        cluster.category
+      end
+
+    merged_labels =
+      Map.merge(cluster.labels, candidate.labels, fn _k, a, b -> a + b end)
+
+    %{
+      cluster
+      | category: dominant_category,
+        max_severity_id: next_sev,
+        merged_count: cluster.merged_count + candidate.merged_count,
+        cluster_count: cluster.cluster_count + candidate.cluster_count,
+        range_start_us: min(cluster.range_start_us, candidate.range_start_us),
+        range_end_us: max(cluster.range_end_us, candidate.range_end_us),
+        labels: merged_labels
+    }
+  end
+
+  defp finalize_vertical_marker_title(%{merged_count: merged, cluster_count: count} = marker, now_us) when merged > 1 do
+    summary =
+      marker.labels
+      |> Enum.sort_by(fn {label, cnt} -> {-cnt, label} end)
+      |> Enum.take(3)
+      |> Enum.map_join(", ", fn {label, cnt} -> "#{label} (#{cnt})" end)
+
+    age_label = format_relative_age(marker.ts_us, now_us)
+    %{marker | title: "#{count} events: #{summary} — #{age_label} (click to zoom)"}
+  end
+
+  defp finalize_vertical_marker_title(%{cluster_count: count} = marker, now_us) when count > 1 do
+    age_label = format_relative_age(marker.ts_us, now_us)
+    %{marker | title: "#{marker.label} (#{count}x) — #{age_label}"}
+  end
+
+  defp finalize_vertical_marker_title(marker, _now_us), do: marker
 
   defp build_vertical_thumbnail_markers(markers, page_clips, from_us, to_us, now_us)
        when is_list(markers) and is_integer(from_us) and is_integer(to_us) and to_us > from_us do
@@ -3811,7 +4168,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
 
         entry = %{
           category: to_string(clip.category),
+          source_kind: to_string(Map.get(clip, :source_kind, :visual_ai)),
           label: clip.label || to_string(clip.category),
+          severity_id: Map.get(clip, :severity_id, 1),
+          occurrence_count: Map.get(clip, :occurrence_count, 1),
           start_us: clip_start,
           end_us: min(clip_end, play_to_us),
           start_offset_seconds: Float.round(start_offset, 3),
@@ -3832,9 +4192,53 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
       end
     end)
     |> Enum.reverse()
+    |> cluster_dense_scrubber_events(play_from_us, play_to_us)
   end
 
   defp build_window_scrubber_events(_, _, _, _), do: []
+
+  @max_horizontal_scrubber_events 60
+
+  defp cluster_dense_scrubber_events(events, _play_from_us, _play_to_us)
+       when length(events) <= @max_horizontal_scrubber_events, do: events
+
+  defp cluster_dense_scrubber_events(events, play_from_us, play_to_us) do
+    duration_sec = max((play_to_us - play_from_us) / 1_000_000, 1.0)
+    bucket_sec = duration_sec / @max_horizontal_scrubber_events
+
+    events
+    |> Enum.group_by(fn ev ->
+      min(max(trunc(ev.start_offset_seconds / bucket_sec), 0), @max_horizontal_scrubber_events - 1)
+    end)
+    |> Enum.sort_by(fn {bucket_idx, _} -> bucket_idx end)
+    |> Enum.map(fn {_bucket_idx, items} ->
+      primary =
+        Enum.max_by(items, fn item ->
+          {Map.get(item, :severity_id, 1), Map.get(item, :confidence) || 0.0}
+        end)
+
+      total_count =
+        Enum.reduce(items, 0, fn item, sum -> sum + max(Map.get(item, :occurrence_count, 1), 1) end)
+
+      entry = %{
+        category: primary.category,
+        source_kind: primary.source_kind,
+        label: if(total_count > 1, do: "#{primary.label} (+#{total_count - 1})", else: primary.label),
+        severity_id: primary.severity_id,
+        occurrence_count: total_count,
+        start_us: items |> Enum.map(& &1.start_us) |> Enum.min(),
+        end_us: items |> Enum.map(& &1.end_us) |> Enum.max(),
+        start_offset_seconds: items |> Enum.map(& &1.start_offset_seconds) |> Enum.min(),
+        end_offset_seconds: items |> Enum.map(& &1.end_offset_seconds) |> Enum.max(),
+        confidence: primary.confidence
+      }
+
+      case Map.get(primary, :thumbnail_url) do
+        url when is_binary(url) and url != "" -> Map.put(entry, :thumbnail_url, url)
+        _ -> entry
+      end
+    end)
+  end
 
   defp build_window_scrubber_thumbnails(blocks, markers, page_clips, active_source_id, play_from_us, play_to_us)
        when is_integer(play_from_us) and is_integer(play_to_us) and play_to_us > play_from_us do

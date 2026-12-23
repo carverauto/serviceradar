@@ -39,4 +39,42 @@ defmodule ServiceRadarWebNGWeb.Settings.AuthenticationLiveTest do
 
     assert %{rows: [[false]]} = Repo.query!("SELECT is_enabled FROM platform.auth_settings LIMIT 1")
   end
+
+  test "saves the mobile sign-in limits, and says which one it refuses", %{conn: conn} do
+    admin = AshTestHelpers.admin_user_fixture()
+    {:ok, view, _html} = conn |> log_in_user(admin) |> live(~p"/settings/authentication")
+
+    html = submit_limits(view, 91, 120, 12)
+    assert html =~ "must be from 1 to 90 days"
+    assert has_element?(view, "input[name='settings[mobile_idle_days]'][value='91']")
+    refute saved_limits() == [91, 120, 12]
+
+    html = submit_limits(view, 14, 60, 12)
+    refute html =~ "must be from"
+    assert saved_limits() == [14, 60, 12]
+  end
+
+  defp submit_limits(view, idle, absolute, unverified) do
+    view
+    |> form("#authentication-settings-form", %{
+      "settings" => %{
+        "mode" => "password_only",
+        "mobile_idle_days" => idle,
+        "mobile_absolute_days" => absolute,
+        "mobile_unverified_sso_hours" => unverified
+      }
+    })
+    |> render_submit()
+  end
+
+  defp saved_limits do
+    %{rows: [limits]} =
+      Repo.query!("""
+      SELECT mobile_idle_days, mobile_absolute_days, mobile_unverified_sso_hours
+        FROM platform.auth_settings
+       LIMIT 1
+      """)
+
+    limits
+  end
 end

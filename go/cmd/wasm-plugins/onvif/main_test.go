@@ -122,6 +122,65 @@ func TestONVIFInventoryAndOmitAddresses(t *testing.T) {
 	}
 }
 
+// An outage must not change which camera is reported: the serial number and vendor
+// come from GetDeviceInformation, and a descriptor built without them is taken for
+// another camera.
+func TestONVIFInventoryNeverReportsACameraUnderAnotherIdentity(t *testing.T) {
+	healthy := mockONVIFHTTP(t, "admin")
+	for _, tc := range []struct {
+		name, failing string
+		status        int
+		body          string
+		wantCameras   int
+	}{
+		{"camera unreachable", "GetDeviceInformation", 503, "unavailable", 0},
+		{"identity call answers a SOAP fault", "GetDeviceInformation", 200, `<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope">
+			<env:Body><env:Fault><env:Code><env:Value>env:Receiver</env:Value></env:Code>
+			<env:Reason><env:Text xml:lang="en">Service busy</env:Text></env:Reason></env:Fault></env:Body></env:Envelope>`, 0},
+		{"identity call answers an HTML page", "GetDeviceInformation", 200, `<html><body><h1>Device is starting</h1></body></html>`, 0},
+		{"identity call answers a truncated reply", "GetDeviceInformation", 200, `<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl">
+			<env:Body><tds:GetDeviceInformationResponse>
+				<tds:Manufacturer>ServiceRadar</tds:Manufacturer>
+				<tds:Model>Demo-ONVIF-POS-1080</tds:Model>`, 0},
+		{"media service down", "GetProfiles", 503, "unavailable", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := decodeConfig([]byte(`{
+				"host": "camera01.example.com",
+				"username": "admin",
+				"password": "example-credential"
+			}`))
+			if err != nil {
+				t.Fatalf("decodeConfig: %v", err)
+			}
+
+			details, total, available, err := collectInventory(cfg, true, func(req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+				if strings.Contains(string(req.Body), tc.failing) {
+					return &sdk.HTTPResponse{Status: tc.status, Body: []byte(tc.body)}, nil
+				}
+				return healthy(req)
+			})
+			if err != nil {
+				t.Fatalf("collectInventory: %v", err)
+			}
+			if total != 1 || available != 0 || details.InventoryComplete {
+				t.Fatalf("total=%d available=%d complete=%v, want 1, 0, false", total, available, details.InventoryComplete)
+			}
+			if len(details.CameraDescriptors) != tc.wantCameras {
+				t.Fatalf("reported %d cameras, want %d: %+v", len(details.CameraDescriptors), tc.wantCameras, details.CameraDescriptors)
+			}
+			for _, cam := range details.CameraDescriptors {
+				if cam.CameraID != "SR-ONVIF-CHECKOUT-01" || cam.Vendor != "serviceradar" || cam.AvailabilityStatus != "unavailable" {
+					t.Fatalf("reported under another identity: %+v", cam)
+				}
+			}
+			if tc.wantCameras == 0 && !strings.Contains(details.CollectionError, "camera01.example.com") {
+				t.Fatalf("collection error %q does not name the unread camera", details.CollectionError)
+			}
+		})
+	}
+}
+
 func TestONVIFResolveCameraSource(t *testing.T) {
 	const (
 		testUser = "admin"

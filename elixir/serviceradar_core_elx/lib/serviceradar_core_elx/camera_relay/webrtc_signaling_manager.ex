@@ -11,6 +11,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManager do
 
   alias ServiceRadar.Camera.RelayPubSub
   alias ServiceRadarCoreElx.CameraMediaSessionTracker
+  alias ServiceRadarCoreElx.CameraRelay.MediaPorts
   alias ServiceRadarCoreElx.CameraRelay.PipelineManager
   alias ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession
 
@@ -96,6 +97,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManager do
     %{
       session_ttl_ms: setting.(:session_ttl_ms, :camera_relay_webrtc_session_ttl_ms, @default_session_ttl_ms),
       offer_timeout_ms: setting.(:offer_timeout_ms, :camera_relay_webrtc_offer_timeout_ms, @default_offer_timeout_ms),
+      media_ports: Keyword.get(opts, :media_ports, MediaPorts),
       relay_pubsub: setting.(:relay_pubsub, :camera_relay_pubsub, RelayPubSub),
       session_tracker: setting.(:session_tracker, :camera_relay_webrtc_session_tracker, CameraMediaSessionTracker),
       pipeline_manager: setting.(:pipeline_manager, :camera_relay_pipeline_manager, PipelineManager)
