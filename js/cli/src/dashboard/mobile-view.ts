@@ -91,7 +91,7 @@ async function checkShape(view: unknown): Promise<string[]> {
 
 function shapeMessage(error: ErrorObject, view: unknown): string {
   const name = error.propertyName
-  const path = readablePath(error.instancePath, view) + (name ? `.${name}` : "")
+  const path = readablePath(error.instancePath, view) + (name?.trim() ? `.${name}` : "")
   const params = error.params as Json
   switch (error.keyword) {
     case "required":

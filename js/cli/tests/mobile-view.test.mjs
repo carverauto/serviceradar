@@ -57,7 +57,10 @@ test("the shared examples", {concurrency: 4}, async (t) => {
     cases.push(...files.map((file) => t.test(`${kind}: ${file}`, async () => {
       const {ok, output, errorPath} = await validateExample(kind, file)
       assert.equal(ok, kind === "valid", output)
-      if (errorPath) assert.ok(output.includes(`[mobile] ${errorPath}`), `expected ${errorPath} in:\n${output}`)
+      if (errorPath) {
+        const escaped = errorPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+        assert.match(output, new RegExp(`\\[mobile\\] ${escaped}(?!\\w|\\.(?!\\w))`), `expected ${errorPath} in:\n${output}`)
+      }
     })))
   }
   await Promise.all(cases)
