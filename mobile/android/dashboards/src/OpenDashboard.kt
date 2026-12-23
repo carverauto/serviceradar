@@ -41,6 +41,7 @@ class OpenDashboard(
             ),
         )
     private val requests = mutableMapOf<String, Job>()
+    private var isClosed = false
 
     /** When each panel is loaded again without the user. A panel that was never loaded is missing. */
     private val due = mutableMapOf<String, Instant>()
@@ -79,8 +80,12 @@ class OpenDashboard(
         }
     }
 
-    /** Stops every request. For use when another definition of the dashboard takes its place. */
+    /**
+     * Stops every request, and loads nothing more. For use when the dashboard is gone, or when another
+     * definition of it takes its place.
+     */
     fun close() {
+        isClosed = true
         requests.values.forEach { it.cancel() }
         requests.clear()
     }
@@ -95,6 +100,7 @@ class OpenDashboard(
 
     /** Loads one panel again. The old data stays until the answer arrives. */
     fun reload(panelId: String) {
+        if (isClosed) return
         val inputs = current.value.inputs
         val before = current.value.panels[panelId] ?: return
         val refreshSeconds = dashboard.panels.first { it.id == panelId }.refreshSeconds ?: 0

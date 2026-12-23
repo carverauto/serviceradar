@@ -96,11 +96,19 @@ public final class AppModel {
         guard case .failed(.savedListUnreadable, _) = state else { return }
         do {
             try storage.deleteAll()
-            lock.switchOff()
-            list = InstallationList()
-            showConnect()
         } catch {
-            show(.failed(.storageUnavailable, during: .start))
+            return show(.failed(.storageUnavailable, during: .start))
+        }
+        lock.switchOff()
+        list = InstallationList()
+        addressInput = ""
+        run(.starting) {
+            do {
+                try await self.storage.deleteMapTiles()
+                return .connect
+            } catch {
+                return .failed(.storageUnavailable, during: .start)
+            }
         }
     }
 
@@ -195,7 +203,7 @@ public final class AppModel {
                 return .ready(installation, try await connection.client.bootstrap())
             } catch {
                 switch error {
-                case .sessionEnded: return self.sessionEnded(installation)
+                case .sessionEnded: return await self.sessionEnded(installation)
                 case .incompatible, .forbidden: return .failed(AppFailure(error), during: .open(installation))
                 // The user goes on with what is known.
                 default: return .ready(installation, known)
@@ -306,12 +314,12 @@ public final class AppModel {
             // The user may have left during the sign-in and come back before it was done.
             _ = await exchanges[installation.id]?.result
             guard try await connection.session.isSignedIn() else {
-                try deleteLeftovers(of: installation)
+                try await deleteLeftovers(of: installation)
                 return .signIn(installation, nil)
             }
             return .ready(installation, try await connection.client.bootstrap())
         } catch APIError.sessionEnded {
-            return sessionEnded(installation)
+            return await sessionEnded(installation)
         } catch {
             return .failed(AppFailure(error), during: .open(installation))
         }
@@ -353,9 +361,9 @@ public final class AppModel {
         }
     }
 
-    private func sessionEnded(_ installation: Installation) -> AppState {
+    private func sessionEnded(_ installation: Installation) async -> AppState {
         do {
-            try deleteLeftovers(of: installation)
+            try await deleteLeftovers(of: installation)
             return .signIn(installation, .sessionEnded)
         } catch {
             return .failed(.storageUnavailable, during: .signOut(installation))
@@ -363,17 +371,19 @@ public final class AppModel {
     }
 
     /// Without a session nothing of it may stay. The device may have refused to delete it before.
-    private func deleteLeftovers(of installation: Installation) throws {
+    private func deleteLeftovers(of installation: Installation) async throws {
         // Work the user left may learn this late, when the user has signed in again.
         guard !Task.isCancelled else { return }
         try storage.tokens(for: installation.id).clear()
         try storage.deleteData(for: installation.id)
+        try await storage.deleteMapTiles()
     }
 
     /// Ends the session on the server when that can be reached, and deletes the tokens and
     /// data either way. Returns whether they are gone.
     private func endSession(of installation: Installation) async -> Bool {
         let isDataDeleted = (try? storage.deleteData(for: installation.id)) != nil
+        let areTilesDeleted = (try? await storage.deleteMapTiles()) != nil
         let tokens = storage.tokens(for: installation.id)
         do {
             // Without tokens there is no session to end, and no need to wait for an answer. Tokens
@@ -386,7 +396,7 @@ public final class AppModel {
             } else {
                 try tokens.clear()
             }
-            return isDataDeleted
+            return isDataDeleted && areTilesDeleted
         } catch {
             return false
         }

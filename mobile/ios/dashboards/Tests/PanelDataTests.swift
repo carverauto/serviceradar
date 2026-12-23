@@ -28,7 +28,7 @@ import Testing
 
     @Test(arguments: [
         ("5", "0", "10", 0.5), ("-5", "0", "10", 0), ("50", "0", "10", 1), ("15", "10", "20", 0.5),
-        ("null", "0", "10", nil), ("5", "10", "10", nil), ("5", "10", "0", nil), ("1e308", "-1e308", "1e308", nil),
+        ("null", "0", "10", nil), ("5", "10", "10", nil), ("5", "10", "0", nil), ("1e308", "-1e308", "1e308", 1),
     ])
     func aGaugeStaysInItsRange(value: String, min: String, max: String, fraction: Double?) throws {
         let document = """

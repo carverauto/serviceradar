@@ -74,6 +74,17 @@ class ServerLimitsTest {
     }
 
     @Test
+    fun aVariableCountsOnce() {
+        val region = """{"name":"region","label":"Region","type":"string",""" +
+            """"options":["north","south"],"default":"north"}"""
+        val again = region.replace("\"Region\"", "\"Region again\"")
+        val once = dashboard { it["variables"] = Json.parseToJsonElement("[$region]") }
+        val twice = dashboard { it["variables"] = Json.parseToJsonElement("[$region,$again]") }
+        assertEquals(listOf("Region"), twice.variables.map { it.label })
+        assertTrue(twice.hasSameContentAs(once))
+    }
+
+    @Test
     fun aMapStartsOnlyAtAPlaceOnTheMap() {
         fun camera(view: String) = map("""{"kind":"map","fit":false,"view":$view,"layers":[]}""").camera
         assertEquals(MapCamera(10.5, 50.0, 4.0), camera("""{"longitude":10.5,"latitude":50,"zoom":4}"""))

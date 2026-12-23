@@ -307,7 +307,7 @@ import Testing
         document(entry(), entry(address: "https://host02.example.com")),
         document(entry(), entry(id: "00000000-0000-4000-8000-000000000002")),
     ])
-    func anUnreadableListIsShownAndKept(document: String) throws {
+    func anUnreadableListIsShownAndKept(document: String) async throws {
         let stored = Data(document.utf8)
         let id = UUID()
         device.storage.change {
@@ -321,6 +321,7 @@ import Testing
         #expect(device.storage.content.list == stored && device.storage.content.data == [id])
 
         app.startOver()
+        try await device.settle()
         #expect(app.state == .connect)
         #expect(device.storage.content.list == nil && device.storage.content.data.isEmpty)
     }

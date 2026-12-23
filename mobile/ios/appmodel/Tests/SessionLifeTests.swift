@@ -113,7 +113,7 @@ import Testing
         try device.shown(host)
     }
 
-    @Test(arguments: [MemoryStorage.Part.tokens, .data])
+    @Test(arguments: [MemoryStorage.Part.tokens, .data, .tiles])
     func aSignOutThatLeavesSomethingBehindSaysSo(part: MemoryStorage.Part) async throws {
         let installation = try await device.signIn(to: host)
         device.storage.lock(part)

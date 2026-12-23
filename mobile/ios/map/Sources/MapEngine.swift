@@ -18,7 +18,9 @@ final class MapEngine: NSObject {
     private var sent: [String: DrawnLayer] = [:]
     /// The rows each source of `style` shows. Taps are resolved against them.
     private var rendered: [String: MapLayerRows] = [:]
-    /// Fills the sources one after the other: a parsed layer of 20,000 rows takes many times the memory of its text.
+    /// The layers still to be parsed, in order. One worker fills the sources one after the other: a parsed layer of
+    /// 20,000 rows takes many times the memory of its text.
+    private var pending: [DrawnLayer] = []
     private var filling: Task<Void, Never>?
 
     private var place: Place?
@@ -65,23 +67,33 @@ final class MapEngine: NSObject {
             style = nil
             sent = [:]
             rendered = [:]
+            pending = []
             view.styleJSON = drawing.style
         }
         guard style != nil else { return }
         let changed = drawing.layers.filter { sent[$0.source.layer.id] !== $0 }
         guard !changed.isEmpty else { return }
         for layer in changed { sent[layer.source.layer.id] = layer }
-        let earlier = filling
-        filling = Task {
-            await earlier?.value
-            for layer in changed { await fill(layer) }
-        }
+        pending = pending.filter { sent[$0.source.layer.id] === $0 } + changed
+        if filling == nil { filling = Task { await fillPending() } }
     }
 
-    /// The map left the screen: what is still to be parsed is no longer needed.
+    private func fillPending() async {
+        while !Task.isCancelled, !pending.isEmpty { await fill(pending.removeFirst()) }
+        if !Task.isCancelled { filling = nil }
+    }
+
+    /// The map left the screen: nothing more is parsed or shown.
     func stop() {
         filling?.cancel()
         filling = nil
+        pending = []
+        drawing = nil
+        camera = nil
+        requestedStyle = nil
+        style = nil
+        sent = [:]
+        rendered = [:]
     }
 
     /// Parses the rows away from the main thread, and drops them when newer ones have arrived meanwhile.

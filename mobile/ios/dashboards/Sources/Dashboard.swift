@@ -84,7 +84,7 @@ public struct Dashboard: ServerDocument, Equatable {
 
     /// Whether an open dashboard shows the same with `other`. The title and the favorite are not part of it.
     public func hasSameContent(as other: Dashboard) -> Bool {
-        description == other.description && folder == other.folder && listedVariables == other.listedVariables
+        description == other.description && folder == other.folder && variables == other.variables
             && panels == other.panels && basemap == other.basemap
     }
 }

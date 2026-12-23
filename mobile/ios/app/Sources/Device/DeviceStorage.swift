@@ -26,16 +26,16 @@ struct DeviceStorage: InstallationStorage {
     func tokens(for id: UUID) -> any TokenStore { KeychainTokenStore(id: id) }
 
     func deleteData(for id: UUID) throws {
-        Task { @MainActor in deleteMapTiles() }
         try delete(data.appending(path: id.uuidString))
     }
 
     func deleteAll() throws {
-        Task { @MainActor in deleteMapTiles() }
         try KeychainTokenStore.deleteAll()
         try delete(data)
         try delete(directory)
     }
+
+    func deleteMapTiles() async throws { try await deleteAllMapTiles() }
 
     private func delete(_ url: URL) throws {
         do { try FileManager.default.removeItem(at: url) } catch CocoaError.fileNoSuchFile {}

@@ -51,6 +51,18 @@ import Testing
         #expect(twice.panels.first?.refreshSeconds == 86_400)
     }
 
+    @Test func aVariableCountsOnce() throws {
+        let region: [String: Any] = [
+            "name": "region", "label": "Region", "type": "string", "options": ["north", "south"], "default": "north",
+        ]
+        var again = region
+        again["label"] = "Region again"
+        let once = try dashboard { $0["variables"] = [region] }
+        let twice = try dashboard { $0["variables"] = [region, again] }
+        #expect(twice.variables.map(\.label) == ["Region"])
+        #expect(twice.hasSameContent(as: once))
+    }
+
     @Test func aMapStartsOnlyAtAPlaceOnTheMap() throws {
         func camera(_ view: String) throws -> MapCamera? {
             try map(#"{"kind":"map","fit":false,"view":\#(view),"layers":[]}"#).camera
