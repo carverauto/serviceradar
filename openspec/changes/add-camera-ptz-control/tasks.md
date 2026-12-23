@@ -10,12 +10,12 @@ no-mistakes gate. Load `test-audit` before writing tests. Fixtures are invented.
 - [x] 1.5 Tests: PTZ, fixed, zoom-only and malformed descriptors; detection zones stay disabled for a PTZ camera.
 
 ## 2. AXIS control and the latency gate
-- [ ] 2.1 Request and result documents `serviceradar.camera_ptz_request.v1` and `serviceradar.camera_ptz.v1`, passed as a host-owned config key as snapshots do.
-- [ ] 2.2 AXIS plugin: open (locate, list presets), move, stop, preset, home; map a `200` body starting `Error:` to a failure class.
-- [ ] 2.3 Agent: run one PTZ request against an assignment, outside the shared plugin limit.
+- [x] 2.1 Request and result documents `serviceradar.camera_ptz_request.v1` and `serviceradar.camera_ptz.v1`, passed as a host-owned config key as snapshots do.
+- [x] 2.2 AXIS plugin: open (locate, list presets), move, stop, preset, home; map a `200` body starting `Error:` to a failure class.
+- [x] 2.3 Agent: run one PTZ request against an assignment, outside the shared plugin limit.
 - [ ] 2.4 Measure p50 and p95 on an AXIS PTZ camera, for one camera and for a fleet assignment. Record the result in design D3 and decide the gate (p95 of 150 ms).
 - [ ] 2.5 On the same camera, check: pan/tilt and zoom in one request; the control-queue error; a manual move during a guard tour; whether renewed relative moves are smooth. Update design D4 and D6.
-- [ ] 2.6 Tests: each request against a synthetic VAPIX server, including digest auth and error bodies.
+- [x] 2.6 Tests: each request against a synthetic VAPIX server, including digest auth and error bodies.
 
 ## 3. Agent control session
 - [ ] 3.1 Proto: `CameraPtzRequest` and `CameraPtzEvent` on the control stream; advertise `camera_ptz`.
