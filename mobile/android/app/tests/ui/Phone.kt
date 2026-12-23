@@ -39,52 +39,34 @@ class Phone(private val look: Look = Look.LIGHT) {
         // Android gives the network only to an app on the screen, and the tests run in the app.
         startAnew()
         StubServer.reset()
-        startInLook()
+        startAnew()
+        changeLook()
         leaveInstallations()
         return this
     }
 
-    /** The app starts on the first screen, but is still signed in or locked. */
-    fun startInLook() {
+    /**
+     * The app must be on the screen already. The home screen of Android builds itself anew after a change, and an app
+     * that starts meanwhile can stay hidden, as can all apps after it.
+     */
+    fun changeLook() {
         screen.run("cmd uimode night ${look.nightMode}")
         screen.run("settings put system font_scale ${look.fontScale}")
         screen.run("wm size ${look.tablet ?: "reset"}")
         screen.run("wm density ${if (look.tablet != null) "320" else "reset"}")
-        // Android can keep an app hidden that starts while the look changes.
-        waitFor("the look") { items -> items.firstOrNull()?.takeIf { isInLook() } }
-        startAnew()
+        waitUntil("the look") { UiTests.running.startedLooks().singleOrNull()?.let(::isInLook) == true }
     }
 
-    private fun isInLook(): Boolean {
-        val now = UiTests.running.targetContext.resources.configuration
+    private fun isInLook(now: Configuration): Boolean {
         val isDark = now.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         return isDark == (look == Look.DARK) &&
             now.fontScale == look.fontScale.toFloat() &&
             (now.smallestScreenWidthDp >= TABLET_DP) == (look.tablet != null)
     }
 
-    /**
-     * Closes a browser that a test left open over the app.
-     *
-     * The home screen of Android builds itself anew after a change of the look, and then hides an app that has just
-     * started, although the app runs. It shows the app again when someone goes home and opens it.
-     */
+    /** Closes a browser that a test left open over the app. */
     private fun startAnew() {
-        repeat(MAX_STARTS) {
-            screen.run("am start -W -f 0x10008000 -n com.serviceradar.mobile/.MainActivity")
-            if (comes(START_MS) { screen.textsOfTheApp().isNotEmpty() }) return
-            screen.run("input keyevent KEYCODE_HOME")
-        }
-        throw AssertionError("the app did not come to the screen")
-    }
-
-    private fun comes(patience: Long, isTrue: () -> Boolean): Boolean {
-        val end = SystemClock.uptimeMillis() + patience
-        while (SystemClock.uptimeMillis() < end) {
-            if (isTrue()) return true
-            SystemClock.sleep(PAUSE_MS)
-        }
-        return false
+        screen.run("am start -W -f 0x10008000 -n com.serviceradar.mobile/.MainActivity")
     }
 
     /** The sessions of the test before are over, so the app shows the sign-in of an installation or has none. */
@@ -349,8 +331,6 @@ class Phone(private val look: Look = Look.LIGHT) {
 
     private companion object {
         const val MAX_SWIPES = 40
-        const val MAX_STARTS = 3
-        const val START_MS = 6_000L
 
         /** The width of the tablet above. */
         const val TABLET_DP = 800
