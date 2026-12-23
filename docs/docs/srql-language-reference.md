@@ -1406,8 +1406,12 @@ in:timeseries_metric_disk_hourly metric_name:"disk.used_percent" device_id:"sr:h
 | `http_status_code` | | HTTP status code |
 | `grpc_service` | | gRPC service name |
 | `grpc_method` | | gRPC method name |
-| `grpc_status_code` | | gRPC status code |
+| `grpc_status_code` | | Canonical gRPC status name when known, original value for unrecognized codes, or null if absent |
 | `is_slow` | | Slow-request flag (`true`/`false`) |
+
+Use `in:otel_metrics grpc_status_code:UNAVAILABLE` to find slow calls that
+reported either `14` or `UNAVAILABLE`. The collector normalizes new samples
+only. Older rows may still contain numeric strings or lack a status.
 
 Sortable fields: `timestamp`, `service_name` / `service`, `metric_type` / `type`,
 `duration_ms`.
