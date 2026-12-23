@@ -62,6 +62,11 @@ database_available? =
     fn name -> String.trim(System.get_env(name) || "") != "" end
   )
 
+# ExUnit gives `assert_receive` 100ms by default, which a loaded CI machine can exceed while a
+# process waits for the CPU. A message that arrives ends the wait at once, so this only bounds a
+# message that never comes. `refute_receive` keeps its own 100ms default.
+ExUnit.configure(assert_receive_timeout: 10_000)
+
 if database_available? do
   # SERVICERADAR_ONLY_INTEGRATION runs ONLY what the database-free Bazel job
   # (//elixir/serviceradar_core:unit_tests) does not, instead of re-running the whole suite

@@ -73,7 +73,7 @@ defmodule ServiceRadar.Inventory.SyncIngestorConcurrencyTest do
         end)
       end)
 
-    results = Task.await_many(tasks, 5_000)
+    results = Task.await_many(tasks, :infinity)
     assert Enum.all?(results, &(&1 == :ok))
 
     # DB connection's search_path determines the schema

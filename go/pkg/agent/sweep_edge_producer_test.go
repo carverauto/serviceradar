@@ -525,8 +525,9 @@ func TestEdgeSweepAdmissionWaitOutlastsTheFlushReserve(t *testing.T) {
 	sp, release := fullEdgeSweepSpool(t)
 	released := make(chan time.Time, 1)
 	scanner := &windowEndSweep{mockSweeper: &mockSweeper{}, results: partial, waitForDeadline: true, atScanEnd: func() {
-		release()
+		// Before the release: the run can finish as soon as the spool is free.
 		released <- time.Now()
+		release()
 	}}
 	svc := &SweepService{config: cfg, sweeper: scanner, logger: logger.NewTestLogger()}
 	claims := 0

@@ -3,6 +3,7 @@ package mtr
 import (
 	"context"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/carverauto/serviceradar/go/pkg/logger"
@@ -117,33 +118,42 @@ func TestTCPHandshakeStats_ReleasedSendIsNotCounted(t *testing.T) {
 	}
 }
 
+// runSimHandshakeTrace runs the trace on a fake clock, so time spent waiting for a
+// CPU never shows up in the measured round trips.
 func runSimHandshakeTrace(t *testing.T, sim *simNetwork) *TraceResult {
 	t.Helper()
 
-	opts := DefaultOptions(simTarget)
-	opts.Protocol = ProtocolTCP
-	opts.MaxHops = 8
-	opts.ProbesPerHop = 3
-	opts.ProbeInterval = time.Millisecond
-	opts.Timeout = 100 * time.Millisecond
-	opts.TCPSynRetries = 1
-	opts.DNSResolve = false
+	var result *TraceResult
 
-	tracer, err := NewTracerWithResources(t.Context(), opts, logger.NewTestLogger(), TracerResources{
-		Target: &TargetInfo{IP: sim.target, IPVersion: 4},
-		Socket: sim,
+	synctest.Test(t, func(t *testing.T) {
+		// The fake clock advances only while goroutines wait on channels made here.
+		sim.icmp = make(chan *ICMPResponse, cap(sim.icmp))
+
+		opts := DefaultOptions(simTarget)
+		opts.Protocol = ProtocolTCP
+		opts.MaxHops = 8
+		opts.ProbesPerHop = 3
+		opts.ProbeInterval = time.Millisecond
+		opts.Timeout = 100 * time.Millisecond
+		opts.TCPSynRetries = 1
+		opts.DNSResolve = false
+
+		tracer, err := NewTracerWithResources(t.Context(), opts, logger.NewTestLogger(), TracerResources{
+			Target: &TargetInfo{IP: sim.target, IPVersion: 4},
+			Socket: sim,
+		})
+		if err != nil {
+			t.Fatalf("new tracer: %v", err)
+		}
+
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+
+		result, err = tracer.Run(ctx)
+		if err != nil {
+			t.Fatalf("run: %v", err)
+		}
 	})
-	if err != nil {
-		t.Fatalf("new tracer: %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-	defer cancel()
-
-	result, err := tracer.Run(ctx)
-	if err != nil {
-		t.Fatalf("run: %v", err)
-	}
 
 	return result
 }
@@ -167,8 +177,12 @@ func TestTracerTCP_HandshakePhaseMeasuresTheTarget(t *testing.T) {
 	if hs.DropPct != 0 || hs.Retransmits != 0 {
 		t.Fatalf("expected no drops or retransmits, got %+v", hs)
 	}
-	if hs.ServerResponseUs == nil || *hs.ServerResponseUs < 4_000 {
-		t.Fatalf("expected the server delay to show as response time, got %v", hs.ServerResponseUs)
+	if hs.ServerResponseUs == nil {
+		t.Fatal("expected a server response time")
+	}
+	// The 5ms server delay plus the 1ms link from the last transit hop.
+	if got := *hs.ServerResponseUs; got != 6_000 {
+		t.Fatalf("expected a 6000us server response, got %dus", got)
 	}
 	if got := result.Hops[0].ReplyTimeExceeded; got == 0 {
 		t.Fatal("expected transit hops to count Time Exceeded replies")

@@ -65,7 +65,9 @@ defmodule ServiceRadar.Jobs.JobHealthDbTest do
     # The next episode is reported again.
     :ok = JobHealth.evaluate([name], at(120))
     assert List.last(events(name)) == "background_job_overdue_start"
-    assert [_resolved, %{status: :pending}] = alerts(name)
+
+    # Both alerts can carry the same `triggered_at`, which has whole seconds, so their order is open.
+    assert name |> alerts() |> Enum.map(& &1.status) |> Enum.sort() == [:pending, :resolved]
   end
 
   test "a server does not report a cron job it no longer schedules", %{name: name} do

@@ -2321,11 +2321,12 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
 
   @tag :integration
   @tag :mapper_seeds
-  @tag timeout: 180_000
   test "a large selection of conflicting addresses still runs its manual seeds" do
     actor = SystemActor.system(:test)
     partition = "example-#{Ash.UUID.generate()}"
     other = seed_device(partition, "192.0.2.75", actor)
+
+    # 2,000 addresses of 39 bytes exceed the 64 KiB seed limit, so counting them would refuse the run.
     address = "'2001:0db8:0001:0002:0003:0004:0005:' || lpad(to_hex(n), 4, '0')"
 
     hostname = "#{partition}.example.com"
@@ -2333,20 +2334,18 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     Repo.query!(
       """
       INSERT INTO platform.ocsf_devices (uid, partition, hostname, ip)
-      SELECT 'sr:' || gen_random_uuid(), $1, $2, #{address} FROM generate_series(1, 24000) n
+      SELECT 'sr:' || gen_random_uuid(), $1, $2, #{address} FROM generate_series(1, 2000) n
       """,
-      [partition, hostname],
-      timeout: 120_000
+      [partition, hostname]
     )
 
     Repo.query!(
       """
       INSERT INTO platform.device_alias_states
         (device_id, partition, alias_type, alias_value, state, first_seen_at, last_seen_at)
-      SELECT $1, $2, 'ip', #{address}, 'confirmed', now(), now() FROM generate_series(1, 24000) n
+      SELECT $1, $2, 'ip', #{address}, 'confirmed', now(), now() FROM generate_series(1, 2000) n
       """,
-      [other.uid, partition],
-      timeout: 120_000
+      [other.uid, partition]
     )
 
     query = ~s(in:devices hostname:"#{hostname}")
@@ -2355,9 +2354,9 @@ defmodule ServiceRadar.AgentConfig.Compilers.MapperCompilerTest do
     assert {:ok, result} =
              MapperTargets.resolve_run(job, ["192.0.2.13"], partition, actor: actor)
 
-    assert %{seeds: ["192.0.2.13"], devices: [], matched: 24_000} = result
+    assert %{seeds: ["192.0.2.13"], devices: [], matched: 2_000} = result
     assert %{manual: 1, duplicates: 0} = result
-    assert result.skipped == %{ambiguous_ip: 24_000}
+    assert result.skipped == %{ambiguous_ip: 2_000}
   end
 
   @tag :integration

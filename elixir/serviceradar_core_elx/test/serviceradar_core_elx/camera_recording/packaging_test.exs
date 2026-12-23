@@ -355,7 +355,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.PackagingTest do
     {:ok, timed} = Packaging.start(clock: @clock, wait_for_keyframe?: true, max_keyframe_wait_ms: 200)
     on_exit(fn -> Packaging.stop(timed) end)
     assert {:ok, []} = Packaging.push(timed, first)
-    assert_receive {Packaging, ^timed, {:error, :initial_keyframe_wait_exceeded}}, 1_000
+    assert_receive {Packaging, ^timed, {:error, :initial_keyframe_wait_exceeded}}
   end
 
   test "media, wall-clock and byte bounds independently reject incomplete recording", ctx do
@@ -376,7 +376,7 @@ defmodule ServiceRadarCoreElx.CameraRecording.PackagingTest do
     {:ok, timed} = Packaging.start(clock: @clock, max_keyframe_wait_ms: 200)
     on_exit(fn -> Packaging.stop(timed) end)
     assert {:ok, _} = Packaging.push(timed, first)
-    assert_receive {Packaging, ^timed, {:error, :keyframe_wait_exceeded}}, 1_000
+    assert_receive {Packaging, ^timed, {:error, :keyframe_wait_exceeded}}
     assert {:error, :keyframe_wait_exceeded} = Packaging.push(timed, second)
 
     {:ok, missing_key} = Packaging.start(clock: @clock, max_keyframe_interval_ns: 500_000_000)
@@ -487,6 +487,8 @@ defmodule ServiceRadarCoreElx.CameraRecording.PackagingTest do
   end
 
   describe "ContinuousRecorder integration with real Packaging" do
+    @describetag capture_log: true
+
     test "recovers from 1-frame stream idle timeout and max_frames: 1 without stopping the run", ctx do
       [idr0, p1, p2 | _] = ctx.baseline.units
 
@@ -503,35 +505,31 @@ defmodule ServiceRadarCoreElx.CameraRecording.PackagingTest do
             ] ++ extra_opts
           )
 
-        ExUnit.CaptureLog.capture_log(fn ->
-          {:ok, pid} = ContinuousRecorder.start_link(harness.opts)
-          assert_receive {:continuous_recorder, ^pid, {:run_started, _}}, 1_000
+        {:ok, pid} = ContinuousRecorder.start_link(harness.opts)
+        assert_receive {:continuous_recorder, ^pid, {:run_started, _}}
 
-          base_us = 1_763_800_000_000_000
-          send_packaging_unit(pid, harness.inbox_id, 0, idr0.pts, base_us, idr0.payload)
+        base_us = 1_763_800_000_000_000
+        send_packaging_unit(pid, harness.inbox_id, 0, idr0.pts, base_us, idr0.payload)
 
-          assert_receive {:gap_recorded, gap}, 1_000
-          assert {gap.reason, gap.detail_class} == {:incomplete_tail, expected_detail}
+        assert_receive {:gap_recorded, gap}
+        assert {gap.reason, gap.detail_class} == {:incomplete_tail, expected_detail}
 
-          assert_receive {:continuous_recorder, ^pid,
-                          {:uncertain_resolved, %{resolution: :incomplete, recovered?: true}}},
-                         1_000
+        assert_receive {:continuous_recorder, ^pid, {:uncertain_resolved, %{resolution: :incomplete, recovered?: true}}}
 
-          refute_receive {:continuous_recorder, ^pid, {:run_stopped, _}}, 50
-          assert Process.alive?(pid)
+        refute_receive {:continuous_recorder, ^pid, {:run_stopped, _}}, 50
+        assert Process.alive?(pid)
 
-          if label == "stream_idle" do
-            # Next multi-frame block seals cleanly through real Packaging after recovery
-            send_packaging_unit(pid, harness.inbox_id, 1, p1.pts + 90_000, base_us + 1_000_000, idr0.payload)
-            send_packaging_unit(pid, harness.inbox_id, 2, p2.pts + 90_000, base_us + 1_033_333, p1.payload)
-            ContinuousRecorder.stop(pid, :policy_disabled)
-            assert_receive {:continuous_recorder, ^pid, {:block_sealed, %{catalog: {:registered, _}}}}, 1_000
-          else
-            ContinuousRecorder.stop(pid, :policy_disabled)
-          end
+        if label == "stream_idle" do
+          # Next multi-frame block seals cleanly through real Packaging after recovery
+          send_packaging_unit(pid, harness.inbox_id, 1, p1.pts + 90_000, base_us + 1_000_000, idr0.payload)
+          send_packaging_unit(pid, harness.inbox_id, 2, p2.pts + 90_000, base_us + 1_033_333, p1.payload)
+          ContinuousRecorder.stop(pid, :policy_disabled)
+          assert_receive {:continuous_recorder, ^pid, {:block_sealed, %{catalog: {:registered, _}}}}
+        else
+          ContinuousRecorder.stop(pid, :policy_disabled)
+        end
 
-          assert_receive {:continuous_recorder, ^pid, {:run_stopped, %{reason: :policy_disabled}}}, 1_000
-        end)
+        assert_receive {:continuous_recorder, ^pid, {:run_stopped, %{reason: :policy_disabled}}}
       end
     end
 
@@ -545,28 +543,26 @@ defmodule ServiceRadarCoreElx.CameraRecording.PackagingTest do
           max_keyframe_wait_ms: 700
         )
 
-      ExUnit.CaptureLog.capture_log(fn ->
-        {:ok, pid} = ContinuousRecorder.start_link(harness.opts)
-        assert_receive {:continuous_recorder, ^pid, {:run_started, _}}, 1_000
+      {:ok, pid} = ContinuousRecorder.start_link(harness.opts)
+      assert_receive {:continuous_recorder, ^pid, {:run_started, _}}
 
-        base_us = 1_763_800_000_000_000
-        [idr0 | p_frames] = Enum.take(ctx.baseline.units, 5)
-        send_packaging_unit(pid, harness.inbox_id, 0, idr0.pts, base_us, idr0.payload)
+      base_us = 1_763_800_000_000_000
+      [idr0 | p_frames] = Enum.take(ctx.baseline.units, 5)
+      send_packaging_unit(pid, harness.inbox_id, 0, idr0.pts, base_us, idr0.payload)
 
-        # Feed P-frames up to 240ms after the IDR (80% of 300ms max_keyframe_interval_ns), then stall
-        for {unit, idx} <- Enum.with_index(p_frames, 1) do
-          Process.sleep(60)
-          send_packaging_unit(pid, harness.inbox_id, idx, unit.pts, base_us + idx * 60_000, unit.payload)
-        end
+      # Feed P-frames up to 240ms after the IDR (80% of 300ms max_keyframe_interval_ns), then stall
+      for {unit, idx} <- Enum.with_index(p_frames, 1) do
+        Process.sleep(60)
+        send_packaging_unit(pid, harness.inbox_id, idx, unit.pts, base_us + idx * 60_000, unit.payload)
+      end
 
-        # Idle timeout (300ms -> ~540ms from IDR) seals cleanly BEFORE 700ms max_keyframe_wait_ms
-        assert_receive {:continuous_recorder, ^pid, {:block_sealed, %{catalog: {:registered, _}}}}, 1_500
-        refute_receive {:continuous_recorder, ^pid, {:run_stopped, _}}, 300
-        assert Process.alive?(pid)
+      # Idle timeout (300ms -> ~540ms from IDR) seals cleanly BEFORE 700ms max_keyframe_wait_ms
+      assert_receive {:continuous_recorder, ^pid, {:block_sealed, %{catalog: {:registered, _}}}}
+      refute_receive {:continuous_recorder, ^pid, {:run_stopped, _}}, 300
+      assert Process.alive?(pid)
 
-        ContinuousRecorder.stop(pid, :policy_disabled)
-        assert_receive {:continuous_recorder, ^pid, {:run_stopped, %{reason: :policy_disabled}}}, 1_000
-      end)
+      ContinuousRecorder.stop(pid, :policy_disabled)
+      assert_receive {:continuous_recorder, ^pid, {:run_stopped, %{reason: :policy_disabled}}}
     end
   end
 

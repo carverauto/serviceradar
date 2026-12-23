@@ -374,10 +374,11 @@ defmodule ServiceRadar.Observability.AlertEvaluationInboxTest do
   test "multi-statement inbox transactions keep their connection when each statement is within budget" do
     %{rows: [[backend]]} = Repo.query!("SELECT pg_backend_pid()")
 
+    # Together the statements outlast the budget; each alone has over two seconds to spare.
     assert {:ok, :completed} =
-             Inbox.transact(300, fn ->
-               for _ <- 1..9 do
-                 Repo.query!("SELECT pg_sleep(0.16)")
+             Inbox.transact(3_000, fn ->
+               for _ <- 1..4 do
+                 Repo.query!("SELECT pg_sleep(0.8)")
                end
 
                :completed
