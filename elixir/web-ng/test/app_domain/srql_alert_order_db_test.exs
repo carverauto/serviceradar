@@ -54,7 +54,7 @@ defmodule ServiceRadarWebNG.SRQLAlertOrderDbTest do
     assert ids(read("#{query} sort:resolved_at:asc limit:100")) == [short, long, no_end]
   end
 
-  test "pages of alerts resolved in the same second hold every alert once", %{source: source, now: now} do
+  test "alerts resolved in the same second go on by id from page to page", %{source: source, now: now} do
     inserted = insert(source, 150, %{status: "resolved", triggered_at: now, resolved_at: now})
 
     query =
@@ -65,7 +65,9 @@ defmodule ServiceRadarWebNG.SRQLAlertOrderDbTest do
     {third, _cursor} = page(query, cursor)
 
     assert Enum.map([first, second, third], &length/1) == [50, 50, 50]
-    assert Enum.sort(first ++ second ++ third) == Enum.sort(inserted)
+    # The exact order matters: without the id tie break, equal rows can also come
+    # back once each, in the order Postgres scans them.
+    assert first ++ second ++ third == Enum.sort(inserted, :desc)
   end
 
   defp insert(source, count, fields) do
