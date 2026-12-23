@@ -91,6 +91,22 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeReplayTest do
       assert sent == [hd(untimed)]
     end
 
+    test "gets only the keyframe when its pad attaches to a heavy stream, then waits for the next one" do
+      {sent, tee} = new() |> play([idr(0), idr(2), p(2.5, @megabyte), p(3)]) |> attach()
+      assert sent == [idr(2)]
+
+      {sent, _tee} = live(tee, [p(3.5), idr(4), p(4.5)])
+      assert sent == [idr(4), p(4.5)]
+    end
+
+    test "gets only the keyframe when its pad attaches to a truncated stream, then waits for the next one" do
+      {sent, tee} = [max_gop_buffers: 2] |> new() |> play([idr(0), p(1), p(2), p(3)]) |> attach()
+      assert sent == [idr(0)]
+
+      {sent, _tee} = live(tee, [p(4), idr(5), p(6)])
+      assert sent == [idr(5), p(6)]
+    end
+
     test "gets the parameter sets that passed while it waited" do
       {_sent, tee} = [max_gop_buffers: 2] |> new() |> play([idr(0), p(1), p(2), p(3)]) |> connect()
 
@@ -101,6 +117,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeReplayTest do
 
   defp new(opts \\ []) do
     {[], tee} = KeyframeCacheTee.handle_init(%{}, struct(KeyframeCacheTee, opts))
+    {[], tee} = KeyframeCacheTee.handle_stream_format(:input, :h264, %{pads: %{}}, tee)
     tee
   end
 
@@ -119,7 +136,12 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeReplayTest do
 
   defp connect(tee), do: {:replay_keyframe, viewer()} |> KeyframeCacheTee.handle_parent_notification(ctx(), tee) |> sent()
 
-  defp sent({actions, tee}), do: {Enum.map(actions, fn {:buffer, {_pad, buffer}} -> buffer end), tee}
+  defp attach(tee), do: viewer() |> KeyframeCacheTee.handle_pad_added(ctx(), tee) |> sent()
+
+  defp sent({actions, tee}) do
+    buffers = for {:buffer, {_pad, buffer}} <- actions, do: buffer
+    {buffers, tee}
+  end
 
   defp ctx, do: %{playback: :playing, pads: %{viewer() => %{direction: :output}}}
   defp viewer, do: Pad.ref(:push_output, :viewer)

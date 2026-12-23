@@ -4,9 +4,10 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeCacheTee do
   (SPS/PPS) and current GOP starting from the most recent IDR keyframe.
 
   A pad that attaches to a warm relay stream is sent the stream format and the
-  cached `SPS + PPS + IDR` with the GOP frames after it, then the live stream, so
-  a late-joining viewer decodes a picture at once. A WebRTC viewer drops that
-  until DTLS completes, so the pipeline asks for a replay when it connects.
+  cached GOP or its keyframe alone (using the same catch-up rule as a replay),
+  then the live stream, so a late-joining viewer decodes a picture at once. If a
+  WebRTC viewer attaches before DTLS completes and drops that burst, the
+  pipeline also asks for a replay when it connects.
 
   Replays are bounded because a viewer asks for a keyframe
   (`Membrane.KeyframeRequestEvent`, an RTCP PLI) when it loses packets, and
@@ -86,7 +87,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeCacheTee do
     eos = if state.end_of_stream?, do: [end_of_stream: pad], else: []
 
     if state.stream_format do
-      {burst, state} = send_burst(pad, GopCache.burst(state.cache), not GopCache.truncated?(state.cache), state)
+      {burst, state} = send_initial_burst(pad, state)
       {[{:stream_format, {pad, state.stream_format}} | burst] ++ eos, state}
     else
       {eos, state}
@@ -169,18 +170,21 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeCacheTee do
     {actions, %{state | end_of_stream?: true}}
   end
 
-  defp replay(pad, %{cache: cache} = state) do
+  defp replay(pad, state) do
     now_ms = System.monotonic_time(:millisecond)
 
-    cond do
-      not replay_allowed?(state, pad, now_ms) ->
-        {[], state}
+    if replay_allowed?(state, pad, now_ms) do
+      send_initial_burst(pad, replayed(state, pad, now_ms))
+    else
+      {[], state}
+    end
+  end
 
-      catch_up?(cache) ->
-        send_burst(pad, GopCache.burst(cache), true, replayed(state, pad, now_ms))
-
-      true ->
-        send_burst(pad, GopCache.keyframe(cache), false, replayed(state, pad, now_ms))
+  defp send_initial_burst(pad, %{cache: cache} = state) do
+    if catch_up?(cache) do
+      send_burst(pad, GopCache.burst(cache), true, state)
+    else
+      send_burst(pad, GopCache.keyframe(cache), false, state)
     end
   end
 
