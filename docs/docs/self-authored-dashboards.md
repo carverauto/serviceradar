@@ -191,7 +191,9 @@ after previewing the query, then set:
 Each viewer sees only the cameras they may view, pinned ones included. Every tile
 shows the camera's latest still. Only tiles in view play live video, and a tile
 stops 30 seconds after it leaves the view or the browser tab is hidden. A camera
-without live video keeps its tile and shows the reason.
+without live video keeps its tile and shows the reason. **Refresh** in the panel
+menu reads the current page again and retries the cameras in view that failed;
+cameras that are playing keep playing.
 
 ## Layout
 

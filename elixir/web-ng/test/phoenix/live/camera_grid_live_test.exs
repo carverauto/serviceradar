@@ -25,13 +25,28 @@ defmodule ServiceRadarWebNGWeb.CameraGridLiveTest do
     @moduledoc false
     use Phoenix.LiveView
 
+    alias ServiceRadarWebNGWeb.AuthoredDashboardLive.Show
     alias ServiceRadarWebNGWeb.CameraGridLive
 
-    def mount(_params, %{"scope" => scope, "config" => config}, socket),
-      do: {:ok, assign(socket, current_scope: scope, config: config)}
+    def mount(_params, %{"scope" => scope, "config" => config}, socket) do
+      panel = %{id: "wall", visual_type: :camera_grid, srql_query: "in:cameras", visual_config: config}
+
+      {:ok,
+       assign(socket,
+         current_scope: scope,
+         config: config,
+         dashboard: %{panels: [panel]},
+         variable_values: %{},
+         panel_results: %{},
+         trend_results: %{}
+       )}
+    end
+
+    defdelegate handle_event(event, params, socket), to: Show
 
     def render(assigns) do
       ~H"""
+      <button phx-click="refresh_panel" phx-value-id="wall">Refresh</button>
       <CameraGridLive.grid
         socket={@socket}
         panel_id="wall"
@@ -167,6 +182,53 @@ defmodule ServiceRadarWebNGWeb.CameraGridLiveTest do
     assert has_element?(grid, "[data-camera-id='#{camera_id(1)}']", "Assigned agent agent-invented is offline")
   end
 
+  test "a camera that was over the live limit is opened once when tried again, and leaves no reason behind" do
+    install(cameras(1))
+    put_env(:camera_live_budget_settle_ms, 0)
+    opens = Application.fetch_env!(:serviceradar_web_ng, :camera_relay_session_manager_open_result)
+    put_env(:camera_relay_session_manager_open_result, fn _id, _profile, _opts -> {:error, :live_budget_exhausted} end)
+    grid = open_wall(%{"page_size" => 1})
+    show(grid, [1])
+    assert has_element?(grid, ".sr-camera-cell-empty", "as many live cameras as you are allowed")
+
+    put_env(:camera_relay_session_manager_open_result, opens)
+    show(grid, [])
+    show(grid, [1])
+    assert live_tiles(grid) == [camera_id(1)]
+    assert_received {:opened, _id}
+    refute_received {:opened, _id}
+
+    show(grid, [])
+    refute has_element?(grid, ".sr-camera-cell-empty")
+  end
+
+  test "Refresh on the panel reads the page being shown again and retries only its failed cameras" do
+    install(cameras(4))
+    opens = Application.fetch_env!(:serviceradar_web_ng, :camera_relay_session_manager_open_result)
+    failing = camera_id(3)
+
+    put_env(:camera_relay_session_manager_open_result, fn id, profile, opts ->
+      if id == failing, do: {:error, {:agent_offline, "agent-invented"}}, else: opens.(id, profile, opts)
+    end)
+
+    view = open_dashboard(%{"page_size" => 2})
+    grid = grid(view)
+    grid |> element("button", "Next") |> render_click()
+    render_async(grid)
+    show(grid, [3, 4])
+    assert live_tiles(grid) == [camera_id(4)]
+    assert_received {:opened, _id}
+
+    put_env(:camera_relay_session_manager_open_result, opens)
+    view |> element("button", "Refresh") |> render_click()
+
+    assert_receive {:opened, ^failing}
+    render_async(grid)
+    assert tiles(grid) == Enum.map(3..4, &camera_id/1)
+    assert live_tiles(grid) == Enum.map(3..4, &camera_id/1)
+    refute_received {:opened, _id}
+  end
+
   test "the name and the picture open the camera's live recordings page, or its own page without recordings" do
     install(cameras(1))
     id = camera_id(1)
@@ -198,10 +260,12 @@ defmodule ServiceRadarWebNGWeb.CameraGridLiveTest do
     refute_received {:srql, _query, _opts}
   end
 
-  defp open_wall(config) do
+  defp open_wall(config), do: config |> open_dashboard() |> grid()
+
+  defp open_dashboard(config) do
     scope = %Scope{user: %{id: @user_id, email: "wall@example.test", role: :viewer}, permissions: @permissions}
     {:ok, view, _html} = live_isolated(build_conn(), Dashboard, session: %{"scope" => scope, "config" => config})
-    grid(view)
+    view
   end
 
   defp grid(view) do

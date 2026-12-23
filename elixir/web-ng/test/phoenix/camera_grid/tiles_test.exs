@@ -66,6 +66,9 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.TilesTest do
 
     assert tiles |> Tiles.refresh("session-a", fn _tile -> nil end) |> Tiles.camera_ids() == ["b"]
 
+    unread = Tiles.refresh(tiles, "session-a", &%{&1 | error: "The database did not answer"})
+    assert %{error: nil} = unread |> Tiles.release_hidden(MapSet.new()) |> find("a")
+
     timed_out = Tiles.refresh(tiles, "session-a", &%{&1 | session: nil, error: "Relay opening timed out"})
     assert {[], _tiles, _batch} = open(timed_out)
   end

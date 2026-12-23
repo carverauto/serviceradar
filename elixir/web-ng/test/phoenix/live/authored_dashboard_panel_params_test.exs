@@ -38,7 +38,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParamsTest do
   describe "a camera grid" do
     @pins ["00000000-0000-4000-8000-00000000000b", "00000000-0000-4000-8000-00000000000a"]
 
-    test "is saved with the options the editor shows, and nothing from the bindings of another visual" do
+    test "is saved with the options the editor shows, and nothing from the fields of another visual" do
       config = %{
         "page_size" => 36,
         "pinned_camera_ids" => @pins,
@@ -60,8 +60,10 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParamsTest do
       params = PanelParams.from_panel(panel)
       assert PanelParams.attrs(params).visual_config == config
 
-      attrs = PanelParams.attrs(Map.merge(params, %{"label_field" => "display_name", "camera_tour_seconds" => ""}))
+      hidden = %{"label_field" => "display_name", "table_columns" => "vendor", "caption" => "Cameras"}
+      attrs = params |> Map.merge(hidden) |> Map.put("camera_tour_seconds", "") |> PanelParams.attrs()
       assert attrs.data_binding == %{"dataset" => "wall"}
+      assert attrs.display_config == %{}
       refute Map.has_key?(attrs.visual_config, "tour_interval_seconds")
     end
 

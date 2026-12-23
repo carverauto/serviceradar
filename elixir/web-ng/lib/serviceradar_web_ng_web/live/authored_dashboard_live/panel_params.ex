@@ -228,6 +228,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParams do
     |> Map.put("dataset", dataset_key)
   end
 
+  defp display_config(%{"visual_type" => "camera_grid"}), do: %{}
+
   defp display_config(params) do
     %{}
     |> put_present("label", params["display_label"])

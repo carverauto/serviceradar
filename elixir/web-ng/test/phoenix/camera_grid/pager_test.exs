@@ -78,6 +78,28 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.PagerTest do
     assert {:ok, _pager, ^first} = Pager.load(pager, 0, :viewer)
   end
 
+  test "a later page of pins read again leaves out the pins that went offline, or starts over when none are left" do
+    pins = Enum.map(1..4, &camera_id/1)
+    config = %{"page_size" => 2, "pinned_camera_ids" => pins, "show_offline" => false}
+    install(cameras(7))
+    {:ok, pager, _first} = Pager.load(pager(config), 0, :viewer)
+    {:ok, pager, second} = Pager.load(pager, 1, :viewer)
+    {:ok, pager, _third} = Pager.load(pager, 2, :viewer)
+    {:ok, pager, _fourth} = Pager.load(pager, 3, :viewer)
+    assert second.camera_ids == Enum.map([3, 4], &camera_id/1)
+
+    install(cameras(7, [3]))
+    assert {:ok, one_left, %{index: 1, camera_ids: ids}} = Pager.load(pager, 1, :viewer)
+    assert ids == Enum.map([4, 5], &camera_id/1)
+    # The pages after it follow the new list: no camera twice, none missed.
+    assert {:ok, _pager, %{index: 2, camera_ids: ids}} = Pager.load(one_left, 2, :viewer)
+    assert ids == Enum.map([6, 7], &camera_id/1)
+
+    install(cameras(4, [2, 3, 4]))
+    assert {:ok, _pager, %{index: 0, camera_ids: ids}} = Pager.load(pager, 1, :viewer)
+    assert ids == [camera_id(1)]
+  end
+
   test "keeps the panel's filters and sort, drops its limit, and makes the sort total" do
     install(cameras(1))
     query = ~s|in:cameras group:"Gate B12" sort:vendor:desc limit:5 tags.zone:(a, b)|

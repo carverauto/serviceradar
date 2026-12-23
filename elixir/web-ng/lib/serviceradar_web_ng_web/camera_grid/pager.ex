@@ -6,7 +6,8 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Pager do
   cameras in the query's order. The pins are excluded from the query itself, so
   no camera is on two pages, and SRQL leaves out every camera the viewer may not
   view, pinned or not. A page costs one query for its own cameras; the first
-  page also reads the pins.
+  page, and any later page that shows pins, also reads which pins the viewer may
+  see now.
 
   Later pages follow SRQL's opaque cursors. The cursor of each page reached so
   far is kept, so the grid can go back and can read its current page again.
@@ -32,7 +33,8 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Pager do
   @doc """
   Reads page `index`, which must be the first page or at most one past a page
   already read. A page past the last camera is the first page: that is how a
-  tour wraps. `more?` says whether another page may follow.
+  tour wraps. A changed list of pins moves every later page, so the cursors read
+  with the old list are dropped. `more?` says whether another page may follow.
   """
   @spec load(t(), non_neg_integer(), term()) :: {:ok, t(), page()} | {:error, term()}
   def load(%__MODULE__{} = pager, 0, scope) do
@@ -40,9 +42,21 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Pager do
   end
 
   def load(%__MODULE__{} = pager, index, scope) when index > 0 do
-    case read_page(pager, index, scope) do
-      {:ok, _pager, %{camera_ids: []}} -> load(pager, 0, scope)
-      result -> result
+    with {:ok, pager} <- refresh_pins(pager, index, scope),
+         {:ok, pager, %{camera_ids: []}} <- read_page(pager, index, scope) do
+      load(pager, 0, scope)
+    end
+  end
+
+  defp refresh_pins(%{pins: pins, settings: %{page_size: size}} = pager, index, scope) do
+    if index * size < length(pins) do
+      case viewable_pins(pager, scope) do
+        {:ok, ^pins} -> {:ok, pager}
+        {:ok, changed} -> {:ok, %{pager | pins: changed, cursors: %{}}}
+        {:error, reason} -> {:error, reason}
+      end
+    else
+      {:ok, pager}
     end
   end
 

@@ -9,7 +9,8 @@ defmodule ServiceRadarWebNGWeb.CameraGridLive do
 
   The page is read again after every tour interval (the next page) or, without a
   tour, every minute (the same page), which picks up new cameras, changed states
-  and relays that failed. Live tiles keep their session through that.
+  and relays that failed. Live tiles keep their session through that. The panel's
+  Refresh reads the current page again at once, through `refresh/1`.
   """
   use ServiceRadarWebNGWeb, :live_view
 
@@ -46,6 +47,7 @@ defmodule ServiceRadarWebNGWeb.CameraGridLive do
       container: {:div, class: "h-full"},
       session: %{
         "dom_id" => @dom_id,
+        "panel_id" => @panel_id,
         "query" => @query,
         "config" => @config,
         "timezone" => @timezone
@@ -54,14 +56,22 @@ defmodule ServiceRadarWebNGWeb.CameraGridLive do
     """
   end
 
+  @doc "Reads the current page of a panel's grid again. Called by the dashboard LiveView that renders it."
+  @spec refresh(String.t()) :: :ok | {:error, term()}
+  def refresh(panel_id),
+    do: Phoenix.PubSub.local_broadcast(ServiceRadar.PubSub, refresh_topic(self(), panel_id), :refresh_camera_grid)
+
+  # A nested LiveView runs on its parent's node, so the pid names one open dashboard.
+  defp refresh_topic(dashboard, panel_id), do: "camera_grid:#{inspect(dashboard)}:#{panel_id}"
+
   @impl true
-  def mount(_params, %{"dom_id" => dom_id, "query" => query, "config" => config, "timezone" => timezone}, socket) do
+  def mount(_params, %{"dom_id" => dom_id, "query" => query, "config" => config} = session, socket) do
     settings = CameraGrid.settings(config)
 
     socket =
       assign(socket,
         dom_id: dom_id,
-        timezone: timezone,
+        timezone: session["timezone"],
         settings: settings,
         pager: Pager.new(query, settings),
         page: nil,
@@ -76,6 +86,7 @@ defmodule ServiceRadarWebNGWeb.CameraGridLive do
 
     if connected?(socket) do
       CameraAccessRecheck.schedule()
+      :ok = Phoenix.PubSub.subscribe(ServiceRadar.PubSub, refresh_topic(socket.parent_pid, session["panel_id"]))
       {:ok, load_page(socket, 0)}
     else
       {:ok, socket}
@@ -209,11 +220,14 @@ defmodule ServiceRadarWebNGWeb.CameraGridLive do
     do: {:noreply, socket |> update(:tiles, &Tiles.opened(&1, batch, tile)) |> follow_sessions()}
 
   def handle_info({:camera_grid_page_due, timer}, %{assigns: %{page_timer: timer, page: page}} = socket) do
-    index = if page, do: page.index, else: 0
-    {:noreply, load_page(socket, if(socket.assigns.settings.tour_interval_seconds && page, do: index + 1, else: index))}
+    if socket.assigns.settings.tour_interval_seconds && page,
+      do: {:noreply, load_page(socket, page.index + 1)},
+      else: {:noreply, reload_page(socket)}
   end
 
   def handle_info({:camera_grid_page_due, _superseded}, socket), do: {:noreply, socket}
+
+  def handle_info(:refresh_camera_grid, socket), do: {:noreply, reload_page(socket)}
 
   def handle_info({:refresh_camera_multiview_relay_session, session_id}, socket) do
     socket = update(socket, :refresh_timers, &LayoutOpening.refresh_fired(&1, session_id))
@@ -241,6 +255,8 @@ defmodule ServiceRadarWebNGWeb.CameraGridLive do
 
   # The relay topic also carries media and signalling for the players' channels.
   def handle_info(_message, socket), do: {:noreply, socket}
+
+  defp reload_page(%{assigns: %{page: page}} = socket), do: load_page(socket, if(page, do: page.index, else: 0))
 
   # A later request replaces one still running, whose answer is then dropped.
   defp load_page(socket, index) do

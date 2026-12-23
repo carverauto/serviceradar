@@ -248,7 +248,11 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
     end
   end
 
-  defp failed_tile(candidate, error), do: candidate |> Map.put(:session, nil) |> Map.put(:error, error)
+  # A tile is often asked for again, so each answer replaces the whole answer
+  # before it: a reason left on a tile that plays would show once it stops, and a
+  # refusal left on it would open its relay twice.
+  defp playing_tile(candidate, session), do: Map.merge(candidate, %{session: session, refusal: nil, error: nil})
+  defp failed_tile(candidate, error), do: Map.merge(candidate, %{session: nil, refusal: nil, error: error})
 
   # A page that replaces another (navigation, a new quality) can ask before the
   # old page's players have let go of their budget, so a refusal is asked again
@@ -371,7 +375,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
            opts
          ) do
       {:ok, session} ->
-        Map.put(candidate, :session, session)
+        playing_tile(candidate, session)
 
       {:error, reason} ->
         refuse_tile(candidate, reason)
@@ -387,12 +391,10 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
         |> open_tile(scope)
 
       stale_pending_session?(session) ->
-        tile
-        |> Map.put(:session, nil)
-        |> Map.put(:error, "Relay opening timed out")
+        failed_tile(tile, "Relay opening timed out")
 
       true ->
-        Map.put(tile, :session, session)
+        playing_tile(tile, session)
     end
   end
 

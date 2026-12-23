@@ -110,7 +110,8 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Tiles do
 
   defp idle(tile) do
     if streamable?(tile) do
-      error = if tile[:opening], do: nil, else: tile.error
+      # Only a tile without a session or an open under way has a failure to explain.
+      error = if tile[:opening] || tile.session, do: nil, else: tile.error
       Map.merge(tile, %{session: nil, opening: nil, failed: false, error: error})
     else
       tile
