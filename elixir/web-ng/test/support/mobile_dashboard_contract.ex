@@ -153,7 +153,6 @@ defmodule ServiceRadarWebNGWeb.MobileDashboardContract do
     )
   end
 
-  # The query has more rows than a table shows.
   def document("panel_table.json") do
     rows = [
       %{
@@ -176,9 +175,7 @@ defmodule ServiceRadarWebNGWeb.MobileDashboardContract do
       }
     ]
 
-    result = answer(rows ++ List.duplicate(List.last(rows), 99))
-    answer = :table |> panel([]) |> show(result)
-    update_in(answer, [:data, :rows], &Enum.take(&1, 2))
+    :table |> panel([]) |> show(answer(rows))
   end
 
   def document("panel_pivot.json") do

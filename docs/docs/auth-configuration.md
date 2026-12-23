@@ -169,11 +169,14 @@ Mobile Sign-In**:
 The first and third limits cannot be longer than the total limit. When a limit
 is reached, the user signs in again.
 
-A changed limit applies to phones that are already signed in, at their next
+A shorter limit applies to phones that are already signed in, from their next
 refresh. The app refreshes about once an hour while it is in use, so a shorter
 limit can take up to an hour to end a session. A longer limit does not bring
-back a session that has already expired. These limits do not change MCP or CLI
-sessions.
+back a session whose own stored expiry has passed. A session that a shortened
+limit stopped is not ended, though: if the limit is raised again, that session
+can work again until its stored expiry. To end a sign-in for good, revoke the
+device under **Settings -> Personal -> Mobile Devices**. These limits do not
+change MCP or CLI sessions.
 
 ### Let The Identity Provider Grant offline_access
 

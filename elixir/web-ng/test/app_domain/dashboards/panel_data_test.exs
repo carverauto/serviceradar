@@ -30,9 +30,15 @@ defmodule ServiceRadarWebNG.Dashboards.PanelDataTest do
     test "a query without the number has none, instead of a real zero" do
       panel = panel(:gauge, %{"value_field" => "used", "denominator_field" => "size"})
 
-      assert {:gauge, %{numerator: nil, denominator: nil, percent: +0.0}} = build(panel, [])
-      assert {:gauge, %{numerator: nil, denominator: 10.0}} = build(panel, [%{"used" => nil, "size" => 10}])
-      assert {:gauge, %{numerator: +0.0}} = build(panel, [%{"used" => 0, "size" => 10}])
+      assert {:gauge, %{numerator: nil, denominator: nil, percent: nil, text: "\u2014"}} = build(panel, [])
+
+      assert {:gauge, missing} = build(panel, [%{"used" => nil, "size" => 10}])
+      assert %{numerator: nil, denominator: 10.0, percent: nil, text: "\u2014", tone: "primary"} = missing
+      assert {missing.numerator_text, missing.context} == {"\u2014 Used", "\u2014 of 10 size"}
+
+      assert {:gauge, zero} = build(panel, [%{"used" => 0, "size" => 10}])
+      assert %{numerator: +0.0, percent: +0.0, text: "0.0"} = zero
+      assert {zero.numerator_text, zero.context} == {"0 Used", "0 of 10 size"}
     end
 
     test "availability adds up grouped rows and names what it counts" do
@@ -71,6 +77,14 @@ defmodule ServiceRadarWebNG.Dashboards.PanelDataTest do
     test "a line without a time has categories" do
       rows = [%{"site" => "SITE01", "value" => 1}]
       assert {:categories, %{points: [%{name: "SITE01"}]}} = build(panel(:line, %{}), rows)
+    end
+
+    test "a line with one row without a time keeps every sample as a category" do
+      rows = [%{"at" => "2026-06-12T10:00:00Z", "value" => 5}, %{"at" => nil, "value" => 9}]
+      binding = %{"value_field" => "value", "time_field" => "at"}
+
+      assert {:categories, %{points: points}} = build(panel(:line, binding), rows)
+      assert Enum.map(points, &{&1.name, &1.value}) == [{"2026-06-12T10:00:00Z", 5.0}, {"Row 2", 9.0}]
     end
 
     test "true and false of an availability field become words" do
@@ -154,6 +168,13 @@ defmodule ServiceRadarWebNG.Dashboards.PanelDataTest do
     assert points == [{"2026-06-23T10:40:00Z", 50.0}, {"2026-06-23T10:50:00Z", 75.0}]
 
     assert {:value, %{trend: nil}} = build(panel, [%{"value" => 75}], {:error, :syntax_error})
+  end
+
+  test "a stat without a number shows a dash, and a real zero a zero" do
+    panel = panel(:stat, %{"value_field" => "value"})
+
+    assert {:value, %{value: nil, text: "\u2014"}} = build(panel, [%{"value" => nil}])
+    assert {:value, %{value: +0.0, text: "0.00"}} = build(panel, [%{"value" => 0}])
   end
 
   test "a type this version does not know is a table" do

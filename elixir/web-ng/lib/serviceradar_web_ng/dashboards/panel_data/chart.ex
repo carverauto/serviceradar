@@ -24,7 +24,7 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Chart do
       name_type: name_type,
       unit: Fields.display(panel, "unit", nil),
       points: points,
-      time_axis?: style in ["line", "area"] and (points == [] or Enum.any?(points, &Values.instant(&1.name))),
+      time_axis?: style in ["line", "area"] and Enum.all?(points, &Values.instant(&1.name)),
       truncated?: hidden != []
     }
   end

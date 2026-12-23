@@ -17,10 +17,22 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSONTest do
     refute message =~ "secret_table"
   end
 
-  test "no measurement is null with a dash, never a zero" do
+  test "no measurement is null with a dash, never a zero, and a real zero stays zero" do
     assert %{value: nil, text: "\u2014", severity: nil} = show(:stat, []).data
     assert %{value: nil, text: "\u2014"} = show(:gauge, []).data
     assert %{ratio: nil, available: nil, total: nil, text: "\u2014"} = show(:availability, []).data
+
+    assert %{value: 0, text: "0.00"} = show(:stat, [%{"value" => 0}]).data
+    assert %{value: 0, text: "0.0"} = show(:gauge, [%{"value" => 0}]).data
+
+    rows = [
+      %{"timestamp" => "2026-06-12T10:00:00Z", "value" => 4},
+      %{"timestamp" => "2026-06-12T11:00:00Z", "value" => nil},
+      %{"timestamp" => "2026-06-12T12:00:00Z", "value" => 0}
+    ]
+
+    assert %{kind: "series", series: [%{points: points}]} = show(:line, rows).data
+    assert points == [["2026-06-12T10:00:00Z", 4], ["2026-06-12T11:00:00Z", nil], ["2026-06-12T12:00:00Z", 0]]
   end
 
   test "data is truncated when the query reached its limit or the panel has no room" do

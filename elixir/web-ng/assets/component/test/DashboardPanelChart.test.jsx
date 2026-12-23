@@ -119,6 +119,32 @@ describe("DashboardPanelChart", () => {
     expect(html).toContain("Down -5.0%")
   })
 
+  it("shows a gauge without a value as a dash and a real zero as zero", () => {
+    const gauge = (percent, text) =>
+      renderToStaticMarkup(
+        <Component
+          chart={{
+            type: "gauge",
+            percent,
+            text,
+            unit: "%",
+            label: "Disk",
+            tone: "primary",
+            numerator_text: `${text} used`,
+            denominator_text: "10 size",
+            context: "Disk use",
+          }}
+        />,
+      )
+
+    const missing = gauge(null, "—")
+    expect(missing).toContain("—")
+    expect(missing).not.toContain(">%<")
+    expect(missing).not.toContain("0.0")
+
+    expect(gauge(0, "0.0")).toContain("0.0<span")
+  })
+
   it("describes the time axis of a line chart in the saved zone", () => {
     const html = renderToStaticMarkup(
       <Component

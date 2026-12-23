@@ -178,7 +178,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardController do
   defp favorite_params(_params), do: {:error, {:invalid, "Expected type, id and favorite"}}
 
   defp panel_params(params) do
-    variables = params["variables"] || %{}
+    variables = Map.get(params, "variables", %{})
     time = params["time"]
 
     cond do

@@ -1,4 +1,4 @@
-import React, {useEffect, useMemo, useRef, useState} from "react"
+import React, {useEffect, useRef, useState} from "react"
 import {
   Area,
   AreaChart,
@@ -30,15 +30,6 @@ const STATUS_COLORS = {
   error: "#ef4444",
   info: "#38bdf8",
   primary: "#38bdf8",
-}
-const FORECAST_VALUES = ["current", "projected", "lower", "upper", "threshold"]
-
-// A missing sample is drawn at zero.
-function zeroMissing(row, keys) {
-  return keys.reduce(
-    (drawn, key) => (drawn[key] === null ? {...drawn, [key]: 0, [`${key}_text`]: "0"} : drawn),
-    row,
-  )
 }
 
 function formatPercent(value) {
@@ -354,10 +345,7 @@ function forecastStatusTone(status, exhaustionAt) {
 }
 
 function CapacityForecastChart({chart, timezone}) {
-  const chartRows = useMemo(
-    () => chart.rows.map(row => zeroMissing(row, FORECAST_VALUES)),
-    [chart],
-  )
+  const chartRows = chart.rows
   if (chartRows.length === 0) return <EmptyChart message="No capacity forecast data" />
 
   const latest = latestCapacityForecast(chartRows)
@@ -506,7 +494,7 @@ function GaugeChart({gauge, trend}) {
           <RadialBarChart
             innerRadius="68%"
             outerRadius="96%"
-            data={[{name: gauge.label, value: gauge.percent, fill: STATUS_COLORS[gauge.tone]}]}
+            data={[{name: gauge.label, value: gauge.percent ?? 0, fill: STATUS_COLORS[gauge.tone]}]}
             startAngle={210}
             endAngle={-30}
           >
@@ -518,7 +506,8 @@ function GaugeChart({gauge, trend}) {
       <div className="min-w-0 overflow-hidden">
         <div className="line-clamp-2 text-sm font-medium leading-5 text-slate-300">{gauge.label}</div>
         <div className="mt-1 text-3xl font-semibold tracking-normal text-slate-100 sm:text-4xl">
-          {gauge.text}<span className="text-xl text-slate-400">{gauge.unit}</span>
+          {gauge.text}
+          {gauge.percent === null ? null : <span className="text-xl text-slate-400">{gauge.unit}</span>}
         </div>
         <div className="mt-2 line-clamp-2 text-xs leading-5 text-slate-400">{gauge.context}</div>
         <TrendBadge trend={trend} />
@@ -540,7 +529,7 @@ export function Component({chart = {}, trend = null, timezone = DEFAULT_TIME_ZON
   if (chart.type === "gauge") return <GaugeChart gauge={chart} trend={trend} />
   if (chart.type === "forecast") return <CapacityForecastChart chart={chart} timezone={timezone} />
 
-  const rows = (chart.points || []).map(point => zeroMissing(point, ["value"]))
+  const rows = chart.points || []
   const axisMetadata = timeAxisMetadata(
     rows.map(row => row.name).filter(name => categoryCanonicalInstant(name, chart.name_type)),
     timezone,

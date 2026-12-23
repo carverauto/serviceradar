@@ -16,7 +16,7 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Stat do
 
     %{
       value: value,
-      text: Values.format(value),
+      text: if(is_nil(value), do: Values.label(nil), else: Values.format(value)),
       label: Fields.display(panel, "label", panel.title || Fields.first_of_type(fields, :number) || "value"),
       unit: Fields.display(panel, "unit", "")
     }

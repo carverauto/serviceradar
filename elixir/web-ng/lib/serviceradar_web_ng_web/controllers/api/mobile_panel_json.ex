@@ -69,7 +69,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSON do
     %{
       kind: "value",
       value: Values.whole(stat.value),
-      text: if(stat.value, do: stat.text, else: Values.label(nil)),
+      text: stat.text,
       unit: blank_to_nil(stat.unit),
       label: stat.label,
       severity: nil,
@@ -80,10 +80,10 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSON do
   defp data(:gauge, gauge) do
     %{
       kind: "gauge",
-      value: if(gauge.numerator, do: Values.whole(gauge.percent)),
+      value: Values.whole(gauge.percent),
       min: 0,
       max: 100,
-      text: gauge_text(gauge),
+      text: gauge.text,
       unit: gauge.unit,
       label: gauge.label,
       severity: severity(gauge.tone)
@@ -93,10 +93,10 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSON do
   defp data(:availability, gauge) do
     %{
       kind: "availability",
-      ratio: if(gauge.numerator, do: gauge.percent / 100),
+      ratio: gauge.percent && gauge.percent / 100,
       available: Values.whole(gauge.numerator),
       total: Values.whole(gauge.denominator),
-      text: if(gauge.numerator, do: gauge_text(gauge) <> gauge.unit, else: gauge_text(gauge)),
+      text: if(gauge.percent, do: gauge.text <> gauge.unit, else: gauge.text),
       label: gauge.label,
       severity: severity(gauge.tone)
     }
@@ -105,7 +105,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSON do
   defp data(:series, chart) do
     points =
       chart.points
-      |> Enum.flat_map(fn point -> if at = Values.instant(point.name), do: [{at, point.value}], else: [] end)
+      |> Enum.map(&{Values.instant(&1.name), &1.value})
       |> Enum.sort_by(fn {at, _value} -> Values.time_order(at) end)
 
     series("#{chart.style}", chart.unit, [%{name: chart.name, points: Enum.map(points, &point/1)}], chart.truncated?)
@@ -177,9 +177,6 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSON do
   end
 
   defp point({at, value}), do: [at, Values.whole(value)]
-
-  defp gauge_text(%{numerator: nil}), do: Values.label(nil)
-  defp gauge_text(gauge), do: gauge.text
 
   defp cell(value, :datetime), do: Values.instant(value) || Values.plain(value)
   defp cell(value, _type), do: Values.plain(value)

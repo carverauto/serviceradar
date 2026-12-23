@@ -2,8 +2,8 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Gauge do
   @moduledoc """
   The percentage of a gauge or availability panel.
 
-  `numerator` and `denominator` are nil when the answer has no such number. The
-  texts keep what the panel has always shown for them.
+  `numerator` and `denominator` are nil when the answer has no such number.
+  Without a numerator, `percent` is nil and the texts show a dash, never a zero.
   """
 
   alias ServiceRadarWebNG.Dashboards.PanelData.Chart
@@ -22,22 +22,22 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Gauge do
       grouped_availability(rows, value_field, Chart.label_field(panel, fields)) ||
         first_row(rows, Fields.bound(panel, ["numerator_field"]) || value_field, total_field)
 
-    drawn_numerator = drawn(numerator, 0)
-    drawn_denominator = drawn(denominator, 100)
-    percent = percent(drawn_numerator, drawn_denominator)
+    value = shown(numerator, nil)
+    total = shown(denominator, 100)
+    percent = value && percent(value, total || 0)
     labels = labels(panel, value_field, total_field)
 
     %{
       percent: percent,
-      text: :erlang.float_to_binary(percent, decimals: 1),
+      text: if(percent, do: :erlang.float_to_binary(percent, decimals: 1), else: Values.label(nil)),
       unit: Fields.display(panel, "unit", "%"),
       label: Fields.display(panel, "label", panel.title || "Gauge"),
       tone: tone(panel, percent),
-      numerator: sampled(numerator),
-      denominator: sampled(denominator),
-      numerator_text: "#{Values.label(drawn_numerator)} #{labels.numerator}",
-      denominator_text: "#{Values.label(drawn_denominator)} #{labels.denominator}",
-      context: context(panel, drawn_numerator, drawn_denominator, labels.denominator)
+      numerator: value,
+      denominator: shown(denominator, nil),
+      numerator_text: "#{Values.label(value)} #{labels.numerator}",
+      denominator_text: "#{Values.label(total)} #{labels.denominator}",
+      context: context(panel, value, total, labels.denominator)
     }
   end
 
@@ -65,18 +65,16 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Gauge do
     end
   end
 
-  # A null counts as zero; a value that is missing or no number is the fallback.
-  defp drawn({:ok, nil}, _fallback), do: 0
-  defp drawn({:ok, value}, _fallback), do: value
-  defp drawn(:error, fallback), do: fallback
-
-  defp sampled({:ok, value}), do: value
-  defp sampled(:error), do: nil
+  # A null stays missing; a field that is absent or holds no number is the fallback.
+  defp shown({:ok, value}, _fallback), do: value
+  defp shown(:error, fallback), do: fallback
 
   defp percent(numerator, denominator) do
     share = if denominator > 0, do: numerator / denominator * 100, else: numerator * 1.0
     share |> max(0.0) |> min(100.0)
   end
+
+  defp tone(_panel, nil), do: "primary"
 
   defp tone(panel, percent) do
     tone =

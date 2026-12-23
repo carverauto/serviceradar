@@ -10,7 +10,10 @@ defmodule ServiceRadarWebNG.OAuth.SessionLimits do
 
   Administrators set the limits of the mobile client. A limit they shorten also
   applies to existing sign-ins, from the next refresh. A limit they lengthen does
-  not revive a refresh token that has already expired.
+  not revive a refresh token whose own stored expiry has passed. The stored
+  expiry is never shortened, so a sign-in a shortened limit stopped can work
+  again until that expiry when the limit is raised later. Revoking the device
+  ends a sign-in for good.
   """
 
   alias ServiceRadar.Actors.SystemActor

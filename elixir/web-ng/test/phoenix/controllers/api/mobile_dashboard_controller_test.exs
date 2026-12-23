@@ -28,6 +28,8 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardControllerTest do
           {:panel_data, Map.put(panel, "time", "last_24h limit:9999")},
           {:panel_data, Map.put(panel, "time", "last_90d")},
           {:panel_data, Map.put(panel, "variables", ["site"])},
+          {:panel_data, Map.put(panel, "variables", nil)},
+          {:panel_data, Map.put(panel, "variables", false)},
           {:panel_data, Map.put(panel, "variables", %{"site" => %{"a" => 1}})},
           {:panel_data, Map.put(panel, "folder", 1)}
         ] do
