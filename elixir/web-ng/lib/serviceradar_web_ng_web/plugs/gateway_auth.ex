@@ -296,6 +296,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.GatewayAuth do
         # Trigger auth hooks
         Hooks.on_user_authenticated(user, claims)
 
+        claims = Map.put(claims, "service_radar_auth_method", "gateway")
         identity_claims = UserAuth.sanitize_identity_claims(claims)
         scope = UserAuth.scope_for_user(user, identity_claims: identity_claims)
 

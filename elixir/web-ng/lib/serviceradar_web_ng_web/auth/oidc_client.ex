@@ -8,13 +8,14 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClient do
   and unknown-`kid` refetch throttles in `ServiceRadarWebNGWeb.Auth.ConfigCache`.
   """
 
-  @behaviour ServiceRadarWebNG.Mcp.OAuth.IdPRefreshClient
+  @behaviour ServiceRadarWebNG.OAuth.IdPRefreshClient
 
   alias Palisade.JWT.Verifier
   alias Palisade.OIDC.Client, as: PalisadeOIDC
   alias Palisade.OIDC.Client.Config, as: PalisadeConfig
   alias Palisade.OIDC.Discovery
   alias Palisade.OIDC.JWKS
+  alias Palisade.OutboundFetch
   alias ServiceRadarWebNGWeb.Auth.ConfigCache
   alias ServiceRadarWebNGWeb.Auth.OIDCStrategy
 
@@ -50,6 +51,9 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClient do
     :dns_resolution_failed,
     :invalid_metadata
   ]
+
+  # Connection failures, which happen before anything is written.
+  @unsent_transport_errors [:econnrefused, :nxdomain, :ehostunreach, :enetunreach]
 
   @doc """
   Generates the authorization URL for initiating OIDC login.
@@ -96,16 +100,28 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClient do
 
   Used to confirm the IdP session is still alive before minting a new
   MCP access token.
+
+  Many providers accept a refresh token only once, so a failure says whether the
+  token could have reached the provider. `:oidc_not_configured`,
+  `:discovery_failed` and `:token_request_not_sent` mean it never left this
+  host: endpoint policy, address resolution, or a connection that was refused
+  before the first request was written. Any other failure may have reached it.
   """
   def refresh_tokens(refresh_token) when is_binary(refresh_token) and refresh_token != "" do
     with {:ok, config} <- get_config(),
          {:ok, metadata} <- fetch_discovery_metadata(config.discovery_url) do
-      refresh_opts = maybe_put_http_poster(metadata: metadata)
+      guard = make_ref()
 
-      config
-      |> to_palisade_config()
-      |> PalisadeOIDC.refresh_tokens(refresh_token, refresh_opts)
-      |> normalize_endpoint_error(:token_exchange_failed)
+      try do
+        config
+        |> to_palisade_config()
+        |> PalisadeOIDC.refresh_tokens(refresh_token, metadata: metadata, http_poster: unsent_guard(guard))
+        |> normalize_endpoint_error(:token_request_not_sent)
+      catch
+        :throw, ^guard -> {:error, :token_request_not_sent}
+      after
+        Process.delete(guard)
+      end
     end
   end
 
@@ -256,6 +272,30 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClient do
       claim_mappings: OIDCStrategy.claim_mappings()
     }
   end
+
+  # Palisade reports every failed token post alike, and retries a stale pooled
+  # connection, so only a failure of the first attempt that provably happened
+  # before writing the request leaves through the guard.
+  defp unsent_guard(guard) do
+    post = token_poster()
+
+    fn url, opts ->
+      first? = is_nil(Process.put(guard, :attempted))
+      result = post.(url, opts)
+      if first? and unsent?(result), do: throw(guard), else: result
+    end
+  end
+
+  defp token_poster do
+    case Application.get_env(:serviceradar_web_ng, :oidc_token_poster) do
+      fun when is_function(fun, 2) -> fun
+      _ -> &OutboundFetch.post/2
+    end
+  end
+
+  defp unsent?({:error, reason}) when reason in @endpoint_policy_errors, do: true
+  defp unsent?({:error, %Req.TransportError{reason: reason}}) when reason in @unsent_transport_errors, do: true
+  defp unsent?(_result), do: false
 
   defp maybe_put_http_poster(opts) do
     case Application.get_env(:serviceradar_web_ng, :oidc_token_poster) do

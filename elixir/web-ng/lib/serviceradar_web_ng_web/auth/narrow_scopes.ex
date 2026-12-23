@@ -2,7 +2,7 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
   @moduledoc """
   The authoritative answer to "what may a narrow-scoped bearer token reach".
 
-  Two unrelated scope vocabularies flow through `Plugs.ApiAuth`:
+  Two unrelated scope vocabularies, and the apps' `mobile` scope, flow through `Plugs.ApiAuth`:
 
     * **Coarse** scopes minted for OAuth2 client-credential integrations --
       `read`, `write`, `admin`, `mcp` (`ServiceRadar.Identity.OAuthClient`
@@ -110,6 +110,12 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
       {"PATCH", ~r{^/api/admin/ansible-controllers/[^/]+$}},
       {"POST", ~r{^/api/admin/ansible-controllers/[^/]+/enable$}},
       {"POST", ~r{^/api/admin/ansible-controllers/[^/]+/disable$}}
+    ],
+    # The iOS and Android apps, signed in as a user through /oauth/authorize.
+    # Lists each route an app calls, so a stolen phone token never reaches
+    # administration however privileged its user is.
+    "mobile" => [
+      {"POST", ~r{^/api/query$}}
     ],
     # Short-lived bearer tokens minted over the private control-plane runtime
     # listener for declarative Terraform settings restore after cluster rebuild.

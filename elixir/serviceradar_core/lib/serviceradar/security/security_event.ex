@@ -37,6 +37,14 @@ defmodule ServiceRadar.Security.SecurityEvent do
     :mcp_oauth_grant_revoked,
     :mcp_oauth_idp_refresh_denied,
     :mcp_oauth_slo_revoked,
+    :oauth_authorize_approved,
+    :oauth_authorize_denied,
+    :oauth_token_issued,
+    :oauth_refreshed,
+    :oauth_refresh_reuse,
+    :oauth_grant_revoked,
+    :oauth_idp_refresh_denied,
+    :oauth_slo_revoked,
     :other
   ]
 

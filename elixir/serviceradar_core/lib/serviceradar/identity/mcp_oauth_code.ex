@@ -1,6 +1,6 @@
 defmodule ServiceRadar.Identity.McpOAuthCode do
   @moduledoc """
-  One-time authorization codes for the MCP authorization-code grant.
+  One-time authorization codes for the authorization-code grant.
   """
 
   use Ash.Resource,
@@ -18,6 +18,10 @@ defmodule ServiceRadar.Identity.McpOAuthCode do
     define :create
     define :get_by_code_hash, action: :by_code_hash, args: [:code_hash]
     define :consume
+
+    define :completed_requests,
+      action: :completed_requests,
+      args: [:user_id, :client_id, :code_challenge]
   end
 
   actions do
@@ -27,6 +31,20 @@ defmodule ServiceRadar.Identity.McpOAuthCode do
       argument :code_hash, :string, allow_nil?: false
       get? true
       filter expr(code_hash == ^arg(:code_hash))
+    end
+
+    read :completed_requests do
+      description "At most one code of an authorization request the client has already exchanged; one is enough to know"
+      argument :user_id, :uuid, allow_nil?: false
+      argument :client_id, :string, allow_nil?: false
+      argument :code_challenge, :string, allow_nil?: false, sensitive?: true
+
+      filter expr(
+               user_id == ^arg(:user_id) and client_id == ^arg(:client_id) and
+                 code_challenge == ^arg(:code_challenge) and not is_nil(consumed_at)
+             )
+
+      prepare build(limit: 1)
     end
 
     create :create do

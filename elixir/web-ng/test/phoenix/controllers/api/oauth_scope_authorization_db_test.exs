@@ -5,8 +5,9 @@ defmodule ServiceRadarWebNGWeb.Api.OAuthScopeAuthorizationDbTest do
   alias ServiceRadar.Identity.OAuthClient.Credentials
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.Auth.Guardian
-  alias ServiceRadarWebNG.Mcp.OAuth.Pkce
-  alias ServiceRadarWebNG.Mcp.OAuth.Server
+  alias ServiceRadarWebNG.OAuth.Client
+  alias ServiceRadarWebNG.OAuth.Grants
+  alias ServiceRadarWebNG.OAuth.Pkce
   alias ServiceRadarWebNGWeb.UserAuth
 
   @moduletag :web_ng_shared_fixture_db
@@ -83,7 +84,9 @@ defmodule ServiceRadarWebNGWeb.Api.OAuthScopeAuthorizationDbTest do
     on_exit(fn -> RateLimiter.clear(:oauth_authorize, "127.0.0.1") end)
 
     user = admin_user_fixture()
-    {:ok, _grant} = Server.upsert_grant(user, %{client_id: "serviceradar-mcp", scope: "mcp read", auth_method: :password})
+    {:ok, client} = Client.fetch("serviceradar-mcp")
+    grant_request = %{"scope" => "mcp read", "code_challenge" => Pkce.challenge_s256(String.duplicate("g", 64))}
+    {:ok, _grant} = Grants.open(user, client, grant_request, %{auth_method: :password})
 
     params = %{
       "client_id" => "serviceradar-mcp",

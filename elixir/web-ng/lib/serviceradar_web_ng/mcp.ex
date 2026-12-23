@@ -14,7 +14,8 @@ defmodule ServiceRadarWebNG.Mcp do
     deps: [
       ServiceRadarWebNG,
       ServiceRadarWebNG.Accounts,
-      ServiceRadarWebNG.Auth
+      ServiceRadarWebNG.Auth,
+      ServiceRadarWebNG.OAuth
     ],
     exports: :all
 

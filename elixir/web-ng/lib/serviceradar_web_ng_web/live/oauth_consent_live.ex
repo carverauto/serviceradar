@@ -1,64 +1,55 @@
 defmodule ServiceRadarWebNGWeb.OAuthConsentLive do
   @moduledoc """
-  Consent page for MCP authorization-code clients.
+  Consent page for the first-party authorization-code clients.
   """
 
   use ServiceRadarWebNGWeb, :live_view
 
-  alias ServiceRadar.Identity.Constants
-  alias ServiceRadarWebNG.Mcp.OAuth.Audit
-  alias ServiceRadarWebNG.Mcp.OAuth.IdP
-  alias ServiceRadarWebNG.Mcp.OAuth.RedirectURI
-  alias ServiceRadarWebNG.Mcp.OAuth.Server
+  alias ServiceRadarWebNG.OAuth.Audit
+  alias ServiceRadarWebNG.OAuth.Client
+  alias ServiceRadarWebNG.OAuth.Grants
+  alias ServiceRadarWebNG.OAuth.IdP
+  alias ServiceRadarWebNG.OAuth.RedirectURI
+  alias ServiceRadarWebNG.OAuth.Server
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.FeatureFlags
 
   @impl true
   def mount(_params, session, socket) do
+    request = session["mcp_oauth_request"]
+    client = client(request)
+    user = socket.assigns[:current_scope] && socket.assigns.current_scope.user
+
     cond do
-      not FeatureFlags.mcp_enabled?() ->
+      not available?(client) ->
         {:ok, redirect(socket, to: ~p"/")}
 
-      is_nil(socket.assigns[:current_scope]) or is_nil(socket.assigns.current_scope.user) ->
+      is_nil(user) ->
         {:ok, redirect(socket, to: ~p"/users/log-in?return_to=/oauth/consent")}
 
-      not RBAC.can?(socket.assigns.current_scope, Constants.mcp_manage_permission()) ->
+      client && not permitted?(socket.assigns.current_scope, client) ->
         {:ok,
          socket
-         |> put_flash(:error, "You don't have permission to authorize MCP clients.")
+         |> put_flash(:error, "You don't have permission to authorize this client.")
          |> redirect(to: ~p"/dashboard")}
 
       true ->
-        request = session["mcp_oauth_request"]
-        idp = IdP.from_session(session, socket.assigns.current_scope)
-        user = socket.assigns.current_scope.user
-
-        socket =
-          socket
-          |> assign(:page_title, "Authorize MCP")
-          |> assign(:request, request)
-          |> assign(:idp, idp)
-
-        if is_map(request) and Server.active_grant?(user, request["client_id"]) do
-          case Server.complete_authorization(user, request, idp) do
-            {:ok, _grant, url} -> {:ok, redirect(socket, external: url)}
-            _ -> {:ok, socket}
-          end
-        else
-          {:ok, socket}
-        end
+        socket
+        |> assign(:page_title, title(client))
+        |> assign(:client, client)
+        |> assign(:request, client && request)
+        |> assign(:idp, IdP.from_session(session, socket.assigns.current_scope))
+        |> maybe_skip_consent(user)
     end
   end
 
   @impl true
   def handle_event("approve", _params, socket) do
-    user = socket.assigns.current_scope.user
-    request = socket.assigns.request
-    idp = socket.assigns.idp
+    %{request: request, idp: idp, current_scope: %{user: user}} = socket.assigns
 
     with true <- is_map(request),
          {:ok, _grant, url} <- Server.complete_authorization(user, request, idp) do
-      {:noreply, redirect(socket, external: url)}
+      {:noreply, redirect_to_client(socket, url)}
     else
       _ ->
         {:noreply, put_flash(socket, :error, "Unable to complete authorization.")}
@@ -66,8 +57,7 @@ defmodule ServiceRadarWebNGWeb.OAuthConsentLive do
   end
 
   def handle_event("deny", _params, socket) do
-    request = socket.assigns.request
-    user = socket.assigns.current_scope.user
+    %{request: request, current_scope: %{user: user}} = socket.assigns
 
     Audit.authorize_denied(
       actor_id: user && user.id,
@@ -76,7 +66,7 @@ defmodule ServiceRadarWebNGWeb.OAuthConsentLive do
     )
 
     if is_map(request) do
-      {:noreply, redirect(socket, external: deny_redirect(request))}
+      {:noreply, redirect_to_client(socket, deny_redirect(request))}
     else
       {:noreply, redirect(socket, to: ~p"/")}
     end
@@ -87,25 +77,14 @@ defmodule ServiceRadarWebNGWeb.OAuthConsentLive do
     ~H"""
     <Layouts.app flash={@flash} current_scope={@current_scope}>
       <div class="mx-auto max-w-md p-6 space-y-6">
-        <header class="text-center space-y-2">
-          <h1 class="text-2xl font-semibold">Authorize MCP access</h1>
-          <p class="text-sm text-sr-muted">
-            An MCP client wants to query ServiceRadar as you. This uses your
-            existing sign-in (including SSO) and does not share your password.
-          </p>
-        </header>
+        <.introduction client={@client} current_scope={@current_scope} />
 
         <%= if @request do %>
           <div class="sr-ui-card bg-sr-subtle shadow">
             <div class="sr-ui-card-body space-y-3">
-              <div>
-                <div class="text-sm font-medium text-sr-ink">Client</div>
-                <div class="font-mono text-sm">{@request["client_id"]}</div>
-              </div>
-              <div>
-                <div class="text-sm font-medium text-sr-ink">Scopes</div>
-                <div class="font-mono text-sm">{@request["scope"]}</div>
-              </div>
+              <.fact :if={@request["device_name"]} label="Device" value={@request["device_name"]} />
+              <.fact label="Client" value={@request["client_id"]} />
+              <.fact label="Scopes" value={@request["scope"]} />
             </div>
           </div>
 
@@ -119,12 +98,89 @@ defmodule ServiceRadarWebNGWeb.OAuthConsentLive do
           </div>
         <% else %>
           <p class="text-sm text-sr-muted">
-            No pending authorization request. Start again from your MCP client.
+            No pending authorization request. Start again from the app or MCP client.
           </p>
         <% end %>
       </div>
     </Layouts.app>
     """
+  end
+
+  attr :client, :any, required: true
+  attr :current_scope, :any, required: true
+
+  defp introduction(%{client: %Client{id: "serviceradar-mobile"}} = assigns) do
+    ~H"""
+    <header class="text-center space-y-2">
+      <h1 class="text-2xl font-semibold">Sign in to the ServiceRadar app</h1>
+      <p class="text-sm text-sr-muted">
+        The app on this device will use ServiceRadar as <span class="font-medium text-sr-ink">{@current_scope.user.email}</span>.
+        Approve only if you just started signing in from the app yourself.
+      </p>
+    </header>
+    """
+  end
+
+  defp introduction(assigns) do
+    ~H"""
+    <header class="text-center space-y-2">
+      <h1 class="text-2xl font-semibold">Authorize MCP access</h1>
+      <p class="text-sm text-sr-muted">
+        An MCP client wants to query ServiceRadar as you. This uses your
+        existing sign-in (including SSO) and does not share your password.
+      </p>
+    </header>
+    """
+  end
+
+  attr :label, :string, required: true
+  attr :value, :string, required: true
+
+  defp fact(assigns) do
+    ~H"""
+    <div>
+      <div class="text-sm font-medium text-sr-ink">{@label}</div>
+      <div class="font-mono text-sm break-words">{@value}</div>
+    </div>
+    """
+  end
+
+  defp client(%{"client_id" => id}) do
+    case Client.fetch(id) do
+      {:ok, client} -> client
+      :error -> nil
+    end
+  end
+
+  defp client(_request), do: nil
+
+  # Without a request the page only explains how to start, for MCP users.
+  defp available?(nil), do: FeatureFlags.mcp_enabled?()
+  defp available?(%Client{} = client), do: Client.enabled?(client)
+
+  defp permitted?(_scope, %Client{permission: nil}), do: true
+  defp permitted?(scope, %Client{permission: permission}), do: RBAC.can?(scope, permission)
+
+  defp title(%Client{id: "serviceradar-mobile"}), do: "Sign in to the app"
+  defp title(_client), do: "Authorize MCP"
+
+  defp maybe_skip_consent(socket, user) do
+    %{client: client, request: request, idp: idp} = socket.assigns
+
+    with true <- connected?(socket),
+         true <- Grants.may_skip_consent?(user, client, request),
+         {:ok, _grant, url} <- Server.complete_authorization(user, request, idp, consent: :remembered) do
+      {:ok, redirect_to_client(socket, url)}
+    else
+      _ -> {:ok, socket}
+    end
+  end
+
+  # LiveView refuses an unknown URL scheme unless it is given as a tuple. The
+  # URI was checked against the client's registered redirect before it got here.
+  defp redirect_to_client(socket, url) do
+    [scheme, rest] = String.split(url, ":", parts: 2)
+    redirect(socket, external: {scheme, rest})
   end
 
   defp deny_redirect(request) do

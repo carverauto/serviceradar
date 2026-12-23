@@ -1,153 +1,116 @@
 defmodule ServiceRadarWebNGWeb.OAuthAuthorizeController do
   @moduledoc """
-  GET /oauth/authorize — MCP authorization-code + PKCE entry point.
+  GET /oauth/authorize -- authorization-code + PKCE entry point for the
+  first-party clients in `ServiceRadarWebNG.OAuth.Client`.
   """
 
   use ServiceRadarWebNGWeb, :controller
 
-  alias ServiceRadar.Identity.Constants
   alias ServiceRadar.Security.RateLimiter
-  alias ServiceRadarWebNG.Mcp.OAuth
-  alias ServiceRadarWebNG.Mcp.OAuth.IdP
-  alias ServiceRadarWebNG.Mcp.OAuth.RedirectURI
-  alias ServiceRadarWebNG.Mcp.OAuth.Server
-  alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNG.OAuth.AuthorizationRequest
+  alias ServiceRadarWebNG.OAuth.Grants
+  alias ServiceRadarWebNG.OAuth.IdP
+  alias ServiceRadarWebNG.OAuth.RedirectURI
+  alias ServiceRadarWebNG.OAuth.Server
+  alias ServiceRadarWebNGWeb.Auth.OIDCStrategy
   alias ServiceRadarWebNGWeb.ClientIP
-  alias ServiceRadarWebNGWeb.FeatureFlags
 
   def new(conn, params) do
-    if FeatureFlags.mcp_enabled?() do
-      case RateLimiter.check_and_record(:oauth_authorize, ClientIP.get(conn)) do
-        {:error, retry_after} ->
-          conn
-          |> put_resp_header("retry-after", to_string(retry_after))
-          |> put_status(:too_many_requests)
-          |> json(%{error: "slow_down", error_description: "Too many authorize requests"})
+    case RateLimiter.check_and_record(:oauth_authorize, ClientIP.get(conn)) do
+      {:error, retry_after} ->
+        conn
+        |> put_resp_header("retry-after", to_string(retry_after))
+        |> put_status(:too_many_requests)
+        |> json(%{error: "slow_down", error_description: "Too many authorize requests"})
 
-        :ok ->
-          authorize(conn, params)
-      end
-    else
-      conn
-      |> put_status(:not_found)
-      |> json(%{error: "not_found"})
+      :ok ->
+        authorize(conn, params)
     end
   end
 
   defp authorize(conn, params) do
-    case validate_request(params) do
-      {:ok, request} ->
+    case AuthorizationRequest.validate(params) do
+      {:ok, client, request} ->
         conn = put_session(conn, "mcp_oauth_request", request)
         user = conn.assigns[:current_scope] && conn.assigns.current_scope.user
 
         cond do
           is_nil(user) ->
-            conn
-            |> put_session(:user_return_to, "/oauth/consent")
-            |> redirect(to: ~p"/users/log-in")
+            log_in_then_consent(conn, ~p"/users/log-in")
 
-          not RBAC.can?(conn.assigns.current_scope, Constants.mcp_manage_permission()) ->
-            redirect(
-              conn,
-              external:
-                error_redirect(
-                  request["redirect_uri"],
-                  request["state"],
-                  "access_denied",
-                  "MCP access is not permitted for this account"
-                )
-            )
-
-          Server.active_grant?(user, request["client_id"]) ->
-            skip_consent(conn, user, request)
+          not Server.permitted?(user, client) ->
+            deny(conn, request)
 
           true ->
-            redirect(conn, to: ~p"/oauth/consent")
+            conn |> IdP.hand_over() |> continue(user, client, request)
         end
+
+      {:error, :client_disabled} ->
+        conn
+        |> put_status(:not_found)
+        |> json(%{error: "not_found"})
 
       {:error, :redirect, uri, error, description} ->
         redirect(conn, external: error_redirect(uri, params["state"], error, description))
 
-      {:error, _reason, description} ->
+      {:error, :invalid_request, description} ->
         conn
         |> put_status(:bad_request)
         |> json(%{error: "invalid_request", error_description: description})
     end
   end
 
+  defp continue(conn, user, client, request) do
+    cond do
+      not has_idp_token?(conn) and IdP.token_taken?(conn) and OIDCStrategy.enabled?() ->
+        log_in_then_consent(conn, ~p"/auth/oidc")
+
+      Grants.may_skip_consent?(user, client, request) ->
+        skip_consent(conn, user, request)
+
+      true ->
+        redirect(conn, to: ~p"/oauth/consent")
+    end
+  end
+
+  # An earlier authorization from this SSO login took its IdP refresh token. A new
+  # IdP login, silent while the IdP session lives, supplies one of its own. It
+  # returns to consent and not here, so an IdP that issues none cannot loop.
+  defp has_idp_token?(conn), do: is_binary(IdP.from_conn(conn).idp_refresh_token)
+
+  defp log_in_then_consent(conn, path) do
+    conn
+    |> put_session(:user_return_to, "/oauth/consent")
+    |> redirect(to: path)
+  end
+
+  defp deny(conn, request) do
+    redirect(conn,
+      external:
+        error_redirect(
+          request["redirect_uri"],
+          request["state"],
+          "access_denied",
+          "This client is not permitted for this account"
+        )
+    )
+  end
+
   defp skip_consent(conn, user, request) do
-    case Server.complete_authorization(user, request, IdP.from_conn(conn)) do
+    case Server.complete_authorization(user, request, IdP.from_conn(conn), consent: :remembered) do
       {:ok, _grant, url} ->
-        redirect(conn, external: url)
+        conn |> IdP.close_request() |> redirect(external: url)
 
       _ ->
         redirect(conn, to: ~p"/oauth/consent")
     end
   end
 
-  defp validate_request(params) do
-    client_id = params["client_id"]
-    redirect_uri = params["redirect_uri"]
-    challenge = params["code_challenge"]
-    method = params["code_challenge_method"]
-    response_type = params["response_type"]
-
-    cond do
-      client_id != OAuth.public_client_id() ->
-        {:error, :invalid_client, "Unsupported client_id"}
-
-      response_type != "code" ->
-        {:error, :unsupported_response_type, "Only response_type=code is supported"}
-
-      not RedirectURI.allowed?(redirect_uri) ->
-        {:error, :invalid_request, "redirect_uri must be an RFC 8252 loopback URI or an allowlisted HTTPS callback URI"}
-
-      method != "S256" or not is_binary(challenge) or challenge == "" ->
-        redirect_error(redirect_uri, "invalid_request", "PKCE S256 code_challenge is required")
-
-      true ->
-        case OAuth.normalize_scope(params["scope"]) do
-          {:ok, scope} ->
-            if OAuth.scope_includes_mcp?(scope) do
-              {:ok,
-               %{
-                 "client_id" => client_id,
-                 "redirect_uri" => redirect_uri,
-                 "state" => params["state"],
-                 "code_challenge" => challenge,
-                 "scope" => scope
-               }}
-            else
-              redirect_error(redirect_uri, "invalid_scope", "scope must include mcp")
-            end
-
-          {:error, :invalid_scope} ->
-            redirect_error(redirect_uri, "invalid_scope", "Requested scope is not allowed")
-        end
-    end
-  end
-
-  defp redirect_error(uri, error, description) when is_binary(uri) do
-    {:error, :redirect, uri, error, description}
-  end
-
   defp error_redirect(uri, state, error, description) do
-    parsed = URI.parse(uri)
-
-    query =
-      (parsed.query || "")
-      |> URI.decode_query()
-      |> Map.merge(%{
-        "error" => error,
-        "error_description" => description
-      })
-      |> maybe_put_state(state)
-      |> URI.encode_query()
-
-    URI.to_string(%{parsed | query: query})
+    RedirectURI.append_query(uri, %{
+      "error" => error,
+      "error_description" => description,
+      "state" => if(is_binary(state), do: state)
+    })
   end
-
-  defp maybe_put_state(map, state) when is_binary(state) and state != "", do: Map.put(map, "state", state)
-
-  defp maybe_put_state(map, _), do: map
 end

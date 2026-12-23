@@ -51,6 +51,7 @@ defmodule ServiceRadar.Identity do
     resource ServiceRadar.Identity.McpOAuthGrant
     resource ServiceRadar.Identity.McpOAuthCode
     resource ServiceRadar.Identity.McpOAuthRefreshToken
+    resource ServiceRadar.Identity.OAuthIdpTokenClaim
     resource ServiceRadar.Identity.DeviceAliasState
     resource ServiceRadar.Identity.UserGroup
     resource ServiceRadar.Identity.UserGroupMembership

@@ -7,11 +7,12 @@ defmodule ServiceRadarWebNGWeb.Settings.McpSessionsLive do
 
   alias ServiceRadar.Identity.Constants
   alias ServiceRadar.Identity.McpOAuthGrant
-  alias ServiceRadarWebNG.Mcp.OAuth.Server
+  alias ServiceRadarWebNG.OAuth.Server
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.FeatureFlags
   alias ServiceRadarWebNGWeb.Settings.Shell
 
+  @client_id "serviceradar-mcp"
   @mcp_manage_permission Constants.mcp_manage_permission()
 
   @impl true
@@ -48,8 +49,10 @@ defmodule ServiceRadarWebNGWeb.Settings.McpSessionsLive do
         {:noreply, put_flash(socket, :error, "You cannot revoke this grant.")}
 
       true ->
-        Server.revoke_grant(grant)
-        {:noreply, socket |> put_flash(:info, "MCP grant revoked.") |> load_grants()}
+        case Server.revoke_grant(grant) do
+          :ok -> {:noreply, socket |> put_flash(:info, "MCP grant revoked.") |> load_grants()}
+          {:error, _} -> {:noreply, put_flash(socket, :error, "The grant could not be revoked. Try again.")}
+        end
     end
   end
 
@@ -162,9 +165,12 @@ defmodule ServiceRadarWebNGWeb.Settings.McpSessionsLive do
     user = socket.assigns.current_scope.user
 
     grants =
-      case McpOAuthGrant.list_by_user(user.id, actor: user) do
-        {:ok, rows} -> Enum.sort_by(rows, & &1.inserted_at, {:desc, DateTime})
-        _ -> []
+      case McpOAuthGrant.list_by_user(user.id, actor: user, query: [filter: [client_id: @client_id]]) do
+        {:ok, rows} ->
+          Enum.sort_by(rows, & &1.inserted_at, {:desc, DateTime})
+
+        _ ->
+          []
       end
 
     assign(socket, :grants, grants)

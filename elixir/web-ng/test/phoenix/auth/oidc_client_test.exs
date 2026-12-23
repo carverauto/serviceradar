@@ -308,10 +308,10 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClientTest do
       assert form[:client_secret] == "client-secret"
     end
 
-    test "normalizes outbound policy violations to :token_exchange_failed" do
+    test "reports an outbound policy violation as a request that was never sent" do
       put_oidc_provider(@jwks_uri, %{"token_endpoint" => "https://127.0.0.1/token"})
 
-      assert {:error, :token_exchange_failed} = OIDCClient.refresh_tokens("refresh-tok-1")
+      assert {:error, :token_request_not_sent} = OIDCClient.refresh_tokens("refresh-tok-1")
     end
   end
 

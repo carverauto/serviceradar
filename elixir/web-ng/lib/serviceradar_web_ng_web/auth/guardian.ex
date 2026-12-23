@@ -32,6 +32,7 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   use Guardian, otp_app: :serviceradar_web_ng
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.McpOAuthGrant
   alias ServiceRadar.Identity.OAuthClient
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Auth.Hooks
@@ -162,16 +163,37 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   - Validates scopes for API tokens
   - Checks if token has been revoked
   - Checks if all user tokens have been revoked
+  - Checks that the authorization grant behind the token, if any, is active
   """
   @impl Guardian
   def verify_claims(claims, opts) do
     expected_type = Keyword.get(opts, :token_type)
 
     with :ok <- verify_token_type(claims, expected_type),
-         :ok <- verify_not_revoked(claims) do
+         :ok <- verify_not_revoked(claims),
+         :ok <- verify_grant(claims) do
       {:ok, claims}
     end
   end
+
+  # Tokens issued under an authorization grant die with it, on every path that
+  # verifies a token, rather than living on until they expire. A grant that
+  # cannot be read refuses the token too, but is not reported as revoked.
+  defp verify_grant(%{"grant_id" => grant_id}) when is_binary(grant_id) do
+    case McpOAuthGrant.get_by_id(grant_id, actor: SystemActor.system(:oauth_token)) do
+      {:ok, %McpOAuthGrant{revoked_at: nil}} -> :ok
+      {:ok, _revoked_or_missing} -> {:error, :grant_revoked}
+      {:error, error} -> if grant_missing?(error), do: {:error, :grant_revoked}, else: {:error, :grant_unavailable}
+    end
+  end
+
+  defp verify_grant(%{"grant_id" => _malformed}), do: {:error, :grant_revoked}
+
+  defp verify_grant(_claims), do: :ok
+
+  defp grant_missing?(%Ash.Error.Query.NotFound{}), do: true
+  defp grant_missing?(%{errors: errors}) when is_list(errors), do: Enum.any?(errors, &grant_missing?/1)
+  defp grant_missing?(_error), do: false
 
   @default_allowed_token_types ~w(access api)
 
@@ -427,7 +449,9 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
     Keyword.get(session_config(), :idle_timeout_seconds, @default_idle_timeout_seconds)
   end
 
-  defp session_absolute_timeout_seconds do
+  @doc "Absolute limit of a browser session in seconds."
+  @spec session_absolute_timeout_seconds() :: pos_integer()
+  def session_absolute_timeout_seconds do
     Keyword.get(session_config(), :absolute_timeout_seconds, @default_absolute_timeout_seconds)
   end
 
