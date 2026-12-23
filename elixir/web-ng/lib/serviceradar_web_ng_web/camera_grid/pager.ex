@@ -80,13 +80,15 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Pager do
   # The grid's own filters go first, so an unclosed quote in the panel's query
   # cannot swallow them. A limit in it means nothing here: the page sets it.
   defp unpinned_query(%{query: query, pins: pins, settings: settings}) do
-    tokens = for {key, value} <- CameraGrid.tokens(query), key not in ["in", "limit"], do: "#{key}:#{value}"
+    tokens =
+      for {key, _value} = token <- CameraGrid.tokens(query), String.downcase(key) not in ["in", "limit"], do: token
+
     not_pinned = if pins == [], do: [], else: ["!id:(#{Enum.join(pins, ",")})"]
 
     ["in:cameras"]
     |> Enum.concat(not_pinned)
     |> Enum.concat(availability_filter(settings))
-    |> Enum.concat(tokens)
+    |> Enum.concat(for {key, value} <- tokens, do: "#{key}:#{value}")
     |> Enum.concat(sort_tie_breaker(tokens))
     |> Enum.join(" ")
   end
@@ -97,7 +99,9 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Pager do
   # SRQL's default camera order ends with the id. A sort in the query does not,
   # and cameras that compare equal could then repeat on, or miss, the next page.
   defp sort_tie_breaker(tokens) do
-    if Enum.any?(tokens, &String.starts_with?(&1, ["sort:", "order:"])), do: ["sort:id:asc"], else: []
+    if Enum.any?(tokens, fn {key, _value} -> String.downcase(key) in ["sort", "order"] end),
+      do: ["sort:id:asc"],
+      else: []
   end
 
   defp run(query, opts, scope) do

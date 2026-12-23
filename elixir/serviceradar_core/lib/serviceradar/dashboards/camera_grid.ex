@@ -62,7 +62,7 @@ defmodule ServiceRadar.Dashboards.CameraGrid do
   @doc "Whether `query` reads cameras."
   @spec camera_query?(term()) :: boolean()
   def camera_query?(query) when is_binary(query) do
-    case for {"in", entity} <- tokens(query), do: entity do
+    case for {key, entity} <- tokens(query), String.downcase(key) == "in", do: entity do
       [entity] -> String.downcase(entity) in @entities
       _none_or_several -> false
     end
@@ -70,14 +70,14 @@ defmodule ServiceRadar.Dashboards.CameraGrid do
 
   def camera_query?(_query), do: false
 
-  @doc "The query's `key:value` tokens in order, keys in lower case and values as written."
+  @doc "The query's `key:value` tokens in order, keys and values as written."
   @spec tokens(String.t()) :: [{String.t(), String.t()}]
   def tokens(query) do
     @token
     |> Regex.scan(query)
     |> Enum.map(fn [token] ->
       case String.split(token, ":", parts: 2) do
-        [key, value] -> {String.downcase(key), value}
+        [key, value] -> {key, value}
         [word] -> {word, ""}
       end
     end)
@@ -88,7 +88,7 @@ defmodule ServiceRadar.Dashboards.CameraGrid do
       not camera_query?(query) ->
         {:error, "a camera grid's query must be in:cameras"}
 
-      Enum.any?(tokens(query), fn {key, _value} -> key in ["stats", "rollup_stats"] end) ->
+      Enum.any?(tokens(query), fn {key, _value} -> String.downcase(key) in ["stats", "rollup_stats"] end) ->
         {:error, "a camera grid's query must select cameras, not statistics"}
 
       true ->

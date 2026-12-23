@@ -91,6 +91,16 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.PagerTest do
              ~s|in:cameras !id:(#{camera_id(1)}) group:"Gate B12" sort:vendor:desc tags.zone:(a, b) sort:id:asc|
   end
 
+  test "tag keys keep their case in filters and sorts, whatever the case of the query's own keywords" do
+    install(cameras(1))
+    query = ~s|IN:cameras tags.Building:North Sort:tags.Building:asc LIMIT:5|
+    settings = CameraGrid.settings(%{"page_size" => 9})
+
+    {:ok, _pager, _page} = Pager.load(Pager.new(query, settings), 0, :viewer)
+
+    assert [{"in:cameras tags.Building:North Sort:tags.Building:asc sort:id:asc", %{limit: 9}}] = queries()
+  end
+
   defp pager(config), do: Pager.new("in:cameras", CameraGrid.settings(config))
 
   # Every page until the grid is back at its first one, as a tour reads them.
