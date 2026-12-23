@@ -11,7 +11,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.EventSummary do
   """
 
   alias ServiceRadarWebNGWeb.DashboardLive.EventWindow
-  alias ServiceRadarWebNGWeb.NetflowLive.Visualize.TimeWindow
 
   @default_time "last_7d"
   # A plain events list query is capped at 90 days by SRQL
@@ -57,7 +56,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.EventSummary do
     now = DateTime.truncate(now, :second)
 
     with true <- is_binary(query),
-         {:ok, time} <- TimeWindow.time_token_from_query(query),
+         {:ok, time} <- explicit_time_token(query),
          {:ok, start_at, end_at} <- resolve(time, now) do
       {time, start_at, end_at}
     else
@@ -169,7 +168,210 @@ defmodule ServiceRadarWebNGWeb.LogLive.EventSummary do
   """
   @spec severity_query(String.t(), String.t()) :: String.t()
   def severity_query(severity, time) do
-    time = if String.contains?(time, " "), do: ~s("#{time}"), else: time
-    "in:events severity:#{severity} time:#{time} sort:time:desc"
+    "in:events severity:#{severity} time:#{format_time_token(time)} sort:time:desc"
   end
+
+  @doc """
+  Returns `{:ok, token}` when `query` carries an explicit SRQL `time:` (or
+  `timeFrame:`) token, or `:none` when SRQL will fall back to its implicit
+  `last_1h` events window.
+  """
+  @spec explicit_time_token(String.t() | nil) :: {:ok, String.t()} | :none
+  def explicit_time_token(query) when is_binary(query) do
+    query
+    |> tokenize()
+    |> with_previous()
+    |> Enum.find_value(:none, fn {prev, token} ->
+      case time_filter_value(prev, token) do
+        value when is_binary(value) and value != "" -> {:ok, value}
+        _ -> nil
+      end
+    end)
+  end
+
+  def explicit_time_token(_query), do: :none
+
+  @doc """
+  The effective time token for an `in:events` list query (`last_1h` when no
+  explicit `time:` token is present).
+  """
+  @spec effective_list_time(String.t() | nil) :: String.t()
+  def effective_list_time(query) do
+    case explicit_time_token(query) do
+      {:ok, token} -> token
+      :none -> "last_1h"
+    end
+  end
+
+  @doc """
+  Replaces or inserts a `time:` token in an `in:events` query while preserving
+  all other filters (such as `log_provider:`, `log_name:`, `device_uid:`, or
+  `severity:`).
+  """
+  @spec replace_time_window(String.t() | nil, String.t()) :: String.t()
+  def replace_time_window(query, time_token) when is_binary(time_token) do
+    tokens =
+      query
+      |> tokenize()
+      |> with_previous()
+      |> Enum.reject(fn {prev, token} -> time_filter_value(prev, token) != nil end)
+      |> Enum.map(&elem(&1, 1))
+
+    tokens = if tokens == [], do: ["in:events", "sort:time:desc"], else: tokens
+    time_clause = "time:#{format_time_token(time_token)}"
+
+    {head, tail} = Enum.split_while(tokens, &(token_key(&1) not in ~w(sort limit stats)))
+
+    Enum.join(head ++ [time_clause | tail], " ")
+  end
+
+  @doc """
+  Builds a standard SRQL `in:events` query for camera event presets
+  (`:all_camera`, `:axis_vapix`, `:axis_mqtt`). When passed an existing query,
+  preserves its explicit `time:` token or defaults to `last_24h`.
+  """
+  @spec camera_events_query(:all_camera | :axis_vapix | :axis_mqtt, String.t() | nil) :: String.t()
+  def camera_events_query(kind, query_or_time \\ nil) do
+    time = preset_time_token(query_or_time, "last_24h")
+    formatted_time = format_time_token(time)
+
+    case kind do
+      :all_camera ->
+        "in:events log_provider:axis-camera time:#{formatted_time} sort:time:desc"
+
+      :axis_vapix ->
+        "in:events log_provider:axis-camera log_name:vapix_events time:#{formatted_time} sort:time:desc"
+
+      :axis_mqtt ->
+        "in:events log_provider:axis-camera log_name:mqtt_events time:#{formatted_time} sort:time:desc"
+    end
+  end
+
+  @doc """
+  Builds a standard SRQL `in:events` query scoped to a single camera's
+  `device_uid`, falling back to all camera events when `device_uid` is blank.
+  """
+  @spec device_events_query(String.t() | nil, String.t()) :: String.t()
+  def device_events_query(device_uid, time \\ "last_24h")
+
+  def device_events_query(device_uid, time) when is_binary(device_uid) do
+    case String.trim(device_uid) do
+      "" ->
+        camera_events_query(:all_camera, time)
+
+      uid ->
+        formatted_uid = if String.contains?(uid, " "), do: ~s("#{uid}"), else: uid
+        "in:events device_uid:#{formatted_uid} time:#{format_time_token(time)} sort:time:desc"
+    end
+  end
+
+  def device_events_query(_device_uid, time), do: camera_events_query(:all_camera, time)
+
+  @doc """
+  Identifies which camera quick-filter preset (if any) is active in `query`.
+  """
+  @spec active_camera_preset(String.t() | nil) :: :axis_mqtt | :axis_vapix | :all_camera | nil
+  def active_camera_preset(query) when is_binary(query) do
+    values =
+      query
+      |> tokenize()
+      |> Enum.map(fn token -> {token_key(token), token |> token_value() |> String.downcase()} end)
+
+    axis_provider? = {"log_provider", "axis-camera"} in values
+
+    cond do
+      axis_provider? and {"log_name", "mqtt_events"} in values -> :axis_mqtt
+      axis_provider? and {"log_name", "vapix_events"} in values -> :axis_vapix
+      axis_provider? -> :all_camera
+      true -> nil
+    end
+  end
+
+  def active_camera_preset(_query), do: nil
+
+  defp preset_time_token(nil, fallback), do: fallback
+
+  defp preset_time_token(value, fallback) when is_binary(value) do
+    trimmed = String.trim(value)
+
+    cond do
+      trimmed == "" ->
+        fallback
+
+      String.starts_with?(String.downcase(trimmed), "in:") ->
+        case explicit_time_token(trimmed) do
+          {:ok, token} -> token
+          :none -> fallback
+        end
+
+      true ->
+        trimmed
+    end
+  end
+
+  defp format_time_token(time) do
+    if String.contains?(time, " "), do: ~s("#{time}"), else: time
+  end
+
+  defp with_previous(tokens), do: Enum.zip([nil | tokens], tokens)
+
+  defp time_filter_value(prev, token) do
+    if token_key(token) in ~w(time timeframe) and not (is_binary(prev) and String.downcase(prev) == "by") do
+      token_value(token)
+    end
+  end
+
+  defp token_key(token) do
+    case String.split(token, ":", parts: 2) do
+      [key, _value] -> String.downcase(key)
+      _ -> nil
+    end
+  end
+
+  defp token_value(token) do
+    case String.split(token, ":", parts: 2) do
+      [_key, value] -> unquote_value(String.trim(value))
+      _ -> ""
+    end
+  end
+
+  defp unquote_value(<<q::utf8, rest::binary>> = value) when q in [?", ?'] do
+    if String.ends_with?(rest, <<q::utf8>>), do: String.slice(rest, 0..-2//1), else: value
+  end
+
+  defp unquote_value(value), do: value
+
+  defp tokenize(nil), do: []
+
+  defp tokenize(query) when is_binary(query) do
+    {tokens, current, _quote, _depth, _escape} =
+      query
+      |> String.graphemes()
+      |> Enum.reduce({[], "", nil, 0, false}, &tokenize_char/2)
+
+    tokens |> push_token(current) |> Enum.reverse()
+  end
+
+  defp tokenize_char(ch, {tokens, current, quote, depth, true}), do: {tokens, current <> ch, quote, depth, false}
+
+  defp tokenize_char(ch, {tokens, current, quote, depth, false}) when is_binary(quote) do
+    cond do
+      ch == "\\" -> {tokens, current <> ch, quote, depth, true}
+      ch == quote -> {tokens, current <> ch, nil, depth, false}
+      true -> {tokens, current <> ch, quote, depth, false}
+    end
+  end
+
+  defp tokenize_char(ch, {tokens, current, nil, depth, false}) do
+    cond do
+      ch in ["\"", "'", "`"] -> {tokens, current <> ch, ch, depth, false}
+      ch in ["(", "["] -> {tokens, current <> ch, nil, depth + 1, false}
+      ch in [")", "]"] -> {tokens, current <> ch, nil, max(depth - 1, 0), false}
+      depth == 0 and String.trim(ch) == "" -> {push_token(tokens, current), "", nil, depth, false}
+      true -> {tokens, current <> ch, nil, depth, false}
+    end
+  end
+
+  defp push_token(tokens, ""), do: tokens
+  defp push_token(tokens, current), do: [current | tokens]
 end

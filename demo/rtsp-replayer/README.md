@@ -124,6 +124,18 @@ re-download and the supervisor can write its config beside `clips/`.
 Deploy the image **by digest** from the push output, not
 `:latest`.
 
+### Synthetic Axis MQTT Event Emission (Opt-In)
+
+When `MQTT_BROKER_ADDR` is set, the supervisor also starts the shared
+`demo/mqttemitter` background publisher to emit synthetic AXIS OS MQTT event
+JSON payloads to `<MQTT_TOPIC_PREFIX>/<MQTT_SITE>/<serial>/<event_slug>`.
+When `MQTT_BROKER_ADDR` is unset, the emitter is inactive.
+
+See [demo/onvif-replayer/README.md](../onvif-replayer/README.md#synthetic-axis-mqtt-event-emission-opt-in)
+for the shared `MQTT_*` environment variables. In `rtsp-replayer`,
+`MQTT_CLIENT_ID` defaults to `rtsp-replayer` and `MQTT_CAMERA_SERIALS` defaults
+to the six path names in [paths.json](paths.json).
+
 ## Verify
 
 Run `replayer -fetch-only` with the same S3 configuration to fetch and verify
