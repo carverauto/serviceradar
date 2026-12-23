@@ -505,12 +505,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                   <.link
                     id={"camera-multiview-tile-link-#{tile.camera_source_id}"}
                     navigate={camera_workspace_path(tile.camera_source_id, @recording_camera_ids)}
-                    class="truncate text-xs font-bold text-slate-50 transition-colors hover:text-emerald-300"
+                    class="sr-camera-cell-name truncate text-xs font-bold hover:underline"
                   >
                     {tile.label}
                   </.link>
                 <% else %>
-                  <span>{tile.label}</span>
+                  <span class="sr-camera-cell-name">{tile.label}</span>
                 <% end %>
               </div>
               <div class="flex shrink-0 items-center gap-2">
