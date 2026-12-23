@@ -400,9 +400,8 @@ export function createDashboardCameraApi({
       },
       wait: suspended,
     })
-    // With no profile named, the request needs the tile's size, so it waits for
-    // the element.
-    admission.add(handle, {visible: streamProfileId !== null})
+    // A handle waits out of view until its element is attached and on screen.
+    admission.add(handle, {visible: false})
     return handle
   }
 

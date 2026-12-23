@@ -315,25 +315,38 @@ describe("dashboard camera API", () => {
     })
   })
 
-  test("opens a relay session and plays it once attached", async () => {
+  test("opens no relay session until the tile is in view, then requests the named profile", async () => {
+    const observers = []
+    class IntersectionObserverImpl {
+      constructor(callback) {
+        this.callback = callback
+        this.disconnect = vi.fn()
+        observers.push(this)
+      }
+      observe() {}
+    }
     const fetchImpl = vi.fn(async () => jsonResponse(201, {data: relaySession()}))
-    const {api, viewers} = build({fetchImpl})
+    const {api, viewers} = build({fetchImpl, IntersectionObserverImpl})
     const states = []
 
     const handle = api.open({camera_source_id: SOURCE, stream_profile_id: PROFILE})
     handle.onState((event) => states.push(event.state))
     await flush()
+    expect(fetchImpl).not.toHaveBeenCalled()
 
+    const container = fakeContainer()
+    handle.attach(container)
+    await flush()
+    expect(fetchImpl).not.toHaveBeenCalled()
+
+    observers[0].callback([{isIntersecting: true}])
+    await flush()
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1)
     expect(fetchImpl).toHaveBeenCalledWith(
       "/api/camera-relay-sessions",
       expect.objectContaining({method: "POST", body: JSON.stringify({camera_source_id: SOURCE, stream_profile_id: PROFILE})})
     )
-    expect(viewers).toHaveLength(0)
-
-    const container = fakeContainer()
-    handle.attach(container)
-
-    expect(container.children.map((child) => child.tagName)).toEqual(["video", "canvas"])
     expect(viewers).toHaveLength(1)
     expect(viewers[0].start).toHaveBeenCalled()
     expect(viewers[0].options.streamPath).toBe("/v1/camera-relay-sessions/relay-1/stream")
@@ -342,7 +355,7 @@ describe("dashboard camera API", () => {
 
     viewers[0].options.onStateChange("playing", {transport: "membrane_webrtc"})
     expect(handle.state).toBe(CAMERA_HANDLE_STATES.PLAYING)
-    expect(states).toEqual(["requesting", "playing"])
+    expect(states).toEqual(["suspended", "requesting", "playing"])
   })
 
   test("reports unauthorized when the API refuses the user", async () => {

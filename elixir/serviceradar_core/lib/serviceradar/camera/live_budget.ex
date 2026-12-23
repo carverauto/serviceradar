@@ -43,7 +43,8 @@ defmodule ServiceRadar.Camera.LiveBudget do
   @spec status(viewer()) :: {:ok, status()} | {:error, term()}
   def status(viewer) do
     with {:ok, limit} <- limit(),
-         {:ok, held} <- held_sessions(viewer_key(viewer), DateTime.utc_now()) do
+         {:ok, now} <- db_now(),
+         {:ok, held} <- held_sessions(viewer_key(viewer), now) do
       in_use = length(held)
       {:ok, %{limit: limit, in_use: in_use, available: max(limit - in_use, 0)}}
     end
@@ -120,12 +121,18 @@ defmodule ServiceRadar.Camera.LiveBudget do
   # Serializes one user's admissions until the transaction ends. The time comes
   # from the database so every node judges expiry by the same clock.
   defp lock(key) do
-    with {:ok, _} <-
-           Repo.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
-             "camera_live_budget:" <> key
-           ]),
-         {:ok, %{rows: [[now]]}} <- Repo.query("SELECT clock_timestamp()") do
-      {:ok, now}
+    case Repo.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [
+           "camera_live_budget:" <> key
+         ]) do
+      {:ok, _} -> db_now()
+      {:error, _} = error -> error
+    end
+  end
+
+  defp db_now do
+    case Repo.query("SELECT clock_timestamp()") do
+      {:ok, %{rows: [[now]]}} -> {:ok, now}
+      {:error, _} = error -> error
     end
   end
 
