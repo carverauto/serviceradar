@@ -45,7 +45,7 @@ A hold confirmation MUST NOT cause a request to the camera.
 
 ### Requirement: Movement stops when confirmation stops
 The agent SHALL stop a moving camera when one second passes without a move or hold confirmation from the controlling browser, when the control stream drops, when the session closes, and before the agent shuts down.
-A late hold confirmation MUST NOT restart movement. The agent SHALL retry a failed stop until the camera accepts it, and the operator SHALL be told that the camera may still be moving.
+A late hold confirmation MUST NOT restart movement. The agent SHALL retry a failed stop until the camera accepts it, unless the plugin reports that the camera does not support it, and the operator SHALL be told that the camera may still be moving.
 
 #### Scenario: Browser disappears
 - **GIVEN** an operator holding "right"
@@ -66,6 +66,11 @@ A late hold confirmation MUST NOT restart movement. The agent SHALL retry a fail
 - **GIVEN** the camera does not answer a stop
 - **THEN** the agent retries until the camera accepts it
 - **AND** the operator sees that the camera may still be moving
+
+#### Scenario: Stop is not supported
+- **GIVEN** the plugin answers a stop with `ptz_unsupported`
+- **THEN** the agent does not retry that stop
+- **AND** the operator is told that the stop was not confirmed
 
 #### Scenario: Scheduled plugin runs fill the agent
 - **GIVEN** scheduled plugin runs use every shared plugin slot
