@@ -380,6 +380,7 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
        |> maybe_put(:assigned_gateway_id, assigned_gateway_id)
        |> maybe_put(:discovery_assignment_id, provenance_assignment_id(status))
        |> put_ptz_capabilities(descriptor)
+       |> put_sensor_kind(descriptor)
        |> Map.merge(source_state)}
     end
   end
@@ -388,6 +389,15 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     case PtzCapabilities.parse(value(descriptor, ["ptz"])) do
       {:ok, capabilities} -> Map.put(attrs, :ptz_capabilities, capabilities)
       :error -> attrs
+    end
+  end
+
+  # A missing or unknown kind leaves the stored one as it is.
+  defp put_sensor_kind(attrs, descriptor) do
+    case value(descriptor, ["sensor_kind"]) do
+      "camera" -> Map.put(attrs, :sensor_kind, :camera)
+      "radar" -> Map.put(attrs, :sensor_kind, :radar)
+      _missing_or_unknown -> attrs
     end
   end
 

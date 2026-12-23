@@ -195,6 +195,24 @@ defmodule ServiceRadar.Camera.InventoryLifecycleDbTest do
     end
   end
 
+  test "the sensor kind is stored and survives an older plugin and an unknown value", ctx do
+    camera = descriptor(camera!(ctx))
+
+    for {fields, hours, expected} <- [
+          {%{}, 0, nil},
+          {%{"sensor_kind" => "radar"}, 1, :radar},
+          {%{}, 2, :radar},
+          {%{"sensor_kind" => "lidar"}, 3, :radar},
+          {%{"sensor_kind" => "camera"}, 4, :camera}
+        ] do
+      name = "Yard sensor #{hours}"
+      reported = camera |> Map.merge(fields) |> Map.put("name", name)
+      assert :ok = ingest(ctx, [reported], later(@t0, hours))
+
+      assert %Source{sensor_kind: ^expected, display_name: ^name} = source_for(camera)
+    end
+  end
+
   test "saved detection zones survive the next inventory run, and cleared ones stay cleared",
        ctx do
     source = camera!(ctx)

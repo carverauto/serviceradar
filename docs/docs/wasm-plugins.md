@@ -532,6 +532,10 @@ and alias tokens from the batch.
   Set all three to `false` to clear stored capabilities. If support is unknown,
   omit `ptz`. Core keeps the previous capabilities when the report is missing,
   partial, or malformed and still processes the camera.
+- To report what the device senses with, set the descriptor's top-level
+  `sensor_kind` to `camera` or `radar`. Omit it when the kind is unknown: Core
+  keeps the stored kind when the value is missing or not one of the two, and a
+  source without a stored kind is treated as a camera.
 - Return codes follow the standard host ABI: `0` when every durable spool part
   has been admitted, `-1` for invalid/empty/over-count payloads, `-2` when
   `emit_inventory_batch` is not granted, `-3` when the payload exceeds 2 MiB
