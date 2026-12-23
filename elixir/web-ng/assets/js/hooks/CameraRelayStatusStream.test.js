@@ -259,6 +259,31 @@ describe("CameraRelayStatusStream", () => {
     expect(sockets).toHaveLength(2)
   })
 
+  it("reopens a dropped status socket while WebRTC media lives, unless the server ended the session", async () => {
+    const {sockets} = await mountWebRtcViewer()
+    sockets[0].emit("message", {data: JSON.stringify({type: "camera_relay_snapshot", status: "active"})})
+
+    sockets[0].emit("close", {code: 1006, reason: ""})
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(sockets).toHaveLength(2)
+
+    sockets[1].emit("close", {code: 1000, reason: ""})
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(sockets).toHaveLength(2)
+  })
+
+  it("stops when the server ends the viewer for lack of live budget", async () => {
+    const {hook, peer, sockets} = await mountWebRtcViewer()
+
+    sockets[0].emit("close", {code: 1008, reason: "live_budget_exhausted"})
+    await vi.advanceTimersByTimeAsync(2000)
+
+    expect(hook.viewer.state).toBe("failed")
+    expect(peer.closed).toBe(true)
+    expect(sockets).toHaveLength(1)
+    expect(hook.el.roles.get("transport-status").textContent).toBe("Live camera limit reached")
+  })
+
   it("falls back on its server-side viewer closure and ignores another viewer's closure", async () => {
     const {hook, peer, sockets} = await mountWebRtcViewer()
     const statusSocket = sockets[0]
@@ -872,7 +897,7 @@ describe("CameraRelayStatusStream", () => {
     })
 
     it("uncovers the still when the status socket that carried the picture closes after WebRTC failed", async () => {
-      const {receive, peer, statusSocket, decoders, playing} = await mountWithEarlyMedia()
+      const {element, receive, peer, statusSocket, decoders, playing} = await mountWithEarlyMedia()
       receive(1, true)
       decoders[0].outputAll()
       peer.iceConnectionState = "failed"
@@ -881,6 +906,26 @@ describe("CameraRelayStatusStream", () => {
 
       statusSocket.emit("close")
       expect(playing()).toBe(false)
+      expect(element.roles.get("player-status").textContent).toBe("Live video stopped")
+    })
+
+    it("stops saying video plays once the relay fails", async () => {
+      const {element, receive, statusSocket, decoders, playing} = await mountWithEarlyMedia()
+      receive(1, true)
+      decoders[0].outputAll()
+      expect(element.roles.get("player-status").textContent).toMatch(/^Rendering live video/)
+
+      statusSocket.emit("message", {
+        data: JSON.stringify({
+          type: "camera_relay_snapshot",
+          status: "failed",
+          playback_state: "failed",
+          termination_kind: "failure",
+          failure_summary: "Invented camera stopped answering",
+        }),
+      })
+      expect(playing()).toBe(false)
+      expect(element.roles.get("player-status").textContent).toBe("Live video stopped")
     })
 
     it("keeps the picture it already has when WebRTC fails", async () => {

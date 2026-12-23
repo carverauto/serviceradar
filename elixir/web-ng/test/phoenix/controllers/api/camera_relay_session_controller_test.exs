@@ -4,6 +4,8 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionControllerTest do
   import ServiceRadarWebNG.AshTestHelpers,
     only: [admin_user_fixture: 0, viewer_user_fixture: 0]
 
+  alias ServiceRadar.Camera.Source
+  alias ServiceRadar.Camera.StreamProfile
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RBAC.AuthorizationContext
   alias ServiceRadar.Identity.RoleProfile
@@ -72,6 +74,15 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionControllerTest do
     conn = Plug.Conn.put_req_header(conn, "authorization", "Bearer #{token}")
 
     %{conn: conn}
+  end
+
+  describe "GET /api/camera-live-budget" do
+    test "reports the viewer's limit and use", %{conn: conn} do
+      body = conn |> get(~p"/api/camera-live-budget") |> json_response(200)
+
+      assert %{"limit" => limit, "in_use" => 0, "available" => limit} = body["data"]
+      assert is_integer(limit)
+    end
   end
 
   describe "POST /api/camera-relay-sessions" do
@@ -183,6 +194,51 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionControllerTest do
       body = json_response(conn, 409)
       assert body["error"] == "camera_retired"
       assert body["message"] =~ "removed"
+    end
+
+    test "returns 409 live_budget_exhausted when the viewer holds as many live cameras as allowed", %{conn: conn} do
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_session_manager_open_result,
+        {:error, :live_budget_exhausted}
+      )
+
+      conn =
+        post(conn, ~p"/api/camera-relay-sessions", %{
+          "camera_source_id" => Ecto.UUID.generate(),
+          "stream_profile_id" => Ecto.UUID.generate()
+        })
+
+      assert json_response(conn, 409)["error"] == "live_budget_exhausted"
+    end
+
+    test "opens the profile that fits the tile when none is named", %{conn: conn} do
+      opts = [actor: AshTestHelpers.system_actor()]
+      suffix = System.unique_integer([:positive])
+
+      source =
+        Source.create_source!(
+          %{device_uid: "sr:tile-#{suffix}", vendor: "synthetic-nvr", vendor_camera_id: "cam-#{suffix}"},
+          opts
+        )
+
+      [low, _high] =
+        for {name, width, height} <- [{"low", 640, 360}, {"high", 1920, 1080}] do
+          StreamProfile.create_profile!(
+            %{camera_source_id: source.id, profile_name: name, metadata: %{"width" => width, "height" => height}},
+            opts
+          )
+        end
+
+      Application.put_env(:serviceradar_web_ng, :camera_relay_session_manager_open_result, {:error, :camera_retired})
+
+      post(conn, ~p"/api/camera-relay-sessions", %{
+        "camera_source_id" => source.id,
+        "tile" => %{"width" => 320, "height" => 180}
+      })
+
+      low_id = low.id
+      assert_receive {:open_session, _camera_source_id, ^low_id, _opts}
     end
 
     test "passes insecure skip verify when requested", %{conn: conn} do

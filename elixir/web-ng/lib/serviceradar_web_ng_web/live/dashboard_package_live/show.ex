@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNGWeb.DashboardPackageLive.Show do
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.CameraAccess
+  alias ServiceRadarWebNGWeb.CameraLiveBudget
   alias ServiceRadarWebNGWeb.DashboardFrameChannel
   alias ServiceRadarWebNGWeb.DashboardPackageLive.AccessControls
   alias ServiceRadarWebNGWeb.DashboardPackageLive.ActionConfirmation
@@ -339,6 +340,7 @@ defmodule ServiceRadarWebNGWeb.DashboardPackageLive.Show do
           current_user_id(socket)
         )
         |> Map.put("permissions", host_permissions(socket.assigns.current_scope, package))
+        |> put_camera_live_limit(socket.assigns.current_scope)
         |> Jason.encode!()
       )
 
@@ -708,6 +710,17 @@ defmodule ServiceRadarWebNGWeb.DashboardPackageLive.Show do
       _ -> nil
     end
   end
+
+  # The most live cameras this viewer may hold. The renderer reads current use
+  # from `/api/camera-live-budget`, since it changes while the page is open.
+  defp put_camera_live_limit(%{"permissions" => %{"camera_stream_view" => true}} = payload, scope) do
+    case CameraLiveBudget.status(scope) do
+      {:ok, %{limit: limit}} -> Map.put(payload, "camera", %{"live_limit" => limit})
+      {:error, _reason} -> payload
+    end
+  end
+
+  defp put_camera_live_limit(payload, _scope), do: payload
 
   # Host-side hints only; the relay API and the dashboard channel authorize every
   # camera, action and event request again.

@@ -149,6 +149,23 @@ the removed cameras page and find it in semantic search results marked **Removed
 [Recording retention and holds](./camera-recording.md) still apply. The
 camera stays in the removed list even after its last recording expires.
 
+## Live camera limit
+
+Each person can watch a limited number of live cameras at once, counted across
+all their tabs and devices. The default limit is 16. An administrator can set
+it from 1 to 256. The same camera at the same quality counts once. Recording
+does not count. A camera over the limit shows a message instead of video, and
+opening its relay through the API returns HTTP 409 (`live_budget_exhausted`).
+
+A camera stops counting when you close it, close its tab, or its stream ends. If
+a browser crashes, its cameras stop counting within a minute.
+
+To change the limit, open **Settings -> System -> Camera Recording -> Recording
+& Storage -> Live view** (`/settings/recording?tab=live`). This requires
+`settings.recording.manage`. Lowering the limit does not stop cameras already
+playing. `GET /api/camera-live-budget` returns your own `limit`, `in_use` and
+`available`.
+
 ## Smart Alerts and Detection Zones
 
 The investigation console at `/cameras/:camera_source_id/recordings` pairs live

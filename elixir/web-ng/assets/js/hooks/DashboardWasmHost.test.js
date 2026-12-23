@@ -270,11 +270,12 @@ describe("DashboardWasmHost browser-module API", () => {
       baseHost({
         package: {...baseHost().package, capabilities: ["camera.stream.view"]},
         permissions: {camera_stream_view: true},
+        camera: {live_limit: 24},
       })
     )
 
     expect(allowed.camera.allowed()).toBe(true)
-    expect(allowed.camera.maxSessions).toBe(9)
+    expect(allowed.camera.maxSessions).toBe(24)
   })
 
   test("gates the action and event APIs and routes channel pushes to them", async () => {

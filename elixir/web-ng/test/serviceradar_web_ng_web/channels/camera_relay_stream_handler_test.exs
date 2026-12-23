@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandlerTest do
 
   alias ServiceRadar.Camera.RelayPubSub
   alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.TestSupport.CameraLiveBudgetStub
   alias ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler
 
   @moduletag :db_free
@@ -30,7 +31,14 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandlerTest do
       %{urls: ["stun:stun.example.com:3478"]}
     ])
 
+    previous_budget = Application.get_env(:serviceradar_web_ng, :camera_live_budget)
+    Application.put_env(:serviceradar_web_ng, :camera_live_budget, CameraLiveBudgetStub)
+
     on_exit(fn ->
+      if is_nil(previous_budget),
+        do: Application.delete_env(:serviceradar_web_ng, :camera_live_budget),
+        else: Application.put_env(:serviceradar_web_ng, :camera_live_budget, previous_budget)
+
       if is_nil(previous_enabled) do
         Application.delete_env(:serviceradar_web_ng, :camera_relay_webrtc_enabled)
       else
@@ -300,6 +308,66 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandlerTest do
                )
 
       assert %{"failure_reason" => ^failure_reason, "failure_summary" => ^summary} = Jason.decode!(payload)
+    end
+  end
+
+  describe "the viewer's live budget" do
+    setup do
+      relay_session_id = Ecto.UUID.generate()
+
+      snapshot = %{
+        id: relay_session_id,
+        camera_source_id: Ecto.UUID.generate(),
+        stream_profile_id: Ecto.UUID.generate(),
+        status: :active,
+        viewer_count: 1,
+        media_ingest_id: "core-media-1",
+        close_reason: nil,
+        failure_reason: nil,
+        lease_expires_at: DateTime.from_unix!(1_800_000_000),
+        updated_at: DateTime.from_unix!(1_800_000_000)
+      }
+
+      options = [
+        relay_session_id: relay_session_id,
+        viewer_id: "viewer-socket-1",
+        scope: Scope.for_user(%{id: "viewer-1", email: "viewer@example.com", role: :viewer}),
+        fetcher: fn ^relay_session_id, _opts -> {:ok, snapshot} end,
+        poll_interval_ms: 10_000
+      ]
+
+      %{relay_session_id: relay_session_id, options: options}
+    end
+
+    test "is claimed on connect, renewed while open and released at the end", ctx do
+      %{relay_session_id: id} = ctx
+      options = Keyword.put(ctx.options, :budget_renew_interval_ms, 0)
+
+      assert {:push, {:text, _payload}, state} = CameraRelayStreamHandler.init(options)
+      assert_received {:hold, ^id, "viewer-socket-1"}
+
+      assert {:ok, state} = CameraRelayStreamHandler.handle_info(:poll, state)
+      assert_received {:hold, ^id, "viewer-socket-1"}
+
+      CameraRelayStreamHandler.terminate(:remote, state)
+      assert_received {:release, ^id, "viewer-socket-1"}
+    end
+
+    test "closes the socket when it is used up, on connect and on renewal", ctx do
+      options = Keyword.put(ctx.options, :budget_renew_interval_ms, 0)
+      assert {:push, {:text, _payload}, state} = CameraRelayStreamHandler.init(options)
+
+      CameraLiveBudgetStub.answer({:error, :live_budget_exhausted})
+
+      assert {:stop, :normal, {1008, "live_budget_exhausted"}, _state} =
+               CameraRelayStreamHandler.handle_info(:poll, state)
+
+      assert {:stop, :normal, {1008, "live_budget_exhausted"}, _state} = CameraRelayStreamHandler.init(options)
+    end
+
+    test "keeps playing when the claim cannot be written", ctx do
+      CameraLiveBudgetStub.answer({:error, :unavailable})
+      assert {:push, {:text, _payload}, _state} = CameraRelayStreamHandler.init(ctx.options)
     end
   end
 
