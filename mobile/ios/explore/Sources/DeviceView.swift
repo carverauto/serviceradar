@@ -93,18 +93,36 @@ extension Mark {
     }
 }
 
-/// An interface, all from its row.
+/// A port, all from its row.
 public struct InterfaceView: Equatable, Sendable {
-    public let summary: RowView
+    /// The usual names in the list of the IANA, in plain words.
+    private static let types = [
+        "ethernetCsmacd": "Ethernet", "gigabitEthernet": "Ethernet", "ieee80211": "Wi-Fi",
+        "ieee8023adLag": "Link aggregation", "softwareLoopback": "Loopback", "l2vlan": "VLAN", "l3ipvlan": "VLAN",
+        "propVirtual": "Virtual", "bridge": "Bridge", "tunnel": "Tunnel",
+    ]
+
+    public let name: String
+    public let alias: String?
+    /// As its row in the list. What its errors are is not known here.
+    public let standing: PortStanding
+    /// "Up, 1 Gbit/s". A port without a link has no speed.
+    public let state: String
+    /// "As of 11:42" for a port of a device that is offline.
+    public let age: String?
     public let fields: [RowView.Field]
 
-    public init(_ row: SRQLRow, _ context: RowContext) {
-        summary = RowPages.interfaces.view(row, context)
+    public init(_ row: SRQLRow, isOffline: Bool, _ context: RowContext) {
+        let port = DevicePort(row, rate: nil, hasErrors: false)
+        let speed = row.speedInBits.map(bitRateText)
+        (name, alias, standing) = (port.name, port.alias, port.standing)
+        state = [standing.rawValue, standing == .up ? speed : nil].compactMap(\.self).joined(separator: ", ")
+        age = isOffline ? row.time("timestamp").map { DevicePorts.age($0, context) } : nil
         var list = FieldList(row, context)
         list.add("Description", field: "if_descr")
         list.add("Alias", field: "if_alias")
-        list.add("Type", field: "if_type_name")
-        list.add("Speed", row.speedInBits.map(bitRateText))
+        list.add("Type", row.text("if_type_name").map { Self.types[$0] ?? $0 })
+        list.add("Speed", speed)
         list.add("MTU", field: "mtu")
         list.add("MAC address", field: "if_phys_address")
         list.add("IP addresses", row.texts("ip_addresses"))

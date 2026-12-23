@@ -40,29 +40,41 @@ public final class PortsScreen: ScreenModel {
     }
 }
 
-/// An interface of a device, and what goes through it.
+/// A port of a device, and what goes through it.
 @MainActor @Observable
 public final class InterfaceScreen: ScreenModel {
     public let uid: String
     public let row: SRQLRow
+    /// The row is from before the device went offline.
+    public let isOffline: Bool
     /// Nil when nothing counts its traffic.
     public let traffic: Part<[SRQLRow]>?
-    public private(set) var time = TimeRange.last24Hours
+    public private(set) var range = TimeRange.last24Hours
+    public private(set) var direction = Traffic.received
+    /// Where the finger is or was. Nil for the last measurement.
+    public private(set) var moment: Date?
 
     @ObservationIgnored private let source: ExploreSource
     private let index: Int64?
 
-    init(_ uid: String, row: SRQLRow, source: ExploreSource) {
+    init(_ uid: String, row: SRQLRow, isOffline: Bool, source: ExploreSource) {
         self.uid = uid
         self.row = row
+        self.isOffline = isOffline
         self.source = source
         index = InterfaceView.index(row)
         traffic = index.map { source.part(.traffic(ofInterface: $0, of: uid, .last24Hours)) }
     }
 
-    public func setTime(_ range: TimeRange) {
-        guard range != time, let index else { return }
-        time = range
+    public func choose(_ direction: Traffic) { self.direction = direction }
+
+    /// Nil for the last measurement.
+    public func choose(moment: Date?) { self.moment = moment }
+
+    public func choose(_ range: TimeRange) {
+        guard range != self.range, let index else { return }
+        self.range = range
+        moment = nil
         traffic?.restart(source.load(.traffic(ofInterface: index, of: uid, range)))
     }
 }

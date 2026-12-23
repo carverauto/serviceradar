@@ -14,7 +14,7 @@ final class MapTests: XCTestCase {
         phone.see(text: "Status, down")
         phone.see(text: "Ap count, 120")
         phone.tap("Open device")
-        phone.see(phone.app.navigationBars.staticTexts["host01.example.com"])
+        phone.see(phone.labelled("Online for "))
         phone.goBack()
 
         phone.scroll(to: phone.app.buttons["Show as list"]).tap()

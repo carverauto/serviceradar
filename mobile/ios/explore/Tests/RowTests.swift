@@ -103,24 +103,6 @@ import Testing
         #expect(note(["is_active": .null]) == nil)
     }
 
-    /// Some counters exist only in a short form, and others only on servers.
-    @Test func trafficIsDrawnFromTheBestCounters() throws {
-        func chart(_ values: KeyValuePairs<String, Int64>) -> LineChart? {
-            let rows = values.map { name, value -> SRQLRow in
-                ["timestamp": .string("2026-06-12T11:45:00Z"), "series": .string(name), "value": .integer(value)]
-            }
-            return TrafficChart.chart(rows, context.formats)
-        }
-        let best = try #require(chart(["ifHCInOctets": 250_000, "network.bytes_sent": 125_000]))
-        #expect(
-            best
-                == chart([
-                    "network.bytes_recv": 1, "ifInOctets": 2, "ifHCInOctets": 250_000, "network.bytes_sent": 125_000,
-                ]))
-        #expect(best != chart(["ifInOctets": 1, "network.bytes_sent": 125_000]))
-        #expect(chart(["other": 1]) == nil && chart([:]) == nil)
-    }
-
     @Test func aResultShowsObjectsByTheirFieldsAndBucketsAsAChart() throws {
         let rows: [SRQLRow] = [
             ["payload": .object(["b": .integer(2), "a": .string("x"), "c": .null, "d": .bool(true)])]

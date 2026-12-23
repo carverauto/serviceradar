@@ -67,7 +67,7 @@ internal fun PortsPart(
     formats: Formats,
     now: Instant,
 ) {
-    val open = { port: Port -> place.screens.openInterface(place.tab, screen.uid, port.row) }
+    val open = { port: Port -> place.screens.openInterface(place.tab, screen, port.row) }
     val age = ports.age(formats, now)
     val header = if (ports.isFew) {
         stringResource(if (ports.ports.size == 1) R.string.port else R.string.ports)
@@ -111,7 +111,7 @@ internal fun PortsPart(
 internal fun BusiestPorts(ports: DevicePorts, screen: DeviceScreen, place: Place) {
     SectionHeader(DeviceSection.BUSIEST_PORTS.title)
     for (port in ports.busiest) {
-        PortLine(port, hasNumber = false) { place.screens.openInterface(place.tab, screen.uid, port.row) }
+        PortLine(port, hasNumber = false) { place.screens.openInterface(place.tab, screen, port.row) }
     }
 }
 

@@ -13,6 +13,7 @@ public struct MeasureChart: View {
     let sentence: String
     let value: (Double) -> String
     let time: (Date) -> String
+    let axis: (Date) -> String
     let choose: (Date) -> Void
     @Environment(\.tone) private var tone
     @Environment(\.pageSide) private var side
@@ -20,10 +21,11 @@ public struct MeasureChart: View {
     /// Of the values, which stand before the chart.
     @State private var labels: CGFloat = 0
 
-    /// `moment` is what the user chose, and `sample` the measurement there. `sentence` is for VoiceOver.
+    /// `moment` is what the user chose, and `sample` the measurement there. `sentence` is for VoiceOver,
+    /// and so is `time`, which says a moment in full. `axis` is for the labels below the chart.
     public init(
         _ chart: ValueChart, sample: Sample?, moment: Date?, sentence: String, value: @escaping (Double) -> String,
-        time: @escaping (Date) -> String, choose: @escaping (Date) -> Void
+        time: @escaping (Date) -> String, axis: @escaping (Date) -> String, choose: @escaping (Date) -> Void
     ) {
         self.chart = chart
         self.sample = sample
@@ -31,6 +33,7 @@ public struct MeasureChart: View {
         self.sentence = sentence
         self.value = value
         self.time = time
+        self.axis = axis
         self.choose = choose
     }
 
@@ -126,7 +129,7 @@ public struct MeasureChart: View {
         func text(_ words: String) -> Text { Text(words).font(TypeScale.caption).foregroundStyle(tone.muted) }
         let (start, now) = (chart.window.start, chart.window.now)
         let (first, middle, last) = (
-            text(time(start)), text(time(start + now.timeIntervalSince(start) / 2)), text("now")
+            text(axis(start)), text(axis(start + now.timeIntervalSince(start) / 2)), text("now")
         )
         context.draw(first, at: CGPoint(x: left, y: y), anchor: .leading)
         context.draw(last, at: CGPoint(x: size.width - side, y: y), anchor: .trailing)

@@ -227,45 +227,6 @@ extension DevicePage {
     }
 }
 
-/// The measure that is drawn, and its value at the chosen moment.
-public struct MeasureView: Sendable {
-    public let measure: DeviceMeasure
-    public let range: TimeRange
-    /// Nil without a measurement at the moment.
-    public let sample: Sample?
-    /// Nil without a measurement in all of the time.
-    public let chart: ValueChart?
-    /// Instead of a value or of the chart.
-    public let message: String?
-    public let isLoading: Bool
-    public let failure: APIError?
-}
-
-extension DeviceScreen {
-    /// Nil without a measure.
-    public func measureView(_ context: RowContext) -> MeasureView? {
-        guard let measure else { return nil }
-        let samples = samples(of: measure, range) ?? []
-        let window = TimeWindow(start: context.now - range.length, now: context.now)
-        let chart = ValueChart(
-            samples, in: window, bucket: range.step.seconds, whole: measure == .reply ? nil : 100)
-        let sample = DeviceMeasure.sample(at: moment, in: samples, range)
-        let state = measured[MeasureKey(source: measure.source, range: range)]?.state ?? .loading
-        let failure: APIError? =
-            switch state {
-            case .failed(let error), .shown(_, let error?): error
-            default: nil
-            }
-        let isLoading = state == .loading
-        return MeasureView(
-            measure: measure, range: range, sample: sample, chart: chart,
-            message: isLoading || failure != nil && chart == nil
-                ? nil
-                : chart == nil ? "No measurements in this time." : sample?.value == nil ? "No measurement" : nil,
-            isLoading: isLoading, failure: failure)
-    }
-}
-
 extension Part where Value == [SRQLRow] {
     /// Nil without an answer, and empty for one without rows.
     fileprivate var answer: [SRQLRow]? { state == .empty ? [] : value }

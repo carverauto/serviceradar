@@ -212,6 +212,6 @@ private fun LivePicture(live: LiveCamera, name: String, still: Still?, modifier:
             val spoken = if (isLive) Modifier.keepScreenOn().semantics { contentDescription = label } else Modifier
             LiveVideoView(it.video, spoken.fillMaxSize())
         }
-        if (!isLive) StillPicture(still, stringResource(R.string.picture_of, name))
+        if (!isLive) StillPicture(still?.above(state.text), stringResource(R.string.picture_of, name))
     }
 }

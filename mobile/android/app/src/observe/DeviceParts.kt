@@ -55,7 +55,7 @@ internal class DeviceParts(
             DeviceSection.PORTS ->
                 remember(page) { page.ports() }?.let { PortsPart(it, screen, page, place, formats, now) }
 
-            DeviceSection.MEASURES -> MeasurePart(screen, page, formats, now)
+            DeviceSection.MEASURES -> MeasurePart(screen, page, place, formats, now)
 
             DeviceSection.BUSIEST_PORTS -> remember(page) { page.ports() }?.let { BusiestPorts(it, screen, place) }
 

@@ -123,7 +123,7 @@
     },
     {
       "expect": {
-        "live": "Ended",
+        "live": "Not opened",
         "message": "This camera was removed, so it has no live view. Its retained recordings stay available.",
         "actions": [
           "Try again"
@@ -157,7 +157,7 @@
     },
     {
       "expect": {
-        "live": "Ended",
+        "live": "Not opened",
         "message": "The camera could not be opened.",
         "actions": [
           "Try again"
@@ -191,7 +191,7 @@
     },
     {
       "expect": {
-        "live": "Ended",
+        "live": "Not opened",
         "message": "The camera could not be opened.",
         "actions": [
           "Try again"
@@ -216,7 +216,7 @@
     },
     {
       "expect": {
-        "live": "Ended",
+        "live": "Not opened",
         "sent": []
       }
     },

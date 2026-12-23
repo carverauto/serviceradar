@@ -1,34 +1,33 @@
 package com.serviceradar.mobile.explore
 
-import com.serviceradar.mobile.dashboards.Severity
 import com.serviceradar.mobile.dashboards.SrqlRow
 import com.serviceradar.mobile.dashboards.view.Formats
 import com.serviceradar.mobile.dashboards.view.NO_VALUE
 import com.serviceradar.mobile.dashboards.view.RowView
+import com.serviceradar.mobile.explore.device.DevicePorts
+import com.serviceradar.mobile.explore.device.Port
+import com.serviceradar.mobile.explore.device.PortState
 import com.serviceradar.mobile.explore.device.bitsPerSecond
 import com.serviceradar.mobile.explore.device.rateText
+import java.time.Instant
 
 /** An interface of a device. */
 object InterfaceView {
-    fun row(source: SrqlRow): ExploreRow = ExploreRow(source.text("interface_uid"), source) {
-        val mark = interfaceMark(source)
-        val details = listOfNotNull(source.text("if_alias"), bitsPerSecond(source)?.let(::rateText))
-        RowView(title(source), details.joinToString(", ").ifEmpty { null }, mark.word, mark.severity)
-    }
-
     fun title(source: SrqlRow): String = source.firstOf("if_name", "if_descr", "interface_uid") ?: NO_VALUE
 
+    /** As in the list, but its errors are not known here. */
+    fun state(source: SrqlRow): PortState = Port.state(source, hasErrors = false)
+
     /** "Up, 1 Gbit/s". A port without a link has no speed. */
-    fun state(source: SrqlRow): String = interfaceMark(source).run {
-        listOfNotNull(
-            word,
-            bitsPerSecond(source)?.let(::rateText).takeIf {
-                severity == Severity.OK
-            },
-        ).joinToString(", ")
+    fun stateText(source: SrqlRow): String {
+        val state = state(source)
+        val speed = bitsPerSecond(source)?.takeIf { state == PortState.UP }
+        return listOfNotNull(state.title, speed?.let(::rateText)).joinToString(", ")
     }
 
-    fun severity(source: SrqlRow): Severity? = interfaceMark(source).severity
+    /** "As of 11:42" for a port [ofOfflineDevice]. */
+    fun age(source: SrqlRow, ofOfflineDevice: Boolean, formats: Formats, now: Instant): String? =
+        source.instant("timestamp")?.takeIf { ofOfflineDevice }?.let { DevicePorts.ageText(it, formats, now) }
 
     fun fields(source: SrqlRow, formats: Formats): List<RowView.Field> {
         val fields = FieldList(source, formats)

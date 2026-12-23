@@ -6,37 +6,32 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.R
 import com.serviceradar.mobile.appmodel.screens.InterfaceScreen
-import com.serviceradar.mobile.dashboards.Severity
 import com.serviceradar.mobile.dashboards.SrqlRow
 import com.serviceradar.mobile.dashboards.view.Formats
 import com.serviceradar.mobile.design.Spacing
 import com.serviceradar.mobile.design.Status
 import com.serviceradar.mobile.design.TypeScale
-import com.serviceradar.mobile.explore.ExploreList
 import com.serviceradar.mobile.explore.InterfaceView
 import com.serviceradar.mobile.explore.Part
-import com.serviceradar.mobile.explore.PartState
 import com.serviceradar.mobile.explore.device.DeviceState
-import com.serviceradar.mobile.explore.device.MeasureLine
+import com.serviceradar.mobile.explore.device.PortState
 import com.serviceradar.mobile.explore.device.Traffic
 import com.serviceradar.mobile.explore.text
 import com.serviceradar.mobile.panels.status
-import com.serviceradar.mobile.state.PageText
 import com.serviceradar.mobile.ui.Frame
 import com.serviceradar.mobile.ui.LocalPageSide
 import com.serviceradar.mobile.ui.LocalPalette
@@ -50,9 +45,9 @@ import java.time.Instant
 @Composable
 fun InterfaceContent(screen: InterfaceScreen, place: Place, frame: Frame, modifier: Modifier = Modifier) {
     val formats = rememberFormats()
-    val traffic = screen.traffic.takeIf { place.areas.canOpen(ExploreList.METRICS) }
+    val traffic = screen.traffic
     DetailPage(onRefresh = traffic?.let { it::refresh }, modifier) {
-        item { PortState(screen.row) }
+        item { StateOfPort(screen, formats, frame.now) }
         if (traffic != null) item { TrafficPart(screen, traffic, place, formats, frame.now) }
         item { Facts(InterfaceView.fields(screen.row, formats)) }
         item { Spacer(Modifier.height(Spacing.large)) }
@@ -60,22 +55,34 @@ fun InterfaceContent(screen: InterfaceScreen, place: Place, frame: Frame, modifi
 }
 
 @Composable
-private fun PortState(port: SrqlRow) = Row(
+private fun StateOfPort(screen: InterfaceScreen, formats: Formats, now: Instant) = Row(
     Modifier.padding(horizontal = LocalPageSide.current).semantics(mergeDescendants = true) {},
     Arrangement.spacedBy(10.dp),
 ) {
     val palette = LocalPalette.current
-    val state = when (InterfaceView.severity(port)) {
-        Severity.OK -> DeviceState.ONLINE
-        Severity.CRITICAL -> DeviceState.OFFLINE
-        else -> DeviceState.UNKNOWN
-    }
-    if (!isLargeText()) DeviceSign(state)
+    val row = screen.row
+    val state = InterfaceView.state(row)
+    if (!isLargeText()) SignOfPort(state)
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        val color = if (state == DeviceState.OFFLINE) palette.status(Status.CRITICAL).foreground else palette.ink
-        Text(InterfaceView.state(port), color = color, style = TypeScale.heading)
-        port.text("if_alias")?.let { Text(it, color = palette.muted, style = TypeScale.body) }
+        val color = if (state == PortState.DOWN) palette.status(Status.CRITICAL).foreground else palette.ink
+        Text(InterfaceView.stateText(row), color = color, style = TypeScale.heading)
+        for (line in listOfNotNull(InterfaceView.age(row, screen.isOffline, formats, now), row.text("if_alias"))) {
+            Text(line, color = palette.muted, style = TypeScale.body)
+        }
     }
+}
+
+/** Only a port that is down has a red one. The words beside it say the same. */
+@Composable
+private fun SignOfPort(state: PortState) = when (state) {
+    PortState.DOWN -> DeviceSign(DeviceState.OFFLINE)
+
+    PortState.UP, PortState.ERRORS -> DeviceSign(DeviceState.ONLINE)
+
+    PortState.UNKNOWN -> DeviceSign(DeviceState.UNKNOWN)
+
+    PortState.NO_LINK, PortState.OFF ->
+        Icon(painterResource(R.drawable.ic_unused), null, Modifier.size(22.dp), LocalPalette.current.muted)
 }
 
 @Composable
@@ -86,26 +93,14 @@ private fun TrafficPart(
     formats: Formats,
     now: Instant,
 ) = Column {
-    LaunchedEffect(traffic) { traffic.show() }
     val state by traffic.state.collectAsState()
-    val range by screen.time.collectAsState()
-    var direction by rememberSaveable { mutableStateOf(Traffic.IN) }
-    var at by remember(range) { mutableStateOf<Instant?>(null) }
-    val line = remember(state, direction, range, now) {
-        when (val answer = state) {
-            is PartState.Shown -> MeasureLine(range, direction.samples(answer.value), now)
-            PartState.Empty -> MeasureLine(range, emptyList(), now)
-            else -> null
-        }
-    }
+    val choice by screen.choice.collectAsState()
+    val view = remember(state, choice, formats, now) { InterfaceScreen.view(state, choice, formats, now) }
     SectionHeader(stringResource(R.string.traffic))
-    val failure = (state as? PartState.Failed)?.error ?: (state as? PartState.Shown)?.failure
-    failure?.let { PageText(place.describe(it), Modifier.padding(bottom = Spacing.small)) }
     SegmentRow(
         Traffic.entries.map { it.title },
-        direction.ordinal,
+        choice.direction.ordinal,
         Modifier.padding(horizontal = LocalPageSide.current),
-    ) { direction = Traffic.entries[it] }
-    val retry = traffic::refresh.takeIf { state is PartState.Failed }
-    OverTime(direction.title, Traffic::text, line, at, range, screen::choose, { at = it }, retry, formats, now)
+    ) { screen.choose(Traffic.entries[it]) }
+    OverTime(view, screen::choose, screen::choose, traffic::refresh, place, formats, now)
 }

@@ -68,6 +68,7 @@ import ServiceRadarExplore
             screens.run(editor, in: tab)
         case "pull" where board(shown) != nil:
             if let (board, part) = board(shown) { Task { await board.refresh(part) } }
+        case "pull" where port != nil: await port?.traffic?.refresh()
         case "pull":
             let rows = try list().rows
             // Not awaited: a locked app gets the answer only after a later step.
@@ -147,6 +148,7 @@ import ServiceRadarExplore
                 case .devices(let screen): await screen.keepFresh()
                 case .device(let screen): await screen.keepFresh(screens.access)
                 case .ports(let screen): await screen.keepFresh(screens.access)
+                case .interface(let screen): if screens.access.canSee(.metrics) { screen.traffic?.show() }
                 case .state(let board): await board.keepFresh(.home)
                 case .alerts(let screen): await screen.board.keepFresh(.alerts)
                 case .alert(let screen):
@@ -174,6 +176,7 @@ import ServiceRadarExplore
         case .result(let screen): screen.rows.results.phase.isAtRest
         case .devices(let screen): screen.list.rows.results.phase.isAtRest && !screen.isAsking
         case .device(let screen): !screen.isLoading
+        case .interface(let screen): screen.traffic?.state != .loading
         case .alert(let screen):
             isHolding()
                 || screen.alert.state != .loading && !screen.isLoadingFacts

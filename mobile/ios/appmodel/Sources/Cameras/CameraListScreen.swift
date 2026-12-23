@@ -134,8 +134,14 @@ public final class CameraListScreen: ScreenModel {
         let lists = lists
         let all = lists.flatMap { list($0, isOrdered: $0 === others || isHome && tally == nil) }
         return ListContents(
-            lists, all, empty: query.isPlain ? "No cameras yet." : CameraQuery.emptyText, refreshes: true, name: name,
+            lists, all, empty: query.isPlain ? "No cameras yet. \(Self.wayToAdd(name))" : CameraQuery.emptyText,
+            refreshes: true, name: name,
             countsFailure: tally == nil ? nil : counts.failure, goodAt: query.isPlain ? goodAt : nil, context)
+    }
+
+    /// How to get the first camera. `name` is the installation's.
+    public static func wayToAdd(_ name: String) -> String {
+        "Open \(name) on a computer. In the settings, give an agent the plugin for your cameras or their recorder."
     }
 
     /// The server answered that there is no camera.

@@ -32,8 +32,11 @@ sealed interface LiveState {
     /** The app gets the picture back. While it [isWaiting] for the next try, the user can start that at once. */
     data class Reconnecting(val isWaiting: Boolean) : LiveState
 
-    /** The [message] says why. The user can try again. */
+    /** There was a picture, and it stopped. The [message] says why. The user can try again. */
     data class Ended(val message: String) : LiveState
+
+    /** There was no picture since the camera was opened. The [message] says why. The user can try again. */
+    data class NotOpened(val message: String) : LiveState
 
     /** Turned off on this installation. */
     data object Off : LiveState
@@ -44,6 +47,7 @@ sealed interface LiveState {
             Live -> "Live"
             is Reconnecting -> "Reconnecting"
             is Ended -> "Ended"
+            is NotOpened -> "Not opened"
             Off -> "Off"
         }
 
@@ -51,13 +55,18 @@ sealed interface LiveState {
     val text: String?
         get() = when (this) {
             is Ended -> message
+            is NotOpened -> message
             Off -> LiveText.OFF
             Connecting, Live, is Reconnecting -> null
         }
 
     /** Whether the user can try again now. */
     val canRetry: Boolean
-        get() = this is Ended || (this is Reconnecting && isWaiting)
+        get() = isOver || (this is Reconnecting && isWaiting)
+
+    /** Nothing happens until the user tries again. */
+    val isOver: Boolean
+        get() = this is Ended || this is NotOpened
 }
 
 /**
@@ -88,9 +97,9 @@ class LiveCamera(
     /** The size of the picture on this phone. */
     var tile = Tile(DEFAULT_WIDTH, DEFAULT_HEIGHT)
 
-    /** The user sees the camera. What ended stays so until [retry]. */
+    /** The user sees the camera. What is over stays so until [retry]. */
     fun start() {
-        if (work == null && current.value !is LiveState.Ended && current.value != LiveState.Off) open()
+        if (work == null && !current.value.isOver && current.value != LiveState.Off) open()
     }
 
     /** The user no longer sees it, so its sessions are closed. */
@@ -102,10 +111,10 @@ class LiveCamera(
         }
     }
 
-    /** Opens what ended, or does not wait any longer for the next try. */
+    /** Opens what is over, or does not wait any longer for the next try. */
     fun retry() {
         when (current.value) {
-            is LiveState.Ended -> open()
+            is LiveState.Ended, is LiveState.NotOpened -> open()
             is LiveState.Reconnecting -> hurry?.complete(Unit)
             else -> Unit
         }
@@ -119,19 +128,26 @@ class LiveCamera(
     private suspend fun keepWatching() {
         var tries = 0
         var isReconnecting = false
+        var hadPicture = false
         while (true) {
             val end = watchOnce()
             isReconnecting = isReconnecting || end.isLost
-            val last = end.state ?: end.reason.takeIf { !isReconnecting }?.let { LiveState.Ended(it) }
-            if (last != null) {
-                current.value = last
+            hadPicture = hadPicture || end.watched != null
+            if (end.isOver || !isReconnecting) {
+                current.value = over(end.why, hadPicture)
                 return
             }
-            if (end.watched >= STEADY || end.hasOtherNetwork) tries = 0
+            if ((end.watched ?: Duration.ZERO) >= STEADY || end.hasOtherNetwork) tries = 0
             val isHurried = pause(tries, end)
             tries = if (isHurried) 0 else tries + 1
             current.value = LiveState.Reconnecting(isWaiting = false)
         }
+    }
+
+    private fun over(why: String?, hadPicture: Boolean): LiveState = when {
+        why == null -> LiveState.Off
+        hadPicture -> LiveState.Ended(why)
+        else -> LiveState.NotOpened(why)
     }
 
     /** Returns true when the user or another network ends the pause early. */
@@ -166,23 +182,23 @@ class LiveCamera(
         data object ConnectionFailed : Step
 
         /** Trying again changes nothing. */
-        class Over(val state: LiveState) : Step
+        class Over(val why: String?) : Step
 
         data object RequestFailed : Step
     }
 
     /**
-     * How a try ended, on which [network]. It [isLost] when there was a connection, and not when a request failed. It
-     * has a [state] when trying again changes nothing. Otherwise the [reason] is for a camera that never opened. A busy
-     * server [asked] for a pause.
+     * How a try ended, on which [network]. It was [watched] for so long, or had no picture. It [isLost] when there was a
+     * connection, and not when a request failed. It [isOver] when trying again changes nothing. [why] is for the user,
+     * and null when the installation has turned live view off. A busy server [asked] for a pause.
      */
     private class End(
         val network: Network,
-        val watched: Duration,
-        val state: LiveState? = null,
+        val watched: Duration?,
+        val isOver: Boolean = false,
         val isLost: Boolean = false,
         val hasOtherNetwork: Boolean = false,
-        val reason: String = LiveText.NOT_OPENED,
+        val why: String? = LiveText.NOT_OPENED,
         val asked: Duration = Duration.ZERO,
     )
 
@@ -228,9 +244,9 @@ class LiveCamera(
         while (true) {
             val step = withTimeoutOrNull(patience) { thisTry.steps.receive() }
             val network = thisTry.network ?: media.network.value
-            val watched = pictureAt?.let { Duration.between(it, clock.instant()) } ?: Duration.ZERO
+            val watched = pictureAt?.let { Duration.between(it, clock.instant()) }
             when (step) {
-                null -> return End(network, watched, reason = LiveText.NO_ANSWER, asked = thisTry.asked)
+                null -> return End(network, watched, why = LiveText.NO_ANSWER, asked = thisTry.asked)
 
                 Step.Begun, Step.Offered -> patience = PATIENCE_MILLIS
 
@@ -245,7 +261,7 @@ class LiveCamera(
 
                 Step.ConnectionFailed -> return End(network, watched, isLost = true, asked = thisTry.asked)
 
-                is Step.Over -> return End(network, watched, step.state)
+                is Step.Over -> return End(network, watched, isOver = true, why = step.why)
 
                 Step.RequestFailed -> return End(network, watched, asked = thisTry.asked)
             }
@@ -269,7 +285,7 @@ class LiveCamera(
         try {
             block()
         } catch (e: LiveOver) {
-            thisTry.steps.trySend(Step.Over(e.state))
+            thisTry.steps.trySend(Step.Over(e.why))
         } catch (e: ApiException) {
             (e as? ApiException.ServerUnavailable)?.retryAfterSeconds?.let(thisTry::isBusyFor)
             thisTry.steps.trySend(Step.RequestFailed)

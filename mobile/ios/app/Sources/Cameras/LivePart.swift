@@ -55,7 +55,7 @@ struct LivePicture: View {
 }
 
 extension LiveCamera.State {
-    fileprivate var spoken: String { [title, message].compactMap(\.self).joined(separator: ". ") }
+    fileprivate var spoken: String { [word, message].compactMap(\.self).joined(separator: ". ") }
 }
 
 /// The line below a live picture: whether it is live, how old the still is, and why there is no live picture.
@@ -66,13 +66,10 @@ struct LiveLine: View {
     let state: CameraState
     @Environment(\.pageSide) private var side
 
-    private var isEnded: Bool { if case .ended = live.state { true } else { false } }
-
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             FlowLayout(spacing: 12, lineSpacing: Spacing.xsmall) {
-                // The state of the camera says why it ended.
-                if !(isEnded && state.severity == .critical) { StateWord(state: live.state) }
+                StateWord(state: live.state)
                 if !state.isOnline { CameraMark(state: state) }
                 // The age counts on while there is nothing newer.
                 TimelineView(.periodic(from: .now, by: 1)) { context in
@@ -104,7 +101,7 @@ private struct StateWord: View {
             }
             .foregroundStyle(Palette.ink)
         // A sentence says it.
-        case .off: EmptyView()
+        case .notOpened, .off: EmptyView()
         }
     }
 

@@ -22,13 +22,12 @@ func checkRows(of result: SRQLResult) {
         _ = Alert(row).details(context)
         _ = Alert(row).actions(now: context.now)
         _ = DeviceView(row, uid: "device", context)
-        _ = InterfaceView(row, context)
+        _ = InterfaceView(row, isOffline: true, context)
     }
     let trace = TraceView(summary: result.rows.first, spans: result.rows, hasMore: result.next != nil, context)
     precondition(trace.spans.count == result.rows.count)
     for bar in trace.spans.compactMap(\.bar) { precondition(bar.start >= 0 && bar.start <= bar.end && bar.end <= 1) }
     for chart in UsageChart.allCases { check(chart.chart(result.rows, context.formats)) }
-    check(TrafficChart.chart(result.rows, context.formats))
     checkDevices(result.rows)
 }
 
@@ -49,6 +48,9 @@ private func checkDevices(_ rows: [SRQLRow]) {
     }
     for measure in DeviceMeasure.all {
         for value in measure.samples(rows).compactMap(\.value) { _ = measure.text(value) }
+    }
+    for direction in Traffic.allCases {
+        for value in direction.samples(rows).compactMap(\.value) { _ = Traffic.text(value) }
     }
 }
 

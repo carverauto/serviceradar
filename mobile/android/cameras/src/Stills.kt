@@ -23,6 +23,12 @@ sealed interface Still {
     }
 
     data class Missing(val message: String) : Still
+
+    /** What stands above a [sentence] that says why there is no live picture. The same is not said twice. */
+    fun above(sentence: String?): Still {
+        val isSaid = this is Missing && (message == StillText.NONE || message == "${StillText.EMPTY} $sentence")
+        return if (sentence != null && isSaid) Missing(StillText.EMPTY) else this
+    }
 }
 
 /**

@@ -76,7 +76,8 @@ class LiveCameraPropertyTest {
                 runTest { Life(this, FakeRandom(random)).live(steps) }
             }
         }
-        val cases = listOf("Live", "Reconnecting", "Ended", "four open", "late", "closed") + REFUSALS.map { "$it" }
+        val cases = listOf("Live", "Reconnecting", "Ended", "Not opened", "four open", "late", "closed") +
+            REFUSALS.map { "$it" }
         assertEquals("$reached", emptyList<String>(), cases.filter { it !in reached })
     }
 

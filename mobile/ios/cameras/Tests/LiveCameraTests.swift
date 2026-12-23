@@ -14,7 +14,7 @@ import Testing
         server.instead = { $0.hasSuffix("/webrtc/session") ? .failure(.failed) : nil }
         let camera = life.camera()
         camera.start()
-        try await life.until { camera.state == .ended(.failed) }
+        try await life.until { camera.state == .notOpened(.failed) }
         server.instead = { _ in nil }
         camera.retry()
         try await life.until { life.answers == 1 }
@@ -43,7 +43,7 @@ import Testing
         life.media.connections[0].happen(.connected)
         try await life.pass(.seconds(29))
         #expect(camera.state == .connecting)
-        try await life.pass(atMost: .seconds(2)) { camera.state == .ended(.late) }
+        try await life.pass(atMost: .seconds(2)) { camera.state == .notOpened(.late) }
         try await life.until { server.open == 0 }
     }
 
@@ -56,7 +56,7 @@ import Testing
         server.instead = { $0 == FakeCameraServer.opening ? .success(.json(409, answer)) : nil }
         let camera = life.camera()
         camera.start()
-        try await life.until { camera.state == .ended(end) }
+        try await life.until { camera.state == .notOpened(end) }
     }
 
     @Test func aRelayThatFailsSaysWhyAndIsClosed() async throws {
@@ -65,7 +65,7 @@ import Testing
         server.instead = { $0 == "GET /api/camera-relay-sessions/relay-0" ? .success(.json(200, failed)) : nil }
         let camera = life.camera()
         camera.start()
-        try await life.pass(atMost: .seconds(1)) { camera.state == .ended(.agentOffline) }
+        try await life.pass(atMost: .seconds(1)) { camera.state == .notOpened(.agentOffline) }
         try await life.until { server.open == 0 }
     }
 
@@ -84,7 +84,7 @@ import Testing
         life.media.isBroken = true
         let camera = life.camera()
         camera.start()
-        try await life.until { camera.state == .ended(.failed) && server.open == 0 }
+        try await life.until { camera.state == .notOpened(.failed) && server.open == 0 }
         #expect(server.violations == [])
     }
 
@@ -138,7 +138,7 @@ import Testing
         server.isHolding = true
         camera.stop()
         let signingOut = Task { await life.sessions.endedSoon() }
-        try await life.until { life.clock.nextEnd == .seconds(5) }
+        try await life.until { life.clock.nextEnd == .seconds(5) && server.unanswered == 1 }
         life.clock.move(to: .seconds(5))
         await signingOut.value
         #expect(server.unanswered == 1)

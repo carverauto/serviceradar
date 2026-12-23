@@ -27,6 +27,14 @@ sealed interface PartState<out T> {
     data class Failed(val error: ApiException) : PartState<Nothing>
 }
 
+/** Why the last answer did not come, also when what was here before it stays. */
+val PartState<*>.lastFailure: ApiException?
+    get() = when (this) {
+        is PartState.Failed -> error
+        is PartState.Shown -> failure
+        else -> null
+    }
+
 /**
  * A section that loads by itself, and only when the user gets to see it. [load] returns null when
  * there is nothing.

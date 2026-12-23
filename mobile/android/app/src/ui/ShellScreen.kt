@@ -87,8 +87,8 @@ fun ShellScreen(state: AppState.Ready, isCovered: Boolean, onOpen: (Feature) -> 
     val isCameraAlone = screen is CameraScreen && isLowScreen()
     val hasRail = !isSmall && isWide && !isCameraAlone
     val answered = answeredOn(screen, state.areas.canChangeAlerts)
-    // A page with answers has its own bar there.
-    val hasTabBar = !isSmall && !isWide && screen !is CameraScreen && answered == null
+    // A page with answers has its own bar there. Next to its list a camera opens by itself, so the tabs stay.
+    val hasTabBar = !isSmall && !isWide && answered == null && (screen !is CameraScreen || shown.size == 2)
     val redBand = redBand(monitor, now, tab, screens).takeIf { !isSmall && !isCameraAlone }
 
     val openInstallations = { onOpen(Feature.MANAGE_INSTALLATIONS) }
@@ -166,7 +166,7 @@ fun ShellScreen(state: AppState.Ready, isCovered: Boolean, onOpen: (Feature) -> 
                                     }
                                 }
                             }
-                            band?.let { RedBar(it, tab, screens, isLast = true) }
+                            band?.let { RedBar(it, tab, screens, isLast = !hasTabBar) }
                         }
                     }
                 }

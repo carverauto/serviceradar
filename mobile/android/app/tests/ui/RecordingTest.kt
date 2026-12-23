@@ -17,6 +17,7 @@ class RecordingTest {
 
         // Only a player that plays gets from there to the gap.
         phone.setProgress("Timeline", secondsOfDay(minute = 19, second = 50))
+        phone.tap("Play")
         phone.see("Pause")
         phone.seePart("Go to 12:30")
         phone.screenshot("recordings-gap")

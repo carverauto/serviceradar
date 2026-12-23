@@ -148,7 +148,7 @@
     },
     {
       "expect": {
-        "live": "Ended",
+        "live": "Not opened",
         "message": "The camera did not answer in time.",
         "actions": [
           "Try again"

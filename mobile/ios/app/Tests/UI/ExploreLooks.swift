@@ -59,8 +59,8 @@ extension LooksTests {
         phone.openTab("Devices")
         phone.see(text: "host02.example.com")
         phone.screenshot("devices")
-        phone.scroll(to: phone.app.buttons["All 45"]).tap()
-        phone.scroll(to: phone.element("host01.example.com")).tap()
+        phone.scroll(to: phone.app.buttons["All 45"], inList: true).tap()
+        phone.scroll(to: phone.element("host01.example.com"), inList: true).tap()
         phone.see(phone.labelled("Online for "))
         phone.screenshot("device")
         let ports = phone.scroll(to: phone.app.buttons["All 12 ports"])
@@ -69,16 +69,23 @@ extension LooksTests {
         phone.scroll(to: phone.element("eth01"))
         phone.screenshot("device-interfaces")
         phone.element("eth01").tap()
-        phone.scroll(to: phone.labelled("Line chart from "))
+        phone.scroll(to: phone.labelled("In, last 24 hours"))
         phone.screenshot("interface")
     }
 
     @MainActor func cameras(_ phone: Phone) {
         phone.openTab("Cameras")
         let entrance = phone.element("SITE01 entrance")
-        phone.waitUntil("the stills are there") { entrance.exists && entrance.label.contains("Picture ") }
+        let hasPicture = { entrance.exists && entrance.label.contains("Picture ") }
+        // The largest text leaves room only for the first camera.
+        let first = phone.scroll(to: phone.element("SITE01 gate 02"), inList: true)
+        phone.waitUntil("the cameras on the screen have a picture or a reason") {
+            first.exists && first.label.contains("No picture") && (phone.look == .largestText || hasPicture())
+        }
         phone.screenshot("cameras")
-        phone.scroll(to: entrance).tap()
+        phone.scroll(to: entrance, inList: true)
+        phone.waitUntil("the still of the entrance", hasPicture)
+        entrance.tap()
         phone.see(text: "Connecting")
         phone.screenshot("camera")
         phone.scroll(to: phone.app.buttons["Previous day"]).tap()

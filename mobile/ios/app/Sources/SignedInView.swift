@@ -67,8 +67,8 @@ struct SignedInView: View {
         }
     }
 
-    /// On a phone the answers to an alert have the place of the tab bar, and a camera needs the room. The pages do not
-    /// hide it themselves: iOS 26 can leave the bar there when the red bar goes at the same time.
+    /// On a phone the answers to an alert have the place of the tab bar, and a camera needs the room. iOS 26.5 leaves the
+    /// bar on the page of an alert, except with the largest text.
     private func isBarHidden(on tab: AppTab) -> Bool {
         guard !isTablet else { return false }
         return switch screens.path(of: tab).last {

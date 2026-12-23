@@ -64,10 +64,10 @@ class ContractRowsTest {
     fun theSectionsOfADeviceShowTheirRows() {
         assertEquals(
             listOf(
-                listOf("eth0", "Uplink to SITE01 core, 10 Gbit/s", "Up", Severity.OK),
-                listOf("ifindex:4", null, "Unknown", Severity.UNKNOWN),
+                listOf("eth0", "Up, 10 Gbit/s"),
+                listOf("ifindex:4", "Unknown"),
             ),
-            contract("interfaces").rows.map { words(InterfaceView.row(it).row) },
+            contract("interfaces").rows.map { listOf(InterfaceView.title(it), InterfaceView.stateText(it)) },
         )
         assertEquals(
             listOf(

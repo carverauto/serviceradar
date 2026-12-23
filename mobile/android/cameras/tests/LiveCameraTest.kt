@@ -50,15 +50,15 @@ class LiveCameraTest {
 
     private fun life(block: suspend Life.() -> Unit) = runTest { Life(this).block() }
 
-    private fun assertEnded(message: String, camera: LiveCamera) =
-        assertEquals(LiveState.Ended(message), camera.state.value)
+    private fun assertNotOpened(message: String, camera: LiveCamera) =
+        assertEquals(LiveState.NotOpened(message), camera.state.value)
 
     @Test
     fun aRequestThatFailsIsTriedAgainOnlyAfterAConnection() = life {
         server.instead = { if (it.endsWith("/webrtc/session")) server.lost() else null }
         camera.start()
         wait(1)
-        assertEnded("The camera could not be opened.", camera)
+        assertNotOpened("The camera could not be opened.", camera)
         server.instead = { null }
         camera.retry()
         wait(1)
@@ -103,7 +103,7 @@ class LiveCameraTest {
         server.instead = { if (it == OPEN) FakeCameraServer.json(503, "{}", headers) else null }
         camera.start()
         wait(60)
-        assertEnded("The camera could not be opened.", camera)
+        assertNotOpened("The camera could not be opened.", camera)
         assertEquals(1, server.sent.count { it == OPEN })
     }
 
@@ -230,7 +230,7 @@ class LiveCameraTest {
         wait(29)
         assertEquals(LiveState.Connecting, camera.state.value)
         wait(2)
-        assertEnded("The camera did not answer in time.", camera)
+        assertNotOpened("The camera did not answer in time.", camera)
         assertEquals(0, server.open)
     }
 
@@ -247,7 +247,7 @@ class LiveCameraTest {
             val camera = camera("camera-1")
             camera.start()
             wait(0)
-            assertEnded(expected, camera)
+            assertNotOpened(expected, camera)
         }
     }
 
@@ -258,7 +258,7 @@ class LiveCameraTest {
         server.instead = { if (it.endsWith("/relay-0")) FakeCameraServer.json(200, relay) else null }
         camera.start()
         wait(1)
-        assertEnded("The agent of this camera is offline.", camera)
+        assertNotOpened("The agent of this camera is offline.", camera)
         assertEquals(0, server.open)
     }
 
@@ -278,7 +278,7 @@ class LiveCameraTest {
         media.isBroken = true
         camera.start()
         wait(1)
-        assertEnded("The camera could not be opened.", camera)
+        assertNotOpened("The camera could not be opened.", camera)
         assertEquals(0, server.open)
         assertEquals(emptyList<String>(), server.violations)
     }

@@ -19,18 +19,16 @@ import com.serviceradar.mobile.dashboards.TimeRange
 import com.serviceradar.mobile.dashboards.view.Formats
 import com.serviceradar.mobile.design.Spacing
 import com.serviceradar.mobile.design.TypeScale
-import com.serviceradar.mobile.explore.PartState
 import com.serviceradar.mobile.explore.device.DevicePage
 import com.serviceradar.mobile.explore.device.DeviceSection
-import com.serviceradar.mobile.explore.device.MeasureLine
+import com.serviceradar.mobile.explore.device.MeasureView
 import com.serviceradar.mobile.explore.device.title
 import com.serviceradar.mobile.panels.Choice
-import com.serviceradar.mobile.state.PageText
 import com.serviceradar.mobile.ui.CenteredProgress
 import com.serviceradar.mobile.ui.LocalPageSide
 import com.serviceradar.mobile.ui.LocalPalette
 import com.serviceradar.mobile.ui.MeasureChart
-import com.serviceradar.mobile.ui.RetryButton
+import com.serviceradar.mobile.ui.Notice
 import com.serviceradar.mobile.ui.SectionHeader
 import com.serviceradar.mobile.ui.SegmentRow
 import com.serviceradar.mobile.ui.drawing.LimitDrawing
@@ -38,7 +36,7 @@ import java.time.Instant
 
 /** One measure of a device over time, with its value at the moment that a finger chooses. */
 @Composable
-internal fun MeasurePart(screen: DeviceScreen, page: DevicePage, formats: Formats, now: Instant) {
+internal fun MeasurePart(screen: DeviceScreen, page: DevicePage, place: Place, formats: Formats, now: Instant) {
     val measures = page.measures()
     val measure = page.measure() ?: return
     if (measures.size == 1) {
@@ -48,33 +46,22 @@ internal fun MeasurePart(screen: DeviceScreen, page: DevicePage, formats: Format
         val inner = Modifier.padding(horizontal = LocalPageSide.current)
         SegmentRow(measures.map { it.title }, measures.indexOf(measure), inner) { screen.choose(measures[it]) }
     }
-    val line = remember(page, now) { page.measureLine(now) }
-    val (_, range, at) = page.choice
-    val retry = { screen.retry(DeviceSection.MEASURES) }.takeIf { page.measured is PartState.Failed }
-    OverTime(measure.title, measure::text, line, at, range, screen::choose, screen::choose, retry, formats, now)
+    val view = remember(page, formats, now) { page.measureView(formats, now) } ?: return
+    val retry = { screen.retry(DeviceSection.MEASURES) }
+    OverTime(view, screen::choose, screen::choose, retry, place, formats, now)
 }
 
-/**
- * Something measured over a [range], with its value at the moment [at], which a finger chooses. Null is the last one.
- * [line] is null while it loads, and [onRetry] when nothing failed.
- */
+/** Something measured over a range, with its value at the moment that a finger chooses. */
 @Composable
 internal fun OverTime(
-    title: String,
-    text: (Double) -> String,
-    line: MeasureLine?,
-    at: Instant?,
-    range: TimeRange,
+    view: MeasureView,
     onRange: (TimeRange) -> Unit,
     onChoose: (Instant) -> Unit,
-    onRetry: (() -> Unit)?,
+    onRetry: () -> Unit,
+    place: Place,
     formats: Formats,
     now: Instant,
 ) {
-    val sample = line?.at(at)
-    val value = sample?.value?.let(text)
-    val shown = at ?: sample?.at
-    val moment = shown?.let { formats.moment(it, now) }
     Row(
         Modifier.padding(horizontal = LocalPageSide.current).padding(top = 12.dp),
         Arrangement.spacedBy(Spacing.small),
@@ -86,26 +73,26 @@ internal fun OverTime(
             itemVerticalAlignment = Alignment.Bottom,
         ) {
             val palette = LocalPalette.current
-            if (value != null) Text(value, color = palette.ink, style = TypeScale.metric)
-            val words = when {
-                line == null || moment == null -> null
-                value == null -> stringResource(R.string.not_measured_at, moment)
-                else -> stringResource(R.string.at_time, moment)
+            (view.value ?: view.message)?.let { Text(it, color = palette.ink, style = TypeScale.metric) }
+            view.moment?.let {
+                val words = stringResource(R.string.at_time, it)
+                Text(words, Modifier.padding(bottom = 6.dp), color = palette.muted, style = TypeScale.detail)
             }
-            words?.let { Text(it, Modifier.padding(bottom = 6.dp), color = palette.muted, style = TypeScale.detail) }
         }
+        val range = view.range
         Choice(stringResource(R.string.time_range), range, TimeRange.entries, { it.title }, range.title, onRange)
     }
-    if (onRetry != null) return RetryButton(onRetry)
-    if (line == null) return CenteredProgress()
+    view.failure?.let { Notice(place.describe(it), onRetry, Modifier.padding(top = Spacing.small)) }
+    if (view.isLoading) return CenteredProgress()
+    val line = view.line ?: return
     val drawing = remember(line) {
         LimitDrawing.of(line.samples, limit = null, line.end, line.start, hasZero = true)
-    } ?: return PageText(stringResource(R.string.not_measured), Modifier.padding(vertical = Spacing.medium))
+    } ?: return
     MeasureChart(
         drawing,
-        shown,
-        listOfNotNull(title, value, moment).joinToString(", "),
-        text,
+        view.at,
+        listOfNotNull(view.title, view.value ?: view.message, view.moment).joinToString(", "),
+        view.text,
         { formats.moment(it, now) },
         stringResource(R.string.now),
         onChoose,

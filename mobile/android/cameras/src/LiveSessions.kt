@@ -34,8 +34,8 @@ import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonArray
 import kotlinx.serialization.json.putJsonObject
 
-/** Live view cannot go on, and [state] says why. */
-internal class LiveOver(val state: LiveState) : Exception("$state")
+/** Live view cannot go on, and [why] tells the user the reason. Null when the installation has turned it off. */
+internal class LiveOver(val why: String?) : Exception(why)
 
 /**
  * Marks the requests of a live session. They are sent also while the app is locked or off the screen: a user who
@@ -109,7 +109,7 @@ class LiveSessions(
                 }
             }
         return ask(Method.POST, RELAYS, body) {
-            if (it.status == NOT_FOUND) throw LiveOver(LiveState.Ended(LiveText.NOT_OPENED))
+            if (it.status == NOT_FOUND) throw LiveOver(LiveText.NOT_OPENED)
             Relay.decode(accepted(it))
         }
     }
@@ -123,7 +123,7 @@ class LiveSessions(
         suspend fun awaitReady() {
             val polls = Polls(onBusy)
             while (true) {
-                if (!relay.isLiveOn) throw LiveOver(LiveState.Off)
+                if (!relay.isLiveOn) throw LiveOver(why = null)
                 if (relay.state == Relay.State.READY) return
                 if (relay.state == Relay.State.OVER) throw over(relay.failure)
                 polls.pause()
@@ -245,7 +245,7 @@ class LiveSessions(
 
     /** The body of a success. A refusal that another try cannot change is a [LiveOver]. */
     private fun accepted(response: HttpResponse): ByteArray {
-        if (response.status == FORBIDDEN) throw LiveOver(LiveState.Ended(LiveText.NOT_OPENED))
+        if (response.status == FORBIDDEN) throw LiveOver(LiveText.NOT_OPENED)
         if (response.status in REFUSALS) {
             val answer = parseObject(response.body)
             throw over(answer?.string("error"), answer?.string("message"))
@@ -254,8 +254,8 @@ class LiveSessions(
     }
 
     private fun over(reason: String?, message: String? = null): Exception = when {
-        reason == "agent_offline" -> LiveOver(LiveState.Ended(LiveText.AGENT_OFFLINE))
-        !message.isNullOrBlank() -> LiveOver(LiveState.Ended(message))
+        reason == "agent_offline" -> LiveOver(LiveText.AGENT_OFFLINE)
+        !message.isNullOrBlank() -> LiveOver(message)
         else -> ApiException.Unexpected(null)
     }
 

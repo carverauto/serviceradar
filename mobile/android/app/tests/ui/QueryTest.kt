@@ -35,7 +35,7 @@ class QueryTest {
         phone.see("total: 30")
         phone.goBack()
         phone.runQuery("in:flows")
-        phone.see("This needs StarRocks on this installation.")
+        phone.see("This installation keeps no flows.")
     }
 
     @Test

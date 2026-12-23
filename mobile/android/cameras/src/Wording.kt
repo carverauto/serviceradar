@@ -10,6 +10,7 @@ internal object LiveText {
 }
 
 internal object StillText {
+    const val EMPTY = "No picture."
     const val NO_PERMISSION = "No picture. Your account has no permission for live view."
     const val BUSY = "No picture. The server is busy."
     const val NONE = "No picture. The camera did not give one."

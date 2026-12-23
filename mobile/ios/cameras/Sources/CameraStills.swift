@@ -10,6 +10,9 @@ public enum CameraStill: Equatable, Sendable {
     case picture(Data, capturedAt: Date)
     case missing(String)
 
+    /// Of a camera whose server gives no reason.
+    private static let noReason = "The camera did not give one."
+
     static let forbidden = Self.missing("No picture. Your account has no permission for live view.")
     /// Says nothing about the camera.
     static let busy = Self.missing("No picture. The server is busy.")
@@ -33,9 +36,18 @@ public enum CameraStill: Equatable, Sendable {
             case "authentication_failed": "No picture. The camera refused the sign-in of its agent."
             case "camera_missing": "No picture. The camera is no longer found."
             case "snapshot_unsupported": "No picture. This camera has no stills."
-            default: "No picture. The camera did not give one."
+            default: "No picture. \(Self.noReason)"
             }
         self = .missing(sentence)
+    }
+
+    /// The same above a sentence that says why there is no live picture, which has not to be said twice. Another reason
+    /// stays, because it says more.
+    public func above(_ sentence: String?) -> Self {
+        guard let sentence, case .missing(let text) = self,
+            [sentence, Self.noReason].contains(where: { text == "No picture. \($0)" })
+        else { return self }
+        return .missing("No picture.")
     }
 
     /// "3 h 10 min ago". Nil without a picture.

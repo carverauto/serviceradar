@@ -3,7 +3,7 @@ import ServiceRadarDesign
 import ServiceRadarUI
 import SwiftUI
 
-/// What a device says about itself.
+/// What a device or a port says about itself.
 struct FactsSection: View {
     let fields: [RowView.Field]
     /// As many letters without a space have room in half of the page.

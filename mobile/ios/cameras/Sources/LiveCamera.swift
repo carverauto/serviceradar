@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// Why live view has ended.
+/// Why there is no live picture.
 public enum LiveEnd: Equatable, Sendable {
     /// In the server's words.
     case refused(String)
@@ -42,7 +42,10 @@ public final class LiveCamera {
         case live
         /// The picture was there, or the connection was. The app tries to get it back as long as the user watches.
         case reconnecting
+        /// It had a picture since it was opened.
         case ended(LiveEnd)
+        /// There was no picture since it was opened.
+        case notOpened(LiveEnd)
         /// The installation has no live view.
         case off
 
@@ -52,15 +55,32 @@ public final class LiveCamera {
             case .live: "Live"
             case .reconnecting: "Reconnecting"
             case .ended: "Ended"
+            case .notOpened: "Not opened"
             case .off: "Off"
+            }
+        }
+
+        /// What stands on the screen. Nil where only the sentence does.
+        public var word: String? {
+            switch self {
+            case .connecting, .live, .reconnecting, .ended: title
+            case .notOpened, .off: nil
             }
         }
 
         public var message: String? {
             switch self {
             case .connecting, .live, .reconnecting: nil
-            case .ended(let end): end.message
+            case .ended(let end), .notOpened(let end): end.message
             case .off: "Live view is turned off on this installation."
+            }
+        }
+
+        /// Only the user can open it again.
+        fileprivate var isOver: Bool {
+            switch self {
+            case .ended, .notOpened: true
+            case .connecting, .live, .reconnecting, .off: false
             }
         }
     }
@@ -85,6 +105,7 @@ public final class LiveCamera {
     @ObservationIgnored private var work: Task<Void, Never>?
     /// Of the current try. Nil while there is none, also when the last one is still being closed.
     @ObservationIgnored private var session: LiveSession?
+    @ObservationIgnored private var hadPicture = false
     @ObservationIgnored private var tries = 0
     /// Before the next try.
     @ObservationIgnored private var pause = Duration.zero
@@ -99,7 +120,7 @@ public final class LiveCamera {
 
     // MARK: The user
 
-    /// The user sees the camera. What has ended stays so until `retry`.
+    /// The user sees the camera. What is over stays so until `retry`.
     public func start() {
         guard !isWatched else { return }
         isWatched = true
@@ -117,11 +138,11 @@ public final class LiveCamera {
     }
 
     /// Whether `retry` does something.
-    public var canRetry: Bool { if case .ended = state { true } else { isWaiting } }
+    public var canRetry: Bool { state.isOver || isWaiting }
 
-    /// Opens the camera again after it has ended, or tries now to get the picture back.
+    /// Opens the camera again when it is over, or tries now to get the picture back.
     public func retry() {
-        if isWatched, case .ended = state { open() } else { endPause() }
+        if isWatched, state.isOver { open() } else { endPause() }
     }
 
     /// The app is off the screen.
@@ -159,6 +180,7 @@ public final class LiveCamera {
     private func open() {
         isSuspended = false
         state = .connecting
+        hadPicture = false
         tries = 0
         liveSince = nil
         work = sessions.run(camera) { await self.keepOpen() }
@@ -208,6 +230,7 @@ public final class LiveCamera {
         case .localCandidate, .connected: break
         case .firstFrame:
             state = .live
+            hadPicture = true
             liveSince = liveSince ?? sessions.time.now()
         case .failed:
             session.lose()
@@ -223,12 +246,14 @@ public final class LiveCamera {
         // Known since it happened.
         case .lost: break
         case .off: state = .off
-        case .ended(let end): state = .ended(end)
+        case .ended(let end): finish(end)
         case .late, .failed:
             if state != .connecting { return reconnect(busyUntil: busyUntil) }
-            state = .ended(ending == .late ? .late : .failed)
+            finish(ending == .late ? .late : .failed)
         }
     }
+
+    private func finish(_ end: LiveEnd) { state = hadPicture ? .ended(end) : .notOpened(end) }
 
     /// Not before the time that a busy server asked for.
     private func reconnect(busyUntil: ContinuousClock.Instant? = nil) {

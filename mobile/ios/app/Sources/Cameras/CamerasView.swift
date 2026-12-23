@@ -120,7 +120,9 @@ private struct CameraGrid: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
                 head(contents, context)
-                if let message = contents.message {
+                if screen.isEmpty {
+                    Verdict("No cameras yet", detail: CameraListScreen.wayToAdd(place.name), size: .page)
+                } else if let message = contents.message {
                     VStack(alignment: .leading, spacing: Spacing.small) { Problem(text: message, retry: retry) }
                         .padding(.horizontal, side)
                         .padding(.top, Spacing.medium)

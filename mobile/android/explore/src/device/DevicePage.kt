@@ -216,15 +216,9 @@ data class DevicePage(
             ?: all.firstOrNull()
     }
 
-    /** Null while its measurements are not here. */
-    fun measureLine(now: Instant): MeasureLine? {
-        val measure = measure() ?: return null
-        val rows = when (measured) {
-            is PartState.Shown -> measured.value.rows
-            PartState.Empty -> emptyList()
-            else -> return null
-        }
-        return MeasureLine(choice.range, measure.samples(rows), now)
+    /** Null without a [measure]. */
+    fun measureView(formats: Formats, now: Instant): MeasureView? = measure()?.let {
+        MeasureView(it.title, choice.range, it::text, measured, it.samples(rows(measured)), choice.at, formats, now)
     }
 
     private fun rows(state: PartState<Rows>?): List<SrqlRow> = (state as? PartState.Shown)?.value?.rows.orEmpty()

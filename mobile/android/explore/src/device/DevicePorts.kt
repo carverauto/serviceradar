@@ -133,7 +133,7 @@ data class DevicePorts(
 
     /** "As of 11:42" for a device that is offline. */
     fun age(formats: Formats, now: Instant): String? = if (isOffline) {
-        ports.mapNotNull { it.row.instant("timestamp") }.maxOrNull()?.let { "As of ${formats.point(it, now)}" }
+        ports.mapNotNull { it.row.instant("timestamp") }.maxOrNull()?.let { ageText(it, formats, now) }
     } else {
         null
     }
@@ -164,6 +164,9 @@ data class DevicePorts(
     }
 
     companion object {
+        /** Of what was read [at] this time, before the device went offline. */
+        internal fun ageText(at: Instant, formats: Formats, now: Instant) = "As of ${formats.moment(at, now)}"
+
         private const val MOST_DRAWN = 48
         private const val MOST_FAULTS = 4
         private const val MOST_BUSY = 3

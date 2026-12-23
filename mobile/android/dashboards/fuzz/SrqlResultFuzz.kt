@@ -64,12 +64,13 @@ object SrqlResultFuzz {
             listOf(it.row(row, formats, now).row, RecordView.of(it, row, formats, now).summary)
         }
         InterfaceView.fields(row, formats)
+        InterfaceView.age(row, ofOfflineDevice = true, formats, now)
+        check(InterfaceView.stateText(row).isNotEmpty())
         DeviceView.of(row, formats, now)
         TraceQueries.spans("0123456789abcdef0123456789abcdef", row)
         return lists + listOf(
             Alert(row).details(formats, now).summary,
             DeviceView.camera(row).row,
-            InterfaceView.row(row).row,
             ResultView.row(result.columns, row, formats),
         )
     }
@@ -97,7 +98,7 @@ object SrqlResultFuzz {
             page.sections(now)
             page.uptime(now)?.let { check(it.parts.last().to == now) { it.parts } }
             page.ports()?.let { ports -> check(ports.title.isNotEmpty() && ports.groups.isNotEmpty()) }
-            page.measureLine(now)?.at(null)
+            page.measureView(formats, now)
             page.logs(formats, now)
             page.alertToAnswer()
             check(!page.view(formats, now)?.sentence.isNullOrEmpty())

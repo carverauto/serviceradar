@@ -5,7 +5,6 @@ import com.serviceradar.mobile.appmodel.Tab
 import com.serviceradar.mobile.appmodel.message
 import com.serviceradar.mobile.appmodel.screens.DeviceScreen
 import com.serviceradar.mobile.appmodel.screens.DevicesScreen
-import com.serviceradar.mobile.appmodel.screens.PortsScreen
 import com.serviceradar.mobile.appmodel.screens.Screen
 import com.serviceradar.mobile.dashboards.TimeRange
 import com.serviceradar.mobile.dashboards.view.Formats
@@ -38,6 +37,7 @@ class ScenarioDevices(
 ) {
     private val screens
         get() = ready().screens
+    private val ports = ScenarioPorts(formats, clock, ready)
     private val now: Instant
         get() = clock.instant()
 
@@ -45,7 +45,7 @@ class ScenarioDevices(
     fun perform(tab: Tab, screen: Screen, action: String, parameters: JsonObject): Boolean = when (screen) {
         is DevicesScreen -> performOnTab(tab, screen, action, parameters)
         is DeviceScreen -> performOnPage(tab, screen, action, parameters)
-        else -> false
+        else -> ports.perform(tab, screen, action, parameters)
     }
 
     private fun performOnTab(tab: Tab, screen: DevicesScreen, action: String, parameters: JsonObject): Boolean {
@@ -83,8 +83,6 @@ class ScenarioDevices(
     private fun performOnPage(tab: Tab, screen: DeviceScreen, action: String, parameters: JsonObject): Boolean {
         fun parameter(name: String) = parameters.getValue(name).text
         when (action) {
-            "open_ports" -> screens.openPorts(tab, screen)
-
             "choose_measure" ->
                 screen.choose(screen.page.value.measures().single { it.title == parameter("measure") })
 
@@ -100,7 +98,7 @@ class ScenarioDevices(
 
             "pull" -> screen.refresh()
 
-            else -> return false
+            else -> return ports.perform(tab, screen, action, parameters)
         }
         return true
     }
@@ -109,8 +107,7 @@ class ScenarioDevices(
     fun value(screen: Screen, key: String): JsonElement? = when (screen) {
         is DevicesScreen -> valueOfTab(screen, key)
         is DeviceScreen -> valueOfPage(screen, key)
-        is PortsScreen -> valueOfPorts(screen, key)
-        else -> null
+        else -> ports.value(screen, key)
     }
 
     /** With a search or a filter the list is about all devices. */
@@ -217,7 +214,7 @@ class ScenarioDevices(
             "measures" -> texts(page.measures().map { it.title })
 
             "measure" -> page.measure()?.let { measure ->
-                val sample = page.measureLine(now)?.at(page.choice.at)
+                val sample = page.measureView(formats, now)?.sample
                 fields(
                     "name" to measure.title,
                     "range" to page.choice.range.title,
@@ -248,35 +245,15 @@ class ScenarioDevices(
         ),
     )
 
-    private fun valueOfPorts(screen: PortsScreen, key: String): JsonElement? {
-        val page = screen.device.page.value
-        val state = screen.rows.state.value
-        return when (key) {
-            "title" -> JsonPrimitive(screen.title(page))
-
-            "state" -> JsonPrimitive(page.portsState(formats, now))
-
-            "groups" -> JsonArray(
-                screen.ports(page, state.pages)?.groups.orEmpty().map { group ->
-                    val rows = group.ports.map { row(it.name, it.detail, it.value, it.below) }
-                    JsonObject(mapOf("title" to JsonPrimitive(group.title), "rows" to JsonArray(rows)))
-                },
-            )
-
-            "more" -> JsonPrimitive(state.hasMore)
-
-            else -> null
-        }
-    }
-
-    private fun row(name: String, detail: String?, value: String?, below: String?) =
-        fields("name" to name, "detail" to detail, "value" to value, "below" to below)
-
-    private fun fields(vararg pairs: Pair<String, String?>) =
-        JsonObject(pairs.toMap().mapValues { JsonPrimitive(it.value) })
-
     private fun texts(items: List<String>) = JsonArray(items.map(::JsonPrimitive))
 }
+
+/** A row of a list. */
+internal fun row(name: String, detail: String?, value: String?, below: String?) =
+    fields("name" to name, "detail" to detail, "value" to value, "below" to below)
+
+internal fun fields(vararg pairs: Pair<String, String?>) =
+    JsonObject(pairs.toMap().mapValues { JsonPrimitive(it.value) })
 
 /** An action by the [name] that the server has for it. */
 fun alertAction(name: String, duration: String?): AlertAction = when (name) {

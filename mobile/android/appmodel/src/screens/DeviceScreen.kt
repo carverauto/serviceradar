@@ -22,6 +22,7 @@ import com.serviceradar.mobile.explore.device.MeasureChoice
 import com.serviceradar.mobile.explore.device.PortRates
 import com.serviceradar.mobile.explore.device.Rows
 import com.serviceradar.mobile.explore.everySecond
+import com.serviceradar.mobile.explore.lastFailure
 import com.serviceradar.mobile.explore.state.DeviceCounts
 import com.serviceradar.mobile.explore.state.StateDevice
 import com.serviceradar.mobile.explore.state.StateQueries
@@ -113,7 +114,7 @@ class DeviceScreen internal constructor(
         DeviceSection.MEASURES -> measured.values
         DeviceSection.CAMERAS -> listOf(cameras)
         DeviceSection.BUSIEST_PORTS, DeviceSection.RELATED, DeviceSection.FACTS -> emptyList()
-    }.forEach { if (it.state.value is PartState.Failed) it.refresh() }
+    }.forEach { if (it.state.value.lastFailure != null) it.refresh() }
 
     /** Asks again which ports had errors. */
     fun retryErrors() = rates.refresh()

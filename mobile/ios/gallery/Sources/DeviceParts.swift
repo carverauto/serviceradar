@@ -25,7 +25,7 @@ struct DevicesPart: View {
             if let chart = Samples.charge {
                 MeasureChart(
                     chart, sample: nil, moment: moment, sentence: "Battery, last 40 minutes",
-                    value: { "\(Int($0))%" }, time: Samples.time, choose: { moment = $0 })
+                    value: { "\(Int($0))%" }, time: Samples.time, axis: Samples.time, choose: { moment = $0 })
             }
             SectionHeader("Ports")
             PortFaceView(Samples.ports, sentence: "Every kind of port")

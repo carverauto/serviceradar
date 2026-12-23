@@ -70,20 +70,11 @@ class DetailsTest {
     }
 
     @Test
-    fun anInterfaceThatIsOffOnPurposeIsNotDown() {
-        fun state(oper: Int, admin: Int) =
-            InterfaceView.row(row("""{"if_oper_status":$oper,"if_admin_status":$admin}""")).row.let {
-                it.value to
-                    it.status
-            }
-        assertEquals("Up" to Severity.OK, state(1, 1))
-        assertEquals("Down" to Severity.CRITICAL, state(2, 1))
-        assertEquals("Disabled" to null, state(2, 2))
-        assertEquals("Unknown" to Severity.UNKNOWN, state(7, 1))
-        fun speed(json: String) = InterfaceView.row(row(json)).row.detail
-        assertEquals("10 Gbit/s", speed("""{"speed_bps":"10000000000","if_speed":4294967295}"""))
-        assertEquals("100 Mbit/s", speed("""{"speed_bps":0,"if_speed":100000000}"""))
-        assertNull(speed("""{"speed_bps":0}"""))
+    fun theSpeedOfAPortIsTheOneThatIsNotCut() {
+        fun state(speeds: String) = InterfaceView.stateText(row("""{"if_oper_status":1,$speeds}"""))
+        assertEquals("Up, 10 Gbit/s", state(""""speed_bps":"10000000000","if_speed":4294967295"""))
+        assertEquals("Up, 100 Mbit/s", state(""""speed_bps":0,"if_speed":100000000"""))
+        assertEquals("Up", state(""""speed_bps":0"""))
     }
 
     @Test
@@ -105,13 +96,14 @@ class DetailsTest {
 
     @Test
     fun aPortSaysItsStateItsSpeedAndItsKindInPlainWords() {
-        fun port(json: String) = row(json).let { InterfaceView.state(it) to InterfaceView.fields(it, FORMATS).kind() }
+        fun port(json: String) =
+            row(json).let { InterfaceView.stateText(it) to InterfaceView.fields(it, FORMATS).kind() }
         assertEquals(
             "Up, 1 Gbit/s" to "Ethernet",
             port("""{"if_oper_status":1,"speed_bps":1000000000,"if_type_name":"ethernetCsmacd"}"""),
         )
         // No speed is worth anything without a link.
-        assertEquals("Down" to "VLAN", port("""{"if_oper_status":2,"speed_bps":10,"if_type_name":"l2vlan"}"""))
+        assertEquals("No link" to "VLAN", port("""{"if_oper_status":2,"speed_bps":10,"if_type_name":"l2vlan"}"""))
         assertEquals("Unknown" to "atmLane", port("""{"if_type_name":"atmLane"}"""))
     }
 

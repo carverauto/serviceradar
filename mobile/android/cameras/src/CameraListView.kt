@@ -40,7 +40,7 @@ data class CameraListView(
             isAsking: Boolean,
             describe: (ApiException) -> String,
         ): CameraListView {
-            val view = RowsView.of(online, CameraQuery().emptyText, describe) { row, _ -> Camera.listed(row) }
+            val view = RowsView.of(online, empty = "", describe) { row, _ -> Camera.listed(row) }
             val faults = CameraState.faultsFirst(start.notOnline.orEmpty()).map { Camera.listed(it) }
             val known = faults.mapNotNullTo(mutableSetOf()) { it.key }
             // A camera can change its state between two answers.
@@ -60,17 +60,18 @@ data class CameraListView(
             )
         }
 
-        /** One list with all that match the [query]. */
+        /** One list with all that match the [query]. Without any it says [empty]. */
         fun of(
             state: PagedState<RowPage>,
             query: CameraQuery,
+            empty: String,
             isAsking: Boolean,
             faultsFirst: Boolean,
             describe: (ApiException) -> String,
         ): CameraListView {
             // Each page for itself, so that the next one moves no camera that the user looks at.
             val pages = if (!faultsFirst) state.pages else state.pages.map { it.ordered(CameraState::faultsFirst) }
-            val view = RowsView.of(state.copy(pages = pages), query.emptyText, describe) { row, _ ->
+            val view = RowsView.of(state.copy(pages = pages), empty, describe) { row, _ ->
                 Camera.listed(row)
             }
             val sentence =

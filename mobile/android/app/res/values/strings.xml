@@ -119,8 +119,6 @@
     <string name="all_ports">All ports</string>
     <string name="all_ports_of">All %1$s ports</string>
     <string name="at_time">at %1$s</string>
-    <string name="not_measured">Nothing was measured in this time.</string>
-    <string name="not_measured_at">Nothing was measured at %1$s.</string>
     <string name="log">Log</string>
     <string name="event">Event</string>
     <string name="metric">Metric</string>

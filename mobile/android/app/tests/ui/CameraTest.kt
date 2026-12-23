@@ -38,8 +38,14 @@ class CameraTest {
         assertNull(phone.find(OFFLINE))
         phone.write("nothing like this")
         phone.see("No cameras match.")
+        phone.write("gate")
+        phone.see(OFFLINE)
+        phone.scrollTo("SITE01 gate 24")
+        assertEquals(setOf(null, "20"), StubServer.pagesOf("camera_sources").toSet())
+        phone.tap("End search")
 
-        phone.write("")
+        // It leads from the end of the list back to the field.
+        phone.tap("Search")
         phone.see(OFFLINE)
         phone.choose("Availability", "Online")
         phone.see("Availability: Online")
@@ -52,8 +58,6 @@ class CameraTest {
         assertNull(phone.find(OFFLINE))
         phone.tap("End search")
         phone.see(OFFLINE)
-        phone.scrollTo("SITE01 gate 24")
-        assertEquals(setOf(null, "20"), StubServer.pagesOf("camera_sources").toSet())
     }
 
     /** The name is a part of the tile, which is what the user taps. */
@@ -95,6 +99,8 @@ class CameraTest {
         StubServer.fail(StubServer.LIVE)
         phone.tap(ENTRANCE)
         phone.see("The camera could not be opened.")
+        // The sentence says it all.
+        for (word in listOf("Not opened", "Ended")) assertNull(word, phone.find(word))
         phone.screenshot("camera-refused")
         phone.tap("Try again")
         phone.see("Connecting")
@@ -119,7 +125,8 @@ class CameraTest {
         assertNull(phone.find("Try again"))
         phone.goToARecording()
         phone.seePart("Recorded yesterday, 12:0")
-        assertNull(phone.find("Back to live"))
+        phone.tap("Back to live")
+        phone.see("Live view is turned off on this installation.")
         assertTrue(StubServer.live().isEmpty())
     }
 
@@ -128,7 +135,7 @@ class CameraTest {
         val phone = Phone(Look.TABLET).openCameras()
         // The first one that is online opens by itself.
         phone.waitForLive(session = 1)
-        phone.tap("SITE01 gate 04")
+        phone.tap("SITE01 gate 14")
         phone.waitForLive(session = 2)
         phone.waitUntil("the end of the first camera") { StubServer.live().first().isClosed }
         phone.see(OFFLINE)

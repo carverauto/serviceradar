@@ -12,6 +12,7 @@ import com.serviceradar.mobile.appmodel.screens.DeviceScreen
 import com.serviceradar.mobile.appmodel.screens.DevicesScreen
 import com.serviceradar.mobile.appmodel.screens.EditorScreen
 import com.serviceradar.mobile.appmodel.screens.ExploreScreen
+import com.serviceradar.mobile.appmodel.screens.InterfaceScreen
 import com.serviceradar.mobile.appmodel.screens.ListScreen
 import com.serviceradar.mobile.appmodel.screens.PortsScreen
 import com.serviceradar.mobile.appmodel.screens.ResultScreen
@@ -215,7 +216,8 @@ class ScenarioScreens(
         see()
         val screen = shown
         if (visible != null) return
-        val asks = screen is ListScreen || screen is DevicesScreen || screen is DeviceScreen || screen is PortsScreen
+        val asks = screen is ListScreen || screen is DevicesScreen || screen is DeviceScreen ||
+            screen is PortsScreen || screen is InterfaceScreen
         if (!asks && screen !is AlertScreen) return
         val visible = test.launch { screen.whileShown() }
         test.testScheduler.runCurrent()

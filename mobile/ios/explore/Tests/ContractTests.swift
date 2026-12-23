@@ -144,7 +144,7 @@ import Testing
             RowPages.interfaces.rows([interfaces], context).map { words($0.row) } == [
                 ["eth0", "Uplink to SITE01 core, 10 Gbit/s", "Up", "ok"], ["ifindex:4", "Unknown", "unknown"],
             ])
-        let fields = InterfaceView(interfaces.rows[0], context).fields
+        let fields = InterfaceView(interfaces.rows[0], isOffline: false, context).fields
         #expect(fields.first { $0.label == "IP addresses" }?.value == "192.0.2.10, 2001:db8::10")
         #expect(InterfaceView.index(interfaces.rows[0]) == 3 && InterfaceView.index(interfaces.rows[1]) == nil)
 
@@ -177,9 +177,8 @@ import Testing
 
     @Test func trafficIsInBitsPerSecond() throws {
         let rows = try SRQLResult(document: contract("query_series")).rows
-        let chart = try #require(TrafficChart.chart(rows, context.formats))
         // 125000.5 bytes are a million bits.
-        #expect(chart.lines.map(\.name) == ["In", "Out"] && chart.lines[0].latest == "1 Mbit/s")
+        #expect(Traffic.received.samples(rows).last?.value.map(Traffic.text) == "1 Mbit/s")
     }
 
     @Test func aRecordLeadsToItsTraceAndItsDevice() throws {

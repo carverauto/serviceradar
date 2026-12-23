@@ -25,7 +25,7 @@ public struct PartQuery: Equatable, Sendable {
     }
 
     public static func traffic(ofInterface index: Int64, of uid: String, _ time: TimeRange) -> Self {
-        let names = TrafficChart.names.map(SRQLText.quoted).joined(separator: ",")
+        let names = Traffic.names.map(SRQLText.quoted).joined(separator: ",")
         return Self(
             "in:timeseries_metrics device_id:\(SRQLText.quoted(uid)) if_index:\(index) metric_name:(\(names)) "
                 + "time:\(time.rawValue) bucket:\(time.bucket) agg:rate series:metric_name sort:timestamp:desc",

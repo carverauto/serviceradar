@@ -52,31 +52,36 @@ struct DeviceGlyph: View {
     ]
 }
 
-/// The word and the sign for the state of a device.
+/// The sign for the state of a device or of a port.
 struct StandingSign: View {
-    let standing: DeviceStanding
+    private let symbol: String
+    private let color: Color
     @ScaledMetric(relativeTo: .body) private var size: CGFloat = 17
 
-    init(standing: DeviceStanding) { self.standing = standing }
+    init(standing: DeviceStanding) {
+        switch standing {
+        case .offline: self.init("xmark.circle.fill", Status.critical.fill)
+        case .unknown: self.init("questionmark.circle", Palette.muted)
+        case .online: self.init("checkmark.circle.fill", Palette.outline)
+        }
+    }
+
+    init(_ port: PortStanding) {
+        switch port {
+        case .down: self.init(standing: .offline)
+        case .up, .errors: self.init(standing: .online)
+        case .unknown: self.init(standing: .unknown)
+        case .noLink, .off: self.init("minus.circle", Palette.muted)
+        }
+    }
+
+    private init(_ symbol: String, _ color: Color) {
+        self.symbol = symbol
+        self.color = color
+    }
 
     var body: some View {
         Image(systemName: symbol).font(.system(size: min(size, 40), weight: .semibold)).foregroundStyle(color)
             .accessibilityHidden(true)
-    }
-
-    private var symbol: String {
-        switch standing {
-        case .offline: "xmark.circle.fill"
-        case .unknown: "questionmark.circle"
-        case .online: "checkmark.circle.fill"
-        }
-    }
-
-    private var color: Color {
-        switch standing {
-        case .offline: Status.critical.fill
-        case .unknown: Palette.muted
-        case .online: Palette.outline
-        }
     }
 }

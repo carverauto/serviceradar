@@ -23,9 +23,13 @@ data class CameraQuery(val choices: Map<String, String> = emptyMap(), val search
     val isPlain: Boolean
         get() = choices.isEmpty() && search.isEmpty()
 
-    /** What to say when no camera matches. */
-    val emptyText: String
-        get() = if (isPlain) "No cameras yet." else "No cameras match."
+    /** What to say when there is no camera. The installation has this [name]. */
+    fun emptyText(name: String): String = if (isPlain) {
+        "No cameras yet. Open $name on a computer. In the settings, give an agent the plugin for your cameras or " +
+            "their recorder."
+    } else {
+        "No cameras match."
+    }
 
     /** A null [title] takes the choice of the group back. */
     fun choosing(group: Group, title: String?): CameraQuery =

@@ -31,6 +31,46 @@ struct PageTitle: View {
     }
 }
 
+/// A page below another one. It begins with its title, which the bar has once that is out of sight.
+struct TitledPage<Content: View>: View {
+    let title: String
+    let content: Content
+    @State private var headHeight: CGFloat = 0
+    @State private var isHeadGone = false
+    @Environment(\.pageSide) private var side
+
+    init(_ title: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                Text(verbatim: title).narrow(.pageTitle).lineLimit(1).minimumScaleFactor(0.55).truncationMode(.middle)
+                    .accessibilityAddTraits(.isHeader)
+                    .padding(.horizontal, side)
+                    .onGeometryChange(for: CGFloat.self) {
+                        $0.size.height
+                    } action: {
+                        headHeight = $0
+                    }
+                content
+            }
+            .padding(.bottom, Spacing.large)
+        }
+        .onScrollGeometryChange(for: Bool.self) { space in
+            space.contentOffset.y + space.contentInsets.top > max(1, headHeight)
+        } action: {
+            isHeadGone = $1
+        }
+        .background(Palette.canvas)
+        .fullWidth()
+        .navigationTitle(isHeadGone ? title : "")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 private struct FirstPage<Buttons: View>: ViewModifier {
     let title: String
     let buttons: Buttons

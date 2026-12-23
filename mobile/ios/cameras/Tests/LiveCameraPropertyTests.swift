@@ -44,14 +44,19 @@ import Testing
             ]
         }
 
+    /// The newest connection breaks after its first picture, and the server opens no other one.
+    nonisolated static let loss: [Step] = [
+        .answersArrive, .report(0, .firstFrame), .answerOpening(.no), .report(0, .failed), .wait(milliseconds: 4000),
+    ]
+
     @Test func staysWithinTheLimitsAndClosesEverythingOnce() async {
         var reached: Set<String> = []
-        let step = Gen<Step?>.element(of: Self.steps).map { $0 ?? .resume }
+        let step = Gen<[Step]?>.element(of: Self.steps.map { [$0] } + [Self.loss, Self.loss]).map { $0 ?? [] }
         await propertyCheck(count: 60, input: step.array(of: 10...60), Gen.int(in: -10...10)) { steps, spread in
             let life = try LiveLife(random: { Double(spread) / 10 })
             let cameras = (0..<Self.cameras).map { life.camera("camera-\($0)") }
             var seen = 0..<0
-            for step in steps {
+            for step in steps.joined() {
                 if case .see(let cameras) = step { seen = cameras }
                 take(step, cameras, life)
                 // The user does not wait for the app, so some work is still under way.
@@ -70,7 +75,10 @@ import Testing
             #expect(life.media.connections.allSatisfy { $0.closes == 1 })
         }
         // The runs must reach the cases this test is about.
-        #expect(reached.isSuperset(of: ["Connecting", "Live", "Reconnecting", "Ended", "most", "late", "comes back"]))
+        #expect(
+            reached.isSuperset(of: [
+                "Connecting", "Live", "Reconnecting", "Ended", "Not opened", "most", "late", "comes back",
+            ]))
     }
 
     /// Whatever happened before, a camera that the user watches is opened when the server and the network work again.

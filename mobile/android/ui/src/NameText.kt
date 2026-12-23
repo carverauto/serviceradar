@@ -8,6 +8,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.IntrinsicMeasurable
+import androidx.compose.ui.layout.IntrinsicMeasureScope
+import androidx.compose.ui.layout.LayoutModifier
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.text
@@ -15,6 +21,7 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.ui.drawing.unbroken
 
@@ -39,14 +46,38 @@ fun NameText(
     val width = with(density) { style.fontSize.toDp() } * longest.length * LETTER
     // Hardly any name needs to be measured.
     if (width < NARROW) return shown(remember(text) { unbroken(text) { true } }, whole)
-    BoxWithConstraints(whole) {
-        val measurer = rememberTextMeasurer()
-        val room = constraints.maxWidth
-        val words = remember(text, room, style, density) {
-            unbroken(text) { measurer.measure(it, style, softWrap = false, maxLines = 1).size.width <= room }
-        }
-        shown(words, Modifier)
+    val measurer = rememberTextMeasurer()
+    val words = { room: Int ->
+        unbroken(text) { measurer.measure(it, style, softWrap = false, maxLines = 1).size.width <= room }
     }
+    val height = remember(text, style, maxLines, measurer) {
+        HeightByWidth { room ->
+            val width = Constraints(maxWidth = room)
+            measurer.measure(
+                words(room),
+                style,
+                TextOverflow.Ellipsis,
+                maxLines = maxLines,
+                constraints = width,
+            ).size.height
+        }
+    }
+    BoxWithConstraints(whole.then(height)) {
+        val room = constraints.maxWidth
+        shown(remember(text, room, style, density) { words(room) }, Modifier)
+    }
+}
+
+/** Answers for a box that knows its height only when it is drawn. The grid of a dashboard asks before. */
+private class HeightByWidth(private val height: (width: Int) -> Int) : LayoutModifier {
+    override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
+        val placed = measurable.measure(constraints)
+        return layout(placed.width, placed.height) { placed.place(0, 0) }
+    }
+
+    override fun IntrinsicMeasureScope.minIntrinsicHeight(measurable: IntrinsicMeasurable, width: Int) = height(width)
+
+    override fun IntrinsicMeasureScope.maxIntrinsicHeight(measurable: IntrinsicMeasurable, width: Int) = height(width)
 }
 
 /** The width of a letter as a part of its height, more than most have. */

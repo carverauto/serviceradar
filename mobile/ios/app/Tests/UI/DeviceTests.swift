@@ -39,6 +39,16 @@ final class DeviceTests: XCTestCase {
         phone.waitForRequest("the third page") { $0.body?.cursor == "40" }
     }
 
+    @MainActor func testShowsWhenADeviceDidNotAnswer() throws {
+        let phone = try Phone(self)
+        phone.signInFromStart()
+        phone.openTab("Devices")
+        phone.tap("All 45")
+        phone.scroll(to: phone.element("host01.example.com")).tap()
+        phone.scroll(to: phone.app.buttons["All times"]).tap()
+        phone.see(phone.labelled("Offline for 10 min"))
+    }
+
     @MainActor func testShowsADeviceAndTriesAFailedSectionAgain() throws {
         let phone = try Phone(self)
         // The other sections of the page must show nevertheless.
@@ -49,21 +59,18 @@ final class DeviceTests: XCTestCase {
         phone.scroll(to: phone.element("host01.example.com")).tap()
         phone.see(phone.labelled("Online for "))
         phone.see(phone.saying("CPU usage is high on host01.example.com"))
-        phone.scroll(to: phone.app.buttons["All times"]).tap()
-        phone.see(phone.labelled("Offline for 10 min"))
-        phone.tap("OK")
-
         phone.scroll(to: phone.app.buttons["Try again"])
         phone.see(textWith: "localhost:8443 cannot answer right now. Try again in a moment.")
         phone.screenshot("device-section-failed")
         phone.tap("Try again")
         phone.scroll(to: phone.app.buttons["All 12 ports"]).tap()
         phone.see(text: "eth01").tap()
-        phone.see(text: "Alias, Uplink to SITE02")
-        phone.scroll(to: phone.app.buttons["Time: Last 24 hours"]).tap()
-        phone.tap("Last hour")
-        phone.see(phone.app.buttons["Time: Last hour"])
-        phone.scroll(to: phone.labelled("Line chart from "))
+        phone.see(phone.labelled("Up, "))
+        phone.scroll(to: phone.app.buttons["Time: 24 hours"]).tap()
+        phone.tap("1 hour")
+        phone.see(phone.labelled("In, last 1 hour"))
+        phone.tap("Out")
+        phone.see(phone.labelled("Out, last 1 hour"))
         phone.goBack()
         phone.scroll(to: phone.element("eth12"))
         phone.goBack()

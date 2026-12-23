@@ -119,6 +119,34 @@ import Testing
         #expect(faulty.title == "2 of the first 200 ports are down, 1 has errors")
     }
 
+    /// Its page has only its row.
+    @Test(
+        arguments: [
+            (1, "ethernetCsmacd", "Up, 1 kbit/s", "Ethernet"), (2, "l2vlan", "No link", "VLAN"),
+            (7, "atmLane", "Unknown", "atmLane"),
+        ] as [(Int64, String, String, String)])
+    func aPortSaysItsStateItsSpeedAndItsType(state: Int64, type: String, words: String, name: String) {
+        let row = port(1, ["if_oper_status": .integer(state), "if_type_name": .string(type)])
+        let view = InterfaceView(row, isOffline: false, context)
+        #expect(view.state == words && view.fields.first { $0.label == "Type" }?.value == name)
+    }
+
+    /// Some counters exist only in a short form, and others only on servers.
+    @Test func trafficIsMeasuredByTheBestCounters() {
+        func count(_ name: String, _ minute: String, _ value: Double) -> SRQLRow {
+            ["series": .string(name), "value": .number(value), "timestamp": .string("2026-06-12T\(minute):00Z")]
+        }
+        let rows = [
+            count("ifHCInOctets", "11:45", 250_000), count("ifHCInOctets", "11:30", 125_000),
+            count("ifInOctets", "11:45", 9), count("network.bytes_sent", "11:45", 125_000), count("other", "11:45", 1),
+        ]
+        func words(_ direction: Traffic, _ rows: [SRQLRow]) -> [String?] {
+            direction.samples(rows).map { $0.value.map(Traffic.text) }
+        }
+        #expect(words(.received, rows) == ["1 Mbit/s", "2 Mbit/s"] && words(.sent, rows) == ["1 Mbit/s"])
+        #expect(words(.received, [rows[4]]).isEmpty)
+    }
+
     // MARK: Measures
 
     @Test func aMomentWithoutAMeasurementHasNone() {

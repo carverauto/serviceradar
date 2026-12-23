@@ -171,6 +171,8 @@ The words of the scenarios `device_*` and `devices_*`. Phone, texts and clock ar
   - On the page of a device: `open_ports` (the list of its ports), `choose_measure` (`measure`), `choose_range`
     (`range`: `1 hour`, `6 hours`, `24 hours`, `7 days`, `30 days`), `choose_moment` (`time`: the finger is there on the
     time axis). `alert_action` is for the alert of the answer bar.
+  - `open_port` (`port`: its name), on the page of a device or in the list of its ports. On the page of the port:
+    `choose_direction` (`direction`: `In`, `Out`), `choose_range`, `choose_moment`, `retry` (Try again) and `pull`.
 - `expect` on the tab Devices:
   - `sites`: `name` and `text` of each site, and `more_sites`, the line below them, or null.
   - `segments` with their numbers, and `segment`, the chosen one. Empty and null when there is nothing to choose.
@@ -187,6 +189,9 @@ The words of the scenarios `device_*` and `devices_*`. Phone, texts and clock ar
     `title`, `state`, `groups` and `more` of the list.
   - `measures`: the names to choose from. `measure`: the chosen one with `name`, `range`, `at` and `value`. The last two
     are null when there is no measurement at this moment.
+  - On the page of a port: `title`, `state`, `age` ("As of 11:42", or null) and `alias`. `traffic`: `direction`,
+    `range`, `value`, `moment` (the text of the time beside the value), `message` (the sentence in place of the value)
+    and `failure` (why the last answer failed), each null when it is not there. Null as a whole without traffic.
   - `sections`: the parts that have a place on the page, by the names `Last reply`, `Availability`, `Logs`, `Alerts`,
     `Ports`, `Measures` and `Cameras`, with `shown` or `failed`. The facts and the links to the lists always have one.
   - `parts`: the same names in the order of the page, with `Busiest ports`, `Related` (the links to the lists) and
@@ -284,6 +289,12 @@ What the scenarios fix:
   and has no groups.
 - **Ports of an offline device** are those of the last reading, "As of 11:42", in past words: "39 of 48 ports were up",
   "eth1 was down".
+- **Page of a port.** Its state in the word of the list, with the speed when it is up: "Up, 1 Gbit/s", "Down",
+  "No link". Below it its alias. Then "Traffic" with the choice "In" or "Out", which has its value, its moment, its
+  range and its failure like a measure of a device, and "Facts" with "Copy all". The page of a user who may not see
+  measurements has no traffic. A usual type has a plain word: "Ethernet" for `ethernetCsmacd`. The row of a port does
+  not have its errors, so the page of a port with errors says "Up". For a device that was offline when the page was
+  opened, the time of the last reading stands below the state: "As of 11:42".
 - **Measures.** Reply time, CPU, Memory and Disk (average), as far as the last 24 hours have a measurement. The page
   begins with the one that the alert of its answer bar is about, else with the first. The chosen
   moment is the last measurement at first, also after another range. A moment without one has "No measurement". A
@@ -318,8 +329,8 @@ for a held answer, or for the picture.
     status.
 - `expect`:
   - `title`, `message` and `actions` are also those of a camera. `parts` are the parts of its screen.
-  - `live`: `Connecting`, `Live`, `Reconnecting`, `Ended`, `Off` when the installation has no live view,
-    or null without the permission for it.
+  - `live`: `Connecting`, `Live`, `Reconnecting`, `Ended`, `Not opened`, `Off` when the installation has no live
+    view, or null without the permission for it. The screen has no word for `Not opened` and `Off`.
   - `stills`: of each tile in sight, or of the camera that is open, `captured_at`, or `message` when
     there is none. A tile that waits for its first answer is not listed. An open camera has none while
     its picture is shown. `age` is how old the picture is.
@@ -350,6 +361,9 @@ What the scenarios fix, beyond the contract of the server:
   also when the server asked for a pause, and the pauses start from 1 second again. Live view stays at `Reconnecting`.
 - A try to reconnect that fails is followed by the next one, also when the relay was not ready after 30 seconds. Only
   403, a 404 to the request that opens the relay, and the refusals with 409 or 422 below end it.
+- **Ended** is only for a live view that had a picture since it was opened, and stopped. Its word stands on the screen.
+  One that never had a picture is `Not opened`, also when it had a connection. The sentence below the picture says why.
+  Try again, and the return from the background, open it anew.
 - What an app repeats while it waits for the relay, for the viewer session or for more candidates comes after 0.5
   seconds, then after 1 second, and then every 2 seconds. Each of the three starts at 0.5 seconds.
 - After 429 or 503 the app waits for `Retry-After`, or for its own pause when that is longer. This counts for all it
@@ -386,7 +400,8 @@ What the scenarios fix, beyond the contract of the server:
 - **State.** A camera that is not online has the time of its `last_activity_at`: "Offline, last active 3 h 10 min ago",
   unless that was in the last 2 minutes. The server does not say since when it is offline. On a tile the second half has
   its own line, and a camera that is online has no word for it.
-- **No cameras.** "No cameras yet." There is no search and no filter then.
+- **No cameras.** "No cameras yet. Open host01.example.com on a computer. In the settings, give an agent the plugin for
+  your cameras or their recorder." There is no search and no filter then.
 - **Still.** The server keeps the last picture for 24 hours, also of a camera that is offline. Every still has its
   age: "3 h 10 min ago". The site of a camera is not known.
 - **Day.** The view asks for the day of the recordings as soon as a camera opens, because the day stands below the
@@ -418,9 +433,13 @@ Why there is no still, by the `reason` of the server:
 | 429 or 503, whatever its `reason` | No picture. The server is busy. |
 | any other, or another error | No picture. The camera did not give one. |
 
+On the page of a camera the same reason does not stand twice. While a sentence below the picture says why there is no
+live picture, the place of the missing still has only "No picture." when its reason is the same, and when it is "The
+camera did not give one." Another reason stays there.
+
 A thumbnail of a busy server has the sentence "The server is busy."
 
-Why live view has ended:
+Why a live view is `Ended` or `Not opened`:
 
 | Cause | Sentence |
 | --- | --- |

@@ -90,15 +90,20 @@ class CameraListScreen internal constructor(
         }
     }
 
-    /** What the list shows. [describe] tells the user why a request failed. */
+    /** What the list shows. [name] is that of the installation, and [describe] tells the user why a request failed. */
     fun view(
         state: PagedState<RowPage>,
         start: CameraStart?,
         isAsking: Boolean,
+        name: String,
         describe: (ApiException) -> String,
     ): CameraListView = when {
         start != null -> CameraListView.of(start, state, isAsking, describe)
-        else -> CameraListView.of(state, current.value.query, isAsking, faultsFirst = isHome, describe)
+
+        else -> {
+            val query = current.value.query
+            CameraListView.of(state, query, query.emptyText(name), isAsking, faultsFirst = isHome, describe)
+        }
     }
 
     /** The user sees the tiles of these [cameras], and no others. */

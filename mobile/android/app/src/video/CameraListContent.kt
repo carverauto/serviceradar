@@ -127,7 +127,9 @@ internal fun CameraTiles(
     val query by cameras.state.collectAsState()
     val stills by cameras.stills.collectAsState()
     val formats = rememberFormats()
-    val view = remember(state, start, isAsking, query) { cameras.view(state, start, isAsking, place.describe) }
+    val view = remember(state, start, isAsking, query) {
+        cameras.view(state, start, isAsking, place.installation, place.describe)
+    }
     val rows = view.rows
     val chosen = (opened as? CameraScreen)?.camera?.id
 

@@ -59,9 +59,10 @@ extension Screens {
         push(.ports(PortsScreen(device)), tab)
     }
 
-    public func openInterface(_ row: SRQLRow, of uid: String, in tab: AppTab) {
+    /// A port, as its row in the list of the device says.
+    public func openInterface(_ row: SRQLRow, of device: DeviceScreen, in tab: AppTab) {
         if case .interface? = paths[tab]?.last { return }
-        push(.interface(InterfaceScreen(uid, row: row, source: source)), tab)
+        push(.interface(InterfaceScreen(device.uid, row: row, isOffline: device.isOffline, source: source)), tab)
     }
 
     /// Opens a row of a list of cameras, or of the cameras of a device.

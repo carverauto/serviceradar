@@ -25,7 +25,7 @@ struct PortsSection: View {
         }
         ForEach(ports.groups.flatMap(\.ports)) { port in
             PortRow(port: port, showsNumber: false) {
-                place.screens.openInterface(port.row, of: screen.uid, in: place.tab)
+                place.screens.openInterface(port.row, of: screen, in: place.tab)
             }
         }
         problem
@@ -49,7 +49,7 @@ struct PortsSection: View {
             PortFaceView(ports.drawn.map { ($0.number, $0.mark) }, sentence: title)
         }
         ForEach(ports.faults) { port in
-            PortFaultRow(port: port) { place.screens.openInterface(port.row, of: screen.uid, in: place.tab) }
+            PortFaultRow(port: port) { place.screens.openInterface(port.row, of: screen, in: place.tab) }
         }
         problem
         Button {
@@ -115,7 +115,7 @@ struct BusiestPorts: View {
         SectionHeader("Busiest ports") { Text("now").foregroundStyle(Palette.muted) }
         ForEach(ports) { port in
             PortRow(port: port, showsNumber: false) {
-                place.screens.openInterface(port.row, of: screen.uid, in: place.tab)
+                place.screens.openInterface(port.row, of: screen, in: place.tab)
             }
         }
     }
@@ -132,8 +132,6 @@ struct PortsView: View {
     let screen: PortsScreen
     let place: Place
     @State private var chosen = Segment.all
-    @State private var headHeight: CGFloat = 0
-    @State private var isHeadGone = false
     @Environment(\.pageSide) private var side
     private var reading = Reading()
 
@@ -145,43 +143,22 @@ struct PortsView: View {
     var body: some View {
         let context = reading.context
         let section = screen.device.ports(context)
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                Text(screen.title(context)).narrow(.pageTitle).lineLimit(1).minimumScaleFactor(0.55)
-                    .truncationMode(.middle)
-                    .accessibilityAddTraits(.isHeader)
-                    .padding(.horizontal, side)
-                    .onGeometryChange(for: CGFloat.self) {
-                        $0.size.height
-                    } action: {
-                        headHeight = $0
-                    }
-                switch section {
-                case .shown(let ports): list(ports, context)
-                case .failed(let error):
-                    VStack(alignment: .leading, spacing: Spacing.small) {
-                        Problem(text: error.message(for: place.name)) { screen.device.retry() }
-                    }
-                    .padding(side)
-                case .none: ProgressView().accessibilityLabel("Loading").frame(maxWidth: .infinity).padding(.top, 60)
+        TitledPage(screen.title(context)) {
+            switch section {
+            case .shown(let ports): list(ports, context)
+            case .failed(let error):
+                VStack(alignment: .leading, spacing: Spacing.small) {
+                    Problem(text: error.message(for: place.name)) { screen.device.retry() }
                 }
+                .padding(side)
+            case .none: ProgressView().accessibilityLabel("Loading").frame(maxWidth: .infinity).padding(.top, 60)
             }
-            .padding(.bottom, Spacing.large)
         }
-        .onScrollGeometryChange(for: Bool.self) { space in
-            space.contentOffset.y + space.contentInsets.top > max(1, headHeight)
-        } action: {
-            isHeadGone = $1
-        }
-        .background(Palette.canvas)
-        .fullWidth()
         .refreshable {
             await screen.device.refresh()
             if !screen.rest.text.isEmpty { await screen.rest.refresh() }
         }
         .whileVisible { await screen.keepFresh(place.access) }
-        .navigationTitle(isHeadGone ? screen.title(context) : "")
-        .navigationBarTitleDisplayMode(.inline)
     }
 
     @ViewBuilder private func list(_ ports: DevicePorts, _ context: RowContext) -> some View {
@@ -210,7 +187,7 @@ struct PortsView: View {
                 SectionHeader(group.title)
                 ForEach(group.ports) { port in
                     PortRow(port: port, showsNumber: true) {
-                        place.screens.openInterface(port.row, of: screen.device.uid, in: place.tab)
+                        place.screens.openInterface(port.row, of: screen.device, in: place.tab)
                     }
                 }
             }
@@ -242,7 +219,7 @@ struct PortsView: View {
         .task { screen.openRest() }
         ForEach(contents.rows) { row in
             OpenRow(row: row.row) {
-                place.screens.openInterface(row.source, of: screen.device.uid, in: place.tab)
+                place.screens.openInterface(row.source, of: screen.device, in: place.tab)
             }
             .buttonStyle(.plain)
             .padding(.vertical, 10)

@@ -164,8 +164,15 @@ import XCTest
 
     func goBack() { see(app.navigationBars.buttons.firstMatch).tap() }
 
+    /// On a tablet an alert stands beside the list, and there is no way back.
+    func backToList() { if !isTablet { goBack() } }
+
     func leaveApp() {
-        XCUIDevice.shared.press(.home)
+        // A simulator that is slow can lose the button.
+        for _ in 0..<3 where app.state == .runningForeground {
+            XCUIDevice.shared.press(.home)
+            _ = app.wait(for: .runningBackground, timeout: Self.patience / 4)
+        }
         waitUntil("the app has left the screen") { app.state != .runningForeground }
     }
 
@@ -233,12 +240,17 @@ import XCTest
             .matching(NSPredicate(format: "elementType IN %@", kinds.map(\.rawValue))).firstMatch
     }
 
+    private var isTablet: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+
+    /// Where the finger touches a list. On a tablet that is at the left, beside what is open.
+    private var listX: CGFloat { isTablet ? 0.25 : 0.5 }
+
     /// Moves down until the element is on the screen.
     @discardableResult
-    func scroll(to element: XCUIElement) -> XCUIElement {
+    func scroll(to element: XCUIElement, inList: Bool = false) -> XCUIElement {
         for _ in 0..<40 {
             if element.exists, element.isHittable, !isBelowRedBar(element) { return element }
-            swipe(from: 0.7, to: 0.4)
+            swipe(from: 0.7, to: 0.4, x: inList ? listX : 0.5)
         }
         XCTFail("not found by scrolling: \(element)")
         return element
@@ -253,15 +265,17 @@ import XCTest
     /// The bar lies over the page. A tap in the middle of something below it would open its alert.
     private func isBelowRedBar(_ element: XCUIElement) -> Bool {
         let bar = app.buttons["Red bar"]
-        return bar.exists && element.frame.midY > bar.frame.minY - 8
+        guard bar.exists else { return false }
+        let (frame, bars) = (element.frame, bar.frame)
+        return frame.midY > bars.minY - 8 && frame.maxX > bars.minX && frame.minX < bars.maxX
     }
 
     /// Without the speed at the end that would carry the list on.
-    func swipe(from start: CGFloat, to end: CGFloat) {
+    func swipe(from start: CGFloat, to end: CGFloat, x: CGFloat = 0.5) {
         let window = app.windows.firstMatch
-        let finger = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: start))
+        let finger = window.coordinate(withNormalizedOffset: CGVector(dx: x, dy: start))
         finger.press(
-            forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: end)),
+            forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: x, dy: end)),
             withVelocity: .default, thenHoldForDuration: 0.2)
     }
 
@@ -269,7 +283,7 @@ import XCTest
     func pull(until element: XCUIElement) {
         waitUntil("\(element) after a refresh") {
             if element.exists { return true }
-            swipe(from: 0.45, to: 0.85)
+            swipe(from: 0.45, to: 0.85, x: listX)
             return element.waitForExistence(timeout: 3)
         }
     }

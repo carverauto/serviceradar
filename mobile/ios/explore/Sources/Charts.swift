@@ -36,24 +36,6 @@ public enum UsageChart: CaseIterable, Sendable {
     }
 }
 
-/// What goes through an interface. Its counters have other names on other devices.
-public enum TrafficChart {
-    /// What comes in, and what goes out. The first name with rows counts.
-    private static let received = ["ifHCInOctets", "ifInOctets", "network.bytes_recv"]
-    private static let sent = ["ifHCOutOctets", "ifOutOctets", "network.bytes_sent"]
-    static let names = zip(received, sent).flatMap { [$0, $1] }
-
-    public static func chart(_ rows: [SRQLRow], _ formats: Formats) -> LineChart? {
-        let rowsByName = Dictionary(grouping: rows) { $0.text("series") ?? "" }
-        let lines = [("In", received), ("Out", sent)].map { name, counters in
-            let rows = counters.lazy.compactMap { rowsByName[$0] }.first ?? []
-            // From bytes to millions of bits.
-            return (name: name, points: points(rows) { $0 * 8 / 1e6 })
-        }
-        return LineChart(lines: lines, unit: "Mbit/s", formats)
-    }
-}
-
 extension LineChart {
     /// The answer to a query with `bucket:`, with a line for each series. Nil when there is nothing to draw.
     init?(buckets rows: [SRQLRow], _ formats: Formats) {

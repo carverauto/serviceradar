@@ -112,8 +112,11 @@ public struct DevicePorts: Equatable, Sendable {
         }
         hasLoad = !received.isEmpty || !sent.isEmpty
         let last = isOffline ? rows.compactMap { $0.time("timestamp") }.max() : nil
-        age = last.map { "As of \(context.moment($0))" }
+        age = last.map { Self.age($0, context) }
     }
+
+    /// Of what was read before the device went offline.
+    static func age(_ at: Date, _ context: RowContext) -> String { "As of \(context.moment(at))" }
 
     /// The last value of each port.
     private static func newest(_ rows: [SRQLRow]) -> [String: Double] {

@@ -4,7 +4,7 @@ import ServiceRadarCore
 import ServiceRadarDashboards
 import ServiceRadarExplore
 
-/// The tab Devices, the page of a device and the list of its ports, in the words of the scenarios.
+/// The tab Devices and the page of a device, in the words of the scenarios.
 extension ScenarioScreens {
     /// Returns whether it was a word about them.
     func performOnDevices(_ action: String, _ parameters: [String: JSONValue]) throws -> Bool {
@@ -16,17 +16,18 @@ extension ScenarioScreens {
         case "choose_site":
             guard case .devices(let screen)? = shown else { throw ScenarioError("Devices is not open") }
             screen.choose(site: parameters["site"] == .null ? nil : try text(parameters["site"]))
-        case "open_ports": screens.openPorts(of: try device(), in: tab)
         case "choose_measure":
             let word = try text(parameters["measure"])
             try device().choose(try found(try device().measures.first { $0.title == word }, word))
         case "choose_range":
             let word = try text(parameters["range"])
-            try device().choose(try found(TimeRange.allCases.first { $0.words == word }, word))
+            let range = try found(TimeRange.allCases.first { $0.words == word }, word)
+            if let port { port.choose(range) } else { try device().choose(range) }
         case "choose_moment":
             let word = try text(parameters["time"])
-            try device().choose(moment: try found(Date(serverText: word), word))
-        default: return false
+            let moment = try found(Date(serverText: word), word)
+            if let port { port.choose(moment: moment) } else { try device().choose(moment: moment) }
+        default: return try performOnPorts(action, parameters)
         }
         return true
     }
@@ -47,6 +48,7 @@ extension ScenarioScreens {
         case .devices(let screen): try listValue(of: key, screen)
         case .device(let screen): try pageValue(of: key, screen)
         case .ports(let screen): try portsValue(of: key, screen)
+        case .interface(let screen): portValue(of: key, screen)
         default: nil
         }
     }
@@ -112,37 +114,14 @@ extension ScenarioScreens {
         case "measure":
             return screen.measureView(context).map { view in
                 object([
-                    "name": view.measure.title, "range": view.range.words,
+                    "name": view.title, "range": view.range.words,
                     "at": view.sample?.at.formatted(.iso8601),
-                    "value": view.sample?.value.map(view.measure.text),
+                    "value": view.sample?.value.map(view.text),
                 ])
             } ?? .null
         case "sections":
             return .object(
                 Dictionary(uniqueKeysWithValues: page.sections.map { ($0.title, .string($0.word)) }))
-        default: return nil
-        }
-    }
-
-    private func portsValue(of key: String, _ screen: PortsScreen) throws -> JSONValue? {
-        let ports = screen.device.ports(context).value
-        switch key {
-        case "title": return .string(screen.title(context))
-        case "state": return word(ports?.state)
-        case "more": return .bool(ports?.isCut == true)
-        case "groups":
-            return .array(
-                (ports?.groups ?? []).map { group in
-                    .object([
-                        "title": .string(group.title),
-                        "rows": .array(
-                            group.ports.map { port in
-                                object([
-                                    "name": port.name, "detail": port.alias, "value": port.value, "below": port.below,
-                                ])
-                            }),
-                    ])
-                })
         default: return nil
         }
     }
@@ -160,7 +139,7 @@ extension ScenarioScreens {
         ])
     }
 
-    private func device() throws -> DeviceScreen {
+    func device() throws -> DeviceScreen {
         guard case .device(let screen)? = shown else { throw ScenarioError("no device is shown") }
         return screen
     }

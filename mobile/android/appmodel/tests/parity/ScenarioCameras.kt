@@ -138,7 +138,7 @@ class ScenarioCameras(
         day.date.atTime(LocalTime.parse(text)).atZone(day.zone).toInstant()
 
     fun view(screen: CameraListScreen): CameraListView =
-        screen.view(screen.rows.state.value, screen.start.value, screen.isAsking.value) { it.message(name()) }
+        screen.view(screen.rows.state.value, screen.start.value, screen.isAsking.value, name()) { it.message(name()) }
 
     private fun rows(screen: CameraListScreen): RowsView = view(screen).rows
 
@@ -204,7 +204,7 @@ class ScenarioCameras(
             )
 
             "stills" -> {
-                val still = screen.stills.value[screen.camera.id].takeIf { live != LiveState.Live }
+                val still = screen.stills.value[screen.camera.id].takeIf { live != LiveState.Live }?.above(live?.text)
                 stills(mapOf(screen.title to still))
             }
 

@@ -102,8 +102,8 @@ internal fun LiveLine(live: LiveCamera, screen: CameraScreen, now: Instant) = Co
 
 @Composable
 private fun StateWord(state: LiveState, modifier: Modifier) {
-    // The sentence below says why there is no live picture. It may never have begun.
-    if (state == LiveState.Off || state is LiveState.Ended) return
+    // The sentence below says why there never was a live picture.
+    if (state == LiveState.Off || state is LiveState.NotOpened) return
     val palette = LocalPalette.current
     Row(modifier, Arrangement.spacedBy(Spacing.small), Alignment.CenterVertically) {
         val sign = Modifier.size(18.dp)
@@ -115,6 +115,9 @@ private fun StateWord(state: LiveState, modifier: Modifier) {
                     drawCircle(red, size.minDimension * 0.44f, style = Stroke(1.6.dp.toPx()))
                 }
             }
+
+            is LiveState.Ended ->
+                Icon(painterResource(R.drawable.ic_camera_off), contentDescription = null, sign, palette.ink)
 
             else -> CircularProgressIndicator(sign.clearAndSetSemantics {}, strokeWidth = 2.dp)
         }

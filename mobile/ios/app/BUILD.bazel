@@ -149,7 +149,7 @@ TABLET_TESTS = ["TabletTests"]
         (
             "phone_ui_tests",
             ":phone_simulator",
-            ",".join(["-" + tests for tests in EXPLORE_TESTS + TABLET_TESTS + LOOKS_TESTS]),
+            ",".join(["-" + tests for tests in EXPLORE_TESTS + TABLET_TESTS + LOOKS_TESTS if "/" not in tests]),
         ),
         ("explore_ui_tests", ":phone_simulator", ",".join(EXPLORE_TESTS)),
         ("looks_ui_tests", ":phone_simulator", "LooksTests/testLight,LooksTests/testLargestText"),

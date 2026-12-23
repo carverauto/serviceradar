@@ -1,5 +1,5 @@
 {
-  "about": "An installation without cameras says so once.",
+  "about": "An installation without cameras says so once, and how to add the first ones.",
   "after": "cameras_list.json",
   "steps": [
     {
@@ -13,6 +13,9 @@
       }
     },
     {"do": "pull"},
-    {"expect": {"rows": [], "sentence": null, "rows_failure": null, "message": "No cameras yet."}}
+    {"expect": {
+      "rows": [], "sentence": null, "rows_failure": null,
+      "message": "No cameras yet. Open host01.example.com on a computer. In the settings, give an agent the plugin for your cameras or their recorder."
+    }}
   ]
 }

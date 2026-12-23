@@ -160,7 +160,7 @@ public final class DeviceScreen: ScreenModel {
     var state: DeviceState? { identity.value.flatMap(DeviceState.init) }
     /// Where the device is.
     public var site: String? { state?.site }
-    private var isOffline: Bool { state?.isOffline == true }
+    var isOffline: Bool { state?.isOffline == true }
 
     /// Half an hour after the failure nothing new comes.
     private func isOldOutage(_ part: Rows) -> Bool {

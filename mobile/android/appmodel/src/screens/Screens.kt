@@ -99,8 +99,11 @@ class Screens internal constructor(
         if (path(tab).last() == device) push(tab, PortsScreen(device, services, scope.child()))
     }
 
-    fun openInterface(tab: Tab, uid: String, row: SrqlRow) {
-        if (path(tab).last() !is InterfaceScreen) push(tab, InterfaceScreen(uid, row, services, scope.child()))
+    /** A port of the [device], as its [row] in the list says. */
+    fun openInterface(tab: Tab, device: DeviceScreen, row: SrqlRow) {
+        if (path(tab).last() is InterfaceScreen) return
+        val isOffline = device.page.value.isOffline
+        push(tab, InterfaceScreen(device.uid, row, isOffline, devices.hasMetrics, services, scope.child()))
     }
 
     fun openAlert(tab: Tab, id: String, title: String) {

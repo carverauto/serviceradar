@@ -202,6 +202,7 @@ class LooksTest {
         phone.scrollAndTap("Previous day")
         phone.scrollTo("Timeline")
         phone.setProgress("Timeline", 0.5f)
+        phone.tap("Play")
         phone.see("Pause")
         phone.screenshot("recordings")
         phone.backToList()

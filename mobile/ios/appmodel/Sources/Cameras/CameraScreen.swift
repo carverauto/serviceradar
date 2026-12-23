@@ -60,7 +60,9 @@ public final class CameraScreen: ScreenModel {
     }
 
     /// Stands in for the live picture until that is here. Nil while there is one, and until the first answer.
-    public var still: CameraStill? { live?.state == .live ? nil : source.stills.still(of: id) }
+    public var still: CameraStill? {
+        live?.state == .live ? nil : source.stills.still(of: id)?.above(live?.state.message)
+    }
 
     /// Goes to another part. What the user no longer sees ends.
     public func show(_ part: CameraPart) {

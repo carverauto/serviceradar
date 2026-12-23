@@ -18,6 +18,7 @@ swift_test(
         "ScenarioDevices.swift",
         "ScenarioMedia.swift",
         "ScenarioPhone.swift",
+        "ScenarioPorts.swift",
         "ScenarioScreens.swift",
         "ScenarioServer.swift",
         "ScenarioState.swift",

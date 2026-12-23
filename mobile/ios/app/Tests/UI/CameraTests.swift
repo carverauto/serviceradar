@@ -14,15 +14,20 @@ final class CameraTests: XCTestCase {
         phone.screenshot("cameras-failed")
         phone.tap("Try again")
         phone.see(text: "6 of 24 cameras are not online")
-        phone.waitUntil("the still of the entrance") { phone.element(entrance).label.contains("Picture ") }
+        phone.waitUntil("the still of the entrance") {
+            let tile = phone.element(entrance)
+            return tile.exists && tile.label.contains("Picture ")
+        }
 
         phone.tap("Search")
+        // Return closes the keyboard, which would stay over the list.
+        phone.write("\n", in: phone.searchField)
         phone.tap("Availability")
         phone.tap("Not online")
         phone.seeNoLonger(phone.element(entrance))
         let offline = phone.see(text: "SITE01 gate 12")
         phone.waitUntil("why there is no still") {
-            offline.label.contains("No picture. The agent of this camera is offline.")
+            offline.exists && offline.label.contains("No picture. The agent of this camera is offline.")
         }
         phone.tap("Availability: Not online")
         phone.tap("Any")
@@ -38,7 +43,6 @@ final class CameraTests: XCTestCase {
         phone.tap("Any")
         phone.see(text: entrance)
 
-        // Return closes the keyboard, which would stay over the list.
         phone.write("gate\n", in: phone.searchField)
         phone.seeNoLonger(phone.element(entrance))
         phone.scroll(to: phone.element("SITE01 gate 24"))
@@ -84,6 +88,8 @@ final class CameraTests: XCTestCase {
         try StubServer.add(.init(path: StubServer.live, status: 503, times: 1))
         phone.scroll(to: phone.element(entrance)).tap()
         phone.see(text: "The camera could not be opened.")
+        // The sentence says it all.
+        for word in ["Not opened", "Ended"] { XCTAssertFalse(phone.element(word).exists, word) }
         phone.screenshot("camera-refused")
         phone.tap("Try again")
         phone.waitForLiveSession(1)

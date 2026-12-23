@@ -1,0 +1,225 @@
+{
+  "about": "The page of a port has its state in the word of the list, and what goes through it with the time of each value. A time without a measurement and an answer that fails have a sentence. The port of a device that is offline says how old it is.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query": {
+          "json": {"results": [], "schema": {"columns": ["timestamp", "series", "value"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000351\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000351", "name": "host351", "hostname": "host351.example.com", "ip": "192.0.2.101", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {"columns": ["uid", "name", "hostname", "ip", "device_type", "availability_state", "availability_changed_at", "is_active", "tags"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000351\" latest:true sort:if_index:asc limit:200": {
+          "json": {
+            "results": [
+              {"interface_uid": "ifindex:1", "device_id": "sr:00000000-0000-4000-8000-000000000351", "if_index": 1, "if_name": "eth1", "if_alias": "Uplink", "interface_kind": "physical", "if_admin_status": 1, "if_oper_status": 1, "speed_bps": 1000000000, "timestamp": "2026-06-12T11:58:00Z"},
+              {"interface_uid": "ifindex:2", "device_id": "sr:00000000-0000-4000-8000-000000000351", "if_index": 2, "if_name": "eth2", "if_alias": null, "interface_kind": "physical", "if_admin_status": 1, "if_oper_status": 2, "speed_bps": 1000000000, "timestamp": "2026-06-12T11:58:00Z"},
+              {"interface_uid": "ifindex:3", "device_id": "sr:00000000-0000-4000-8000-000000000351", "if_index": 3, "if_name": "eth3", "if_alias": "ap-03", "interface_kind": "physical", "if_admin_status": 2, "if_oper_status": 1, "speed_bps": 1000000000, "timestamp": "2026-06-12T11:58:00Z"},
+              {"interface_uid": "ifindex:4", "device_id": "sr:00000000-0000-4000-8000-000000000351", "if_index": 4, "if_name": "eth4", "if_alias": "Link to wan-1", "interface_kind": "physical", "if_admin_status": 1, "if_oper_status": 2, "speed_bps": 1000000000, "timestamp": "2026-06-12T11:58:00Z"},
+              {"interface_uid": "ifindex:5", "device_id": "sr:00000000-0000-4000-8000-000000000351", "if_index": 5, "if_name": "eth5", "if_alias": null, "interface_kind": "physical", "if_admin_status": 1, "if_oper_status": 1, "speed_bps": 1000000000, "timestamp": "2026-06-12T11:58:00Z"},
+              {"interface_uid": "ifindex:6", "device_id": "sr:00000000-0000-4000-8000-000000000351", "if_index": 6, "if_name": "eth6", "if_alias": null, "interface_kind": "physical", "if_admin_status": 1, "if_oper_status": null, "speed_bps": 1000000000, "timestamp": "2026-06-12T11:58:00Z"}
+            ],
+            "schema": {"columns": ["interface_uid", "device_id", "if_index", "if_name", "if_alias", "interface_kind", "if_admin_status", "if_oper_status", "speed_bps", "timestamp"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-000000000351\" metric_name:(\"ifInErrors\",\"ifOutErrors\") time:last_1h bucket:1h agg:rate series:if_index sort:timestamp:desc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:00:00Z", "series": "5", "value": 0.25}
+            ],
+            "schema": {"columns": ["timestamp", "series", "value"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-000000000351\" if_index:1 metric_name:(\"ifHCInOctets\",\"ifHCOutOctets\",\"ifInOctets\",\"ifOutOctets\",\"network.bytes_recv\",\"network.bytes_sent\") time:last_24h bucket:15m agg:rate series:metric_name sort:timestamp:desc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:45:00Z", "series": "ifHCInOctets", "value": 0},
+              {"timestamp": "2026-06-12T11:45:00Z", "series": "ifHCOutOctets", "value": 2500000},
+              {"timestamp": "2026-06-12T11:30:00Z", "series": "ifHCInOctets", "value": 125000},
+              {"timestamp": "2026-06-12T11:30:00Z", "series": "ifHCOutOctets", "value": 1250000},
+              {"timestamp": "2026-06-12T11:15:00Z", "series": "ifHCInOctets", "value": 250000},
+              {"timestamp": "2026-06-12T11:00:00Z", "series": "ifHCInOctets", "value": 375000},
+              {"timestamp": "2026-06-11T14:00:00Z", "series": "ifHCInOctets", "value": 500000}
+            ],
+            "schema": {"columns": ["timestamp", "series", "value"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-000000000351\" if_index:1 metric_name:(\"ifHCInOctets\",\"ifHCOutOctets\",\"ifInOctets\",\"ifOutOctets\",\"network.bytes_recv\",\"network.bytes_sent\") time:last_7d bucket:1h agg:rate series:metric_name sort:timestamp:desc": {"status": 503, "json": {"error": "unavailable"}},
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000352\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000352", "name": "host352", "hostname": "host352.example.com", "ip": "192.0.2.102", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {"columns": ["uid", "name", "hostname", "ip", "device_type", "availability_state", "availability_changed_at", "is_active", "tags"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000352\" latest:true sort:if_index:asc limit:200": {
+          "json": {
+            "results": [
+              {"interface_uid": "ifindex:1", "device_id": "sr:00000000-0000-4000-8000-000000000352", "if_index": 1, "if_name": "eth1", "if_alias": "Uplink", "interface_kind": "physical", "if_admin_status": 1, "if_oper_status": 1, "speed_bps": 1000000000, "timestamp": "2026-06-12T11:42:00Z"}
+            ],
+            "schema": {"columns": ["interface_uid", "device_id", "if_index", "if_name", "if_alias", "interface_kind", "if_admin_status", "if_oper_status", "speed_bps", "timestamp"]},
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000351", "title": "host351"},
+    {"do": "open_ports"},
+    {"do": "open_port", "port": "eth1"},
+    {
+      "expect": {
+        "title": "eth1",
+        "state": "Up, 1 Gbit/s",
+        "age": null,
+        "alias": "Uplink",
+        "traffic": {"direction": "In", "range": "24 hours", "value": "0 bit/s", "moment": "11:45", "message": null, "failure": null}
+      }
+    },
+    {"do": "choose_direction", "direction": "Out"},
+    {
+      "expect": {
+        "traffic": {"direction": "Out", "range": "24 hours", "value": "20 Mbit/s", "moment": "11:45", "message": null, "failure": null}
+      }
+    },
+    {"do": "choose_direction", "direction": "In"},
+    {"do": "choose_moment", "time": "2026-06-11T14:00:00Z"},
+    {
+      "expect": {
+        "traffic": {"direction": "In", "range": "24 hours", "value": "4 Mbit/s", "moment": "11 Jun, 14:00", "message": null, "failure": null}
+      }
+    },
+    {"do": "choose_moment", "time": "2026-06-12T05:30:00Z"},
+    {
+      "expect": {
+        "traffic": {"direction": "In", "range": "24 hours", "value": null, "moment": "05:30", "message": "No measurement", "failure": null},
+        "sent": []
+      }
+    },
+    {"do": "choose_range", "range": "1 hour"},
+    {
+      "expect": {
+        "traffic": {"direction": "In", "range": "1 hour", "value": null, "moment": null, "message": "No measurements in this time.", "failure": null},
+        "sent": [
+          {"request": "POST /api/query", "text": "in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-000000000351\" if_index:1 metric_name:(\"ifHCInOctets\",\"ifHCOutOctets\",\"ifInOctets\",\"ifOutOctets\",\"network.bytes_recv\",\"network.bytes_sent\") time:last_1h bucket:1m agg:rate series:metric_name sort:timestamp:desc"}
+        ]
+      }
+    },
+    {"do": "choose_range", "range": "7 days"},
+    {
+      "expect": {
+        "traffic": {"direction": "In", "range": "7 days", "value": null, "moment": null, "message": null, "failure": "host01.example.com cannot answer right now. Try again in a moment."},
+        "sent": [
+          {"request": "POST /api/query", "text": "in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-000000000351\" if_index:1 metric_name:(\"ifHCInOctets\",\"ifHCOutOctets\",\"ifInOctets\",\"ifOutOctets\",\"network.bytes_recv\",\"network.bytes_sent\") time:last_7d bucket:1h agg:rate series:metric_name sort:timestamp:desc"}
+        ]
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-000000000351\" if_index:1 metric_name:(\"ifHCInOctets\",\"ifHCOutOctets\",\"ifInOctets\",\"ifOutOctets\",\"network.bytes_recv\",\"network.bytes_sent\") time:last_7d bucket:1h agg:rate series:metric_name sort:timestamp:desc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-09T09:00:00Z", "series": "ifHCInOctets", "value": 125000},
+              {"timestamp": "2026-06-09T08:00:00Z", "series": "ifHCInOctets", "value": 250000}
+            ],
+            "schema": {"columns": ["timestamp", "series", "value"]},
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "retry"},
+    {
+      "expect": {
+        "traffic": {"direction": "In", "range": "7 days", "value": "1 Mbit/s", "moment": "9 Jun, 09:00", "message": null, "failure": null},
+        "sent": [
+          {"request": "POST /api/query", "text": "in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-000000000351\" if_index:1 metric_name:(\"ifHCInOctets\",\"ifHCOutOctets\",\"ifInOctets\",\"ifOutOctets\",\"network.bytes_recv\",\"network.bytes_sent\") time:last_7d bucket:1h agg:rate series:metric_name sort:timestamp:desc"}
+        ]
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-000000000351\" if_index:1 metric_name:(\"ifHCInOctets\",\"ifHCOutOctets\",\"ifInOctets\",\"ifOutOctets\",\"network.bytes_recv\",\"network.bytes_sent\") time:last_7d bucket:1h agg:rate series:metric_name sort:timestamp:desc": {"status": 503, "json": {"error": "unavailable"}}
+      }
+    },
+    {"do": "pull"},
+    {
+      "expect": {
+        "traffic": {"direction": "In", "range": "7 days", "value": "1 Mbit/s", "moment": "9 Jun, 09:00", "message": null, "failure": "host01.example.com cannot answer right now. Try again in a moment."}
+      }
+    },
+    {"do": "go_back"},
+    {"do": "open_port", "port": "eth2"},
+    {
+      "expect": {
+        "title": "eth2",
+        "state": "No link",
+        "age": null,
+        "alias": null,
+        "traffic": {"direction": "In", "range": "24 hours", "value": null, "moment": null, "message": "No measurements in this time.", "failure": null}
+      }
+    },
+    {"do": "go_back"},
+    {"do": "open_port", "port": "eth3"},
+    {
+      "expect": {
+        "title": "eth3",
+        "state": "Switched off",
+        "age": null,
+        "alias": "ap-03"
+      }
+    },
+    {"do": "go_back"},
+    {"do": "open_port", "port": "eth4"},
+    {
+      "expect": {
+        "title": "eth4",
+        "state": "Down",
+        "age": null,
+        "alias": "Link to wan-1"
+      }
+    },
+    {"do": "go_back"},
+    {"do": "open_port", "port": "eth5"},
+    {
+      "expect": {
+        "title": "eth5",
+        "state": "Up, 1 Gbit/s",
+        "age": null,
+        "alias": null
+      }
+    },
+    {"do": "go_back"},
+    {"do": "open_port", "port": "eth6"},
+    {
+      "expect": {
+        "title": "eth6",
+        "state": "Unknown",
+        "age": null,
+        "alias": null
+      }
+    },
+    {"do": "go_back"},
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000352", "title": "host352"},
+    {"do": "open_port", "port": "eth1"},
+    {
+      "expect": {
+        "title": "eth1",
+        "state": "Up, 1 Gbit/s",
+        "age": "As of 11:42",
+        "alias": "Uplink"
+      }
+    }
+  ]
+}

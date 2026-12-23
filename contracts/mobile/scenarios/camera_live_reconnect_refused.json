@@ -1,5 +1,5 @@
 {
-  "about": "An answer that another try cannot change ends live view, also while the app reconnects.",
+  "about": "An answer that another try cannot change ends live view, also while the app reconnects. One that had no picture since it was opened was never open.",
   "after": "camera_live.json",
   "steps": [
     {
@@ -315,6 +315,99 @@
       "expect": {
         "live": "Ended",
         "sent": []
+      }
+    },
+    {
+      "do": "retry"
+    },
+    {
+      "expect": {
+        "live": "Not opened",
+        "message": "The agent of this camera is offline.",
+        "actions": [
+          "Try again"
+        ],
+        "sent": [
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "POST /api/camera-relay-sessions": {
+          "file": "camera_relay_ready.json",
+          "status": 201
+        }
+      }
+    },
+    {
+      "do": "retry"
+    },
+    {
+      "expect": {
+        "live": "Connecting"
+      }
+    },
+    {
+      "answers": {
+        "POST /api/camera-relay-sessions": {
+          "status": 403,
+          "json": {
+            "error": "forbidden"
+          }
+        }
+      }
+    },
+    {
+      "do": "connection_fails"
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "sent": [
+          {
+            "request": "DELETE /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2"
+          },
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/close",
+            "json": {}
+          }
+        ]
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 1.5
+    },
+    {
+      "expect": {
+        "live": "Not opened",
+        "message": "The camera could not be opened.",
+        "actions": [
+          "Try again"
+        ],
+        "sent": [
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          }
+        ]
       }
     }
   ]

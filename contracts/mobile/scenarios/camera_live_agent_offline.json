@@ -1,0 +1,147 @@
+{
+  "about": "The page of a camera says once why there is no picture: below the place of the picture.",
+  "after": "cameras_list.json",
+  "steps": [
+    {
+      "answers": {
+        "GET /api/cameras/00000000-0000-4000-8000-0000000000c2/snapshot": {
+          "status": 404,
+          "headers": {
+            "Retry-After": "60"
+          },
+          "json": {
+            "error": "snapshot_not_available",
+            "reason": "agent_offline",
+            "availability_status": "unavailable"
+          }
+        },
+        "POST /api/camera-relay-sessions": {
+          "status": 409,
+          "json": {
+            "error": "agent_offline",
+            "message": "assigned agent is offline"
+          },
+          "hold": true
+        }
+      }
+    },
+    {
+      "do": "open_row",
+      "index": 1
+    },
+    {
+      "expect": {
+        "live": "Connecting",
+        "message": null,
+        "stills": {
+          "Example Corp": {
+            "message": "No picture. The agent of this camera is offline."
+          }
+        },
+        "sent": [
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c2",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          },
+          {
+            "request": "GET /api/cameras/00000000-0000-4000-8000-0000000000c2/snapshot"
+          }
+        ]
+      }
+    },
+    {
+      "do": "answer",
+      "request": "POST /api/camera-relay-sessions"
+    },
+    {
+      "expect": {
+        "live": "Not opened",
+        "message": "The agent of this camera is offline.",
+        "actions": [
+          "Try again"
+        ],
+        "stills": {
+          "Example Corp": {
+            "message": "No picture."
+          }
+        }
+      }
+    },
+    {
+      "answers": {
+        "POST /api/camera-relay-sessions": {
+          "status": 403,
+          "json": {
+            "error": "forbidden"
+          }
+        }
+      }
+    },
+    {
+      "do": "retry"
+    },
+    {
+      "expect": {
+        "message": "The camera could not be opened.",
+        "stills": {
+          "Example Corp": {
+            "message": "No picture. The agent of this camera is offline."
+          }
+        }
+      }
+    },
+    {
+      "answers": {
+        "GET /api/cameras/00000000-0000-4000-8000-0000000000c2/snapshot": {
+          "status": 404,
+          "headers": {
+            "Retry-After": "60"
+          },
+          "json": {
+            "error": "snapshot_not_available",
+            "reason": "capture_failed",
+            "availability_status": "unavailable"
+          }
+        }
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 61
+    },
+    {
+      "expect": {
+        "message": "The camera could not be opened.",
+        "stills": {
+          "Example Corp": {
+            "message": "No picture."
+          }
+        }
+      }
+    },
+    {
+      "do": "go_back"
+    },
+    {
+      "do": "see_tiles",
+      "indexes": [
+        1
+      ]
+    },
+    {
+      "expect": {
+        "stills": {
+          "Example Corp": {
+            "message": "No picture. The camera did not give one."
+          }
+        }
+      }
+    }
+  ]
+}

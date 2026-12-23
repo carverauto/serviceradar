@@ -66,7 +66,7 @@ fun PortsContent(screen: PortsScreen, place: Place, frame: Frame, modifier: Modi
                 group.title?.let { item(key = it) { SectionHeader(it) } }
                 items(group.ports) { port ->
                     PortLine(port, hasNumber = true) {
-                        place.screens.openInterface(place.tab, screen.device.uid, port.row)
+                        place.screens.openInterface(place.tab, screen.device, port.row)
                     }
                 }
             }

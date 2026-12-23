@@ -75,12 +75,6 @@ internal fun traceMark(row: SrqlRow): Mark? {
     return row.long("span_count")?.let { Mark(counted(it, "span")) }
 }
 
-internal fun interfaceMark(row: SrqlRow): Mark = when (row.long("if_oper_status")) {
-    1L -> Mark("Up", Severity.OK)
-    2L -> if (row.long("if_admin_status") == 2L) Mark("Disabled") else Mark("Down", Severity.CRITICAL)
-    else -> Mark.UNKNOWN
-}
-
 /**
  * What the server calls a camera that is available. The text comes from the maker's system, and the server compares
  * it exactly.
