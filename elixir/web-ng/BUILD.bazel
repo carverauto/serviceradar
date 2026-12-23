@@ -75,6 +75,32 @@ write_source_files(
     tags = ["manual"],
 )
 
+# The committed copies live in //contracts/mobile, whose diff tests keep them current.
+component_browser_fixture(
+    name = "mobile_contract",
+    outs = [
+        "generated_mobile_contract/bootstrap.json",
+        "generated_mobile_contract/bootstrap_no_home_dashboard.json",
+        "generated_mobile_contract/dashboard.json",
+        "generated_mobile_contract/dashboards_folder.json",
+        "generated_mobile_contract/dashboards_root.json",
+        "generated_mobile_contract/dashboards_search.json",
+        "generated_mobile_contract/discovery.json",
+        "generated_mobile_contract/discovery_unavailable.json",
+        "generated_mobile_contract/panel_availability.json",
+        "generated_mobile_contract/panel_categories.json",
+        "generated_mobile_contract/panel_error.json",
+        "generated_mobile_contract/panel_gauge.json",
+        "generated_mobile_contract/panel_pivot.json",
+        "generated_mobile_contract/panel_series.json",
+        "generated_mobile_contract/panel_status_list.json",
+        "generated_mobile_contract/panel_table.json",
+        "generated_mobile_contract/panel_value.json",
+    ],
+    app = ":erlang_app",
+    renderer = "test/fixtures/mobile_contract.exs",
+)
+
 world_browser_fixture(
     name = "million_world_browser_fixture",
     srcs = [
@@ -836,6 +862,7 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/phoenix/live/settings/audit_history_actor_test.exs",
         "test/phoenix/live/settings/auth_users_live_test.exs",
         "test/phoenix/live/settings/authentication_live_test.exs",
+        "test/phoenix/live/settings/mobile_devices_live_test.exs",
         "test/phoenix/live/settings/mtr_profiles_live_test.exs",
         "test/phoenix/live/settings/netperf_live_test.exs",
         "test/phoenix/live/settings/network_credential_rules_live_test.exs",
@@ -851,8 +878,11 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/phoenix/mcp_oauth_reauthorize_db_test.exs",
         "test/phoenix/mcp_oauth_rebind_refresh_db_test.exs",
         "test/phoenix/mcp_oauth_test.exs",
+        "test/phoenix/mobile_bootstrap_db_test.exs",
+        "test/phoenix/mobile_dashboards_db_test.exs",
         "test/phoenix/mobile_oauth_rotation_db_test.exs",
         "test/phoenix/mobile_oauth_test.exs",
+        "test/phoenix/mobile_session_limits_db_test.exs",
         "test/phoenix/oauth_account_change_audit_db_test.exs",
         "test/phoenix/oauth_access_deadline_db_test.exs",
         "test/phoenix/oauth_access_last_second_db_test.exs",
