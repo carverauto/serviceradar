@@ -120,10 +120,10 @@ func secretValue(key string) (string, error) {
 	return os.Getenv(key), nil
 }
 
-// Run fetches and verifies the locked clips, then supervises MediaMTX plus
-// one ffmpeg publisher per RTSP path. With fetchOnly it stops after the
-// fetch, for init containers and smoke checks. It returns the process exit
-// code.
+// Run fetches and verifies the locked clips, then supervises MediaMTX, the
+// one-time encode of each clip, and one ffmpeg publisher per RTSP path. With
+// fetchOnly it stops after the fetch, for init containers and smoke checks. It
+// returns the process exit code.
 func Run(ctx context.Context, cfg Config, fetchOnly bool, stdout, stderr io.Writer) int {
 	log := log.New(stdout, "replayer: ", log.LstdFlags)
 
@@ -162,23 +162,17 @@ func Run(ctx context.Context, cfg Config, fetchOnly bool, stdout, stderr io.Writ
 	}
 	defer func() { _ = os.Remove(configPath) }()
 	mediamtx := Child{Name: "mediamtx", Bin: cfg.MediamtxBin, Args: []string{configPath}}
-	ffmpegChildren := make([]Child, 0, len(paths.Paths))
-	for _, p := range paths.Paths {
-		clip, _ := lock.ClipByName(p.Clip)
-		ffmpegChildren = append(ffmpegChildren, Child{
-			Name: "ffmpeg/" + p.Path,
-			Bin:  cfg.FFmpegBin,
-			Args: FFmpegArgs(
-				filepath.Join(cfg.ClipsDir, filepath.Base(clip.Key)),
-				publishURL.String(), p.Path,
-			),
-			StartAfter: time.Duration(p.StartOffsetSeconds * float64(time.Second)),
-		})
+	prep := &preparer{
+		ffmpeg:   cfg.FFmpegBin,
+		clipsDir: cfg.ClipsDir,
+		dir:      filepath.Join(filepath.Dir(filepath.Clean(cfg.ClipsDir)), "prepared"),
+		log:      log,
 	}
 
 	// MediaMTX first: publishers have nowhere to push until its RTSP port
-	// accepts. Either side failing later stops the other, including publishers
-	// still waiting for their staggered start.
+	// accepts. Clips are encoded after that, so a first start with nothing
+	// prepared does not hold back the port the Kubernetes probes check.
+	// Either side failing later stops the other, including a running encode.
 	runCtx, stopAll := context.WithCancel(ctx)
 	defer stopAll()
 	mediamtxErr := make(chan error, 1)
@@ -197,11 +191,11 @@ func Run(ctx context.Context, cfg Config, fetchOnly bool, stdout, stderr io.Writ
 		return 1
 	case <-waitTCPAsync(runCtx, rtspAddr):
 	}
-	log.Printf("mediamtx ready, starting %d publishers", len(ffmpegChildren))
+	log.Printf("mediamtx ready, starting %d publishers as clips are prepared", len(paths.Paths))
 
 	ffmpegErr := make(chan error, 1)
 	go func() {
-		ffmpegErr <- Supervise(runCtx, log, ffmpegChildren)
+		ffmpegErr <- prep.publish(runCtx, lock, paths, publishURL.String())
 	}()
 	mqttDone := make(chan struct{})
 	go func() {

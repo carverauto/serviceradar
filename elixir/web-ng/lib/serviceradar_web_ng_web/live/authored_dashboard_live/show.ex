@@ -19,6 +19,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.VisibilityControls
+  alias ServiceRadarWebNGWeb.CameraGridLive
 
   @impl true
   def mount(_params, _session, socket) do
@@ -451,9 +452,14 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
     variables = DashboardVariables.list(socket.assigns.dashboard)
 
     case require_record(panel) do
+      # A camera grid reads its own page; its panel result is only a query.
+      {:ok, %{visual_type: visual_type} = panel} when visual_type in [:camera_grid, "camera_grid"] ->
+        :ok = CameraGridLive.refresh(panel.id)
+        {:noreply, put_flash(socket, :info, "Panel refreshed")}
+
       {:ok, panel} ->
         result =
-          RuntimeData.preview_panel_query(
+          RuntimeData.panel_result(
             socket.assigns.current_scope,
             panel,
             socket.assigns.variable_values,
@@ -869,6 +875,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
           panel_form={@panel_form}
           panel_preview={@panel_preview}
           panel_results={@panel_results}
+          current_scope={@current_scope}
           clone_targets={@clone_targets}
           clone_target_id={@clone_target_id}
         />
@@ -893,6 +900,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
         >
           <.panel_result
             :for={entry <- LayoutHelpers.dashboard_panel_entries(@dashboard)}
+            socket={@socket}
             panel={entry.panel}
             result={Map.get(@panel_results, entry.panel.id)}
             trend={Map.get(@trend_results, entry.panel.id)}

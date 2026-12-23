@@ -23,6 +23,7 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Validation do
              :ok <- validate_map_attr(attrs, :display_config),
              :ok <- validate_map_attr(attrs, :layout),
              :ok <- PanelConfig.validate_layout(Map.get(changes, :layout)),
+             :ok <- PanelConfig.validate_visual_options(visual_type, srql_query, Map.get(attrs, :visual_config, %{})),
              {:ok, preview} <- preview_query(scope, srql_query),
              :ok <- validate_visual_compatibility(visual_type, preview.compatible_visuals),
              :ok <- validate_data_binding(visual_type, Map.get(attrs, :data_binding, %{}), preview.fields),

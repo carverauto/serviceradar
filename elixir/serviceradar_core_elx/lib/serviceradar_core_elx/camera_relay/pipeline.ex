@@ -252,9 +252,9 @@ defmodule ServiceRadarCoreElx.CameraRelay.Pipeline do
     end
   end
 
-  # When DTLS connects for a viewer, immediately replay the cached GOP burst to
-  # its tee pad so the browser can paint its first frame without waiting for an
-  # RTCP PLI or the camera's next IDR keyframe.
+  # When DTLS connects for a viewer, ask the tee to replay from its cache to the
+  # viewer's pad so the browser can paint its first frame without waiting for
+  # the camera's next IDR keyframe.
   @impl true
   def handle_child_notification(:connected, {:webrtc_sink, viewer_session_id}, _ctx, state) do
     if member = Map.get(state.viewers, viewer_session_id) do
