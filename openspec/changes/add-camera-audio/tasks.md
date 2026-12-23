@@ -24,7 +24,7 @@ Ship 1.1 and 1.2 as their own PR. The switches get no page until sound works.
 - [ ] 3.1 Audio branch: Opus passthrough and G.711 to Opus, started by the first listener, shared, stopped by the last.
 - [ ] 3.2 Viewer sessions with `audio: true`: listen permission, audit row before sound, recheck every 60 seconds.
 - [ ] 3.3 Common media stream id in the offer; audio pad bypasses `RTPPacer`.
-- [ ] 3.4 AAC to Opus, as its own PR.
+- [ ] 3.4 AAC to Opus, as its own PR. **Check the FDK AAC licence and patent terms first**; if they do not fit, ship without AAC (design D5).
 - [ ] 3.5 Measure CPU per listened camera for each codec, and sync with a synthetic flash-and-tone source. Record the results in design D5 and D6.
 
 ## 4. Listening in the browser
