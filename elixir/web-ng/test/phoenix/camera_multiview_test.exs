@@ -12,6 +12,13 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
       assert CameraMultiview.format_error({:agent_offline, "agent-sr-test-pve04"}) ==
                "Assigned agent agent-sr-test-pve04 is offline"
     end
+
+    test "formats forbidden and retired camera refusals" do
+      assert CameraMultiview.format_error(:forbidden) == "Not authorized for camera relay access"
+
+      assert CameraMultiview.format_error(:camera_retired) ==
+               "This camera was removed, so it has no live view. Its retained recordings stay available."
+    end
   end
 
   describe "refresh_tile_session/2" do
@@ -208,53 +215,55 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
              ] = CameraMultiview.open_preview_tiles(nil, 2)
     end
 
-    test "a wall over the live budget plays what fits and asks for no camera beyond its viewports" do
-      parent = self()
-      previous_settle = Application.get_env(:serviceradar_web_ng, :camera_live_budget_settle_ms)
-      on_exit(fn -> restore_env(:camera_live_budget_settle_ms, previous_settle) end)
-      Application.put_env(:serviceradar_web_ng, :camera_live_budget_settle_ms, 0)
-
-      Application.put_env(:serviceradar_web_ng, :camera_relay_candidate_loader, fn _scope, _limit ->
-        for index <- 1..64, do: preview_candidate("camera-#{index}", "Camera #{index}")
-      end)
+    test "surfaces forbidden, retired camera, and offline agent refusals without spares and replaces retired tiles when a spare exists" do
+      put_candidates(["forbidden-camera", "retired-camera", "offline-camera"])
 
       Application.put_env(
         :serviceradar_web_ng,
         :camera_relay_session_manager_open_result,
-        fn camera_source_id, _stream_profile_id, _opts ->
-          send(parent, {:asked, camera_source_id})
-
-          if camera_source_id in ["camera-1", "camera-2"],
-            do: {:ok, %{id: "session-#{camera_source_id}", status: :opening}},
-            else: {:error, :live_budget_exhausted}
+        fn
+          "forbidden-camera", _stream_profile_id, _opts -> {:error, :forbidden}
+          "retired-camera", _stream_profile_id, _opts -> {:error, :camera_retired}
+          "offline-camera", _stream_profile_id, _opts -> {:error, {:agent_offline, "agent-sr-test-pve04"}}
         end
       )
 
-      tiles = CameraMultiview.open_preview_tiles(nil, 4)
+      assert [
+               %{
+                 camera_source_id: "forbidden-camera",
+                 session: nil,
+                 error: "Not authorized for camera relay access"
+               },
+               %{
+                 camera_source_id: "retired-camera",
+                 session: nil,
+                 error: "This camera was removed, so it has no live view. Its retained recordings stay available."
+               },
+               %{
+                 camera_source_id: "offline-camera",
+                 session: nil,
+                 error: "Assigned agent agent-sr-test-pve04 is offline"
+               }
+             ] = CameraMultiview.open_preview_tiles(nil, 3)
 
-      assert Enum.map(tiles, & &1.camera_source_id) == for(index <- 1..4, do: "camera-#{index}")
-      {playing, waiting} = Enum.split(tiles, 2)
-      assert Enum.all?(playing, & &1.session)
-      assert Enum.all?(waiting, &(&1.session == nil and &1.error =~ "as many live cameras as you are allowed"))
-      assert_received {:asked, "camera-4"}
-      refute_received {:asked, "camera-5"}
-    end
+      put_candidates(["retired-camera", "spare-camera"])
 
-    test "a page that replaces another gets the budget the old page lets go of" do
-      previous_settle = Application.get_env(:serviceradar_web_ng, :camera_live_budget_settle_ms)
-      on_exit(fn -> restore_env(:camera_live_budget_settle_ms, previous_settle) end)
-      Application.put_env(:serviceradar_web_ng, :camera_live_budget_settle_ms, 0)
-      {:ok, answers} = Agent.start_link(fn -> [{:error, :live_budget_exhausted}, {:ok, %{id: "session-1"}}] end)
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_session_manager_open_result,
+        fn
+          "retired-camera", _stream_profile_id, _opts -> {:error, :camera_retired}
+          "spare-camera", _stream_profile_id, _opts -> {:ok, %{id: "session-spare-camera", status: :active}}
+        end
+      )
 
-      Application.put_env(:serviceradar_web_ng, :camera_relay_candidate_loader, fn _scope, _limit ->
-        [preview_candidate("camera-1", "Camera 1")]
-      end)
-
-      Application.put_env(:serviceradar_web_ng, :camera_relay_session_manager_open_result, fn _camera, _profile, _ ->
-        Agent.get_and_update(answers, fn [answer | rest] -> {answer, rest} end)
-      end)
-
-      assert [%{session: %{id: "session-1"}, error: nil}] = CameraMultiview.open_preview_tiles(nil, 1)
+      assert [
+               %{
+                 camera_source_id: "spare-camera",
+                 session: %{id: "session-spare-camera"},
+                 error: nil
+               }
+             ] = CameraMultiview.open_preview_tiles(nil, 1)
     end
 
     test "passes selected quality and layout_count to arity-3 candidate loaders" do

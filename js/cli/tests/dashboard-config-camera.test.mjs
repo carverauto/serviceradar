@@ -21,20 +21,14 @@ async function validateWithCamera(camera) {
   return execFileAsync(process.execPath, [cliPath.pathname, "validate"], {cwd: projectDir})
 }
 
-test("validate accepts an 8,000-camera estate with a live budget held partly elsewhere", async () => {
-  const {stdout} = await validateWithCamera({cameras: 8000, budget: 4, heldElsewhere: 2})
+test("validate accepts an 8,000-camera estate", async () => {
+  const {stdout} = await validateWithCamera({cameras: 8000})
 
   assert.match(stdout, /Dashboard config validates\./)
 })
 
-test("validate accepts budget: null, a host that issues no live budget", async () => {
-  const {stdout} = await validateWithCamera({budget: null})
-
-  assert.match(stdout, /Dashboard config validates\./)
-})
-
-test("validate rejects a camera mock session cap; the cap follows the budget", async () => {
-  await assert.rejects(validateWithCamera({budget: null, maxSessions: 20}), (error) => {
+test("validate rejects a camera mock session cap", async () => {
+  await assert.rejects(validateWithCamera({maxSessions: 20}), (error) => {
     assert.match(error.stderr, /unknown property "maxSessions"/)
     return true
   })

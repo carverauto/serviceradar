@@ -15,15 +15,12 @@ import {
 } from "./camera-estate.js"
 import {createHarnessCameraViews, dispatchState} from "./camera-views.js"
 
-/** Per-renderer cap when the host issues no live budget. */
-export const DEFAULT_MAX_CAMERA_SESSIONS = 9
-export const DEFAULT_LIVE_BUDGET = 16
-
 export const CAMERA_API_ERRORS = Object.freeze({
   CAPABILITY_DENIED: "capability_denied",
   PERMISSION_DENIED: "permission_denied",
+  // Never thrown: there is no session limit. Published packages still compare
+  // against it.
   SESSION_LIMIT: "session_limit",
-  LIVE_BUDGET_EXHAUSTED: "live_budget_exhausted",
   CAMERA_RETIRED: "camera_retired",
   INVALID_REQUEST: "invalid_request",
 })
@@ -45,8 +42,6 @@ export function createHarnessCameraApi({
   documentRef = globalThis.document,
   capabilityAllowed = () => true,
   cameras = DEFAULT_HARNESS_CAMERA_COUNT,
-  budget = DEFAULT_LIVE_BUDGET,
-  heldElsewhere = 0,
   now = () => new Date(),
 } = {}) {
   const estate = harnessCameraEstate(cameras, now())
@@ -57,16 +52,12 @@ export function createHarnessCameraApi({
   // The server refuses a relay open after the request is made, so a refused
   // handle reports `requesting` and then `failed` with the reason. A missing
   // camera is unreachable; its failure carries no refusal code.
-  const liveRoom = () => (budget === null ? DEFAULT_MAX_CAMERA_SESSIONS : budget - heldElsewhere) - handles.size
   const refusalFor = (cameraSourceId) => {
     const camera = byId.get(cameraSourceId)
     if (camera?.lifecycle_state === "retired") {
       return {reason: CAMERA_API_ERRORS.CAMERA_RETIRED, message: `camera ${cameraSourceId} is retired`}
     }
     if (camera?.lifecycle_state === "missing") return {message: `camera ${cameraSourceId} is missing`}
-    if (budget !== null && liveRoom() <= 0) {
-      return {reason: CAMERA_API_ERRORS.LIVE_BUDGET_EXHAUSTED, message: `live budget of ${budget} sessions is in use`}
-    }
     return null
   }
 
@@ -79,10 +70,6 @@ export function createHarnessCameraApi({
     }
 
     const refusal = refusalFor(cameraSourceId)
-    if (!refusal && budget === null && liveRoom() <= 0) {
-      throw cameraSetError(CAMERA_API_ERRORS.SESSION_LIMIT, `a dashboard may hold at most ${DEFAULT_MAX_CAMERA_SESSIONS} camera sessions`)
-    }
-
     const label = request.label || byId.get(cameraSourceId)?.label || cameraSourceId
     const listeners = new Set()
     let event = null
@@ -176,12 +163,11 @@ export function createHarnessCameraApi({
     findCamera: (id) => byId.get(id) || null,
     resolveSet,
     openLive: (camera) => open(camera),
-    liveRoom,
     now,
   })
 
-  const api = {
-    maxSessions: budget ?? DEFAULT_MAX_CAMERA_SESSIONS,
+  return {
+    maxSessions: Infinity,
     errors: CAMERA_API_ERRORS,
     states: CAMERA_HANDLE_STATES,
     allowed: () => true,
@@ -199,7 +185,4 @@ export function createHarnessCameraApi({
       for (const handle of [...handles, ...refused]) handle.close()
     },
   }
-
-  if (budget !== null) api.budget = () => Promise.resolve({limit: budget})
-  return api
 }

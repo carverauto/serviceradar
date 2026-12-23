@@ -722,7 +722,6 @@ defmodule ServiceRadarWebNGWeb.Router do
     delete("/devices/:uid/metadata/facts/:key", DeviceController, :delete_metadata)
     put("/devices/:uid/source-facts/:fact_key", DeviceSourceFactController, :update)
     delete("/devices/:uid/source-facts/:fact_key", DeviceSourceFactController, :delete)
-    get("/camera-live-budget", CameraLiveBudgetController, :show)
     post("/camera-relay-sessions", CameraRelaySessionController, :create)
     get("/camera-relay-sessions/:id", CameraRelaySessionController, :show)
     post("/camera-relay-sessions/:id/close", CameraRelaySessionController, :close)
