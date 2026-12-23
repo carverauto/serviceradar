@@ -24,8 +24,8 @@ final class AlertTests: XCTestCase {
         phone.scroll(to: phone.labelled("Acknowledged, by operator@example.com"))
         phone.goBack()
 
-        // It stays in the list until the next refresh.
-        phone.see(phone.saying(first))
+        // It leaves the list with the next refresh, which can also come by itself.
+        phone.see(phone.app.buttons["Status: Open"])
         phone.swipe(from: 0.45, to: 0.85)
         phone.seeNoLonger(phone.saying(first))
         phone.see(phone.saying("Disk is almost full on host02.example.com")).tap()
