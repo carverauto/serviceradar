@@ -729,6 +729,7 @@ describe("CameraRelayStatusStream", () => {
       decoders[1].outputAll()
       expect(playing()).toBe(true)
       expect(failed()).toBe(false)
+      expect(status()).toBe("Live video playing")
       receive(4, false)
       decoders[1].outputAll()
       expect(status()).toMatch(/^Rendering live video/)

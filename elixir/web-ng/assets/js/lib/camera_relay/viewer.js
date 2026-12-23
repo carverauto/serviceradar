@@ -473,7 +473,10 @@ export class CameraRelayViewer {
     if (this.destroyedFlag || this.state === CAMERA_VIEWER_STATES.FAILED || !this.isLiveSource(source)) return
     const wasShowing = this.pictureSource !== null
     this.pictureSource = source
-    this.holdPlayerStatus = false
+    if (this.holdPlayerStatus) {
+      this.holdPlayerStatus = false
+      this.reportPlayerStatus("Live video playing")
+    }
     if (!wasShowing) this.onPlayingChange(true)
     this.setState(CAMERA_VIEWER_STATES.PLAYING, {transport})
 

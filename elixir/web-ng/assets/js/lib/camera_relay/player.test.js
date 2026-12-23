@@ -12,6 +12,7 @@ import {
   CameraRelayMsePlayer,
 } from "./player"
 import {encodeFrame, fakeVideoDecoder} from "./test_media"
+import {CameraRelayViewer} from "./viewer"
 
 const muxers = vi.hoisted(() => [])
 
@@ -240,6 +241,8 @@ describe("CameraRelayCanvasPlayer", () => {
 })
 
 describe("CameraRelayMsePlayer", () => {
+  afterEach(() => vi.unstubAllGlobals())
+
   function mountPlayer() {
     const video = Object.assign(new EventTarget(), {currentTime: 0})
     const onFirstFrame = vi.fn()
@@ -285,6 +288,33 @@ describe("CameraRelayMsePlayer", () => {
     timeupdate(4.5)
     timeupdate(5)
     expect(onFirstFrame).toHaveBeenCalledTimes(2)
+  })
+
+  it("leaves no held error on the viewer once MSE playback moves past the failure", () => {
+    vi.stubGlobal("window", {WebSocket: class {}, MediaSource: class { static isTypeSupported() { return true } }})
+    const video = Object.assign(new EventTarget(), {currentTime: 0})
+    const status = []
+    const viewer = new CameraRelayViewer({
+      streamPath: "/invented/stream",
+      playbackMetadata: {
+        preferred_playback_transport: CAMERA_RELAY_MSE_TRANSPORT,
+        available_playback_transports: [CAMERA_RELAY_MSE_TRANSPORT],
+      },
+      getVideo: () => video,
+      report: (role, text) => role === "player-status" && status.push(text),
+    })
+    viewer.socket = {}
+    const player = viewer.buildPlayer()
+    player.consume(encodeFrame({sequence: 1, keyframe: true, pts: 0}))
+    video.dispatchEvent(new Event("playing"))
+    video.currentTime = 4
+    player.consume(new Uint8Array([1, 2, 3]).buffer)
+    player.consume(encodeFrame({sequence: 2, pts: 33_000_000}))
+    expect(status.at(-1)).toBe("Browser playback error: camera relay media frame is truncated")
+
+    video.currentTime = 4.5
+    video.dispatchEvent(new Event("timeupdate"))
+    expect(status.at(-1)).toBe("Live video playing")
   })
 
   it("reports its first picture when the video element plays, not when media is fed", () => {
