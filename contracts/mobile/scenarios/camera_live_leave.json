@@ -1,0 +1,38 @@
+{
+  "about": "Leaving a camera closes its sessions, once.",
+  "after": "camera_live.json",
+  "steps": [
+    {
+      "do": "go_back"
+    },
+    {
+      "expect": {
+        "rows": [
+          "SITE01 entrance",
+          "Example Corp"
+        ],
+        "sent": [
+          {
+            "request": "DELETE /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2"
+          },
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/close",
+            "json": {}
+          }
+        ]
+      }
+    },
+    {
+      "do": "refresh"
+    },
+    {
+      "expect": {
+        "sent": [
+          {
+            "request": "GET /api/mobile/v1/bootstrap"
+          }
+        ]
+      }
+    }
+  ]
+}

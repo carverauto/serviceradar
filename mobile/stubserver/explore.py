@@ -93,8 +93,18 @@ class Explore:
             "otel_metrics": Table(rows.metrics(now), "timestamp"),
             "interfaces": Table(rows.interfaces(now), "timestamp"),
             "device_availability_history": Table(rows.availability(now), "changed_at"),
-            "camera_sources": Table(rows.cameras(now), "updated_at", is_document=True),
+            "camera_sources": Table(
+                rows.cameras(now),
+                "updated_at",
+                {"availability": ("availability_status",), "name": ("display_name",)},
+                {"availability": ["available", "unavailable"]},
+                is_document=True,
+            ),
         }
+
+    @property
+    def cameras(self) -> list[dict]:
+        return self._tables["camera_sources"].rows
 
     def catalog(self) -> dict:
         """The words that the editor offers."""

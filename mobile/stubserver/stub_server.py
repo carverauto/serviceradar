@@ -5,7 +5,7 @@ user: /oauth/authorize goes straight back to the app with a code. With --sign-in
 page with a link "Allow" first, because browsers open an app only after a tap. With --certificate
 and --key it answers https, which is all the apps accept.
 
-Four endpoints are for the test itself:
+These endpoints are for the test itself:
 
   POST /_stub/faults    makes requests to one path fail:
       {"path": "/oauth/token",  all queries have one path, so "/api/query in:logs" is that of the logs
@@ -20,7 +20,21 @@ Four endpoints are for the test itself:
       {"requests": [{"method": "POST", "path": "/api/query", "query": {}, "body": {"query": "in:logs"}}]}
       Those that are not to /api/ hold secrets, and have only a method and a path.
   POST /_stub/starrocks gives the installation StarRocks, and with it flows, until a reset
-  POST /_stub/reset     forgets the faults, sessions, favourites, requests and what was done to alerts
+  POST /_stub/reset     forgets the faults, sessions, favourites, requests and what was done to alerts and cameras
+
+And for the cameras. No video flows over WebRTC, so live view stays at "Connecting":
+
+  GET  /_stub/live      every live session since the reset. A test proves with it that the app closed all it opened:
+      {"sessions": [{"id": "...", "camera_source_id": "...", "open": false, "closes": 1,
+                     "opens": [{"width": 1280, "height": 720}],
+                     "viewers": [{"id": "...", "open": false, "closes": 1}]}]}
+  POST /_stub/live      changes live view, by the names that are in the body:
+      {"in_use": 16,            sessions that the user has elsewhere, of the 16 in the budget
+       "available": false,      whether the installation offers live view
+       "silent": true}          no relay gets ready as long as this is so
+  POST /_stub/live/end          the live sessions end, as when a camera stops
+  POST /_stub/cameras/remove    {"camera_source_id": "..."} takes a camera away
+  POST /_stub/tickets/expire    ends the tickets for recordings that were given out
 """
 
 import argparse
@@ -36,15 +50,19 @@ import threading
 import time
 from urllib.parse import parse_qsl, urlsplit
 
+from cameras import Cameras
 from catalog import Catalog
-from errors import BadRequest, NotFound
+from errors import BadRequest, NotFound, Rejected
 from explore import Explore
-from sign_in import Refused, SignIn
+from recordings import Recordings
+from sign_in import Grant, Refused, SignIn
 import srql
 from tiles import tile
 
 DASHBOARDS = "/api/mobile/v1/dashboards"
 QUERY = "/api/query"
+RELAYS = "/api/camera-relay-sessions"
+MEDIA = "/api/mobile/v1/media/cameras/"
 # What the apps open in the browser.
 WEB_PAGES = (
     *("/alerts/", "/cameras/", "/dashboard/", "/dashboards/", "/devices/", "/events/", "/logs/"),
@@ -89,12 +107,39 @@ class Installation:
             self._sign_in = SignIn()
             self._catalog = Catalog(self._data)
             self._explore = Explore()
+            self._cameras = Cameras(self._explore.cameras)
+            self._recordings = Recordings(self._explore.cameras)
             self._faults: list[Fault] = []
             self._requests: list[dict] = []
 
     def add_starrocks(self):
         with self._lock:
             self._catalog.has_starrocks = self._explore.has_starrocks = True
+
+    def live(self) -> list[dict]:
+        with self._lock:
+            return self._cameras.report()
+
+    def change_live(self, in_use: int | None = None, available: bool | None = None, silent: bool | None = None):
+        with self._lock:
+            if in_use is not None:
+                self._cameras.in_use_elsewhere = in_use
+            if available is not None:
+                self._catalog.has_live_view = self._cameras.has_live_view = available
+            if silent is not None:
+                self._cameras.is_silent = silent
+
+    def end_live(self):
+        with self._lock:
+            self._cameras.end_live()
+
+    def remove_camera(self, camera_source_id: str):
+        with self._lock:
+            self._cameras.remove(camera_source_id)
+
+    def expire_tickets(self):
+        with self._lock:
+            self._recordings.expire_tickets()
 
     def add_fault(self, fault: Fault):
         with self._lock:
@@ -121,15 +166,59 @@ class Installation:
     def answer(self, method: str, path: str, query: dict, body: bytes, bearer: str) -> Reply:
         with self._lock:
             try:
-                if path.startswith("/api/") and not self._sign_in.accepts(bearer):
+                if method == "GET" and path.startswith(MEDIA):
+                    # A player sends no token of the app. The ticket in the address counts, and nothing else.
+                    camera, *rest = path.removeprefix(MEDIA).split("/")
+                    content, content_type = self._recordings.media(camera, rest, query)
+                    return Reply(200, content, {"Content-Type": content_type, "Cache-Control": "private, no-store"})
+                grant = self._sign_in.grant(bearer)
+                if path.startswith("/api/") and not grant:
                     return Reply(401, {"error": "unauthorized", "message": "Invalid or missing authentication"})
-                return self._route(method, path, query, body)
+                return self._camera_route(method, path, query, body, grant) or self._route(method, path, query, body)
             except Refused as refusal:
                 return Reply(refusal.status, {"error": refusal.error, "error_description": refusal.description})
+            except Rejected as rejection:
+                return Reply(rejection.status, rejection.body, rejection.headers)
             except NotFound:
                 return Reply(404, {"error": "not_found"})
             except BadRequest as problem:
                 return Reply(400, {"error": str(problem)})
+
+    def _camera_route(self, method, path, query, body, grant: Grant | None) -> Reply | None:
+        """Nil for all other paths."""
+        cameras, recordings = self._cameras, self._recordings
+        match method, path.removeprefix("/api/").split("/"):
+            case "GET", ["camera-live-budget"]:
+                return data(cameras.budget())
+            case "GET", ["cameras", id, "snapshot"]:
+                return Reply(200, *cameras.still(id))
+            case "GET", ["cameras", id, "timeline"]:
+                return data(recordings.timeline(id, query))
+            case "GET", ["cameras", id, "timeline", "thumbnails", "block", block]:
+                headers = {"Content-Type": "image/jpeg", "Cache-Control": "private, max-age=300"}
+                return Reply(200, recordings.thumbnail(id, block), headers)
+            case "POST", ["mobile", "v1", "cameras", id, "playback"]:
+                return data(recordings.playback(id, parse_json(body), grant), 201)
+        if not path.startswith(RELAYS):
+            return None
+        match method, path.removeprefix(RELAYS).split("/")[1:]:
+            case "POST", []:
+                return data(cameras.open_relay(parse_json(body)), 201)
+            case "GET", [relay]:
+                return data(cameras.show_relay(relay))
+            case "POST", [relay, "close"]:
+                return data(cameras.close_relay(relay))
+            case "POST", [relay, "webrtc", "session"]:
+                return data(cameras.open_viewer(relay), 201)
+            case "GET", [relay, "webrtc", "session", viewer]:
+                return data(cameras.show_viewer(relay, viewer))
+            case "DELETE", [relay, "webrtc", "session", viewer]:
+                return data(cameras.close_viewer(relay, viewer))
+            case "POST", [relay, "webrtc", "session", viewer, "answer"]:
+                return data(cameras.answer_viewer(relay, viewer, parse_json(body)))
+            case "POST", [relay, "webrtc", "session", viewer, "candidates"]:
+                return data(cameras.add_candidates(relay, viewer, parse_json(body)))
+        return None
 
     def _route(self, method, path, query, body) -> Reply:
         catalog = self._catalog
@@ -179,6 +268,10 @@ class Installation:
         raise NotFound
 
 
+def data(content: dict, status: int = 200) -> Reply:
+    return Reply(status, {"data": content})
+
+
 def page(title: str, content: str) -> str:
     return (
         '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width">'
@@ -211,6 +304,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         self._handle(b"")
 
+    def do_DELETE(self):
+        self._handle(b"")
+
     def do_POST(self):
         self._handle(self.rfile.read(int(self.headers.get("Content-Length", 0))))
 
@@ -226,7 +322,8 @@ class Handler(BaseHTTPRequestHandler):
         paths = {url.path}
         if url.path.startswith("/api/"):
             content = read_json(body)
-            request |= {"query": dict(parse_qsl(url.query)), "body": content}
+            query = {name: value for name, value in parse_qsl(url.query) if name != "media_token"}
+            request |= {"query": query, "body": content}
             if url.path == QUERY and content:
                 queries = f"{QUERY} in:{srql.entity(str(content.get('query')))}"
                 paths |= {queries, f"{queries} cursor:{content.get('cursor')}"}
@@ -252,11 +349,21 @@ class Handler(BaseHTTPRequestHandler):
                     return Reply(200, {"requests": self.server.installation.requests})
                 case "POST", "/_stub/starrocks":
                     self.server.installation.add_starrocks()
+                case "GET", "/_stub/live":
+                    return Reply(200, {"sessions": self.server.installation.live()})
+                case "POST", "/_stub/live":
+                    self.server.installation.change_live(**parse_json(body))
+                case "POST", "/_stub/live/end":
+                    self.server.installation.end_live()
+                case "POST", "/_stub/cameras/remove":
+                    self.server.installation.remove_camera(**parse_json(body))
+                case "POST", "/_stub/tickets/expire":
+                    self.server.installation.expire_tickets()
                 case "POST", "/_stub/reset":
                     self.server.installation.reset()
                 case _:
                     return Reply(404, {"error": "not_found"})
-        except (BadRequest, TypeError) as problem:
+        except (BadRequest, Rejected, TypeError) as problem:
             return Reply(400, {"error": str(problem)})
         return Reply(200)
 

@@ -1,0 +1,240 @@
+{
+  "about": "The user watches cameras elsewhere: nothing opens until there is room. A server without a budget has none to ask for.",
+  "after": "cameras_list.json",
+  "steps": [
+    {
+      "answers": {
+        "GET /api/camera-live-budget": {
+          "json": {
+            "data": {
+              "limit": 2,
+              "in_use": 2,
+              "available": 0
+            }
+          }
+        },
+        "POST /api/camera-relay-sessions": {
+          "file": "camera_relay_ready.json",
+          "status": 201
+        },
+        "GET /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1": {
+          "file": "camera_relay_ready.json"
+        },
+        "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session": {
+          "file": "camera_webrtc_session.json",
+          "status": 201
+        },
+        "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2/answer": {
+          "json": {
+            "data": {
+              "relay_session_id": "00000000-0000-4000-8000-0000000000f1",
+              "viewer_session_id": "00000000-0000-4000-8000-0000000000f2",
+              "signaling_state": "answer_applied"
+            }
+          }
+        },
+        "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2/candidates": {
+          "json": {
+            "data": {
+              "relay_session_id": "00000000-0000-4000-8000-0000000000f1",
+              "viewer_session_id": "00000000-0000-4000-8000-0000000000f2",
+              "signaling_state": "answer_applied"
+            }
+          }
+        },
+        "GET /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2": {
+          "json": {
+            "data": {
+              "relay_session_id": "00000000-0000-4000-8000-0000000000f1",
+              "viewer_session_id": "00000000-0000-4000-8000-0000000000f2",
+              "signaling_state": "answer_applied",
+              "ice_gathering_state": "complete",
+              "remote_ice_candidates": [
+                {
+                  "candidate": "candidate:2 1 UDP 1686052863 198.51.100.20 40000 typ srflx raddr 0.0.0.0 rport 0",
+                  "sdpMid": "0",
+                  "sdpMLineIndex": 0
+                }
+              ]
+            }
+          }
+        },
+        "DELETE /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2": {
+          "json": {
+            "data": {
+              "relay_session_id": "00000000-0000-4000-8000-0000000000f1",
+              "viewer_session_id": "00000000-0000-4000-8000-0000000000f2",
+              "signaling_state": "closed",
+              "close_reason": "viewer closed"
+            }
+          }
+        },
+        "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/close": {
+          "json": {
+            "data": {
+              "agent_id": "agent-site01",
+              "available_playback_transports": [
+                "membrane_webrtc",
+                "websocket_h264_annexb_webcodecs",
+                "websocket_h264_annexb_jmuxer_mse"
+              ],
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "close_reason": "viewer disconnected",
+              "failure_reason": null,
+              "gateway_id": "gateway-site01",
+              "id": "00000000-0000-4000-8000-0000000000f1",
+              "inserted_at": "2026-06-12T12:00:00.000000Z",
+              "lease_expires_at": "2026-06-12T12:01:00.000000Z",
+              "media_ingest_id": "00000000-0000-4000-8000-0000000000f4",
+              "playback_codec_hint": "h264",
+              "playback_container_hint": "annexb",
+              "playback_state": "closed",
+              "playback_transport_requirements": {
+                "websocket_h264_annexb_webcodecs": [
+                  "websocket",
+                  "webcodecs",
+                  "video_decoder"
+                ],
+                "websocket_h264_annexb_jmuxer_mse": [
+                  "websocket",
+                  "media_source",
+                  "mse_h264"
+                ]
+              },
+              "preferred_playback_transport": "membrane_webrtc",
+              "status": "closed",
+              "stream_profile_id": "00000000-0000-4000-8000-0000000000c9",
+              "termination_kind": "viewer_idle",
+              "updated_at": "2026-06-12T12:00:02.000000Z",
+              "viewer_count": 0,
+              "viewer_stream_path": "/v1/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/stream",
+              "webrtc_enabled": true,
+              "webrtc_ice_servers": [
+                {
+                  "urls": [
+                    "stun:stun.example.com:3478"
+                  ]
+                }
+              ],
+              "webrtc_playback_transport": "membrane_webrtc",
+              "webrtc_signaling_path": "/api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session"
+            }
+          }
+        }
+      }
+    },
+    {
+      "do": "open_row",
+      "index": 0
+    },
+    {
+      "expect": {
+        "live": "Ended",
+        "message": "You are already watching as many live cameras as you are allowed. Close one to open another.",
+        "actions": [
+          "Try again"
+        ],
+        "sent": [
+          {
+            "request": "GET /api/camera-live-budget"
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "GET /api/camera-live-budget": {
+          "json": {
+            "data": {
+              "limit": 16,
+              "in_use": 1,
+              "available": 15
+            }
+          }
+        },
+        "POST /api/camera-relay-sessions": {
+          "status": 409,
+          "json": {
+            "error": "live_budget_exhausted",
+            "message": "You are already watching as many live cameras as you are allowed. Close one to open another."
+          }
+        }
+      }
+    },
+    {
+      "do": "retry"
+    },
+    {
+      "expect": {
+        "live": "Ended",
+        "message": "You are already watching as many live cameras as you are allowed. Close one to open another.",
+        "actions": [
+          "Try again"
+        ],
+        "sent": [
+          {
+            "request": "GET /api/camera-live-budget"
+          },
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "GET /api/camera-live-budget": {
+          "status": 404,
+          "json": {
+            "error": "not_found"
+          }
+        },
+        "POST /api/camera-relay-sessions": {
+          "file": "camera_relay_ready.json",
+          "status": 201
+        },
+        "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session": {
+          "file": "camera_webrtc_session.json",
+          "status": 201,
+          "hold": true
+        }
+      }
+    },
+    {
+      "do": "retry"
+    },
+    {
+      "expect": {
+        "live": "Connecting",
+        "message": null,
+        "actions": [],
+        "sent": [
+          {
+            "request": "GET /api/camera-live-budget"
+          },
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          },
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session",
+            "json": {}
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -9,6 +9,7 @@ import math
 
 HOSTS = 45
 REQUESTS = 60
+CAMERAS = 24
 _SERVICES = ("checkout-api", "orders-api", "payment-api")
 
 
@@ -333,17 +334,37 @@ def availability(now: datetime) -> list[dict]:
 
 
 def cameras(now: datetime) -> list[dict]:
-    return [
-        {
-            "id": _id(6, 1),
-            "device_uid": device_uid(1),
-            "display_name": "SITE01 entrance",
-            "vendor": "Example Vendor",
-            "vendor_camera_id": "camera-1",
-            "availability_status": "available",
+    """More than a page. The state of the third is not known, and the second and each tenth after it are offline."""
+
+    def camera(n):
+        offline = n % 10 == 2
+        return {
+            "id": _id(6, n),
+            "device_uid": device_uid(n),
+            "display_name": "SITE01 entrance" if n == 1 else f"SITE01 gate {n:02}",
+            "vendor": "Example Vendor" if n % 2 else "Example Corp",
+            "vendor_camera_id": f"camera-{n}",
+            "availability_status": None if n == 3 else "unavailable" if offline else "available",
+            "availability_reason": None,
+            "lifecycle_state": "active",
+            "assigned_agent_id": "agent-site01",
+            "assigned_gateway_id": "gateway-site01",
+            "last_activity_at": None if offline else written(now),
+            "stream_profiles": [
+                {
+                    "id": _id(7, n),
+                    "profile_name": "main",
+                    "vendor_profile_id": "profile-1",
+                    "codec_hint": "h264",
+                    "container_hint": None,
+                    "rtsp_transport": "tcp",
+                    "last_seen_at": written(now),
+                }
+            ],
             "updated_at": written(now),
         }
-    ]
+
+    return [camera(n) for n in range(1, CAMERAS + 1)]
 
 
 # What the counters and gauges swing around: percent, or bytes in a second.

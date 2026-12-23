@@ -1,0 +1,67 @@
+{
+  "about": "A user who may see recordings only gets them at once. The app does not ask for pictures the server would refuse.",
+  "after": "sign_in.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:camera_sources": {
+          "file": "query_cameras.json"
+        }
+      }
+    },
+    {
+      "do": "open_tab",
+      "tab": "cameras"
+    },
+    {
+      "do": "see_tiles",
+      "indexes": [
+        0
+      ]
+    },
+    {
+      "expect": {
+        "rows": [
+          "SITE01 entrance",
+          "Example Corp"
+        ],
+        "stills": {
+          "SITE01 entrance": {
+            "message": "No picture. Your account has no permission for live view."
+          }
+        },
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:camera_sources sort:display_name:asc"
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "GET /api/cameras/00000000-0000-4000-8000-0000000000c1/timeline": {
+          "json": {
+            "data": {
+              "blocks": []
+            }
+          }
+        }
+      }
+    },
+    {
+      "do": "open_row",
+      "index": 0
+    },
+    {
+      "expect": {
+        "title": "SITE01 entrance",
+        "parts": [
+          "Recordings"
+        ],
+        "live": null,
+        "message": "Nothing was recorded on this day."
+      }
+    }
+  ]
+}
