@@ -291,7 +291,7 @@ tests:
               port: 3478
             - protocol: UDP
               port: 49160
-              endPort: 49359
+              endPort: 50159
         template: templates/webrtc-turn-server.yaml
         documentSelector:
           path: metadata.name
@@ -548,7 +548,7 @@ tests:
               port: 3478
             - protocol: UDP
               port: 49160
-              endPort: 49359
+              endPort: 50159
         template: templates/webrtc-turn-server.yaml
         documentSelector:
           path: metadata.name
@@ -557,7 +557,7 @@ tests:
           path: spec.egress[0].destination.ports
           value:
             - 3478
-            - "49160:49359"
+            - "49160:50159"
         template: templates/webrtc-turn-server.yaml
         documentSelector:
           path: metadata.name
