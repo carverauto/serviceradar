@@ -155,6 +155,8 @@ TABLET_TESTS = ["TabletTests"]
         ("looks_ui_tests", ":phone_simulator", "LooksTests/testLight,LooksTests/testLargestText"),
         # open_installation.py makes the simulator dark for the target with this name.
         ("dark_ui_tests", ":phone_simulator", ",".join([tests + "/testDark" for tests in LOOKS_TESTS])),
+        # For --test_filter on a Mac, such as DeviceTests. The other targets have a filter already.
+        ("chosen_ui_tests", ":phone_simulator", None),
         ("tablet_ui_tests", ":tablet_simulator", ",".join([tests + "/testLight" for tests in LOOKS_TESTS] + TABLET_TESTS)),
     ]
 ]

@@ -55,6 +55,7 @@ final class AlertTests: XCTestCase {
         phone.see(phone.saying("12 critical alerts"))
         phone.see(text: "No answer to ping on host23.example.com").tap()
         phone.see(text: "History of this alert")
+        phone.seeNoLonger(phone.app.tabBars.firstMatch)
         phone.goBack()
         phone.tap("Acknowledge all 12")
         phone.waitForRequest("the second one") { $0.path == StubServer.action("acknowledge", onAlert: 23) }

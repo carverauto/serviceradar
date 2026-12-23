@@ -24,8 +24,13 @@ struct EditorView: View {
                     .foregroundStyle(Status.critical.foreground)
             }
             FlowLayout(spacing: Spacing.small, lineSpacing: Spacing.small) {
-                Button("Run") { place.screens.run(editor, in: place.tab) }
-                    .buttonStyle(PillStyle(.main))
+                Button("Run") {
+                    // iOS 27 opens the keyboard again when the user comes back, but then over these buttons.
+                    UIApplication.shared.sendAction(
+                        #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    place.screens.run(editor, in: place.tab)
+                }
+                .buttonStyle(PillStyle(.main))
                 Button("Copy") { UIPasteboard.general.string = editor.text }
                 SaveQueryButton(saved: editor.saved, text: editor.text)
             }

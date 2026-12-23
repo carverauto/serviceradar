@@ -149,7 +149,7 @@ class Phone(private val look: Look = Look.LIGHT) {
 
     /** In the editor. */
     fun saveQueryAs(name: String) {
-        tap("Save")
+        tapAboveKeyboard("Save")
         see(NAME_HINT)
         write(name)
         tap("Save")
@@ -203,6 +203,13 @@ class Phone(private val look: Look = Look.LIGHT) {
     fun seePart(part: String): Item = waitFor(part) { items -> items.find { part in it.label } }
 
     fun tap(label: String) = tap(see(label))
+
+    /** While the keyboard slides in, a tap on a button that it moves up would hit a key. */
+    fun tapAboveKeyboard(label: String) = tap(
+        waitFor("$label above the keyboard") { items ->
+            items.find { it.label == label && screen.isAboveKeyboard(it) }
+        },
+    )
 
     /** Takes a [choice] from the menu of a button. [first] is only in the menu, and says that it is open. */
     fun choose(button: String, choice: String, first: String = "Any") {

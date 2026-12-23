@@ -176,9 +176,7 @@ class LooksTest {
         phone.screenshot("query-result")
         phone.goBack()
 
-        // It moves the buttons up.
-        phone.waitUntil("the keyboard", phone.screen::hasKeyboard)
-        phone.tap("Save")
+        phone.tapAboveKeyboard("Save")
         phone.see(NAME_HINT)
         phone.screenshot("save-query")
         phone.tap("Cancel")
