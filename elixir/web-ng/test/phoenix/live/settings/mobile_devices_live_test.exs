@@ -7,6 +7,8 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLiveTest do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.McpOAuthGrant
+  alias ServiceRadar.Identity.RBAC.Catalog
+  alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Security.Events
   alias ServiceRadar.Security.SecurityEvent
@@ -23,6 +25,9 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLiveTest do
   end
 
   describe "a user without the MCP permission" do
+    # Every built-in role has it.
+    setup %{user: user}, do: %{user: without_mcp_permission(user)}
+
     test "sees only their own devices and signs one out", %{user: user, other: other} do
       {phone, phone_tokens} = sign_in(user, installation(device_name: "Test <phone>"))
       {tablet, tablet_tokens} = sign_in(user, installation(device_name: "Test tablet"))
@@ -55,7 +60,7 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLiveTest do
     test "cannot list them past the page either", %{user: user, other: other} do
       sign_in(other, installation())
 
-      assert {:error, %Ash.Error.Forbidden{}} = MobileDevices.list(scope(user), :all, 1)
+      assert MobileDevices.list(scope(user), :all, 1) == {:ok, %{devices: [], more?: false}}
       refute match?({:ok, [_ | _]}, McpOAuthGrant.list_by_user(other.id, scope: scope(user)))
     end
 
@@ -152,6 +157,24 @@ defmodule ServiceRadarWebNGWeb.Settings.MobileDevicesLiveTest do
   defp row(grant), do: "#devices-#{grant.id}"
 
   defp scope(user), do: Scope.for_user(user, permissions: RBAC.permissions_for_scope(Scope.for_user(user)))
+
+  defp without_mcp_permission(user) do
+    permissions = :viewer |> Catalog.permissions_for_role() |> MapSet.delete("settings.mcp.manage") |> Enum.sort()
+
+    profile =
+      RoleProfile
+      |> Ash.Changeset.for_create(
+        :create,
+        %{name: "No MCP #{System.unique_integer([:positive])}", permissions: permissions},
+        actor: system_actor(),
+        context: %{privilege_boundary_owned: true}
+      )
+      |> Ash.create!()
+
+    user
+    |> Ash.Changeset.for_update(:update_role_profile, %{role_profile_id: profile.id}, actor: system_actor())
+    |> Ash.update!()
+  end
 
   defp mcp_grant(user) do
     McpOAuthGrant.create!(
