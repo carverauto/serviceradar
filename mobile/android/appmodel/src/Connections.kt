@@ -1,5 +1,6 @@
 package com.serviceradar.mobile.appmodel
 
+import com.serviceradar.mobile.cameras.LiveSessions
 import com.serviceradar.mobile.core.ApiClient
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.core.Discovery
@@ -10,6 +11,7 @@ import com.serviceradar.mobile.core.OAuthClient
 import com.serviceradar.mobile.core.OAuthEndpoints
 import com.serviceradar.mobile.core.Session
 import com.serviceradar.mobile.core.SignInStatus
+import com.serviceradar.mobile.dashboards.Answers
 import java.time.Clock
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -17,7 +19,7 @@ import kotlinx.coroutines.CoroutineScope
 /** The installation is ServiceRadar, but the app cannot sign in there. */
 class SignInUnavailableException(val status: SignInStatus) : Exception("sign-in is unavailable: $status")
 
-class Connection(val session: Session, val endpoints: OAuthEndpoints)
+class Connection(val session: Session, val endpoints: OAuthEndpoints, val live: LiveSessions)
 
 /** The one [Session] of each installation, made when the installation is first reached. */
 class Connections(
@@ -25,6 +27,7 @@ class Connections(
     private val storage: AppStorage,
     private val scope: CoroutineScope,
     private val clock: Clock,
+    private val answers: Answers,
 ) {
     private val open = mutableMapOf<UUID, Connection>()
 
@@ -47,18 +50,21 @@ class Connections(
     fun keep(installation: Installation, endpoints: OAuthEndpoints): Connection = open.getOrPut(installation.id) {
         val api = ApiClient(installation.address, transport)
         val tokens = TokenDocument(storage.tokens(installation.id))
-        Connection(Session(api, OAuthClient(api, endpoints, clock), tokens, scope, clock), endpoints)
+        val session = Session(api, OAuthClient(api, endpoints, clock), tokens, scope, clock)
+        Connection(session, endpoints, LiveSessions(session, answers, scope))
     }
 
     /**
-     * Deletes everything of [installation] except its entry in the list, and ends its session
-     * on the server when that can be reached. Tokens that cannot be read are deleted all the
+     * Deletes everything of [installation] except its entry in the list, and ends its live cameras and its
+     * session on the server when that can be reached. Tokens that cannot be read are deleted all the
      * same; their session then lasts on the server until it runs out.
      *
      * @throws ApiException.StorageUnavailable when something could not be deleted.
      */
     suspend fun signOut(installation: Installation) {
         val cache = runCatching { stored { storage.deleteCache(installation.id) } }
+        // First, because it needs the session.
+        open[installation.id]?.live?.closeAll()
         val document = TokenDocument(storage.tokens(installation.id))
         val session = open[installation.id]?.session ?: if (hasTokens(document)) reachable(installation) else null
         if (session != null) session.signOut() else stored { document.clear() }

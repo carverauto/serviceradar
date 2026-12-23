@@ -40,6 +40,7 @@ import ServiceRadarCore
     var homeDashboard = "null"
     let dashboards = FakeDashboards()
     let explore = FakeExplore()
+    let live = FakeLive()
 
     var heldPaths: [String] { held.map(\.path) }
 
@@ -118,7 +119,7 @@ import ServiceRadarCore
             guard isOpen(token, at: host) else { return HTTPResponse(status: 401) }
             if condition == .accessDenied { return HTTPResponse(status: 403) }
             if request.url.path.hasPrefix(FakeDashboards.root) { return dashboards.answer(request) }
-            if let answer = explore.answer(request) { return answer }
+            if let answer = explore.answer(request) ?? live.answer(request, from: host) { return answer }
             return Self.json(bootstrap(level: level, host: host))
         }
     }

@@ -6,12 +6,16 @@ import com.serviceradar.mobile.appmodel.Tab
 import com.serviceradar.mobile.appmodel.displayName
 import com.serviceradar.mobile.appmodel.message
 import com.serviceradar.mobile.appmodel.screens.AlertScreen
+import com.serviceradar.mobile.appmodel.screens.CameraListScreen
+import com.serviceradar.mobile.appmodel.screens.CameraScreen
 import com.serviceradar.mobile.appmodel.screens.DeviceScreen
 import com.serviceradar.mobile.appmodel.screens.DeviceSection
 import com.serviceradar.mobile.appmodel.screens.EditorScreen
 import com.serviceradar.mobile.appmodel.screens.ListScreen
 import com.serviceradar.mobile.appmodel.screens.ObserveScreen
 import com.serviceradar.mobile.appmodel.screens.Screen
+import com.serviceradar.mobile.cameras.Camera
+import com.serviceradar.mobile.cameras.FakeMedia
 import com.serviceradar.mobile.dashboards.DashboardType
 import com.serviceradar.mobile.dashboards.view.Formats
 import com.serviceradar.mobile.dashboards.view.MapLink
@@ -29,6 +33,7 @@ import java.time.Instant
 import java.time.ZoneOffset
 import java.util.Locale
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.serialization.json.JsonArray
@@ -40,10 +45,14 @@ import kotlinx.serialization.json.jsonPrimitive
 
 /** Devices, observability data and alerts of the signed-in user, in the words of the scenarios. */
 @OptIn(ExperimentalCoroutinesApi::class)
-class ScenarioScreens(private val test: TestScope, private val state: () -> AppState) {
+class ScenarioScreens(private val test: TestScope, media: FakeMedia, private val state: () -> AppState) {
     private val formats = Formats(ZoneOffset.UTC, Locale.US)
     private val now = Instant.parse("2026-06-12T12:00:00Z")
     private var tab = Tab.HOME
+    private val cameras = ScenarioCameras(media) { ready }
+
+    /** The screen of cameras that the user looks at, and what it does meanwhile. */
+    private var visible: Pair<Screen, Job>? = null
 
     private val ready
         get() = state() as AppState.Ready
@@ -54,15 +63,41 @@ class ScenarioScreens(private val test: TestScope, private val state: () -> AppS
 
     private inline fun <reified S : Screen> shown(): S = shown as? S ?: error("$shown is shown")
 
+    /** The user looks at a screen that goes on by itself. */
+    val hasClock: Boolean
+        get() = visible != null
+
     /** Another installation or a new start begins at home. */
     fun leave() {
+        cover()
         tab = Tab.HOME
+    }
+
+    /** The user no longer sees the screen of cameras. */
+    fun cover() {
+        visible?.second?.cancel()
+        visible = null
     }
 
     /** Returns false for a word that is about something else. */
     fun perform(action: String, parameters: JsonObject): Boolean {
         fun parameter(name: String) = parameters.getValue(name).text
+        fun index() = parameters.getValue("index").jsonPrimitive.int
+        if (state() !is AppState.Ready) return false
+        if (cameras.perform(shown, action, parameters)) {
+            if (action == "search") test.testScheduler.advanceTimeBy(TYPING_MILLIS)
+            return true
+        }
         when (action) {
+            "go_back" -> screens.back(tab)
+
+            "open_section_row" -> {
+                check(ready.areas.canOpenCameras) { "no link to a camera" }
+                check(parameter("section") == DeviceSection.CAMERAS.title) { "only cameras open from a section" }
+                val rows = (shown<DeviceScreen>().cameras.state.value as PartState.Shown).value
+                screens.openCamera(tab, checkNotNull(Camera.of(rows[index()])))
+            }
+
             "open_tab" -> tab = word(parameter("tab"))
 
             "open_list" -> screens.openList(tab, word(parameter("list")))
@@ -85,8 +120,10 @@ class ScenarioScreens(private val test: TestScope, private val state: () -> AppS
             "load_more" -> shown<ListScreen>().rows.loadMore()
 
             "open_row" -> {
-                val index = parameters.getValue("index").jsonPrimitive.int
-                screens.openRow(tab, shown<ListScreen>().list, rows().rows[index])
+                when (val screen = shown) {
+                    is CameraListScreen -> screens.openCamera(tab, cameras.camera(screen, index()))
+                    else -> screens.openRow(tab, shown<ListScreen>().list, rows().rows[index()])
+                }
             }
 
             "open_link" -> openLink(parameter("type"), parameter("id"), parameter("title"))
@@ -132,8 +169,18 @@ class ScenarioScreens(private val test: TestScope, private val state: () -> AppS
         else -> error("unknown alert action $name")
     }
 
+    /** The user sees a screen of cameras until they go to another one. */
+    fun seeCameras() {
+        val screen = (state() as? AppState.Ready)?.let { shown }
+        if (screen != visible?.first) cover()
+        if (visible == null && (screen is CameraListScreen || screen is CameraScreen)) {
+            visible = screen to test.backgroundScope.launch { screen.whileShown() }
+        }
+    }
+
     /** The user sees the screen for a moment, with all of its sections. */
     private fun look() {
+        seeCameras()
         val screen = shown
         if (screen !is ListScreen && screen !is DeviceScreen && screen !is AlertScreen) return
         val visible = test.launch { screen.whileShown() }
@@ -165,7 +212,9 @@ class ScenarioScreens(private val test: TestScope, private val state: () -> AppS
     }
 
     /** What the app shows for one key of an `expect` step, or null for a key that is about something else. */
-    fun value(key: String): JsonElement? = when (key) {
+    fun value(key: String): JsonElement? = cameras.value(shown, key) ?: valueOfOther(key)
+
+    private fun valueOfOther(key: String): JsonElement? = when (key) {
         "menu" -> {
             shown<ObserveScreen>()
             texts(ready.areas.observe.map(::describe))
@@ -230,5 +279,8 @@ class ScenarioScreens(private val test: TestScope, private val state: () -> AppS
     private companion object {
         /** Longer than the pause of the search field, and shorter than the time until a refresh. */
         const val LOOK_MILLIS = 5_000L
+
+        /** Longer than the pause of the search field. */
+        const val TYPING_MILLIS = 500L
     }
 }

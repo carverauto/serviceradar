@@ -13,6 +13,7 @@ swift_library(
     srcs = ["//ios/dashboards:sources"],
     copts = FUZZ_COPTS,
     module_name = "ServiceRadarDashboards",
+    visibility = ["//ios/cameras/fuzz:__pkg__"],
     deps = ["//ios/core/fuzz:ServiceRadarCore"],
 )
 
@@ -22,6 +23,7 @@ swift_library(
     srcs = ["//ios/explore:sources"],
     copts = FUZZ_COPTS,
     module_name = "ServiceRadarExplore",
+    visibility = ["//ios/cameras/fuzz:__pkg__"],
     deps = [
         ":ServiceRadarDashboards",
         "//ios/core/fuzz:ServiceRadarCore",

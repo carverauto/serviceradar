@@ -7,6 +7,20 @@ import java.security.cert.CertificateException
 import javax.net.ssl.SSLPeerUnverifiedException
 import kotlinx.serialization.json.JsonObject
 
+/** A request for [ApiClient.answer]. The [type] is the media type of a file it asks for. */
+class ApiCall(
+    val method: Method,
+    val path: ServerPath,
+    val query: Map<String, String> = emptyMap(),
+    val body: JsonObject? = null,
+    val type: String? = null,
+    val maxResponseBytes: Int = MAX_RESPONSE_BYTES,
+) {
+    companion object {
+        const val MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+    }
+}
+
 /** Sends requests to one installation and turns failures into [ApiException]. */
 class ApiClient(private val address: InstallationAddress, private val transport: HttpTransport) {
     /**
@@ -42,11 +56,15 @@ class ApiClient(private val address: InstallationAddress, private val transport:
         body: JsonObject,
         type: String,
         maxResponseBytes: Int,
-    ): HttpResponse {
-        val headers =
-            bearer(accessToken) + mapOf("Content-Type" to "application/json", "Accept" to "$type, application/json")
-        val bytes = body.toString().toByteArray()
-        val response = send(Method.POST, path, headers, bytes, maxResponseBytes = maxResponseBytes)
+    ): HttpResponse = answer(ApiCall(Method.POST, path, emptyMap(), body, type, maxResponseBytes), accessToken)
+
+    /** Returns every answer to [call] except 401, for a caller that acts on the others. */
+    suspend fun answer(call: ApiCall, accessToken: String): HttpResponse {
+        var headers = bearer(accessToken)
+        if (call.body != null) headers = headers + ("Content-Type" to "application/json")
+        if (call.type != null) headers = headers + ("Accept" to "${call.type}, application/json")
+        val bytes = call.body?.toString()?.toByteArray()
+        val response = send(call.method, call.path, headers, bytes, call.query, call.maxResponseBytes)
         if (response.status == UNAUTHORIZED) throw ApiException.Unexpected(response.status)
         return response
     }
@@ -64,7 +82,7 @@ class ApiClient(private val address: InstallationAddress, private val transport:
         headers: Map<String, String>,
         body: ByteArray?,
         query: Map<String, String> = emptyMap(),
-        maxResponseBytes: Int = MAX_RESPONSE_BYTES,
+        maxResponseBytes: Int = ApiCall.MAX_RESPONSE_BYTES,
     ): HttpResponse {
         val url = path.on(address)
         val request =
@@ -92,8 +110,6 @@ class ApiClient(private val address: InstallationAddress, private val transport:
         .any { it is CertificateException || it is SSLPeerUnverifiedException }
 
     private companion object {
-        const val MAX_RESPONSE_BYTES = 8 * 1024 * 1024
-
         /** Room for the page of another web server, so that it is read and seen for what it is. */
         const val MAX_DISCOVERY_BYTES = 1024 * 1024
     }

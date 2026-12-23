@@ -181,6 +181,14 @@ class Phone(private val look: Look = Look.LIGHT) {
         check(field.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) { "$text was not written" }
     }
 
+    /** Moves what has a range, as a screen reader does. The [part] is from 0 to 1. */
+    fun setProgress(label: String, part: Float) {
+        val action = AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS.id
+        val arguments = Bundle()
+        arguments.putFloat(AccessibilityNodeInfo.ACTION_ARGUMENT_PROGRESS_VALUE, part)
+        check(see(label).node.performAction(action, arguments)) { "$label did not move" }
+    }
+
     /** Opens a dashboard from the catalog. Its map has a point of this colour in the middle. */
     fun openMap(dashboard: String, point: MapColor): Item {
         openTab("Dashboards")

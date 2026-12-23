@@ -76,6 +76,8 @@ class UiTests : Instrumentation() {
                 DashboardTest::class.java,
                 MapTest::class.java,
                 DeviceTest::class.java,
+                CameraTest::class.java,
+                RecordingTest::class.java,
                 ObserveTest::class.java,
                 QueryTest::class.java,
                 AlertTest::class.java,

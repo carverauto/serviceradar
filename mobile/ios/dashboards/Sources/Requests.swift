@@ -19,6 +19,16 @@ public struct Requests: Sendable {
         do { return try await client.post(path, json: json) } catch { throw noticed(error) }
     }
 
+    /// As `APIClient.response`.
+    public func response(
+        _ method: HTTPRequest.Method, _ path: String, body: Data? = nil, type: String = APIClient.json,
+        maximumBytes: Int = APIClient.maximumResponseBytes
+    ) async throws(APIError) -> HTTPResponse {
+        do {
+            return try await client.response(method, path, body: body, type: type, maximumBytes: maximumBytes)
+        } catch { throw noticed(error) }
+    }
+
     func postForFile(
         _ path: String, json: some Encodable, type: String, maximumBytes: Int
     ) async throws(APIError) -> HTTPResponse {

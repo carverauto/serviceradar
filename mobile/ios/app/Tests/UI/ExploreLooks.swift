@@ -1,6 +1,6 @@
 import XCTest
 
-/// The pictures of alerts, observability data and devices, and of the locked app.
+/// The pictures of alerts, observability data, devices and cameras, and of the locked app.
 extension LooksTests {
     /// Starts and ends in the menu of the Observe tab.
     @MainActor func observability(_ phone: Phone) {
@@ -82,6 +82,21 @@ extension LooksTests {
         phone.element("eth01").tap()
         phone.scroll(to: phone.labelled("Line chart from "))
         phone.screenshot("interface")
+    }
+
+    @MainActor func cameras(_ phone: Phone) {
+        phone.openTab("Cameras")
+        let entrance = phone.element("SITE01 entrance")
+        phone.waitUntil("the stills are there") { entrance.exists && entrance.label.contains("Picture from ") }
+        phone.screenshot("cameras")
+        phone.scroll(to: entrance).tap()
+        phone.see(text: "Connecting")
+        phone.screenshot("camera")
+        phone.scroll(to: phone.app.buttons["Recordings"]).tap()
+        phone.scroll(to: phone.app.buttons["Previous day"]).tap()
+        phone.scroll(to: phone.element("Timeline"))
+        phone.scroll(to: phone.app.buttons["Next recording"]).tap()
+        phone.screenshot("recordings")
     }
 
     /// Last, so that all other pictures are there when the lock does not open.

@@ -62,7 +62,7 @@ extension HTTPResponse {
     }
 
     /// The pause in seconds. The date form of the header is not used by the server.
-    private var retryAfter: TimeInterval? {
+    public var retryAfter: TimeInterval? {
         guard let value = header("retry-after"), let seconds = Int(value), seconds >= 0 else { return nil }
         return TimeInterval(min(seconds, Self.longestPause))
     }

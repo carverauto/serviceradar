@@ -3,8 +3,10 @@ package com.serviceradar.mobile.core
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import kotlin.coroutines.ContinuationInterceptor
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -101,6 +103,9 @@ class Session(
     suspend fun postForFile(path: ServerPath, body: JsonObject, type: String, maxResponseBytes: Int): HttpResponse =
         authorized { token -> api.postForFile(path, token, body, type, maxResponseBytes) }
 
+    /** Returns every answer that [ApiClient.answer] does, with the same rules as [get]. */
+    suspend fun answer(call: ApiCall): HttpResponse = authorized { token -> api.answer(call, token) }
+
     /**
      * Deletes the tokens, then asks the server to end the session. The server may be out of
      * reach, or the tokens unreadable; they are gone from this phone either way.
@@ -159,14 +164,16 @@ class Session(
         return refresh.await().getOrThrow()
     }
 
-    private fun startRefresh(from: Tokens): Deferred<Result<Tokens>> {
+    /** The caller's context goes with the request, because the transport can treat some callers in another way. */
+    private suspend fun startRefresh(from: Tokens): Deferred<Result<Tokens>> {
         val now = clock.instant()
         pause?.takeIf { now in it }?.let {
             // Rounded up, so that a caller who waits this long is not early.
             val left = Duration.between(now, it.endExclusive)
             throw ApiException.ServerUnavailable(left.plusNanos(NANOS_ROUND_UP).seconds)
         }
-        return scope.async { refresh(from) }.also { refreshing = it }
+        val context = currentCoroutineContext().minusKey(Job).minusKey(ContinuationInterceptor)
+        return scope.async(context) { refresh(from) }.also { refreshing = it }
     }
 
     private suspend fun refresh(from: Tokens): Result<Tokens> {

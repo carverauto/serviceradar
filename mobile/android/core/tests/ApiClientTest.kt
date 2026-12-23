@@ -54,6 +54,19 @@ class ApiClientTest {
     }
 
     @Test
+    fun aCallerCanReadARefusalItselfButNotAnExpiredToken() = runTest {
+        val call = ApiCall(HttpRequest.Method.DELETE, Bootstrap.PATH, maxResponseBytes = MEBIBYTE)
+        val refusal = client { reply(409, body = "{}") }.answer(call, "access-1")
+        assertEquals(409, refusal.status)
+        assertArrayEquals("{}".toByteArray(), refusal.body)
+        assertEquals(HttpRequest.Method.DELETE, sent.single().method)
+
+        // The session has to refresh it.
+        val expired = runCatching { client { reply(401) }.answer(call, "access-1") }.exceptionOrNull()
+        assertEquals(401, (expired as ApiException.Unexpected).status)
+    }
+
+    @Test
     fun aRejectionCarriesTheReason() = runTest {
         val reasons =
             listOf("""{"error":"unknown field"}""", """{"error":7}""", "<html>").map { body ->

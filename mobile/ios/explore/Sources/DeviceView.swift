@@ -90,6 +90,8 @@ extension RowPages {
         })
 }
 
+public func cameraVendor(_ row: SRQLRow) -> String? { row.camera.text("vendor") }
+
 /// Where the browser shows a camera of `RowPages.cameras`.
 public func cameraPath(_ row: ExploreRow) -> String? { row.key.flatMap { webPagePath("/cameras", $0) } }
 

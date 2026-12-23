@@ -8,13 +8,17 @@ import java.io.IOException
 import java.net.URI
 import java.net.URLDecoder
 import java.security.cert.CertificateException
+import java.util.Base64
 import javax.net.ssl.SSLHandshakeException
+import kotlin.coroutines.cancellation.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
@@ -29,13 +33,34 @@ class ScenarioServer : HttpTransport {
     /** The user leaves the app for so many seconds before an answer arrives. */
     var whileAnswering: (Int) -> Unit = {}
 
+    /** Answers that wait until the scenario lets them arrive. */
+    private val held = mutableListOf<Pair<String, CompletableDeferred<Unit>>>()
+
+    /** Called with each answer to a request for a recording. */
+    var onPlayback: (JsonObject) -> Unit = {}
+
     /** What the scenario did not foresee. */
     val problems = mutableListOf<String>()
 
     fun change(byRequest: JsonObject) = answers.putAll(byRequest)
 
-    /** The requests since the last call. */
-    fun takeSent(): JsonArray = JsonArray(sent.toList()).also { sent.clear() }
+    /** Lets the oldest held answer to [request] arrive. */
+    fun answer(request: String) {
+        val oldest = checkNotNull(held.find { it.first == request }) { "no answer to $request is held" }
+        held -= oldest
+        oldest.second.complete(Unit)
+    }
+
+    /** The requests since the last call. One that an app repeats while it waits is there once. */
+    fun takeSent(): JsonArray {
+        val repeated = mutableSetOf<JsonElement>()
+        val once = sent.filter { !isRepeated(it.jsonObject.getValue("request").text) || repeated.add(it) }
+        sent.clear()
+        return JsonArray(once)
+    }
+
+    private fun isRepeated(request: String) =
+        request.startsWith("GET $RELAYS/") || (request.startsWith("POST $RELAYS/") && request.endsWith("/session"))
 
     override suspend fun send(request: HttpRequest): HttpResponse {
         val url = URI(request.url)
@@ -47,15 +72,23 @@ class ScenarioServer : HttpTransport {
         return try {
             val answer = checkNotNull(answers[longer] ?: answers[name]) { "no answer" }.jsonObject
             answer["leave"]?.let { whileAnswering(it.jsonPrimitive.int) }
-            response(answer)
+            val response = response(answer)
+            if (answer["hold"]?.jsonPrimitive?.boolean == true) {
+                CompletableDeferred<Unit>().also { held += name to it }.await()
+            }
+            if (name.endsWith("/playback") && response.status == CREATED) onPlayback(json(response.body))
+            response
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: RuntimeException) {
             problems += "$name: ${e.message}"
             throw IOException(e)
         }
     }
 
-    private fun json(request: HttpRequest) =
-        Json.parseToJsonElement(checkNotNull(request.body).decodeToString()).jsonObject
+    private fun json(request: HttpRequest) = json(checkNotNull(request.body))
+
+    private fun json(body: ByteArray) = Json.parseToJsonElement(body.decodeToString()).jsonObject
 
     /** Without the limit, which is not what a scenario is about. */
     private fun describe(name: String, query: JsonObject) = buildJsonObject {
@@ -83,16 +116,18 @@ class ScenarioServer : HttpTransport {
 
     private fun response(answer: JsonObject): HttpResponse {
         val status = answer["status"]?.jsonPrimitive?.int ?: OK
-        val (kind, value) = (answer - "status" - "leave").entries.single()
+        val (kind, value) = (answer - "status" - "leave" - "hold" - "headers").entries.single()
         val body =
             when (kind) {
                 "failure" -> throw failure(value.text)
                 "file" -> contract(value.text).readBytes()
                 "text" -> value.text.toByteArray()
                 "json" -> value.toString().toByteArray()
+                "base64" -> Base64.getDecoder().decode(value.text)
                 else -> error("unknown answer $kind")
             }
-        return HttpResponse(status, emptyMap(), body)
+        val headers = answer["headers"]?.jsonObject.orEmpty().mapValues { it.value.text }
+        return HttpResponse(status, headers, body)
     }
 
     private fun failure(name: String): IOException = when (name) {
@@ -106,5 +141,7 @@ class ScenarioServer : HttpTransport {
 
     private companion object {
         const val OK = 200
+        const val CREATED = 201
+        const val RELAYS = "/api/camera-relay-sessions"
     }
 }

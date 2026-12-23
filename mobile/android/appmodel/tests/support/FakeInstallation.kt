@@ -9,7 +9,7 @@ import java.net.URI
 import java.net.URLDecoder
 import kotlinx.coroutines.delay
 
-/** An installation with one user, whose email address names the host. Its tokens never expire. */
+/** An installation with one user, whose email address names the host. */
 class FakeInstallation(val host: String) {
     var discovery = discovery()
     var isReachable = true
@@ -18,6 +18,9 @@ class FakeInstallation(val host: String) {
     var features = """{"id":"dashboards","available":true,"reason":null}"""
     var homeDashboard = "null"
     var permissions = emptyList<String>()
+
+    /** How long an access token works. The app can get a new one for it. */
+    var tokenSeconds = 86_400
 
     /** Answers the requests below "/api/mobile/v1/dashboards". */
     var dashboards: (path: String, request: HttpRequest) -> HttpResponse = { _, _ -> json(404, "{}") }
@@ -69,10 +72,12 @@ class FakeInstallation(val host: String) {
     }
 
     private fun exchange(form: Map<String, String>): HttpResponse {
-        if (codes.remove(form["code"]) == null) return json(400, """{"error":"invalid_grant"}""")
+        val isKnown = codes.remove(form["code"]) != null || live.remove(form["refresh_token"])
+        if (!isKnown) return json(400, """{"error":"invalid_grant"}""")
         val token = "token-${++issued}-$host"
         live += token
-        return json(200, """{"access_token":"$token","token_type":"Bearer","expires_in":86400}""")
+        val tokens = """"access_token":"$token","refresh_token":"$token","expires_in":$tokenSeconds"""
+        return json(200, """{$tokens,"token_type":"Bearer"}""")
     }
 
     private fun revoke(form: Map<String, String>): HttpResponse {

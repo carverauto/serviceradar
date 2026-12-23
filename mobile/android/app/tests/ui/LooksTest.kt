@@ -57,6 +57,7 @@ class LooksTest {
         devices(phone)
         observe(phone)
         editor(phone)
+        cameras(phone)
         alerts(phone)
         phone.openAccountMenu("Switch installation")
         phone.scrollTo("App lock")
@@ -175,6 +176,22 @@ class LooksTest {
         phone.scrollAndTap("Saved queries")
         phone.see("Logs by severity")
         phone.screenshot("saved-queries")
+        phone.goBack()
+    }
+
+    private fun cameras(phone: Phone) {
+        phone.openTab("Cameras")
+        phone.scrollTo("SITE01 entrance")
+        phone.seePart("Picture from ")
+        phone.screenshot("cameras")
+        phone.scrollAndTap("SITE01 entrance")
+        phone.see("Connecting")
+        phone.screenshot("camera")
+        phone.scrollAndTap("Recordings")
+        phone.scrollAndTap("Previous day")
+        phone.scrollTo("Timeline")
+        phone.scrollAndTap("Next recording")
+        phone.screenshot("recordings")
         phone.goBack()
     }
 

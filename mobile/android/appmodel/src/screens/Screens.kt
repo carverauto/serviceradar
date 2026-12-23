@@ -3,6 +3,8 @@ package com.serviceradar.mobile.appmodel.screens
 import com.serviceradar.mobile.appmodel.Feature
 import com.serviceradar.mobile.appmodel.SavedQueryList
 import com.serviceradar.mobile.appmodel.Tab
+import com.serviceradar.mobile.cameras.Camera
+import com.serviceradar.mobile.cameras.CameraAccess
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.dashboards.DashboardEntry
 import com.serviceradar.mobile.dashboards.DashboardType
@@ -34,6 +36,7 @@ import kotlinx.coroutines.launch
 class Screens internal constructor(
     private val services: Services,
     private var home: Home,
+    cameras: CameraAccess,
     private val scope: CoroutineScope,
 ) {
     private val api = services.dashboards
@@ -43,6 +46,7 @@ class Screens internal constructor(
             Tab.DASHBOARDS to listOf<Screen>(folder(null, "")),
             Tab.DEVICES to listOf<Screen>(list(ExploreList.DEVICES, ExploreQuery(ExploreList.DEVICES).text)),
             Tab.OBSERVE to listOf<Screen>(ObserveScreen()),
+            Tab.CAMERAS to listOf<Screen>(CameraListScreen(services, scope.child())),
         ),
     )
     private val notSaved = MutableStateFlow<ApiException?>(null)
@@ -63,6 +67,10 @@ class Screens internal constructor(
 
     /** How an action ended whose alert is no longer on any screen. */
     val alertResult: StateFlow<AlertResult?> = unseen.asStateFlow()
+
+    init {
+        services.cameras.access = cameras
+    }
 
     /** Opens a dashboard. One that runs only in the browser has no screen. */
     fun open(tab: Tab, entry: DashboardEntry) {
@@ -104,6 +112,13 @@ class Screens internal constructor(
     /** [summary] is the row of the trace, when the user came from one. */
     fun openTrace(tab: Tab, id: String, summary: SrqlRow? = null) {
         if ((path(tab).last() as? TraceScreen)?.id != id) push(tab, TraceScreen(id, summary, services, scope.child()))
+    }
+
+    /** Opens a camera of the list, or of a device. */
+    fun openCamera(tab: Tab, camera: Camera) {
+        if ((path(tab).last() as? CameraScreen)?.camera?.id != camera.id) {
+            push(tab, CameraScreen(camera, services.cameras, scope.child()))
+        }
     }
 
     /** Shows the rows of the query [text], or of the list as it is without a filter. */
@@ -235,15 +250,19 @@ class Screens internal constructor(
         notSaved.value = null
     }
 
-    /** The user's home may have changed since the app asked last. */
-    internal fun show(next: Home) {
+    /** The user's home and permissions may have changed since the app asked last. */
+    internal fun show(next: Home, cameras: CameraAccess) {
+        services.cameras.access = cameras
         if (next == home) return
         home = next
         path(Tab.HOME).forEach { it.close() }
         current.update { it + (Tab.HOME to listOf(first(next))) }
     }
 
-    internal fun close() = scope.cancel()
+    internal fun close() {
+        current.value.values.flatten().forEach { it.close() }
+        scope.cancel()
+    }
 
     private fun first(home: Home): Screen = when (home) {
         is Home.Dashboard -> dashboard(DashboardType.AUTHORED, home.id, home.title, null, Feature.HOME_DASHBOARD)

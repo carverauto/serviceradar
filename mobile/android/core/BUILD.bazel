@@ -16,6 +16,7 @@ kt_jvm_library(
     testonly = True,
     srcs = glob(["tests/support/*.kt"]),
     visibility = [
+        "//android/cameras:__pkg__",
         "//android/dashboards:__pkg__",
         "//android/explore:__pkg__",
     ],

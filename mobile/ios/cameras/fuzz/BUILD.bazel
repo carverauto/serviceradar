@@ -1,0 +1,56 @@
+load("@rules_swift//swift:swift.bzl", "swift_library", "swift_test")
+
+FUZZ_COPTS = [
+    "-sanitize=fuzzer",
+    "-swift-version",
+    "6",
+]
+
+DEPS = [
+    "//ios/core/fuzz:ServiceRadarCore",
+    "//ios/dashboards/fuzz:ServiceRadarDashboards",
+    "//ios/dashboards/fuzz:ServiceRadarExplore",
+]
+
+# With coverage instrumentation, as the core's fuzz library.
+swift_library(
+    name = "ServiceRadarCameras",
+    testonly = True,
+    srcs = ["//ios/cameras:sources"],
+    copts = FUZZ_COPTS,
+    module_name = "ServiceRadarCameras",
+    deps = DEPS,
+)
+
+# Valid documents, so mutations start past the JSON parser.
+SEEDS = {
+    "signalling": [
+        "camera_relay_pending",
+        "camera_relay_ready",
+        "camera_webrtc_session",
+    ],
+    "timeline": [
+        "camera_playback",
+        "camera_timeline",
+    ],
+}
+
+[
+    swift_test(
+        name = "%s_fuzz_test" % name,
+        size = "small",
+        srcs = ["%sFuzz.swift" % name.capitalize()],
+        args = [
+            "-runs=100000",
+            "-max_len=4096",
+            "-seed=1",
+            "-seed_inputs=" + ",".join(["$(rootpath @mobile_contracts//:%s.json)" % seed for seed in seeds]),
+        ],
+        copts = FUZZ_COPTS + ["-parse-as-library"],
+        data = ["@mobile_contracts//:%s.json" % seed for seed in seeds],
+        discover_tests = False,
+        linkopts = ["-fsanitize=fuzzer"],
+        deps = [":ServiceRadarCameras"] + DEPS,
+    )
+    for name, seeds in SEEDS.items()
+]

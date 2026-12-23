@@ -21,9 +21,9 @@ class BundleContentTest(unittest.TestCase):
         for licence in ("maplibre-android.md", "natural-earth.md", "noto-sans.txt"):
             self.assertIn(f"base/assets/map/licenses/{licence}", self.sizes)
 
-    def test_phones_get_both_render_engines(self):
-        for engine in ("libmaplibre.so", "libmaplibre-opengl.so"):
-            self.assertIn(f"base/lib/arm64-v8a/{engine}", self.sizes)
+    def test_phones_get_both_render_engines_and_live_video(self):
+        for library in ("libmaplibre.so", "libmaplibre-opengl.so", "libjingle_peerconnection_so.so"):
+            self.assertIn(f"base/lib/arm64-v8a/{library}", self.sizes)
 
     def test_the_app_asks_only_for_the_network_and_the_app_lock(self):
         # Bazel leaves out what libraries ask for, and MapLibre crashes at the start without ACCESS_NETWORK_STATE.

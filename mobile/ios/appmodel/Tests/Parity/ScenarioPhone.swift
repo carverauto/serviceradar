@@ -1,5 +1,6 @@
 import Foundation
 import ServiceRadarAppModel
+import ServiceRadarCameras
 import ServiceRadarCore
 import ServiceRadarDashboards
 
@@ -13,6 +14,8 @@ import ServiceRadarDashboards
     private let browser = ScenarioBrowser()
     private let storage = MemoryStorage()
     private let user = PasscodeUser()
+    private let clock = ManualClock()
+    private let media = ScenarioMedia()
     private var app: AppModel
     private var folder: PagedList<FolderPage>?
     private var dashboard: OpenDashboard?
@@ -20,16 +23,18 @@ import ServiceRadarDashboards
     private var explore: (screens: Screens, scenario: ScenarioScreens)?
 
     init() {
-        app = Self.launch(storage, server, browser, user)
+        app = Self.launch(storage, server, browser, user, media, clock)
         server.whileAnswering = { [unowned self] in user.leave(app, for: $0) }
+        server.onPlaylist = { [media] in media.lengths[$0] = $1 }
     }
 
     private static func launch(
-        _ storage: MemoryStorage, _ server: ScenarioServer, _ browser: ScenarioBrowser, _ user: PasscodeUser
+        _ storage: MemoryStorage, _ server: ScenarioServer, _ browser: ScenarioBrowser, _ user: PasscodeUser,
+        _ media: ScenarioMedia, _ clock: ManualClock
     ) -> AppModel {
         let app = AppModel(
             storage: storage, transport: server, browser: browser, digest: PlainDigest(), deviceName: "Test phone",
-            lock: user.lock(storage))
+            media: media.media, lock: user.lock(storage), time: clock.screenTime)
         app.lock.returned()
         return app
     }
@@ -38,7 +43,7 @@ import ServiceRadarDashboards
         switch action {
         case "start": app.start()
         case "restart":
-            app = Self.launch(storage, server, browser, user)
+            app = Self.launch(storage, server, browser, user, media, clock)
             app.start()
         case "connect":
             app.addressInput = try text(parameters["address"])
@@ -48,7 +53,20 @@ import ServiceRadarDashboards
             let away = try parameters["seconds"].map { try seconds($0) }
             browser.whileOpen = { [user, app] in if let away { user.leave(app, for: away ?? 0) } }
             app.signIn()
-        case "retry": app.retry()
+        case "retry":
+            if case .failed = app.state { app.retry() } else { try await screens().perform(action, parameters) }
+        case "wait": try await wait(for: try duration(parameters["seconds"]))
+        case "answer": server.answer(try text(parameters["request"]))
+        case "first_frame": try shown(media.connection).happen(.firstFrame)
+        case "connection_fails": try shown(media.connection).happen(.failed)
+        case "network_change": app.networkChanged(isMetered: parameters["metered"] == .bool(true))
+        case "picture_in_picture": app.pictureInPictureChanged(isActive: parameters["active"] == .bool(true))
+        case "play_for":
+            try shown(media.player).play(for: try duration(parameters["seconds"]) / .seconds(1))
+            try screens().recordings().follow()
+        case "player_fails":
+            guard parameters["status"] == .integer(403) else { throw ScenarioError("an unknown status") }
+            try shown(media.player).fail(.refused)
         case "refresh": app.refresh()
         case "lock_after":
             let delay = try seconds(parameters["seconds"])
@@ -75,6 +93,17 @@ import ServiceRadarDashboards
         default: try await screens().perform(action, parameters)
         }
         try await settle()
+        explore?.scenario.forgetOldTiles()
+    }
+
+    /// Everybody who sleeps wakes up at their own time.
+    private func wait(for duration: Duration) async throws {
+        let end = clock.now + duration
+        while let next = clock.nextEnd, next <= end {
+            clock.move(to: next)
+            try await settle(quietly: 5)
+        }
+        clock.move(to: end)
     }
 
     /// What the app shows for one key of an `expect` step.
@@ -102,6 +131,14 @@ import ServiceRadarDashboards
         switch value {
         case .integer(let seconds): Int(seconds)
         case .null: nil
+        default: throw ScenarioError("not a number of seconds: \(String(describing: value))")
+        }
+    }
+
+    private func duration(_ value: JSONValue?) throws -> Duration {
+        switch value {
+        case .integer(let seconds): .seconds(seconds)
+        case .number(let seconds): .seconds(seconds)
         default: throw ScenarioError("not a number of seconds: \(String(describing: value))")
         }
     }
@@ -137,19 +174,20 @@ import ServiceRadarDashboards
         return DashboardsAPI(client: APIClient(address: installation.address, transport: server, session: session))
     }
 
-    /// Waits until nothing has been under way for a while.
-    private func settle() async throws {
+    /// Waits until nothing has been under way for so many milliseconds.
+    private func settle(quietly time: Int = 20) async throws {
         var quiet = 0
-        for _ in 0..<10_000 where quiet < 20 {
+        for _ in 0..<10_000 where quiet < time {
             try await Task.sleep(for: .milliseconds(1))
             quiet = isAtRest ? quiet + 1 : 0
         }
-        guard quiet == 20 else { throw ScenarioError("still busy on the screen \(screen)") }
+        guard quiet == time else { throw ScenarioError("still busy on the screen \(screen)") }
     }
 
     private var isAtRest: Bool {
         // The app waits for the user.
         if app.lock.isLocked { return true }
+        guard server.unanswered == 0 else { return false }
         guard folder?.phase != .loadingFirst, folder?.phase != .loadingMore else { return false }
         guard app.screens == nil || explore?.scenario.isAtRest != false else { return false }
         guard dashboard?.states.values.contains(where: \.isLoading) != true else { return false }

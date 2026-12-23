@@ -17,10 +17,12 @@ swift_library(
     deps = [
         "//design:tokens_swift",
         "//ios/appmodel:ServiceRadarAppModel",
+        "//ios/cameras:ServiceRadarCameras",
         "//ios/core:ServiceRadarCore",
         "//ios/dashboards:ServiceRadarDashboards",
         "//ios/explore:ServiceRadarExplore",
         "//ios/map:ServiceRadarMap",
+        "//ios/media:ServiceRadarMedia",
     ],
 )
 
@@ -108,6 +110,9 @@ EXPLORE_TESTS = [
     "QueryTests",
 ]
 
+# Where a tablet shows more at once than a phone.
+TABLET_TESTS = ["TabletTests"]
+
 # These need Xcode, and port 8443 for the stub server. The macOS workflow runs them, one after the
 # other. The screenshots are in the outputs of the test.
 [
@@ -127,11 +132,15 @@ EXPLORE_TESTS = [
     )
     for name, runner, test_filter in [
         # Every class that no other target has.
-        ("phone_ui_tests", ":phone_simulator", ",".join(["-" + tests for tests in EXPLORE_TESTS + ["LooksTests"]])),
+        (
+            "phone_ui_tests",
+            ":phone_simulator",
+            ",".join(["-" + tests for tests in EXPLORE_TESTS + TABLET_TESTS + ["LooksTests"]]),
+        ),
         ("explore_ui_tests", ":phone_simulator", ",".join(EXPLORE_TESTS)),
         ("looks_ui_tests", ":phone_simulator", "LooksTests/testLight,LooksTests/testLargestText"),
         # open_installation.py makes the simulator dark for the target with this name.
         ("dark_ui_tests", ":phone_simulator", "LooksTests/testDark"),
-        ("tablet_ui_tests", ":tablet_simulator", "LooksTests/testLight"),
+        ("tablet_ui_tests", ":tablet_simulator", ",".join(["LooksTests/testLight"] + TABLET_TESTS)),
     ]
 ]

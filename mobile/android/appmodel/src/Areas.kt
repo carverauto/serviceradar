@@ -1,17 +1,18 @@
 package com.serviceradar.mobile.appmodel
 
+import com.serviceradar.mobile.cameras.CameraAccess
 import com.serviceradar.mobile.core.Bootstrap
 import com.serviceradar.mobile.dashboards.view.MapLink
 import com.serviceradar.mobile.explore.ExploreList
 import kotlinx.serialization.json.JsonPrimitive
 
-/** [feature] is what the tab starts with, and null while the app has nothing to show there. */
-enum class Tab(val feature: Feature?) {
+/** [feature] is what the tab starts with. */
+enum class Tab(val feature: Feature) {
     HOME(Feature.HOME_DASHBOARD),
     DASHBOARDS(Feature.DASHBOARD_CATALOG),
     DEVICES(Feature.DEVICE_LIST),
     OBSERVE(Feature.QUERY_EDITOR),
-    CAMERAS(null),
+    CAMERAS(Feature.CAMERA_LIST),
 }
 
 /** Whether the installation provides something that the user is allowed to use. */
@@ -33,6 +34,11 @@ class Areas(bootstrap: Bootstrap) {
     val observe: List<ObserveItem> =
         OBSERVE_LISTS.mapNotNull { list -> this[list]?.let { ObserveItem.OfList(list, it) } } +
             listOf(ObserveItem.Query, ObserveItem.SavedQueries)
+
+    /** Whether a camera opens, also one of a device. */
+    val canOpenCameras: Boolean = this[Tab.CAMERAS] == Availability.AVAILABLE
+
+    val cameras = CameraAccess(cameraLive(), hasRecordings = "devices.cameras.recordings.view" in permissions)
 
     val canChangeAlerts: Boolean = "observability.alerts.manage" in permissions
 
@@ -67,6 +73,15 @@ class Areas(bootstrap: Bootstrap) {
         is MapLink.Device -> canOpen(ExploreList.DEVICES)
         is MapLink.Alert -> canOpen(ExploreList.ALERTS)
         is MapLink.OfDashboard -> true
+    }
+
+    private fun cameraLive(): CameraAccess.Live? {
+        val feature = features["camera_live_view"]
+        return when {
+            feature == null || feature.reason == "permission_required" -> null
+            feature.available -> CameraAccess.Live.ON
+            else -> CameraAccess.Live.OFF
+        }
     }
 
     private fun permission(area: String) = Availability.AVAILABLE.takeIf { "observability.$area.view" in permissions }

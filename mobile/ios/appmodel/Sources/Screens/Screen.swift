@@ -24,6 +24,8 @@ public enum Screen: Hashable, Sendable {
     case editor(EditorScreen)
     case result(ResultScreen)
     case savedQueries
+    case cameras(CameraListScreen)
+    case camera(CameraScreen)
 
     public var feature: Feature {
         switch self {
@@ -38,6 +40,8 @@ public enum Screen: Hashable, Sendable {
         case .alert: .alertList
         case .observe, .editor, .result: .queryEditor
         case .savedQueries: .savedQueries
+        case .cameras: .cameraList
+        case .camera: .cameraLive
         }
     }
 
@@ -45,8 +49,7 @@ public enum Screen: Hashable, Sendable {
     @MainActor func favoriteChanged(_ isFavorite: Bool, _ type: DashboardType, id: String) {
         switch self {
         case .noDashboards, .list, .device, .interfaces, .interface, .trace, .record, .alert, .observe, .editor,
-            .result,
-            .savedQueries:
+            .result, .savedQueries, .cameras, .camera:
             break
         case .folder(let screen), .favorites(_, let screen): screen.favoriteChanged(isFavorite, type, id: id)
         case .search(let screen): screen.list.change { $0.with(favorite: isFavorite, type, id: id) }

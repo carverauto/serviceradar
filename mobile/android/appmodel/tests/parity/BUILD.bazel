@@ -9,6 +9,7 @@ kt_jvm_test(
     size = "small",
     srcs = [
         "Scenario.kt",
+        "ScenarioCameras.kt",
         "ScenarioPhone.kt",
         "ScenarioScreens.kt",
         "ScenarioServer.kt",
@@ -27,6 +28,8 @@ kt_jvm_test(
     deps = [
         "//android/appmodel",
         "//android/appmodel:test_support",
+        "//android/cameras",
+        "//android/cameras:test_support",
         "//android/core",
         "//android/dashboards",
         "//android/explore",

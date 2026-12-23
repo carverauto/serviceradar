@@ -64,7 +64,9 @@ final class DeviceTests: XCTestCase {
         phone.scroll(to: phone.element("eth12"))
         phone.goBack()
 
-        phone.scroll(to: phone.element("SITE01 entrance"))
+        phone.scroll(to: phone.element("SITE01 entrance")).tap()
+        phone.see(text: "Connecting")
+        phone.goBack()
         phone.scroll(to: phone.app.buttons["Logs"]).tap()
         phone.see(text: "Request 41 failed: connection refused")
         phone.see(phone.app.buttons["Remove Device: sr:00000000-0000-4000-8000-000000000101"])

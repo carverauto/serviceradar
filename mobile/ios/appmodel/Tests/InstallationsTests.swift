@@ -130,6 +130,34 @@ import Testing
         #expect(app.state == .connect && app.list.installations.isEmpty)
     }
 
+    @Test func anInstallationThatIsRemovedWhileItsAddressIsCheckedDoesNotComeBack() async throws {
+        app.start()
+        app.addressInput = host
+        app.connect()
+        try await device.settle()
+        let installation = try #require(app.list.active)
+        device.network.isHolding = true
+        app.signIn()
+        try await device.wait { device.network.heldPaths == ["/oauth/token"] }
+        // It stays, because its data cannot be deleted, and the user adds it again.
+        device.storage.lock(.data)
+        app.remove(installation)
+        app.addInstallation()
+        app.addressInput = host
+        app.connect()
+        try await device.wait { app.notRemoved != nil && device.network.heldPaths.count == 2 }
+        device.storage.unlock()
+        device.clock.advance(by: 1)
+        device.network.deliver(1)
+        // It is saved again, and waits for the tokens.
+        try await device.wait { app.list.active.map { $0.lastUsed > installation.lastUsed } == true }
+        app.remove(installation)
+        try await device.wait { app.list.installations.isEmpty }
+        device.network.isHolding = false
+        try await device.letLateAnswersArrive()
+        #expect(app.state == .connect)
+    }
+
     @Test(arguments: [false, true])
     func anAddressThatIsBeingRemovedCanBeAddedAgain(isRemovalFailing: Bool) async throws {
         let installation = try await device.signIn(to: host)

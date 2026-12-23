@@ -9,7 +9,10 @@ struct ScreenView: View {
     let tab: AppTab
     let screens: Screens
     let installation: Installation
+    /// The camera that is open next to the list of cameras.
+    var openedCamera: CameraScreen?
     @Environment(\.openURL) private var openURL
+    @Environment(\.verticalSizeClass) private var height
     @State private var isPageMissing = false
 
     var body: some View {
@@ -45,10 +48,19 @@ struct ScreenView: View {
                     open: { link, title in screens.open(link, title: title, in: tab) }))
         case .list, .device, .interfaces, .interface, .trace, .record, .alert, .observe, .editor, .result,
             .savedQueries:
-            ExploreScreenView(
-                screen: screen,
-                place: Place(tab: tab, screens: screens, installation: installation, openPage: { openPage($0) }))
+            ExploreScreenView(screen: screen, place: place)
+        case .cameras(let list): CamerasView(screen: list, opened: openedCamera, place: place)
+        case .camera(let camera):
+            CameraView(screen: camera, place: place)
+                .navigationTitle(camera.title)
+                .navigationBarTitleDisplayMode(.inline)
+                // On its side, a phone has room only for the picture.
+                .toolbar(height == .compact ? .hidden : .automatic, for: .tabBar)
         }
+    }
+
+    private var place: Place {
+        Place(tab: tab, screens: screens, installation: installation, openPage: { openPage($0) })
     }
 
     private var actions: CatalogActions {

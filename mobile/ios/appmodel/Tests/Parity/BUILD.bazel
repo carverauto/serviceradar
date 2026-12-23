@@ -14,11 +14,14 @@ swift_test(
     size = "medium",
     srcs = [
         "Scenario.swift",
+        "ScenarioCameras.swift",
+        "ScenarioMedia.swift",
         "ScenarioPhone.swift",
         "ScenarioScreens.swift",
         "ScenarioServer.swift",
         "ScenarioTests.swift",
         "//ios/appmodel:memory_storage",
+        "//ios/testing:ManualClock.swift",
         "//ios/testing:SwiftTestingMain.swift",
     ],
     copts = COPTS,
@@ -34,6 +37,7 @@ swift_test(
     },
     deps = [
         "//ios/appmodel:ServiceRadarAppModel",
+        "//ios/cameras:ServiceRadarCameras",
         "//ios/core:ServiceRadarCore",
         "//ios/dashboards:ServiceRadarDashboards",
         "//ios/explore:ServiceRadarExplore",

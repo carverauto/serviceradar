@@ -8,7 +8,7 @@ struct ExploreScreenView: View {
 
     var body: some View {
         switch screen {
-        case .noDashboards, .folder, .favorites, .search, .home, .dashboard: EmptyView()
+        case .noDashboards, .folder, .favorites, .search, .home, .dashboard, .cameras, .camera: EmptyView()
         case .list(let list): ListScreenView(screen: list, place: place)
         case .device(let device): DeviceScreenView(screen: device, place: place)
         case .interfaces(let interfaces): InterfacesView(screen: interfaces, place: place)

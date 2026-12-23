@@ -115,9 +115,8 @@ struct DeviceScreenView: View {
             Section(title) {
                 PartRows(part: screen.cameras, name: place.name) {
                     ForEach(RowPages.cameras.rows($0, reading.context)) { row in
-                        if let path = cameraPath(row), place.hasPage(path) {
-                            OpenRow(row: row.row, symbol: "arrow.up.forward.square") { place.openPage(path) }
-                                .accessibilityHint("Opens in the browser")
+                        if place.access.cameras.canOpen {
+                            OpenRow(row: row.row) { place.screens.openCamera(row, in: place.tab) }
                         } else {
                             RowItem(row: row.row).accessibilityElement(children: .combine)
                         }

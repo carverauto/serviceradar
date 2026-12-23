@@ -28,6 +28,11 @@ struct Reading: DynamicProperty {
 
     var formats: Formats { Formats(timeZone: timeZone, locale: locale) }
     var context: RowContext { RowContext(formats: formats, now: Date()) }
+
+    /// Recordings are looked at second by second, which the times of other screens leave out.
+    func second(_ time: Date) -> String {
+        time.formatted(Date.FormatStyle(date: .omitted, time: .standard, locale: locale, timeZone: timeZone))
+    }
 }
 
 /// Runs something while the view is on the screen and the app is not in the background.

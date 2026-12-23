@@ -63,7 +63,7 @@ public enum AppTab: CaseIterable, Identifiable, Sendable {
         case .dashboards: .dashboardCatalog
         case .devices: .deviceList
         case .observe: .queryEditor
-        case .cameras: nil
+        case .cameras: .cameraList
         }
     }
 

@@ -2,8 +2,8 @@ import Foundation
 
 /// Authenticated requests to one installation.
 public struct APIClient: Sendable {
-    static let maximumResponseBytes = 8 * 1024 * 1024
-    private static let json = "application/json"
+    public static let maximumResponseBytes = 8 * 1024 * 1024
+    public static let json = "application/json"
 
     private let address: InstallationAddress
     private let transport: any HTTPTransport
@@ -54,11 +54,13 @@ public struct APIClient: Sendable {
         let error: String
     }
 
+    /// The answer to a JSON body or to none, whatever its status. For a request whose headers or reasons count.
+    ///
     /// A token the server refuses is replaced once. With a 401 the server did nothing yet, so
     /// a POST can be sent again too.
-    private func response(
-        _ method: HTTPRequest.Method, _ path: String, query: [String: String] = [:], body: Data?, type: String,
-        maximumBytes: Int
+    public func response(
+        _ method: HTTPRequest.Method, _ path: String, query: [String: String] = [:], body: Data? = nil,
+        type: String = APIClient.json, maximumBytes: Int = APIClient.maximumResponseBytes
     ) async throws(APIError) -> HTTPResponse {
         guard let url = address.url(path: path, query: query) else { throw .unexpected(status: nil) }
 
