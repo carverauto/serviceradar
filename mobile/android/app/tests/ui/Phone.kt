@@ -32,25 +32,26 @@ class Phone(private val look: Look = Look.LIGHT) {
         // Android gives the network only to an app on the screen, and the tests run in the app.
         startAnew()
         StubServer.reset()
-        startInLook()
+        startAnew()
+        changeLook()
         leaveInstallations()
         return this
     }
 
-    /** The app starts on the first screen, but is still signed in or locked. */
-    fun startInLook() {
+    /**
+     * The app must be on the screen already. The home screen of Android builds itself anew after a change, and an app
+     * that starts meanwhile can stay hidden, as can all apps after it.
+     */
+    fun changeLook() {
         screen.run("cmd uimode night ${look.nightMode}")
         screen.run("settings put system font_scale ${look.fontScale}")
         // 800 x 1280 dp.
         screen.run("wm size ${if (look.isTablet) "1600x2560" else "reset"}")
         screen.run("wm density ${if (look.isTablet) "320" else "reset"}")
-        // Android can keep an app hidden that starts while the look changes.
-        waitFor("the look") { items -> items.firstOrNull()?.takeIf { isInLook() } }
-        startAnew()
+        waitUntil("the look") { UiTests.running.startedLooks().singleOrNull()?.let(::isInLook) == true }
     }
 
-    private fun isInLook(): Boolean {
-        val now = UiTests.running.targetContext.resources.configuration
+    private fun isInLook(now: Configuration): Boolean {
         val isDark = now.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         return isDark == (look == Look.DARK) &&
             now.fontScale == look.fontScale.toFloat() &&
