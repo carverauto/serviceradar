@@ -22,7 +22,8 @@ instances have their own access model under `add-dashboard-package-access-contro
   - Users choose and save what they watch; organisations build a catalog of
     camera dashboards shaped like their business.
   - Views work for estates of 10,000 cameras: nothing loads the full camera
-    list into a page, and live session count is bounded by the server.
+    list into a page, and live sessions are held only for tiles on screen,
+    with no limit on how many a viewer may play.
   - SDK packages get the same camera building blocks as first-party pages.
 - Non-Goals:
   - Per-camera grants; the unit of scoped access is the device group.
@@ -231,5 +232,3 @@ memberships per device.
 
 - Should a `vendor_removed` camera that reappears with the same vendor id after
   months be reactivated or created as new? Proposed: reactivate, audited.
-- Default per-viewer live limit: 16 proposed; confirm against relay capacity
-  numbers from `add-scalable-camera-recording-plane`.
