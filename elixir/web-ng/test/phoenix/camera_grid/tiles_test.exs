@@ -33,6 +33,14 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.TilesTest do
     assert Tiles.camera_ids(needed) == ~w(ended failed new)
   end
 
+  test "a live tile takes the name and the kind of its camera from the page read again" do
+    {_needed, tiles, batch} = open([tile("a")])
+    live = Tiles.opened(tiles, batch, answer("a"))
+
+    assert [%{label: "Yard", sensor_kind: :radar, session: %{id: "session-a"}}] =
+             Tiles.show(live, [Map.merge(tile("a"), %{label: "Yard", sensor_kind: :radar})])
+  end
+
   test "only an open says the relay is opening; a failed tile keeps its reason out of view until its retry starts" do
     assert [%{error: nil}] = Tiles.release_hidden([tile("idle")], MapSet.new())
 

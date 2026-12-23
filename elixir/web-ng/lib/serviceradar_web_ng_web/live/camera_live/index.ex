@@ -401,9 +401,14 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                 <span
                   data-role="semantic-hit-camera-badge"
                   title={hit.camera_display_name}
-                  class="absolute top-2 right-2 max-w-[55%] truncate rounded-md border border-white/10 bg-black/75 px-2 py-0.5 text-[11px] font-medium text-zinc-100 backdrop-blur-xs"
+                  class="absolute top-2 right-2 flex max-w-[55%] items-center gap-1.5 rounded-md border border-white/10 bg-black/75 px-2 py-0.5 text-[11px] font-medium text-zinc-100 backdrop-blur-xs"
                 >
-                  {hit.camera_display_name}
+                  <span class="truncate">{hit.camera_display_name}</span>
+                  <CameraSensorComponents.radar_badge source={
+                    %{
+                      sensor_kind: Map.get(hit, :camera_sensor_kind)
+                    }
+                  } />
                 </span>
                 <span
                   :if={Map.get(hit, :camera_retired_at)}

@@ -22,6 +22,7 @@ defmodule ServiceRadarWebNGWeb.CameraGridLive do
   alias ServiceRadarWebNGWeb.CameraGrid.Tiles
   alias ServiceRadarWebNGWeb.CameraLive.LayoutOpening
   alias ServiceRadarWebNGWeb.CameraMultiview
+  alias ServiceRadarWebNGWeb.CameraSensorComponents
   alias ServiceRadarWebNGWeb.CameraStillComponents
 
   require Logger
@@ -115,14 +116,17 @@ defmodule ServiceRadarWebNGWeb.CameraGridLive do
           data-camera-id={tile.camera_source_id}
         >
           <header>
-            <span>
-              <.link
-                id={"#{@dom_id}-name-#{tile.camera_source_id}"}
-                navigate={camera_path(tile.camera_source_id, @recording_ids)}
-              >
-                {tile.label}
-              </.link>
-            </span>
+            <div class="flex min-w-0 items-center gap-2">
+              <span>
+                <.link
+                  id={"#{@dom_id}-name-#{tile.camera_source_id}"}
+                  navigate={camera_path(tile.camera_source_id, @recording_ids)}
+                >
+                  {tile.label}
+                </.link>
+              </span>
+              <CameraSensorComponents.radar_badge source={tile} />
+            </div>
             <small>{tile.detail}</small>
           </header>
           <div class="sr-camera-grid-view">

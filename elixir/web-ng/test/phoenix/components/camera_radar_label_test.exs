@@ -1,7 +1,8 @@
 defmodule ServiceRadarWebNGWeb.Components.CameraRadarLabelTest do
   @moduledoc """
-  A radar reads as a radar on the device page and the operations dashboard; a
-  camera, and a source whose plugin reported no kind, carry no label.
+  A radar reads as a radar on the device page, the operations dashboard and
+  the recording policies; a camera, and a source whose plugin reported no kind,
+  carry no label.
   """
 
   use ExUnit.Case, async: true
@@ -10,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.Components.CameraRadarLabelTest do
 
   alias ServiceRadarWebNGWeb.DashboardLive.Index.CameraPanel
   alias ServiceRadarWebNGWeb.DeviceLive.CameraComponents
+  alias ServiceRadarWebNGWeb.Settings.RecordingLive.PolicyComponents
 
   @moduletag :db_free
 
@@ -60,6 +62,23 @@ defmodule ServiceRadarWebNGWeb.Components.CameraRadarLabelTest do
     }
 
     assert radar_labels(&CameraPanel.render/1, dashboard: dashboard) == 2
+  end
+
+  test "the recording policies label a radar, read with the policy or from the camera list" do
+    policies = [
+      %{id: "with-camera", camera_source_id: "radar-a", camera_source: %{display_name: "Yard", sensor_kind: :radar}},
+      %{id: "from-list", camera_source_id: "radar-b"},
+      %{id: "camera", camera_source_id: "camera-a"},
+      %{id: "unknown", camera_source_id: "not-listed"}
+    ]
+
+    sources = [
+      %{id: "radar-b", display_name: "Gate", device_uid: "sr:gate", sensor_kind: :radar},
+      %{id: "camera-a", display_name: "Door", device_uid: "sr:door", sensor_kind: :camera}
+    ]
+
+    assigns = [policies: policies, sources: sources, can_manage?: false]
+    assert radar_labels(&PolicyComponents.policies_table_card/1, assigns) == 2
   end
 
   defp radar_labels(component, assigns) do

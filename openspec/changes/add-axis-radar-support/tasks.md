@@ -26,8 +26,9 @@ address, name, position, build number or captured payload.
 - [x] 1.1 Plugin: derive `sensor_kind` from `ProdType` (design D2) for single and fleet polling.
 - [x] 1.2 Core: nullable `camera_sources.sensor_kind`, migration, ingest rules.
 - [x] 1.3 SRQL: `sensor_kind` filter and field on `in:cameras`, documented.
-- [x] 1.4 Web-NG: Radar label on lists, tiles and the device page.
+- [x] 1.4 Web-NG: Radar label wherever a camera is listed or viewed: lists, tiles, dashboard camera panels, the pin picker, relay sessions, search results, recording settings and the device page.
 - [x] 1.5 Tests: radar, camera, empty type, unknown value, older plugin.
+- [x] 1.6 Core: recording rules may filter on `sensor_kind`.
 
 ## 2. Radar events (PR 2)
 
@@ -51,7 +52,7 @@ address, name, position, build number or captured payload.
 - [ ] 4.2 Keep the last rows on a failed reload and show the error.
 - [ ] 4.3 Tests driven by timer messages, without waiting on the clock.
 
-## 5. Demo dashboard (after `camera_grid` merges)
+## 5. Demo dashboard
 
 - [ ] 5.1 Enable event delivery for the radar: MQTT if it can reach the broker, else the listener.
 - [ ] 5.2 Build the dashboard: camera panel, radar panel, events table at 5 seconds. Keep its definition in the deployment, not the repository.

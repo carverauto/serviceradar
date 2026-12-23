@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.PolicyComponents do
 
   alias ServiceRadar.Camera.CameraRecordingPolicies
   alias ServiceRadarWebNG.CameraRecordingSettings
+  alias ServiceRadarWebNGWeb.CameraSensorComponents
 
   attr :storage_mode, :atom, default: :local_only
 
@@ -123,8 +124,11 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.PolicyComponents do
               class="align-top"
             >
               <td class="py-2.5 pr-3">
-                <div class="font-medium text-sr-ink">
+                <div class="flex flex-wrap items-center gap-2 font-medium text-sr-ink">
                   {policy_camera_label(policy, @sources_by_id)}
+                  <CameraSensorComponents.radar_badge source={
+                    policy_camera_source(policy, @sources_by_id) || %{}
+                  } />
                 </div>
                 <div class="mt-0.5 font-mono text-[11px] text-sr-muted">
                   {policy_profile_label(policy)}
@@ -851,10 +855,16 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.PolicyComponents do
 
   # --- formatting helpers ----------------------------------------------------
 
+  defp policy_camera_source(policy, sources_by_id) do
+    case fetch_val(policy, :camera_source) do
+      %{} = source -> source
+      _not_loaded -> Map.get(sources_by_id, to_string(fetch_val(policy, :camera_source_id) || ""))
+    end
+  end
+
   defp policy_camera_label(policy, sources_by_id) do
-    cam_rel = fetch_val(policy, :camera_source)
     cam_id = to_string(fetch_val(policy, :camera_source_id) || "")
-    src = (is_map(cam_rel) && cam_rel) || Map.get(sources_by_id, cam_id)
+    src = policy_camera_source(policy, sources_by_id)
 
     if is_map(src) do
       name = fetch_val(src, :display_name) || fetch_val(src, :vendor_camera_id) || cam_id

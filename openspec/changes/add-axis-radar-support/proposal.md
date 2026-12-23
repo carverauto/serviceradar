@@ -46,7 +46,9 @@ may not connect out, as at many secured sites, so events must be pulled from it.
   - Web-NG: camera labels, `live/authored_dashboard_live`.
 - Related pending changes:
   - `add-camera-walls-and-dashboard-catalog`: supplies the `camera_grid` panel
-    (task 4.1, branch `feat/camera-grid-panel`). The demo dashboard waits for it.
+    (task 4.1, merged). The demo dashboard uses it.
+  - `add-camera-recording-rules`: its rule queries may now also filter on
+    `sensor_kind`; its spec and design list the field.
   - `add-wasm-fleet-scale-and-mqtt-event-ingestion`: supplies the MQTT listener
     and `mqtt_push`, still the choice where a device can reach a broker.
   - `add-showcase-demo-portfolio`: its packages already have live event

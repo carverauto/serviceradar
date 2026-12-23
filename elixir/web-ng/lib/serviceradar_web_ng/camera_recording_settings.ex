@@ -823,11 +823,12 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
 
   @doc """
   A camera source as the recording pickers list it: its name and device, marked
-  "Missing" when its vendor no longer reports it.
+  "Radar" when it is one and "Missing" when its vendor no longer reports it.
   """
   @spec camera_source_option_label(map()) :: String.t()
   def camera_source_option_label(source) do
     label = "#{source.display_name || source.vendor_camera_id} (#{source.device_uid})"
+    label = if Map.get(source, :sensor_kind) == :radar, do: "#{label} · Radar", else: label
     missing? = match?(%{retired_at: nil, missing_since: %DateTime{}}, source)
     if missing?, do: "#{label} · Missing", else: label
   end

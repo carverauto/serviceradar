@@ -190,7 +190,7 @@ need an SD card and no API for reading them was found, so they are not a source.
 
 | Part | Today | Missing |
 | --- | --- | --- |
-| Camera panel | `camera_grid`, on an unmerged branch | merge |
+| Camera panel | `camera_grid` | nothing more |
 | Radar panel | the same panel with the radar pinned | nothing more |
 | Live events | `table` panel over `in:events` | it loads once |
 
