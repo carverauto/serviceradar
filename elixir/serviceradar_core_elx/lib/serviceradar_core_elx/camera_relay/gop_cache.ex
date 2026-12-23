@@ -28,13 +28,18 @@ defmodule ServiceRadarCoreElx.CameraRelay.GopCache do
             gop_bytes: 0,
             gop_truncated?: false,
             in_idr_au?: false,
-            idr_pts: nil
+            idr_pts: nil,
+            gop_id: 0,
+            keyframe_interval: nil
 
   def default_max_gop_buffers, do: @default_max_gop_buffers
   def default_max_gop_bytes, do: @default_max_gop_bytes
 
   @doc "Whether live buffers no longer follow the cached ones without a gap."
   def truncated?(cache), do: cache.gop_truncated?
+
+  @doc "Time between the last two IDRs in the stream's own time unit; nil until it is known."
+  def keyframe_interval(cache), do: cache.keyframe_interval
 
   @doc "Caches one buffer in stream order."
   def put(state, %Buffer{} = buffer) do
@@ -70,6 +75,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.GopCache do
   end
 
   defp start_new_gop(state, %Buffer{} = buffer, types) do
+    state = %{state | gop_id: state.gop_id + 1, keyframe_interval: interval(state.idr_pts, buffer.pts)}
     size = byte_size(buffer.payload)
     has_inline_sps? = @nal_type_sps in types
     has_inline_pps? = @nal_type_pps in types
@@ -96,10 +102,14 @@ defmodule ServiceRadarCoreElx.CameraRelay.GopCache do
           gop_bytes: 0,
           gop_truncated?: true,
           in_idr_au?: false,
-          idr_pts: nil
+          idr_pts: buffer.pts
       }
     end
   end
+
+  # A clock that jumped back or restarted says nothing about the interval.
+  defp interval(previous, pts) when is_integer(previous) and is_integer(pts) and pts > previous, do: pts - previous
+  defp interval(_previous, _pts), do: nil
 
   defp cache_non_idr_buffer(%{gop_count: 0} = state, _buffer), do: state
   defp cache_non_idr_buffer(%{gop_truncated?: true} = state, _buffer), do: state
@@ -141,6 +151,14 @@ defmodule ServiceRadarCoreElx.CameraRelay.GopCache do
       |> Enum.map(&align_parameter_set(&1, first_idr))
 
     prefix ++ gop_buffers
+  end
+
+  @doc "The start of `burst/1`: the keyframe alone, without the pictures after it."
+  def keyframe(state) do
+    case burst(state) do
+      [] -> []
+      [%Buffer{pts: pts} | _] = burst -> Enum.take_while(burst, &(&1.pts == pts))
+    end
   end
 
   defp align_parameter_set(%Buffer{} = param_buffer, %Buffer{} = idr_buffer) do

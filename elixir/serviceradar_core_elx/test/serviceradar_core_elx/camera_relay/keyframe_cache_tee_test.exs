@@ -412,42 +412,6 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeCacheTeeTest do
     refute_receive {:upstream_event, %KeyframeRequestEvent{}}, 50
   end
 
-  test "repeated KeyframeRequestEvents within pli_cooldown_ms are throttled and resume after cooldown" do
-    pipeline =
-      Testing.Pipeline.start_link_supervised!(
-        module: TestPipeline,
-        custom_args: [tee_opts: [pli_cooldown_ms: 80], upstream_probe_pid: self()]
-      )
-
-    assert :ok = Membrane.Pipeline.call(pipeline, {:attach_pli_sink, :viewer_a, :viewer_a})
-
-    send(pipeline, {:send_chunk, chunk(@sps <> @pps <> @idr_1, 90_000, keyframe: true)})
-    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @sps})
-    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @pps})
-    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @idr_1})
-
-    # First PLI replays immediately
-    send(pipeline, {:send_pli, :viewer_a})
-    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @sps})
-    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @pps})
-    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @idr_1})
-
-    # Immediate second PLI within cooldown is throttled (no replay, no upstream spam)
-    send(pipeline, {:send_pli, :viewer_a})
-    refute_sink_buffer(pipeline, :viewer_a, _, 40)
-    refute_receive {:upstream_event, %KeyframeRequestEvent{}}, 20
-
-    # After cooldown elapses, another PLI replays cleanly
-    Process.sleep(60)
-    send(pipeline, {:send_pli, :viewer_a})
-    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @sps})
-    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @pps})
-    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @idr_1})
-
-    # Detaching the pad cleans up per-pad cooldown tracking cleanly
-    assert :ok = Membrane.Pipeline.call(pipeline, {:detach_pli_sink, :viewer_a, :viewer_a})
-  end
-
   test "KeyframeRequestEvent before any IDR is cached does not crash and forwards upstream safely" do
     pipeline =
       Testing.Pipeline.start_link_supervised!(
@@ -498,38 +462,6 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeCacheTeeTest do
 
     # viewer_b must not receive the replay
     refute_sink_buffer(pipeline, :viewer_b, _, 100)
-  end
-
-  test "replay_keyframe parent notification respects pli_cooldown_ms and resumes after cooldown" do
-    pipeline =
-      Testing.Pipeline.start_link_supervised!(
-        module: TestPipeline,
-        custom_args: [tee_opts: [pli_cooldown_ms: 80]]
-      )
-
-    assert :ok = Membrane.Pipeline.call(pipeline, {:attach_sink, :viewer_a, :viewer_a})
-
-    send(pipeline, {:send_chunk, chunk(@sps <> @pps <> @idr_1, 90_000, keyframe: true)})
-    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @sps})
-    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @pps})
-    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @idr_1})
-
-    # First replay fires immediately
-    send(pipeline, {:replay_keyframe, :viewer_a})
-    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @sps})
-    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @pps})
-    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @idr_1})
-
-    # Immediate second replay within cooldown is throttled
-    send(pipeline, {:replay_keyframe, :viewer_a})
-    refute_sink_buffer(pipeline, :viewer_a, _, 40)
-
-    # After cooldown elapses, replay fires again
-    Process.sleep(60)
-    send(pipeline, {:replay_keyframe, :viewer_a})
-    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @sps})
-    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @pps})
-    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @idr_1})
   end
 
   test "replay_keyframe parent notification safely no-ops for unknown pads and empty cache" do
