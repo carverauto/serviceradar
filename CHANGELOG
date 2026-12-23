@@ -1,3 +1,66 @@
+# ServiceRadar v1.13.0
+
+This release makes camera pages faster and easier to run at scale, lets
+access follow device groups, and answers more questions from inside the
+product with built-in documentation search and richer SRQL context.
+
+## Highlights since v1.12.1
+
+- **Faster camera pages:** Snapshots appear while live video connects, and
+  tiles open independently. Pages download far less JavaScript up front.
+  The relay smooths video bursts, repairs missing H.264 keyframe headers
+  and recovers from lost packets (#7573, #7617, #7647, #7651, #7656,
+  #7660).
+- **Camera control:** Each viewer has a live camera limit, 16 by default.
+  Removed cameras leave live views and stop recording, while their footage
+  stays searchable. Selecting a tile opens live video, with a full-screen
+  option (#7588, #7653, #7654).
+- **More cameras:** New plugins support ONVIF Profile S/T and generic
+  RTSP/RTSPS cameras. The AXIS plugin handles whole fleets in one
+  assignment, with a credential for each camera, modern VAPIX discovery
+  and Digest authentication. Import devices and cameras in bulk from the
+  UI, API or CLI (#7569, #7574, #7578, #7595, #7603, #7634, #7636, #7645).
+- **Access by device group:** Devices can belong to several nested groups.
+  Grant editing, live viewing and recording playback separately for a
+  group and everything below it (#7600, #7625).
+- **Dashboard catalog:** Organize dashboards in folders with inherited
+  access, variables, templates, search, export and import (#7594).
+- **Documentation search:** Each release includes its own documentation.
+  MCP clients can search and read it, including on air-gapped installs
+  (#7543, #7544, #7575, #7606).
+- **SRQL context:** Log, event and alert details can show the affected
+  device, related evidence and when each was observed. MCP clients can
+  request the same context (#7535, #7538, #7542, #7555, #7572, #7591).
+- **Integrations:** Optional features include camera events over MQTT, a
+  durable audit change stream and additional signed add-on catalogs
+  (#7589, #7596, #7611).
+
+## Fixes
+
+- Checks created through the API now open alerts, and check updates no
+  longer fail (#7528).
+- Exposure snapshots recover from database and NATS disconnects and finish
+  sooner (#7507, #7512, #7514, #7516, #7518).
+- Slow gRPC calls keep their status across OpenTelemetry versions (#7638).
+- ClearPass timestamps honor daylight saving time (#7399).
+- In mixed fleets, agents receive only the Wasm plugin versions they
+  support (#7618).
+- The agent updater rejects symlinked paths during activation (#7534).
+- Edge certificates can no longer publish recording catalog events or
+  manage their stream (#7525, #7529).
+
+## Upgrade notes
+
+- Private dashboards are now visible only to their owner and to
+  administrators. Private dashboards that already had access grants become
+  Shared, so the people granted access keep it (#7604).
+- Recording events are kept for 30 days by default instead of 7. The
+  existing size limit still applies (#7526).
+- The setuid agent updater now accepts only the standard
+  /var/lib/serviceradar/agent runtime directory (#7534).
+- The unused supporting_assertion_ids column is removed from endpoint
+  vulnerability assessments. Update external SQL that reads it (#7489).
+
 # ServiceRadar v1.12.1
 
 Use v1.12.1 when upgrading from v1.11.0. Publication of v1.12.0 stopped
