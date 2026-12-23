@@ -68,6 +68,7 @@ py_binary(
     name = "open_installation",
     testonly = True,
     srcs = ["Tests/simulator/open_installation.py"],
+    data = ["Tests/simulator/watch_machine.py"],
     deps = ["//stubserver:installation"],
 )
 
