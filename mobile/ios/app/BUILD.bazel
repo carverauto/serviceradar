@@ -76,14 +76,27 @@ swift_library(
 py_binary(
     name = "open_installation",
     testonly = True,
-    srcs = ["Tests/simulator/open_installation.py"],
+    srcs = ["Tests/simulator/open_installation.py", "Tests/simulator/experiment.py", "Tests/simulator/settled.py"],
+    main = "Tests/simulator/open_installation.py",
+    imports = ["Tests/simulator"],
     deps = ["//stubserver:installation"],
 )
 
 py_binary(
     name = "close_installation",
     testonly = True,
-    srcs = ["Tests/simulator/close_installation.py"],
+    srcs = ["Tests/simulator/close_installation.py", "Tests/simulator/experiment.py"],
+    main = "Tests/simulator/close_installation.py",
+    imports = ["Tests/simulator"],
+)
+
+py_binary(
+    name = "create_simulator",
+    testonly = True,
+    srcs = ["Tests/simulator/create_simulator.py", "Tests/simulator/experiment.py"],
+    main = "Tests/simulator/create_simulator.py",
+    imports = ["Tests/simulator"],
+    data = ["Tests/simulator/record_machine.py"],
 )
 
 [
@@ -91,15 +104,11 @@ py_binary(
         name = device + "_simulator",
         testonly = True,
         device_type = device_type,
+        create_simulator_action = ":create_simulator",
         post_action = ":close_installation",
         pre_action = ":open_installation",
         tags = ["manual"],
         # A simulator on GitHub sometimes does not answer the test in time.
-        xcodebuild_args = [
-            "-retry-tests-on-failure",
-            "-test-iterations",
-            "2",
-        ],
     )
     for device, device_type in [
         ("phone", "iPhone 17"),
@@ -152,7 +161,7 @@ TABLET_TESTS = ["TabletTests"]
             ",".join(["-" + tests for tests in EXPLORE_TESTS + TABLET_TESTS + LOOKS_TESTS]),
         ),
         ("explore_ui_tests", ":phone_simulator", ",".join(EXPLORE_TESTS)),
-        ("looks_ui_tests", ":phone_simulator", "LooksTests/testLight,LooksTests/testLargestText"),
+        ("looks_ui_tests", ":phone_simulator", "AlertTests/testSnoozesAcknowledgesAndResolvesAnAlert,CatalogTests/testBrowsesTheFoldersAndBack,CatalogTests/testFindsAndOpensADashboard"),
         # open_installation.py makes the simulator dark for the target with this name.
         ("dark_ui_tests", ":phone_simulator", ",".join([tests + "/testDark" for tests in LOOKS_TESTS])),
         # For --test_filter on a Mac, such as DeviceTests. The other targets have a filter already.
