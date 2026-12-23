@@ -18,6 +18,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   attr :loading, :boolean, default: false
   attr :timezone, :string, required: true
   attr :can_view_recording_settings, :boolean, default: false
+  attr :stream_metadata_settings_available?, :boolean, default: false
   attr :mode, :atom, default: :published
   attr :can_manage_holds, :boolean, default: false
   attr :can_view_live, :boolean, default: true
@@ -177,6 +178,19 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
             class="sr-ops-button text-xs"
           >
             Recording &amp; storage
+          </.link>
+          <.link
+            :if={@can_view_recording_settings and @stream_metadata_settings_available?}
+            id="camera-stream-metadata-settings-link"
+            navigate={
+              if(@source,
+                do: ~p"/settings/cameras/metadata?camera_source_id=#{@source.id}",
+                else: ~p"/settings/cameras/metadata"
+              )
+            }
+            class="sr-ops-button text-xs"
+          >
+            Stream metadata
           </.link>
           <.link
             :if={@source}

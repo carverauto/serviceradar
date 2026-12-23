@@ -1,15 +1,8 @@
-// Preload JDM editor CSS - ensures styles are bundled
 import "@gorules/jdm-editor/dist/style.css"
 
-// JDM Editor hydration (lazy loaded, CSS is statically imported above)
-let JdmEditorModule = null
-
-async function loadJdmEditor() {
-  if (!JdmEditorModule) {
-    JdmEditorModule = await import("@gorules/jdm-editor")
-  }
-  return JdmEditorModule
-}
+import {DecisionGraph, JdmConfigProvider} from "@gorules/jdm-editor"
+import React from "react"
+import {createRoot} from "react-dom/client"
 
 // Helper: Get current theme from Phoenix (data-theme attribute on html)
 function getPhoenixTheme() {
@@ -41,7 +34,7 @@ function getPhoenixTheme() {
 }
 
 export default {
-  async mounted() {
+  mounted() {
     const container = this.el
     const propsData = container.dataset.props
 
@@ -51,9 +44,6 @@ export default {
     }
 
     const props = JSON.parse(propsData)
-    const {createRoot} = await import("react-dom/client")
-    const React = await import("react")
-    const {JdmConfigProvider, DecisionGraph} = await loadJdmEditor()
 
     // Store reference for event handlers
     const hook = this

@@ -236,8 +236,6 @@ defmodule ServiceRadarWebNG.MixProject do
   defp aliases do
     bundle_output = Path.expand("priv/react/server.js", __DIR__)
     bundle_cd = Path.expand("assets/component", __DIR__)
-    dev_node_path = "../deps:../_build/dev/lib"
-    prod_node_path = "../deps:../_build/prod/lib"
 
     [
       setup: ["deps.get", "ecto.setup", "assets.setup", "assets.build"],
@@ -251,14 +249,14 @@ defmodule ServiceRadarWebNG.MixProject do
       "assets.build": [
         "compile",
         "cmd --cd assets bun run build:css",
-        "cmd --cd assets env NODE_PATH=#{dev_node_path} bun run build:js",
+        "cmd --cd assets bun run build:js",
         "cmd --cd assets node rum_bundle.mjs ../priv/static/assets/rum/boomerang-sr.min.js"
       ],
       "assets.deploy": [
         "cmd --cd assets bun install",
         "cmd --cd assets/component bun install --frozen-lockfile",
         "cmd --cd assets bun run build:css:minify",
-        "cmd --cd assets env NODE_PATH=#{prod_node_path} bun run build:js:minify",
+        "cmd --cd assets bun run build:js:minify",
         "cmd --cd assets node rum_bundle.mjs ../priv/static/assets/rum/boomerang-sr.min.js",
         "phx.react.bun.bundle --component-base=assets/component/src --output=#{bundle_output} --cd=#{bundle_cd}",
         "phx.digest"

@@ -40,6 +40,7 @@ export default [
         clearTimeout: "readonly",
         setInterval: "readonly",
         clearInterval: "readonly",
+        queueMicrotask: "readonly",
         DataView: "readonly",
         ArrayBuffer: "readonly",
         Buffer: "readonly",

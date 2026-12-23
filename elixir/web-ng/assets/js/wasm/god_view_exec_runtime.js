@@ -1,8 +1,8 @@
 // Vite/Vitest reject `import x from "./file.wasm"` (ESM Wasm proposal).
 // Do not use `new URL("./god_view_exec.wasm", import.meta.url)` either:
-// the production bundle is an IIFE (`<script type="text/javascript">`), so
-// `import.meta.url` is empty and URL construction throws. That abort used
-// to leave /topology stuck on "loading topology surface...".
+// the browser test harnesses bundle this file as an IIFE, where
+// `import.meta.url` is empty and URL construction throws. In production it
+// would point at the chunk directory, not next to app.js.
 // esbuild.config.mjs copies the blob next to app.js; Phoenix serves it here.
 const WASM_ASSET_URL = "/assets/js/god_view_exec.wasm"
 

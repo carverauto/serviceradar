@@ -1,9 +1,13 @@
 defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
   use ExUnit.Case, async: false
 
+  alias Phoenix.HTML.Safe
   alias Phoenix.LiveView.Socket
   alias ServiceRadar.Camera.RelayPubSub
   alias ServiceRadar.Camera.RelaySession
+  alias ServiceRadar.Identity.RBAC.AuthorizationContext
+  alias ServiceRadar.Identity.RBAC.Cache
+  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.CameraLive.Index, as: CameraIndex
   alias ServiceRadarWebNGWeb.CameraLive.Show, as: CameraShow
   alias ServiceRadarWebNGWeb.CameraMultiview
@@ -213,6 +217,129 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
       assert unquote(index).handle_info(message, socket) == {:noreply, socket}
       refute_received {:relay_session_fetched, _}
     end
+  end
+
+  test "CameraLive.Index renders the Camera Events toolbar link with a 24h axis-camera query" do
+    scope = synthetic_camera_scope()
+    {:ok, mounted} = CameraIndex.mount(%{}, %{}, render_socket(scope, :index))
+
+    doc =
+      mounted.assigns
+      |> CameraIndex.render()
+      |> Safe.to_iodata()
+      |> IO.iodata_to_binary()
+      |> LazyHTML.from_fragment()
+
+    assert LazyHTML.text(LazyHTML.query(doc, "#cameras-events-button")) =~ "Camera Events"
+    assert [href] = doc |> LazyHTML.query("#cameras-events-button") |> LazyHTML.attribute("href")
+
+    assert URI.decode_www_form(href) ==
+             "/observability/events?q=in:events log_provider:axis-camera time:last_24h sort:time:desc"
+  end
+
+  test "CameraLive.Show renders event ingestion badge and per-camera Events link for active, missing, and retired tiles" do
+    scope = synthetic_camera_scope()
+    source_id = "00000000-0000-4000-8000-000000000901"
+
+    active_tile = %{
+      camera_source_id: source_id,
+      device_uid: "sr:cam-active-01",
+      label: "North Gate",
+      detail: "Main H264",
+      event_ingestion:
+        CameraMultiview.event_ingestion_summary(%{
+          metadata: %{"event_mode" => "mqtt_push", "mqtt_connection_status" => "connected"}
+        }),
+      session: nil,
+      error: nil
+    }
+
+    retired_tile =
+      CameraMultiview.lifecycle_tile(%{
+        id: source_id,
+        device_uid: "sr:cam-retired-02",
+        vendor: "axis",
+        display_name: "Old Dock",
+        retired_at: ~U[2026-06-01 12:00:00Z],
+        retired_reason: "vendor_removed",
+        metadata: %{"event_mode" => "mqtt_push", "mqtt_connection_status" => "disconnected"}
+      })
+
+    missing_tile =
+      CameraMultiview.lifecycle_tile(%{
+        id: source_id,
+        device_uid: "sr:cam-missing-03",
+        vendor: "axis",
+        display_name: "Side Yard",
+        retired_at: nil,
+        missing_since: ~U[2026-06-02 08:00:00Z],
+        metadata: %{"event_mode" => "pull_websocket"}
+      })
+
+    blank_uid_tile = %{camera_source_id: source_id, label: "Unlinked Camera", detail: "Primary", session: nil, error: nil}
+
+    for {tile, expected_badge, expected_query} <- [
+          {active_tile, "MQTT Connected", "in:events device_uid:sr:cam-active-01 time:last_24h sort:time:desc"},
+          {retired_tile, "MQTT Disconnected", "in:events device_uid:sr:cam-retired-02 time:last_24h sort:time:desc"},
+          {missing_tile, "VAPIX WebSocket", "in:events device_uid:sr:cam-missing-03 time:last_24h sort:time:desc"},
+          {blank_uid_tile, nil, "in:events log_provider:axis-camera time:last_24h sort:time:desc"}
+        ] do
+      {:ok, mounted} = CameraShow.mount(%{"camera_source_id" => source_id}, %{}, render_socket(scope, :show))
+
+      doc =
+        mounted.assigns
+        |> Map.put(:camera_tile, tile)
+        |> CameraShow.render()
+        |> Safe.to_iodata()
+        |> IO.iodata_to_binary()
+        |> LazyHTML.from_fragment()
+
+      assert [href] = doc |> LazyHTML.query("#camera-events-link") |> LazyHTML.attribute("href")
+      assert URI.decode_www_form(href) == "/observability/events?q=" <> expected_query
+
+      badges = LazyHTML.query(doc, "#camera-event-ingestion-badge")
+
+      if expected_badge do
+        assert LazyHTML.text(badges) =~ expected_badge
+      else
+        assert Enum.empty?(badges)
+      end
+    end
+  end
+
+  defp synthetic_camera_scope do
+    permissions = MapSet.new(["devices.view", "devices.cameras.view"])
+    user_id = "00000000-0000-4000-8000-000000000999"
+    if !Process.whereis(Cache), do: start_supervised!(Cache)
+    Cache.put(user_id, %AuthorizationContext{permissions: permissions})
+    on_exit(fn -> Cache.invalidate(user_id) end)
+
+    %Scope{
+      user: %{
+        id: user_id,
+        email: "camera-events-test@example.test",
+        role: :admin,
+        timezone: "Etc/UTC"
+      },
+      permissions: permissions
+    }
+  end
+
+  defp render_socket(scope, action) do
+    %Socket{
+      endpoint: ServiceRadarWebNGWeb.Endpoint,
+      router: ServiceRadarWebNGWeb.Router,
+      private: %{
+        lifecycle: %Phoenix.LiveView.Lifecycle{},
+        live_temp: %{}
+      },
+      assigns: %{
+        __changed__: %{},
+        flash: %{},
+        live_action: action,
+        current_scope: scope
+      }
+    }
   end
 
   defp socket(assigns) do

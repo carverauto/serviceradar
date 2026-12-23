@@ -34,14 +34,17 @@ defmodule ServiceRadarWebNGWeb.Api.RawBodyReader do
   """
 
   alias ServiceRadarWebNGWeb.NotificationCallbackBody
+  alias ServiceRadarWebNGWeb.StreamMetadataWebhookBody
 
   @callback_prefixes [
     "/api/northbound/action-callbacks/",
-    "/api/notifications/callbacks/"
+    "/api/notifications/callbacks/",
+    "/api/cameras/metadata/webhooks/"
   ]
 
   @raw_body_private_key :serviceradar_raw_body_chunks
   @notification_body_limit NotificationCallbackBody.limit()
+  @stream_metadata_body_limit StreamMetadataWebhookBody.limit()
 
   @doc "The path prefixes whose request bodies are buffered verbatim."
   @spec callback_prefixes() :: [String.t()]
@@ -60,12 +63,23 @@ defmodule ServiceRadarWebNGWeb.Api.RawBodyReader do
 
   def read_body(conn, opts) do
     opts =
-      if NotificationCallbackBody.callback?(conn) do
-        opts
-        |> Keyword.update(:length, @notification_body_limit, &min(&1, @notification_body_limit))
-        |> Keyword.update(:read_length, 65_536, &min(&1, 65_536))
-      else
-        opts
+      cond do
+        NotificationCallbackBody.callback?(conn) ->
+          opts
+          |> Keyword.update(:length, @notification_body_limit, &min(&1, @notification_body_limit))
+          |> Keyword.update(:read_length, 65_536, &min(&1, 65_536))
+
+        StreamMetadataWebhookBody.webhook?(conn) ->
+          opts
+          |> Keyword.update(
+            :length,
+            @stream_metadata_body_limit,
+            &min(&1, @stream_metadata_body_limit)
+          )
+          |> Keyword.update(:read_length, 65_536, &min(&1, 65_536))
+
+        true ->
+          opts
       end
 
     case Plug.Conn.read_body(conn, opts) do
@@ -84,12 +98,17 @@ defmodule ServiceRadarWebNGWeb.Api.RawBodyReader do
 
   defp maybe_store_raw_body(%{request_path: request_path} = conn, body)
        when is_binary(request_path) and is_binary(body) do
-    notification_callback? = NotificationCallbackBody.callback?(conn)
+    body_limit =
+      cond do
+        NotificationCallbackBody.callback?(conn) -> @notification_body_limit
+        StreamMetadataWebhookBody.webhook?(conn) -> @stream_metadata_body_limit
+        true -> nil
+      end
 
-    if notification_callback? or buffered?(request_path) do
+    if is_integer(body_limit) or buffered?(request_path) do
       chunks = [body | Map.get(conn.private, @raw_body_private_key, [])]
 
-      if notification_callback? and IO.iodata_length(chunks) > @notification_body_limit do
+      if is_integer(body_limit) and IO.iodata_length(chunks) > body_limit do
         raise Plug.Parsers.RequestTooLargeError
       end
 

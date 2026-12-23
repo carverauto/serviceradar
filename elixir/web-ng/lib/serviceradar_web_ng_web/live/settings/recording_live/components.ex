@@ -13,7 +13,6 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
     %{id: "archive", label: "Archive", stage_b?: false},
     %{id: "storage", label: "Storage", stage_b?: false},
     %{id: "cameras", label: "Cameras", stage_b?: false},
-    %{id: "live", label: "Live view", stage_b?: false},
     %{id: "policy", label: "Policy", stage_b?: false},
     %{id: "retention", label: "Retention", stage_b?: false},
     %{id: "health", label: "Health", stage_b?: false}

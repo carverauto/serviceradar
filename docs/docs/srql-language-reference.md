@@ -719,6 +719,23 @@ is deleted after a grace period, unless the query asks for it with
 
 Sortable fields: `time` (aliases `event_timestamp`, `timestamp`).
 
+Time window behavior: `in:events` defaults to `time:last_1h` when no `time:`
+clause is specified (maximum span `90d`). On `/observability/events`, the
+severity summary cards default to `last_7d` when a query omits `time:`, so add
+an explicit `time:last_24h` or `time:last_7d` clause (or use the `1h` / `24h` /
+`7d` time-window controls) when searching older events.
+
+Camera events emitted by the AXIS Wasm plugin and the native NATS MQTT
+ingestion pipeline use `log_provider:axis-camera` with `log_name:vapix_events`
+(VAPIX WebSocket polling) or `log_name:mqtt_events` (NATS MQTT push):
+
+```srql
+in:events log_provider:axis-camera time:last_24h sort:time:desc
+in:events log_provider:axis-camera log_name:mqtt_events time:last_24h sort:time:desc
+in:events log_provider:axis-camera log_name:vapix_events time:last_7d sort:time:desc
+in:events device_uid:"sr:example-camera" time:last_24h sort:time:desc
+```
+
 ### anomaly_episodes and anomaly_transitions
 
 ```text

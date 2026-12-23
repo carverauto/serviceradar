@@ -2,7 +2,10 @@ package onvifreplayer
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
 	"fmt"
 	"image/jpeg"
 	"net/http"
@@ -11,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func soapPost(t *testing.T, url, body string) *http.Response {
@@ -150,7 +154,126 @@ func TestFFmpegArgsClipVsSynthetic(t *testing.T) {
 	prof.ClipPath = clip
 	loopArgs := FFmpegArgs(prof, rtspBase)
 	joinedLoop := strings.Join(loopArgs, " ")
-	if !strings.Contains(joinedLoop, "-stream_loop -1") || !strings.Contains(joinedLoop, "-c copy") {
+	if !strings.Contains(joinedLoop, "-stream_loop -1") || !strings.Contains(joinedLoop, "-c copy") || !strings.Contains(joinedLoop, "-progress pipe:1") {
 		t.Fatalf("unexpected clip-loop ffmpeg args: %s", joinedLoop)
+	}
+}
+
+func makeMinimalMP4(timescale uint32, duration uint32) []byte {
+	// mvhd v0 body: 1 byte version + 3 flags + 4 create + 4 mod + 4 timescale + 4 duration = 20 bytes
+	mvhdBody := make([]byte, 20)
+	binary.BigEndian.PutUint32(mvhdBody[12:16], timescale)
+	binary.BigEndian.PutUint32(mvhdBody[16:20], duration)
+
+	mvhdBox := make([]byte, 8+len(mvhdBody))
+	binary.BigEndian.PutUint32(mvhdBox[0:4], uint32(len(mvhdBox)))
+	copy(mvhdBox[4:8], "mvhd")
+	copy(mvhdBox[8:], mvhdBody)
+
+	moovBox := make([]byte, 8+len(mvhdBox))
+	binary.BigEndian.PutUint32(moovBox[0:4], uint32(len(moovBox)))
+	copy(moovBox[4:8], "moov")
+	copy(moovBox[8:], mvhdBox)
+	return moovBox
+}
+
+func TestPlaybackTrackerAndEndpoint(t *testing.T) {
+	clip := filepath.Join(t.TempDir(), "checkout-main.mp4")
+	// 49.767s duration at timescale 1000
+	if err := os.WriteFile(clip, makeMinimalMP4(1000, 49767), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	profiles := []ProfileSpec{{
+		Token:    "profile_main",
+		Name:     "Checkout Main",
+		Path:     "checkout-main",
+		ClipPath: clip,
+		Width:    1280,
+		Height:   720,
+	}}
+	tracker := NewPlaybackTracker(profiles)
+	t0 := time.Date(2026, 12, 23, 5, 0, 0, 0, time.UTC)
+	tracker.MarkStarted("checkout-main", t0)
+	// Ignore malformed/non-time progress lines.
+	tracker.RecordProgressLine("checkout-main", "out_time_us=N/A", t0.Add(time.Second))
+	tracker.RecordProgressLine("checkout-main", "frame=30", t0.Add(time.Second))
+	// 2 full loops (99_534_000 us) + 33_000_000 us = 132_534_000 us
+	tracker.RecordProgressLine("checkout-main", "out_time_us=132534000", t0.Add(2*time.Second))
+
+	snap := tracker.Snapshot(t0.Add(2200 * time.Millisecond))
+	if len(snap.Profiles) != 1 {
+		t.Fatalf("profiles len = %d, want 1", len(snap.Profiles))
+	}
+	got := snap.Profiles[0]
+	if got.ClipDurationUs != 49_767_000 {
+		t.Fatalf("ClipDurationUs = %d, want 49767000", got.ClipDurationUs)
+	}
+	if got.LoopIndex != 2 {
+		t.Fatalf("LoopIndex = %d, want 2", got.LoopIndex)
+	}
+	if got.ClipPositionUs != 33_200_000 {
+		t.Fatalf("ClipPositionUs = %d, want 33200000", got.ClipPositionUs)
+	}
+
+	cfg := Config{Profiles: profiles}
+	ts := httptest.NewServer(NewHandlerWithTracker(cfg, tracker))
+	defer ts.Close()
+
+	stateReq, err := http.NewRequestWithContext(context.Background(), http.MethodGet, ts.URL+"/playback/state", nil)
+	if err != nil {
+		t.Fatalf("new request: %v", err)
+	}
+	resp, err := http.DefaultClient.Do(stateReq)
+	if err != nil {
+		t.Fatalf("GET /playback/state: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	var decoded PlaybackStateSnapshot
+	if err := json.NewDecoder(resp.Body).Decode(&decoded); err != nil {
+		t.Fatalf("decode /playback/state: %v", err)
+	}
+	if decoded.Service != "onvif-replayer" || len(decoded.Profiles) != 1 || decoded.Profiles[0].Path != "checkout-main" {
+		t.Fatalf("unexpected /playback/state payload: %+v", decoded)
+	}
+}
+
+func TestConfigFromEnvMQTTWiring(t *testing.T) {
+	t.Setenv("MQTT_BROKER_ADDR", "")
+	t.Setenv("ONVIF_SERIAL_NUMBER", "SYNTH-ONVIF-42")
+
+	cfg, err := ConfigFromEnv()
+	if err != nil {
+		t.Fatalf("ConfigFromEnv (mqtt disabled): %v", err)
+	}
+	if cfg.MQTT.Enabled() {
+		t.Fatal("expected MQTT emitter to remain opt-in disabled when MQTT_BROKER_ADDR is empty")
+	}
+
+	t.Setenv("MQTT_BROKER_ADDR", "broker.example.test:8883")
+	t.Setenv("MQTT_CAMERA_SERIALS", "")
+	t.Setenv("MQTT_USERNAME", "")
+	t.Setenv("MQTT_PASSWORD", "")
+
+	cfg, err = ConfigFromEnv()
+	if err != nil {
+		t.Fatalf("ConfigFromEnv (mqtt enabled): %v", err)
+	}
+	if !cfg.MQTT.Enabled() {
+		t.Fatal("expected MQTT emitter to be enabled when MQTT_BROKER_ADDR is set")
+	}
+	if cfg.MQTT.ClientID != "onvif-replayer" {
+		t.Fatalf("ClientID = %q, want onvif-replayer", cfg.MQTT.ClientID)
+	}
+	if len(cfg.MQTT.CameraSerials) != 1 || cfg.MQTT.CameraSerials[0] != "SYNTH-ONVIF-42" {
+		t.Fatalf("CameraSerials = %v, want [SYNTH-ONVIF-42]", cfg.MQTT.CameraSerials)
+	}
+
+	t.Setenv("MQTT_PASSWORD", "secret-without-user")
+	if _, err := ConfigFromEnv(); err == nil {
+		t.Fatal("expected ConfigFromEnv to reject MQTT_PASSWORD without MQTT_USERNAME")
 	}
 }

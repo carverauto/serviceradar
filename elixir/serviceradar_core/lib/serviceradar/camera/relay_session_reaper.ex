@@ -22,15 +22,13 @@ defmodule ServiceRadar.Camera.RelaySessionReaper do
   Each run also force-closes the live relays of retired camera sources
   (`ServiceRadar.Camera.RetiredSourceRelays`): a device deletion retires its
   cameras from a database trigger, and this is what then stops their streams.
-  `opts[:dispatch_close]` is passed to those closes. It also deletes expired
-  viewer consumers and live budget claims.
+  `opts[:dispatch_close]` is passed to those closes.
   """
 
   import Ash.Expr
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.IngestOwnership
-  alias ServiceRadar.Camera.LiveBudget
   alias ServiceRadar.Camera.RelayOwnership
   alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Camera.RetiredSourceRelays
@@ -70,7 +68,6 @@ defmodule ServiceRadar.Camera.RelaySessionReaper do
     batch_size = Keyword.get(opts, :batch_size, @default_batch_size)
 
     with {:ok, cleanup} <- IngestOwnership.prune_consumers(actor: actor, batch_size: batch_size),
-         :ok <- LiveBudget.prune(),
          {:ok, sessions} <- lister.(lease_cutoff, unleased_cutoff, batch_size, actor),
          {:ok, retired} <-
            opts

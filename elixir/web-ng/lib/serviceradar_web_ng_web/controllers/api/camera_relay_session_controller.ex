@@ -11,7 +11,6 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
   alias ServiceRadarWebNG.CameraRelayWebRTC
   alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.CameraLifecycleView
-  alias ServiceRadarWebNGWeb.CameraLiveBudget
   alias ServiceRadarWebNGWeb.CameraTileProfile
 
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
@@ -41,11 +40,6 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
         conn
         |> put_status(:conflict)
         |> json(%{error: "camera_retired", message: CameraLifecycleView.relay_refused_message()})
-
-      {:error, :live_budget_exhausted} ->
-        conn
-        |> put_status(:conflict)
-        |> json(%{error: "live_budget_exhausted", message: CameraLiveBudget.refused_message()})
 
       {:error, reason} when is_binary(reason) ->
         conn

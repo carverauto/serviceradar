@@ -20,6 +20,9 @@ go_library(
         "paths.json",
     ],
     importpath = "github.com/carverauto/serviceradar/demo/rtsp-replayer",
+    deps = [
+        "//demo/mqttemitter",
+    ],
 )
 
 go_test(

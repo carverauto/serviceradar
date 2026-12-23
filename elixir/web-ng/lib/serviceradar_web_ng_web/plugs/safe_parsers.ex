@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
   @behaviour Plug
 
   alias ServiceRadarWebNGWeb.NotificationCallbackBody
+  alias ServiceRadarWebNGWeb.StreamMetadataWebhookBody
 
   # Routes that do not accept a package upload. A 5 MB device CSV still fits.
   # Package publish keeps the endpoint envelope (50 MB renderer plus framing).
@@ -26,6 +27,13 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
         |> Keyword.put(:length, NotificationCallbackBody.limit())
         |> Keyword.put(:read_length, 65_536)
         |> Plug.Parsers.init(),
+      stream_metadata_webhook:
+        opts
+        |> Keyword.put(:parsers, [:json])
+        |> Keyword.put(:pass, [])
+        |> Keyword.put(:length, StreamMetadataWebhookBody.limit())
+        |> Keyword.put(:read_length, 65_536)
+        |> Plug.Parsers.init(),
       automation_callback: Plug.Parsers.init(Keyword.put(opts, :length, 4_096)),
       topology_filter: Plug.Parsers.init(Keyword.put(opts, :length, 65_536))
     }
@@ -39,6 +47,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
       parser_opts =
         cond do
           NotificationCallbackBody.callback?(conn) -> opts.notification_callback
+          StreamMetadataWebhookBody.webhook?(conn) -> opts.stream_metadata_webhook
           automation_callback?(conn) -> opts.automation_callback
           topology_filter_body?(conn) -> opts.topology_filter
           ordinary_multipart?(conn) -> opts.ordinary_multipart

@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.CameraStillComponents
+  alias ServiceRadarWebNGWeb.LogLive.EventSummary
 
   require Logger
 
@@ -55,10 +56,28 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
           <div class="flex items-center gap-3">
             <.vantage_logo id="vantage-show-logo" class="size-7 shrink-0" />
             <div>
-              <h2>{(@camera_tile && @camera_tile.label) || "ServiceRadar Vantage"}</h2>
+              <div class="flex flex-wrap items-center gap-2">
+                <h2>{(@camera_tile && @camera_tile.label) || "ServiceRadar Vantage"}</h2>
+                <.ui_badge
+                  :if={@camera_tile && @camera_tile[:event_ingestion]}
+                  id="camera-event-ingestion-badge"
+                  variant={@camera_tile.event_ingestion.variant}
+                  size="xs"
+                  title={@camera_tile.event_ingestion.detail}
+                >
+                  {@camera_tile.event_ingestion.label}
+                </.ui_badge>
+              </div>
               <p>{(@camera_tile && @camera_tile.detail) || "Opening live camera relay."}</p>
             </div>
           </div>
+          <.link
+            id="camera-events-link"
+            navigate={
+              ~p"/observability/events?#{%{q: EventSummary.device_events_query(@camera_tile && @camera_tile[:device_uid], "last_24h")}}"
+            }
+            class="sr-ops-button"
+          >Events</.link>
           <.link
             :if={@can_view_recordings?}
             navigate={~p"/cameras/#{@camera_source_id}/recordings"}

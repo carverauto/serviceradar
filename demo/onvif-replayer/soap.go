@@ -18,16 +18,23 @@ import (
 
 const maxSOAPBodyBytes = 256 * 1024
 
-// Handler serves ONVIF Profile S/T SOAP operations, JPEG snapshots, and /healthz.
+// Handler serves ONVIF Profile S/T SOAP operations, JPEG snapshots, /healthz, and /playback/state.
 type Handler struct {
-	cfg Config
+	cfg     Config
+	tracker *PlaybackTracker
 }
 
 // NewHandler creates an HTTP handler for the ONVIF replayer facade.
 func NewHandler(cfg Config) http.Handler {
-	h := &Handler{cfg: cfg}
+	return NewHandlerWithTracker(cfg, NewPlaybackTracker(cfg.Profiles))
+}
+
+// NewHandlerWithTracker creates an HTTP handler backed by a live PlaybackTracker.
+func NewHandlerWithTracker(cfg Config, tracker *PlaybackTracker) http.Handler {
+	h := &Handler{cfg: cfg, tracker: tracker}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", h.handleHealthz)
+	mux.HandleFunc("/playback/state", h.handlePlaybackState)
 	mux.HandleFunc("/onvif/device_service", h.handleSOAP)
 	mux.HandleFunc("/onvif/media_service", h.handleSOAP)
 	mux.HandleFunc("/onvif/media2_service", h.handleSOAP)
@@ -42,6 +49,11 @@ func (h *Handler) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 		"service":  "onvif-replayer",
 		"profiles": len(h.cfg.Profiles),
 	})
+}
+
+func (h *Handler) handlePlaybackState(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(h.tracker.Snapshot(time.Now()))
 }
 
 func (h *Handler) handleSnapshot(w http.ResponseWriter, r *http.Request) {
