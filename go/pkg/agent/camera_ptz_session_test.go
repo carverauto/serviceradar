@@ -207,6 +207,27 @@ func TestCameraPTZLateStopRetryAfterShutdown(t *testing.T) {
 	})
 }
 
+// A camera without a session that waits to retry its stop is asked again as
+// soon as the agent shuts down, not when the retry comes due.
+func TestCameraPTZShutdownRetriesAWaitingStopAtOnce(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	require.NoError(t, cameraPTZMarkers{dir: dir}.add(ptzRigKey(ptzCam)))
+	synctest.Test(t, func(t *testing.T) {
+		rig := newPTZRig(dir)
+		rig.answerWith(func(cameraPTZRequest) string { return cameraPTZFailureTimeout })
+		rig.manager.Recover()
+		synctest.Wait()
+		requirePTZ(t, rig, []string{"0 stop"}, nil)
+
+		rig.answerWith(nil)
+		rig.manager.Shutdown()
+		requirePTZ(t, rig, []string{"0 stop"}, nil)
+		requirePTZMarkers(t, dir)
+		require.Empty(t, rig.manager.cameras)
+	})
+}
+
 // A camera that refused the move never moved, so there is nothing to stop.
 func TestCameraPTZRefusedMoveOwesNoStop(t *testing.T) {
 	t.Parallel()

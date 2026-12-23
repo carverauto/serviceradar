@@ -211,6 +211,9 @@ func (m *cameraPTZManager) finishStop(c *ptzCamera, failureClass string) {
 		c.stop, c.failingSince = nil, time.Time{}
 		return
 	}
+	if m.abandoned {
+		return
+	}
 
 	if c.failingSince.IsZero() {
 		c.failingSince = time.Now()

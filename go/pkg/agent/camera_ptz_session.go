@@ -178,6 +178,9 @@ func (m *cameraPTZManager) Shutdown() {
 	m.mu.Lock()
 	drained := make(chan struct{})
 	m.drained = drained
+	for _, c := range m.cameras {
+		c.cancelRetry()
+	}
 	m.endAll(cameraPTZStopShutdown)
 	if len(m.cameras) == 0 {
 		m.mu.Unlock()
@@ -193,6 +196,9 @@ func (m *cameraPTZManager) Shutdown() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		m.abandoned = true
+		for _, c := range m.cameras {
+			c.cancelRetry()
+		}
 		m.logger.Warn().Int("cameras", len(m.cameras)).Msg("Cameras may still be moving after agent shutdown")
 	}
 }
@@ -344,6 +350,10 @@ func (c *ptzCamera) requestStop(session *ptzSession, reason string) {
 	if session != nil {
 		c.stop.seq = session.seq
 	}
+	c.cancelRetry()
+}
+
+func (c *ptzCamera) cancelRetry() {
 	if c.retry != nil {
 		c.retry.Stop()
 		c.retry = nil
