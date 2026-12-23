@@ -1,38 +1,29 @@
 ## Context
 
-Labels: **D** = stated in public AXIS documentation, **A** = assumed, to be
-settled by the hardware check (tasks, phase 0).
+Labels: **D** = stated in public AXIS documentation, **S** = seen on the loan
+unit, **A** = assumed, to be settled by the hardware check (tasks, phase 0).
 
 ### AXIS facts
 
 | Fact | | Source |
 | --- | --- | --- |
 | Radars use VAPIX; device information, event, MQTT and RTSP APIs are the camera ones | D | [1] |
-| `Properties.Radar.Radar=yes` marks a product with a radar | D | [2] |
-| `root.ImageSource.I#.Type=Radar` marks a radar video channel (documented for a radar-video fusion camera) | D; A for a D2110-VE | [3] |
-| API discovery lists `radar-properties`, `radar-control2`, `radar-analytics2` | D | [4][5] |
-| Value of `ProdType` on a radar | A, not published | |
+| `basicdeviceinfo.cgi` returns `ProdType` `Security Radar`, also without a login. Other AXIS radar models do the same | S; A for others | |
 | Configuration: `radar/control.cgi` (scenarios), `radar/radaranalytics.cgi` (profile, lanes, sensitivity, mounting) | D | [5] |
-| The radar draws its view as an ordinary video stream: grid, tracks, trails, optional reference map | D | [6][7] |
-| D2110-VE video: H.264, H.265, MJPEG, 640x360 to 1920x1080, up to 10 fps | D | [8] |
+| The radar draws its view as an ordinary video stream: grid, tracks, trails, optional reference map. H.264, H.265 or MJPEG, 640x360 to 1920x1080, up to 10 fps | D | [2][6][7][8] |
 | Alarm topic `tnsaxis:RadarSource/MotionAlarm/Channel<X>Profile<Y>`, stateful, data `active`; also `Channel<X>ProfileANY`, `ChannelANY` and ONVIF `tns1:VideoSource/MotionAlarm` | D | [5] |
 | Fault topic `tns1:Device/tnsaxis:HardwareFailure/RadarFailure`, data `disruption`, `reason` (no data, interference, tampering) | D | [5] |
-| The declared alarm has no source item | D | [5] |
-| Whether the JSON then omits `message.source` | A | |
-| `message.source` is optional in WebSocket events | D | [9] |
+| The declared alarm has no source item, and `message.source` is optional in WebSocket events. The alarm's JSON omits it | D; A for the alarm | [5][9] |
 | A new event stream first replays the current state of every stateful event | D | [10] |
 | Objects: RTSP ONVIF XML, producer `RadarMotionTracker`, URL `media.amp?video=0&audio=0&analytics=polygon` | D | [5][11] |
-| Each object: id, class (human, vehicle, unknown), position in the image, distance and azimuth from the radar, speed in m/s, direction | D | [5][7] |
-| Latitude and longitude appear only when the device's position and heading are set | D | [7] |
-| The radar tracker lists RTSP as its only output. MQTT `com.axis.scene.*` topics come from other modules | D | [11][12] |
-| D2110-VE refreshes at 10 Hz | D | [8] |
-| One metadata frame is sent per refresh | A | |
-| Built-in autotracking lets one radar steer one PTZ camera | D | [13] |
+| Each object: id, class (human, vehicle, unknown), position in the image, distance and azimuth from the radar, speed in m/s, direction; latitude and longitude only when the device's position and heading are set | D | [5][7] |
+| The radar tracker lists RTSP as its only output. `com.axis.scene.*` topics (MQTT, and the Device Data Hub WebSocket from AXIS OS 12.11) come from other modules | D | [3][4][11][12] |
+| `/vapix/ws-data-stream` documents one source, `events`; no object data. The Data Hub on a D2110-VE offers no object topic either | D; A for the Data Hub | [9] |
+| D2110-VE refreshes at 10 Hz, with one metadata frame per refresh | D; A for the frame rate | [8] |
 
 Account level (D): Viewer for RTSP; Operator for full device information,
 profile and lanes; Administrator for scenario configuration and all MQTT client
-and event publication calls [5][14][15]. Radar profiles need firmware 10.11 or
-later [13].
+and event publication calls [5][14][15].
 
 ### The two D2110-VE profiles
 
@@ -41,7 +32,6 @@ later [13].
 | Meant for | people and slow vehicles | vehicles |
 | Top speed | 55 km/h | 105 km/h |
 | Range | 60 m person, 85 m vehicle | 25-70 m at 60 km/h, 30-60 m at 105 km/h |
-| Speed accuracy | +/- 2 km/h | +/- 2 km/h |
 | Extra setup | scenarios | scenarios and lanes |
 
 Both report the same alarm topics and object fields (D: the documentation makes
@@ -57,9 +47,11 @@ is chosen on the radar. ServiceRadar does not change it.
 - With no stream profile configured, the plugin offers one H.264 profile, which
   suits a radar. The live relay needs H.264; a profile set to H.265 is refused.
 - Unknown topics are kept: message `AXIS event: <topic>`, payload in `unmapped`.
-- WebSocket mode is a short sample, not a listener: at most 4 events and 8 reads
-  per run, and `collect_events` is off by default. Since the device replays all
-  states on connect, an unfiltered run can spend its 4 events on replay.
+- `ProdType` is already copied into the plugin's `device_info`. Nothing uses it.
+- WebSocket mode is a short sample, not a listener: at most 4 events per run, at
+  best every 10 seconds, and `collect_events` is off by default. The device
+  replays every state on connect, and one scenario alone has three alarm topics,
+  so a run can report only replayed states. A short alarm is missed.
 - MQTT mode is live. `AxisMqttEvents` drops a payload without a `source` object
   and does not know the key `disruption`, so a cleared radar fault rates High.
 - Plugin permissions as shipped allow private address ranges and host names, not
@@ -68,7 +60,8 @@ is chosen on the radar. ServiceRadar does not change it.
 ## Goals / Non-Goals
 
 - Goals: a loaned radar appears as a radar, with its live view on `/cameras`,
-  its alarms within seconds, and a demo dashboard beside a camera.
+  its alarms within seconds whether or not it may connect out, and a demo
+  dashboard beside a camera.
 - Non-goals: changing radar settings (profile, scenarios, sensitivity,
   transmission); drawing scenarios in ServiceRadar; storing tracks in phases 1-4;
   installing apps on the device.
@@ -87,43 +80,54 @@ fusion camera is both kinds in one box, which a split could not describe.
 `camera_sources` gains a nullable `sensor_kind` (`camera` or `radar`; null reads
 as camera). An unknown value leaves the stored one, as `ptz_capabilities` does.
 
-- The plugin already fetches API discovery. Only when that lists a radar API does
-  it make one more `param.cgi` read of `Properties.Radar` and `ImageSource`.
-- All image sources are radar: `radar`. A mix: the camera stays `camera`. A camera
-  that only borrows a paired radar also stays `camera`. If the read fails, the
-  kind is left out rather than guessed.
+- `ProdType` equal to `Security Radar`, ignoring case, gives `radar`. Any other
+  value gives `camera`. An empty value is left out rather than guessed. The plugin
+  already has the field, so this costs no request and no higher account role.
+- A radar-video fusion camera and a camera paired with a radar are expected to
+  report a camera type and stay `camera` (A).
+- A radar with another `ProdType` shows as a camera until its value is added.
 - The device keeps type `camera` (id 7). Device claiming, credential matching and
   camera permissions depend on it. Lists show Radar from `sensor_kind`.
-- Recording rules can leave radars out of visual indexing with
-  `!sensor_kind:radar`; a drawn radar view has nothing for it to find.
+- Recording rules can skip visual indexing of radars with `!sensor_kind:radar`.
 
-A new device type and page would need its own relay, wall, grant and recording
-paths for the same H.264 stream.
+### D3. Events: push where allowed, a live pull listener where not
 
-### D3. Events: MQTT first, WebSocket as the fallback
+Some networks, the loan site among them, let nothing out of the device. MQTT push
+cannot work there, and polling misses short alarms. So:
 
-MQTT push is the only path that is live today, and it already goes
-device -> NATS JetStream -> EventWriter -> StarRocks, or CNPG without StarRocks.
+| Site | Path | State |
+| --- | --- | --- |
+| Radar can reach a broker | MQTT push | works, with the fixes below |
+| It cannot | agent holds `/vapix/ws-data-stream` open | new, phase 3 |
+| Neither set up | WebSocket sample per poll | not live |
 
-- Subscribe to `tnsaxis:RadarSource//.` and the radar fault topic. The published
-  MQTT examples use the prefixes `axis:` and `onvif:`, the WebSocket ones
-  `tnsaxis:` and `tns1:`; the check records which each API accepts.
+**Fixes for all paths (phase 2).**
+
+- Subscribe to `tnsaxis:RadarSource//.` and the radar fault topic. MQTT examples
+  use the prefixes `axis:` and `onvif:`, WebSocket ones `tnsaxis:` and `tns1:`.
 - Core treats a missing `source` as an empty object. A `source` that is present
   but not an object is still refused.
 - `disruption` joins the keys that say whether an event is active.
 - One alarm can arrive as the scenario, ProfileANY and ChannelANY topics. All are
   stored. The demo query selects the scenario topic.
-- When no topic filter is set and the device is a radar, WebSocket mode uses the
-  two radar filters, so replayed camera states cannot fill the sample.
 
-The broker must be reachable from the radar. The MQTT listener is off by default
-in the chart; turning it on for a deployment uses settings that already exist.
-If the loan unit cannot reach a broker, the demo uses WebSocket polling and
-short alarms can be missed. A long-lived WebSocket listener in the agent would
-close that gap and is not proposed until a real site needs it.
+**The listener (phase 3).** A new `event_mode`, `listen_websocket`, runs one long
+connection per device from the agent, off by default.
 
-Scenario names are not in the documented event. The table shows the scenario
-number. Reading names needs an Administrator account, so it is left out.
+- It uses HTTPS, digest login, the topic filters and the JSON payload the plugin
+  already knows. `axis-camera-stream` is the precedent for a long-running plugin
+  entrypoint, so AXIS code stays in the plugin and the agent only keeps it alive.
+- Events leave by the plugin event path in use today, so through JetStream first.
+- The first connection sends only states that are active. A reconnect sends only
+  states that changed, so replay adds no false alarms.
+- It reconnects with growing delays and reports when it is not connected. The
+  device keeps no backlog: alarms that start and end during a gap are lost.
+
+RTSP can carry events and tracks on one connection (`event=on`). It is not used for
+events: it is XML, needs a second parser, and the built address is unencrypted.
+
+The documented event has a scenario number, not its name. Reading names needs an
+Administrator account, so the table shows the number.
 
 ### D4. Tracks are not needed for the demo
 
@@ -133,15 +137,12 @@ map, live. Storing tracks adds a new telemetry type with a real volume:
 | | Per second | Per day |
 | --- | --- | --- |
 | 5 objects at 10 Hz | 50 | 4.3 million |
-| 50 objects at 10 Hz (upper bound) | 500 | 43 million |
-| 5 objects reduced to 1 Hz | 5 | 432,000 |
 | 5 objects in view, one row per finished track of 20 s | 0.25 | 21,600 |
 
-50 is the example object limit in the radar properties API [4], not a D2110-VE
-figure. When tracks are approved:
+When tracks are approved:
 
-- The agent reads the RTSP metadata track, reusing its RTSP client. MQTT is not a
-  documented track source for a standalone radar.
+- The agent reads the RTSP metadata track, reusing its RTSP client. On a D2110-VE
+  that is the only documented carrier of tracks; both WebSocket APIs and MQTT are not.
 - It keeps 10 Hz data on the edge. It sends one summary per finished track and,
   if switched on, positions at 1 Hz, through the durable edge spool to a
   JetStream subject. EventWriter stores them in StarRocks when enabled, else
@@ -168,16 +169,14 @@ Yes, it can come from the radar's own data, in two steps:
   speed to the track summary. Count and average over any window are then queries;
   current speed is the latest 1 Hz sample.
 
-The app's own overlay offers fastest current speed, and count and average over
-15 minutes, per scenario rather than per lane [16]. Its MQTT message per finished
-track is a fallback, but needs the app installed. The built-in statistics need an
-SD card and no API for reading them was found, so they are not a source.
+The app's overlay works per scenario, not per lane [16]. The built-in statistics
+need an SD card and no API for reading them was found, so they are not a source.
 
 ### D7. Radar-steered PTZ comes after PTZ control
 
 - The radar's built-in autotracking needs nothing from ServiceRadar and stays
-  under the device's control, as `add-camera-ptz-control` D6 says for cameras.
-  Two controllers on one camera fight, so a camera is steered by one of them.
+  under the device's control [13], as `add-camera-ptz-control` D6 says for cameras.
+  A camera is steered by one controller only.
 - The first ServiceRadar step is small: a scenario alarm sends a chosen camera to
   a named preset. It uses the preset call, session, permission and audit of
   `add-camera-ptz-control` and cannot start before that ships. A person holding
@@ -195,33 +194,37 @@ SD card and no API for reading them was found, so they are not a source.
 | Radar panel | the same panel with the radar pinned | nothing more |
 | Live events | `table` panel over `in:events` | it loads once |
 
-Panels store `refresh_interval_seconds` and show it as a badge, but nothing acts
-on it. This change adds the timer: at least 5 seconds, only while the dashboard
-is open and the browser tab is visible, and never two loads of a panel at once.
-The demo uses 5 seconds.
+Panels store `refresh_interval_seconds`, but nothing acts on it. This change adds
+the timer: at least 5 seconds, only while the dashboard is open and its tab is
+visible, never two loads of a panel at once. The demo uses 5 seconds.
 
-Dashboard packages already receive events live (`events.subscribe`) and can show
-cameras, so a package would work today. It needs code, signing and publishing,
-and the point of the demo is that a dashboard is easy to build.
+A dashboard package gets events live today, but needs code, signing and
+publishing. The point of the demo is that a dashboard is easy to build.
+
+### D9. What a replayed recording proves
+
+The loan radar is indoors and plays a recording from AXIS. How is not published,
+so this is A until the check: the recording replaces the sensor; radar view,
+alarms and object metadata all follow it with the current device time; it loops.
+Repeating alarms are good for counting missed events, not for judging detection.
+No camera sees the same scene, so the demo cannot show one person in both.
 
 ## Risks / Trade-offs
 
 - **Internet access.** The built stream address is plain RTSP. Use a VPN or an
   agent beside the radar, not open ports.
-- **Empty scene.** A radar shows only moving objects. The loan site must have
-  people or vehicles moving.
-- **Fusion cameras.** Their second channel (`camera=2`) is not offered by the
-  default profile. If the loan unit is one, add a stream profile on the device;
-  whether that profile can name the channel is A. Support is a later task.
+- **Short loan.** Code from phases 1 to 4 will not be ready in time. The check
+  records shapes and rates, so tests can use invented equivalents later.
+- **Listener load.** One connection per device is new for a large fleet. It is
+  opt-in per rule, and MQTT stays the choice for thousands of cameras.
 
 ## Migration Plan
 
-One nullable column. Upgrade core before the plugin; an older core ignores the
-new descriptor field. Rolling back the plugin leaves the stored kind in place.
+One nullable column. Upgrade core and agent before the plugin; an older core
+ignores the new descriptor field. Rolling back the plugin leaves the stored kind in place.
 
 ## Open Questions
 
-- Confirm the model and whether the radar can reach a broker (phase 0).
 - Track retention of 30 days and whether to build tracks at all (after the demo).
 
 ## Sources
@@ -230,8 +233,8 @@ Read December 2026.
 
 1. https://developer.axis.com/vapix/radar/
 2. https://developer.axis.com/vapix/radar/radar-image/
-3. https://developer.axis.com/analytics/radar/how-to-guides/radar-video-fusion/
-4. https://developer.axis.com/vapix/radar/radar-properties/
+3. https://developer.axis.com/vapix/device-data-hub/websocket/
+4. https://developer.axis.com/vapix/device-data-hub/topics/
 5. https://developer.axis.com/vapix/radar/radar-configuration/
 6. https://help.axis.com/en-us/axis-d2110-ve-security-radar
 7. https://developer.axis.com/analytics/radar/how-to-guides/radar/
