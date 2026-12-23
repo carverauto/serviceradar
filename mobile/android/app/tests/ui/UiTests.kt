@@ -70,6 +70,7 @@ class UiTests : Instrumentation() {
         private val ALL =
             arrayOf(
                 LooksTest::class.java,
+                StateLooksTest::class.java,
                 SessionTest::class.java,
                 InstallationsTest::class.java,
                 CatalogTest::class.java,
@@ -81,6 +82,7 @@ class UiTests : Instrumentation() {
                 RecordingTest::class.java,
                 ObserveTest::class.java,
                 QueryTest::class.java,
+                HomeTest::class.java,
                 AlertTest::class.java,
             )
 

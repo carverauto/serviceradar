@@ -16,7 +16,7 @@ import Testing
     }
 
     private func root(_ screens: Screens) async throws -> FolderScreen {
-        guard case .folder(let root)? = screens.first(of: .dashboards) else { throw CancellationError() }
+        guard case .explore(let root)? = screens.first(of: .explore) else { throw CancellationError() }
         await root.load()
         return root
     }
@@ -35,52 +35,53 @@ import Testing
         #expect(asked.isEmpty)
         let root = try await root(screens)
 
-        screens.openFolder("f-1", title: "SITE01", in: .dashboards)
-        guard case .folder(let folder)? = screens.path(of: .dashboards).last else { return #expect(Bool(false)) }
+        screens.openFolder("f-1", title: "SITE01", in: .explore)
+        guard case .folder(let folder)? = screens.path(of: .explore).last else { return #expect(Bool(false)) }
         await folder.load()
-        screens.open(try entry("d-2", on: folder), in: .dashboards)
+        screens.open(try entry("d-2", on: folder), in: .explore)
         // A second tap, and one on a dashboard that only the browser can show.
-        screens.open(try entry("d-2", on: folder), in: .dashboards)
-        screens.open(try entry("d-3", on: folder), in: .dashboards)
-        #expect(screens.path(of: .dashboards).map(\.feature) == [.dashboardCatalog, .dashboardView])
+        screens.open(try entry("d-2", on: folder), in: .explore)
+        screens.open(try entry("d-3", on: folder), in: .explore)
+        #expect(screens.path(of: .explore).map(\.feature) == [.dashboardCatalog, .dashboardView])
         #expect(screens.path(of: .home).isEmpty)
 
         // A tap on the way back leads to the folder as it was left.
         let requests = asked.count
-        screens.openFolder("f-1", title: "SITE01", in: .dashboards)
-        #expect(screens.path(of: .dashboards) == [.folder(folder)])
-        screens.openSearch(in: .dashboards)
-        screens.openSearch(in: .dashboards)
-        #expect(screens.path(of: .dashboards).map(\.feature) == [.dashboardCatalog, .dashboardSearch])
-        screens.openFolder(nil, title: "", in: .dashboards)
-        #expect(screens.path(of: .dashboards).isEmpty && screens.first(of: .dashboards) == .folder(root))
+        screens.openFolder("f-1", title: "SITE01", in: .explore)
+        #expect(screens.path(of: .explore) == [.folder(folder)])
+        screens.openSearch(in: .explore)
+        screens.openSearch(in: .explore)
+        #expect(screens.path(of: .explore).map(\.feature) == [.dashboardCatalog, .dashboardSearch])
+        screens.openFolder(nil, title: "", in: .explore)
+        // The start of Explore has this folder already.
+        #expect(screens.path(of: .explore) == [.folder(root)])
         await root.load()
         #expect(asked.count == requests)
 
-        screens.openFolder("f-1", title: "SITE01", in: .dashboards)
-        screens.setPath([], of: .dashboards)
-        #expect(screens.path(of: .dashboards).isEmpty && screens.first(of: .dashboards) == .folder(root))
+        screens.openFolder("f-1", title: "SITE01", in: .explore)
+        screens.setPath([], of: .explore)
+        #expect(screens.path(of: .explore).isEmpty && screens.first(of: .explore) == .explore(root))
     }
 
     @Test func aPackageWithAMobileViewIsADashboardOfItsOwnType() async throws {
         let screens = try await signIn()
-        screens.open(try entry("d-4", on: try await root(screens)), in: .dashboards)
-        guard case .dashboard(let package)? = screens.path(of: .dashboards).last else { return #expect(Bool(false)) }
+        screens.open(try entry("d-4", on: try await root(screens)), in: .explore)
+        guard case .dashboard(let package)? = screens.path(of: .explore).last else { return #expect(Bool(false)) }
         try await see(package)
         #expect(asked.last == "/package/d-4" && package.fullDashboard == "/dashboard/d-4")
         screens.setFavorite(true, .package, id: "d-4")
         try await device.wait { package.isFavorite == true }
 
         // A row of a map can lead to an authored dashboard with any ID.
-        screens.openDashboard(.authored, id: "d-4", title: "SITE01", in: .dashboards)
-        guard case .dashboard(let authored)? = screens.path(of: .dashboards).last else { return #expect(Bool(false)) }
+        screens.openDashboard(.authored, id: "d-4", title: "SITE01", in: .explore)
+        guard case .dashboard(let authored)? = screens.path(of: .explore).last else { return #expect(Bool(false)) }
         #expect(authored !== package && authored.title == "SITE01" && authored.fullDashboard == nil)
         try await see(authored)
         #expect(asked.contains("/authored/d-4"))
 
         // Or to a package that only the browser can show.
-        screens.openDashboard(.package, id: "d-3", title: "SITE02", in: .dashboards)
-        guard case .dashboard(let unknown)? = screens.path(of: .dashboards).last else { return #expect(Bool(false)) }
+        screens.openDashboard(.package, id: "d-3", title: "SITE02", in: .explore)
+        guard case .dashboard(let unknown)? = screens.path(of: .explore).last else { return #expect(Bool(false)) }
         try await see(unknown)
         #expect(unknown.failure == .notFound && unknown.fullDashboard == "/dashboards/d-3")
     }
@@ -88,8 +89,8 @@ import Testing
     @Test func aDashboardThatWasChangedIsLoadedAgain() async throws {
         let screens = try await signIn()
         device.network.dashboards.panels = ["p-1"]
-        screens.open(try entry("d-1", on: try await root(screens)), in: .dashboards)
-        guard case .dashboard(let screen)? = screens.path(of: .dashboards).last else { return #expect(Bool(false)) }
+        screens.open(try entry("d-1", on: try await root(screens)), in: .explore)
+        guard case .dashboard(let screen)? = screens.path(of: .explore).last else { return #expect(Bool(false)) }
         try await see(screen)
         let before = try #require(screen.open)
 
@@ -116,26 +117,24 @@ import Testing
 
     @Test func aFavoriteChangesEverywhereOnceTheServerHasIt() async throws {
         let screens = try await signIn()
-        guard case .favorites(nil, let home)? = screens.first(of: .home) else { return #expect(Bool(false)) }
-        await home.load()
         let root = try await root(screens)
-        screens.open(try entry("d-2", on: root), in: .dashboards)
-        guard case .dashboard(let dashboard)? = screens.path(of: .dashboards).last else { return #expect(Bool(false)) }
+        screens.open(try entry("d-2", on: root), in: .explore)
+        guard case .dashboard(let dashboard)? = screens.path(of: .explore).last else { return #expect(Bool(false)) }
         try await see(dashboard)
         #expect(dashboard.isFavorite == false)
-        func onHome() -> [String] {
-            home.favorites(installation: host).sections.flatMap { $0.rows.map(\.title) }
+        func favorites() -> [String] {
+            root.favorites(installation: host).sections.flatMap { $0.rows.map(\.title) }
         }
 
         screens.setFavorite(true, .authored, id: "d-2")
         // A second tap before the answer.
         screens.setFavorite(false, .authored, id: "d-2")
-        try await device.wait { onHome() == ["Dashboard d-1", "Dashboard d-2"] }
+        try await device.wait { favorites() == ["Dashboard d-1", "Dashboard d-2"] }
         #expect(dashboard.isFavorite == true)
         #expect(try entry("d-2", on: root).isFavorite)
 
         screens.setFavorite(false, .authored, id: "d-1")
-        try await device.wait { onHome() == ["Dashboard d-2"] }
+        try await device.wait { favorites() == ["Dashboard d-2"] }
 
         device.network.set(.offline, for: host)
         screens.setFavorite(false, .authored, id: "d-2")
@@ -147,8 +146,8 @@ import Testing
 
     @Test func theSearchWaitsUntilTheUserStopsTyping() async throws {
         let screens = try await signIn()
-        screens.openSearch(in: .dashboards)
-        guard case .search(let search)? = screens.path(of: .dashboards).last else { return #expect(Bool(false)) }
+        screens.openSearch(in: .explore)
+        guard case .search(let search)? = screens.path(of: .explore).last else { return #expect(Bool(false)) }
         for text in ["u", "up", "up ", "uplink"] { search.text = text }
         #expect(search.query.isEmpty)
         try await device.wait { !search.list.pages.isEmpty }
@@ -160,40 +159,42 @@ import Testing
         #expect(asked.count == 1)
     }
 
-    @Test func homeIsWhatTheServerSaysAndFollowsIt() async throws {
+    @Test func theHomeDashboardIsWhatTheServerSaysAndFollowsIt() async throws {
         device.network.homeDashboard = #"{"id":"d-1","path":"/dashboard/d-1","title":"Uplinks","type":"authored"}"#
         let screens = try await signIn()
-        let first = try #require(screens.first(of: .home))
-        guard case .home(let dashboard) = first else { return #expect(Bool(false)) }
-        #expect(dashboard.title == "Uplinks" && dashboard.id == "d-1")
+        #expect(screens.homeDashboard?.title == "Uplinks")
+        screens.openHomeDashboard(in: .explore)
+        let first = screens.path(of: .explore)
+        guard case .dashboard(let dashboard)? = first.last else { return #expect(Bool(false)) }
+        #expect(dashboard.title == "Uplinks" && dashboard.id == "d-1" && dashboard.type == .authored)
 
-        // The same answer leaves the screen as it is.
+        // The same answer leaves the screens as they are.
         try await refresh()
-        #expect(screens.first(of: .home) == first)
+        #expect(screens.path(of: .explore) == first)
 
-        device.network.homeDashboard = #"{"id":"d-4","path":"/dashboards/d-4","title":"Site map","type":"package"}"#
+        device.network.homeDashboard = #"{"id":"d-4","path":"/dashboards/d-4","title":"","type":"package"}"#
         try await refresh()
-        guard case .home(let map)? = screens.first(of: .home) else { return #expect(Bool(false)) }
-        #expect(map.title == "Site map" && map.type == .package)
-        try await see(map)
-        #expect(screens.first(of: .home) == .home(map) && map.open != nil)
-        // A row of the map leads to the map itself.
-        screens.openDashboard(.package, id: "d-4", title: "SITE01", in: .home)
-        #expect(screens.path(of: .home).isEmpty)
-
-        // Only the browser can show this one, which the app learns when it asks.
-        device.network.homeDashboard = #"{"id":"d-3","path":"/dashboards/d-3","title":"Old map","type":"package"}"#
-        try await refresh()
-        guard case .home(let old)? = screens.first(of: .home) else { return #expect(Bool(false)) }
-        try await see(old)
-        guard case .favorites(let link?, _)? = screens.first(of: .home) else { return #expect(Bool(false)) }
-        #expect(link.title == "Old map" && link.webPath == "/dashboards/d-3")
+        #expect(screens.homeDashboard?.title == "Home dashboard" && screens.homeDashboard?.type == .package)
 
         device.network.features = ["dashboards: permission_required"]
         try await refresh()
-        let text = "Your account may not see dashboards. Ask an administrator for access."
-        #expect(screens.first(of: .home) == .noDashboards(text))
+        #expect(screens.homeDashboard == nil && screens.dashboards == .hidden)
         #expect(device.app.screens === screens)
+    }
+
+    @Test func homeFollowsThePermissions() async throws {
+        let cameras = ["cameras", "devices: permission_required"]
+        device.network.features = cameras
+        let screens = try await signIn()
+        guard case .cameras? = screens.first(of: .home) else { return #expect(Bool(false)) }
+
+        device.network.features = ["cameras", "devices"]
+        try await refresh()
+        #expect(screens.first(of: .home) == .state(screens.board))
+
+        device.network.features = cameras
+        try await refresh()
+        guard case .cameras? = screens.first(of: .home) else { return #expect(Bool(false)) }
     }
 
     /// Waits for the answer, which can leave everything as it is.
@@ -216,10 +217,10 @@ import Testing
 
     @Test func nothingOfAnInstallationIsOpenInTheNextOne() async throws {
         let left = try await signIn()
-        left.openFolder("f-1", title: "SITE01", in: .dashboards)
+        left.openFolder("f-1", title: "SITE01", in: .explore)
         try await device.signIn(to: "host02.example.com")
         let screens = try #require(device.app.screens)
-        #expect(screens !== left && screens.path(of: .dashboards).isEmpty)
+        #expect(screens !== left && screens.path(of: .explore).isEmpty)
         let earlier = device.network.requestedHosts.count
         _ = try await root(screens)
         #expect(Set(device.network.requestedHosts.dropFirst(earlier)) == ["host02.example.com"])
@@ -227,8 +228,8 @@ import Testing
 
     @Test func aDashboardThatCouldNotBeOpenedCanBeTriedAgain() async throws {
         let screens = try await signIn()
-        screens.open(try entry("d-1", on: try await root(screens)), in: .dashboards)
-        guard case .dashboard(let screen)? = screens.path(of: .dashboards).last else { return #expect(Bool(false)) }
+        screens.open(try entry("d-1", on: try await root(screens)), in: .explore)
+        guard case .dashboard(let screen)? = screens.path(of: .explore).last else { return #expect(Bool(false)) }
         device.network.dashboards.refusal = 404
         try await see(screen)
         #expect(screen.failure == .notFound && screen.title == "Dashboard d-1")

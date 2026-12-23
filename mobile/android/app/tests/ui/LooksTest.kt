@@ -2,7 +2,7 @@ package com.serviceradar.mobile.uitests
 
 import org.junit.Test
 
-/** Pictures of every screen for people to look at. That each screen works is up to the other tests. */
+/** Pictures of the screens for people to look at, but for those of [StateLooksTest]. That each screen works is up to the other tests. */
 class LooksTest {
     @Test
     fun light() = tour(Look.LIGHT)
@@ -29,17 +29,23 @@ class LooksTest {
         phone.screenshot("sign-in")
         phone.signIn { phone.screenshot("browser") }
 
+        phone.seeTabs()
+        phone.openTab("Explore")
+        phone.see("SITE01 overview")
+        phone.screenshot("explore")
+        phone.openHomeDashboard()
         phone.see("42")
-        phone.screenshot("home-1")
+        phone.screenshot("dashboard-1")
         var page = 2
         while (phone.find("Flows need StarRocks on this installation") == null) {
             check(page < MAX_PAGES) { "the end of the dashboard was not reached" }
-            phone.swipe(from = 0.8, to = 0.3)
-            phone.screenshot("home-$page")
+            phone.swipe(from = 0.7, to = 0.2)
+            phone.screenshot("dashboard-$page")
             page++
         }
+        phone.goBack()
 
-        phone.openTab("Dashboards")
+        phone.openDashboards()
         phone.see("Favorites")
         phone.screenshot("dashboards")
         phone.tap("SITE01")
@@ -54,11 +60,12 @@ class LooksTest {
         phone.see("SITE01 overview")
         phone.screenshot("search")
         phone.tap("Back")
+        phone.goBack()
         devices(phone)
-        observe(phone)
+        lists(phone)
         editor(phone)
         cameras(phone)
-        alerts(phone)
+        phone.openTab("Home")
         phone.openAccountMenu("Switch installation")
         phone.scrollTo("App lock")
         phone.screenshot("app-lock")
@@ -68,7 +75,7 @@ class LooksTest {
         phone.openAccountMenu("Sign out")
         StubServer.fail(StubServer.DASHBOARDS, retryAfter = 120, always = true)
         phone.signIn()
-        phone.openTab("Dashboards")
+        phone.openTab("Explore")
         phone.seePart("localhost:8443 cannot answer right now.")
         phone.screenshot("dashboards-failed")
     }
@@ -86,7 +93,7 @@ class LooksTest {
         phone.tap("Show as list")
         phone.see("Sites (8)")
         phone.screenshot("map-list")
-        phone.swipe(from = 0.8, to = 0.3)
+        phone.swipe(from = 0.7, to = 0.2)
         phone.screenshot("map-list-below")
         phone.goBack()
         phone.see("Show as list")
@@ -104,7 +111,7 @@ class LooksTest {
         phone.scrollTo("host01.example.com")
         phone.screenshot("devices")
         phone.scrollAndTap("host01.example.com")
-        phone.see("Switch 1")
+        phone.seePart("Online")
         phone.screenshot("device")
         phone.scrollTo("Line chart from ")
         phone.screenshot("device-charts")
@@ -119,10 +126,10 @@ class LooksTest {
         phone.goBack()
     }
 
-    private fun observe(phone: Phone) {
-        phone.openTab("Observe")
+    private fun lists(phone: Phone) {
+        phone.openTab("Explore")
         phone.scrollTo("Flows need StarRocks")
-        phone.screenshot("observe")
+        phone.screenshot("explore-data")
         phone.scrollAndTap("Logs")
         phone.scrollTo("Request 1 failed: connection refused")
         phone.screenshot("logs")
@@ -139,14 +146,14 @@ class LooksTest {
         phone.goBack()
 
         for ((list, first) in FIRST_ROWS) {
-            phone.tap(list)
+            phone.scrollAndTap(list)
             phone.scrollTo(first)
             phone.screenshot(list.lowercase())
             phone.goBack()
         }
     }
 
-    /** Starts at the menu of Observe. */
+    /** Starts at the end of Explore. */
     private fun editor(phone: Phone) {
         phone.scrollAndTap("SRQL query")
         phone.see("Run")
@@ -194,29 +201,6 @@ class LooksTest {
         phone.scrollTo("Timeline")
         phone.scrollAndTap("Next recording")
         phone.screenshot("recordings")
-        phone.goBack()
-    }
-
-    private fun alerts(phone: Phone) {
-        phone.openTab("Home")
-        phone.tap("Alerts")
-        phone.scrollTo("CPU usage is high on host01.example.com")
-        phone.screenshot("alerts")
-        phone.scrollAndTap("CPU usage is high on host01.example.com")
-        phone.see("Acknowledge")
-        phone.screenshot("alert")
-        phone.scrollAndTap("Snooze")
-        phone.see("15 minutes")
-        phone.screenshot("alert-snooze")
-        phone.goBack()
-        phone.seeNoLonger("15 minutes")
-        phone.scrollAndTap("Resolve")
-        phone.see("Resolve this alert?")
-        phone.screenshot("alert-resolve")
-        phone.tap("Cancel")
-        phone.seeNoLonger("Resolve this alert?")
-        phone.goBack()
-        phone.see("CPU usage is high on host01.example.com")
         phone.goBack()
     }
 

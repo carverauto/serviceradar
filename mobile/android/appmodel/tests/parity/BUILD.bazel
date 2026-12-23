@@ -9,6 +9,7 @@ kt_jvm_test(
     size = "small",
     srcs = [
         "Scenario.kt",
+        "ScenarioAlerts.kt",
         "ScenarioCameras.kt",
         "ScenarioPhone.kt",
         "ScenarioScreens.kt",

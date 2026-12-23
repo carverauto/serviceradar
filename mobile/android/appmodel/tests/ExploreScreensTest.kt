@@ -79,19 +79,19 @@ class ExploreScreensTest {
     fun theAnswerTakesThePlaceOfTheListItCameFrom() = runTest {
         val phone = signedInPhone()
         val screens = phone.screens
-        screens.openList(Tab.OBSERVE, ExploreList.LOGS, "in:logs a:1")
-        screens.openList(Tab.OBSERVE, ExploreList.LOGS, "in:logs a:1")
-        screens.openEditor(Tab.OBSERVE, "in:logs a:1")
-        phone.run(Tab.OBSERVE, "in:events b:2")
-        assertEquals(listOf("ObserveScreen", "in:events b:2"), phone.way(Tab.OBSERVE))
+        screens.openList(Tab.EXPLORE, ExploreList.LOGS, "in:logs a:1")
+        screens.openList(Tab.EXPLORE, ExploreList.LOGS, "in:logs a:1")
+        screens.openEditor(Tab.EXPLORE, "in:logs a:1")
+        phone.run(Tab.EXPLORE, "in:events b:2")
+        assertEquals(listOf("ExploreScreen", "in:events b:2"), phone.way(Tab.EXPLORE))
 
         // Rows that are not of a list keep the editor, and lead back to it.
-        screens.openEditor(Tab.OBSERVE, "in:events b:2")
-        phone.run(Tab.OBSERVE, "in:events stats:count()")
-        val withResult = listOf("ObserveScreen", "in:events b:2", "EditorScreen", "ResultScreen")
-        assertEquals(withResult, phone.way(Tab.OBSERVE))
-        screens.openEditor(Tab.OBSERVE, "in:events stats:count()")
-        assertEquals(withResult.dropLast(1), phone.way(Tab.OBSERVE))
+        screens.openEditor(Tab.EXPLORE, "in:events b:2")
+        phone.run(Tab.EXPLORE, "in:events stats:count()")
+        val withResult = listOf("ExploreScreen", "in:events b:2", "EditorScreen", "ResultScreen")
+        assertEquals(withResult, phone.way(Tab.EXPLORE))
+        screens.openEditor(Tab.EXPLORE, "in:events stats:count()")
+        assertEquals(withResult.dropLast(1), phone.way(Tab.EXPLORE))
     }
 
     @Test
@@ -110,9 +110,9 @@ class ExploreScreensTest {
     @Test
     fun aTextThatSearchesNothingStaysInTheEditor() = runTest {
         val phone = signedInPhone()
-        phone.screens.openQuery(Tab.OBSERVE, "in:")
-        phone.screens.run(Tab.OBSERVE)
-        val editor = phone.path(Tab.OBSERVE).last() as EditorScreen
+        phone.screens.openQuery(Tab.EXPLORE, "in:")
+        phone.screens.run(Tab.EXPLORE)
+        val editor = phone.path(Tab.EXPLORE).last() as EditorScreen
         assertEquals("Start with what to search, for example in:logs.", editor.state.value.problem)
         editor.edit("in:logs", 7)
         assertNull(editor.state.value.problem)
@@ -128,13 +128,13 @@ class ExploreScreensTest {
         screens.openList(Tab.DEVICES, ExploreList.LOGS)
         val logs = phone.path(Tab.DEVICES).last() as ListScreen
         screens.openAlert(Tab.HOME, "a-1", "Disk full")
-        screens.openEditor(Tab.OBSERVE)
+        screens.openEditor(Tab.EXPLORE)
         for (screen in listOf(logs, phone.path(Tab.HOME).last())) backgroundScope.launch { screen.whileShown() }
         advanceTimeBy(5_000)
 
         logs.search("login")
-        screens.changeAlert("a-1", "Disk full", AlertAction.Acknowledge)
-        val editor = backgroundScope.launch { phone.path(Tab.OBSERVE).last().whileShown() }
+        screens.alerts.change("a-1", "Disk full", AlertAction.Acknowledge)
+        val editor = backgroundScope.launch { phone.path(Tab.EXPLORE).last().whileShown() }
         phone.app.leftScreen()
         phone.comeBackAfter(0)
         val sent = host.paths.size
@@ -155,17 +155,17 @@ class ExploreScreensTest {
     fun anActionIsSentOnceAndSeenOnEveryScreenOfTheAlert() = runTest {
         val phone = signedInPhone()
         val screens = phone.screens
-        val tabs = listOf(Tab.HOME, Tab.OBSERVE)
+        val tabs = listOf(Tab.HOME, Tab.EXPLORE)
         for (tab in tabs) {
             screens.openAlert(tab, "a-1", "Disk full")
             look(phone.path(tab).last())
         }
-        screens.changeAlert("a-1", "Disk full", AlertAction.Acknowledge)
-        screens.changeAlert("a-1", "Disk full", AlertAction.Resolve)
-        assertEquals(setOf("a-1"), screens.changingAlerts.value)
+        screens.alerts.change("a-1", "Disk full", AlertAction.Acknowledge)
+        screens.alerts.change("a-1", "Disk full", AlertAction.Resolve)
+        assertEquals(setOf("a-1"), screens.alerts.changing.value)
         phone.settle()
         assertEquals(listOf("a-1/acknowledge"), actions)
-        assertEquals(emptySet<String>(), screens.changingAlerts.value)
+        assertEquals(emptySet<String>(), screens.alerts.changing.value)
         for (tab in tabs) {
             val screen = phone.path(tab).last() as AlertScreen
             assertEquals("Acknowledged.", screen.result.value?.message(host.host, formats))
@@ -173,7 +173,7 @@ class ExploreScreensTest {
             assertEquals("acknowledged", alert.status)
             assertTrue("what only the query knows stays", "metric_name" in alert.row)
         }
-        assertNull(screens.alertResult.value)
+        assertNull(screens.alerts.result.value)
     }
 
     @Test
@@ -181,16 +181,16 @@ class ExploreScreensTest {
         val phone = signedInPhone()
         val screens = phone.screens
         screens.openAlert(Tab.HOME, "a-1", "Disk full")
-        screens.changeAlert("a-1", "Disk full", AlertAction.Resolve)
+        screens.alerts.change("a-1", "Disk full", AlertAction.Resolve)
         screens.back(Tab.HOME)
         phone.settle()
-        assertEquals("Resolved.", screens.alertResult.value?.message(host.host, formats))
-        screens.dismissAlertResult()
+        assertEquals("Resolved.", screens.alerts.result.value?.message(host.host, formats))
+        screens.alerts.dismissResult()
 
         host.isReachable = false
-        screens.changeAlert("a-1", "Disk full", AlertAction.Resolve)
+        screens.alerts.change("a-1", "Disk full", AlertAction.Resolve)
         phone.settle()
-        val message = screens.alertResult.value?.message(host.host, formats).orEmpty()
+        val message = screens.alerts.result.value?.message(host.host, formats).orEmpty()
         assertTrue(message, message.startsWith("Not resolved. host01.example.com cannot be reached."))
         host.isReachable = true
         advanceTimeBy(3_600_000)

@@ -16,7 +16,7 @@ import Testing
     @Test(
         arguments: [
             ("pending", nil, ["Acknowledge", "Snooze", "Resolve"]),
-            ("escalated", "2026-06-12T12:00:01Z", ["Acknowledge", "Snooze", "Resolve", "Clear snooze"]),
+            ("escalated", "2026-06-12T12:00:01Z", ["End snooze", "Resolve", "Acknowledge", "Snooze"]),
             ("escalated", "2026-06-12T12:00:00Z", ["Acknowledge", "Snooze", "Resolve"]),
             ("acknowledged", "2026-06-12T13:00:00Z", ["Resolve"]), ("resolved", nil, []), ("suppressed", nil, []),
             ("added_later", nil, []),
@@ -33,8 +33,8 @@ import Testing
         #expect(try change("alert_acknowledged").message(for: .resolve, context) == "Resolved.")
         #expect(
             try change("alert_snoozed").message(for: .snooze(.hour), context)
-                == "Snoozed until \(at("2026-06-12T13:00:00Z")).")
-        #expect(try change("alert_snoozed").message(for: .unsnooze, context) == "The snooze was cleared.")
+                == "Snoozed until 1:00\u{202F}PM.")
+        #expect(try change("alert_snoozed").message(for: .unsnooze, context) == "The snooze was ended.")
 
         // Another user was faster.
         #expect(
@@ -56,7 +56,7 @@ import Testing
                 .acknowledge, .offline,
                 "Not acknowledged. SITE01 cannot be reached. The app does not send it later, so try again when you are connected."
             ),
-            (.unsnooze, .serverUnavailable(retryAfter: 5), "The snooze was not cleared. Reason."),
+            (.unsnooze, .serverUnavailable(retryAfter: 5), "The snooze was not ended. Reason."),
             (.snooze(.hour), .rejected(reason: nil), "Not snoozed. Reason."),
             (.resolve, .unexpected(status: nil), "Not resolved. Reason."),
             (.resolve, .forbidden, "Your account may not change alerts. Ask an administrator of SITE01 for access."),

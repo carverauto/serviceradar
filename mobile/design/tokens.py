@@ -30,16 +30,16 @@ IOS_STYLES = (
 MATERIAL_ROLES = {
     "primary": "brand",
     "onPrimary": "on_brand",
-    "primaryContainer": "selected",
+    "primaryContainer": "subtle",
     "onPrimaryContainer": "ink",
     "inversePrimary": "other.brand",
     "secondary": "brand",
     "onSecondary": "on_brand",
-    "secondaryContainer": "selected",
+    "secondaryContainer": "subtle",
     "onSecondaryContainer": "ink",
     "tertiary": "brand",
     "onTertiary": "on_brand",
-    "tertiaryContainer": "selected",
+    "tertiaryContainer": "subtle",
     "onTertiaryContainer": "ink",
     "background": "canvas",
     "onBackground": "ink",
@@ -61,20 +61,20 @@ MATERIAL_ROLES = {
     "surfaceBright": "surface",
     "surfaceDim": "canvas",
     "surfaceContainer": "surface",
-    "surfaceContainerHigh": "surface",
+    "surfaceContainerHigh": "raised",
     "surfaceContainerHighest": "subtle",
     "surfaceContainerLow": "surface",
     "surfaceContainerLowest": "surface",
-    "primaryFixed": "selected",
-    "primaryFixedDim": "selected",
+    "primaryFixed": "subtle",
+    "primaryFixedDim": "subtle",
     "onPrimaryFixed": "ink",
     "onPrimaryFixedVariant": "muted",
-    "secondaryFixed": "selected",
-    "secondaryFixedDim": "selected",
+    "secondaryFixed": "subtle",
+    "secondaryFixedDim": "subtle",
     "onSecondaryFixed": "ink",
     "onSecondaryFixedVariant": "muted",
-    "tertiaryFixed": "selected",
-    "tertiaryFixedDim": "selected",
+    "tertiaryFixed": "subtle",
+    "tertiaryFixedDim": "subtle",
     "onTertiaryFixed": "ink",
     "onTertiaryFixedVariant": "muted",
 }
@@ -82,6 +82,22 @@ COLORS = {
     spec.removeprefix("other.")
     for spec in MATERIAL_ROLES.values()
     if not spec.startswith("#") and spec.partition(".")[0] not in STATUSES
+} | {"brand_fill", "segment", "selected"}
+
+# The colours of what stands on a red or green field, and those of the base map.
+COLOR_GROUPS = {
+    "field": {
+        "critical",
+        "calm",
+        "ink",
+        "muted",
+        "outline",
+        "line",
+        "selected",
+        "on_critical_button",
+        "on_calm_button",
+    },
+    "map": {"land", "border", "sea_deep", "sea", "sea_shallow"},
 }
 
 
@@ -95,6 +111,11 @@ def material_color(tokens: dict, role: str, theme: str) -> str:
     if tail:
         return tokens["status"][head][tail][theme]
     return tokens["colors"][head][theme]
+
+
+def android_size(style: dict) -> tuple[int, int]:
+    """The size and the line of a narrow style, which are those of iOS unless Android has its own."""
+    return style.get("android_size", style["size"]), style.get("android_line", style["line"])
 
 
 def load(text: str) -> dict:
@@ -115,11 +136,17 @@ def _unique_keys(pairs):
 
 
 def _check(tokens):
-    _keys("tokens", tokens, {"colors", "chart", "type", "spacing", "radius", "status"})
+    groups = {"colors", "chart", "type", "narrow", "spacing", "radius", "status"}
+    _keys("tokens", tokens, groups | COLOR_GROUPS.keys())
 
     _keys("colors", tokens["colors"], COLORS)
     for name, color in tokens["colors"].items():
         _color(f"colors.{name}", color)
+
+    for group, names in COLOR_GROUPS.items():
+        _keys(group, tokens[group], names)
+        for name, color in tokens[group].items():
+            _color(f"{group}.{name}", color)
 
     if not isinstance(tokens["chart"], list) or not tokens["chart"]:
         raise TokenError("chart: expected a list of colours")
@@ -128,13 +155,25 @@ def _check(tokens):
 
     for name, style in _named("type", tokens["type"]):
         path = f"type.{name}"
-        _keys(path, style, {"ios_style", "android_sp", "android_line_sp", "weight"})
+        _keys(path, style, {"ios_style", "android_sp", "android_line_sp", "weight", "width"})
         _one_of(f"{path}.ios_style", style["ios_style"], IOS_STYLES)
         _one_of(f"{path}.weight", style["weight"], WEIGHTS)
         _size(f"{path}.android_sp", style["android_sp"])
         _size(f"{path}.android_line_sp", style["android_line_sp"])
-        if style["android_line_sp"] < style["android_sp"]:
-            raise TokenError(f"{path}: the line is lower than the text")
+        _line(path, style["android_sp"], style["android_line_sp"])
+        _width(f"{path}.width", style["width"])
+
+    for name, style in _named("narrow", tokens["narrow"]):
+        path = f"narrow.{name}"
+        needed = {"size", "line", "width", "ios_style"}
+        android = {"android_size", "android_line"}
+        _keys(path, style, needed | android if android & style.keys() else needed)
+        _one_of(f"{path}.ios_style", style["ios_style"], IOS_STYLES)
+        _width(f"{path}.width", style["width"])
+        for size in style.keys() - {"ios_style", "width"}:
+            _size(f"{path}.{size}", style[size])
+        _line(path, style["size"], style["line"])
+        _line(path, *android_size(style))
 
     for group in ("spacing", "radius"):
         for name, size in _named(group, tokens[group]):
@@ -143,12 +182,13 @@ def _check(tokens):
     _keys("status", tokens["status"], set(STATUSES))
     for name, status in tokens["status"].items():
         path = f"status.{name}"
-        _keys(path, status, {"word", "sf_symbol", "drawable", "foreground", "background"})
+        _keys(path, status, {"word", "sf_symbol", "drawable", "foreground", "background", "fill"})
         _matches(f"{path}.word", status["word"], r"[A-Za-z][A-Za-z ]*")
         _matches(f"{path}.sf_symbol", status["sf_symbol"], r"[a-z0-9]+(\.[a-z0-9]+)*")
         _matches(f"{path}.drawable", status["drawable"], r"[a-z][a-z0-9_]*")
         _color(f"{path}.foreground", status["foreground"])
         _color(f"{path}.background", status["background"])
+        _color(f"{path}.fill", status["fill"])
     # The word and the icon are what tells two statuses apart without colour.
     for field in ("word", "sf_symbol", "drawable"):
         if len({status[field] for status in tokens["status"].values()}) < len(STATUSES):
@@ -175,7 +215,7 @@ def _named(path, value):
 def _color(path, value):
     _keys(path, value, {"light", "dark"})
     for theme, color in value.items():
-        _matches(f"{path}.{theme}", color, r"#[0-9a-f]{6}")
+        _matches(f"{path}.{theme}", color, r"#[0-9a-f]{6}([0-9a-f]{2})?")
 
 
 def _matches(path, value, pattern):
@@ -191,3 +231,14 @@ def _one_of(path, value, allowed):
 def _size(path, value):
     if type(value) is not int or value <= 0:
         raise TokenError(f"{path}: {value!r} is not a whole number above 0")
+
+
+def _line(path, size, line):
+    if line < size:
+        raise TokenError(f"{path}: the line is lower than the text")
+
+
+def _width(path, value):
+    """Percent of the usual width, as far as both SF Pro and Roboto go."""
+    if type(value) is not int or not 75 <= value <= 100:
+        raise TokenError(f"{path}: {value!r} is not a whole number from 75 to 100")

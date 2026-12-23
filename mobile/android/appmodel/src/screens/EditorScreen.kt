@@ -9,9 +9,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
-/** The menu of the Observe tab. */
-class ObserveScreen internal constructor() : Screen(Feature.QUERY_EDITOR)
-
 class SavedQueriesScreen internal constructor(val queries: SavedQueryList) : Screen(Feature.SAVED_QUERIES) {
     override suspend fun whileShown() = queries.load()
 }

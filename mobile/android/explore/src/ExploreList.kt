@@ -41,13 +41,14 @@ enum class ExploreList(
         title = "Devices",
         pageSize = 100,
         defaultTime = null,
-        sort = "sort:hostname:asc",
+        // Offline ones come first, then the unknown ones.
+        sort = "sort:is_available:asc,availability:asc,hostname:asc",
         groups = listOf(
             Group(
                 "Availability",
                 listOf(
-                    Choice("Available", "availability:available"),
-                    Choice("Unavailable", "availability:unavailable"),
+                    Choice("Online", "availability:available"),
+                    Choice("Offline", "availability:unavailable"),
                     Choice("Unknown", "availability:unknown"),
                 ),
             ),

@@ -11,6 +11,9 @@ public struct AlertResult: Sendable {
     let action: AlertAction
     let answer: Result<AlertChange, APIError>
 
+    /// The server did what the user wanted.
+    public var isDone: Bool { if case .success(let change) = answer { change.applied } else { false } }
+
     /// What the user reads. `name` is the installation's.
     public func message(installation name: String, _ context: RowContext) -> String {
         switch answer {
@@ -20,7 +23,7 @@ public struct AlertResult: Sendable {
     }
 }
 
-/// An alert, and how the user's last action on it ended.
+/// An alert, what else happened at its time and place, and how the user's last action on it ended.
 @MainActor @Observable
 public final class AlertScreen: ScreenModel {
     public let id: String
@@ -28,10 +31,16 @@ public final class AlertScreen: ScreenModel {
     public let title: String
     /// Fails as not found when there is no such alert.
     public let alert: Part<SRQLRow>
+    /// Nil until the first part of them is here.
+    public private(set) var facts: AlertFacts?
+    /// Why a part of the facts is not here.
+    public private(set) var factsFailure: APIError?
+    public private(set) var isLoadingFacts = false
     /// Nil while the next action is on its way.
     public internal(set) var result: AlertResult?
 
     @ObservationIgnored private let source: ExploreSource
+    @ObservationIgnored private var factsAskedAt: ContinuousClock.Instant?
 
     init(_ id: String, title: String, source: ExploreSource) {
         self.id = id
@@ -40,10 +49,35 @@ public final class AlertScreen: ScreenModel {
         alert = source.row(.alert(id))
     }
 
-    /// As `ListScreen.keepFresh`.
+    /// Loads the alert, and loads it again as it gets old, until the calling task is cancelled. For use while the
+    /// screen is visible.
     public func keepFresh() async {
         alert.show()
         await everySecond(source.time) { alert.refreshIfDue() }
+    }
+
+    /// The same for the facts, which need the alert first.
+    public func keepFactsFresh(_ access: ExploreAccess) async {
+        await everySecond(source.time) {
+            guard alert.value != nil else { return }
+            if let factsAskedAt, source.time.now() < factsAskedAt + refreshPause(after: factsFailure) { return }
+            Task { await loadFacts(access) }
+        }
+    }
+
+    public func loadFacts(_ access: ExploreAccess) async {
+        guard let alert = alert.value.map(Alert.init), !isLoadingFacts else { return }
+        factsAskedAt = source.time.now()
+        isLoadingFacts = true
+        let isFirst = facts == nil
+        // What is here stays until all of the next answer is here.
+        var next: AlertFacts?
+        factsFailure = await source.facts(of: alert, access) {
+            next = $0
+            if isFirst { facts = $0 }
+        }
+        facts = next
+        isLoadingFacts = false
     }
 
     /// The server has a newer state of an alert.

@@ -68,9 +68,16 @@ public final class CameraListScreen: ScreenModel {
     public func choose(_ choice: String?, in group: String) { change { $0.choose(choice, in: group) } }
 
     public func contents(installation name: String, _ context: RowContext) -> ListContents {
-        ListContents(
-            rows, RowPages.cameras.rows(rows.results.pages, context), empty: CameraQuery.emptyText, refreshes: true,
-            name: name, context)
+        contents(installation: name, faultsFirst: false, context)
+    }
+
+    /// With `faultsFirst` the cameras that are not online stand before the others.
+    public func contents(installation name: String, faultsFirst: Bool, _ context: RowContext) -> ListContents {
+        let pages = rows.results.pages
+        let all = RowPages.cameras.rows(pages, context)
+        return ListContents(
+            rows, faultsFirst ? ServiceRadarCameras.faultsFirst(all, pages: pages.map(\.rows.count)) : all,
+            empty: CameraQuery.emptyText, refreshes: true, name: name, context)
     }
 
     /// Takes along what the user has typed.

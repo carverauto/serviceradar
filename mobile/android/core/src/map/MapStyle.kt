@@ -44,19 +44,19 @@ private fun outline(palette: MapPalette) = listOf(
     mapOf(
         "id" to "map:sea",
         "type" to "background",
-        "paint" to mapOf("background-color" to palette.subtle),
+        "paint" to mapOf("background-color" to palette.sea),
     ),
     mapOf(
         "id" to "map:land",
         "type" to "fill",
         "source" to "map:countries",
-        "paint" to mapOf("fill-color" to palette.surface),
+        "paint" to mapOf("fill-color" to palette.land),
     ),
     mapOf(
         "id" to "map:borders",
         "type" to "line",
         "source" to "map:countries",
-        "paint" to mapOf("line-color" to palette.outline, "line-width" to 0.5),
+        "paint" to mapOf("line-color" to palette.border, "line-width" to 0.5),
     ),
 )
 

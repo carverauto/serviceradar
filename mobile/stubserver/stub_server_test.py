@@ -247,6 +247,25 @@ class StubServerTest(unittest.TestCase):
         self.call("POST", "/_stub/reset")
         self.assertEqual(ALERT.split("/")[-1], first_open())
 
+    def test_a_story_reaches_an_app_that_is_signed_in(self):
+        token = self.sign_in()["access_token"]
+
+        def state():
+            found = self.query('in:devices stats:"count() as devices by availability"', token)["results"]
+            permissions = self.call("GET", BOOTSTRAP, token=token)["permissions"]
+            return [row["devices"] for row in found], "observability.alerts.view" in permissions
+
+        before = state()
+        self.call("POST", "/_stub/story", {"name": "outage"})
+        self.assertEqual(([200, 12, 2], True), state())
+        self.call("POST", "/_stub/story", {"name": "outrage"}, status=400)
+        self.assertEqual(([200, 12, 2], True), state())
+        self.call("POST", "/_stub/story", {"name": "only_cameras"})
+        permissions = self.call("GET", BOOTSTRAP, token=token)["permissions"]
+        self.assertTrue(all(name.startswith("devices.cameras.") for name in permissions))
+        self.call("POST", "/_stub/story", {"name": "default"})
+        self.assertEqual(before, state())
+
     def test_a_camera_opens_signals_and_closes(self):
         token = self.sign_in()["access_token"]
         still = self.request("GET", f"/api/cameras/{ENTRANCE}/snapshot", headers={"Authorization": f"Bearer {token}"})

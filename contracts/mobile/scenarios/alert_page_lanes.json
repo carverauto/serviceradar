@@ -1,0 +1,86 @@
+{
+  "about": "The errors count from the minute in which the device stopped, which is before the alert was raised. Of two series of reply times the one of the first name is drawn, however long the other one is.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-800000000001", "title": "ap-12 is offline", "severity": "warning", "status": "pending", "device_uid": "sr:00000000-0000-4000-8000-900000000001", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:46:00Z", "escalated_at": null, "notification_count": 0, "last_notification_at": null, "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null}
+            ],
+            "schema": {
+              "columns": ["id", "title", "severity", "status", "device_uid", "metric_name", "metric_value", "threshold_value", "comparison", "triggered_at", "escalated_at", "notification_count", "last_notification_at", "acknowledged_at", "acknowledged_by", "resolved_at", "resolved_by", "snooze_until"]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:alerts status:resolved time:last_7d stats:\"count() as alerts by status\" limit:1": {"json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}},
+        "POST /api/query in:alerts id:\"00000000-0000-4000-8000-800000000001\"": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-800000000001", "title": "ap-12 is offline", "severity": "warning", "status": "pending", "device_uid": "sr:00000000-0000-4000-8000-900000000001", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:46:00Z", "escalated_at": null, "notification_count": 0, "last_notification_at": null, "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null}
+            ],
+            "schema": {
+              "columns": ["id", "title", "severity", "status", "device_uid", "metric_name", "metric_value", "threshold_value", "comparison", "triggered_at", "escalated_at", "notification_count", "last_notification_at", "acknowledged_at", "acknowledged_by", "resolved_at", "resolved_by", "snooze_until"]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-900000000001\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000001", "hostname": "ap-12.example.com", "name": "ap-12", "ip": "192.0.2.1", "type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "tags": {}}
+            ],
+            "schema": {"columns": ["uid", "hostname", "name", "ip", "type", "availability_state", "availability_changed_at", "last_seen_time", "tags"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:timeseries_metrics": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:20:00Z", "series": "icmp_response_time_ns", "value": 2000000.0},
+              {"timestamp": "2026-06-12T11:42:00Z", "series": "icmp_response_time_ns", "value": 3000000.0},
+              {"timestamp": "2026-06-12T11:20:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 50000000.0},
+              {"timestamp": "2026-06-12T11:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 50000000.0},
+              {"timestamp": "2026-06-12T11:40:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 50000000.0}
+            ],
+            "schema": {"columns": ["timestamp", "series", "value"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:logs": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-000000000003", "timestamp": "2026-06-12T11:50:30Z", "body": "Third", "severity_text": "ERROR", "severity_number": 17, "service_name": "syslog"},
+              {"id": "00000000-0000-4000-8000-000000000002", "timestamp": "2026-06-12T11:44:30Z", "body": "Second", "severity_text": "ERROR", "severity_number": 17, "service_name": "syslog"},
+              {"id": "00000000-0000-4000-8000-000000000001", "timestamp": "2026-06-12T11:43:30Z", "body": "First", "severity_text": "ERROR", "severity_number": 17, "service_name": "syslog"},
+              {"id": "00000000-0000-4000-8000-000000000000", "timestamp": "2026-06-12T11:30:30Z", "body": "Earlier", "severity_text": "ERROR", "severity_number": 17, "service_name": "syslog"}
+            ],
+            "schema": {"columns": ["id", "timestamp", "body", "severity_text", "severity_number", "service_name"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:alerts": {"json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}}
+      }
+    },
+    {"do": "open_tab", "tab": "alerts"},
+    {"do": "open_alert", "title": "ap-12 is offline"},
+    {"expect": {"lanes": [{"name": "Reply time", "value": "None for 17 min"}, {"name": "Errors in the logs", "value": "3"}]}},
+    {
+      "answers": {
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-900000000001\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000001", "hostname": "ap-12.example.com", "name": "ap-12", "ip": "192.0.2.1", "type": "Access Point", "availability_state": "available", "availability_changed_at": "2026-05-01T08:00:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "tags": {}}
+            ],
+            "schema": {"columns": ["uid", "hostname", "name", "ip", "type", "availability_state", "availability_changed_at", "last_seen_time", "tags"]},
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "wait", "seconds": 60},
+    {"expect": {"lanes": [{"name": "Reply time", "value": "3 ms at 11:42"}, {"name": "Errors in the logs", "value": "1"}]}}
+  ]
+}

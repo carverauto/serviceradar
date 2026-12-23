@@ -23,7 +23,7 @@
     },
     {
       "expect": {
-        "query": "in:devices sort:hostname:asc",
+        "query": "in:devices sort:is_available:asc,availability:asc,hostname:asc",
         "custom": false,
         "rows": [
           "host01.example.com",
@@ -32,7 +32,7 @@
         "sent": [
           {
             "request": "POST /api/query",
-            "text": "in:devices sort:hostname:asc"
+            "text": "in:devices sort:is_available:asc,availability:asc,hostname:asc"
           }
         ]
       }
@@ -43,12 +43,12 @@
     },
     {
       "expect": {
-        "query": "in:devices ip:\"192.0.2.10\" sort:hostname:asc",
+        "query": "in:devices ip:\"192.0.2.10\" sort:is_available:asc,availability:asc,hostname:asc",
         "custom": false,
         "sent": [
           {
             "request": "POST /api/query",
-            "text": "in:devices ip:\"192.0.2.10\" sort:hostname:asc"
+            "text": "in:devices ip:\"192.0.2.10\" sort:is_available:asc,availability:asc,hostname:asc"
           }
         ]
       }

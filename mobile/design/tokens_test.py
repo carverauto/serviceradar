@@ -29,6 +29,7 @@ class TokensTest(unittest.TestCase):
         self.assert_refused("tokens: missing chart", "chart", remove=True)
         self.assert_refused("colors: missing ink", "colors", "ink", remove=True)
         self.assert_refused(r"colors\.ink: missing dark", "colors", "ink", "dark", remove=True)
+        self.assert_refused("field: missing calm", "field", "calm", remove=True)
         self.assert_refused("status: missing unknown", "status", "unknown", remove=True)
         self.assert_refused(r"status\.ok: missing word", "status", "ok", "word", remove=True)
 
@@ -37,13 +38,16 @@ class TokensTest(unittest.TestCase):
         self.assert_refused("status: unknown maintenance", "status", "maintenance", value={})
 
     def test_values_that_would_not_compile_or_draw(self):
-        for color in ("#fff", "#0B1720", "0b1720", "#0b1720ff", None):
+        for color in ("#fff", "#0C1D22", "0c1d22", "#0c1d22f", None):
             self.assert_refused(r"colors\.ink\.light", "colors", "ink", "light", value=color)
         for size in (0, -4, 1.5, "8", True):
             self.assert_refused(r"spacing\.small", "spacing", "small", value=size)
         self.assert_refused(r"type\.body\.ios_style", "type", "body", "ios_style", value="bodyLarge")
         self.assert_refused(r"type\.body\.weight", "type", "body", "weight", value="heavy")
         self.assert_refused("line is lower", "type", "body", "android_line_sp", value=12)
+        self.assert_refused("line is lower", "narrow", "verdict", "line", value=12)
+        self.assert_refused(r"narrow\.verdict\.width", "narrow", "verdict", "width", value=60)
+        self.assert_refused("missing android_line", "narrow", "page_title", "android_line", remove=True)
         self.assert_refused(r"radius\.extra-large", "radius", "extra-large", value=20)
         self.assert_refused(r"status\.ok\.word", "status", "ok", "word", value='OK"')
         self.assert_refused("chart", "chart", value=[])

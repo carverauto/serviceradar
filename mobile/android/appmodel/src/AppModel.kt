@@ -1,7 +1,7 @@
 package com.serviceradar.mobile.appmodel
 
 import com.serviceradar.mobile.appmodel.screens.Cameras
-import com.serviceradar.mobile.appmodel.screens.Home
+import com.serviceradar.mobile.appmodel.screens.HomeDashboard
 import com.serviceradar.mobile.appmodel.screens.Screens
 import com.serviceradar.mobile.appmodel.screens.Services
 import com.serviceradar.mobile.appmodel.screens.child
@@ -34,7 +34,9 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Decides what the app shows. Views read the flows and call the methods.
@@ -92,6 +94,9 @@ class AppModel(
 
     /** Sign-ins whose code the server is checking. They go on when the user opens another installation. */
     private val exchanges = mutableMapOf<UUID, Deferred<Result<Unit>>>()
+
+    /** Changes of alerts that the server has not answered yet, of installations that the user has left. */
+    private val leftChanges = mutableMapOf<UUID, List<Job>>()
 
     /** A browser answer that arrived before the app had read what it belongs to. */
     private var earlyAnswer: String? = null
@@ -248,7 +253,7 @@ class AppModel(
         val api = CamerasApi(session, answers)
         val cameras = Cameras(api, installation.address, media, connection.live, own, clock, random)
         val services = Services(session, decoding, queries, clock, cameras, onSessionEnded = ::refresh)
-        val screens = Screens(services, Home.of(bootstrap), Areas(bootstrap).cameras, own)
+        val screens = Screens(services, HomeDashboard.of(bootstrap), Areas(bootstrap), own, sending = scope)
         return AppState.Ready(installation, bootstrap, session, screens)
     }
 
@@ -276,7 +281,11 @@ class AppModel(
     fun browserMissing() = leaveBrowser(SignInNotice.NO_BROWSER)
 
     /** The app is no longer on the screen, perhaps because the browser is. */
-    fun leftScreen() = lock.left(isSigningIn = isBrowserOpen)
+    fun leftScreen() {
+        // Before the lock closes, which holds every request back.
+        (shown.value as? AppState.Ready)?.screens?.alerts?.sendWaiting()
+        lock.left(isSigningIn = isBrowserOpen)
+    }
 
     /** The browser opened the app with [callback], which may come from anywhere. */
     fun browserAnswered(callback: String) {
@@ -288,6 +297,7 @@ class AppModel(
     }
 
     private fun signOut(installation: Installation) {
+        leaveScreens()
         // Not part of the work: it goes on when the user opens another installation.
         val ending = scope.async { runCatching { leave(installation) } }
         begin(AppState.SigningOut(installation)) {
@@ -300,6 +310,8 @@ class AppModel(
     private suspend fun leave(installation: Installation) {
         // First, because the server may take long to answer, and the system can end the app before.
         val queries = runCatching { stored { storage.savedQueries(installation.id).delete() } }
+        // They need the session.
+        leftChanges.remove(installation.id)?.let { withTimeoutOrNull(MOST_WAIT_MILLIS) { it.joinAll() } }
         connections.signOut(installation)
         queries.getOrThrow()
     }
@@ -313,7 +325,7 @@ class AppModel(
         begin(ready) {
             try {
                 val bootstrap = ready.session.bootstrap()
-                ready.screens.show(Home.of(bootstrap), Areas(bootstrap).cameras)
+                ready.screens.show(HomeDashboard.of(bootstrap), Areas(bootstrap))
                 replace(ready.copy(bootstrap = bootstrap))
             } catch (_: ApiException.SessionEnded) {
                 showSignIn(ready.installation, SignInNotice.SESSION_ENDED)
@@ -405,8 +417,18 @@ class AppModel(
         page.value = null
         isBrowserOpen = false
         val left = (shown.value as? AppState.Ready)?.screens
-        if (left != (next as? AppState.Ready)?.screens) left?.close()
+        if (left != (next as? AppState.Ready)?.screens) {
+            leaveScreens()
+            left?.close()
+        }
         shown.value = next
+    }
+
+    /** What the user has done goes to the server also when they do not wait for it. */
+    private fun leaveScreens() {
+        val ready = shown.value as? AppState.Ready ?: return
+        val changes = ready.screens.alerts.leave()
+        if (changes.isNotEmpty()) leftChanges[ready.installation.id] = changes
     }
 
     private fun fail(e: Exception) {
@@ -423,5 +445,10 @@ class AppModel(
                 else -> AppState.Step.Open(installation)
             }
         replace(AppState.Failed(failure, step))
+    }
+
+    private companion object {
+        /** A server that does not answer must not keep the user signed in. */
+        const val MOST_WAIT_MILLIS = 10_000L
     }
 }

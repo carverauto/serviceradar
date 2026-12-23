@@ -39,6 +39,7 @@ import com.serviceradar.mobile.media.RecordingVideoView
 import com.serviceradar.mobile.observe.PartContent
 import com.serviceradar.mobile.observe.Place
 import com.serviceradar.mobile.platform.PhoneRecordingPlayer
+import com.serviceradar.mobile.ui.LocalPageSide
 import com.serviceradar.mobile.ui.Notice
 import com.serviceradar.mobile.ui.rememberFormats
 import java.time.Instant
@@ -61,7 +62,7 @@ internal fun RecordingsPart(
     DayChoice(day, recordings::open)
     PartContent(recordings.recorded, place.describe, RecordingText.NOTHING_RECORDED) { recorded ->
         Column(
-            Modifier.padding(horizontal = Spacing.medium),
+            Modifier.padding(horizontal = LocalPageSide.current),
             verticalArrangement = Arrangement.spacedBy(Spacing.small),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {

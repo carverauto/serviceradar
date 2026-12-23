@@ -13,25 +13,24 @@ final class LockTests: XCTestCase {
         phone.tap("Done")
 
         // With a question over a screen.
-        phone.tap("Alerts")
-        phone.see(text: "CPU usage is high on host01.example.com").tap()
-        phone.tap("Resolve")
-        phone.see(text: "Resolve this alert?")
+        phone.openTab("Alerts")
+        phone.tap("Search")
+        phone.askToResolveWhileOffline()
         try lockAndUnlock(phone) { phone.app.activate() }
-        phone.see(text: "Resolve this alert?")
-        phone.answer("Cancel")
+        phone.see(text: "Resolve while Switch 22 is offline?")
+        phone.tap("Keep it open")
         phone.see(phone.app.buttons["Acknowledge"])
 
         // An app that starts anew.
         try lockAndUnlock(phone) { phone.app.launch() }
-        phone.see(text: "SITE01 overview")
+        phone.seeHome()
 
         phone.openAccountMenu("Switch installation")
         phone.chooseLock("Off")
         phone.tap("Done")
         phone.leaveApp()
         phone.app.activate()
-        phone.see(text: "SITE01 overview")
+        phone.seeHome()
         XCTAssertFalse(phone.isLocked)
     }
 

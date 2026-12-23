@@ -193,8 +193,9 @@ class ExploreQueryTest {
     @Test
     fun anAddressHasNoZerosInFront() {
         val devices = ExploreQuery(ExploreList.DEVICES)
-        assertEquals("in:devices ip:\"%192.0.2.010%\" sort:hostname:asc", devices.searching("192.0.2.010")?.text)
-        assertEquals("in:devices ip:\"192.0.2.0/24\" sort:hostname:asc", devices.searching("192.0.2.0/24")?.text)
+        val order = "sort:is_available:asc,availability:asc,hostname:asc"
+        assertEquals("in:devices ip:\"%192.0.2.010%\" $order", devices.searching("192.0.2.010")?.text)
+        assertEquals("in:devices ip:\"192.0.2.0/24\" $order", devices.searching("192.0.2.0/24")?.text)
         assertNull(ExploreQuery(ExploreList.FLOWS).searching("192.0.02.1/24"))
     }
 

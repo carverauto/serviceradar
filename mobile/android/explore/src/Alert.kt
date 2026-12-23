@@ -1,5 +1,6 @@
 package com.serviceradar.mobile.explore
 
+import com.serviceradar.mobile.dashboards.Severity
 import com.serviceradar.mobile.dashboards.SrqlRow
 import com.serviceradar.mobile.dashboards.WebPath
 import com.serviceradar.mobile.dashboards.view.Formats
@@ -17,15 +18,71 @@ data class Alert(val row: SrqlRow) {
     val status: String?
         get() = row.text("status")
 
-    private fun isSnoozed(now: Instant) = isSnoozed(status, row.instant("snooze_until"), now)
+    /** "Critical", or null when the server does not say it. */
+    val severityWord: String?
+        get() = row.text("severity")?.let { alertMark(it).word }
 
-    /** The buttons to show, for a user who may use them. */
-    fun actions(now: Instant): List<AlertAction.Kind> = when (status) {
-        in OPEN_STATES ->
-            listOf(AlertAction.Kind.ACKNOWLEDGE, AlertAction.Kind.SNOOZE, AlertAction.Kind.RESOLVE) +
-                listOfNotNull(AlertAction.Kind.UNSNOOZE.takeIf { isSnoozed(now) })
+    val severity: Severity?
+        get() = alertMark(row.text("severity")).severity
 
-        "acknowledged" -> listOf(AlertAction.Kind.RESOLVE)
+    /** Somebody has to look at it now. */
+    val isCritical: Boolean
+        get() = severity == Severity.CRITICAL
+
+    val deviceUid: String?
+        get() = row.text("device_uid")
+
+    val triggeredAt: Instant?
+        get() = row.instant("triggered_at")
+
+    val escalatedAt: Instant?
+        get() = row.instant("escalated_at")
+
+    val acknowledgedAt: Instant?
+        get() = row.instant("acknowledged_at")
+
+    /** An email address. */
+    val acknowledgedBy: String?
+        get() = row.text("acknowledged_by")
+
+    val resolvedAt: Instant?
+        get() = row.instant("resolved_at")
+
+    /** An email address, or "system". */
+    val resolvedBy: String?
+        get() = row.text("resolved_by")
+
+    val snoozeUntil: Instant?
+        get() = row.instant("snooze_until")
+
+    val isAcknowledged: Boolean
+        get() = status == "acknowledged"
+
+    val isResolved: Boolean
+        get() = status == "resolved"
+
+    /** Not over yet, whoever has it. */
+    val isOpen: Boolean
+        get() = isAcknowledged || status in OPEN_STATES
+
+    fun isSnoozed(now: Instant): Boolean = isSnoozed(status, snoozeUntil, now)
+
+    /** Nobody has acknowledged or snoozed it. */
+    fun needsSomebody(now: Instant): Boolean = status in OPEN_STATES && !isSnoozed(now)
+
+    /** The buttons to show, for a user who may use them. The first ones are used most. */
+    fun actions(now: Instant): List<AlertAction.Kind> = when {
+        isSnoozed(now) -> listOf(
+            AlertAction.Kind.UNSNOOZE,
+            AlertAction.Kind.RESOLVE,
+            AlertAction.Kind.ACKNOWLEDGE,
+            AlertAction.Kind.SNOOZE,
+        )
+
+        status in OPEN_STATES ->
+            listOf(AlertAction.Kind.ACKNOWLEDGE, AlertAction.Kind.SNOOZE, AlertAction.Kind.RESOLVE)
+
+        isAcknowledged -> listOf(AlertAction.Kind.RESOLVE)
 
         else -> emptyList()
     }

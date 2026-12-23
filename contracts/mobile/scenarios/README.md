@@ -10,7 +10,8 @@ word fails the test, and so does a file that no feature names. The last step is 
 - `steps`: played in order. A step has one of these:
   - `answers`: the server's answer for each request (`"POST /oauth/token"`), kept until it is
     replaced. All queries have one path, so the name of a request may end with what the query
-    searches (`"POST /api/query in:alerts"`), which goes before the name without it.
+    searches (`"POST /api/query in:alerts"`), which goes before the name without it. It may also end
+    with the whole text of a query, which goes before both.
     One of `file` (in `contracts/mobile/`), `json`, `text` or `failure` (`offline`,
     `untrusted_certificate`), or `base64` (a picture), and `status` when it is not 200, and `headers`.
     With `leave`, the user leaves the app for so many seconds before the answer arrives. With `hold`,
@@ -37,6 +38,118 @@ word fails the test, and so does a file that no feature names. The last step is 
     alert), `sections` (`shown`, `empty` or `failed`), `actions` (the buttons of an alert) and
     `message` (what stands in place of the rows, or what came of the last action on the alert).
     `saved_queries` has the names of the user's queries.
+
+## Home and alerts
+
+The words of the scenarios `home_*` and `alert*_*`. The phone has English texts, the 24-hour clock and GMT. The
+clock of the phone starts at 2026-06-12T12:00:00Z, and only `wait` and `leave` move it.
+
+- `do`:
+  - `open_tab` has the tabs `home`, `alerts`, `devices`, `cameras` and `explore`. `observe` and `dashboards` of
+    the older scenarios open Explore.
+  - `see_home`: the user opens Home and sees all of it. In a scenario without this step the app is not asked for
+    the state of the installation.
+  - `press` (`button`): a button of the state field, of the red band, of the undo strip or of a question. A button
+    that is off does nothing.
+  - `open_segment` (`segment`: `Open`, `Snoozed`, `Resolved`) on the tab Alerts.
+  - `open_alert` (`title`): the user opens this alert from Home, also from its last 12 hours, or from Alerts, and
+    sees its whole page. After
+    `open_row` only the top of the page is seen, for which the app asks for nothing but the alert.
+  - `answer` (`request`) has the name that the held answer has in `answers`.
+- `expect`:
+  - `tabs`: the titles of the tabs. `badge`: the text on Alerts, or null. `red_bar`: its alert, or null.
+  - `field`: the state field with `state` (`critical`, `acknowledged`, `fault`, `unknown`, `calm`, `old`,
+    `loading`, `empty`, `cameras`), `title`, `detail` and `buttons`.
+  - `failure`: the order of failure. A line has a `name` and a `count`, `of` when the whole is known, `starts`
+    when the times are known, and `first` for the first check. `others`: the outages that the sentence leaves out.
+  - `last_hours`: `time`, `title` and `detail` of each line, the newest first. Null when the server did not answer.
+  - `devices_by_type`: `name` and `count` of each line.
+  - `segments`, `counts`, `band`, `groups` and `more` of the tab Alerts.
+  - Of an alert: `title`, `detail`, `from` (where the time axis starts), `lanes` (with the `value` at the right
+    end), `device`, `site`, `others` (other alerts), `logs`, `history`, `actions`, `message` and `confirm` (the
+    open question). What has no data is null or an empty list, and the page has no place for it.
+
+What the scenarios fix:
+
+- **Requests.** The texts are the entries `home_*`, `alert_*` and `alerts_*` of `state_queries.json`. Home needs
+  three: the devices by availability, the open alerts and the alerts of the last 24 hours. When a device is offline,
+  or when the devices could not be counted, it asks for the offline devices by site. When somebody has to take
+  critical alerts or has taken them, it asks for the devices of those alerts, the ones that nobody took first: at most
+  ten, those of the oldest alerts, in the order of the list. Then it asks for the offline devices of the one site that
+  the sentence names, or for their types when there are more than 24, and for the size of the sites that it names.
+  Without a critical alert the site is not a filter, and the size is not asked for. When no device is offline and no
+  critical alert is open it asks for the devices by type. The red bar, the badge, Home and Alerts share one answer. It
+  is asked for again after 60 seconds while the app is in front, on a pull, and after the app comes back to the front
+  when it is older than that. On the tabs that show only the badge and the red bar, the app asks for the open alerts
+  and nothing else. No request loads all devices or all alerts.
+- **A part that fails.** A round fails when the open alerts do not come, or without the right to them the number of
+  devices. Every other part that the server does not answer is left out, whatever the reason, and the rest is shown.
+  Without the number of devices nothing is said about the devices that no critical alert is about.
+- **State field.** The first rule that is true wins:
+  1. `old` when the last round failed or its answer is older than 10 minutes. Red and green are for a state that
+     is known. Without any answer before, there is only "No connection". The connection is lost since the last
+     answer to a round of Home, of Alerts or of the badge. When that is a later minute than the one of the state, the
+     detail begins with the time of the state. All of the old state is in past words, and its lengths end at its time.
+  2. `cameras` without the rights to devices and to alerts. `loading` before the first answer. `empty` without
+     devices.
+  3. `critical` when somebody has to take a critical or emergency alert: it is not acknowledged and not snoozed.
+  4. `acknowledged` when all open critical alerts are acknowledged or snoozed.
+  5. `unknown` when the devices could not be counted.
+  6. `fault` when a device is offline or another alert is open. While only one of several open alerts is not
+     acknowledged, and no device is offline, the button is "Acknowledge 1 alert".
+  7. `unknown` when a device is unknown, or without the right to devices or to alerts. It says first what is
+     unknown. Its field is neither red, nor amber, nor green.
+  8. `calm`: all devices are online and no alert is open.
+- **Sentence.** A critical alert about an offline device speaks for the site of the device. One site is named, several
+  are counted, and one device has its own name. Sites that no critical alert is about are `others`. Without site names
+  no place is named, and the first devices are. A critical alert without an offline device has its own title. Several
+  alerts are counted as "critical alerts", because the badge counts all others too. "Since" is
+  `availability_changed_at` of the device that stopped first, never `last_seen_time`, which other sources also move.
+  Devices that are offline for a day or longer are not counted in the sentence when newer ones are there and all of
+  them are known. They are one line of `others`.
+- **Many critical alerts.** When they are about more than ten devices, or their list goes on after its first page, the
+  sentence is about all offline devices and names no first device. Then the time of the oldest alert stands there, but
+  not when the list goes on, because the older ones are missing. A list of critical alerts goes on when there is a
+  next page and the last row of this one is critical and not acknowledged. No number is exact then: "More than 100
+  critical alerts are not acknowledged.", and the button is "Acknowledge these 100". After such an acknowledgement the
+  app asks for Home again.
+- **Order of failure.** Devices that stopped in the first minute have a line each. The later ones are grouped by
+  their type, in the order of their first minute, and a group of one has its name. Types without a word of their
+  own are "devices". With more than 24 devices the server counts them by type, and no times are given. Several
+  sites have a line each, with the time when a critical alert is about a device there. The five that stopped
+  first have a line, and one more counts the others: "2 more sites".
+- **Devices by type.** The largest first. Types without a word of their own are together in "Other devices", which is
+  the last line. Without any other type there is no such part.
+- **Badge.** Open alerts that nobody acknowledged, without the snoozed ones. While the list goes on after its
+  first page it has a "+", and above 99 it is "99+".
+- **Last 12 hours.** An alert that is over stands where it ended, an open one where it was raised, and an
+  acknowledgement of the user stands for itself. The list ends after 12 lines, with a way to all alerts. Without a
+  line the text is "No alert was raised in the last 12 hours.", and without an answer "The last hours could not be
+  loaded."
+- **Acknowledge.** The answer of the server changes all screens at once, without another round. Several alerts
+  wait 5 seconds for Undo and are then sent one by one, because the server takes no acknowledgement back.
+  A button for several alerts is off meanwhile. Leaving the app sends them at once. So does signing out or removing the
+  installation, and the session ends after their answers.
+- **Alerts.** The red band has at most three alerts, the oldest first. With more than one, its button is for all
+  critical alerts that nobody acknowledged, also for those that have no place in the band: "Acknowledge all 6". Each
+  alert opens its page. The further ones head the group "Also not acknowledged". With one page the app counts by
+  itself. With more, the counts are those of the server, which has the snoozed ones among them, and Snoozed has no
+  number. The segment Snoozed is missing when there are rows and none has the field `snooze_until`: a server without
+  it cannot say what is snoozed.
+- **Alert page.** The axis starts 30 minutes before the alert was raised and ends now, or 15 minutes after it was
+  resolved. A value is averaged over 1 minute up to 3 hours, 5 minutes up to 12 hours, 15 minutes up to 2 days, 1 hour
+  up to 14 days and 6 hours beyond. An answer with a next page has not the newest points, so its lane is left out. Of
+  several series of reply times the first name of the query counts. A last point that is more than three steps before
+  the end of the axis has its time: "3 ms at 11:18". A device that is offline has no reply time: "None for 17 min", or
+  "None" without its time. The errors in the logs are counted only when all lines of the time are there, from the
+  minute in which the device stopped, or in which the alert was raised when its device is online. Without a line there
+  is no lane. The page of an alert that is over says nothing about what is offline now, and the app does not ask for
+  the site. Resolve asks first while the device is offline, and while the app does not know whether it is.
+- **Lists.** Devices that are offline come first, then the unknown ones, then the others by name. A device or a camera
+  is Online, Offline or Unknown. For a camera, "Not online" is the choice of all that are not online.
+  The severity of a log is written as a word: Error, Warning, Info. A name of a person in a row stands without the
+  server of the address. A limit stands in a row only with its unit, and a message that begins as the title does not
+  stand there.
 
 ## Cameras
 
@@ -108,10 +221,16 @@ What the scenarios fix, beyond the contract of the server:
   without it, and then the one under the finger is loaded. Any other answer without a thumbnail is remembered. A
   still that is there stays.
 - A still in sight is asked for again after a minute, also on the screen of a camera without a live picture.
-- The camera list is searched by "Camera name". The choices of its availability are Available, Unavailable,
-  Degraded and Missing. Available is each of `available`, `online`, `active` and `healthy`, exactly as written, and
-  Unavailable is everything else, also Degraded, Missing and a camera without a status. A row without a status has
-  the word Unknown, and one with another text has this text.
+- The camera list is searched by "Camera name". The choices of its availability are Online, Not online,
+  Degraded and Missing. Online is each of `available`, `online`, `active` and `healthy`, exactly as written, and
+  Not online is everything else, also Degraded, Missing and a camera without a status. A row with `unavailable` or
+  `offline` has the word Offline, one without a status has Unknown, and one with another text has this text.
+- Home of a user who sees neither devices nor alerts counts the cameras of its list: "2 of 14 cameras are offline", or
+  "are not online" when one of them has another word than Offline. "All 14 cameras are online" otherwise. While the
+  list goes on, it is about "the first 50 cameras".
+  "The first" are as many as are loaded, and those that are not online stand first on their page.
+- Home without any device says how to get one, under "Ways to add devices", with the same words in both apps: "Install
+  an agent", "Connect a controller" and "Add cameras". The user does it in the browser.
 
 Why there is no still, by the `reason` of the server:
 

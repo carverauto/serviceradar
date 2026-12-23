@@ -48,12 +48,12 @@ import Testing
 
     /// The makers of cameras have words of their own. The server compares them exactly, and so does the filter.
     @Test(arguments: [
-        ("available", ["Available", "ok"]), ("online", ["Available", "ok"]), ("active", ["Available", "ok"]),
-        ("healthy", ["Available", "ok"]), ("unavailable", ["Unavailable", "critical"]),
+        ("available", ["Online", "ok"]), ("online", ["Online", "ok"]), ("active", ["Online", "ok"]),
+        ("healthy", ["Online", "ok"]), ("unavailable", ["Offline", "critical"]),
         ("degraded", ["Degraded", "warning"]), ("missing", ["Missing", "warning"]), ("ONLINE", ["ONLINE", "unknown"]),
-        ("offline", ["offline", "unknown"]), (nil, ["Unknown", "unknown"]),
+        ("offline", ["Offline", "critical"]), (nil, ["Unknown", "unknown"]),
     ])
-    func aCameraIsAvailableUnderEachOfItsNames(state: String?, expected: [String]) throws {
+    func aCameraIsOnlineUnderEachOfItsNames(state: String?, expected: [String]) throws {
         let camera: SRQLRow = [
             "id": .string("camera-1"), "display_name": .string("Gate"),
             "availability_status": state.map(JSONValue.string) ?? .null,
@@ -78,10 +78,10 @@ import Testing
 
     @Test(
         arguments: [
-            ("Error", 9, "ERROR", .critical), ("SEVERITY_NUMBER_WARN2", nil, "WARN", .warning),
-            ("ERROR3", nil, "ERROR", .critical), (" info ", nil, "INFO", nil),
-            (nil, 24, "FATAL", .critical),
-            ("", 13, "WARN", .warning), (nil, 8, "DEBUG", nil), ("notice", nil, "NOTICE", nil),
+            ("Error", 9, "Error", .critical), ("SEVERITY_NUMBER_WARN2", nil, "Warning", .warning),
+            ("ERROR3", nil, "Error", .critical), (" info ", nil, "Info", nil),
+            (nil, 24, "Fatal", .critical),
+            ("", 13, "Warning", .warning), (nil, 8, "Debug", nil), ("notice", nil, "Notice", nil),
             (nil, 0, "Unknown", .unknown),
             (nil, nil, "Unknown", .unknown),
         ] as [(String?, Int64?, String, Severity?)])

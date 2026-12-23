@@ -18,6 +18,10 @@
 		<string>audio</string>
 	</array>
 	<key>UILaunchScreen</key>
-	<dict/>
+	<dict>
+		<!-- The canvas of tokens.json, light and dark. -->
+		<key>UIColorName</key>
+		<string>LaunchCanvas</string>
+	</dict>
 </dict>
 </plist>

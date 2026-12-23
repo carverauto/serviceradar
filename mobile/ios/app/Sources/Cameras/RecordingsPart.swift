@@ -2,6 +2,7 @@ import ServiceRadarCameras
 import ServiceRadarDesign
 import ServiceRadarExplore
 import ServiceRadarMedia
+import ServiceRadarUI
 import SwiftUI
 
 /// The recordings of one day: the picture, the timeline and the few buttons to move with.
@@ -14,6 +15,7 @@ struct RecordingsPart<Choice: View>: View {
     let picture: CGSize
     /// Comes below the picture.
     @ViewBuilder let choice: () -> Choice
+    @Environment(\.pageSide) private var side
     /// Where the finger is on the timeline.
     @State private var finger: Date?
 
@@ -29,7 +31,7 @@ struct RecordingsPart<Choice: View>: View {
             }
             if recordings.state == .failed { Problem(text: Recordings.failedText) { recordings.retry() } }
         }
-        .padding(.horizontal, Spacing.medium)
+        .padding(.horizontal, side)
     }
 }
 
@@ -107,7 +109,7 @@ private struct RecordingControls: View {
                 buttons.dynamicTypeSize(...DynamicTypeSize.accessibility1)
             }
             if let next = recordings.nextStart {
-                Button("Go to \(reading.formats.time(next))") { recordings.jump(to: next) }.buttonStyle(.bordered)
+                Button("Go to \(reading.formats.time(next))") { recordings.jump(to: next) }.buttonStyle(.chip)
             }
             TimeChoice(time: time ?? recordings.day.time.lowerBound) { recordings.jump(to: $0) }
         }
@@ -127,7 +129,7 @@ private struct RecordingControls: View {
                     .font(TypeScale.title)
                     .padding(Spacing.small)
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(PillStyle(.main))
             .buttonBorderShape(.circle)
             .foregroundStyle(Palette.onBrand)
             stepButton("Next recording", "forward.end.fill") { recordings.stepForward() }

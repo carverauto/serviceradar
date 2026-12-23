@@ -9,17 +9,27 @@ import ServiceRadarExplore
 @MainActor final class ScenarioScreens {
     let screens: Screens
     let name: String
-    private(set) var tab = AppTab.home
+    private let clock: ManualClock
+    /// An answer waits for a step of the scenario.
+    private let isHolding: () -> Bool
+    var tab = AppTab.home
+    /// The user has seen Home, or the whole page of an alert.
+    var isHomeSeen = false
+    var isWholePageSeen = false
     /// The rows whose tiles are in sight, and all rows that were there then.
     var tiles: (seen: [ExploreRow], rows: [String]) = ([], [])
     /// Where the phone is.
     var zone = TimeZone.gmt
     /// The work of the screen that is shown, until another one is.
-    private var visible: (screen: Screen, work: Task<Void, Never>)?
+    private var visible: (screen: Screen, isWhole: Bool, work: Task<Void, Never>)?
 
-    init(_ screens: Screens, installation name: String) {
+    init(
+        _ screens: Screens, installation name: String, clock: ManualClock, isHolding: @escaping () -> Bool
+    ) {
         self.screens = screens
         self.name = name
+        self.clock = clock
+        self.isHolding = isHolding
     }
 
     func leave() {
@@ -27,8 +37,12 @@ import ServiceRadarExplore
         visible = nil
     }
 
+    nonisolated static let start = Date(timeIntervalSince1970: 1_781_265_600)
+
     var context: RowContext {
-        RowContext(formats: Formats(timeZone: .gmt, locale: Locale(identifier: "en_US")), now: Date())
+        RowContext(
+            formats: Formats(timeZone: .gmt, locale: Locale(identifier: "en_GB")),
+            now: Self.start + clock.now / .seconds(1))
     }
     var shown: Screen? { screens.path(of: tab).last ?? screens.first(of: tab) }
 
@@ -36,7 +50,9 @@ import ServiceRadarExplore
         switch action {
         case "open_tab":
             let word = try text(parameters["tab"])
-            tab = try found(AppTab.allCases.first { "\($0)" == word }, word)
+            // The words of the scenarios that are older than Explore.
+            let name = ["observe", "dashboards"].contains(word) ? "explore" : word
+            tab = try found(AppTab.allCases.first { "\($0)" == name }, word)
         case "open_list":
             let word = try text(parameters["list"])
             screens.openList(try found(ExploreList(rawValue: word), word), in: tab)
@@ -50,6 +66,8 @@ import ServiceRadarExplore
             guard case .editor(let editor)? = shown else { throw ScenarioError("no editor") }
             editor.text = try text(parameters["text"])
             screens.run(editor, in: tab)
+        case "pull" where board(shown) != nil:
+            if let (board, part) = board(shown) { Task { await board.refresh(part) } }
         case "pull":
             let rows = try list().rows
             // Not awaited: a locked app gets the answer only after a later step.
@@ -77,20 +95,31 @@ import ServiceRadarExplore
             let name = try text(parameters["name"])
             screens.openQuery(try found(screens.savedQueries.queries?.named(name), name).text, in: tab)
         default:
-            guard try performOnCameras(action, parameters) else { throw ScenarioError("unknown action \(action)") }
+            guard try performOnState(action, parameters) || performOnCameras(action, parameters) else {
+                throw ScenarioError("unknown action \(action)")
+            }
         }
         look()
     }
 
+    /// The part of the state that a screen shows.
+    private func board(_ screen: Screen?) -> (StateBoard, StateBoard.Part)? {
+        switch screen {
+        case .state(let board): (board, .home)
+        case .alerts(let screen): (screen.board, .alerts)
+        default: nil
+        }
+    }
+
     private func change(_ word: String, _ duration: JSONValue?) throws {
         let screen = try alert()
+        if word == "resolve" { return screens.resolve(screen.id, title: screen.title) }
         let action: AlertAction =
             switch word {
             case "acknowledge": .acknowledge
             case "snooze":
                 .snooze(try found(SnoozeTime(rawValue: try text(duration)), "\(String(describing: duration))"))
             case "unsnooze": .unsnooze
-            case "resolve": .resolve
             default: throw ScenarioError("unknown alert action \(word)")
             }
         screens.changeAlert(screen.id, title: screen.title, action)
@@ -98,17 +127,28 @@ import ServiceRadarExplore
 
     /// Does what the app does while the user sees a screen.
     private func look() {
-        guard let shown, shown != visible?.screen else { return }
+        guard let shown, shown != visible?.screen || isWholePageSeen else { return }
+        if tab == .home, screens.path(of: .home).isEmpty, !isHomeSeen { return }
+        let isWhole = isWholePageSeen
+        isWholePageSeen = false
         leave()
         visible = (
-            shown,
+            shown, isWhole,
             Task {
                 switch shown {
                 case .list(let screen): await screen.keepFresh()
                 case .device(let screen):
                     for part in sections(of: screen).map(\.part) { part.show() }
                     await screen.keepFresh()
-                case .alert(let screen): await screen.keepFresh()
+                case .state(let board): await board.keepFresh(.home)
+                case .alerts(let screen): await screen.board.keepFresh(.alerts)
+                case .alert(let screen):
+                    async let alert: Void = screen.keepFresh()
+                    if isWhole {
+                        while screen.alert.value == nil, !Task.isCancelled { await Task.yield() }
+                        await screen.keepFactsFresh(screens.access)
+                    }
+                    await alert
                 case .result(let screen): await screen.load()
                 case .cameras(let screen): await screen.keepFresh()
                 case .camera(let screen):
@@ -135,13 +175,16 @@ import ServiceRadarExplore
     }
 
     var isAtRest: Bool {
-        guard screens.changingAlerts.isEmpty else { return false }
+        guard screens.changingAlerts.isEmpty, !screens.board.isAsking || isHolding() else { return false }
         return switch shown {
         case .list(let screen): screen.rows.results.phase.isAtRest
         case .result(let screen): screen.rows.results.phase.isAtRest
         case .device(let screen):
             screen.identity.state != .loading && !sections(of: screen).contains { $0.part.state == .loading }
-        case .alert(let screen): screen.alert.state != .loading
+        case .alert(let screen):
+            isHolding()
+                || screen.alert.state != .loading && !screen.isLoadingFacts
+                    && (visible?.isWhole != true || screen.facts != nil)
         case .cameras(let screen): screen.rows.results.phase.isAtRest
         case .camera(let screen):
             screen.part != .recordings
@@ -154,6 +197,7 @@ import ServiceRadarExplore
     /// Nil for a key that is about something else.
     func value(of key: String) throws -> JSONValue? {
         if let value = try cameraValue(of: key) { return value }
+        if let value = try stateValue(of: key) { return value }
         switch key {
         case "menu": return .array(ObserveItem.menu(for: screens.access).map { .string(describe($0)) })
         case "query": return .string(try list().text)
@@ -171,7 +215,7 @@ import ServiceRadarExplore
                     screen.identity.value.map { DeviceView($0, uid: screen.uid, context).title } ?? screen.title)
             }
             let screen = try alert()
-            return .string(screen.alert.value.map { Alert($0).title } ?? screen.title)
+            return .string(page(of: screen)?.title ?? screen.title)
         case "actions":
             let row = try alert().alert.value ?? [:]
             guard screens.access.canChangeAlerts else { return .array([]) }
@@ -214,7 +258,7 @@ import ServiceRadarExplore
         }
     }
 
-    private func alert() throws -> AlertScreen {
+    func alert() throws -> AlertScreen {
         guard case .alert(let screen)? = shown else { throw ScenarioError("no alert is shown") }
         return screen
     }

@@ -12,6 +12,9 @@ struct Place {
     let screens: Screens
     let installation: Installation
     let openPage: (_ webPath: String) -> Void
+    let openInstallations: () -> Void
+    /// Goes to another tab.
+    let select: (AppTab) -> Void
 
     var access: ExploreAccess { screens.access }
     var name: String { installation.name }
@@ -19,6 +22,7 @@ struct Place {
     func hasPage(_ webPath: String) -> Bool { installation.address.pageURL(webPath) != nil }
 
     func open(_ row: ExploreRow, of list: ExploreList) { screens.open(row, of: list, in: tab) }
+    func open(_ alert: AlertLink) { screens.openAlert(alert.id, title: alert.title, in: tab) }
 }
 
 /// How times are written here, and how late it is.

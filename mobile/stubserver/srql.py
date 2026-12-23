@@ -1,7 +1,7 @@
 """Reads the queries that the apps write, and those that a test types into the editor.
 
 It knows the entity, filters with lists, `!`, `%`, `<` and `>`, `time`, `sort`, `limit` and
-`stats:"count() as total by severity"`. Everything else is a filter, which the entity may refuse.
+`stats:"count() as total by severity,status"`. Everything else is a filter, which the entity may refuse.
 """
 
 from dataclasses import dataclass
@@ -15,7 +15,7 @@ _QUOTED = r'"(?:\\.|[^"\\])*"'
 # White space in quotes or brackets does not end a token.
 _TOKEN = re.compile(rf'(?:{_QUOTED}|\((?:{_QUOTED}|[^()"])*\)|\[[^\]]*\]|[^\s"()\[\]])+')
 _ENTRY = re.compile(rf"{_QUOTED}|[^,]+")
-_COUNT = re.compile(r"count\(\) as (\w+)(?: by (\w+))?")
+_COUNT = re.compile(r"count\(\) as (\w+)(?: by ([\w.]+(?:,[\w.]+)*))?")
 _LAST = re.compile(r"last_(\d+)([mhd])")
 _UNITS = {"m": "minutes", "h": "hours", "d": "days"}
 # They do not change which rows this server has.
@@ -55,8 +55,8 @@ class Query:
     # The names of columns, and whether the largest comes first.
     sort: list[tuple[str, bool]]
     limit: int | None
-    # The name of the number, and the column to count by.
-    count: tuple[str, str | None] | None
+    # The name of the number, and the columns to count by.
+    count: tuple[str, list[str]] | None
     # A log needs only one of its two severities to be asked for.
     any_severity: bool
 
@@ -139,11 +139,11 @@ def _order(text: str) -> tuple[str, bool]:
     return name, direction == "desc"
 
 
-def _count(text: str) -> tuple[str, str | None]:
+def _count(text: str) -> tuple[str, list[str]]:
     count = _COUNT.fullmatch(text)
     if count is None:
         raise invalid(f"unsupported stats expression '{text}'")
-    return count[1], count[2]
+    return count[1], count[2].split(",") if count[2] else []
 
 
 def _matches(value, wanted: str, now: datetime) -> bool:

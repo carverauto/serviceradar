@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The canvas of //design:tokens.json, until the first page is drawn. -->
+    <color name="canvas">#0E1B20</color>
+</resources>

@@ -24,7 +24,7 @@ struct DashboardInputs: View {
                 }
             }
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.chip)
         .font(TypeScale.label)
     }
 }

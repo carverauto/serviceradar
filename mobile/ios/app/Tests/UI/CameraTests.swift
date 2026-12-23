@@ -21,13 +21,13 @@ final class CameraTests: XCTestCase {
         XCTAssertEqual(tile.height, other.height, accuracy: 1)
 
         phone.tap("Availability")
-        phone.tap("Unavailable")
+        phone.tap("Offline")
         phone.seeNoLonger(phone.element(entrance))
         let offline = phone.see(text: "SITE01 gate 12")
         phone.waitUntil("why there is no still") {
             offline.label.contains("No picture. The agent of this camera is offline.")
         }
-        phone.tap("Availability: Unavailable")
+        phone.tap("Availability: Offline")
         phone.tap("Any")
         phone.see(text: entrance)
         phone.tap("Vendor")
@@ -41,7 +41,7 @@ final class CameraTests: XCTestCase {
         phone.waitForRequest("the second page") { $0.body?.cursor == "20" }
 
         // Last, because the keyboard stays over the list.
-        let field = phone.app.searchFields.firstMatch
+        let field = phone.searchField
         phone.write("gate 21", in: field)
         phone.seeNoLonger(phone.element("SITE01 gate 24"))
         phone.see(text: "SITE01 gate 21")

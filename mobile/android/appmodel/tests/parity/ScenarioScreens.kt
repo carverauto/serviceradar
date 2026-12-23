@@ -11,8 +11,8 @@ import com.serviceradar.mobile.appmodel.screens.CameraScreen
 import com.serviceradar.mobile.appmodel.screens.DeviceScreen
 import com.serviceradar.mobile.appmodel.screens.DeviceSection
 import com.serviceradar.mobile.appmodel.screens.EditorScreen
+import com.serviceradar.mobile.appmodel.screens.ExploreScreen
 import com.serviceradar.mobile.appmodel.screens.ListScreen
-import com.serviceradar.mobile.appmodel.screens.ObserveScreen
 import com.serviceradar.mobile.appmodel.screens.Screen
 import com.serviceradar.mobile.cameras.Camera
 import com.serviceradar.mobile.cameras.FakeMedia
@@ -21,7 +21,6 @@ import com.serviceradar.mobile.dashboards.view.Formats
 import com.serviceradar.mobile.dashboards.view.MapLink
 import com.serviceradar.mobile.explore.AlertAction
 import com.serviceradar.mobile.explore.DeviceView
-import com.serviceradar.mobile.explore.ExploreList
 import com.serviceradar.mobile.explore.ExploreRow
 import com.serviceradar.mobile.explore.Part
 import com.serviceradar.mobile.explore.PartState
@@ -29,7 +28,7 @@ import com.serviceradar.mobile.explore.RowsView
 import com.serviceradar.mobile.explore.SavedQueries
 import com.serviceradar.mobile.explore.SnoozeTime
 import com.serviceradar.mobile.explore.row
-import java.time.Instant
+import java.time.Clock
 import java.time.ZoneOffset
 import java.util.Locale
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -45,14 +44,26 @@ import kotlinx.serialization.json.jsonPrimitive
 
 /** Devices, observability data and alerts of the signed-in user, in the words of the scenarios. */
 @OptIn(ExperimentalCoroutinesApi::class)
-class ScenarioScreens(private val test: TestScope, media: FakeMedia, private val state: () -> AppState) {
-    private val formats = Formats(ZoneOffset.UTC, Locale.US)
-    private val now = Instant.parse("2026-06-12T12:00:00Z")
+class ScenarioScreens(
+    private val test: TestScope,
+    media: FakeMedia,
+    private val clock: Clock,
+    private val state: () -> AppState,
+) {
+    private val formats = Formats(ZoneOffset.UTC, Locale.US, is24Hour = true)
     private var tab = Tab.HOME
     private val cameras = ScenarioCameras(media) { ready }
+    private val alerts = ScenarioAlerts(formats, clock, cameras) { ready }
 
-    /** The screen of cameras that the user looks at, and what it does meanwhile. */
+    /** The screen that the user looks at, and what it does meanwhile. */
     private var visible: Pair<Screen, Job>? = null
+
+    /** The app asks for the state of the installation as long as the user looks at this tab. */
+    private var watched: Pair<Tab, Job>? = null
+
+    /** The user has opened Home or Alerts. */
+    var hasState = false
+        private set
 
     private val ready
         get() = state() as AppState.Ready
@@ -65,18 +76,21 @@ class ScenarioScreens(private val test: TestScope, media: FakeMedia, private val
 
     /** The user looks at a screen that goes on by itself. */
     val hasClock: Boolean
-        get() = visible != null
+        get() = visible != null || watched != null
 
     /** Another installation or a new start begins at home. */
     fun leave() {
         cover()
+        hasState = false
         tab = Tab.HOME
     }
 
-    /** The user no longer sees the screen of cameras. */
+    /** The user no longer sees the app. */
     fun cover() {
         visible?.second?.cancel()
         visible = null
+        watched?.second?.cancel()
+        watched = null
     }
 
     /** Returns false for a word that is about something else. */
@@ -88,7 +102,16 @@ class ScenarioScreens(private val test: TestScope, media: FakeMedia, private val
             if (action == "search") test.testScheduler.advanceTimeBy(TYPING_MILLIS)
             return true
         }
+        if (alerts.perform(tab, shown, action, parameters)) {
+            look()
+            return true
+        }
         when (action) {
+            "see_home" -> {
+                tab = Tab.HOME
+                hasState = true
+            }
+
             "go_back" -> screens.back(tab)
 
             "open_section_row" -> {
@@ -98,7 +121,11 @@ class ScenarioScreens(private val test: TestScope, media: FakeMedia, private val
                 screens.openCamera(tab, checkNotNull(Camera.of(rows[index()])))
             }
 
-            "open_tab" -> tab = word(parameter("tab"))
+            "open_tab" -> {
+                tab = tab(parameter("tab"))
+                check(tab in ready.areas.tabs) { "no tab $tab" }
+                hasState = hasState || tab == Tab.ALERTS
+            }
 
             "open_list" -> screens.openList(tab, word(parameter("list")))
 
@@ -130,7 +157,11 @@ class ScenarioScreens(private val test: TestScope, media: FakeMedia, private val
 
             "alert_action" -> {
                 val screen = shown<AlertScreen>()
-                screens.changeAlert(screen.id, screen.title, action(parameter("action"), parameters["duration"]?.text))
+                screens.alerts.change(
+                    screen.id,
+                    screen.title,
+                    action(parameter("action"), parameters["duration"]?.text),
+                )
             }
 
             "save_query" -> {
@@ -169,22 +200,27 @@ class ScenarioScreens(private val test: TestScope, media: FakeMedia, private val
         else -> error("unknown alert action $name")
     }
 
-    /** The user sees a screen of cameras until they go to another one. */
-    fun seeCameras() {
-        val screen = (state() as? AppState.Ready)?.let { shown }
-        if (screen != visible?.first) cover()
-        if (visible == null && (screen is CameraListScreen || screen is CameraScreen)) {
-            visible = screen to test.backgroundScope.launch { screen.whileShown() }
+    /** Some screens are seen until the user goes to another one. */
+    fun see() {
+        val ready = state() as? AppState.Ready
+        val screen = ready?.let { shown }
+        if (visible?.first != screen || (watched != null && watched?.first != tab)) cover()
+        if (ready == null || screen == null) return
+        if (hasState && watched == null) {
+            watched = tab to test.backgroundScope.launch { screens.monitor.watch(tab) }
         }
+        val isLong = hasState || screen is CameraListScreen || screen is CameraScreen
+        if (visible == null && isLong) visible = screen to test.backgroundScope.launch { screen.whileShown() }
     }
 
     /** The user sees the screen for a moment, with all of its sections. */
     private fun look() {
-        seeCameras()
+        see()
         val screen = shown
+        if (screen is DeviceScreen) sections(screen).values.forEach { it.show() }
+        if (visible != null) return
         if (screen !is ListScreen && screen !is DeviceScreen && screen !is AlertScreen) return
         val visible = test.launch { screen.whileShown() }
-        if (screen is DeviceScreen) sections(screen).values.forEach { it.show() }
         test.testScheduler.advanceTimeBy(LOOK_MILLIS)
         visible.cancel()
     }
@@ -212,11 +248,12 @@ class ScenarioScreens(private val test: TestScope, media: FakeMedia, private val
     }
 
     /** What the app shows for one key of an `expect` step, or null for a key that is about something else. */
-    fun value(key: String): JsonElement? = cameras.value(shown, key) ?: valueOfOther(key)
+    fun value(key: String): JsonElement? =
+        cameras.value(shown, key) ?: alerts.value(tab, shown, key) ?: valueOfOther(key)
 
     private fun valueOfOther(key: String): JsonElement? = when (key) {
         "menu" -> {
-            shown<ObserveScreen>()
+            shown<ExploreScreen>()
             texts(ready.areas.observe.map(::describe))
         }
 
@@ -237,7 +274,7 @@ class ScenarioScreens(private val test: TestScope, media: FakeMedia, private val
         )
 
         "actions" -> texts(
-            alert()?.takeIf { ready.areas.canChangeAlerts }?.actions(now).orEmpty().map { it.label },
+            alert()?.takeIf { ready.areas.canChangeAlerts }?.actions(clock.instant()).orEmpty().map { it.label },
         )
 
         "message" -> JsonPrimitive(message())
@@ -258,7 +295,7 @@ class ScenarioScreens(private val test: TestScope, media: FakeMedia, private val
 
     private fun title(): String = when (val screen = shown) {
         is DeviceScreen -> (screen.identity.state.value as? PartState.Shown)?.value
-            ?.let { DeviceView.of(it, formats).title } ?: screen.title
+            ?.let(DeviceView::title) ?: screen.title
 
         is AlertScreen -> alert()?.title ?: screen.title
 
@@ -271,6 +308,9 @@ class ScenarioScreens(private val test: TestScope, media: FakeMedia, private val
         is AlertScreen -> screen.result.value?.message(ready.installation.displayName, formats)
         else -> rows().let { view -> (view.failure ?: view.empty).takeIf { view.rows.isEmpty() } }
     }
+
+    /** The older scenarios have two tabs for what is in Explore now. */
+    private fun tab(name: String) = if (name in setOf("observe", "dashboards")) Tab.EXPLORE else word<Tab>(name)
 
     private inline fun <reified E : Enum<E>> word(name: String): E = enumValueOf(name.uppercase())
 

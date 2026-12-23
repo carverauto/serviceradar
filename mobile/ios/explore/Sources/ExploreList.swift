@@ -28,7 +28,8 @@ public enum ExploreList: String, CaseIterable, Sendable {
     /// Alerts of the same second keep their order only with exactly this text.
     var sort: String {
         switch self {
-        case .devices: "sort:hostname:asc"
+        // Offline, then unknown, then online.
+        case .devices: "sort:is_available:asc,availability:asc,hostname:asc"
         case .alerts: "sort:triggered_at:desc,id:desc"
         case .logs, .traces, .metrics: "sort:timestamp:desc"
         case .events, .flows: "sort:time:desc"
@@ -115,8 +116,8 @@ extension ExploreList {
         case .devices:
             [
                 ChipGroup(
-                    "Availability", .init("Available", "availability:available"),
-                    .init("Unavailable", "availability:unavailable"), .init("Unknown", "availability:unknown")),
+                    "Availability", .init("Online", "availability:available"),
+                    .init("Offline", "availability:unavailable"), .init("Unknown", "availability:unknown")),
                 ChipGroup("Added", .init("Last 7 days", "first_seen:last_7d")),
             ]
         case .alerts:

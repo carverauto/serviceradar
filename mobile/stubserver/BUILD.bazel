@@ -24,6 +24,10 @@ py_library(
         "explore.py",
         "explore_rows.py",
         "srql.py",
+        "story.py",
+        "story_alerts.py",
+        "story_devices.py",
+        "story_logs.py",
     ],
     imports = ["."],
     deps = [":errors"],
@@ -104,17 +108,23 @@ py_library(
     ]
 ]
 
-py_test(
-    name = "explore_test",
-    size = "small",
-    srcs = ["explore_test.py"],
-    data = [
-        "@mobile_contracts//:BUILD.bazel",
-        "@mobile_contracts//:files",
-    ],
-    env = {"CONTRACTS_BUILD_FILE": "$(rootpath @mobile_contracts//:BUILD.bazel)"},
-    deps = [":explore"],
-)
+[
+    py_test(
+        name = name,
+        size = "small",
+        srcs = [name + ".py"],
+        data = [
+            "@mobile_contracts//:BUILD.bazel",
+            "@mobile_contracts//:files",
+        ],
+        env = {"CONTRACTS_BUILD_FILE": "$(rootpath @mobile_contracts//:BUILD.bazel)"},
+        deps = [":explore"],
+    )
+    for name in [
+        "explore_test",
+        "story_test",
+    ]
+]
 
 py_test(
     name = "installation_test",

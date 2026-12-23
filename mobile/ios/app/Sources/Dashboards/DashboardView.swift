@@ -37,7 +37,7 @@ struct DashboardView: View {
             .id(ObjectIdentifier(open))
         } else if let failure = screen.failure {
             MessageView(
-                symbol: "exclamationmark.triangle", title: screen.title, message: failure.message(for: name)
+                title: screen.title, message: failure.message(for: name)
             ) {
                 Button("Try again") { screen.load() }.foregroundStyle(Palette.brand)
                 if let page = screen.fullDashboard {
@@ -60,6 +60,7 @@ private struct DashboardPanels: View {
     let openPage: (String) -> Void
     let links: MapLinks
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.pageSide) private var side
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.timeZone) private var timeZone
@@ -75,9 +76,11 @@ private struct DashboardPanels: View {
                 header
                 if width == .regular, !textSize.isAccessibilitySize { grid(formats) } else { column(formats) }
             }
-            .padding(Spacing.medium)
+            .padding(.horizontal, side)
+            .padding(.vertical, Spacing.medium)
         }
         .background(Palette.canvas)
+        .fullWidth()
         // Each panel shows its own progress too.
         .refreshable { await open.reload() }
         .task(id: scenePhase == .background) {

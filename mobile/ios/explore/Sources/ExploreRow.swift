@@ -135,8 +135,8 @@ extension SRQLRow {
 extension Mark {
     static func availability(_ state: String?) -> Self {
         switch state {
-        case "available": Self(.ok, "Available")
-        case "unavailable": Self(.critical, "Unavailable")
+        case "available": Self(.ok, "Online")
+        case "unavailable": Self(.critical, "Offline")
         default: .unknown
         }
     }
@@ -161,7 +161,7 @@ extension Mark {
             case "warn", "warning": .warning
             default: nil
             }
-        return Self(severity, word.uppercased())
+        return Self(severity, ["warn": "Warning", "err": "Error"][word] ?? capitalized(word))
     }
 
     static func event(_ row: SRQLRow) -> Self {

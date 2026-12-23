@@ -3,6 +3,7 @@ package com.serviceradar.mobile.explore
 import com.serviceradar.mobile.dashboards.Severity
 import com.serviceradar.mobile.dashboards.TimeRange
 import com.serviceradar.mobile.dashboards.view.RowView
+import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -13,22 +14,29 @@ class DetailsTest {
 
     @Test
     fun aDeviceSaysWhatIsKnownAboutIt() {
+        val now = Instant.parse("2026-06-12T12:00:00Z")
         val view = DeviceView.of(
             row(
                 """{"uid":"sr:1","name":"Access switch 1","os":{"name":"Example OS","version":"2.1"},
                     "hw_info":{"serial_number":"EXAMPLE-0001"},"discovery_sources":["mapper","sweep"],
-                    "is_active":false,"deleted_at":"2026-06-12T11:00:00Z"}""",
+                    "is_active":false,"deleted_at":"2026-06-12T11:00:00Z","availability_state":"unavailable",
+                    "availability_changed_at":"2026-06-12T11:43:00Z","tags":{"site":"SITE01"}}""",
             ),
             FORMATS,
+            now,
         )
         assertEquals("Access switch 1", view.title)
+        assertEquals("Offline for 17 min", view.sentence)
+        assertEquals("At SITE01", view.place)
         assertEquals("deleted counts more", "This device was deleted.", view.note)
         assertEquals("Example OS 2.1", view.fields.value("Operating system"))
         assertEquals("EXAMPLE-0001", view.fields.value("Serial number"))
         assertEquals("mapper, sweep", view.fields.value("Found by"))
         assertNull(view.fields.value("Vendor"))
-        val retired = DeviceView.of(row("""{"uid":"sr:1","is_active":false}"""), FORMATS)
+        val retired = DeviceView.of(row("""{"uid":"sr:1","is_active":false}"""), FORMATS, now)
         assertEquals("This device is out of service.", retired.note)
+        assertEquals("no time is known", "Unknown", retired.sentence)
+        assertNull(retired.place)
     }
 
     /** The server sends a camera as the only column of its row, and the warehouse as the row itself. */
@@ -48,13 +56,13 @@ class DetailsTest {
         val words = listOf("available", "online", "active", "healthy", "unavailable", "ONLINE", "offline")
             .associateWith { DeviceView.camera(row("""{"id":"c-1","availability_status":"$it"}""")).row }
             .mapValues { (_, row) -> row.value to row.status }
-        val available = "Available" to Severity.OK
+        val available = "Online" to Severity.OK
         val expected = mapOf(
             "available" to available,
             "online" to available,
             "active" to available,
             "healthy" to available,
-            "unavailable" to ("Unavailable" to Severity.CRITICAL),
+            "unavailable" to ("Offline" to Severity.CRITICAL),
             "ONLINE" to ("ONLINE" to Severity.UNKNOWN),
             "offline" to ("offline" to Severity.UNKNOWN),
         )

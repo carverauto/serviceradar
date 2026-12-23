@@ -67,8 +67,10 @@ import XCTest
     // MARK: Steps that many tests share
 
     func connect(to address: String) {
-        write(address, in: app.textFields["Installation address"])
-        tap("Connect")
+        let field = app.textFields["Address of your installation"]
+        write(address, in: field)
+        // The largest text leaves no room for the button above the keyboard.
+        if look == .largestText { field.typeText("\n") } else { tap("Connect") }
     }
 
     /// Goes through the browser. `inBrowser` runs while its page is open.
@@ -88,7 +90,25 @@ import XCTest
     func signInFromStart() {
         connect(to: StubServer.address)
         signIn()
-        see(text: "SITE01 overview")
+        seeHome()
+    }
+
+    /// No other screen has the account.
+    func seeHome() { see(app.buttons["Account"]) }
+
+    /// The dashboard that the user chose on the server.
+    func openHomeDashboard() {
+        openTab("Explore")
+        scroll(to: element("SITE01 overview, Your home dashboard")).tap()
+        see(app.navigationBars["SITE01 overview"])
+    }
+
+    /// All folders and dashboards. Also right after a step back to them.
+    func openCatalog() {
+        guard !app.navigationBars["Dashboards"].exists else { return }
+        openTab("Explore")
+        scroll(to: app.buttons["All dashboards"]).tap()
+        see(app.navigationBars["Dashboards"])
     }
 
     func openTab(_ name: String) {
@@ -98,15 +118,26 @@ import XCTest
     }
 
     func openAccountMenu(_ item: String) {
+        openTab("Home")
         tap("Account")
         tap(item)
     }
 
-    /// From the menu that the Observe tab starts with. Also right after a step back to it.
-    func openFromObserve(_ entry: String) {
-        // On the screen at every place of the menu, also with the largest text.
-        see(app.buttons["Metrics"])
-        scroll(to: app.buttons[entry]).tap()
+    /// From the page that the tab Explore starts with. Also right after a step back to it.
+    func openFromExplore(_ entry: String) {
+        see(app.navigationBars["Explore"])
+        // Not the tab with the same name.
+        scroll(to: app.collectionViews.buttons[entry].firstMatch).tap()
+    }
+
+    /// From the list of alerts to the question about an alert of a host that does not answer.
+    func askToResolveWhileOffline() {
+        scroll(to: saying("Disk is almost full on host22.example.com")).tap()
+        // From now on the page knows the device.
+        see(labelled("Switch 22, Switch, "))
+        scroll(to: app.buttons["More"]).tap()
+        tap("Resolve")
+        see(text: "Resolve while Switch 22 is offline?")
     }
 
     /// Answers the question with this button. The screen below can have one with the same name.
@@ -184,6 +215,18 @@ import XCTest
         app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch
     }
 
+    /// Anything that says this somewhere, such as a row that begins with its severity.
+    func saying(_ part: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
+    }
+
+    /// The field at the top of a list, whatever the system calls its kind.
+    var searchField: XCUIElement {
+        let kinds: [XCUIElement.ElementType] = [.searchField, .textField]
+        return app.descendants(matching: .any)
+            .matching(NSPredicate(format: "elementType IN %@", kinds.map(\.rawValue))).firstMatch
+    }
+
     /// Moves down until the element is on the screen.
     @discardableResult
     func scroll(to element: XCUIElement) -> XCUIElement {
@@ -202,6 +245,15 @@ import XCTest
         finger.press(
             forDuration: 0.05, thenDragTo: window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: end)),
             withVelocity: .default, thenHoldForDuration: 0.2)
+    }
+
+    /// Pulls the page down, which asks the server again, until the element is there.
+    func pull(until element: XCUIElement) {
+        waitUntil("\(element) after a refresh") {
+            if element.exists { return true }
+            swipe(from: 0.45, to: 0.85)
+            return element.waitForExistence(timeout: 3)
+        }
     }
 
     func waitUntil(_ what: String, _ isTrue: () -> Bool) {
@@ -223,7 +275,7 @@ import XCTest
 
     // MARK: Pictures
 
-    /// Of the whole screen on average.
+    /// Of the whole screen on average. The start screen is green in both.
     var isDark: Bool {
         let context = CGContext(
             data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,

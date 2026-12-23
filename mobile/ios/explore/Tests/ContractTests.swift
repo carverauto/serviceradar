@@ -88,7 +88,7 @@ import Testing
             (
                 .devices,
                 [
-                    ["host01.example.com", "192.0.2.10, Switch, Example Corp", "Available", "ok"],
+                    ["host01.example.com", "192.0.2.10, Switch, Example Corp", "Online", "ok"],
                     ["192.0.2.11", "Unknown", "unknown"],
                 ]
             ),
@@ -97,7 +97,7 @@ import Testing
                 [
                     [
                         "CPU usage is high on host01.example.com",
-                        "\(at("2026-06-12T11:40:00Z")), Snoozed until \(at("2026-06-12T13:00:00Z"))", "Critical",
+                        "\(at("2026-06-12T11:40:00Z")), Snoozed until 1:00\u{202F}PM", "Critical",
                         "critical",
                     ], ["Service check failed", "\(at("2026-06-12T10:05:00Z")), Pending", "Warning", "warning"],
                 ]
@@ -105,7 +105,7 @@ import Testing
             (
                 .logs,
                 [
-                    ["connection refused", "\(at("2026-06-12T11:59:58Z")), checkout-api", "ERROR", "critical"],
+                    ["connection refused", "\(at("2026-06-12T11:59:58Z")), checkout-api", "Error", "critical"],
                     ["-", at("2026-06-12T11:59:57Z"), "Unknown", "unknown"],
                 ]
             ),
@@ -157,12 +157,13 @@ import Testing
         let cameras = RowPages.cameras.rows([try SRQLResult(document: contract("query_cameras"))], context)
         #expect(
             cameras.map { words($0.row) } == [
-                ["SITE01 entrance", "Example Corp", "Available", "ok"], ["Example Corp", "Unknown", "unknown"],
+                ["SITE01 entrance", "Example Corp", "Online", "ok"], ["Example Corp", "Unknown", "unknown"],
             ])
         #expect(cameraPath(cameras[0]) == "/cameras/00000000-0000-4000-8000-0000000000c1")
 
         let device = DeviceView(try SRQLResult(document: contract("query_devices")).rows[0], uid: "d1", context)
-        #expect(device.note == nil && device.state.title == "Since \(at("2026-06-10T09:15:00Z"))")
+        #expect(device.note == nil && device.sentence.hasPrefix("Online for 2 days"), "\(device.sentence)")
+        #expect(device.place == "Switch at SITE01")
         let values = Dictionary(uniqueKeysWithValues: device.fields.map { ($0.label, $0.value) })
         #expect(values["Operating system"] == "Example OS 2.1" && values["Serial number"] == "EXAMPLE-0001")
         #expect(values["Found by"] == "mapper, sweep")

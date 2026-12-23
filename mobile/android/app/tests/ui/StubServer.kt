@@ -53,6 +53,11 @@ object StubServer {
         send("starrocks", "{}")
     }
 
+    /** Another state of the installation, with a [story] that the server knows. The app shows it when it asks again. */
+    fun tell(story: String) {
+        send("story", """{"name": "$story"}""")
+    }
+
     /** Changes live view by a [name] that the server knows, until a reset. */
     fun changeLive(name: String, value: Any) {
         send("live", """{"$name": $value}""")
@@ -86,6 +91,9 @@ object StubServer {
     /** All since the reset from the first one, also those that failed. */
     fun requests(): List<Received> = objects(JSONObject(send("requests", body = null)).getJSONArray("requests"))
         .map { Received(it.getString("path"), it.optJSONObject("body")) }
+
+    /** How often the app sent the [action] for an alert. */
+    fun countOf(action: String): Int = requests().count { it.path.startsWith(ALERTS) && it.path.endsWith("/$action") }
 
     /** The page of each request for the lists of one [entity], from the oldest. The first page is null. */
     fun pagesOf(entity: String): List<String?> = requests().filter { it.path == QUERY }.mapNotNull { it.body }

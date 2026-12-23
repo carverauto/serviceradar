@@ -6,13 +6,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -22,6 +23,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
@@ -33,12 +35,16 @@ import com.serviceradar.mobile.R
 import com.serviceradar.mobile.appmodel.screens.ListScreen
 import com.serviceradar.mobile.dashboards.TimeRange
 import com.serviceradar.mobile.dashboards.view.label
+import com.serviceradar.mobile.design.Radius
 import com.serviceradar.mobile.design.Spacing
+import com.serviceradar.mobile.design.TypeScale
 import com.serviceradar.mobile.explore.ExploreQuery
 import com.serviceradar.mobile.explore.Group
 import com.serviceradar.mobile.explore.RowList
 import com.serviceradar.mobile.explore.row
+import com.serviceradar.mobile.panels.ChipButton
 import com.serviceradar.mobile.panels.Choice
+import com.serviceradar.mobile.ui.LocalPageSide
 import com.serviceradar.mobile.ui.LocalPalette
 import com.serviceradar.mobile.ui.rememberFormats
 
@@ -59,10 +65,9 @@ fun ListContent(screen: ListScreen, place: Place, modifier: Modifier = Modifier)
         onEditQuery = edit,
         onOpen = { place.screens.openRow(place.tab, screen.list, it) },
     ) {
-        item { QueryLine(state.text, edit) }
         item {
             when (val query = state.query) {
-                null -> CustomQuery(screen::reset)
+                null -> CustomQuery(state.text, edit, screen::reset)
                 else -> Filters(screen, query)
             }
         }
@@ -76,7 +81,7 @@ internal fun QueryLine(text: String, onEdit: () -> Unit) = Column(
     Modifier
         .clickable(onClickLabel = stringResource(R.string.edit_query), onClick = onEdit)
         .fillMaxWidth()
-        .padding(horizontal = Spacing.medium, vertical = Spacing.small),
+        .padding(horizontal = LocalPageSide.current, vertical = Spacing.small),
 ) {
     Text(
         stringResource(R.string.query),
@@ -93,18 +98,21 @@ internal fun QueryLine(text: String, onEdit: () -> Unit) = Column(
 }
 
 @Composable
-private fun CustomQuery(onReset: () -> Unit) = FlowRow(
-    Modifier.padding(horizontal = Spacing.medium),
-    horizontalArrangement = Arrangement.spacedBy(Spacing.small),
-    itemVerticalAlignment = Alignment.CenterVertically,
-) {
-    Text(stringResource(R.string.custom_query))
-    TextButton(onReset) { Text(stringResource(R.string.reset_filters)) }
+private fun CustomQuery(text: String, onEdit: () -> Unit, onReset: () -> Unit) = Column {
+    QueryLine(text, onEdit)
+    FlowRow(
+        Modifier.padding(horizontal = LocalPageSide.current),
+        horizontalArrangement = Arrangement.spacedBy(Spacing.small),
+        itemVerticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(stringResource(R.string.custom_query))
+        TextButton(onReset) { Text(stringResource(R.string.reset_filters)) }
+    }
 }
 
 @Composable
 private fun Filters(screen: ListScreen, query: ExploreQuery) = Column(
-    Modifier.padding(horizontal = Spacing.medium),
+    Modifier.padding(horizontal = LocalPageSide.current),
     verticalArrangement = Arrangement.spacedBy(Spacing.small),
 ) {
     val state by screen.state.collectAsState()
@@ -115,14 +123,8 @@ private fun Filters(screen: ListScreen, query: ExploreQuery) = Column(
     ) {
         query.scope?.let { scope ->
             val remove = "${stringResource(R.string.remove)} ${scope.label}"
-            OutlinedButton(screen::removeScope, Modifier.semantics { contentDescription = remove }) {
-                Text(scope.label, Modifier.weight(1f, fill = false))
-                Icon(
-                    painterResource(R.drawable.ic_close),
-                    contentDescription = null,
-                    Modifier.padding(start = Spacing.xsmall),
-                )
-            }
+            val label = Modifier.semantics { contentDescription = remove }
+            ChipButton(scope.label, screen::removeScope, label, R.drawable.ic_close)
         }
         for (group in screen.list.groups) {
             GroupChip(group, query.choices[group.title]) { screen.choose(group, it) }
@@ -153,17 +155,30 @@ internal fun SearchField(
     var shown by rememberSaveable { mutableStateOf(typed) }
     // Only a reset changes the text without the user.
     LaunchedEffect(typed) { shown = latest() }
-    OutlinedTextField(
+    val palette = LocalPalette.current
+    TextField(
         value = shown,
         onValueChange = {
             shown = it
             onSearch(it)
         },
-        modifier = Modifier.fillMaxWidth(),
-        // A placeholder would show only once the field has the focus.
-        label = { Text(label) },
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = label },
+        textStyle = TypeScale.body,
+        placeholder = { Text(label, style = TypeScale.body) },
+        leadingIcon = { Icon(painterResource(R.drawable.ic_search), contentDescription = null) },
         supportingText = hint?.let { { Text(it) } },
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
         singleLine = true,
+        shape = RoundedCornerShape(Radius.control),
+        colors = TextFieldDefaults.colors(
+            focusedContainerColor = palette.selected,
+            unfocusedContainerColor = palette.selected,
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
+            focusedLeadingIconColor = palette.muted,
+            unfocusedLeadingIconColor = palette.muted,
+            focusedPlaceholderColor = palette.muted,
+            unfocusedPlaceholderColor = palette.muted,
+        ),
     )
 }

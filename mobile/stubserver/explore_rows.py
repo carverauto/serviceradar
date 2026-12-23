@@ -380,16 +380,21 @@ SERIES = {
 
 def series(name: str, start: datetime, end: datetime, step: timedelta) -> list[dict]:
     """A wave, from the newest point to the oldest."""
-    seconds = int(step.total_seconds())
-    first, last = math.ceil(start.timestamp() / seconds), int(end.timestamp() // seconds)
     return [
         {
-            "timestamp": written(datetime.fromtimestamp(at * seconds, end.tzinfo)),
+            "timestamp": written(time),
             "series": name,
-            "value": round(SERIES[name] * (1 + math.sin(at / 6) / 4), 2),
+            "value": round(SERIES[name] * (1 + math.sin(time.timestamp() / step.total_seconds() / 6) / 4), 2),
         }
-        for at in range(last, first - 1, -1)
+        for time in times(start, end, step)
     ]
+
+
+def times(start: datetime, end: datetime, step: timedelta) -> list[datetime]:
+    """Where the buckets begin, from the newest to the oldest."""
+    seconds = int(step.total_seconds())
+    first, last = math.ceil(start.timestamp() / seconds), int(end.timestamp() // seconds)
+    return [datetime.fromtimestamp(at * seconds, end.tzinfo) for at in range(last, first - 1, -1)]
 
 
 def _id(kind: int, n: int) -> str:

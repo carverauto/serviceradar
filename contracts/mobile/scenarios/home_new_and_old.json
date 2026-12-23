@@ -1,0 +1,53 @@
+{
+  "about": "The number and the time of the sentence are about the same devices. Those that are offline for days stand below it.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by availability\"": {
+          "json": {
+            "results": [{"availability": "available", "devices": 200}, {"availability": "unavailable", "devices": 3}],
+            "schema": {"columns": ["payload"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100": {"json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}},
+        "POST /api/query in:alerts time:last_24h sort:triggered_at:desc,id:desc limit:50": {"json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}},
+        "POST /api/query in:devices availability:unavailable stats:\"count() as devices by tags.site\" limit:100": {"json": {"results": [{"tags.site": "Porto", "devices": 3}], "schema": {"columns": ["payload"]}, "pagination": {"next_cursor": null}}},
+        "POST /api/query in:devices availability:unavailable sort:last_seen:desc limit:24": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000001", "hostname": "ap-12.example.com", "name": "ap-12", "ip": "192.0.2.1", "type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000002", "hostname": "nas-01.example.com", "name": "nas-01", "ip": "192.0.2.2", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-05-20T10:00:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000003", "hostname": "nas-02.example.com", "name": "nas-02", "ip": "192.0.2.3", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-05-21T10:00:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "tags": {"site": "Porto"}}
+            ],
+            "schema": {"columns": ["uid", "hostname", "name", "ip", "type", "availability_state", "availability_changed_at", "last_seen_time", "tags"]},
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "see_home"},
+    {
+      "expect": {
+        "field": {"state": "fault", "title": "ap-12 is offline at Porto", "detail": "Since 11:43. 200 devices are online.", "buttons": ["Open"]},
+        "failure": [{"name": "ap-12", "count": 1, "starts": ["11:43"], "first": true}],
+        "others": ["2 more devices are offline for days"]
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by availability\"": {"failure": "offline"},
+        "POST /api/query in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100": {"failure": "offline"},
+        "POST /api/query in:alerts time:last_24h sort:triggered_at:desc,id:desc limit:50": {"failure": "offline"}
+      }
+    },
+    {"do": "wait", "seconds": 60},
+    {
+      "expect": {
+        "field": {"state": "old", "title": "No connection since 12:00", "detail": "ap-12 was offline at Porto.", "buttons": ["Try again"]},
+        "others": ["2 more devices were offline for days"]
+      }
+    }
+  ]
+}

@@ -107,6 +107,61 @@
       }
     },
     {
+      "id": "home.state",
+      "title": "See the state of the installation on Home",
+      "requirement": "mobile-observability: Users can act on alerts",
+      "scenarios": [
+        "home_acknowledge.json",
+        "home_critical.json",
+        "home_empty.json",
+        "home_fault.json",
+        "home_no_connection.json",
+        "home_no_sites.json",
+        "home_offline_for_long.json",
+        "home_old_state.json",
+        "home_only_cameras.json",
+        "home_three_sites.json",
+        "home_very_many.json",
+        "home_warnings.json",
+        "home_without_alerts.json",
+        "home_calm.json",
+        "home_unknown_devices.json",
+        "home_part_fails.json",
+        "home_many_alerts.json",
+        "home_alerts_go_on.json",
+        "home_new_and_old.json",
+        "home_seven_sites.json",
+        "home_acknowledge_twice.json",
+        "home_acknowledge_sign_out.json",
+        "home_connection_lost_later.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "home.last_hours",
+      "title": "See the alerts of the last 12 hours on Home",
+      "requirement": "mobile-observability: Users can act on alerts",
+      "scenarios": [
+        "home_critical.json",
+        "home_calm.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
       "id": "dashboards.catalog",
       "title": "Browse the dashboard folders",
       "requirement": "mobile-observability: The app browses the dashboard folder tree",
@@ -492,6 +547,51 @@
         "ui_tests": [
           "android/app/tests/ui/AlertTest.kt"
         ]
+      }
+    },
+    {
+      "id": "alerts.overview",
+      "title": "See who has which open alert",
+      "requirement": "mobile-observability: Users can act on alerts",
+      "scenarios": [
+        "alerts_overview.json",
+        "alerts_very_many.json",
+        "alerts_acknowledge_all.json",
+        "alerts_without_snooze.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "alerts.timeline",
+      "title": "See what changed around an alert",
+      "requirement": "mobile-observability: Users can act on alerts",
+      "scenarios": [
+        "alert_page_acknowledge.json",
+        "alert_page_metric.json",
+        "alert_page_open.json",
+        "alert_page_resolve.json",
+        "alert_page_snooze.json",
+        "alert_page_without_data.json",
+        "alert_page_lanes.json",
+        "alert_page_old_measurement.json",
+        "alert_page_cut_series.json",
+        "alert_page_over.json",
+        "alert_page_device_unknown.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
       }
     },
     {

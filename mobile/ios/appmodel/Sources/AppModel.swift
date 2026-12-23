@@ -7,7 +7,8 @@ import ServiceRadarDashboards
 /// Decides what the app shows. Views read the properties and call the methods.
 ///
 /// No work starts and no request is sent while the app is locked: they wait, also with an answer of the browser.
-/// Only what belongs to a live camera is sent all the same, so that it is closed when the user leaves the app.
+/// Only what belongs to a live camera is sent all the same, so that it is closed when the user leaves the app, and
+/// an acknowledgement that the user has made before.
 @MainActor @Observable
 public final class AppModel {
     private struct Connection {
@@ -55,6 +56,8 @@ public final class AppModel {
     @ObservationIgnored private var connections: [UUID: Connection] = [:]
     /// The last sign-in of each installation, whose tokens may still be on the way.
     @ObservationIgnored private var exchanges: [UUID: Task<Void, any Error>] = [:]
+    /// The last acknowledgements of an installation that the user has left.
+    @ObservationIgnored private var acknowledging: Task<Void, Never>?
 
     /// `random` gives numbers between -1 and 1.
     public init(
@@ -113,6 +116,7 @@ public final class AppModel {
     /// The app is no longer on the screen.
     public func leftScreen() {
         isAway = true
+        screens?.sendAcknowledgements()
         if !isPictureInPictureActive { screens?.cameras.suspend() }
         lock.left(isSigningIn: isBrowserOpen)
     }
@@ -147,8 +151,11 @@ public final class AppModel {
         screens?.cameras.networkChanged()
     }
 
-    /// Waits until the installations know that the user no longer watches. The system must let the app run so long
-    /// after `leftScreen`.
+    /// Waits until the acknowledgements of the user are sent. The system must let the app run so long after
+    /// `leftScreen`.
+    public func acknowledgementsSent() async { await screens?.sending?.value }
+
+    /// The same until the installations know that the user no longer watches.
     public func liveCamerasClosed() async {
         // One is still watched.
         if isPictureInPictureActive { return }
@@ -271,13 +278,19 @@ public final class AppModel {
     private func updateScreens() {
         guard case .ready(let installation, let bootstrap) = state, let connection = connections[installation.id]
         else {
-            screens?.cameras.close()
+            if let screens {
+                screens.sendAcknowledgements()
+                let (before, sending) = (acknowledging, screens.sending)
+                acknowledging = Task {
+                    await before?.value
+                    await sending?.value
+                }
+                screens.cameras.close()
+            }
             screens = nil
             return
         }
-        let home = Home(bootstrap)
-        let access = ExploreAccess(bootstrap)
-        if let screens { return screens.show(home, access) }
+        if let screens { return screens.show(bootstrap) }
         let saved = SavedQueryStore(
             storage: storage, installation: installation.id, user: bootstrap.userID, now: now)
         screens = Screens(
@@ -288,7 +301,7 @@ public final class AppModel {
                 api: CamerasAPI(
                     client: connection.client, address: installation.address, onSessionEnded: onSessionEnded),
                 media: media, live: connection.live, time: time, now: now),
-            home: home, access: access)
+            bootstrap: bootstrap)
     }
 
     private var onSessionEnded: @Sendable () -> Void {
@@ -435,7 +448,8 @@ public final class AppModel {
                 _ = try? await connection(to: installation)
             }
             if let known = connections[installation.id] {
-                // Its live cameras are still to be closed, which needs the session.
+                // The answers of the user and the end of the live cameras need the session.
+                if let acknowledging { await time.wait(atMost: .seconds(5)) { await acknowledging.value } }
                 await known.live.endedSoon()
                 try await known.session.signOut()
             } else {

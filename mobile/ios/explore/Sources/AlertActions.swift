@@ -16,6 +16,15 @@ public enum SnoozeTime: String, CaseIterable, Encodable, Sendable {
         case .day: "24 hours"
         }
     }
+
+    public var length: TimeInterval {
+        switch self {
+        case .quarter: 900
+        case .hour: 3600
+        case .fourHours: 14_400
+        case .day: 86_400
+        }
+    }
 }
 
 /// What a user can do with an alert.
@@ -28,7 +37,7 @@ public enum AlertAction: Hashable, Sendable {
             switch self {
             case .acknowledge: "Acknowledge"
             case .snooze: "Snooze"
-            case .unsnooze: "Clear snooze"
+            case .unsnooze: "End snooze"
             case .resolve: "Resolve"
             }
         }
@@ -84,8 +93,8 @@ extension AlertChange {
         return switch action {
         case .acknowledge: "Acknowledged."
         // Not by the clock of the device, which can be wrong.
-        case .snooze: context.time("snooze_until", of: alert.row).map { "Snoozed until \($0)." } ?? "Snoozed."
-        case .unsnooze: "The snooze was cleared."
+        case .snooze: alert.row.time("snooze_until").map { "Snoozed until \(context.moment($0))." } ?? "Snoozed."
+        case .unsnooze: "The snooze was ended."
         case .resolve: "Resolved."
         }
     }
@@ -122,7 +131,7 @@ extension AlertAction {
         switch self {
         case .acknowledge: "Not acknowledged."
         case .snooze: "Not snoozed."
-        case .unsnooze: "The snooze was not cleared."
+        case .unsnooze: "The snooze was not ended."
         case .resolve: "Not resolved."
         }
     }

@@ -30,29 +30,28 @@ class AreasTest {
 
     @Test
     fun aTabWithoutPermissionIsAbsent() {
+        permissions = listOf("observability.alerts.view")
         assertEquals(Tab.entries, areas().tabs)
-        val tabs = areas("devices" to "permission_required", "cameras" to "permission_required").tabs
-        assertEquals(listOf(Tab.HOME, Tab.DASHBOARDS, Tab.OBSERVE), tabs)
+        permissions = emptyList()
+        val none = "permission_required"
+        assertEquals(listOf(Tab.HOME, Tab.EXPLORE), areas("devices" to none, "cameras" to none).tabs)
+        val nothing = areas("devices" to none, "cameras" to none, "flows" to none, "dashboards" to none)
+        assertEquals("queries alone lead to nothing the user may see", listOf(Tab.HOME), nothing.tabs)
     }
 
     @Test
     fun aTabThatTheInstallationLacksSaysWhy() {
         val areas = areas("dashboards" to "starrocks_required", "cameras" to "reason_of_next_year")
-        assertEquals(Tab.entries, areas.tabs)
-        assertEquals(Availability.STARROCKS_REQUIRED, areas[Tab.DASHBOARDS])
+        assertEquals(Availability.STARROCKS_REQUIRED, areas.dashboards)
         assertEquals(Availability.UNAVAILABLE, areas[Tab.CAMERAS])
         assertEquals(Availability.AVAILABLE, areas[Tab.DEVICES])
     }
 
     @Test
-    fun observeIsThereWhenThereIsSomethingToRead() {
+    fun theMenuHasOnlyWhatTheUserMayRead() {
         val noFlows = "flows" to "permission_required"
         permissions = listOf("observability.logs.view", "observability.alerts.manage")
         assertEquals(listOf("Logs", "SRQL query", "Saved queries"), areas(noFlows).observe.map { it.title })
-        // Queries alone would lead to nothing the user may see.
-        permissions = emptyList()
-        assertEquals(null, areas(noFlows)[Tab.OBSERVE])
-        assertEquals(Availability.AVAILABLE, areas("flows" to "starrocks_required")[Tab.OBSERVE])
     }
 
     @Test

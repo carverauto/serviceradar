@@ -97,6 +97,23 @@ http_file(
     urls = [WEBRTC + "LICENSE.md"],
 )
 
+# The headings of the Android app. The same file as in google/fonts, with its licence.
+ROBOTO = "https://raw.githubusercontent.com/google/fonts/1c627bfa375fc51cf86fabeca4f6e08a95f0aa5c/ofl/roboto/"
+
+http_file(
+    name = "roboto",
+    downloaded_file_path = "roboto.ttf",
+    sha256 = "d7598e12c5dbef095ff8272cfc55da0250bd07fbdecbac8a530b9b277872a134",
+    urls = [ROBOTO + "Roboto%5Bwdth,wght%5D.ttf"],
+)
+
+http_file(
+    name = "roboto_license",
+    downloaded_file_path = "OFL.txt",
+    sha256 = "061402327a96aadb0bfb694a960ed289ecd38d383e396243831ab81feb109c41",
+    urls = [ROBOTO + "OFL.txt"],
+)
+
 mobile_sources = use_repo_rule("//quality:sources.bzl", "mobile_sources")
 
 mobile_sources(name = "mobile_sources")

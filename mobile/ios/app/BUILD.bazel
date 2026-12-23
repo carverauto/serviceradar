@@ -23,12 +23,15 @@ swift_library(
         "//ios/explore:ServiceRadarExplore",
         "//ios/map:ServiceRadarMap",
         "//ios/media:ServiceRadarMedia",
+        "//ios/ui:ServiceRadarDrawing",
+        "//ios/ui:ServiceRadarUI",
     ],
 )
 
 # Needs Xcode, so it is manual and built by the macOS workflow.
 ios_application(
     name = "ServiceRadar",
+    app_icons = glob(["Resources/Assets.xcassets/**"]),
     bundle_id = "com.serviceradar.mobile",
     families = [
         "iphone",
@@ -36,6 +39,7 @@ ios_application(
     ],
     infoplists = ["Resources/Info.plist"],
     minimum_os_version = "18.0",
+    resources = glob(["Resources/Colors.xcassets/**"]),
     tags = ["manual"],
     deps = [":app_lib"],
 )
@@ -45,6 +49,7 @@ ios_application(
 ios_application(
     name = "SimulatorApp",
     testonly = True,
+    app_icons = glob(["Resources/Assets.xcassets/**"]),
     bundle_id = "com.serviceradar.mobile",
     bundle_name = "ServiceRadar",
     entitlements = "Tests/simulator/Simulator.entitlements",
@@ -54,6 +59,7 @@ ios_application(
     ],
     infoplists = ["Resources/Info.plist"],
     minimum_os_version = "18.0",
+    resources = glob(["Resources/Colors.xcassets/**"]),
     tags = ["manual"],
     deps = [":app_lib"],
 )
@@ -108,6 +114,13 @@ EXPLORE_TESTS = [
     "LockTests",
     "ObserveTests",
     "QueryTests",
+    "StateLooksTests/testLight",
+    "StateLooksTests/testLargestText",
+]
+
+LOOKS_TESTS = [
+    "LooksTests",
+    "StateLooksTests",
 ]
 
 # Where a tablet shows more at once than a phone.
@@ -136,12 +149,35 @@ TABLET_TESTS = ["TabletTests"]
         (
             "phone_ui_tests",
             ":phone_simulator",
-            ",".join(["-" + tests for tests in EXPLORE_TESTS + TABLET_TESTS + ["LooksTests"]]),
+            ",".join(["-" + tests for tests in EXPLORE_TESTS + TABLET_TESTS + LOOKS_TESTS]),
         ),
         ("explore_ui_tests", ":phone_simulator", ",".join(EXPLORE_TESTS)),
         ("looks_ui_tests", ":phone_simulator", "LooksTests/testLight,LooksTests/testLargestText"),
         # open_installation.py makes the simulator dark for the target with this name.
-        ("dark_ui_tests", ":phone_simulator", "LooksTests/testDark"),
-        ("tablet_ui_tests", ":tablet_simulator", ",".join(["LooksTests/testLight"] + TABLET_TESTS)),
+        ("dark_ui_tests", ":phone_simulator", ",".join([tests + "/testDark" for tests in LOOKS_TESTS])),
+        ("tablet_ui_tests", ":tablet_simulator", ",".join([tests + "/testLight" for tests in LOOKS_TESTS] + TABLET_TESTS)),
     ]
 ]
+
+# The files of the apps. The app itself stands for the script that starts it.
+filegroup(
+    name = "simulator_app_files",
+    testonly = True,
+    srcs = [
+        ":SimulatorApp",
+        "//ios/gallery:Gallery",
+    ],
+    tags = ["manual"],
+)
+
+py_binary(
+    name = "save_app",
+    testonly = True,
+    srcs = ["Tests/simulator/save_app.py"],
+    args = ["$(rootpaths :simulator_app_files)"],
+    data = [
+        ":SimulatorApp",
+        ":simulator_app_files",
+    ],
+    tags = ["manual"],
+)

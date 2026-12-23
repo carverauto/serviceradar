@@ -1,17 +1,16 @@
 package com.serviceradar.mobile.appmodel.screens
 
+import com.serviceradar.mobile.appmodel.Areas
+import com.serviceradar.mobile.appmodel.Availability
 import com.serviceradar.mobile.appmodel.Feature
 import com.serviceradar.mobile.appmodel.SavedQueryList
 import com.serviceradar.mobile.appmodel.Tab
 import com.serviceradar.mobile.cameras.Camera
-import com.serviceradar.mobile.cameras.CameraAccess
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.dashboards.DashboardEntry
 import com.serviceradar.mobile.dashboards.DashboardType
 import com.serviceradar.mobile.dashboards.SrqlRow
-import com.serviceradar.mobile.dashboards.attempt
 import com.serviceradar.mobile.dashboards.view.MapLink
-import com.serviceradar.mobile.explore.AlertAction
 import com.serviceradar.mobile.explore.ExploreList
 import com.serviceradar.mobile.explore.ExploreQuery
 import com.serviceradar.mobile.explore.ExploreRow
@@ -19,7 +18,6 @@ import com.serviceradar.mobile.explore.SrqlText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -35,24 +33,26 @@ import kotlinx.coroutines.launch
  */
 class Screens internal constructor(
     private val services: Services,
-    private var home: Home,
-    cameras: CameraAccess,
+    private var home: HomeDashboard?,
+    areas: Areas,
     private val scope: CoroutineScope,
+    /** For what goes on after the screens. */
+    sending: CoroutineScope,
 ) {
     private val api = services.dashboards
     private val current = MutableStateFlow(
         mapOf(
-            Tab.HOME to listOf(first(home)),
-            Tab.DASHBOARDS to listOf<Screen>(folder(null, "")),
+            Tab.HOME to listOf<Screen>(home(areas)),
+            Tab.ALERTS to listOf<Screen>(AlertsScreen(services, scope.child())),
             Tab.DEVICES to listOf<Screen>(list(ExploreList.DEVICES, ExploreQuery(ExploreList.DEVICES).text)),
-            Tab.OBSERVE to listOf<Screen>(ObserveScreen()),
             Tab.CAMERAS to listOf<Screen>(CameraListScreen(services, scope.child())),
+            Tab.EXPLORE to listOf<Screen>(explore(home, areas)),
         ),
     )
     private val notSaved = MutableStateFlow<ApiException?>(null)
     private val changing = mutableSetOf<Pair<DashboardType, String>>()
-    private val acting = MutableStateFlow(emptySet<String>())
-    private val unseen = MutableStateFlow<AlertResult?>(null)
+    private var showsCameras = showsCameras(areas)
+    private var hasDashboards = areas.hasDashboards
 
     /** The tabs that are built. The last screen of a path is the one to show. */
     val paths: StateFlow<Map<Tab, List<Screen>>> = current.asStateFlow()
@@ -62,14 +62,13 @@ class Screens internal constructor(
 
     val savedQueries: SavedQueryList = services.savedQueries
 
-    /** The IDs of the alerts that an action is changing. */
-    val changingAlerts: StateFlow<Set<String>> = acting.asStateFlow()
+    /** The state of the installation, which more than one tab shows. */
+    val monitor = StateMonitor(services, scope, areas.state)
 
-    /** How an action ended whose alert is no longer on any screen. */
-    val alertResult: StateFlow<AlertResult?> = unseen.asStateFlow()
+    val alerts = AlertChanges(services, monitor, scope, sending) { current.value.values.flatten() }
 
     init {
-        services.cameras.access = cameras
+        services.cameras.access = areas.cameras
     }
 
     /** Opens a dashboard. One that runs only in the browser has no screen. */
@@ -106,7 +105,10 @@ class Screens internal constructor(
     }
 
     fun openAlert(tab: Tab, id: String, title: String) {
-        if ((path(tab).last() as? AlertScreen)?.id != id) push(tab, AlertScreen(id, title, services, scope.child()))
+        if ((path(tab).last() as? AlertScreen)?.id == id) return
+        val state = monitor.state.value
+        val known = (state.open?.alerts.orEmpty() + state.home?.lastAlerts.orEmpty()).find { it.id == id }
+        push(tab, AlertScreen(id, title, known, services, scope.child()))
     }
 
     /** [summary] is the row of the trace, when the user came from one. */
@@ -187,35 +189,14 @@ class Screens internal constructor(
         if (replaces) keep(tab, path.size - 2, answer) else push(tab, answer)
     }
 
-    /**
-     * Sends [action] once. It goes on when the user leaves the screen. How it ended is on every screen of
-     * the alert, or in [alertResult] when there is none any more.
-     */
-    fun changeAlert(id: String, title: String, action: AlertAction) {
-        if (id in acting.value) return
-        acting.update { it + id }
-        alertScreens(id).forEach { it.show(null) }
-        scope.launch {
-            val answer = attempt { services.alerts.change(id, action) }
-            // The answer can arrive although the user has signed out.
-            ensureActive()
-            answer.onSuccess { change -> current.value.values.flatten().forEach { it.alertChanged(change.alert) } }
-            val result = AlertResult(title, action, answer, services.clock.instant())
-            val shown = alertScreens(id)
-            shown.forEach { it.show(result) }
-            if (shown.isEmpty()) unseen.value = result
-            acting.update { it - id }
-        }
-    }
-
-    fun dismissAlertResult() {
-        unseen.value = null
-    }
-
-    private fun alertScreens(id: String) =
-        current.value.values.flatten().filterIsInstance<AlertScreen>().filter { it.id == id }
-
     // Folders and favorites
+
+    /** Opens the dashboard that the user chose as home. */
+    fun openHomeDashboard(tab: Tab, chosen: HomeDashboard) {
+        val shown = path(tab).last() as? DashboardScreen
+        if (shown?.type == chosen.type && shown.id == chosen.id) return
+        push(tab, dashboard(chosen.type, chosen.id, chosen.title, null, Feature.HOME_DASHBOARD))
+    }
 
     /** Goes to a folder, back to it when the user came from there. A null [id] is the root. */
     fun openFolder(tab: Tab, id: String?, title: String) {
@@ -251,12 +232,24 @@ class Screens internal constructor(
     }
 
     /** The user's home and permissions may have changed since the app asked last. */
-    internal fun show(next: Home, cameras: CameraAccess) {
-        services.cameras.access = cameras
-        if (next == home) return
-        home = next
-        path(Tab.HOME).forEach { it.close() }
-        current.update { it + (Tab.HOME to listOf(first(next))) }
+    internal fun show(next: HomeDashboard?, areas: Areas) {
+        services.cameras.access = areas.cameras
+        monitor.allow(areas.state)
+        if (showsCameras(areas) != showsCameras) {
+            showsCameras = !showsCameras
+            startWith(Tab.HOME, home(areas))
+        }
+        if (next != home || areas.hasDashboards != hasDashboards) {
+            home = next
+            hasDashboards = areas.hasDashboards
+            startWith(Tab.EXPLORE, explore(next, areas))
+        }
+    }
+
+    /** What the user opened from the first screen stays. */
+    private fun startWith(tab: Tab, first: Screen) {
+        path(tab).first().close()
+        current.update { it + (tab to listOf(first) + path(tab).drop(1)) }
     }
 
     internal fun close() {
@@ -264,37 +257,22 @@ class Screens internal constructor(
         scope.cancel()
     }
 
-    private fun first(home: Home): Screen = when (home) {
-        is Home.Dashboard -> dashboard(DashboardType.AUTHORED, home.id, home.title, null, Feature.HOME_DASHBOARD)
+    private fun home(areas: Areas) =
+        HomeScreen(if (showsCameras(areas)) CameraListScreen(services, scope.child()) else null)
 
-        // Only the server knows whether the app can show it.
-        is Home.Package ->
-            dashboard(DashboardType.PACKAGE, home.id, home.link.title, null, Feature.HOME_DASHBOARD) {
-                replaceHome(favorites(home.link))
-            }
+    private fun explore(home: HomeDashboard?, areas: Areas) =
+        if (areas.hasDashboards) ExploreScreen(home, folder(null, "")) else ExploreScreen(null, null)
 
-        is Home.Favorites -> favorites(home.link)
+    private val Areas.hasDashboards: Boolean
+        get() = dashboards == Availability.AVAILABLE
 
-        is Home.NoDashboards -> NoDashboardsScreen(home.availability)
-    }
-
-    private fun replaceHome(first: Screen) {
-        path(Tab.HOME).first().close()
-        current.update { it + (Tab.HOME to listOf(first) + it.getValue(Tab.HOME).drop(1)) }
-    }
-
-    private fun favorites(link: Home.Link?) = FavoritesScreen(link, folder(null, ""))
+    /** Then Home has nothing to say about the state. */
+    private fun showsCameras(areas: Areas) = !areas.state.hasDevices && !areas.state.hasAlerts && areas.canOpenCameras
 
     private fun folder(id: String?, title: String) = FolderScreen(id, title, api, scope.child())
 
-    private fun dashboard(
-        type: DashboardType,
-        id: String,
-        title: String,
-        folderId: String?,
-        feature: Feature,
-        onMissing: () -> Unit = {},
-    ) = DashboardScreen(type, id, title, folderId, feature, api, scope.child(), services.clock, onMissing)
+    private fun dashboard(type: DashboardType, id: String, title: String, folderId: String?, feature: Feature) =
+        DashboardScreen(type, id, title, folderId, feature, api, scope.child(), services.clock)
 
     private fun list(list: ExploreList, text: String) = ListScreen(list, text, services, scope.child())
 

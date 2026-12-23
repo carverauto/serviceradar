@@ -19,6 +19,7 @@ swift_test(
         "ScenarioPhone.swift",
         "ScenarioScreens.swift",
         "ScenarioServer.swift",
+        "ScenarioState.swift",
         "ScenarioTests.swift",
         "//ios/appmodel:memory_storage",
         "//ios/testing:ManualClock.swift",

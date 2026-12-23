@@ -9,7 +9,7 @@ extension Phone {
 
     /// Opens a dashboard from the catalog. Its map has a point of this color in the middle.
     func openMap(_ dashboard: String, withPoint color: MapColor) -> XCUIElement {
-        openTab("Dashboards")
+        openCatalog()
         scroll(to: element(dashboard)).tap()
         let map = see(labelled("Map. "))
         // With large text it starts under the tab bar. A slow simulator scrolls further than the finger moves.
@@ -25,10 +25,10 @@ extension Phone {
     func shows(_ color: MapColor, inMiddleOf element: XCUIElement) -> Bool {
         let wanted: [Int] =
             switch (color, look) {
-            case (.ok, .dark): [0x74, 0xdf, 0xa6]
-            case (.ok, _): [0x0a, 0x70, 0x43]
-            case (.critical, .dark): [0xf2, 0x66, 0x6b]
-            case (.critical, _): [0xc2, 0x3b, 0x42]
+            case (.ok, .dark): [0x5a, 0xd6, 0x9b]
+            case (.ok, _): [0x08, 0x68, 0x3f]
+            case (.critical, .dark): [0xff, 0x8f, 0x8c]
+            case (.critical, _): [0xb4, 0x23, 0x2f]
             }
         return hasPixel(inMiddleOf: element) { pixel in
             zip(pixel, wanted).allSatisfy { abs($0 - $1) < 12 }

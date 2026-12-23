@@ -106,7 +106,8 @@ class Part<T : Any>(private val scope: CoroutineScope, private val clock: Clock,
     }
 }
 
-internal val REFRESH: Duration = Duration.ofMinutes(1)
+/** What the user looks at is asked for again after this time. */
+val REFRESH: Duration = Duration.ofMinutes(1)
 
 /** Calls [check] every second for as long as the caller waits. */
 suspend fun everySecond(check: () -> Unit): Nothing {

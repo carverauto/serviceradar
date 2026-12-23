@@ -1,4 +1,4 @@
-"""A ServiceRadar installation for UI tests: stub_server.py [--data DIR] [--port N]
+"""A ServiceRadar installation for UI tests: stub_server.py [--data DIR] [--port N] [--story NAME]
 
 It listens on 127.0.0.1 only and prints its port, alone on the first line. Sign-in needs no
 user: /oauth/authorize goes straight back to the app with a code. With --sign-in-page it shows a
@@ -21,7 +21,28 @@ These endpoints are for the test itself:
       {"requests": [{"method": "POST", "path": "/api/query", "query": {}, "body": {"query": "in:logs"}}]}
       Those that are not to /api/ hold secrets, and have only a method and a path.
   POST /_stub/starrocks gives the installation StarRocks, and with it flows, until a reset
-  POST /_stub/reset     forgets the faults, sessions, favourites, requests and what was done to alerts and cameras
+  POST /_stub/reset     forgets the faults, sessions, favourites, requests and what was done to alerts and cameras,
+                        and goes back to the first story
+  POST /_stub/story     tells another story, as if it happened now: {"name": "outage"}
+      The user stays signed in, so an open app shows it when it asks again: after a minute, or when the user
+      pulls the page down. Choosing a story again starts it from the beginning.
+        default       the 45 hosts and 32 alerts that the UI tests know. --story chooses another one to begin with
+        outage        12 of 214 devices went offline at Porto 17 minutes ago, and nobody acknowledged it.
+                      Acknowledge, Snooze and Resolve do what they do on a real installation
+        calm          everything is online, and no alert is open
+        fault         one access point is offline
+        warnings      no device is offline, and two warnings are open
+        three_sites   71 devices are offline at 3 sites, with a critical alert for each
+        very_many     312 of the 1,940 devices at Lisbon are offline, of 12,480 at 140 sites. 318 alerts are open,
+                      and 24 more are snoozed
+        no_sites      as outage, but no device has a site
+        one_site      64 devices at one site, all online
+        empty         no devices and no alerts
+        only_cameras  the user may see the cameras and nothing else. The apps ask for the rights at their start and
+                      when they come back to the front
+      A server that cannot be reached is a fault with "drop", and a slow one has a "delay_ms".
+
+      curl --insecure --data '{"name": "calm"}' https://localhost:8443/_stub/story
 
 And for the cameras. No video flows over WebRTC, so live view stays at "Connecting":
 
@@ -57,6 +78,7 @@ from explore import Explore
 from recordings import Recordings
 from sign_in import Grant, Refused, SignIn
 import srql
+import story
 from tiles import tile
 
 DASHBOARDS = "/api/mobile/v1/dashboards"
@@ -96,9 +118,10 @@ class Fault:
 class Installation:
     """What the server remembers between requests. Handlers run in threads of their own."""
 
-    def __init__(self, data: Path, asks: bool):
+    def __init__(self, data: Path, asks: bool, story: str):
         self._data = data
         self._asks = asks
+        self._story = story
         self._lock = threading.Lock()
         self.reset()
 
@@ -106,7 +129,8 @@ class Installation:
         with self._lock:
             self._sign_in = SignIn()
             self._catalog = Catalog(self._data)
-            self._explore = Explore()
+            self._explore = Explore(name=self._story)
+            self._catalog.only_cameras = self._explore.only_cameras
             self._cameras = Cameras(self._explore.cameras)
             self._recordings = Recordings(self._explore.cameras)
             self._faults: list[Fault] = []
@@ -115,6 +139,11 @@ class Installation:
     def add_starrocks(self):
         with self._lock:
             self._catalog.has_starrocks = self._explore.has_starrocks = True
+
+    def tell(self, name: str):
+        with self._lock:
+            self._explore.tell(name)
+            self._catalog.only_cameras = self._explore.only_cameras
 
     def live(self) -> list[dict]:
         with self._lock:
@@ -351,6 +380,8 @@ class Handler(BaseHTTPRequestHandler):
                     return Reply(200, {"requests": self.server.installation.requests})
                 case "POST", "/_stub/starrocks":
                     self.server.installation.add_starrocks()
+                case "POST", "/_stub/story":
+                    self.server.installation.tell(**parse_json(body))
                 case "GET", "/_stub/live":
                     return Reply(200, {"sessions": self.server.installation.live()})
                 case "POST", "/_stub/live":
@@ -401,6 +432,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--data", type=Path, default=Path(__file__).parent / "data")
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--story", choices=story.NAMES, default=story.DEFAULT)
     parser.add_argument("--sign-in-page", action="store_true")
     parser.add_argument("--log-connections", action="store_true")
     parser.add_argument("--certificate", type=Path)
@@ -410,7 +442,8 @@ def main():
     if options.certificate:
         tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         tls.load_cert_chain(options.certificate, options.key)
-    server = StubServer(options.port, Installation(options.data, options.sign_in_page), tls, options.log_connections)
+    installation = Installation(options.data, options.sign_in_page, options.story)
+    server = StubServer(options.port, installation, tls, options.log_connections)
     print(server.server_port, flush=True)
     server.serve_forever()
 

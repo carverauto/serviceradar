@@ -1,0 +1,166 @@
+{
+  "about": "What both apps draw from the same values. A time is a number of minutes after 2026-01-15 00:00 UTC, and a place a part of the width or height.",
+  "durations": [
+    [59, "under 1 min"],
+    [60, "1 min"],
+    [3960, "1 h 6 min"],
+    [7200, "2 h"],
+    [90000, "1 day 1 h"],
+    [172800, "2 days"]
+  ],
+  "short_names": [
+    ["core-sw-01", 10, "core-sw-01"],
+    ["mill-street-access-switch-07", 16, "mill-st…witch-07"]
+  ],
+  "ticks": [
+    {"zone": "UTC", "start": 0, "now": 1440, "limit": 5, "ticks": [0, 360, 720, 1080]},
+    {"zone": "Asia/Kolkata", "start": 0, "now": 1440, "limit": 5, "ticks": [30, 390, 750, 1110]},
+    {"zone": "UTC", "start": 134, "now": 151, "limit": 4, "ticks": [135, 140, 145, 150]}
+  ],
+  "failures": [
+    {
+      "name": "a line for each device",
+      "groups": [
+        {"name": "core-sw-01", "steps": [[100, 1]]},
+        {"name": "3 switches", "steps": [[146, 1], [119, 2]]},
+        {"name": "ups-02", "steps": [[100, 1]]}
+      ],
+      "now": 200,
+      "first": 0.2593,
+      "height": 83.8,
+      "rows": [
+        {"count": null, "is_first": true, "top": 0, "bars": [[0.2593, 5.7, 8.6]]},
+        {"count": null, "is_first": false, "top": 29, "bars": [[0.4, 29, 6.2], [0.4, 37.6, 6.2], [0.6, 46.2, 6.2]]},
+        {"count": null, "is_first": true, "top": 63.8, "bars": [[0.2593, 69.5, 8.6]]}
+      ],
+      "sentence": "First at 01:40: core-sw-01 and ups-02. Then 3 switches."
+    },
+    {
+      "name": "bands for many devices",
+      "groups": [
+        {"name": "Access points", "steps": [[100, 10], [119, 10]]},
+        {"name": "Cameras", "steps": [[119, 5]]}
+      ],
+      "now": 200,
+      "first": 0.2593,
+      "height": 150,
+      "rows": [
+        {"count": 20, "is_first": false, "top": 0, "bars": [[0.2593, 56, 56], [0.4, 0, 112]]},
+        {"count": 5, "is_first": false, "top": 122, "bars": [[0.4, 122, 28]]}
+      ],
+      "sentence": "Offline, the first at 01:40: Access points (20) and Cameras (5)."
+    },
+    {
+      "name": "a device that failed just now",
+      "groups": [{"name": "ap-lobby-03", "steps": [[100, 1]]}, {"name": "2 cameras", "steps": [[100, 0]]}],
+      "now": 100,
+      "first": 0.2593,
+      "height": 20,
+      "rows": [{"count": null, "is_first": true, "top": 0, "bars": [[0.2593, 5.7, 8.6]]}],
+      "sentence": "Offline since 01:40: ap-lobby-03."
+    }
+  ],
+  "sites": {
+    "sites": [
+      {"name": "Mill Street", "devices": 23, "offline": 23, "at": 119},
+      {"name": "Harbor West", "devices": 46, "offline": 23, "at": 100},
+      {"name": "Old Town", "devices": 12, "offline": 0, "at": 100}
+    ],
+    "now": 200,
+    "height": 96,
+    "rows": [
+      {"start": 0.2593, "top": 0, "block": [0, 46], "offline": 23},
+      {"start": 0.4, "top": 58, "block": [65.5, 23], "offline": 23}
+    ],
+    "sentence": "Harbor West: 23 of 46 devices offline since 01:40. Mill Street: 23 of 23 devices offline since 01:59."
+  },
+  "days": [
+    {
+      "name": "outages at two sites",
+      "sites": [
+        {"name": "Harbor West", "outages": [[144, 288, 3], [720, null, 12]]},
+        {"name": "Mill Street", "outages": [[-60, 72, 1], [-300, -120, 40]]}
+      ],
+      "other_sites": 2,
+      "rows": [
+        {"blocks": [[0.1, 0.2, 8.2], [0.5, 1, 20.8]], "named": 1, "label": "12 devices, 12 h"},
+        {"blocks": [[0, 0.05, 5.4]], "named": 0, "label": "2 h 12 min"}
+      ],
+      "sentence": "Outages in the last 24 hours. Harbor West: 2 outages, the largest 12 devices for 12 h until now. Mill Street: 1 device for 2 h 12 min. None at 2 other sites."
+    },
+    {
+      "name": "a quiet day",
+      "sites": [{"name": "", "outages": []}],
+      "other_sites": 0,
+      "rows": [{"blocks": [], "named": null, "label": ""}],
+      "sentence": "No outage in the last 24 hours."
+    }
+  ],
+  "events": [
+    {"marks": ["warning", "over", "action", "critical"], "lanes": [1, null, null, 0], "passing": [[0], [0], [0], []]},
+    {
+      "marks": ["warning", "warning", "warning", "warning", "warning", "warning", "warning", "critical"],
+      "lanes": [5, 4, 3, 2, 1, null, null, 0],
+      "passing": [[4, 3, 2, 1, 0], [3, 2, 1, 0], [2, 1, 0], [1, 0], [0], [0], [0], []]
+    }
+  ],
+  "limits": [
+    {
+      "name": "over the limit, with a missing answer",
+      "samples": [[0, 70], [10, 90], [20, null], [30, 90]],
+      "limit": 80,
+      "side": "above",
+      "now": 40,
+      "grid": [70, 80, 90],
+      "limit_place": 0.5,
+      "runs": [
+        {"is_beyond": false, "places": [[0, 1], [0.125, 0.5]]},
+        {"is_beyond": true, "places": [[0.125, 0.5], [0.25, 0]]},
+        {"is_beyond": true, "places": [[0.75, 0]]}
+      ],
+      "last": [0.75, 0],
+      "sentence": "Now 90, above the limit of 80 since 00:10."
+    },
+    {
+      "name": "a battery that is not low yet",
+      "samples": [[0, 50], [10, 35]],
+      "limit": 20,
+      "side": "below",
+      "now": 10,
+      "grid": [20, 30, 40, 50],
+      "limit_place": 1,
+      "runs": [{"is_beyond": false, "places": [[0, 0], [1, 0.5]]}],
+      "last": [1, 0.5],
+      "sentence": "Now 35, not below the limit of 20."
+    },
+    {
+      "name": "no answer at the end, and no limit",
+      "samples": [[0, 0], [10, 3], [20, null]],
+      "limit": null,
+      "side": "above",
+      "now": 20,
+      "grid": [0, 1, 2, 3],
+      "limit_place": null,
+      "runs": [{"is_beyond": false, "places": [[0, 1], [0.5, 0]]}],
+      "last": null,
+      "sentence": "Now 3."
+    }
+  ],
+  "score": {
+    "start": 0,
+    "failed_at": 60,
+    "earlier": 30,
+    "now": 120,
+    "replies": {"samples": [[0, 0], [30, 4], [60, null]], "last_reply": 30, "runs": [[[0, 1], [0.25, 0.1304]]], "end": [0.25, 0.1304]},
+    "failures": {
+      "steps": [[90, 3], [60, 1]],
+      "places": [[0, 1], [0.5, 1], [0.5, 1], [0.5, 0.75], [0.75, 0.75], [0.75, 0], [1, 0]]
+    },
+    "counts": {
+      "every": 30,
+      "steps": [[0, 5], [30, 0], [90, 10]],
+      "bars": [[0, 0.25, 0.5, false], [0.75, 1, 1, true]]
+    },
+    "sentence": "00:30 power lost. Since 01:00: Reply time: 2 ms, then none. Offline: 4 of 31. Drops: 15."
+  }
+}

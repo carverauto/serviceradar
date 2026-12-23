@@ -89,6 +89,7 @@ private struct StateMark: View {
 struct LiveNotes: View {
     let live: LiveCamera
     let still: CameraStill?
+    @Environment(\.pageSide) private var side
     private var captions = StillCaptions()
 
     init(live: LiveCamera, still: CameraStill?) {
@@ -101,7 +102,7 @@ struct LiveNotes: View {
             if let caption = captions.caption(of: still) { StillCaption(text: caption) }
             Problem(text: live.state.message, retry: live.canRetry ? { live.retry() } : nil)
         }
-        .padding(.horizontal, Spacing.medium)
+        .padding(.horizontal, side)
     }
 }
 

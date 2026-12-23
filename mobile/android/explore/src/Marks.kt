@@ -11,12 +11,14 @@ import java.util.Locale
 data class Mark(val word: String, val severity: Severity? = null) {
     internal companion object {
         val UNKNOWN = Mark("Unknown", Severity.UNKNOWN)
+        val ONLINE = Mark("Online", Severity.OK)
+        val OFFLINE = Mark("Offline", Severity.CRITICAL)
     }
 }
 
 internal fun deviceMark(state: String?): Mark = when (state) {
-    "available" -> Mark("Available", Severity.OK)
-    "unavailable" -> Mark("Unavailable", Severity.CRITICAL)
+    "available" -> Mark.ONLINE
+    "unavailable" -> Mark.OFFLINE
     else -> Mark.UNKNOWN
 }
 
@@ -31,6 +33,9 @@ internal fun alertMark(severity: String?): Mark = when (severity) {
 
 private val CRITICAL_WORDS = setOf("fatal", "emergency", "alert", "error", "err", "critical")
 private val WARNING_WORDS = setOf("warn", "warning")
+
+/** What senders shorten. */
+private val LOG_WORDS = mapOf("warn" to "Warning", "err" to "Error")
 
 internal fun logMark(row: SrqlRow): Mark {
     val text =
@@ -49,7 +54,7 @@ internal fun logMark(row: SrqlRow): Mark {
         in WARNING_WORDS -> Severity.WARNING
         else -> null
     }
-    return Mark(word.uppercase(Locale.ROOT), severity)
+    return Mark(LOG_WORDS[word] ?: word.replaceFirstChar { it.uppercaseChar() }, severity)
 }
 
 internal fun eventMark(row: SrqlRow): Mark = when (row.long("severity_id")) {
@@ -84,8 +89,8 @@ val AVAILABLE_CAMERA_STATES = listOf("available", "online", "active", "healthy")
 
 internal fun cameraMark(status: String?): Mark = when (status) {
     null -> Mark.UNKNOWN
-    in AVAILABLE_CAMERA_STATES -> Mark("Available", Severity.OK)
-    "unavailable" -> Mark("Unavailable", Severity.CRITICAL)
+    in AVAILABLE_CAMERA_STATES -> Mark.ONLINE
+    "unavailable" -> Mark.OFFLINE
     "degraded" -> Mark("Degraded", Severity.WARNING)
     "missing" -> Mark("Missing", Severity.WARNING)
     else -> Mark(status, Severity.UNKNOWN)
@@ -93,7 +98,7 @@ internal fun cameraMark(status: String?): Mark = when (status) {
 
 /** What the user reads about the [status] of an alert, which may be quiet until [snoozeUntil]. */
 internal fun alertStatus(status: String?, snoozeUntil: Instant?, formats: Formats, now: Instant): String = when {
-    isSnoozed(status, snoozeUntil, now) -> "Snoozed until ${formats.dateTime(checkNotNull(snoozeUntil))}"
+    isSnoozed(status, snoozeUntil, now) -> "Snoozed until ${formats.moment(checkNotNull(snoozeUntil), now)}"
     status == null -> "Unknown"
     status == "pending" -> "Pending"
     status == "acknowledged" -> "Acknowledged"

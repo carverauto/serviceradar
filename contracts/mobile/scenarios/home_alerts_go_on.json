@@ -1,0 +1,92 @@
+{
+  "about": "When the list of critical alerts goes on after its first page, no number is given as exact and nothing is called the first. After the known ones are acknowledged the app asks for the next ones.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by availability\"": {
+          "json": {"results": [{"availability": "available", "devices": 214}], "schema": {"columns": ["payload"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-800000000002", "title": "Backup of db-02 did not finish", "severity": "critical", "status": "pending", "device_uid": null, "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:40:00Z", "escalated_at": null, "notification_count": 0, "last_notification_at": null, "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000001", "title": "Backup of db-01 did not finish", "severity": "critical", "status": "pending", "device_uid": null, "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:30:00Z", "escalated_at": null, "notification_count": 0, "last_notification_at": null, "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null}
+            ],
+            "schema": {
+              "columns": ["id", "title", "severity", "status", "device_uid", "metric_name", "metric_value", "threshold_value", "comparison", "triggered_at", "escalated_at", "notification_count", "last_notification_at", "acknowledged_at", "acknowledged_by", "resolved_at", "resolved_by", "snooze_until"]
+            },
+            "pagination": {"next_cursor": "100"}
+          }
+        },
+        "POST /api/query in:alerts time:last_24h sort:triggered_at:desc,id:desc limit:50": {"json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}},
+        "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-800000000001/acknowledge": {
+          "json": {
+            "applied": true,
+            "alert": {"id": "00000000-0000-4000-8000-800000000001", "title": "Backup of db-01 did not finish", "severity": "critical", "status": "acknowledged", "device_uid": null, "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:30:00Z", "escalated_at": null, "notification_count": 0, "last_notification_at": null, "acknowledged_at": "2026-06-12T12:00:00Z", "acknowledged_by": "operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null}
+          }
+        },
+        "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-800000000002/acknowledge": {
+          "json": {
+            "applied": true,
+            "alert": {"id": "00000000-0000-4000-8000-800000000002", "title": "Backup of db-02 did not finish", "severity": "critical", "status": "acknowledged", "device_uid": null, "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:40:00Z", "escalated_at": null, "notification_count": 0, "last_notification_at": null, "acknowledged_at": "2026-06-12T12:00:00Z", "acknowledged_by": "operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null}
+          }
+        }
+      }
+    },
+    {"do": "see_home"},
+    {
+      "expect": {
+        "badge": "2+",
+        "field": {
+          "state": "critical",
+          "title": "Backup of db-01 did not finish",
+          "detail": "More than 2 critical alerts are not acknowledged.",
+          "buttons": ["Acknowledge these 2", "Open alerts"]
+        },
+        "sent": [
+          {"request": "POST /api/query", "text": "in:devices stats:\"count() as devices by availability\""},
+          {"request": "POST /api/query", "text": "in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100"},
+          {"request": "POST /api/query", "text": "in:alerts time:last_24h sort:triggered_at:desc,id:desc limit:50"}
+        ]
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-800000000003", "title": "Backup of db-03 did not finish", "severity": "critical", "status": "pending", "device_uid": null, "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T10:30:00Z", "escalated_at": null, "notification_count": 0, "last_notification_at": null, "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000002", "title": "Backup of db-02 did not finish", "severity": "critical", "status": "acknowledged", "device_uid": null, "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:40:00Z", "escalated_at": null, "notification_count": 0, "last_notification_at": null, "acknowledged_at": "2026-06-12T12:00:00Z", "acknowledged_by": "operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000001", "title": "Backup of db-01 did not finish", "severity": "critical", "status": "acknowledged", "device_uid": null, "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:30:00Z", "escalated_at": null, "notification_count": 0, "last_notification_at": null, "acknowledged_at": "2026-06-12T12:00:00Z", "acknowledged_by": "operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null}
+            ],
+            "schema": {
+              "columns": ["id", "title", "severity", "status", "device_uid", "metric_name", "metric_value", "threshold_value", "comparison", "triggered_at", "escalated_at", "notification_count", "last_notification_at", "acknowledged_at", "acknowledged_by", "resolved_at", "resolved_by", "snooze_until"]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "press", "button": "Acknowledge these 2"},
+    {"do": "wait", "seconds": 5},
+    {
+      "expect": {
+        "badge": "1",
+        "field": {
+          "state": "critical",
+          "title": "Backup of db-03 did not finish",
+          "detail": "For 1 h 30 min. Not acknowledged.",
+          "buttons": ["Acknowledge", "Open"]
+        },
+        "sent": [
+          {"request": "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-800000000002/acknowledge", "json": {}},
+          {"request": "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-800000000001/acknowledge", "json": {}},
+          {"request": "POST /api/query", "text": "in:devices stats:\"count() as devices by availability\""},
+          {"request": "POST /api/query", "text": "in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100"},
+          {"request": "POST /api/query", "text": "in:alerts time:last_24h sort:triggered_at:desc,id:desc limit:50"}
+        ]
+      }
+    }
+  ]
+}

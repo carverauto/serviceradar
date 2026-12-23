@@ -31,9 +31,9 @@ data class CameraQuery(val choices: Map<String, String> = emptyMap(), val search
         val AVAILABILITY = Group(
             "Availability",
             listOf(
-                Choice("Available", "availability:(${AVAILABLE_CAMERA_STATES.joinToString(",")})"),
+                Choice("Online", "availability:(${AVAILABLE_CAMERA_STATES.joinToString(",")})"),
                 // As the web counts: every other camera, also one that is missing or has no state.
-                Choice("Unavailable", AVAILABLE_CAMERA_STATES.map { "!availability:$it" }),
+                Choice("Not online", AVAILABLE_CAMERA_STATES.map { "!availability:$it" }),
                 Choice("Degraded", "availability:degraded"),
                 Choice("Missing", "availability:missing"),
             ),

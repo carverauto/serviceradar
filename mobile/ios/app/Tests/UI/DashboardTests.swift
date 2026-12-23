@@ -1,9 +1,10 @@
 import XCTest
 
 final class DashboardTests: XCTestCase {
-    @MainActor func testHomeShowsEveryKindOfPanel() throws {
+    @MainActor func testTheHomeDashboardShowsEveryKindOfPanel() throws {
         let phone = try Phone(self)
         phone.signInFromStart()
+        phone.openHomeDashboard()
 
         // Two values side by side, then one panel after the other.
         phone.see(text: "42")
@@ -24,6 +25,7 @@ final class DashboardTests: XCTestCase {
     @MainActor func testARowOfATableShowsAllItsCells() throws {
         let phone = try Phone(self)
         phone.signInFromStart()
+        phone.openHomeDashboard()
         let row = phone.app.buttons.matching(NSPredicate(format: "label CONTAINS 'host01.example.com, Count: 3'"))
         phone.scroll(to: row.firstMatch).tap()
         phone.see(textWith: "Acknowledged")
@@ -35,6 +37,7 @@ final class DashboardTests: XCTestCase {
     @MainActor func testChangesAVariableAndTheTimeRange() throws {
         let phone = try Phone(self)
         phone.signInFromStart()
+        phone.openHomeDashboard()
 
         phone.tap("Site: SITE01")
         phone.screenshot("variable")
@@ -58,6 +61,7 @@ final class DashboardTests: XCTestCase {
         try StubServer.add(.init(path: StubServer.home, status: 503, retryAfter: 120, times: 1))
         try StubServer.add(.init(path: StubServer.home + "/panels/devices-online/data", status: 503, times: 1))
         phone.signInFromStart()
+        phone.openHomeDashboard()
         phone.see(textWith: "localhost:8443 cannot answer right now. Try again in 2 minutes.")
         phone.screenshot("dashboard-failed")
 

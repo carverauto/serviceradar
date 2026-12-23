@@ -17,19 +17,13 @@ struct RowsList<Item: View, Header: View>: View {
         List {
             header()
             Section {
+                notes
                 if let message = contents.message { Problem(text: message, retry: retry) }
                 if contents.canEdit { LinkRow(title: "Edit query") { edit() } }
                 ForEach(contents.rows) { item($0) }
-            } header: {
-                VStack(alignment: .leading, spacing: Spacing.xsmall) {
-                    if let age = contents.age { Text(age) }
-                    ForEach(contents.notes, id: \.self) { Text($0) }
-                }
-                .font(TypeScale.caption)
-                .foregroundStyle(Palette.muted)
-                .textCase(nil)
             }
-            .listRowBackground(Palette.surface)
+            .pageRows()
+            .listSectionSeparator(.hidden)
             if contents.hasMore { NextPage(list: rows.results) }
         }
         .screenBackground()
@@ -38,6 +32,18 @@ struct RowsList<Item: View, Header: View>: View {
         }
         .refreshable { await rows.refresh() }
         .notice(contents.failure, retry: retry)
+    }
+
+    @ViewBuilder private var notes: some View {
+        if contents.age != nil || !contents.notes.isEmpty {
+            VStack(alignment: .leading, spacing: Spacing.xsmall) {
+                if let age = contents.age { Text(age) }
+                ForEach(contents.notes, id: \.self) { Text($0) }
+            }
+            .font(TypeScale.caption)
+            .foregroundStyle(Palette.muted)
+            .listRowSeparator(.hidden)
+        }
     }
 
     private var retry: (() -> Void)? { contents.canRetry ? { Task { await rows.retry() } } : nil }
@@ -90,7 +96,7 @@ struct ResultScreenView: View {
                 QueryLine(text: screen.text, edit: edit)
                 if let chart { LineChartView(chart: chart) }
             }
-            .listRowBackground(Palette.surface)
+            .pageRows()
         }
         .task { await screen.load() }
         .navigationTitle("Query result")

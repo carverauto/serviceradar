@@ -1,4 +1,5 @@
 import Foundation
+import ServiceRadarDashboards
 import ServiceRadarExplore
 
 /// What the chips and the search field of the camera list say. `text` is the same as a query.
@@ -10,9 +11,9 @@ public struct CameraQuery: Equatable, Sendable {
 
     /// The titles with their filters.
     private static let states: KeyValuePairs = [
-        "Available": "availability:(\(availableCameraStates.joined(separator: ",")))",
+        "Online": "availability:(\(availableCameraStates.joined(separator: ",")))",
         // As the web counts: every other camera, also one that is missing or has no state.
-        "Unavailable": availableCameraStates.map { "!availability:\($0)" }.joined(separator: " "),
+        "Not online": availableCameraStates.map { "!availability:\($0)" }.joined(separator: " "),
         "Degraded": "availability:degraded",
         "Missing": "availability:missing",
     ]
@@ -57,4 +58,16 @@ public struct CameraQuery: Equatable, Sendable {
         if !search.isEmpty { tokens.append("display_name:\(SRQLText.quoted("%\(search)%"))") }
         return (tokens + ["sort:display_name:asc"]).joined(separator: " ")
     }
+}
+
+/// The cameras that are not online before the others, each page for itself: another page must not move the cameras
+/// that the user looks at. `pages` has the number of rows of each.
+public func faultsFirst(_ rows: [ExploreRow], pages: [Int]) -> [ExploreRow] {
+    let ranks: [Severity?: Int] = [.critical: 0, .warning: 1, .unknown: 2]
+    var ends = pages.reduce(into: [0]) { $0.append($0[$0.count - 1] + $1) }.dropFirst()
+    ends.append(.max)
+    let ranked = rows.enumerated().map { index, row in
+        (page: ends.firstIndex { index < $0 } ?? 0, rank: ranks[row.row.status, default: 3], index: index, row: row)
+    }
+    return ranked.sorted { ($0.page, $0.rank, $0.index) < ($1.page, $1.rank, $1.index) }.map(\.row)
 }

@@ -3,6 +3,7 @@ package com.serviceradar.mobile.explore
 import com.serviceradar.mobile.dashboards.Severity
 import com.serviceradar.mobile.dashboards.TimeRange
 import com.serviceradar.mobile.dashboards.view.RowView
+import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
@@ -23,10 +24,10 @@ class ContractRowsTest {
     fun eachListShowsTheWordsOfItsRows() {
         assertRows(
             "devices",
-            listOf("host01.example.com", "192.0.2.10, Switch, Example Corp", "Available", Severity.OK),
+            listOf("host01.example.com", "192.0.2.10, Switch, Example Corp", "Online", Severity.OK),
             listOf("192.0.2.11", null, "Unknown", Severity.UNKNOWN),
         )
-        val snoozed = "${at("11:40:00Z")}, Snoozed until ${at("13:00:00Z")}"
+        val snoozed = "${at("11:40:00Z")}, Snoozed until ${FORMATS.time(Instant.parse("2026-06-12T13:00:00Z"))}"
         assertRows(
             "alerts",
             listOf("CPU usage is high on host01.example.com", snoozed, "Critical", Severity.CRITICAL),
@@ -34,7 +35,7 @@ class ContractRowsTest {
         )
         assertRows(
             "logs",
-            listOf("connection refused", "${at("11:59:58Z")}, checkout-api", "ERROR", Severity.CRITICAL),
+            listOf("connection refused", "${at("11:59:58Z")}, checkout-api", "Error", Severity.CRITICAL),
             listOf("-", at("11:59:57Z"), "Unknown", Severity.UNKNOWN),
         )
         assertRows(
@@ -70,7 +71,7 @@ class ContractRowsTest {
         )
         assertEquals(
             listOf(
-                listOf("SITE01 entrance", "Example Corp", "Available", Severity.OK),
+                listOf("SITE01 entrance", "Example Corp", "Online", Severity.OK),
                 listOf("Example Corp", null, "Unknown", Severity.UNKNOWN),
             ),
             contract("cameras").rows.map { words(DeviceView.camera(it).row) },

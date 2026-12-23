@@ -4,6 +4,11 @@ import ServiceRadarExplore
 
 /// The ways to devices, observability data, alerts and cameras. A second open of what is already on top does nothing.
 extension Screens {
+    /// Opens the dashboard that the user chose as home on the server.
+    public func openHomeDashboard(in tab: AppTab) {
+        if let home = homeDashboard { openDashboard(home.type, id: home.id, title: home.title, in: tab) }
+    }
+
     /// `title` is what to show until the device is here.
     public func openDevice(_ uid: String, title: String, in tab: AppTab) {
         if case .device(let shown)? = paths[tab]?.last, shown.uid == uid { return }
@@ -32,6 +37,11 @@ extension Screens {
             if case .record(let shown)? = paths[tab]?.last, shown.list == list, shown.row == row.source { return }
             push(.record(RecordScreen(list, row: row.source)), tab)
         }
+    }
+
+    public func openLog(_ row: SRQLRow, in tab: AppTab) {
+        if case .record(let shown)? = paths[tab]?.last, shown.list == .logs, shown.row == row { return }
+        push(.record(RecordScreen(.logs, row: row)), tab)
     }
 
     public func openTrace(_ id: String, summary: SRQLRow? = nil, in tab: AppTab) {
@@ -113,50 +123,4 @@ extension Screens {
     }
 
     private func push(_ screen: Screen, _ tab: AppTab) { paths[tab]?.append(screen) }
-
-    // MARK: Alerts
-
-    /// Asks the server once. The request goes on when the user leaves the screen, because the server may
-    /// have done it already. How it ended is on every screen of the alert, or in `alertResult` when there
-    /// is none any more. Does nothing while an action on the same alert is on its way.
-    public func changeAlert(_ id: String, title: String, _ action: AlertAction) {
-        guard changingAlerts.insert(id).inserted else { return }
-        for screen in alertScreens(id) { screen.result = nil }
-        Task {
-            let answer: Result<AlertChange, APIError>
-            do throws(APIError) { answer = .success(try await source.alerts.change(id, action)) } catch {
-                answer = .failure(error)
-            }
-            if case .success(let change) = answer {
-                for screen in paths.values.joined() { screen.alertChanged(change.alert) }
-            }
-            let result = AlertResult(title: title, action: action, answer: answer)
-            let shown = alertScreens(id)
-            for screen in shown { screen.result = result }
-            if shown.isEmpty { alertResult = result }
-            changingAlerts.remove(id)
-        }
-    }
-
-    public func dismissAlertResult() { alertResult = nil }
-
-    private func alertScreens(_ id: String) -> [AlertScreen] {
-        paths.values.joined().compactMap { screen in
-            if case .alert(let alert) = screen, alert.id == id { alert } else { nil }
-        }
-    }
-}
-
-extension Screen {
-    /// Puts a newer state of an alert in place of the older one. It stays in a list that it no longer belongs
-    /// to until the next refresh.
-    @MainActor fileprivate func alertChanged(_ alert: Alert) {
-        switch self {
-        case .list(let screen) where screen.list == .alerts:
-            screen.rows.change { Alert($0).id == alert.id ? alert.merged(into: $0) : $0 }
-        case .device(let screen): screen.changed(alert)
-        case .alert(let screen): screen.changed(alert)
-        default: break
-        }
-    }
 }

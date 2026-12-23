@@ -2,6 +2,7 @@ package com.serviceradar.mobile.explore
 
 import com.serviceradar.mobile.dashboards.Severity
 import com.serviceradar.mobile.dashboards.view.RowView
+import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -12,8 +13,6 @@ class ExploreRowTest {
 
     private fun RowView.mark() = value to status
 
-    private fun time(text: String) = FORMATS.dateTime(text)
-
     @Test
     fun aMissingNameIsReplacedByTheNextOne() {
         val devices = ExploreList.DEVICES
@@ -23,7 +22,7 @@ class ExploreRowTest {
         )
         assertEquals("host01.example.com", full.title)
         assertEquals("192.0.2.10, Switch", full.detail)
-        assertEquals("Available" to Severity.OK, full.mark())
+        assertEquals("Online" to Severity.OK, full.mark())
         val bare = devices.view("""{"uid":"sr:1","hostname":null,"name":"","ip":"192.0.2.10"}""")
         assertEquals("192.0.2.10", bare.title)
         assertNull("the address is the title already", bare.detail)
@@ -37,8 +36,8 @@ class ExploreRowTest {
             """{"title":"Disk full","status":"$status","snooze_until":${until?.let { "\"$it\"" }}}""",
         ).detail
         val later = "2026-06-12T13:00:00Z"
-        assertEquals("Snoozed until ${time(later)}", status("pending", later))
-        assertEquals("Snoozed until ${time(later)}", status("escalated", later))
+        assertEquals("Snoozed until ${FORMATS.time(Instant.parse(later))}", status("pending", later))
+        assertEquals("Snoozed until ${FORMATS.time(Instant.parse(later))}", status("escalated", later))
         assertEquals("Pending", status("pending", "2026-06-12T11:00:00Z"))
         assertEquals("Resolved", status("resolved", later))
         assertEquals("a word of a newer server", "muted", status("muted", null))
@@ -48,11 +47,14 @@ class ExploreRowTest {
     fun aLogHasOneSeverityHoweverItIsWritten() {
         fun mark(text: String?, number: Int?) =
             ExploreList.LOGS.view("""{"severity_text":${text?.let { "\"$it\"" }},"severity_number":$number}""").mark()
-        assertEquals("ERROR" to Severity.CRITICAL, mark("SEVERITY_NUMBER_ERROR2", null))
-        assertEquals("WARNING" to Severity.WARNING, mark("Warning", 9))
-        assertEquals("NOTICE" to null, mark("notice", 17))
-        assertEquals("INFO" to null, mark("", 12))
-        assertEquals("FATAL" to Severity.CRITICAL, mark(null, 24))
+        assertEquals("Error" to Severity.CRITICAL, mark("SEVERITY_NUMBER_ERROR2", null))
+        assertEquals("Warning" to Severity.WARNING, mark("Warning", 9))
+        assertEquals("Warning" to Severity.WARNING, mark("WARN", null))
+        assertEquals("Warning" to Severity.WARNING, mark(null, 13))
+        assertEquals("Error" to Severity.CRITICAL, mark("err", null))
+        assertEquals("Notice" to null, mark("notice", 17))
+        assertEquals("Info" to null, mark("", 12))
+        assertEquals("Fatal" to Severity.CRITICAL, mark(null, 24))
         assertEquals("Unknown" to Severity.UNKNOWN, mark(null, 0))
     }
 

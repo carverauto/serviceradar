@@ -85,6 +85,14 @@ enum StubServer {
     /// Ends every session, and forgets the faults, the favorites, the requests and what was done to alerts.
     static func reset() throws { try send("POST", "reset", Data("{}".utf8)) }
 
+    /// Another state of the installation, with a story that the server knows. The app shows it when it asks again.
+    static func tell(_ story: String) throws { try send("POST", "story", encoded(["name": story])) }
+
+    /// How often the app sent this action for an alert.
+    static func count(of action: String) throws -> Int {
+        try requests().count { $0.path.hasPrefix("/api/mobile/v1/alerts/") && $0.path.hasSuffix("/" + action) }
+    }
+
     /// Gives the installation StarRocks, and with it flows, until a reset.
     static func addStarRocks() throws { try send("POST", "starrocks", Data("{}".utf8)) }
 

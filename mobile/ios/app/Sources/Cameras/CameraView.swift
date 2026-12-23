@@ -8,6 +8,7 @@ import SwiftUI
 struct CameraView: View {
     let screen: CameraScreen
     let place: Place
+    @Environment(\.pageSide) private var side
 
     var body: some View {
         GeometryReader { space in
@@ -52,13 +53,14 @@ struct CameraView: View {
             RowItem(row: screen.row).accessibilityElement(children: .combine)
             PageRow(webPath: webPagePath("/cameras", screen.id), place: place)
         }
-        .padding(.horizontal, Spacing.medium)
+        .padding(.horizontal, side)
     }
 }
 
 /// Goes from the live picture to the recordings and back. Nothing when the user may see only one of them.
 private struct PartChoice: View {
     let screen: CameraScreen
+    @Environment(\.pageSide) private var side
 
     var body: some View {
         if screen.parts.count > 1, let part = screen.part {
@@ -66,7 +68,7 @@ private struct PartChoice: View {
                 ForEach(screen.parts, id: \.self) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented)
-            .padding(.horizontal, Spacing.medium)
+            .padding(.horizontal, side)
         }
     }
 }

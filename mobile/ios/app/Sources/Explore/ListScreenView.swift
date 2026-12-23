@@ -9,51 +9,87 @@ struct ListScreenView: View {
     @Bindable var screen: ListScreen
     let place: Place
 
+    /// Not when another screen leads back.
+    private var isFirst: Bool { place.screens.first(of: place.tab) == .list(screen) }
+
     var body: some View {
-        Group {
-            if screen.query == nil {
-                ListRows(screen: screen, place: place)
-            } else {
-                ListRows(screen: screen, place: place)
-                    .searchable(
-                        text: $screen.searchText, placement: .navigationBarDrawer(displayMode: .always),
-                        prompt: Text(screen.list.searchPrompt)
-                    )
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
+        ListRows(screen: screen, place: place, isFirst: isFirst)
+            .whileVisible { await screen.keepFresh() }
+            .modifier(ListTitle(title: title, isFirst: isFirst))
+            .toolbar {
+                TopButton {
+                    Button("Edit query", systemImage: "chevron.left.forwardslash.chevron.right") {
+                        place.screens.openEditor(screen.text, in: place.tab)
+                    }
+                }
             }
+    }
+
+    /// The tab Alerts has only the open ones.
+    private var title: String { screen.list == .alerts ? "All alerts" : screen.list.title }
+}
+
+private struct ListTitle: ViewModifier {
+    let title: String
+    let isFirst: Bool
+
+    func body(content: Content) -> some View {
+        if isFirst {
+            content.firstPage(title)
+        } else {
+            content.navigationTitle(title).navigationBarTitleDisplayMode(.inline)
         }
-        .whileVisible { await screen.keepFresh() }
-        .navigationTitle(screen.list.title)
     }
 }
 
-/// Apart from the search field, so that typing does not build the rows again.
 private struct ListRows: View {
     let screen: ListScreen
     let place: Place
+    let isFirst: Bool
+    @Environment(\.pageSide) private var side
     private var reading = Reading()
 
-    init(screen: ListScreen, place: Place) {
+    init(screen: ListScreen, place: Place, isFirst: Bool) {
         self.screen = screen
         self.place = place
+        self.isFirst = isFirst
     }
 
     var body: some View {
         let contents = screen.contents(installation: place.name, reading.context)
         RowsList(rows: screen.rows, contents: contents, edit: edit) { row in
-            OpenRow(row: row.row) { place.open(row, of: screen.list) }
+            if screen.list == .alerts { alert(Alert(row.source)) } else { open(row) }
         } header: {
             Section {
+                if isFirst { PageTitle(screen.list.title) }
+                if screen.query != nil { ListSearch(screen: screen) }
                 SearchNote(screen: screen)
-                QueryLine(text: screen.text, edit: edit)
                 if let query = screen.query { Filters(screen: screen, query: query) } else { customQuery }
             }
-            .listRowBackground(Palette.surface)
+            .pageRows()
+            .listRowSeparator(.hidden)
         }
     }
 
-    private var customQuery: some View {
+    private func open(_ row: ExploreRow) -> some View {
+        OpenRow(row: row.row) { place.open(row, of: screen.list) }
+    }
+
+    /// In the words of the tab Alerts.
+    private func alert(_ alert: ServiceRadarExplore.Alert) -> some View {
+        let context = reading.context
+        let isOver = alert.status == .resolved
+        return AlertLine(
+            alert: alert,
+            detail: isOver ? alert.endText : alert.stateText(me: place.screens.board.state.access.email, context),
+            context: context, place: place, age: isOver ? alert.resolvedAt.map(context.point) : nil
+        )
+        .listRowInsets(EdgeInsets())
+        .listRowSeparator(.hidden)
+    }
+
+    @ViewBuilder private var customQuery: some View {
+        QueryLine(text: screen.text, edit: edit)
         FlowLayout(spacing: Spacing.medium, lineSpacing: Spacing.small) {
             Text("Custom query").font(TypeScale.label)
             Button("Reset filters") { screen.resetFilters() }
@@ -64,6 +100,13 @@ private struct ListRows: View {
     }
 
     private func edit() { place.screens.openEditor(screen.text, in: place.tab) }
+}
+
+/// Apart from the rows, so that typing does not build them again.
+private struct ListSearch: View {
+    @Bindable var screen: ListScreen
+
+    var body: some View { SearchField(prompt: screen.list.searchPrompt, text: $screen.searchText) }
 }
 
 private struct SearchNote: View {
@@ -130,7 +173,8 @@ private struct Filters: View {
             }
             if let time = query.time { TimeMenu(time: time) { screen.setTime($0) } }
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(.chip)
         .font(TypeScale.label)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

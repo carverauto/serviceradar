@@ -19,6 +19,7 @@ swift_library(
         "//ios/core:ServiceRadarCore",
         "//ios/dashboards:ServiceRadarDashboards",
         "//ios/explore:ServiceRadarExplore",
+        "//ios/ui:ServiceRadarDrawing",
     ],
 )
 
@@ -34,6 +35,7 @@ swift_test(
         "//ios/core:ServiceRadarCore",
         "//ios/dashboards:ServiceRadarDashboards",
         "//ios/explore:ServiceRadarExplore",
+        "//ios/ui:ServiceRadarDrawing",
         "@swift_property_based//:PropertyBased",
     ],
 )

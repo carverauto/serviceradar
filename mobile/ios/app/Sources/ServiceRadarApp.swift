@@ -1,4 +1,5 @@
 import ServiceRadarAppModel
+import ServiceRadarDesign
 import SwiftUI
 import UIKit
 
@@ -16,6 +17,14 @@ import UIKit
         _model = State(initialValue: model)
         _cover = State(initialValue: LockCover(model: model))
         _network = State(initialValue: NetworkWatch(model: model))
+        // The system draws these.
+        let line = NSMutableParagraphStyle()
+        // In line with the page below.
+        line.firstLineHeadIndent = 4
+        UINavigationBar.appearance().largeTitleTextAttributes = [
+            .font: NarrowStyle.pageTitle.titleFont, .foregroundColor: UIColor(Palette.ink), .paragraphStyle: line,
+        ]
+        UISegmentedControl.appearance().selectedSegmentTintColor = UIColor(Palette.segment)
     }
 
     var body: some Scene {

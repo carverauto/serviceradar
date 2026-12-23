@@ -1,11 +1,13 @@
 import ServiceRadarAppModel
 import UIKit
 
-/// Lets the app run in the background until the installations know that the user no longer watches.
-@MainActor func closeLiveCameras(of model: AppModel) {
+/// Lets the app run in the background until the installations know that the user no longer watches, and which alerts
+/// the user acknowledged last.
+@MainActor func finishRequests(of model: AppModel) {
     let time = BackgroundTime()
-    time.id = UIApplication.shared.beginBackgroundTask(withName: "close-live-cameras") { time.end() }
+    time.id = UIApplication.shared.beginBackgroundTask(withName: "finish-requests") { time.end() }
     Task {
+        await model.acknowledgementsSent()
         await model.liveCamerasClosed()
         time.end()
     }

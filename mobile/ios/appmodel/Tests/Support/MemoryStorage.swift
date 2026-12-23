@@ -93,8 +93,9 @@ final class MemoryStorage: InstallationStorage, LockStorage {
     }
 
     /// The user does something else for some seconds.
-    func leave(_ app: AppModel, for seconds: Int) {
+    func leave(_ app: AppModel, for seconds: Int, whileAway: () -> Void = {}) {
         app.leftScreen()
+        whileAway()
         time.millis += Int64(seconds) * 1_000
         app.lock.returned()
         app.refresh()

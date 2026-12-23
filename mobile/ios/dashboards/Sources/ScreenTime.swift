@@ -11,5 +11,22 @@ public struct ScreenTime: Sendable {
         self.sleep = sleep
     }
 
+    /// Waits for the work, but not longer than this. The work goes on then, and also when the calling task is cancelled.
+    @MainActor public func wait(atMost limit: Duration, for work: @escaping @MainActor () async -> Void) async {
+        await Task {
+            let (done, end) = AsyncStream<Void>.makeStream()
+            let limit = Task {
+                try? await sleep(limit)
+                end.finish()
+            }
+            Task {
+                await work()
+                end.finish()
+            }
+            for await _ in done {}
+            limit.cancel()
+        }.value
+    }
+
     public static let system = ScreenTime(now: { .now }, sleep: { try await Task.sleep(for: $0) })
 }

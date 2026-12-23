@@ -68,6 +68,9 @@ private fun SrqlRow.flag(name: String): Boolean? = when (val cell = this[name]) 
 internal fun SrqlRow.nested(name: String): SrqlRow =
     ((this[name] as? Cell.Nested)?.value as? JsonObject)?.let(::srqlRow).orEmpty()
 
+/** The fields of a row that the server sends as the one column "payload", such as the counts of a summary. */
+internal fun SrqlRow.unpacked(): SrqlRow = nested("payload").ifEmpty { this }
+
 internal fun SrqlRow.instant(name: String): Instant? = text(name)?.let(::parsedInstant)
 
 private fun parsedInstant(text: String): Instant? = try {

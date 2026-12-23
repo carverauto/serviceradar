@@ -2,6 +2,7 @@ package com.serviceradar.mobile.ui
 
 import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -15,6 +16,7 @@ import com.serviceradar.mobile.appmodel.AppModel
 import com.serviceradar.mobile.appmodel.AppState
 import com.serviceradar.mobile.appmodel.Feature
 import com.serviceradar.mobile.appmodel.displayName
+import com.serviceradar.mobile.design.Spacing
 
 /** Shows the screen that [model] is on, or the list of installations over it. */
 @Composable
@@ -41,9 +43,11 @@ fun AppScreen(model: AppModel) {
 
     val listed = saved.takeIf { over == Feature.MANAGE_INSTALLATIONS }
     // The screen below stays, so that the user comes back to the same tab.
-    Box {
-        CurrentScreen(model, isFirst = saved == null, isCovered = listed != null, ::open)
-        listed?.let { InstallationsScreen(it, model, onClose = { over = null }) }
+    CompositionLocalProvider(LocalPageSide provides if (isWide()) Spacing.wideSide else Spacing.side) {
+        Box {
+            CurrentScreen(model, isFirst = saved == null, isCovered = listed != null, ::open)
+            listed?.let { InstallationsScreen(it, model, onClose = { over = null }) }
+        }
     }
 }
 

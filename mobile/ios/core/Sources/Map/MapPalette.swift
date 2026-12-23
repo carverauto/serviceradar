@@ -20,12 +20,13 @@ public struct MapPalette: Equatable, Sendable {
     public let ink: String
     public let muted: String
     public let surface: String
-    public let subtle: String
-    public let outline: String
+    public let land: String
+    public let border: String
+    public let sea: String
 
     public init(
         isDark: Bool, ok: String, warning: String, critical: String, unknown: String, brand: String, onBrand: String,
-        ink: String, muted: String, surface: String, subtle: String, outline: String
+        ink: String, muted: String, surface: String, land: String, border: String, sea: String
     ) {
         self.isDark = isDark
         self.ok = ok
@@ -37,8 +38,9 @@ public struct MapPalette: Equatable, Sendable {
         self.ink = ink
         self.muted = muted
         self.surface = surface
-        self.subtle = subtle
-        self.outline = outline
+        self.land = land
+        self.border = border
+        self.sea = sea
     }
 
     public subscript(name: MapColorName) -> String {
@@ -59,14 +61,14 @@ public struct MapPalette: Equatable, Sendable {
     }
 
     public static let light = MapPalette(
-        isDark: false, ok: "#0a7043", warning: "#8a5300", critical: "#c23b42", unknown: "#5d6977", brand: "#076b3e",
-        onBrand: "#f8fffb", ink: "#0b1720", muted: "#5d6977", surface: "#fcfdfd", subtle: "#eff4f1",
-        outline: "#74877e")
+        isDark: false, ok: "#08683f", warning: "#7e4e00", critical: "#b4232f", unknown: "#4a5d62", brand: "#08683f",
+        onBrand: "#ffffff", ink: "#0c1d22", muted: "#4a5d62", surface: "#fcfdfd", land: "#f7faf9",
+        border: "#c2cfd0", sea: "#d5e2e4")
 
     public static let dark = MapPalette(
-        isDark: true, ok: "#74dfa6", warning: "#f1ca78", critical: "#f2666b", unknown: "#aab8b2", brand: "#3ecf87",
-        onBrand: "#062b1a", ink: "#edf5f1", muted: "#aab8b2", surface: "#10191d", subtle: "#17252a",
-        outline: "#6d8077")
+        isDark: true, ok: "#5ad69b", warning: "#f2c266", critical: "#ff8f8c", unknown: "#a6b9ba", brand: "#5ad69b",
+        onBrand: "#06291a", ink: "#eaf2f0", muted: "#a6b9ba", surface: "#17272d", land: "#22383f",
+        border: "#3a5660", sea: "#0e1d23")
 }
 
 /// The WCAG 2 contrast ratio.

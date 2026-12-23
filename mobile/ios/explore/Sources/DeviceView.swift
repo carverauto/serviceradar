@@ -7,7 +7,11 @@ public struct DeviceView: Equatable, Sendable {
     public let title: String
     /// What the user must know first, such as that the device was deleted.
     public let note: String?
-    public let state: RowView
+    public let severity: Severity?
+    /// "Offline for 17 min"
+    public let sentence: String
+    /// "Switch at SITE01"
+    public let place: String?
     public let fields: [RowView.Field]
     public let webPath: String?
 
@@ -18,9 +22,12 @@ public struct DeviceView: Equatable, Sendable {
             ? "This device was deleted."
             : row.bool("is_active") == false ? "This device is out of service." : nil
         let mark = Mark.availability(row.text("availability_state"))
-        state = RowView(
-            title: context.time("availability_changed_at", of: row).map { "Since \($0)" } ?? "Now", value: mark.word,
-            status: mark.severity)
+        severity = mark.severity
+        let since = row.time("availability_changed_at")
+        sentence = mark.word + (since.map { " for \(lengthText(from: $0, to: context.now))" } ?? "")
+        let about = [row.text("device_type"), row.object("tags").text("site").map { "at \($0)" }]
+            .compactMap(\.self).joined(separator: " ")
+        place = about.isEmpty ? nil : capitalized(about)
         webPath = webPagePath("/devices", uid)
 
         var list = FieldList(row, context)
@@ -94,6 +101,19 @@ extension RowPages {
 /// it exactly.
 public let availableCameraStates = ["available", "online", "active", "healthy"]
 
+/// "2 of 14 cameras are offline", for a user who sees nothing else. Nil without a camera. `rows` are those of
+/// `RowPages.cameras`.
+func camerasTitle(_ rows: [ExploreRow], hasMore: Bool) -> String? {
+    if rows.isEmpty { return nil }
+    let marks = rows.map { Mark.camera($0.source.camera.text("availability_status")) }
+    let missing = marks.filter { $0.severity != .ok }
+    let state = missing.isEmpty ? "online" : missing.allSatisfy { $0 == .camera("offline") } ? "offline" : "not online"
+    if rows.count == 1, !hasMore { return "The camera is \(state)" }
+    let all = "\(hasMore ? "the first " : "")\(rows.count) cameras"
+    if missing.isEmpty { return hasMore ? "\(capitalized(all)) are online" : "All \(all) are online" }
+    return "\(missing.count) of \(all) \(isOrAre(missing.count)) \(state)"
+}
+
 public func cameraVendor(_ row: SRQLRow) -> String? { row.camera.text("vendor") }
 
 /// Where the browser shows a camera of `RowPages.cameras`.
@@ -122,8 +142,8 @@ extension Mark {
 
     fileprivate static func camera(_ state: String?) -> Self {
         switch state {
-        case let state? where availableCameraStates.contains(state): Self(.ok, "Available")
-        case "unavailable": Self(.critical, "Unavailable")
+        case let state? where availableCameraStates.contains(state): Self(.ok, "Online")
+        case "unavailable", "offline": Self(.critical, "Offline")
         case "degraded": Self(.warning, "Degraded")
         case "missing": Self(.warning, "Missing")
         case let word?: Self(.unknown, word)

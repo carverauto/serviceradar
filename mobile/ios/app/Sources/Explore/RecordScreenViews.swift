@@ -21,15 +21,31 @@ struct RecordScreenView: View {
             Group {
                 Section {
                     RowItem(row: view.summary).accessibilityElement(children: .combine)
-                    FieldRows(fields: view.fields)
+                        .listRowSeparator(.hidden, edges: .top)
+                    // A short message is all in the line above.
+                    FieldRows(fields: view.fields.filter { $0.value != view.summary.title })
                 }
                 Section { RecordLinks(view: view, place: place) }
             }
-            .listRowBackground(Palette.surface)
+            .pageRows()
         }
         .screenBackground()
-        .navigationTitle(view.title)
+        .navigationTitle(screen.list.recordTitle)
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+extension ExploreList {
+    fileprivate var recordTitle: String {
+        switch self {
+        case .devices: "Device"
+        case .logs: "Log line"
+        case .events: "Event"
+        case .traces: "Trace"
+        case .metrics: "Metric"
+        case .flows: "Flow"
+        case .alerts: "Alert"
+        }
     }
 }
 
@@ -54,7 +70,7 @@ struct TraceScreenView: View {
     @ViewBuilder private func content(_ view: TraceView?) -> some View {
         if screen.trace.state == .empty {
             MessageView(
-                symbol: "point.3.connected.trianglepath.dotted", title: "Trace",
+                title: "Trace",
                 message: "This trace is not stored any more."
             ) {}
         } else {
@@ -78,7 +94,7 @@ struct TraceScreenView: View {
                         PageRow(webPath: screen.webPath, place: place)
                     }
                 }
-                .listRowBackground(Palette.surface)
+                .pageRows()
             }
             .screenBackground()
             .refreshable { await screen.trace.refresh() }

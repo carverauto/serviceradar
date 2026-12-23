@@ -36,6 +36,7 @@ import com.serviceradar.mobile.explore.SavedQueries
 import com.serviceradar.mobile.explore.SavedQuery
 import com.serviceradar.mobile.ui.CenteredProgress
 import com.serviceradar.mobile.ui.ConfirmDialog
+import com.serviceradar.mobile.ui.LocalPageSide
 import com.serviceradar.mobile.ui.LocalPalette
 import com.serviceradar.mobile.ui.MessageDialog
 import com.serviceradar.mobile.ui.TabText
@@ -97,7 +98,7 @@ private fun QueryRow(query: SavedQuery, onOpen: () -> Unit, onRename: () -> Unit
         Modifier
             .clickable(onClick = onOpen)
             .fillMaxWidth()
-            .padding(horizontal = Spacing.medium, vertical = Spacing.small),
+            .padding(horizontal = LocalPageSide.current, vertical = Spacing.small),
     ) {
         Text(query.name)
         Text(

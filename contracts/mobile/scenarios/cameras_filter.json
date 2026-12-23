@@ -30,7 +30,7 @@
     {
       "do": "choose",
       "group": "Availability",
-      "choice": "Available"
+      "choice": "Online"
     },
     {
       "expect": {

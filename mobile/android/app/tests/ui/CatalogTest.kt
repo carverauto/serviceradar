@@ -7,7 +7,7 @@ class CatalogTest {
     fun browsesTheFoldersAndBack() {
         val phone = Phone().reset()
         phone.signInFromStart()
-        phone.openTab("Dashboards")
+        phone.openDashboards()
         // From the second page.
         phone.scrollTo("WAN links")
         phone.swipe(from = 0.3, to = 0.8)
@@ -30,8 +30,8 @@ class CatalogTest {
     fun findsAndOpensADashboard() {
         val phone = Phone().reset()
         phone.signInFromStart()
-        phone.openTab("Dashboards")
-        phone.tap("Search")
+        phone.openTab("Explore")
+        phone.tap("Search dashboards")
         phone.write("nothing like this")
         phone.see("Nothing was found for \"nothing like this\".")
         phone.write("closet")
@@ -44,15 +44,15 @@ class CatalogTest {
     fun keepsAFavorite() {
         val phone = Phone().reset()
         phone.signInFromStart()
-        phone.openTab("Dashboards")
+        phone.openDashboards()
         phone.tap("Favorite Network map")
         phone.see("Remove favorite Network map")
 
-        // Signing in again asks the server.
+        // Signing in again asks the server. A favorite stands on the first page.
+        phone.openTab("Home")
         phone.openAccountMenu("Sign out")
         phone.signIn()
-        phone.see("SITE01 overview")
-        phone.openTab("Dashboards")
+        phone.openTab("Explore")
         phone.see("Remove favorite Network map")
     }
 
@@ -60,7 +60,7 @@ class CatalogTest {
     fun opensAPackageDashboardInTheBrowser() {
         val phone = Phone().reset()
         phone.signInFromStart()
-        phone.openTab("Dashboards")
+        phone.openDashboards()
         phone.tap("Network map")
         phone.see("/dashboard/network-map")
     }

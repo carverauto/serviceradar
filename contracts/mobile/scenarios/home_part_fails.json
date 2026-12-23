@@ -1,0 +1,186 @@
+{
+  "about": "A question that the server does not answer leaves out only its own part. What is known about the critical alert stays, and nothing is said that is not known.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by availability\"": {"status": 500, "json": {"error": "internal_server_error"}},
+        "POST /api/query in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-800000000001", "title": "core-sw-01 is offline", "severity": "critical", "status": "pending", "device_uid": "sr:00000000-0000-4000-8000-900000000001", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:43:00Z", "escalated_at": null, "notification_count": 0, "last_notification_at": null, "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000002", "title": "wan-2 at Oslo is at 91%", "severity": "warning", "status": "pending", "device_uid": null, "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:55:00Z", "escalated_at": null, "notification_count": 0, "last_notification_at": null, "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null}
+            ],
+            "schema": {
+              "columns": ["id", "title", "severity", "status", "device_uid", "metric_name", "metric_value", "threshold_value", "comparison", "triggered_at", "escalated_at", "notification_count", "last_notification_at", "acknowledged_at", "acknowledged_by", "resolved_at", "resolved_by", "snooze_until"]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:alerts time:last_24h sort:triggered_at:desc,id:desc limit:50": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-800000000001", "title": "core-sw-01 is offline", "severity": "critical", "status": "pending", "device_uid": "sr:00000000-0000-4000-8000-900000000001", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:43:00Z", "escalated_at": null, "notification_count": 0, "last_notification_at": null, "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null}
+            ],
+            "schema": {
+              "columns": ["id", "title", "severity", "status", "device_uid", "metric_name", "metric_value", "threshold_value", "comparison", "triggered_at", "escalated_at", "notification_count", "last_notification_at", "acknowledged_at", "acknowledged_by", "resolved_at", "resolved_by", "snooze_until"]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices sort:is_available:asc,availability:asc,hostname:asc": {"json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}},
+        "POST /api/query in:devices availability:unavailable stats:\"count() as devices by tags.site\" limit:100": {"json": {"results": [{"tags.site": "Porto", "devices": 2}], "schema": {"columns": ["payload"]}, "pagination": {"next_cursor": null}}},
+        "POST /api/query in:devices uid:(\"sr:00000000-0000-4000-8000-900000000001\") limit:10": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000001", "hostname": "core-sw-01.example.com", "name": "core-sw-01", "ip": "192.0.2.1", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "tags": {"site": "Porto"}}
+            ],
+            "schema": {"columns": ["uid", "hostname", "name", "ip", "type", "availability_state", "availability_changed_at", "last_seen_time", "tags"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices availability:unavailable tags.site:(\"Porto\") sort:last_seen:desc limit:24": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000001", "hostname": "core-sw-01.example.com", "name": "core-sw-01", "ip": "192.0.2.1", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000002", "hostname": "ups-02.example.com", "name": "ups-02", "ip": "192.0.2.2", "type": "UPS", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "tags": {"site": "Porto"}}
+            ],
+            "schema": {"columns": ["uid", "hostname", "name", "ip", "type", "availability_state", "availability_changed_at", "last_seen_time", "tags"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices tags.site:(\"Porto\") stats:\"count() as devices by tags.site\" limit:5": {"json": {"results": [{"tags.site": "Porto", "devices": 31}], "schema": {"columns": ["payload"]}, "pagination": {"next_cursor": null}}}
+      }
+    },
+    {"do": "see_home"},
+    {
+      "expect": {
+        "field": {
+          "state": "critical",
+          "title": "2 devices are offline at Porto",
+          "detail": "Since 11:43, for 17 min. Not acknowledged.",
+          "buttons": ["Acknowledge", "Open"]
+        },
+        "badge": "2",
+        "failure": [{"name": "core-sw-01", "count": 1, "starts": ["11:43"], "first": true}, {"name": "ups-02", "count": 1, "starts": ["11:43"], "first": true}],
+        "last_hours": [{"time": "11:43", "title": "core-sw-01 is offline", "detail": "Not acknowledged, for 17 min"}]
+      }
+    },
+    {"do": "open_tab", "tab": "devices"},
+    {"expect": {"red_bar": "core-sw-01 is offline"}},
+    {"do": "open_tab", "tab": "home"},
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by availability\"": {
+          "json": {
+            "results": [{"availability": "available", "devices": 200}, {"availability": "unavailable", "devices": 2}],
+            "schema": {"columns": ["payload"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:alerts time:last_24h sort:triggered_at:desc,id:desc limit:50": {"status": 500, "json": {"error": "internal_server_error"}}
+      }
+    },
+    {"do": "pull"},
+    {
+      "expect": {
+        "field": {
+          "state": "critical",
+          "title": "2 devices are offline at Porto",
+          "detail": "Since 11:43, for 17 min. Not acknowledged.",
+          "buttons": ["Acknowledge", "Open"]
+        },
+        "badge": "2",
+        "last_hours": null
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:alerts time:last_24h sort:triggered_at:desc,id:desc limit:50": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-800000000001", "title": "core-sw-01 is offline", "severity": "critical", "status": "pending", "device_uid": "sr:00000000-0000-4000-8000-900000000001", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:43:00Z", "escalated_at": null, "notification_count": 0, "last_notification_at": null, "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null}
+            ],
+            "schema": {
+              "columns": ["id", "title", "severity", "status", "device_uid", "metric_name", "metric_value", "threshold_value", "comparison", "triggered_at", "escalated_at", "notification_count", "last_notification_at", "acknowledged_at", "acknowledged_by", "resolved_at", "resolved_by", "snooze_until"]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices availability:unavailable stats:\"count() as devices by tags.site\" limit:100": {"status": 500, "json": {"error": "internal_server_error"}},
+        "POST /api/query in:devices availability:unavailable sort:last_seen:desc limit:24": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000001", "hostname": "core-sw-01.example.com", "name": "core-sw-01", "ip": "192.0.2.1", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000002", "hostname": "ups-02.example.com", "name": "ups-02", "ip": "192.0.2.2", "type": "UPS", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "tags": {"site": "Porto"}}
+            ],
+            "schema": {"columns": ["uid", "hostname", "name", "ip", "type", "availability_state", "availability_changed_at", "last_seen_time", "tags"]},
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "pull"},
+    {
+      "expect": {
+        "field": {
+          "state": "critical",
+          "title": "2 devices are offline",
+          "detail": "core-sw-01 and ups-02 stopped first, at 11:43. Not acknowledged.",
+          "buttons": ["Acknowledge", "Open"]
+        },
+        "badge": "2",
+        "others": []
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by availability\"": {"status": 500, "json": {"error": "internal_server_error"}},
+        "POST /api/query in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-800000000002", "title": "wan-2 at Oslo is at 91%", "severity": "warning", "status": "pending", "device_uid": null, "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:55:00Z", "escalated_at": null, "notification_count": 0, "last_notification_at": null, "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null}
+            ],
+            "schema": {
+              "columns": ["id", "title", "severity", "status", "device_uid", "metric_name", "metric_value", "threshold_value", "comparison", "triggered_at", "escalated_at", "notification_count", "last_notification_at", "acknowledged_at", "acknowledged_by", "resolved_at", "resolved_by", "snooze_until"]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices availability:unavailable stats:\"count() as devices by tags.site\" limit:100": {"json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}}
+      }
+    },
+    {"do": "pull"},
+    {
+      "expect": {
+        "field": {"state": "unknown", "title": "The devices could not be counted", "detail": "1 warning is open.", "buttons": ["Open alerts"]},
+        "badge": "1",
+        "failure": []
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100": {"json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}}
+      }
+    },
+    {"do": "pull"},
+    {
+      "expect": {"field": {"state": "unknown", "title": "The devices could not be counted", "detail": "No open alerts.", "buttons": []}, "badge": null}
+    },
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by availability\"": {
+          "json": {"results": [{"availability": "available", "devices": 214}], "schema": {"columns": ["payload"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100": {"status": 500, "json": {"error": "internal_server_error"}}
+      }
+    },
+    {"do": "pull"},
+    {
+      "expect": {
+        "field": {"state": "old", "title": "No answer since 12:00", "detail": "The devices could not be counted.", "buttons": ["Try again"]},
+        "badge": null
+      }
+    }
+  ]
+}

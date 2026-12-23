@@ -1,22 +1,26 @@
 """Writes the tokens as SwiftUI constants."""
 
-from source_text import HEADER, block, camel
+from source_text import HEADER, block, camel, rgba
+from tokens import COLOR_GROUPS
 
 COLOR_SUPPORT = """\
 extension Color {
     fileprivate init(light: UInt32, dark: UInt32) {
-        self.init(uiColor: UIColor { UIColor(rgb: $0.userInterfaceStyle == .dark ? dark : light) })
+        self.init(uiColor: UIColor { UIColor(rgba: $0.userInterfaceStyle == .dark ? dark : light) })
     }
 }
 
 extension UIColor {
-    fileprivate convenience init(rgb: UInt32) {
+    fileprivate convenience init(rgba: UInt32) {
         self.init(
-            red: CGFloat(rgb >> 16 & 0xFF) / 255, green: CGFloat(rgb >> 8 & 0xFF) / 255,
-            blue: CGFloat(rgb & 0xFF) / 255, alpha: 1)
+            red: CGFloat(rgba >> 24) / 255, green: CGFloat(rgba >> 16 & 0xFF) / 255,
+            blue: CGFloat(rgba >> 8 & 0xFF) / 255, alpha: CGFloat(rgba & 0xFF) / 255)
     }
 }
 """
+
+# SF Pro has a width between condensed and usual, about 83 percent, which a text style can take.
+NARROW_WIDTH = ".width(Font.Width(-0.1))"
 
 
 def write(tokens: dict) -> str:
@@ -26,6 +30,7 @@ def write(tokens: dict) -> str:
             "import SwiftUI\nimport UIKit",
             _palette(tokens),
             "/// System text styles, so text follows the size the user chose.\n" + _type_scale(tokens["type"]),
+            _narrow(tokens["narrow"]),
             _sizes("Spacing", tokens["spacing"]),
             _sizes("Radius", tokens["radius"]),
             "/// Show the word or the symbol with the colour, never the colour alone.\n" + _status(tokens["status"]),
@@ -35,20 +40,42 @@ def write(tokens: dict) -> str:
 
 
 def _color(color: dict) -> str:
-    return "Color(light: 0x{}, dark: 0x{})".format(color["light"][1:].upper(), color["dark"][1:].upper())
+    return f"Color(light: 0x{rgba(color['light'])}, dark: 0x{rgba(color['dark'])})"
+
+
+def _constants(colors: dict) -> list[str]:
+    return [f"public static let {camel(name)} = {_color(color)}" for name, color in colors.items()]
 
 
 def _palette(tokens: dict) -> str:
-    colors = [f"public static let {camel(name)} = {_color(color)}" for name, color in tokens["colors"].items()]
     chart = block("public static let chart: [Color] = [", [f"{_color(color)}," for color in tokens["chart"]], "]")
-    return block("public enum Palette {", [*colors, "", "/// Colours for chart series, in order.", chart])
+    groups = [
+        row
+        for group in COLOR_GROUPS
+        for row in ("", block(f"public enum {group.capitalize()} {{", _constants(tokens[group])))
+    ]
+    rows = [*_constants(tokens["colors"]), "", "/// Colours for chart series, in order.", chart, *groups]
+    return block("public enum Palette {", rows)
 
 
 def _type_scale(styles: dict) -> str:
+    def font(style):
+        width = NARROW_WIDTH if style["width"] < 100 else ""
+        return f"Font.system(.{style['ios_style']}, weight: .{style['weight']}){width}"
+
     return block(
         "public enum TypeScale {",
+        [f"public static let {camel(name)} = {font(style)}" for name, style in styles.items()],
+    )
+
+
+def _narrow(styles: dict) -> str:
+    return block(
+        "extension NarrowStyle {",
         [
-            f"public static let {camel(name)} = Font.system(.{style['ios_style']}, weight: .{style['weight']})"
+            f"public static let {camel(name)} = NarrowStyle("
+            f"size: {style['size']}, line: {style['line']}, width: {style['width']}, "
+            f"relativeTo: .{style['ios_style']})"
             for name, style in styles.items()
         ],
     )
@@ -75,8 +102,12 @@ def _status(statuses: dict) -> str:
             "/// An SF Symbol name.",
             property_of("symbol: String", lambda status: f'"{status["sf_symbol"]}"'),
             "",
+            "/// For text and symbols.",
             property_of("foreground: Color", lambda status: _color(status["foreground"])),
             "",
             property_of("background: Color", lambda status: _color(status["background"])),
+            "",
+            "/// For bars, edges and other marks without text. White stands out on the red one.",
+            property_of("fill: Color", lambda status: _color(status["fill"])),
         ],
     )

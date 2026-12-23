@@ -3,7 +3,7 @@ import ServiceRadarDashboards
 import ServiceRadarDesign
 import SwiftUI
 
-/// A camera in the list: its still, its name and its state. As high as the others next to it.
+/// A camera in the list: its still up to the edge of the screen, and below it its name and its state.
 struct CameraTile: View {
     let row: RowView
     let still: CameraStill?
@@ -12,16 +12,16 @@ struct CameraTile: View {
     /// It is open next to the list.
     let isOpen: Bool
     let open: () -> Void
+    @Environment(\.pageSide) private var side
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: Radius.surface)
         Button {
             open()
         } label: {
             VStack(alignment: .leading, spacing: 0) {
                 PicturePlace { StillPicture(still: still, isFilling: true) }
-                VStack(alignment: .leading, spacing: Spacing.xsmall) {
-                    Text(row.title).font(TypeScale.label).foregroundStyle(Palette.ink)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(row.title).font(TypeScale.heading).foregroundStyle(Palette.ink)
                     if let status = row.status { StatusMark(severity: status, word: row.value) }
                     if let detail = row.detail {
                         Text(detail).font(TypeScale.caption).foregroundStyle(Palette.muted)
@@ -29,15 +29,15 @@ struct CameraTile: View {
                     if let caption { StillCaption(text: caption) }
                 }
                 .multilineTextAlignment(.leading)
-                .padding(Spacing.small)
+                .padding(.horizontal, side)
+                .padding(.vertical, Spacing.small)
             }
             // The grid offers the height of the line. The texts would be cut to fit into a part of it.
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            .background(isOpen ? Palette.selected : Palette.surface)
-            .clipShape(shape)
-            .overlay { shape.strokeBorder(isOpen ? Palette.brand : Palette.line) }
-            .contentShape(shape)
+            .background(isOpen ? Palette.selected : .clear)
+            .overlay(alignment: .top) { if isOpen { Palette.brand.frame(height: 3) } }
+            .contentShape(.rect)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(verbatim: spoken))

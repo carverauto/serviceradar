@@ -8,6 +8,7 @@ kt_jvm_library(
     deps = [
         "//android/core",
         "//android/dashboards",
+        "//android/ui:drawing",
         "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
         "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json_jvm",
     ],

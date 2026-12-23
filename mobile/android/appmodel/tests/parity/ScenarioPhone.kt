@@ -17,6 +17,7 @@ import com.serviceradar.mobile.dashboards.PagedList
 import com.serviceradar.mobile.dashboards.PanelData
 import com.serviceradar.mobile.dashboards.PanelState
 import java.time.Duration
+import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -34,14 +35,15 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-/** The app on a phone, used and read in the words of the scenarios. */
+/** The app on a phone, used and read in the words of the scenarios. Its clock begins at [start]. */
 @OptIn(ExperimentalCoroutinesApi::class)
-class ScenarioPhone(private val test: TestScope) {
+class ScenarioPhone(private val test: TestScope, start: Instant) {
     val server = ScenarioServer()
-    private val media = FakeMedia(test.backgroundScope, VirtualClock(test.testScheduler))
-    private val phone = Phone(test, server, media)
+    private val clock = VirtualClock(test.testScheduler, start)
+    private val media = FakeMedia(test.backgroundScope, clock)
+    private val phone = Phone(test, server, media, clock)
     private val screens = CoroutineScope(test.coroutineContext + SupervisorJob())
-    private val explorer = ScenarioScreens(test, media) { phone.state }
+    private val explorer = ScenarioScreens(test, media, clock) { phone.state }
     private var codes = 0
 
     /** The picture of a camera stays over other apps, so that its screen is still seen. */
@@ -94,7 +96,7 @@ class ScenarioPhone(private val test: TestScope) {
             "answer" -> server.answer(parameter("request"))
 
             "wait", "play_for" -> {
-                check(explorer.hasClock) { "the time passes only on the screens of cameras" }
+                check(explorer.hasClock) { "the time passes only on a screen that goes on by itself" }
                 val seconds = parameters.getValue("seconds").jsonPrimitive.double
                 test.testScheduler.advanceTimeBy((seconds * MILLIS).toLong())
             }
@@ -123,11 +125,11 @@ class ScenarioPhone(private val test: TestScope) {
 
             else -> check(explorer.perform(action, parameters)) { "unknown action $action" }
         }
-        explorer.seeCameras()
+        explorer.see()
         settle()
     }
 
-    /** The screens of cameras wait for time and for the picture, so that they are never done. */
+    /** The screens of cameras and the state of the installation wait for time, so that they are never done. */
     private fun settle() {
         if (explorer.hasClock) test.testScheduler.runCurrent() else phone.settle()
     }
@@ -137,6 +139,7 @@ class ScenarioPhone(private val test: TestScope) {
         if (!isPictureInPicture) explorer.cover()
         phone.app.leftScreen()
         settle()
+        if (explorer.hasState) test.testScheduler.advanceTimeBy(seconds * MILLIS.toLong())
         phone.comeBackAfter(seconds)
     }
 

@@ -1,0 +1,39 @@
+{
+  "about": "While devices are offline, Resolve asks first and says what it does not change.",
+  "after": "alert_page_open.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-800000000002/resolve": {
+          "json": {
+            "applied": true,
+            "alert": {"id": "00000000-0000-4000-8000-800000000002", "title": "core-sw-01 is offline", "description": "core-sw-01 is offline since the last check", "severity": "critical", "status": "resolved", "source_type": "device", "device_uid": "sr:00000000-0000-4000-8000-900000000002", "agent_uid": "agent-site01", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:43:00Z", "escalated_at": "2026-06-12T11:49:00Z", "escalation_reason": "Not acknowledged for 6 minutes", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": "2026-06-12T12:00:00Z", "resolved_by": "operator@example.com", "resolution_note": null, "snooze_until": null}
+          }
+        }
+      }
+    },
+    {"do": "alert_action", "action": "resolve"},
+    {
+      "expect": {
+        "confirm": {"title": "Resolve while core-sw-01 is offline?", "message": "12 devices at Porto still do not answer. Resolving closes the alert for everybody. It does not change the devices.", "buttons": ["Resolve anyway", "Keep it open"]},
+        "sent": []
+      }
+    },
+    {"do": "press", "button": "Keep it open"},
+    {"expect": {"confirm": null, "actions": ["Acknowledge", "Snooze", "Resolve"], "sent": []}},
+    {"do": "alert_action", "action": "resolve"},
+    {"do": "press", "button": "Resolve anyway"},
+    {
+      "expect": {
+        "confirm": null,
+        "detail": "Critical, at Porto, open for 17 min. You resolved it at 12:00.",
+        "actions": [],
+        "message": "Resolved.",
+        "badge": "1",
+        "sent": [
+          {"request": "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-800000000002/resolve", "json": {}}
+        ]
+      }
+    }
+  ]
+}

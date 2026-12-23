@@ -243,7 +243,8 @@ public final class AppLock {
     }
 }
 
-/// Sends nothing while the app is locked or off the screen. Only live cameras do not wait for it. An answer that
+/// Sends nothing while the app is locked or off the screen. Only live cameras and an acknowledgement
+/// that the user has made before do not wait for it. An answer that
 /// is on its way still arrives, because it may hold new tokens.
 struct LockedTransport: HTTPTransport {
     let lock: AppLock

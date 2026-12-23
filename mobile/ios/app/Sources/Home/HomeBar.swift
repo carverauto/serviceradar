@@ -1,0 +1,95 @@
+import ServiceRadarAppModel
+import ServiceRadarCore
+import ServiceRadarDesign
+import ServiceRadarUI
+import SwiftUI
+
+/// What lies behind the bar of Home.
+enum HomeTone: Equatable, Sendable {
+    case canvas, critical, calm
+
+    var tone: Tone {
+        switch self {
+        case .canvas: .canvas
+        case .critical: .critical
+        case .calm: .calm
+        }
+    }
+
+    struct Key: PreferenceKey {
+        static let defaultValue = HomeTone.canvas
+        static func reduce(value: inout HomeTone, nextValue: () -> HomeTone) {
+            if value == .canvas { value = nextValue() }
+        }
+    }
+}
+
+/// The mark, the installation and the account, above everything on Home.
+struct HomeBar: ToolbarContent {
+    let name: String
+    let account: Account
+    let tone: HomeTone
+    /// A tablet has the tabs in the middle of the bar, and the installation stands on the page.
+    let isTablet: Bool
+    let openInstallations: () -> Void
+    let addInstallation: () -> Void
+    let signOut: () -> Void
+
+    var body: some ToolbarContent {
+        if !isTablet {
+            if #available(iOS 26, *) {
+                ToolbarItem(placement: .topBarLeading) { installation }.sharedBackgroundVisibility(.hidden)
+            } else {
+                ToolbarItem(placement: .topBarLeading) { installation }
+            }
+        }
+        TopButton(tone: tone.tone) { menu }
+    }
+
+    private var installation: some View {
+        // In line with the page below.
+        InstallationButton(name: name, tone: tone, open: openInstallations).padding(.leading, 4)
+    }
+
+    private var menu: some View {
+        Menu {
+            Section {
+                Text(account.name)
+                if let email = account.email, email != account.name { Text(email) }
+                Text(name)
+            }
+            Button("Switch installation", systemImage: "arrow.left.arrow.right", action: openInstallations)
+            Button("Add installation", systemImage: "plus", action: addInstallation)
+            Button("Sign out", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive, action: signOut)
+        } label: {
+            Label("Account", systemImage: "person")
+        }
+    }
+}
+
+/// The mark and the name of the installation. It leads to the others.
+struct InstallationButton: View {
+    let name: String
+    var tone = HomeTone.canvas
+    let open: () -> Void
+
+    var body: some View {
+        Button(action: open) {
+            HStack(spacing: 10) {
+                BrandMark(tone == .canvas ? .tile : .field, size: 32)
+                Text(name).font(TypeScale.heading).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold))
+            }
+            .foregroundStyle(tone.tone.ink)
+            // The bar has one height in all text sizes.
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)
+            .frame(maxWidth: 270, minHeight: 44, alignment: .leading)
+            .fixedSize(horizontal: true, vertical: false)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
+        .accessibilityHint("Installations")
+        .accessibilityIdentifier("Installations")
+    }
+}

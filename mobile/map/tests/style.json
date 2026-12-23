@@ -35,7 +35,7 @@
       "type": "scatterplot",
       "position": ["longitude", "latitude"],
       "radius": 6,
-      "cluster": {"radius_pixels": 80, "disable_at_zoom": 20, "fill_color": {"light": "#f1ca78", "dark": "#8a5300"}}
+      "cluster": {"radius_pixels": 80, "disable_at_zoom": 20, "fill_color": {"light": "#f2c266", "dark": "#7e4e00"}}
     },
     {"id": "plain", "type": "scatterplot", "position": ["longitude", "latitude"], "radius": 6},
     {
@@ -79,13 +79,13 @@
       "names": {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}}
     },
     "layers": [
-      {"id": "map:sea", "type": "background", "paint": {"background-color": "#eff4f1"}},
-      {"id": "map:land", "type": "fill", "source": "map:countries", "paint": {"fill-color": "#fcfdfd"}},
+      {"id": "map:sea", "type": "background", "paint": {"background-color": "#d5e2e4"}},
+      {"id": "map:land", "type": "fill", "source": "map:countries", "paint": {"fill-color": "#f7faf9"}},
       {
         "id": "map:borders",
         "type": "line",
         "source": "map:countries",
-        "paint": {"line-color": "#74877e", "line-width": 0.5}
+        "paint": {"line-color": "#c2cfd0", "line-width": 0.5}
       },
       {
         "id": "links",
@@ -121,7 +121,7 @@
         "filter": ["has", "point_count"],
         "paint": {
           "circle-radius": ["step", ["get", "point_count"], 16, 100, 20, 1000, 26],
-          "circle-color": "#076b3e",
+          "circle-color": "#08683f",
           "circle-stroke-width": 1,
           "circle-stroke-color": "#fcfdfd"
         }
@@ -138,7 +138,7 @@
           "text-allow-overlap": true,
           "text-ignore-placement": true
         },
-        "paint": {"text-color": "#f8fffb"}
+        "paint": {"text-color": "#ffffff"}
       },
       {
         "id": "sites:sums",
@@ -166,7 +166,7 @@
             ["literal", [0, 2.8]]
           ]
         },
-        "paint": {"text-color": "#0b1720", "text-halo-color": "#fcfdfd", "text-halo-width": 1.5}
+        "paint": {"text-color": "#0c1d22", "text-halo-color": "#fcfdfd", "text-halo-width": 1.5}
       },
       {
         "id": "dense",
@@ -187,7 +187,7 @@
         "filter": ["has", "point_count"],
         "paint": {
           "circle-radius": ["step", ["get", "point_count"], 16, 100, 20, 1000, 26],
-          "circle-color": "#f1ca78",
+          "circle-color": "#f2c266",
           "circle-stroke-width": 1,
           "circle-stroke-color": "#fcfdfd"
         }
@@ -204,7 +204,7 @@
           "text-allow-overlap": true,
           "text-ignore-placement": true
         },
-        "paint": {"text-color": "#0b1720"}
+        "paint": {"text-color": "#0c1d22"}
       },
       {
         "id": "plain",

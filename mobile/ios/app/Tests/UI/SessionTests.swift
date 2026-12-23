@@ -6,7 +6,7 @@ final class SessionTests: XCTestCase {
         phone.connect(to: StubServer.address)
         phone.see(text: "Sign in to localhost:8443")
         phone.signIn()
-        phone.see(text: "SITE01 overview")
+        phone.seeHome()
 
         phone.tap("Account")
         phone.see(text: "operator@example.com")
@@ -15,7 +15,7 @@ final class SessionTests: XCTestCase {
 
         // The next sign-in must not depend on anything the first one left.
         phone.signIn()
-        phone.see(text: "SITE01 overview")
+        phone.seeHome()
     }
 
     @MainActor func testSaysThatTheSessionEndedAndSignsInAgain() throws {
@@ -29,7 +29,7 @@ final class SessionTests: XCTestCase {
         phone.screenshot("session-ended")
 
         phone.signIn()
-        phone.see(text: "SITE01 overview")
+        phone.seeHome()
     }
 
     @MainActor func testStaysSignedInWhenTheAppStartsAgain() throws {
@@ -37,6 +37,6 @@ final class SessionTests: XCTestCase {
         phone.signInFromStart()
         phone.app.terminate()
         phone.app.launch()
-        phone.see(text: "SITE01 overview")
+        phone.seeHome()
     }
 }

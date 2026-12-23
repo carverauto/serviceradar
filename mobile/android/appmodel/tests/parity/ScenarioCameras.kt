@@ -118,7 +118,7 @@ class ScenarioCameras(private val media: FakeMedia, private val ready: () -> App
     private fun timeOf(text: String, day: Recordings.Day): Instant =
         day.date.atTime(LocalTime.parse(text)).atZone(day.zone).toInstant()
 
-    private fun rows(screen: CameraListScreen): RowsView =
+    fun rows(screen: CameraListScreen): RowsView =
         RowsView.of(screen.rows.state.value, CameraQuery.EMPTY_TEXT, { it.message(name()) }) { row, _ ->
             Camera.listed(row)
         }

@@ -16,11 +16,11 @@ struct RowDetails: View {
 
     var body: some View {
         List {
-            FieldRows(fields: row.fields).listRowBackground(Palette.surface)
+            FieldRows(fields: row.fields).pageRows()
             if let link {
                 Button(link.label) { openLink(link, row.title) }
                     .foregroundStyle(Palette.brand)
-                    .listRowBackground(Palette.surface)
+                    .pageRows()
             }
         }
         .screenBackground()

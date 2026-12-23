@@ -1,23 +1,10 @@
 import XCTest
 
-/// The pictures of alerts, observability data, devices and cameras, and of the locked app.
+/// The pictures of observability data, devices and cameras, and of the locked app.
 extension LooksTests {
-    /// Starts and ends in the menu of the Observe tab.
+    /// Starts and ends in the menu of the tab Explore.
     @MainActor func observability(_ phone: Phone) {
-        openList("Alerts", phone, picture: "alerts")
-        phone.scroll(to: phone.element("CPU usage is high on host01.example.com")).tap()
-        phone.scroll(to: phone.app.buttons["Acknowledge"])
-        phone.screenshot("alert")
-        phone.scroll(to: phone.app.buttons["Snooze"]).tap()
-        phone.see(phone.app.buttons["15 minutes"])
-        phone.screenshot("alert-snooze")
-        phone.tap("15 minutes")
-        phone.see(textWith: "Snoozed until ")
-        phone.scroll(to: phone.app.buttons["Resolve"]).tap()
-        phone.see(text: "Resolve this alert?")
-        phone.screenshot("alert-resolve")
-        phone.answer("Cancel")
-        phone.goBack()
+        openList("Alerts", phone, picture: "alerts-search")
         phone.goBack()
 
         openList("Logs", phone, picture: "logs")
@@ -41,9 +28,9 @@ extension LooksTests {
         phone.goBack()
     }
 
-    /// Starts in the menu of the Observe tab.
+    /// Starts in the menu of the tab Explore.
     @MainActor func queries(_ phone: Phone) {
-        phone.openFromObserve("SRQL query")
+        phone.openFromExplore("SRQL query")
         phone.writeQuery("in:logs sev")
         phone.see(phone.app.buttons["severity:"])
         phone.screenshot("query-editor")
@@ -63,7 +50,7 @@ extension LooksTests {
         phone.goBack()
         phone.goBack()
 
-        phone.openFromObserve("Saved queries")
+        phone.openFromExplore("Saved queries")
         phone.see(text: "Logs by severity")
         phone.screenshot("saved-queries")
     }
@@ -73,7 +60,7 @@ extension LooksTests {
         seeList(phone)
         phone.screenshot("devices")
         phone.scroll(to: phone.element("host01.example.com")).tap()
-        phone.see(text: "Name, Switch 1")
+        phone.see(phone.labelled("Online for "))
         phone.screenshot("device")
         phone.scroll(to: phone.labelled("Line chart from "))
         phone.screenshot("device-charts")
@@ -108,7 +95,6 @@ extension LooksTests {
 
     /// Last, so that all other pictures are there when the lock does not open.
     @MainActor func lock(_ phone: Phone) {
-        phone.openTab("Home")
         phone.openAccountMenu("Switch installation")
         phone.chooseLock("Immediately")
         phone.screenshot("app-lock")
@@ -121,14 +107,14 @@ extension LooksTests {
     }
 
     @MainActor private func openList(_ name: String, _ phone: Phone, picture: String) {
-        phone.openFromObserve(name)
+        phone.openFromExplore(name)
         seeList(phone)
         phone.screenshot(picture)
     }
 
     /// With large text its first row can be below the screen.
     @MainActor private func seeList(_ phone: Phone) {
-        phone.see(phone.labelled("Query, "))
+        phone.see(phone.app.buttons["Edit query"])
         phone.seeNoLonger(phone.element("Loading"))
     }
 }

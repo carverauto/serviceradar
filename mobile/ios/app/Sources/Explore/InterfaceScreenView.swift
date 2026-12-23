@@ -26,7 +26,7 @@ struct InterfaceScreenView: View {
                     FieldRows(fields: view.fields)
                 }
                 if let traffic = screen.traffic, place.access.canSee(.metrics) {
-                    Section("Traffic") {
+                    PageSection("Traffic") {
                         TimeRow(time: screen.time) { screen.setTime($0) }
                         PartRows(part: traffic, name: place.name, empty: Self.noTraffic) { rows in
                             if let chart = TrafficChart.chart(rows, reading.formats) {
@@ -38,7 +38,7 @@ struct InterfaceScreenView: View {
                     }
                 }
             }
-            .listRowBackground(Palette.surface)
+            .pageRows()
         }
         .screenBackground()
         .refreshable { await screen.traffic?.refresh() }

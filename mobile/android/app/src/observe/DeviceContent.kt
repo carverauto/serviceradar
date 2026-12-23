@@ -1,6 +1,8 @@
 package com.serviceradar.mobile.observe
 
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -12,8 +14,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.R
 import com.serviceradar.mobile.appmodel.screens.ChartPart
 import com.serviceradar.mobile.appmodel.screens.DeviceScreen
@@ -21,10 +25,12 @@ import com.serviceradar.mobile.appmodel.screens.DeviceSection
 import com.serviceradar.mobile.appmodel.screens.InterfaceScreen
 import com.serviceradar.mobile.cameras.Camera
 import com.serviceradar.mobile.core.ApiException
-import com.serviceradar.mobile.dashboards.SrqlRow
+import com.serviceradar.mobile.dashboards.Severity
 import com.serviceradar.mobile.dashboards.view.FIRST_ROWS
 import com.serviceradar.mobile.dashboards.view.RowView
 import com.serviceradar.mobile.design.Spacing
+import com.serviceradar.mobile.design.Status
+import com.serviceradar.mobile.design.TypeScale
 import com.serviceradar.mobile.explore.DeviceView
 import com.serviceradar.mobile.explore.ExploreList
 import com.serviceradar.mobile.explore.InterfaceView
@@ -32,17 +38,24 @@ import com.serviceradar.mobile.explore.PartState
 import com.serviceradar.mobile.explore.row
 import com.serviceradar.mobile.panels.LineChartView
 import com.serviceradar.mobile.panels.RowItem
+import com.serviceradar.mobile.ui.FieldState
+import com.serviceradar.mobile.ui.LocalPageSide
+import com.serviceradar.mobile.ui.LocalPalette
+import com.serviceradar.mobile.ui.PageRow
+import com.serviceradar.mobile.ui.SignMark
+import com.serviceradar.mobile.ui.StateField
 import com.serviceradar.mobile.ui.TabText
+import com.serviceradar.mobile.ui.drawing.AlertSign
 import com.serviceradar.mobile.ui.rememberFormats
 import java.time.Instant
 
 @Composable
-fun DeviceContent(screen: DeviceScreen, place: Place, modifier: Modifier = Modifier) {
+fun DeviceContent(screen: DeviceScreen, place: Place, now: Instant, modifier: Modifier = Modifier) {
     val identity by screen.identity.state.collectAsState()
     if (identity == PartState.Empty) return TabText(place.describe(ApiException.NotFound()), modifier)
     val sections = remember(place.areas) { DeviceSection.of(place.areas) }
     DetailPage(screen::refresh, modifier) {
-        item { Identity(screen, place) }
+        item { DeviceState(screen, place, now) }
         for (section in sections) {
             item {
                 when (section) {
@@ -55,27 +68,50 @@ fun DeviceContent(screen: DeviceScreen, place: Place, modifier: Modifier = Modif
                 }
             }
         }
+        item { Details(screen, now) }
         item { BrowserButton(DeviceView.page(screen.uid), place) }
     }
 }
 
+/** Whether the device answers, before anything else. */
 @Composable
-private fun Identity(screen: DeviceScreen, place: Place) = Section(title = null) {
-    val formats = rememberFormats()
+private fun DeviceState(screen: DeviceScreen, place: Place, now: Instant) =
     PartContent(screen.identity, place.describe, empty = null) { row ->
-        val view = remember(row, formats) { DeviceView.of(row, formats) }
-        view.note?.let { Text(it, Modifier.padding(horizontal = Spacing.medium)) }
-        FieldList(view.fields)
+        val formats = rememberFormats()
+        val palette = LocalPalette.current
+        val view = remember(row, formats, now) { DeviceView.of(row, formats, now) }
+        val isOffline = view.state.severity == Severity.CRITICAL
+        StateField(if (isOffline) FieldState.CRITICAL_EDGE else FieldState.PLAIN) {
+            Row(
+                Modifier.padding(horizontal = LocalPageSide.current).semantics(mergeDescendants = true) {},
+                Arrangement.spacedBy(10.dp),
+            ) {
+                if (isOffline) SignMark(AlertSign.CRITICAL, Modifier.clearAndSetSemantics {})
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    val color = if (isOffline) palette.status(Status.CRITICAL).foreground else palette.ink
+                    Text(view.sentence, color = color, style = TypeScale.section)
+                    listOfNotNull(view.place, view.note).forEach {
+                        Text(it, color = palette.muted, style = TypeScale.body)
+                    }
+                }
+            }
+        }
+    }
+
+/** All that is known about the device itself. */
+@Composable
+private fun Details(screen: DeviceScreen, now: Instant) {
+    val formats = rememberFormats()
+    val identity by screen.identity.state.collectAsState()
+    val row = (identity as? PartState.Shown)?.value ?: return
+    Section(stringResource(R.string.device_details)) {
+        FieldList(remember(row, formats, now) { DeviceView.of(row, formats, now) }.fields)
     }
 }
 
 @Composable
 private fun Availability(screen: DeviceScreen, place: Place) = Section(DeviceSection.AVAILABILITY.title) {
     val formats = rememberFormats()
-    val identity by screen.identity.state.collectAsState()
-    (identity as? PartState.Shown)?.let { shown ->
-        RowItem(DeviceView.of(shown.value, formats).state, onDetails = null, inset = Spacing.medium)
-    }
     PartContent(screen.changes, place.describe, stringResource(R.string.no_changes)) { rows ->
         Rows(rows.map { DeviceView.change(it, formats) })
     }
@@ -96,17 +132,24 @@ private fun OpenAlerts(screen: DeviceScreen, place: Place) = Section(DeviceSecti
 @Composable
 private fun AgentCharts(screen: DeviceScreen, place: Place) = Section(DeviceSection.CHARTS.title) {
     val time by screen.time.collectAsState()
-    Column(Modifier.padding(horizontal = Spacing.medium)) { TimeChoice(time, screen::choose) }
+    Column(Modifier.padding(horizontal = LocalPageSide.current)) { TimeChoice(time, screen::choose) }
     val states = screen.charts.values.map { it.rows.state.collectAsState().value }
     // One sentence for all, because a device without an agent has none of them.
     if (states.all { it == PartState.Empty }) {
-        return@Section Text(stringResource(R.string.no_agent_metrics), Modifier.padding(horizontal = Spacing.medium))
+        return@Section Text(
+            stringResource(R.string.no_agent_metrics),
+            Modifier.padding(horizontal = LocalPageSide.current),
+        )
     }
     for ((agent, chart) in screen.charts) {
         if (chart.rows.state.collectAsState().value != PartState.Empty) {
             Text(
                 agent.title,
-                Modifier.padding(start = Spacing.medium, end = Spacing.medium, top = Spacing.small).semantics {
+                Modifier.padding(
+                    start = LocalPageSide.current,
+                    end = LocalPageSide.current,
+                    top = Spacing.small,
+                ).semantics {
                     heading()
                 },
                 style = MaterialTheme.typography.labelLarge,
@@ -122,8 +165,8 @@ private fun ChartContent(chart: ChartPart, place: Place, empty: String?) {
     PartContent(chart.rows, place.describe, empty) { rows ->
         val view = remember(rows, formats) { chart.question.view(rows, formats) }
         when {
-            view != null -> LineChartView(view, Modifier.padding(horizontal = Spacing.medium))
-            empty != null -> Text(empty, Modifier.padding(horizontal = Spacing.medium))
+            view != null -> LineChartView(view, Modifier.padding(horizontal = LocalPageSide.current))
+            empty != null -> Text(empty, Modifier.padding(horizontal = LocalPageSide.current))
         }
     }
 }
@@ -160,7 +203,7 @@ private fun Cameras(screen: DeviceScreen, place: Place) {
 @Composable
 private fun Links(screen: DeviceScreen, place: Place) = Section(DeviceSection.LINKS.title) {
     for (list in DeviceSection.LINKED_LISTS.filter(place.areas::canOpen)) {
-        MenuRow(list.title) { place.screens.openList(place.tab, list, screen.query(list)) }
+        PageRow(list.title, { place.screens.openList(place.tab, list, screen.query(list)) }, icon = list.icon)
     }
 }
 
@@ -169,7 +212,7 @@ private fun Links(screen: DeviceScreen, place: Place) = Section(DeviceSection.LI
 internal fun Rows(rows: List<RowView>, onOpen: ((index: Int) -> Unit)? = null) = Column {
     rows.forEachIndexed { index, row ->
         if (index > 0) HorizontalDivider()
-        RowItem(row, onOpen?.let { open -> { open(index) } }, inset = Spacing.medium, isShort = onOpen != null)
+        RowItem(row, onOpen?.let { open -> { open(index) } }, inset = LocalPageSide.current, isShort = onOpen != null)
     }
 }
 
@@ -178,13 +221,13 @@ fun InterfaceContent(screen: InterfaceScreen, place: Place, modifier: Modifier =
     val formats = rememberFormats()
     val time by screen.time.collectAsState()
     DetailPage(onRefresh = { screen.traffic?.rows?.refresh() }, modifier) {
-        item { RowItem(InterfaceView.row(screen.row).row, onDetails = null, inset = Spacing.medium) }
+        item { RowItem(InterfaceView.row(screen.row).row, onDetails = null, inset = LocalPageSide.current) }
         item { FieldList(InterfaceView.fields(screen.row, formats)) }
         val traffic = screen.traffic
         if (traffic != null && place.areas.canOpen(ExploreList.METRICS)) {
             item {
                 Section(stringResource(R.string.traffic)) {
-                    Column(Modifier.padding(horizontal = Spacing.medium)) { TimeChoice(time, screen::choose) }
+                    Column(Modifier.padding(horizontal = LocalPageSide.current)) { TimeChoice(time, screen::choose) }
                     ChartContent(traffic, place, stringResource(R.string.no_traffic))
                 }
             }

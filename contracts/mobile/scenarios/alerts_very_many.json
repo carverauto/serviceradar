@@ -1,0 +1,137 @@
+{
+  "about": "With more open alerts than one page the server counts them by severity, the snoozed ones too, and the list says that there are more.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-800000000006", "title": "ap-23 is offline", "severity": "critical", "status": "escalated", "device_uid": "sr:00000000-0000-4000-8000-900000000007", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:53:00Z", "escalated_at": "2026-06-12T11:59:00Z", "notification_count": 2, "last_notification_at": "2026-06-12T12:00:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000005", "title": "cam-21 is offline", "severity": "critical", "status": "escalated", "device_uid": "sr:00000000-0000-4000-8000-900000000006", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:52:00Z", "escalated_at": "2026-06-12T11:58:00Z", "notification_count": 2, "last_notification_at": "2026-06-12T11:59:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000004", "title": "ap-22 is offline", "severity": "critical", "status": "escalated", "device_uid": "sr:00000000-0000-4000-8000-900000000005", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:51:00Z", "escalated_at": "2026-06-12T11:57:00Z", "notification_count": 2, "last_notification_at": "2026-06-12T11:58:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000003", "title": "acc-sw-21 is offline", "severity": "critical", "status": "escalated", "device_uid": "sr:00000000-0000-4000-8000-900000000004", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:50:00Z", "escalated_at": "2026-06-12T11:56:00Z", "notification_count": 2, "last_notification_at": "2026-06-12T11:57:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000002", "title": "ap-21 is offline", "severity": "critical", "status": "escalated", "device_uid": "sr:00000000-0000-4000-8000-900000000003", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:49:00Z", "escalated_at": "2026-06-12T11:55:00Z", "notification_count": 2, "last_notification_at": "2026-06-12T11:56:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000001", "title": "edge-rtr-21 is offline", "severity": "critical", "status": "escalated", "device_uid": "sr:00000000-0000-4000-8000-900000000001", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:43:00Z", "escalated_at": "2026-06-12T11:49:00Z", "notification_count": 3, "last_notification_at": "2026-06-12T11:57:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000012", "title": "ap-27 is offline", "severity": "critical", "status": "acknowledged", "device_uid": "sr:00000000-0000-4000-8000-900000000015", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:59:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T11:59:00Z", "acknowledged_at": "2026-06-12T12:00:00Z", "acknowledged_by": "other.operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000011", "title": "cam-22 is offline", "severity": "critical", "status": "acknowledged", "device_uid": "sr:00000000-0000-4000-8000-900000000014", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:58:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T11:58:00Z", "acknowledged_at": "2026-06-12T12:00:00Z", "acknowledged_by": "other.operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000010", "title": "ap-26 is offline", "severity": "critical", "status": "acknowledged", "device_uid": "sr:00000000-0000-4000-8000-900000000013", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:57:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T11:57:00Z", "acknowledged_at": "2026-06-12T12:00:00Z", "acknowledged_by": "other.operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000009", "title": "acc-sw-22 is offline", "severity": "critical", "status": "acknowledged", "device_uid": "sr:00000000-0000-4000-8000-900000000012", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:56:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T11:56:00Z", "acknowledged_at": "2026-06-12T12:00:00Z", "acknowledged_by": "other.operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000008", "title": "ap-25 is offline", "severity": "critical", "status": "acknowledged", "device_uid": "sr:00000000-0000-4000-8000-900000000011", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:55:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T11:55:00Z", "acknowledged_at": "2026-06-12T12:00:00Z", "acknowledged_by": "other.operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000007", "title": "ap-24 is offline", "severity": "critical", "status": "acknowledged", "device_uid": "sr:00000000-0000-4000-8000-900000000010", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:54:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T11:54:00Z", "acknowledged_at": "2026-06-12T12:00:00Z", "acknowledged_by": "other.operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000254", "title": "ap-192 was restarted", "severity": "info", "status": "pending", "device_uid": "sr:00000000-0000-4000-8000-900000000346", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T07:36:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T07:36:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000255", "title": "ap-193 was restarted", "severity": "info", "status": "pending", "device_uid": "sr:00000000-0000-4000-8000-900000000347", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T07:35:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T07:35:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null}
+            ],
+            "schema": {
+              "columns": [
+                "id",
+                "title",
+                "severity",
+                "status",
+                "device_uid",
+                "metric_name",
+                "metric_value",
+                "threshold_value",
+                "comparison",
+                "triggered_at",
+                "escalated_at",
+                "notification_count",
+                "last_notification_at",
+                "acknowledged_at",
+                "acknowledged_by",
+                "resolved_at",
+                "resolved_by",
+                "snooze_until"
+              ]
+            },
+            "pagination": {"next_cursor": "100"}
+          }
+        },
+        "POST /api/query in:alerts status:resolved time:last_7d stats:\"count() as alerts by status\" limit:1": {
+          "json": {"results": [{"status": "resolved", "alerts": 898}], "schema": {"columns": ["payload"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:alerts status:(pending,escalated,acknowledged) stats:\"count() as alerts by severity,status\" limit:20": {
+          "json": {
+            "results": [
+              {"severity": "warning", "status": "pending", "alerts": 265},
+              {"severity": "info", "status": "pending", "alerts": 65},
+              {"severity": "critical", "status": "acknowledged", "alerts": 6},
+              {"severity": "critical", "status": "escalated", "alerts": 6}
+            ],
+            "schema": {"columns": ["payload"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:(\"sr:00000000-0000-4000-8000-900000000007\",\"sr:00000000-0000-4000-8000-900000000006\",\"sr:00000000-0000-4000-8000-900000000005\",\"sr:00000000-0000-4000-8000-900000000004\",\"sr:00000000-0000-4000-8000-900000000003\",\"sr:00000000-0000-4000-8000-900000000001\") limit:10": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000001", "hostname": "edge-rtr-21.example.com", "name": "edge-rtr-21", "ip": "192.0.2.1", "type": "Router", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "tags": {"site": "Lisbon"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000003", "hostname": "ap-21.example.com", "name": "ap-21", "ip": "192.0.2.3", "type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "tags": {"site": "Lisbon"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000004", "hostname": "acc-sw-21.example.com", "name": "acc-sw-21", "ip": "192.0.2.4", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "tags": {"site": "Lisbon"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000005", "hostname": "ap-22.example.com", "name": "ap-22", "ip": "192.0.2.5", "type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "tags": {"site": "Lisbon"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000006", "hostname": "cam-21.example.com", "name": "cam-21", "ip": "192.0.2.6", "type": "Camera", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "tags": {"site": "Lisbon"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000007", "hostname": "ap-23.example.com", "name": "ap-23", "ip": "192.0.2.7", "type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "tags": {"site": "Lisbon"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "hostname",
+                "name",
+                "ip",
+                "type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "open_tab", "tab": "alerts"},
+    {
+      "expect": {
+        "badge": "8+",
+        "segments": ["Open 14+", "Snoozed", "Resolved 898"],
+        "counts": ["Critical 12", "Warning 265", "Info 65"],
+        "band": [
+          {"title": "edge-rtr-21 is offline", "detail": "At Lisbon, for 17 min"},
+          {"title": "ap-21 is offline", "detail": "At Lisbon, for 11 min"},
+          {"title": "acc-sw-21 is offline", "detail": "At Lisbon, for 10 min"}
+        ],
+        "more": true,
+        "groups": [
+          {
+            "title": "Also not acknowledged",
+            "rows": [
+              "ap-22 is offline",
+              "cam-21 is offline",
+              "ap-23 is offline",
+              "ap-192 was restarted",
+              "ap-193 was restarted"
+            ]
+          },
+          {
+            "title": "Acknowledged by others",
+            "rows": [
+              "ap-27 is offline",
+              "cam-22 is offline",
+              "ap-26 is offline",
+              "acc-sw-22 is offline",
+              "ap-25 is offline",
+              "ap-24 is offline"
+            ]
+          }
+        ],
+        "sent": [
+          {"request": "POST /api/query", "text": "in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100"},
+          {"request": "POST /api/query", "text": "in:alerts status:resolved time:last_7d stats:\"count() as alerts by status\" limit:1"},
+          {"request": "POST /api/query", "text": "in:alerts status:(pending,escalated,acknowledged) stats:\"count() as alerts by severity,status\" limit:20"},
+          {"request": "POST /api/query", "text": "in:devices uid:(\"sr:00000000-0000-4000-8000-900000000007\",\"sr:00000000-0000-4000-8000-900000000006\",\"sr:00000000-0000-4000-8000-900000000005\",\"sr:00000000-0000-4000-8000-900000000004\",\"sr:00000000-0000-4000-8000-900000000003\",\"sr:00000000-0000-4000-8000-900000000001\") limit:10"}
+        ]
+      }
+    }
+  ]
+}

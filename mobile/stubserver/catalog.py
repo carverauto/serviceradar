@@ -28,6 +28,8 @@ class Catalog:
         self._favorites: dict[tuple[str, str], bool] = {}
         self.has_starrocks = False
         self.has_live_view = True
+        # The user has only the right to the cameras.
+        self.only_cameras = False
 
     def discovery(self) -> dict:
         return self._read("discovery")
@@ -40,6 +42,12 @@ class Catalog:
         if not self.has_live_view:
             [live] = [feature for feature in answer["features"] if feature["id"] == "camera_live_view"]
             live.update(available=False, reason="webrtc_disabled")
+        if self.only_cameras:
+            for feature in answer["features"]:
+                if not feature["id"].startswith("camera"):
+                    feature.update(available=False, reason="permission_required")
+            answer["permissions"] = [name for name in answer["permissions"] if name.startswith("devices.cameras.")]
+            answer["home_dashboard"] = None
         return answer
 
     def folder(self, folder: str | None, page: str) -> dict:

@@ -32,6 +32,10 @@ class BundleContentTest(unittest.TestCase):
         for licence in ("maplibre-android.md", "natural-earth.md", "noto-sans.txt"):
             self.assertIn(f"base/assets/map/licenses/{licence}", self.sizes)
 
+    def test_the_headings_have_their_font_with_its_licence(self):
+        self.assertGreater(self.sizes["base/res/font/roboto.ttf"], 100_000)
+        self.assertIn("base/assets/design/licenses/roboto.txt", self.sizes)
+
     def test_phones_get_both_render_engines_and_live_video(self):
         for library in ("libmaplibre.so", "libmaplibre-opengl.so", "libjingle_peerconnection_so.so"):
             self.assertIn(f"base/lib/arm64-v8a/{library}", self.sizes)

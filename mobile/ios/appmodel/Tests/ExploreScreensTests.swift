@@ -20,19 +20,19 @@ import Testing
     }
 
     private func list(_ screens: Screens, _ list: ExploreList, _ text: String? = nil) throws -> ListScreen {
-        screens.openList(list, text: text, in: .observe)
-        guard case .list(let screen)? = screens.path(of: .observe).last else { throw CancellationError() }
+        screens.openList(list, text: text, in: .explore)
+        guard case .list(let screen)? = screens.path(of: .explore).last else { throw CancellationError() }
         return screen
     }
 
     private func editor(_ screens: Screens, _ text: String) throws -> EditorScreen {
-        guard case .editor(let editor)? = screens.path(of: .observe).last else { throw CancellationError() }
+        guard case .editor(let editor)? = screens.path(of: .explore).last else { throw CancellationError() }
         editor.text = text
         return editor
     }
 
     private func words(_ screens: Screens) -> [String] {
-        screens.path(of: .observe).map { screen in
+        screens.path(of: .explore).map { screen in
             switch screen {
             case .list(let list): list.text
             case .editor(let editor): "editor \(editor.text)"
@@ -78,7 +78,7 @@ import Testing
 
         logs.searchText = "login"
         screens.changeAlert("a-2", title: "Alert a-2", .acknowledge)
-        screens.openEditor("in:l", in: .observe)
+        screens.openEditor("in:l", in: .explore)
         let editor = try editor(screens, "in:l")
         editor.load()
         device.user.leave(device.app, for: 0)
@@ -192,28 +192,28 @@ import Testing
     @Test func theAnswerTakesThePlaceOfTheListTheEditorCameFrom() async throws {
         let screens = try await signIn()
         let events = try list(screens, .events)
-        screens.openEditor(events.text, in: .observe)
-        screens.openEditor(events.text, in: .observe)
-        screens.run(try editor(screens, "in:events time:last_1h"), in: .observe)
-        #expect(screens.path(of: .observe) == [.list(events)] && events.text == "in:events time:last_1h")
+        screens.openEditor(events.text, in: .explore)
+        screens.openEditor(events.text, in: .explore)
+        screens.run(try editor(screens, "in:events time:last_1h"), in: .explore)
+        #expect(screens.path(of: .explore) == [.list(events)] && events.text == "in:events time:last_1h")
         #expect(events.query == nil)
 
         // Another list, and then an answer that has no list.
-        screens.openEditor(events.text, in: .observe)
-        screens.run(try editor(screens, "in:logs"), in: .observe)
+        screens.openEditor(events.text, in: .explore)
+        screens.run(try editor(screens, "in:logs"), in: .explore)
         #expect(words(screens) == ["in:logs"])
-        screens.openEditor("in:logs", in: .observe)
-        screens.run(try editor(screens, "in:logs stats:count()"), in: .observe)
+        screens.openEditor("in:logs", in: .explore)
+        screens.run(try editor(screens, "in:logs stats:count()"), in: .explore)
         #expect(words(screens) == ["in:logs", "editor in:logs stats:count()", "result in:logs stats:count()"])
         // A second tap on a saved query opens nothing more.
-        screens.openQuery("in:logs stats:count()", in: .observe)
+        screens.openQuery("in:logs stats:count()", in: .explore)
         #expect(words(screens).count == 3)
         // "Edit query" goes back to the text.
-        screens.openEditor("in:logs stats:count()", in: .observe)
+        screens.openEditor("in:logs stats:count()", in: .explore)
         #expect(words(screens) == ["in:logs", "editor in:logs stats:count()"])
 
         let editor = try editor(screens, "time:last_1h")
-        screens.run(editor, in: .observe)
+        screens.run(editor, in: .explore)
         #expect(editor.problem == "Start with what to search, for example in:logs." && words(screens).count == 2)
         editor.text += " "
         #expect(editor.problem == nil)
@@ -238,7 +238,7 @@ import Testing
 
     @Test func theEditorOffersTheWordsOfTheInstallation() async throws {
         let screens = try await signIn()
-        screens.openEditor(in: .observe)
+        screens.openEditor(in: .explore)
         let editor = try editor(screens, "in:l time:last_1h")
         editor.load()
         editor.cursor = 4
@@ -250,8 +250,8 @@ import Testing
     @Test func theWordsAreAskedForAgainAfterAFailure() async throws {
         let screens = try await signIn()
         func open() throws -> EditorScreen {
-            screens.openEditor("in:l", in: .observe)
-            guard case .editor(let editor)? = screens.path(of: .observe).last else { throw CancellationError() }
+            screens.openEditor("in:l", in: .explore)
+            guard case .editor(let editor)? = screens.path(of: .explore).last else { throw CancellationError() }
             editor.load()
             return editor
         }
@@ -261,7 +261,7 @@ import Testing
         try await device.letLateAnswersArrive()
         #expect(first.suggestions.isEmpty)
         server.catalogStatus = 200
-        screens.setPath([], of: .observe)
+        screens.setPath([], of: .explore)
         let second = try open()
         try await device.wait { second.suggestions == ["in:logs"] }
     }

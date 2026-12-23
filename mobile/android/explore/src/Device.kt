@@ -6,6 +6,8 @@ import com.serviceradar.mobile.dashboards.WebPath
 import com.serviceradar.mobile.dashboards.view.Formats
 import com.serviceradar.mobile.dashboards.view.NO_VALUE
 import com.serviceradar.mobile.dashboards.view.RowView
+import com.serviceradar.mobile.explore.state.lengthText
+import java.time.Instant
 
 /** A question for one section of a screen. */
 data class PartQuery(val text: String, val limit: Int)
@@ -43,8 +45,11 @@ class DeviceQueries(private val uid: String) {
 /** What is known about a device. */
 data class DeviceView(
     val title: String,
-    /** Whether it is available, and since when. */
-    val state: RowView,
+    val state: Mark,
+    /** "Offline for 17 min" */
+    val sentence: String,
+    /** "Switch at SITE01" */
+    val place: String?,
     /** What the user must know first, such as that the device was deleted. */
     val note: String?,
     val fields: List<RowView.Field>,
@@ -52,7 +57,9 @@ data class DeviceView(
     companion object {
         fun page(uid: String): WebPath? = WebPath.of("/devices", uid)
 
-        fun of(row: SrqlRow, formats: Formats): DeviceView {
+        fun title(row: SrqlRow): String = row.firstOf("hostname", "name", "ip", "uid") ?: NO_VALUE
+
+        fun of(row: SrqlRow, formats: Formats, now: Instant): DeviceView {
             val fields = FieldList(row, formats)
             fields.addField("Name", "name")
             fields.addField("Hostname", "hostname")
@@ -71,12 +78,12 @@ data class DeviceView(
             fields.addField("Device ID", "uid")
             val mark = deviceMark(row.text("availability_state"))
             return DeviceView(
-                title = row.firstOf("hostname", "name", "ip", "uid") ?: NO_VALUE,
-                state = RowView(
-                    row.time("availability_changed_at", formats)?.let { "Since $it" } ?: "Now",
-                    value = mark.word,
-                    status = mark.severity,
-                ),
+                title = title(row),
+                state = mark,
+                sentence = mark.word +
+                    row.instant("availability_changed_at")?.let { " for ${lengthText(it, now)}" }.orEmpty(),
+                place = listOfNotNull(row.text("device_type"), row.nested("tags").text("site")?.let { "at $it" })
+                    .joinToString(" ").replaceFirstChar { it.uppercaseChar() }.ifEmpty { null },
                 note = when {
                     row.text("deleted_at") != null -> "This device was deleted."
                     row.isFalse("is_active") -> "This device is out of service."
@@ -91,9 +98,8 @@ data class DeviceView(
             return RowView("$from to $to", row.time("changed_at", formats))
         }
 
-        /** The answer has one column, which holds the camera. */
         fun camera(row: SrqlRow): Camera {
-            val fields = row.nested("payload").ifEmpty { row }
+            val fields = row.unpacked()
             val mark = cameraMark(fields.text("availability_status"))
             return Camera(
                 RowView(

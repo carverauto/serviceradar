@@ -11,6 +11,7 @@ import ServiceRadarExplore
     private var held: [(request: String, answer: CheckedContinuation<Void, Never>)] = []
     /// How many requests are here that the scenario does not hold.
     private(set) var unanswered = 0
+    var isHolding: Bool { !held.isEmpty }
     /// The path of a playlist that the server gave out, and how many seconds it has.
     var onPlaylist: @MainActor (String, TimeInterval) -> Void = { _, _ in }
     /// The user leaves the app for so many seconds before an answer arrives.
@@ -41,9 +42,12 @@ import ServiceRadarExplore
         let query = Self.query(request)
         let description = query ?? describe(request, name)
         if !Self.isRepeated(name) || !sent.contains(description) { sent.append(description) }
-        let entity = (try? text(query.map(object)?["text"])).flatMap(SRQLText.entity)
-        guard let answer = entity.flatMap({ answers["\(name) in:\($0)"] }) ?? answers[name] else {
-            problems.append("no answer for \(name)")
+        let asked = try? text(query.map(object)?["text"])
+        let names = [asked, asked.flatMap(SRQLText.entity).map { "in:\($0)" }].compactMap(\.self).map {
+            "\(name) \($0)"
+        }
+        guard let found = (names + [name]).first(where: { answers[$0] != nil }), let answer = answers[found] else {
+            problems.append("no answer for \(names.first ?? name)")
             throw .failed
         }
         if case .object(let fields) = answer, case .integer(let seconds)? = fields["leave"] {
@@ -56,7 +60,7 @@ import ServiceRadarExplore
         }
         if case .object(let fields) = answer, fields["hold"] == .bool(true) {
             unanswered -= 1
-            await withCheckedContinuation { held.append((name, $0)) }
+            await withCheckedContinuation { held.append((found, $0)) }
             unanswered += 1
         }
         if request.url.path.hasSuffix("/playback"), let body = try? response.get().body { notePlaylist(body) }

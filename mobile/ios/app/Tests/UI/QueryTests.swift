@@ -4,8 +4,8 @@ final class QueryTests: XCTestCase {
     @MainActor func testRunsQueriesAndSaysWhatIsWrong() throws {
         let phone = try Phone(self)
         phone.signInFromStart()
-        phone.openTab("Observe")
-        phone.openFromObserve("SRQL query")
+        phone.openTab("Explore")
+        phone.openFromExplore("SRQL query")
         let editor = phone.app.textViews["Query"]
 
         // The editor offers the words that fit.
@@ -43,8 +43,8 @@ final class QueryTests: XCTestCase {
     @MainActor func testSavesRenamesAndDeletesAQuery() throws {
         let phone = try Phone(self)
         phone.signInFromStart()
-        phone.openTab("Observe")
-        phone.openFromObserve("SRQL query")
+        phone.openTab("Explore")
+        phone.openFromExplore("SRQL query")
         let name = phone.app.alerts.textFields.firstMatch
         phone.writeQuery("in:devices availability:unavailable")
         phone.tap("Save")
@@ -60,7 +60,7 @@ final class QueryTests: XCTestCase {
         phone.answer("Replace")
         phone.goBack()
 
-        phone.openFromObserve("Saved queries")
+        phone.openFromExplore("Saved queries")
         phone.see(text: "Hosts, in:devices availability:unknown").swipeLeft()
         XCTAssertFalse(phone.element("Hosts, in:devices availability:unavailable").exists)
         phone.tap("Rename")

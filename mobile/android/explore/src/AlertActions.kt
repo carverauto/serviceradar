@@ -9,16 +9,17 @@ import com.serviceradar.mobile.dashboards.Answers
 import com.serviceradar.mobile.dashboards.WebPath
 import com.serviceradar.mobile.dashboards.srqlRow
 import com.serviceradar.mobile.dashboards.view.Formats
+import java.time.Duration
 import java.time.Instant
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
-enum class SnoozeTime(val code: String, val label: String) {
-    QUARTER("15m", "15 minutes"),
-    HOUR("1h", "1 hour"),
-    FOUR_HOURS("4h", "4 hours"),
-    DAY("24h", "24 hours"),
+enum class SnoozeTime(val code: String, val label: String, val length: Duration) {
+    QUARTER("15m", "15 minutes", Duration.ofMinutes(15)),
+    HOUR("1h", "1 hour", Duration.ofHours(1)),
+    FOUR_HOURS("4h", "4 hours", Duration.ofHours(4)),
+    DAY("24h", "24 hours", Duration.ofHours(24)),
 }
 
 /** What a user can do with an alert. */
@@ -27,7 +28,7 @@ sealed class AlertAction(val kind: Kind) {
     enum class Kind(val label: String, internal val notDone: String) {
         ACKNOWLEDGE("Acknowledge", "Not acknowledged."),
         SNOOZE("Snooze", "Not snoozed."),
-        UNSNOOZE("Clear snooze", "The snooze was not cleared."),
+        UNSNOOZE("End snooze", "The snooze was not ended."),
         RESOLVE("Resolve", "Not resolved."),
     }
 
@@ -67,9 +68,9 @@ data class AlertChange(val applied: Boolean, val alert: Alert) {
 
             // Not by the clock of the phone, which can be wrong.
             is AlertAction.Snooze ->
-                alert.row.time("snooze_until", formats)?.let { "Snoozed until $it." } ?: "Snoozed."
+                alert.snoozeUntil?.let { "Snoozed until ${formats.moment(it, now)}." } ?: "Snoozed."
 
-            AlertAction.Unsnooze -> "The snooze was cleared."
+            AlertAction.Unsnooze -> "The snooze was ended."
 
             AlertAction.Resolve -> "Resolved."
         }

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="launcher_background">#0B7A48</color>
+    <!-- The canvas of //design:tokens.json, until the first page is drawn. -->
+    <color name="canvas">#F1F5F4</color>
+</resources>

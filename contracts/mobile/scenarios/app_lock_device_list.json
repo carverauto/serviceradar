@@ -26,7 +26,7 @@
         "sent": [
           {
             "request": "POST /api/query",
-            "text": "in:devices sort:hostname:asc"
+            "text": "in:devices sort:is_available:asc,availability:asc,hostname:asc"
           }
         ]
       }
@@ -59,7 +59,7 @@
         "sent": [
           {
             "request": "POST /api/query",
-            "text": "in:devices sort:hostname:asc"
+            "text": "in:devices sort:is_available:asc,availability:asc,hostname:asc"
           },
           {
             "request": "POST /oauth/token",
@@ -104,7 +104,7 @@
           },
           {
             "request": "POST /api/query",
-            "text": "in:devices sort:hostname:asc"
+            "text": "in:devices sort:is_available:asc,availability:asc,hostname:asc"
           }
         ]
       }

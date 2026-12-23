@@ -1,6 +1,5 @@
 package com.serviceradar.mobile.appmodel.screens
 
-import com.serviceradar.mobile.appmodel.Availability
 import com.serviceradar.mobile.appmodel.Feature
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.dashboards.Dashboard
@@ -47,8 +46,6 @@ sealed class Screen(val feature: Feature) {
     internal open fun close() = Unit
 }
 
-class NoDashboardsScreen(val availability: Availability?) : Screen(Feature.HOME_DASHBOARD)
-
 /** What a folder holds. The root has no [id]. */
 class FolderScreen internal constructor(
     val id: String?,
@@ -72,19 +69,6 @@ class FolderScreen internal constructor(
     }
 
     override fun close() = scope.cancel()
-}
-
-/** The favorites, below the [link] to the user's home dashboard when there is one. */
-class FavoritesScreen internal constructor(val link: Home.Link?, private val root: FolderScreen) :
-    Screen(Feature.HOME_DASHBOARD) {
-    val list = root.list
-
-    override suspend fun whileShown() = root.whileShown()
-
-    override fun favoriteChanged(type: DashboardType, id: String, isFavorite: Boolean) =
-        root.favoriteChanged(type, id, isFavorite)
-
-    override fun close() = root.close()
 }
 
 class SearchScreen internal constructor(private val api: DashboardsApi, private val scope: CoroutineScope) :
@@ -124,11 +108,7 @@ class SearchScreen internal constructor(private val api: DashboardsApi, private 
     }
 }
 
-/**
- * An authored dashboard as it is shown in [folderId], or a package that has a mobile view.
- *
- * It calls [onMissing] when the server has no such dashboard for the app.
- */
+/** An authored dashboard as it is shown in [folderId], or a package that has a mobile view. */
 class DashboardScreen internal constructor(
     val type: DashboardType,
     val id: String,
@@ -138,7 +118,6 @@ class DashboardScreen internal constructor(
     private val api: DashboardsApi,
     private val scope: CoroutineScope,
     private val clock: Clock,
-    private val onMissing: () -> Unit,
 ) : Screen(feature) {
     /**
      * [isFavorite] is null until it is known. [open] stays null until the definition is here, and is
@@ -175,11 +154,9 @@ class DashboardScreen internal constructor(
             try {
                 show(api.dashboard(id, folderId, type))
             } catch (e: ApiException) {
-                val isMissing = e is ApiException.NotFound
                 // What is on the screen stays when the server cannot be asked about it.
-                val open = current.value.open.takeUnless { isMissing }
+                val open = current.value.open.takeUnless { e is ApiException.NotFound }
                 current.update { it.copy(open = open, isLoading = false, failure = e.takeIf { open == null }) }
-                if (isMissing) onMissing()
             }
         }
     }

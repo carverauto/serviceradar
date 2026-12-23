@@ -9,14 +9,14 @@ final class DeviceTests: XCTestCase {
 
         try StubServer.add(.init(path: StubServer.queries(of: "devices"), status: 503, times: 1))
         phone.tap("Availability")
-        phone.tap("Unavailable")
+        phone.tap("Offline")
         phone.see(textWith: "localhost:8443 cannot answer right now. Try again in a moment.")
         phone.screenshot("devices-failed")
         phone.tap("Try again")
         // It is on the third page of the whole list.
         phone.see(text: "host42.example.com")
         XCTAssertFalse(phone.element("host01.example.com").exists)
-        phone.tap("Availability: Unavailable")
+        phone.tap("Availability: Offline")
         phone.tap("Any")
         phone.see(text: "host01.example.com")
 
@@ -25,7 +25,7 @@ final class DeviceTests: XCTestCase {
         phone.scroll(to: phone.element("host45.example.com"))
         phone.waitForRequest("the third page") { $0.body?.cursor == "40" }
 
-        let field = phone.app.searchFields.firstMatch
+        let field = phone.searchField
         phone.write("host21", in: field)
         phone.seeNoLonger(phone.element("host45.example.com"))
         phone.see(text: "host21.example.com")
@@ -42,10 +42,9 @@ final class DeviceTests: XCTestCase {
         phone.signInFromStart()
         phone.openTab("Devices")
         phone.see(text: "host01.example.com").tap()
-        phone.see(text: "Name, Switch 1")
-        phone.see(text: "MAC address, 00:00:5E:00:53:01")
-        phone.scroll(to: phone.element("Unavailable to Available"))
-        phone.scroll(to: phone.element("CPU usage is high on host01.example.com"))
+        phone.see(phone.labelled("Online for "))
+        phone.scroll(to: phone.element("Offline to Online"))
+        phone.scroll(to: phone.saying("CPU usage is high on host01.example.com"))
         phone.scroll(to: phone.labelled("Line chart from "))
         phone.scroll(to: phone.element("Disk (average)"))
 
@@ -71,6 +70,8 @@ final class DeviceTests: XCTestCase {
         phone.see(text: "Request 41 failed: connection refused")
         phone.see(phone.app.buttons["Remove Device: sr:00000000-0000-4000-8000-000000000101"])
         phone.goBack()
+        phone.scroll(to: phone.element("Name, Switch 1"))
+        phone.scroll(to: phone.element("MAC address, 00:00:5E:00:53:01"))
         phone.scroll(to: phone.app.buttons["Open in browser"]).tap()
         phone.seeInBrowser("/devices/sr:00000000-0000-4000-8000-000000000101")
     }

@@ -1,0 +1,45 @@
+{
+  "about": "A snoozed alert stays open and leaves the badge. The snooze can be ended.",
+  "after": "alert_page_open.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-800000000002/snooze": {
+          "json": {
+            "applied": true,
+            "alert": {"id": "00000000-0000-4000-8000-800000000002", "title": "core-sw-01 is offline", "description": "core-sw-01 is offline since the last check", "severity": "critical", "status": "escalated", "source_type": "device", "device_uid": "sr:00000000-0000-4000-8000-900000000002", "agent_uid": "agent-site01", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:43:00Z", "escalated_at": "2026-06-12T11:49:00Z", "escalation_reason": "Not acknowledged for 6 minutes", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "resolution_note": null, "snooze_until": "2026-06-12T13:00:00Z"}
+          }
+        },
+        "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-800000000002/unsnooze": {
+          "json": {
+            "applied": true,
+            "alert": {"id": "00000000-0000-4000-8000-800000000002", "title": "core-sw-01 is offline", "description": "core-sw-01 is offline since the last check", "severity": "critical", "status": "escalated", "source_type": "device", "device_uid": "sr:00000000-0000-4000-8000-900000000002", "agent_uid": "agent-site01", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:43:00Z", "escalated_at": "2026-06-12T11:49:00Z", "escalation_reason": "Not acknowledged for 6 minutes", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "resolution_note": null, "snooze_until": null}
+          }
+        }
+      }
+    },
+    {"do": "alert_action", "action": "snooze", "duration": "1h"},
+    {
+      "expect": {
+        "detail": "Critical, at Porto, for 17 min. Snoozed until 13:00.",
+        "actions": ["End snooze", "Resolve", "Acknowledge", "Snooze"],
+        "message": "Snoozed until 13:00.",
+        "badge": "1",
+        "sent": [
+          {"request": "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-800000000002/snooze", "json": {"duration": "1h"}}
+        ]
+      }
+    },
+    {"do": "alert_action", "action": "unsnooze"},
+    {
+      "expect": {
+        "detail": "Critical, at Porto, for 17 min. Escalated at 11:49, not acknowledged.",
+        "actions": ["Acknowledge", "Snooze", "Resolve"],
+        "badge": "2",
+        "sent": [
+          {"request": "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-800000000002/unsnooze", "json": {}}
+        ]
+      }
+    }
+  ]
+}

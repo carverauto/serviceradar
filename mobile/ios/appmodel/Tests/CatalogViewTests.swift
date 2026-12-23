@@ -28,9 +28,8 @@ import Testing
     private func folder(_ pages: [String], id: String? = nil, failure: APIError? = nil) async throws -> FolderScreen {
         try await device.signIn(to: "host01.example.com")
         let screens = try #require(device.app.screens)
-        if let id { screens.openFolder(id, title: "", in: .dashboards) }
-        let shown = id == nil ? screens.first(of: .dashboards) : screens.path(of: .dashboards).last
-        guard case .folder(let folder)? = shown else { throw CancellationError() }
+        screens.openFolder(id, title: "", in: .explore)
+        guard case .folder(let folder)? = screens.path(of: .explore).last else { throw CancellationError() }
         await folder.list.open { page async throws(APIError) in
             let index = page ?? 0
             guard index < pages.count else { throw failure ?? .notFound }
@@ -72,7 +71,7 @@ import Testing
 
     @Test func aListIsLoadingOnlyWhileItHasNothingToShow() async throws {
         try await device.signIn(to: "host01.example.com")
-        guard case .folder(let root)? = device.app.screens?.first(of: .dashboards) else { throw CancellationError() }
+        guard case .explore(let root)? = device.app.screens?.first(of: .explore) else { throw CancellationError() }
         // Nothing is asked yet, so the screen must not say that there is nothing.
         #expect(root.contents(installation: "").isLoading && root.favorites(installation: "").isLoading)
         for isFirst in [true, false] {
@@ -96,8 +95,8 @@ import Testing
 
     @Test func aSearchThatFindsNothingNamesIt() async throws {
         try await device.signIn(to: "host01.example.com")
-        device.app.screens?.openSearch(in: .dashboards)
-        guard case .search(let search)? = device.app.screens?.path(of: .dashboards).last else {
+        device.app.screens?.openSearch(in: .explore)
+        guard case .search(let search)? = device.app.screens?.path(of: .explore).last else {
             return #expect(Bool(false))
         }
         #expect(search.results(installation: "").message == "Search for folders and dashboards.")

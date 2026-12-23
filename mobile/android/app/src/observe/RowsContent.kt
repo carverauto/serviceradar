@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.R
 import com.serviceradar.mobile.appmodel.screens.InterfacesScreen
 import com.serviceradar.mobile.appmodel.screens.ResultScreen
@@ -34,6 +35,7 @@ import com.serviceradar.mobile.panels.DetailsDialog
 import com.serviceradar.mobile.panels.LineChartView
 import com.serviceradar.mobile.panels.RowItem
 import com.serviceradar.mobile.ui.CenteredProgress
+import com.serviceradar.mobile.ui.LocalPageSide
 import com.serviceradar.mobile.ui.LocalPalette
 import com.serviceradar.mobile.ui.Notice
 import com.serviceradar.mobile.ui.TabText
@@ -73,7 +75,7 @@ fun ResultContent(screen: ResultScreen, place: Place, modifier: Modifier = Modif
     ) {
         item { QueryLine(screen.text) { place.screens.openEditor(place.tab, screen.text) } }
         RowList.note(screen.text, state.pages)?.let { item { Note(it) } }
-        chart?.let { item { LineChartView(it, Modifier.padding(Spacing.medium)) } }
+        chart?.let { item { LineChartView(it, Modifier.padding(LocalPageSide.current, Spacing.medium)) } }
     }
     details?.let { DetailsDialog(it, onClose = screen.details::close) }
 }
@@ -102,7 +104,7 @@ internal fun RowsContent(
     val failure: @Composable () -> Unit = {
         view.failure?.let { Notice(it, list::retry.takeIf { view.canRetry }, Modifier.padding(top = Spacing.small)) }
         if (view.isRefused && onEditQuery != null) {
-            TextButton(onEditQuery, Modifier.padding(horizontal = Spacing.small)) {
+            TextButton(onEditQuery, Modifier.padding(horizontal = LocalPageSide.current - 12.dp)) {
                 Text(stringResource(R.string.edit_query))
             }
         }
@@ -119,7 +121,7 @@ internal fun RowsContent(
                 if (view.isLoading) item { CenteredProgress() }
                 view.empty?.let { item { TabText(it) } }
                 itemsIndexed(view.rows, key = { index, row -> row.key ?: index }) { _, row ->
-                    RowItem(row.row, onDetails = { onOpen(row) }, inset = Spacing.medium, isShort = true)
+                    RowItem(row.row, onDetails = { onOpen(row) }, inset = LocalPageSide.current, isShort = true)
                     HorizontalDivider()
                 }
                 if (view.hasMore) {
@@ -137,7 +139,7 @@ internal fun RowsContent(
 @Composable
 internal fun Note(text: String) = Text(
     text,
-    Modifier.padding(horizontal = Spacing.medium, vertical = Spacing.xsmall),
+    Modifier.padding(horizontal = LocalPageSide.current, vertical = Spacing.small),
     color = LocalPalette.current.muted,
     style = MaterialTheme.typography.bodySmall,
 )

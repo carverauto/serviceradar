@@ -10,6 +10,7 @@ class MapTest {
     fun showsASiteAndAllRowsOfAMap() {
         val phone = Phone().reset()
         phone.signInFromStart()
+        phone.openDashboards()
         val map = phone.openMap("Site map", MapColor.CRITICAL)
         assertEquals(
             "Map. Links: 6 rows. Backup links: 2 rows. Access points: 66 rows. Sites: 8 rows. Names: 8 rows.",
@@ -20,7 +21,7 @@ class MapTest {
         phone.see("down")
         phone.see("120")
         phone.tap("Open device")
-        phone.see("Switch 1")
+        phone.scrollTo("Switch 1")
         phone.goBack()
         phone.see("Open full dashboard")
 
@@ -41,6 +42,7 @@ class MapTest {
     fun aFingerScrollsPastTheMapAndBackAndTwoMoveIt() {
         val phone = Phone().reset()
         phone.signInFromStart()
+        phone.openDashboards()
         phone.openMap("Site map", MapColor.CRITICAL)
         phone.scrollTo("host08.example.com")
         phone.swipe(from = 0.7, to = 0.2)

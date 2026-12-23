@@ -8,8 +8,7 @@ class QueryTest {
     fun runsQueriesAndSaysWhatIsWrong() {
         val phone = Phone().reset()
         phone.signInFromStart()
-        phone.openTab("Observe")
-        phone.tap("SRQL query")
+        phone.openData("SRQL query")
 
         // The editor offers the words that fit.
         phone.see("Run")
@@ -43,8 +42,7 @@ class QueryTest {
     fun savesRenamesAndDeletesAQuery() {
         val phone = Phone().reset()
         phone.signInFromStart()
-        phone.openTab("Observe")
-        phone.tap("SRQL query")
+        phone.openData("SRQL query")
         phone.see("Run")
         phone.write("in:devices availability:unavailable")
         phone.saveQueryAs("Hosts")

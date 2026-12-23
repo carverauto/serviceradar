@@ -6,10 +6,10 @@ import Testing
 
 @MainActor @Suite struct AccessTests {
     @Test(arguments: [
-        (["dashboards", "devices", "flows", "cameras"], [], AppTab.allCases),
+        (["dashboards", "devices", "flows", "cameras"], ["observability.alerts.view"], AppTab.allCases),
         (
             ["dashboards", "devices", "flows: permission_required", "cameras: permission_required"],
-            ["observability.logs.manage"], [.home, .dashboards, .devices]
+            ["observability.logs.manage"], [.home, .devices, .explore]
         ),
         (
             [
@@ -17,18 +17,18 @@ import Testing
                 "cameras: added_later",
             ], [], [.home, .cameras]
         ),
-        // Observe holds several lists, and one is enough, also one that is closed.
+        // Explore holds several lists, and one is enough, also one that is closed.
         (
             [
                 "dashboards: permission_required", "devices: permission_required", "flows: starrocks_required",
                 "cameras: permission_required",
-            ], [], [.home, .observe]
+            ], [], [.home, .explore]
         ),
         (
             [
                 "dashboards: permission_required", "devices: permission_required", "flows: permission_required",
                 "cameras: permission_required",
-            ], ["observability.alerts.view"], [.home, .observe]
+            ], ["observability.alerts.view"], [.home, .alerts, .explore]
         ),
     ])
     func hidesOnlyTheTabsTheUserMayNotUse(features: [String], permissions: [String], tabs: [AppTab]) async throws {

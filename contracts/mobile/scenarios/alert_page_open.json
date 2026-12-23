@@ -1,0 +1,258 @@
+{
+  "about": "The page of an alert: its state in a sentence, what changed on one time axis, the device and the other alerts of the devices that stopped at the site, log lines and history.",
+  "after": "alerts_overview.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-800000000002", "title": "core-sw-01 is offline", "severity": "critical", "status": "escalated", "device_uid": "sr:00000000-0000-4000-8000-900000000002", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:43:00Z", "escalated_at": "2026-06-12T11:49:00Z", "notification_count": 3, "last_notification_at": "2026-06-12T11:57:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000001", "title": "wan-2 at Oslo is at 91%", "severity": "warning", "status": "pending", "device_uid": "sr:00000000-0000-4000-8000-900000000033", "metric_name": "interface.utilization_percent", "metric_value": 91, "threshold_value": 85, "comparison": "greater_than", "triggered_at": "2026-06-12T11:55:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T11:55:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000006", "title": "wlan-ctl-05 sends no data", "severity": "warning", "status": "pending", "device_uid": "sr:00000000-0000-4000-8000-900000000034", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-11T22:05:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-11T22:05:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": "2026-06-12T17:29:00Z"},
+              {"id": "00000000-0000-4000-8000-800000000003", "title": "ups-02 is on battery", "severity": "warning", "status": "acknowledged", "device_uid": "sr:00000000-0000-4000-8000-900000000004", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:21:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T11:21:00Z", "acknowledged_at": "2026-06-12T11:27:00Z", "acknowledged_by": "other.operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000004", "title": "label-svc answers in 900 ms", "severity": "warning", "status": "acknowledged", "device_uid": "sr:00000000-0000-4000-8000-900000000094", "metric_name": "http.response_time_ms", "metric_value": 900, "threshold_value": 500, "comparison": "greater_than", "triggered_at": "2026-06-12T11:12:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T11:12:00Z", "acknowledged_at": "2026-06-12T11:18:00Z", "acknowledged_by": "other.operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000005", "title": "db-02 disk is 88% full", "severity": "warning", "status": "acknowledged", "device_uid": "sr:00000000-0000-4000-8000-900000000063", "metric_name": "disk.used_percent", "metric_value": 88, "threshold_value": 85, "comparison": "greater_than", "triggered_at": "2026-06-12T07:45:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T07:45:00Z", "acknowledged_at": "2026-06-12T08:34:00Z", "acknowledged_by": "operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null}
+            ],
+            "schema": {
+              "columns": [
+                "id",
+                "title",
+                "severity",
+                "status",
+                "device_uid",
+                "metric_name",
+                "metric_value",
+                "threshold_value",
+                "comparison",
+                "triggered_at",
+                "escalated_at",
+                "notification_count",
+                "last_notification_at",
+                "acknowledged_at",
+                "acknowledged_by",
+                "resolved_at",
+                "resolved_by",
+                "snooze_until"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:alerts status:resolved time:last_7d stats:\"count() as alerts by status\" limit:1": {
+          "json": {"results": [{"status": "resolved", "alerts": 15}], "schema": {"columns": ["payload"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:devices uid:(\"sr:00000000-0000-4000-8000-900000000002\") limit:10": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000002", "hostname": "core-sw-01.example.com", "name": "core-sw-01", "ip": "192.0.2.2", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "tags": {"site": "Porto"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "hostname",
+                "name",
+                "ip",
+                "type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:alerts id:\"00000000-0000-4000-8000-800000000002\"": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-800000000002", "title": "core-sw-01 is offline", "severity": "critical", "status": "escalated", "device_uid": "sr:00000000-0000-4000-8000-900000000002", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:43:00Z", "escalated_at": "2026-06-12T11:49:00Z", "notification_count": 3, "last_notification_at": "2026-06-12T11:57:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null}
+            ],
+            "schema": {
+              "columns": [
+                "id",
+                "title",
+                "severity",
+                "status",
+                "device_uid",
+                "metric_name",
+                "metric_value",
+                "threshold_value",
+                "comparison",
+                "triggered_at",
+                "escalated_at",
+                "notification_count",
+                "last_notification_at",
+                "acknowledged_at",
+                "acknowledged_by",
+                "resolved_at",
+                "resolved_by",
+                "snooze_until"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-900000000002\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000002", "hostname": "core-sw-01.example.com", "name": "core-sw-01", "ip": "192.0.2.2", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "tags": {"site": "Porto"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "hostname",
+                "name",
+                "ip",
+                "type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000002\" metric_name:(\"icmp_response_time_ns\",\"sweep.host.icmp_response_time_ns\") time:[2026-06-12T11:13:00Z,2026-06-12T12:00:00Z] bucket:1m agg:avg series:metric_name sort:timestamp:asc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:13:00Z", "series": "icmp_response_time_ns", "value": 2000000},
+              {"timestamp": "2026-06-12T11:39:00Z", "series": "icmp_response_time_ns", "value": 2100000},
+              {"timestamp": "2026-06-12T11:41:00Z", "series": "icmp_response_time_ns", "value": 8200000},
+              {"timestamp": "2026-06-12T11:42:00Z", "series": "icmp_response_time_ns", "value": 10600000}
+            ],
+            "schema": {"columns": ["timestamp", "series", "value"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices tags.site:(\"Porto\") stats:\"count() as devices by availability\"": {
+          "json": {
+            "results": [
+              {"availability": "available", "devices": 19},
+              {"availability": "unavailable", "devices": 12}
+            ],
+            "schema": {"columns": ["payload"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices availability:unavailable tags.site:(\"Porto\") sort:last_seen:desc limit:24": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000012", "hostname": "ap-03.example.com", "name": "ap-03", "ip": "192.0.2.12", "type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000013", "hostname": "ap-04.example.com", "name": "ap-04", "ip": "192.0.2.13", "type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000014", "hostname": "ap-05.example.com", "name": "ap-05", "ip": "192.0.2.14", "type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000015", "hostname": "cam-01.example.com", "name": "cam-01", "ip": "192.0.2.15", "type": "Camera", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000016", "hostname": "cam-02.example.com", "name": "cam-02", "ip": "192.0.2.16", "type": "Camera", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000005", "hostname": "acc-sw-03.example.com", "name": "acc-sw-03", "ip": "192.0.2.5", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000006", "hostname": "acc-sw-04.example.com", "name": "acc-sw-04", "ip": "192.0.2.6", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000007", "hostname": "acc-sw-05.example.com", "name": "acc-sw-05", "ip": "192.0.2.7", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000010", "hostname": "ap-01.example.com", "name": "ap-01", "ip": "192.0.2.10", "type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000011", "hostname": "ap-02.example.com", "name": "ap-02", "ip": "192.0.2.11", "type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000002", "hostname": "core-sw-01.example.com", "name": "core-sw-01", "ip": "192.0.2.2", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000004", "hostname": "ups-02.example.com", "name": "ups-02", "ip": "192.0.2.4", "type": "UPS", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "tags": {"site": "Porto"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "hostname",
+                "name",
+                "ip",
+                "type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:alerts device_uid:(\"sr:00000000-0000-4000-8000-900000000012\",\"sr:00000000-0000-4000-8000-900000000013\",\"sr:00000000-0000-4000-8000-900000000014\",\"sr:00000000-0000-4000-8000-900000000015\",\"sr:00000000-0000-4000-8000-900000000016\",\"sr:00000000-0000-4000-8000-900000000005\",\"sr:00000000-0000-4000-8000-900000000006\",\"sr:00000000-0000-4000-8000-900000000007\",\"sr:00000000-0000-4000-8000-900000000010\",\"sr:00000000-0000-4000-8000-900000000011\",\"sr:00000000-0000-4000-8000-900000000002\",\"sr:00000000-0000-4000-8000-900000000004\") status:(pending,escalated,acknowledged) sort:triggered_at:desc,id:desc limit:10": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-800000000002", "title": "core-sw-01 is offline", "severity": "critical", "status": "escalated", "device_uid": "sr:00000000-0000-4000-8000-900000000002", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:43:00Z", "escalated_at": "2026-06-12T11:49:00Z", "notification_count": 3, "last_notification_at": "2026-06-12T11:57:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000003", "title": "ups-02 is on battery", "severity": "warning", "status": "acknowledged", "device_uid": "sr:00000000-0000-4000-8000-900000000004", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:21:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T11:21:00Z", "acknowledged_at": "2026-06-12T11:27:00Z", "acknowledged_by": "other.operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null}
+            ],
+            "schema": {
+              "columns": [
+                "id",
+                "title",
+                "severity",
+                "status",
+                "device_uid",
+                "metric_name",
+                "metric_value",
+                "threshold_value",
+                "comparison",
+                "triggered_at",
+                "escalated_at",
+                "notification_count",
+                "last_notification_at",
+                "acknowledged_at",
+                "acknowledged_by",
+                "resolved_at",
+                "resolved_by",
+                "snooze_until"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:logs device_id:(\"sr:00000000-0000-4000-8000-900000000002\",\"sr:00000000-0000-4000-8000-900000000004\") time:[2026-06-12T11:13:00Z,2026-06-12T12:00:00Z] sort:timestamp:desc limit:50": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-700000000109", "timestamp": "2026-06-12T11:43:03Z", "body": "Output switched off: battery empty", "severity_text": "ERROR", "severity_number": 17, "source": "ups-02.example.com"},
+              {"id": "00000000-0000-4000-8000-700000000115", "timestamp": "2026-06-12T11:41:40Z", "body": "Battery low, 2 min left", "severity_text": "WARN", "severity_number": 13, "source": "ups-02.example.com"},
+              {"id": "00000000-0000-4000-8000-700000000121", "timestamp": "2026-06-12T11:40:12Z", "body": "Power supply 2 has no input", "severity_text": "WARN", "severity_number": 13, "source": "core-sw-01.example.com"},
+              {"id": "00000000-0000-4000-8000-700000000182", "timestamp": "2026-06-12T11:21:08Z", "body": "Input power lost, on battery", "severity_text": "WARN", "severity_number": 13, "source": "ups-02.example.com"}
+            ],
+            "schema": {"columns": ["id", "timestamp", "body", "severity_text", "severity_number", "source"]},
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "pull"},
+    {"do": "open_segment", "segment": "Open"},
+    {"expect": {"band": [{"title": "core-sw-01 is offline", "detail": "At Porto, for 17 min"}]}},
+    {"do": "open_alert", "title": "core-sw-01 is offline"},
+    {
+      "expect": {
+        "title": "core-sw-01 is offline",
+        "detail": "Critical, at Porto, for 17 min. Escalated at 11:49, not acknowledged.",
+        "from": "11:13",
+        "lanes": [
+          {"name": "Reply time", "value": "None for 17 min"},
+          {"name": "Offline at Porto", "value": "12 of 31"},
+          {"name": "Errors in the logs", "value": "1"}
+        ],
+        "device": {"title": "core-sw-01", "detail": "Switch, 192.0.2.2, last seen 11:42"},
+        "site": "12 of 31 devices are offline at Porto",
+        "others": ["ups-02 is on battery"],
+        "logs": [
+          "Output switched off: battery empty",
+          "Battery low, 2 min left",
+          "Power supply 2 has no input",
+          "Input power lost, on battery"
+        ],
+        "history": [
+          {"time": "11:57", "text": "Notified, 3 times in all"},
+          {"time": "11:49", "text": "Escalated"},
+          {"time": "11:43", "text": "Alert raised"}
+        ],
+        "actions": ["Acknowledge", "Snooze", "Resolve"],
+        "message": null,
+        "sent": [
+          {"request": "POST /api/query", "text": "in:alerts id:\"00000000-0000-4000-8000-800000000002\""},
+          {"request": "POST /api/query", "text": "in:devices uid:\"sr:00000000-0000-4000-8000-900000000002\" include_deleted:true include_inactive:true include_retired:true"},
+          {"request": "POST /api/query", "text": "in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000002\" metric_name:(\"icmp_response_time_ns\",\"sweep.host.icmp_response_time_ns\") time:[2026-06-12T11:13:00Z,2026-06-12T12:00:00Z] bucket:1m agg:avg series:metric_name sort:timestamp:asc"},
+          {"request": "POST /api/query", "text": "in:devices tags.site:(\"Porto\") stats:\"count() as devices by availability\""},
+          {"request": "POST /api/query", "text": "in:devices availability:unavailable tags.site:(\"Porto\") sort:last_seen:desc limit:24"},
+          {"request": "POST /api/query", "text": "in:alerts device_uid:(\"sr:00000000-0000-4000-8000-900000000012\",\"sr:00000000-0000-4000-8000-900000000013\",\"sr:00000000-0000-4000-8000-900000000014\",\"sr:00000000-0000-4000-8000-900000000015\",\"sr:00000000-0000-4000-8000-900000000016\",\"sr:00000000-0000-4000-8000-900000000005\",\"sr:00000000-0000-4000-8000-900000000006\",\"sr:00000000-0000-4000-8000-900000000007\",\"sr:00000000-0000-4000-8000-900000000010\",\"sr:00000000-0000-4000-8000-900000000011\",\"sr:00000000-0000-4000-8000-900000000002\",\"sr:00000000-0000-4000-8000-900000000004\") status:(pending,escalated,acknowledged) sort:triggered_at:desc,id:desc limit:10"},
+          {"request": "POST /api/query", "text": "in:logs device_id:(\"sr:00000000-0000-4000-8000-900000000002\",\"sr:00000000-0000-4000-8000-900000000004\") time:[2026-06-12T11:13:00Z,2026-06-12T12:00:00Z] sort:timestamp:desc limit:50"}
+        ]
+      }
+    }
+  ]
+}

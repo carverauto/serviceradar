@@ -4,13 +4,13 @@ import ServiceRadarExplore
 
 /// A screen of a tab. It asks the server for nothing until the user sees it.
 public enum Screen: Hashable, Sendable {
-    /// Why there are no dashboards.
-    case noDashboards(String)
+    /// What is wrong now, and what happened in the last hours.
+    case state(StateBoard)
+    case alerts(AlertsScreen)
+    /// The start of Explore, with the favorites of the root folder.
+    case explore(FolderScreen)
     case folder(FolderScreen)
-    case favorites(HomeLink?, FolderScreen)
     case search(SearchScreen)
-    /// The user's home dashboard.
-    case home(DashboardScreen)
     case dashboard(DashboardScreen)
     case list(ListScreen)
     case device(DeviceScreen)
@@ -19,8 +19,6 @@ public enum Screen: Hashable, Sendable {
     case trace(TraceScreen)
     case record(RecordScreen)
     case alert(AlertScreen)
-    /// The menu of the Observe tab.
-    case observe
     case editor(EditorScreen)
     case result(ResultScreen)
     case savedQueries
@@ -29,7 +27,9 @@ public enum Screen: Hashable, Sendable {
 
     public var feature: Feature {
         switch self {
-        case .noDashboards, .favorites, .home: .homeDashboard
+        case .state: .homeState
+        case .alerts: .alertOverview
+        case .explore: .homeDashboard
         case .folder: .dashboardCatalog
         case .search: .dashboardSearch
         case .dashboard: .dashboardView
@@ -38,7 +38,7 @@ public enum Screen: Hashable, Sendable {
         case .device, .interfaces, .interface: .deviceDetail
         case .trace: .traces
         case .alert: .alertList
-        case .observe, .editor, .result: .queryEditor
+        case .editor, .result: .queryEditor
         case .savedQueries: .savedQueries
         case .cameras: .cameraList
         case .camera: .cameraLive
@@ -48,12 +48,12 @@ public enum Screen: Hashable, Sendable {
     /// The user changed a favorite, here or on another screen.
     @MainActor func favoriteChanged(_ isFavorite: Bool, _ type: DashboardType, id: String) {
         switch self {
-        case .noDashboards, .list, .device, .interfaces, .interface, .trace, .record, .alert, .observe, .editor,
-            .result, .savedQueries, .cameras, .camera:
+        case .state, .alerts, .list, .device, .interfaces, .interface, .trace, .record, .alert, .editor, .result,
+            .savedQueries, .cameras, .camera:
             break
-        case .folder(let screen), .favorites(_, let screen): screen.favoriteChanged(isFavorite, type, id: id)
+        case .folder(let screen), .explore(let screen): screen.favoriteChanged(isFavorite, type, id: id)
         case .search(let screen): screen.list.change { $0.with(favorite: isFavorite, type, id: id) }
-        case .home(let screen), .dashboard(let screen): screen.favoriteChanged(isFavorite, type, id: id)
+        case .dashboard(let screen): screen.favoriteChanged(isFavorite, type, id: id)
         }
     }
 }

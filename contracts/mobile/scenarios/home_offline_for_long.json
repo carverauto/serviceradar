@@ -1,0 +1,66 @@
+{
+  "about": "A device that is offline for weeks has no alert. It is named with its age and does not look like a new outage.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by availability\"": {
+          "json": {
+            "results": [
+              {"availability": "available", "devices": 213},
+              {"availability": "unavailable", "devices": 1}
+            ],
+            "schema": {"columns": ["payload"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100": {
+          "json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:alerts time:last_24h sort:triggered_at:desc,id:desc limit:50": {
+          "json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:devices availability:unavailable stats:\"count() as devices by tags.site\" limit:100": {
+          "json": {"results": [{"tags.site": "Krakow", "devices": 1}], "schema": {"columns": ["payload"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:devices availability:unavailable sort:last_seen:desc limit:24": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000177", "hostname": "nas-01.example.com", "name": "nas-01", "ip": "192.0.2.177", "type": "Server", "availability_state": "unavailable", "availability_changed_at": "2026-05-03T12:00:00Z", "last_seen_time": "2026-05-03T11:59:00Z", "tags": {"site": "Krakow"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "hostname",
+                "name",
+                "ip",
+                "type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "see_home"},
+    {
+      "expect": {
+        "badge": null,
+        "field": {"state": "fault", "title": "nas-01 is offline at Krakow", "detail": "For 40 days. 213 devices are online.", "buttons": ["Open"]},
+        "failure": [{"name": "nas-01", "count": 1, "starts": ["3 May"], "first": true}],
+        "last_hours": [],
+        "sent": [
+          {"request": "POST /api/query", "text": "in:devices stats:\"count() as devices by availability\""},
+          {"request": "POST /api/query", "text": "in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100"},
+          {"request": "POST /api/query", "text": "in:alerts time:last_24h sort:triggered_at:desc,id:desc limit:50"},
+          {"request": "POST /api/query", "text": "in:devices availability:unavailable stats:\"count() as devices by tags.site\" limit:100"},
+          {"request": "POST /api/query", "text": "in:devices availability:unavailable sort:last_seen:desc limit:24"}
+        ]
+      }
+    }
+  ]
+}

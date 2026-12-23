@@ -39,44 +39,36 @@ extension Bootstrap {
 
 public enum AppTab: CaseIterable, Identifiable, Sendable {
     case home
-    case dashboards
+    case alerts
     case devices
-    case observe
     case cameras
+    /// Dashboards, logs, queries and everything else.
+    case explore
 
     public var id: Self { self }
 
     public var title: String {
         switch self {
         case .home: "Home"
-        case .dashboards: "Dashboards"
+        case .alerts: "Alerts"
         case .devices: "Devices"
-        case .observe: "Observe"
         case .cameras: "Cameras"
-        }
-    }
-
-    /// What the tab starts with. Nil while the app has nothing to show there.
-    public var feature: Feature? {
-        switch self {
-        case .home: .homeDashboard
-        case .dashboards: .dashboardCatalog
-        case .devices: .deviceList
-        case .observe: .queryEditor
-        case .cameras: .cameraList
+        case .explore: "Explore"
         }
     }
 
     /// The tabs to show, in order.
     public static func visible(for bootstrap: Bootstrap) -> [AppTab] {
-        allCases.filter { tab in
+        let access = ExploreAccess(bootstrap)
+        return allCases.filter { tab in
             switch tab {
             case .home: true
-            case .dashboards: bootstrap.access(to: .dashboards) != .hidden
+            case .alerts: access.access(to: .alerts) != .hidden
             case .devices: bootstrap.access(to: .devices) != .hidden
-            // The menu says itself why it cannot open a part.
-            case .observe: !ObserveItem.lists(for: ExploreAccess(bootstrap)).isEmpty
             case .cameras: bootstrap.access(to: .cameras) != .hidden
+            // It says itself why it cannot open a part.
+            case .explore:
+                bootstrap.access(to: .dashboards) != .hidden || !ObserveItem.lists(for: access).isEmpty
             }
         }
     }

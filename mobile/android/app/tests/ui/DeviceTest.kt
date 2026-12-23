@@ -12,6 +12,14 @@ class DeviceTest {
         phone.openTab("Devices")
         phone.see("host01.example.com")
 
+        // Home asks for the devices too, but only once in a minute, so this is not the request that fails.
+        StubServer.fail(StubServer.queriesOf("devices"))
+        phone.write("host4")
+        phone.see("localhost:8443 cannot answer right now. Try again in a moment.")
+        phone.screenshot("devices-failed")
+        phone.tap("Try again")
+        phone.see("host40.example.com")
+
         // Not on the first page, so only the server can find it.
         phone.write("host21")
         phone.see("host21.example.com")
@@ -21,20 +29,13 @@ class DeviceTest {
         phone.write("nothing like this")
         phone.see("No devices match.")
 
-        StubServer.fail(StubServer.queriesOf("devices"))
-        phone.write("host4")
-        phone.see("localhost:8443 cannot answer right now. Try again in a moment.")
-        phone.screenshot("devices-failed")
-        phone.tap("Try again")
-        phone.see("host40.example.com")
-
         phone.write("")
         phone.see("host01.example.com")
-        phone.choose("Availability", "Unavailable")
-        phone.see("Availability: Unavailable")
+        phone.choose("Availability", "Offline")
+        phone.see("Availability: Offline")
         phone.see("host42.example.com")
         assertNull(phone.find("host01.example.com"))
-        phone.choose("Availability: Unavailable", "Any")
+        phone.choose("Availability: Offline", "Any")
         phone.see("host01.example.com")
         phone.scrollTo("host45.example.com")
         assertEquals(setOf(null, "20", "40"), StubServer.pagesOf("devices").toSet())
@@ -48,9 +49,8 @@ class DeviceTest {
         // The other parts of the page must show nevertheless.
         StubServer.fail(StubServer.queriesOf("interfaces"))
         phone.tap("host01.example.com")
-        phone.see("Switch 1")
-        phone.see("00:00:5E:00:53:01")
-        phone.scrollTo("Unavailable to Available")
+        phone.seePart("Online for ")
+        phone.scrollTo("Offline to Online")
         phone.scrollTo("CPU usage is high on host01.example.com")
         phone.scrollTo("Line chart from ")
         phone.scrollTo("Disk (average)")
@@ -76,6 +76,7 @@ class DeviceTest {
         phone.see("Request 41 failed: connection refused")
         phone.seePart("Device: sr:")
         phone.goBack()
+        phone.scrollTo("00:00:5E:00:53:01")
         phone.scrollAndTap("Open in browser")
         phone.see("/devices/sr:00000000-0000-4000-8000-000000000101")
     }

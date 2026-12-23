@@ -21,8 +21,9 @@ import kotlinx.coroutines.test.advanceUntilIdle
 
 /** Follows the virtual time of a coroutine test. */
 @OptIn(ExperimentalCoroutinesApi::class)
-class VirtualClock(private val scheduler: TestCoroutineScheduler) : Clock() {
-    override fun instant(): Instant = Instant.ofEpochMilli(scheduler.currentTime)
+class VirtualClock(private val scheduler: TestCoroutineScheduler, private val start: Instant = Instant.EPOCH) :
+    Clock() {
+    override fun instant(): Instant = start.plusMillis(scheduler.currentTime)
 
     override fun getZone(): ZoneId = ZoneOffset.UTC
 
@@ -35,6 +36,7 @@ class Phone(
     private val test: TestScope,
     private val internet: HttpTransport,
     private val media: CameraMedia = NoCameraMedia,
+    private val clock: Clock = VirtualClock(test.testScheduler),
 ) {
     val storage = MemoryStorage()
 
@@ -114,7 +116,6 @@ class Phone(
                 whileAsked()
                 passcodeAnswer
             }
-        val clock = VirtualClock(test.testScheduler)
         return AppModel(internet, storage, process, "Phone", lock, clock, Dispatchers.Unconfined, media, FakeRandom())
     }
 }

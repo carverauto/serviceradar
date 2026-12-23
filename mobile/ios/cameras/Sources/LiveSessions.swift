@@ -113,20 +113,6 @@ public enum LiveRequest {
 
     /// Waits for `ended`, but not longer than a user would. What is left ends with its lease.
     public func endedSoon() async {
-        let time = time
-        // A task of its own, because the one that calls may be cancelled.
-        await Task {
-            let (done, end) = AsyncStream<Void>.makeStream()
-            let limit = Task {
-                try? await time.sleep(.seconds(5))
-                end.finish()
-            }
-            Task {
-                await ended()
-                end.finish()
-            }
-            for await _ in done {}
-            limit.cancel()
-        }.value
+        await time.wait(atMost: .seconds(5)) { await self.ended() }
     }
 }

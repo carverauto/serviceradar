@@ -1,0 +1,186 @@
+{
+  "about": "An alert about a measurement shows it with its limit. A lane without data is left out, and so is the site when nothing is offline there.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-800000000001", "title": "wan-2 at Oslo is at 91%", "severity": "warning", "status": "pending", "device_uid": "sr:00000000-0000-4000-8000-900000000033", "metric_name": "interface.utilization_percent", "metric_value": 91, "threshold_value": 85, "comparison": "greater_than", "triggered_at": "2026-06-12T11:55:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T11:55:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000002", "title": "db-02 disk is 88% full", "severity": "warning", "status": "acknowledged", "device_uid": "sr:00000000-0000-4000-8000-900000000063", "metric_name": "disk.used_percent", "metric_value": 88, "threshold_value": 85, "comparison": "greater_than", "triggered_at": "2026-06-12T07:45:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T07:45:00Z", "acknowledged_at": "2026-06-12T08:34:00Z", "acknowledged_by": "operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null}
+            ],
+            "schema": {
+              "columns": [
+                "id",
+                "title",
+                "severity",
+                "status",
+                "device_uid",
+                "metric_name",
+                "metric_value",
+                "threshold_value",
+                "comparison",
+                "triggered_at",
+                "escalated_at",
+                "notification_count",
+                "last_notification_at",
+                "acknowledged_at",
+                "acknowledged_by",
+                "resolved_at",
+                "resolved_by",
+                "snooze_until"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:alerts status:resolved time:last_7d stats:\"count() as alerts by status\" limit:1": {
+          "json": {"results": [{"status": "resolved", "alerts": 15}], "schema": {"columns": ["payload"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:alerts id:\"00000000-0000-4000-8000-800000000002\"": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-800000000002", "title": "db-02 disk is 88% full", "severity": "warning", "status": "acknowledged", "device_uid": "sr:00000000-0000-4000-8000-900000000063", "metric_name": "disk.used_percent", "metric_value": 88, "threshold_value": 85, "comparison": "greater_than", "triggered_at": "2026-06-12T07:45:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T07:45:00Z", "acknowledged_at": "2026-06-12T08:34:00Z", "acknowledged_by": "operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null}
+            ],
+            "schema": {
+              "columns": [
+                "id",
+                "title",
+                "severity",
+                "status",
+                "device_uid",
+                "metric_name",
+                "metric_value",
+                "threshold_value",
+                "comparison",
+                "triggered_at",
+                "escalated_at",
+                "notification_count",
+                "last_notification_at",
+                "acknowledged_at",
+                "acknowledged_by",
+                "resolved_at",
+                "resolved_by",
+                "snooze_until"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-900000000063\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000063", "hostname": "db-02.example.com", "name": "db-02", "ip": "192.0.2.63", "type": "Server", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "last_seen_time": "2026-06-12T12:00:00Z", "tags": {"site": "Vienna"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "hostname",
+                "name",
+                "ip",
+                "type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000063\" metric_name:(\"icmp_response_time_ns\",\"sweep.host.icmp_response_time_ns\") time:[2026-06-12T07:15:00Z,2026-06-12T12:00:00Z] bucket:5m agg:avg series:metric_name sort:timestamp:asc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T07:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2100000},
+              {"timestamp": "2026-06-12T11:55:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2000000}
+            ],
+            "schema": {"columns": ["timestamp", "series", "value"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000063\" metric_name:\"disk.used_percent\" time:[2026-06-12T07:15:00Z,2026-06-12T12:00:00Z] bucket:5m agg:avg sort:timestamp:asc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T07:15:00Z", "series": "disk.used_percent", "value": 84.5},
+              {"timestamp": "2026-06-12T07:45:00Z", "series": "disk.used_percent", "value": 85.4},
+              {"timestamp": "2026-06-12T11:55:00Z", "series": "disk.used_percent", "value": 88.0}
+            ],
+            "schema": {"columns": ["timestamp", "series", "value"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices tags.site:(\"Vienna\") stats:\"count() as devices by availability\"": {
+          "json": {"results": [{"availability": "available", "devices": 34}], "schema": {"columns": ["payload"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:alerts device_uid:(\"sr:00000000-0000-4000-8000-900000000063\") status:(pending,escalated,acknowledged) sort:triggered_at:desc,id:desc limit:10": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-800000000002", "title": "db-02 disk is 88% full", "severity": "warning", "status": "acknowledged", "device_uid": "sr:00000000-0000-4000-8000-900000000063", "metric_name": "disk.used_percent", "metric_value": 88, "threshold_value": 85, "comparison": "greater_than", "triggered_at": "2026-06-12T07:45:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T07:45:00Z", "acknowledged_at": "2026-06-12T08:34:00Z", "acknowledged_by": "operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null}
+            ],
+            "schema": {
+              "columns": [
+                "id",
+                "title",
+                "severity",
+                "status",
+                "device_uid",
+                "metric_name",
+                "metric_value",
+                "threshold_value",
+                "comparison",
+                "triggered_at",
+                "escalated_at",
+                "notification_count",
+                "last_notification_at",
+                "acknowledged_at",
+                "acknowledged_by",
+                "resolved_at",
+                "resolved_by",
+                "snooze_until"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:logs device_id:(\"sr:00000000-0000-4000-8000-900000000063\") time:[2026-06-12T07:15:00Z,2026-06-12T12:00:00Z] sort:timestamp:desc limit:50": {
+          "json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}
+        }
+      }
+    },
+    {"do": "open_tab", "tab": "alerts"},
+    {"do": "open_alert", "title": "db-02 disk is 88% full"},
+    {
+      "expect": {
+        "title": "db-02 disk is 88% full",
+        "detail": "Warning, at Vienna, for 4 h 15 min. You acknowledged it at 08:34.",
+        "from": "07:15",
+        "lanes": [
+          {"name": "Reply time", "value": "2 ms"},
+          {"name": "disk.used_percent", "value": "88%, limit 85%"}
+        ],
+        "device": {"title": "db-02", "detail": "Server, 192.0.2.63, last seen 12:00"},
+        "site": null,
+        "others": [],
+        "logs": [],
+        "history": [
+          {"time": "08:34", "text": "You acknowledged it"},
+          {"time": "07:45", "text": "Notified"},
+          {"time": "07:45", "text": "Alert raised"}
+        ],
+        "actions": ["Resolve"],
+        "sent": [
+          {"request": "POST /api/query", "text": "in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100"},
+          {"request": "POST /api/query", "text": "in:alerts status:resolved time:last_7d stats:\"count() as alerts by status\" limit:1"},
+          {"request": "POST /api/query", "text": "in:alerts id:\"00000000-0000-4000-8000-800000000002\""},
+          {"request": "POST /api/query", "text": "in:devices uid:\"sr:00000000-0000-4000-8000-900000000063\" include_deleted:true include_inactive:true include_retired:true"},
+          {"request": "POST /api/query", "text": "in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000063\" metric_name:(\"icmp_response_time_ns\",\"sweep.host.icmp_response_time_ns\") time:[2026-06-12T07:15:00Z,2026-06-12T12:00:00Z] bucket:5m agg:avg series:metric_name sort:timestamp:asc"},
+          {"request": "POST /api/query", "text": "in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000063\" metric_name:\"disk.used_percent\" time:[2026-06-12T07:15:00Z,2026-06-12T12:00:00Z] bucket:5m agg:avg sort:timestamp:asc"},
+          {"request": "POST /api/query", "text": "in:devices tags.site:(\"Vienna\") stats:\"count() as devices by availability\""},
+          {"request": "POST /api/query", "text": "in:alerts device_uid:(\"sr:00000000-0000-4000-8000-900000000063\") status:(pending,escalated,acknowledged) sort:triggered_at:desc,id:desc limit:10"},
+          {"request": "POST /api/query", "text": "in:logs device_id:(\"sr:00000000-0000-4000-8000-900000000063\") time:[2026-06-12T07:15:00Z,2026-06-12T12:00:00Z] sort:timestamp:desc limit:50"}
+        ]
+      }
+    }
+  ]
+}

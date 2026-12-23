@@ -8,9 +8,9 @@ class ObserveTest {
     fun filtersLogsAndOpensTheTraceOfOne() {
         val phone = Phone().reset()
         phone.signInFromStart()
-        phone.openTab("Observe")
-        phone.see("Flows need StarRocks on this installation.")
-        // It leads nowhere, so the menu is still there.
+        phone.openTab("Explore")
+        phone.scrollTo("Flows need StarRocks on this installation.")
+        // It leads nowhere, so the list is still there.
         phone.tap("Flows")
 
         phone.tap("Logs")
@@ -44,9 +44,7 @@ class ObserveTest {
     fun showsEventsTracesAndMetrics() {
         val phone = Phone().reset()
         phone.signInFromStart()
-        phone.openTab("Observe")
-
-        phone.tap("Events")
+        phone.openData("Events")
         phone.see("Configuration changed on host02.example.com")
         phone.choose("Severity", "High and above")
         phone.seeNoLonger("Configuration changed on host02.example.com")
@@ -56,14 +54,14 @@ class ObserveTest {
         phone.see("Severity: High and above")
         phone.goBack()
 
-        phone.tap("Traces")
+        phone.openData("Traces")
         phone.see("POST /orders/2")
         phone.choose("Errors", "With errors")
         phone.seeNoLonger("POST /orders/2")
         phone.see("POST /orders/1")
         phone.goBack()
 
-        phone.tap("Metrics")
+        phone.openData("Metrics")
         phone.see("POST /orders/1")
         phone.choose("Speed", "Slow only")
         phone.seeNoLonger("POST /orders/1")
@@ -75,8 +73,7 @@ class ObserveTest {
         val phone = Phone().reset()
         StubServer.addStarRocks()
         phone.signInFromStart()
-        phone.openTab("Observe")
-        phone.tap("Flows")
+        phone.openData("Flows")
         phone.see("192.0.2.1:50001 to 198.51.100.7:443")
         phone.screenshot("flows")
 
@@ -93,8 +90,7 @@ class ObserveTest {
     fun aFailedPageOfAListCanBeTriedAgain() {
         val phone = Phone().reset()
         phone.signInFromStart()
-        phone.openTab("Observe")
-        phone.tap("Logs")
+        phone.openData("Logs")
         phone.see("Request 1 failed: connection refused")
 
         // The rows stay, and the user learns at their end why there are no more.

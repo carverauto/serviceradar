@@ -24,7 +24,7 @@ import ServiceRadarDashboards
 
     init() {
         app = Self.launch(storage, server, browser, user, media, clock)
-        server.whileAnswering = { [unowned self] in user.leave(app, for: $0) }
+        server.whileAnswering = { [unowned self] in leave(for: $0) }
         server.onPlaylist = { [media] in media.lengths[$0] = $1 }
     }
 
@@ -34,7 +34,8 @@ import ServiceRadarDashboards
     ) -> AppModel {
         let app = AppModel(
             storage: storage, transport: server, browser: browser, digest: PlainDigest(), deviceName: "Test phone",
-            media: media.media, lock: user.lock(storage), time: clock.screenTime, random: { 0 })
+            media: media.media, lock: user.lock(storage), now: { ScenarioScreens.start + clock.now / .seconds(1) },
+            time: clock.screenTime, random: { 0 })
         app.lock.returned()
         return app
     }
@@ -51,7 +52,7 @@ import ServiceRadarDashboards
         case "sign_in":
             browser.answer = try text(parameters["browser"])
             let away = try parameters["seconds"].map { try seconds($0) }
-            browser.whileOpen = { [user, app] in if let away { user.leave(app, for: away ?? 0) } }
+            browser.whileOpen = { [unowned self] in if let away { leave(for: away ?? 0) } }
             app.signIn()
         case "retry":
             if case .failed = app.state { app.retry() } else { try await screens().perform(action, parameters) }
@@ -71,7 +72,7 @@ import ServiceRadarDashboards
         case "lock_after":
             let delay = try seconds(parameters["seconds"])
             app.lock.change(to: try delay.map { try known(LockDelay(rawValue: $0)) })
-        case "leave": user.leave(app, for: try known(try seconds(parameters["seconds"])))
+        case "leave": leave(for: try known(try seconds(parameters["seconds"])))
         case "unlock": app.lock.unlock()
         case "sign_out": app.signOut()
         case "open_folder":
@@ -96,12 +97,17 @@ import ServiceRadarDashboards
         explore?.scenario.forgetOldTiles()
     }
 
+    /// The time passes for the lock and for the screens.
+    private func leave(for seconds: Int) {
+        user.leave(app, for: seconds) { clock.move(to: clock.now + .seconds(seconds)) }
+    }
+
     /// Everybody who sleeps wakes up at their own time.
     private func wait(for duration: Duration) async throws {
         let end = clock.now + duration
         while let next = clock.nextEnd, next <= end {
             clock.move(to: next)
-            try await settle(quietly: 5)
+            try await settle()
         }
         clock.move(to: end)
     }
@@ -120,6 +126,12 @@ import ServiceRadarDashboards
         case "pages":
             .array(try shown(folder).pages.map { page in .array(page.dashboards.map { .string($0.title) }) })
         case "more" where folder != nil: .bool(try shown(folder).hasMore)
+        case "tabs":
+            if case .ready(_, let bootstrap) = app.state {
+                .array(AppTab.visible(for: bootstrap).map { .string($0.title) })
+            } else {
+                throw ScenarioError("not signed in")
+            }
         case "variables": .object(try shown(dashboard).inputs.variables.mapValues(JSONValue.string))
         case "panels": .object(try shown(dashboard).states.mapValues(describe))
         default: try shown(screens().value(of: key))
@@ -154,7 +166,9 @@ import ServiceRadarDashboards
         }
         if let explore, explore.screens === screens { return explore.scenario }
         explore?.scenario.leave()
-        let scenario = ScenarioScreens(screens, installation: installation.name)
+        let scenario = ScenarioScreens(screens, installation: installation.name, clock: clock) { [server] in
+            server.isHolding
+        }
         explore = (screens, scenario)
         return scenario
     }
@@ -170,18 +184,22 @@ import ServiceRadarDashboards
         let discovery = try Discovery(
             document: Data(contentsOf: contract("discovery.json")), address: installation.address)
         guard case .available(let endpoints) = discovery.signIn else { throw ScenarioError("no sign-in") }
-        let session = Session(endpoints: endpoints, transport: server, store: storage.tokens(for: installation.id))
+        let session = Session(
+            endpoints: endpoints, transport: server, store: storage.tokens(for: installation.id),
+            now: { [clock] in ScenarioScreens.start + clock.now / .seconds(1) })
         return DashboardsAPI(client: APIClient(address: installation.address, transport: server, session: session))
     }
 
-    /// Waits until nothing has been under way for so many milliseconds.
-    private func settle(quietly time: Int = 20) async throws {
+    /// Waits until nothing has been under way for so many turns. An answer passes through several tasks before
+    /// somebody sleeps again.
+    private func settle() async throws {
+        let turns = 20
         var quiet = 0
-        for _ in 0..<10_000 where quiet < time {
+        for _ in 0..<10_000 where quiet < turns {
             try await Task.sleep(for: .milliseconds(1))
             quiet = isAtRest ? quiet + 1 : 0
         }
-        guard quiet == time else { throw ScenarioError("still busy on the screen \(screen)") }
+        guard quiet == turns else { throw ScenarioError("still busy on the screen \(screen)") }
     }
 
     private var isAtRest: Bool {

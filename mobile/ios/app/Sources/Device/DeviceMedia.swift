@@ -27,7 +27,7 @@ import UIKit
         guard let model else { return }
         model.pictureInPictureChanged(isActive: isActive)
         // The user closed the small picture and does not come back to the app.
-        if !isActive, UIApplication.shared.applicationState == .background { closeLiveCameras(of: model) }
+        if !isActive, UIApplication.shared.applicationState == .background { finishRequests(of: model) }
     }
 }
 

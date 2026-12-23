@@ -1,6 +1,5 @@
 package com.serviceradar.mobile.tabs
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -14,8 +13,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -35,14 +32,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import com.serviceradar.mobile.R
 import com.serviceradar.mobile.appmodel.screens.CatalogView
 import com.serviceradar.mobile.appmodel.screens.CatalogView.Row.OfDashboard
 import com.serviceradar.mobile.appmodel.screens.CatalogView.Row.OfFolder
-import com.serviceradar.mobile.appmodel.screens.FavoritesScreen
 import com.serviceradar.mobile.appmodel.screens.FolderScreen
 import com.serviceradar.mobile.appmodel.screens.SearchScreen
 import com.serviceradar.mobile.core.ApiException
@@ -50,9 +44,12 @@ import com.serviceradar.mobile.dashboards.DashboardEntry
 import com.serviceradar.mobile.dashboards.PagedList
 import com.serviceradar.mobile.design.Spacing
 import com.serviceradar.mobile.ui.CenteredProgress
+import com.serviceradar.mobile.ui.LocalPageSide
 import com.serviceradar.mobile.ui.LocalPalette
 import com.serviceradar.mobile.ui.Notice
+import com.serviceradar.mobile.ui.PageRow
 import com.serviceradar.mobile.ui.RetryButton
+import com.serviceradar.mobile.ui.SectionHeader
 import com.serviceradar.mobile.ui.TabText
 
 /** What a tap in a list of dashboards does. A null folder is the root. */
@@ -61,7 +58,6 @@ class CatalogActions(
     /** Also for a dashboard that runs only in the browser. */
     val openDashboard: (DashboardEntry) -> Unit,
     val setFavorite: (DashboardEntry, Boolean) -> Unit,
-    val openHomePage: () -> Unit,
 )
 
 @Composable
@@ -91,29 +87,6 @@ private fun Breadcrumb(title: String, onOpen: () -> Unit) = Row(verticalAlignmen
     Text("/", Modifier.clearAndSetSemantics {}, color = LocalPalette.current.muted)
 }
 
-/** The start of the Home tab when the home dashboard is not one that the app shows. */
-@Composable
-fun FavoritesContent(
-    screen: FavoritesScreen,
-    describe: (ApiException) -> String,
-    actions: CatalogActions,
-    modifier: Modifier = Modifier,
-) {
-    val state by screen.list.state.collectAsState()
-    val view = remember(state) { CatalogView.favorites(state, describe) }
-    Column(modifier) {
-        screen.link?.let { link ->
-            ListItem(
-                Modifier.clickable(onClick = actions.openHomePage),
-                overlineContent = { Text(stringResource(R.string.home_dashboard)) },
-                supportingContent = { Text(stringResource(R.string.opens_in_browser)) },
-                trailingContent = { Icon(painterResource(R.drawable.ic_open_in_browser), contentDescription = null) },
-            ) { Text(link.title) }
-        }
-        Catalog(view, screen.list, actions)
-    }
-}
-
 @Composable
 fun SearchContent(
     screen: SearchScreen,
@@ -134,7 +107,7 @@ fun SearchContent(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = Spacing.medium)
+                    .padding(horizontal = LocalPageSide.current)
                     .padding(top = Spacing.small)
                     .focusRequester(focus),
             label = { Text(stringResource(R.string.search)) },
@@ -172,42 +145,32 @@ private fun Catalog(view: CatalogView, list: PagedList<Int, *>, actions: Catalog
 }
 
 private fun LazyListScope.section(section: CatalogView.Section, actions: CatalogActions) {
-    item(key = section.title) {
-        Text(
-            section.title,
-            Modifier
-                .padding(start = Spacing.medium, end = Spacing.medium, top = Spacing.medium)
-                .semantics { heading() },
-            style = MaterialTheme.typography.titleSmall,
-        )
-    }
-    items(section.rows, key = { it.key }) { row ->
-        when (row) {
-            is OfFolder -> FolderRow(row) { actions.openFolder(row.folder.id, row.folder.title) }
-            is OfDashboard -> DashboardRow(row, actions)
-        }
-    }
+    item(key = section.title) { SectionHeader(section.title) }
+    items(section.rows, key = { it.key }) { CatalogRow(it, actions) }
 }
 
+/** A folder, or a dashboard with its star. */
 @Composable
-private fun FolderRow(row: OfFolder, onOpen: () -> Unit) = ListItem(
-    Modifier.clickable(onClick = onOpen),
-    leadingContent = { Icon(painterResource(R.drawable.ic_folder), stringResource(R.string.folder)) },
-    supportingContent = row.detail?.let { { Text(it) } },
-) { Text(row.title) }
+internal fun CatalogRow(row: CatalogView.Row, actions: CatalogActions) = when (row) {
+    is OfFolder -> PageRow(
+        row.title,
+        { actions.openFolder(row.folder.id, row.folder.title) },
+        detail = row.detail,
+        icon = R.drawable.ic_folder,
+        iconLabel = stringResource(R.string.folder),
+    )
 
-@Composable
-private fun DashboardRow(row: OfDashboard, actions: CatalogActions) = ListItem(
-    Modifier.clickable { actions.openDashboard(row.entry) },
-    leadingContent = { Icon(painterResource(R.drawable.ic_dashboards), contentDescription = null) },
-    supportingContent = {
-        Column {
-            row.detail?.let { Text(it) }
-            if (row.opensInBrowser) Text(stringResource(R.string.opens_in_browser))
-        }
-    },
-    trailingContent = { FavoriteButton(row.title, row.entry.isFavorite) { actions.setFavorite(row.entry, it) } },
-) { Text(row.title) }
+    is OfDashboard -> PageRow(
+        row.title,
+        { actions.openDashboard(row.entry) },
+        detail = listOfNotNull(row.detail, stringResource(R.string.opens_in_browser).takeIf { row.opensInBrowser })
+            .joinToString("\n"),
+        icon = R.drawable.ic_dashboards,
+        trailing = {
+            FavoriteButton(row.title, row.entry.isFavorite) { actions.setFavorite(row.entry, it) }
+        },
+    )
+}
 
 /** Says for a screen reader which dashboard it is about, and what a tap does. */
 @Composable

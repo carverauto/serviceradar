@@ -22,7 +22,9 @@ struct PartRows<Value: Equatable & Sendable, Content: View>: View {
                 .frame(maxWidth: .infinity)
                 .onAppear { part.show() }
         case .empty:
-            if let empty { Text(empty).font(TypeScale.body).foregroundStyle(Palette.muted) }
+            if let empty {
+                Text(empty).font(TypeScale.body).foregroundStyle(Palette.muted).listRowSeparator(.hidden)
+            }
         case .failed(let error):
             Problem(text: error.message(for: name)) { part.retry() }
         case .shown(let value, let failure):
@@ -98,6 +100,7 @@ struct FieldRow: View {
                     .foregroundStyle(Palette.brand)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -106,7 +109,9 @@ struct LinkRow: View {
     let title: String
     let open: () -> Void
 
-    var body: some View { Button(title) { open() }.foregroundStyle(Palette.brand) }
+    var body: some View {
+        Button(title) { open() }.foregroundStyle(Palette.brand).frame(maxWidth: .infinity, alignment: .leading)
+    }
 }
 
 /// The page of the thing in the web interface. Nothing when it has none.

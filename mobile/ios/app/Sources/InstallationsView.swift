@@ -1,5 +1,6 @@
 import ServiceRadarAppModel
 import ServiceRadarDesign
+import ServiceRadarUI
 import SwiftUI
 
 /// The saved installations: open, add or remove one.
@@ -16,12 +17,13 @@ struct InstallationsView: View {
                     ForEach(model.list.installations) { row(for: $0) }
                 }
                 Section {
-                    Button("Add installation", systemImage: "plus") {
+                    Button {
                         model.addInstallation()
                         dismiss()
+                    } label: {
+                        RowLabel(symbol: "plus", title: "Add installation")
                     }
-                    .foregroundStyle(Palette.brand)
-                    .listRowBackground(Palette.surface)
+                    .pageRows()
                 }
                 LockSetting(lock: model.lock)
             }
@@ -52,9 +54,10 @@ struct InstallationsView: View {
             if !isActive { model.open(installation) }
             dismiss()
         } label: {
-            HStack {
-                VStack(alignment: .leading) {
-                    Text(installation.name).foregroundStyle(Palette.ink)
+            HStack(spacing: 14) {
+                BrandMark(.tile, size: 30)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(installation.name).font(TypeScale.heading).foregroundStyle(Palette.ink)
                     if isBeingRemoved {
                         Text("Removing").font(TypeScale.caption).foregroundStyle(Palette.muted)
                     } else if isActive {
@@ -62,11 +65,13 @@ struct InstallationsView: View {
                     }
                 }
                 Spacer()
-                if isActive { Image(systemName: "checkmark").accessibilityHidden(true) }
+                if isActive {
+                    Image(systemName: "checkmark").foregroundStyle(Palette.brand).accessibilityHidden(true)
+                }
             }
         }
         .disabled(isBeingRemoved)
-        .listRowBackground(Palette.surface)
+        .pageRows()
         .swipeActions { removeButton(for: installation).tint(Status.critical.foreground) }
         .contextMenu { removeButton(for: installation) }
     }

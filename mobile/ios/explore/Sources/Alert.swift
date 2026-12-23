@@ -45,19 +45,19 @@ public struct Alert: Equatable, Sendable {
     /// An older row of the same alert with everything this one says.
     public func merged(into older: SRQLRow) -> SRQLRow { older.merging(row) { _, new in new } }
 
-    private var isOpen: Bool { status == .pending || status == .escalated }
+    var isOpen: Bool { status == .pending || status == .escalated }
 
     /// Until when nobody is told about it. Nil when it is not snoozed.
-    func snoozedUntil(now: Date) -> Date? {
+    public func snoozedUntil(now: Date) -> Date? {
         guard isOpen, let end = row.time("snooze_until"), end > now else { return nil }
         return end
     }
 
-    /// The buttons to show, for a user who may use them.
+    /// The buttons to show, for a user who may use them. The most useful one is the first.
     public func actions(now: Date) -> [AlertAction.Kind] {
         switch status {
         case .pending, .escalated:
-            [.acknowledge, .snooze, .resolve] + (snoozedUntil(now: now) == nil ? [] : [.unsnooze])
+            isSnoozed(at: now) ? [.unsnooze, .resolve, .acknowledge, .snooze] : [.acknowledge, .snooze, .resolve]
         case .acknowledged: [.resolve]
         case .resolved, .suppressed, .other: []
         }
@@ -66,7 +66,7 @@ public struct Alert: Equatable, Sendable {
 
 extension Alert {
     func statusWord(_ context: RowContext) -> String {
-        snoozedUntil(now: context.now).map { "Snoozed until \(context.formats.dateTime($0))" } ?? status.word
+        snoozedUntil(now: context.now).map { "Snoozed until \(context.moment($0))" } ?? status.word
     }
 
     var severity: Mark {

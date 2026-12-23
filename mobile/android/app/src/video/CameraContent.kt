@@ -16,9 +16,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -49,11 +46,12 @@ import com.serviceradar.mobile.media.LiveVideoView
 import com.serviceradar.mobile.observe.BrowserButton
 import com.serviceradar.mobile.observe.Place
 import com.serviceradar.mobile.panels.RowItem
-import com.serviceradar.mobile.panels.StatusMark
 import com.serviceradar.mobile.platform.LocalPictureInPicture
 import com.serviceradar.mobile.platform.PhoneLiveViewer
+import com.serviceradar.mobile.ui.LocalPageSide
 import com.serviceradar.mobile.ui.LocalPalette
 import com.serviceradar.mobile.ui.RetryButton
+import com.serviceradar.mobile.ui.SegmentRow
 
 /** The picture of a camera, live or recorded, with the little there is to do below it. */
 @Composable
@@ -81,7 +79,7 @@ fun CameraContent(screen: CameraScreen, place: Place, modifier: Modifier = Modif
                 null -> StillPicture(still, description = null, picture)
             }
             if (!isSmall) {
-                RowItem(screen.camera.row, onDetails = null, inset = Spacing.medium)
+                RowItem(screen.camera.row, onDetails = null, inset = LocalPageSide.current)
                 BrowserButton(WebPath.of("/cameras", screen.camera.id), place)
             }
         }
@@ -93,15 +91,8 @@ fun CameraContent(screen: CameraScreen, place: Place, modifier: Modifier = Modif
 private fun PartChoice(screen: CameraScreen) {
     val chosen by screen.part.collectAsState()
     if (screen.parts.size < 2) return
-    SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(Spacing.medium)) {
-        screen.parts.forEachIndexed { index, part ->
-            SegmentedButton(
-                selected = part == chosen,
-                onClick = { screen.show(part) },
-                shape = SegmentedButtonDefaults.itemShape(index, screen.parts.size),
-            ) { Text(part.title) }
-        }
-    }
+    val place = Modifier.padding(horizontal = LocalPageSide.current, vertical = Spacing.medium)
+    SegmentRow(screen.parts.map { it.title }, screen.parts.indexOf(chosen), place) { screen.show(screen.parts[it]) }
 }
 
 /** The still covers the video until its first picture is here. */
@@ -130,19 +121,21 @@ private fun LivePicture(live: LiveCamera, name: String, still: Still?, modifier:
 
 @Composable
 private fun StateMark(state: LiveState, modifier: Modifier) = when (state) {
-    LiveState.Live -> StatusMark(Status.OK, state.word, modifier)
+    LiveState.Live -> PictureMark(state.word, Status.OK, modifier)
 
-    is LiveState.Ended -> StatusMark(Status.WARNING, state.word, modifier)
+    is LiveState.Ended -> PictureMark(state.word, Status.WARNING, modifier)
 
-    LiveState.Connecting, is LiveState.Reconnecting -> WaitingMark(state.word, modifier)
+    LiveState.Connecting, is LiveState.Reconnecting ->
+        PictureMark(state.word, Status.UNKNOWN, modifier, isWaiting = true)
 
     // A sentence says it.
     LiveState.Off -> Unit
 }
 
+/** It has a ground of its own, because it stands on a picture. */
 @Composable
-private fun WaitingMark(word: String, modifier: Modifier) {
-    val colors = LocalPalette.current.status(Status.UNKNOWN)
+private fun PictureMark(word: String, status: Status, modifier: Modifier, isWaiting: Boolean = false) {
+    val colors = LocalPalette.current.status(status)
     Row(
         modifier
             .background(colors.background, RoundedCornerShape(Radius.small))
@@ -150,11 +143,13 @@ private fun WaitingMark(word: String, modifier: Modifier) {
         horizontalArrangement = Arrangement.spacedBy(Spacing.xsmall),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        CircularProgressIndicator(
-            Modifier.size(16.dp).clearAndSetSemantics {},
-            color = colors.foreground,
-            strokeWidth = 2.dp,
-        )
+        if (isWaiting) {
+            CircularProgressIndicator(
+                Modifier.size(16.dp).clearAndSetSemantics {},
+                color = colors.foreground,
+                strokeWidth = 2.dp,
+            )
+        }
         Text(word, color = colors.foreground, style = MaterialTheme.typography.labelMedium)
     }
 }
@@ -164,13 +159,13 @@ private fun WaitingMark(word: String, modifier: Modifier) {
 private fun LiveNotes(live: LiveCamera, still: Still?) {
     val state by live.state.collectAsState()
     if (state != LiveState.Live) {
-        captionOf(still)?.let { StillCaption(it, Modifier.padding(horizontal = Spacing.medium)) }
+        captionOf(still)?.let { StillCaption(it, Modifier.padding(horizontal = LocalPageSide.current)) }
     }
     state.text?.let { text ->
         Text(
             text,
             Modifier
-                .padding(horizontal = Spacing.medium, vertical = Spacing.small)
+                .padding(horizontal = LocalPageSide.current, vertical = Spacing.small)
                 .semantics { liveRegion = LiveRegionMode.Polite },
         )
     }

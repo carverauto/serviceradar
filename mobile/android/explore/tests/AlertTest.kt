@@ -9,6 +9,7 @@ import com.serviceradar.mobile.dashboards.json
 import com.serviceradar.mobile.dashboards.ok
 import com.serviceradar.mobile.dashboards.signedInSession
 import java.io.IOException
+import java.time.Instant
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
@@ -73,17 +74,19 @@ class AlertTest {
     fun theAnswerSaysWhatHappened() {
         fun message(action: AlertAction, change: AlertChange) = change.message(action, FORMATS, NOW)
         val until = "2026-06-12T13:00:00Z"
-        val time = FORMATS.dateTime(until)
+        val time = FORMATS.time(Instant.parse(until))
+        val date = FORMATS.dateTime(until)
         val snoozed = change(true, """"status":"pending","snooze_until":"$until"""")
         val hour = AlertAction.Snooze(SnoozeTime.HOUR)
         assertEquals("Snoozed until $time.", message(hour, snoozed))
         // The clock of the phone can be wrong.
-        assertEquals("Snoozed until $time.", snoozed.message(hour, FORMATS, NOW.plusSeconds(86_400)))
+        val late = snoozed.message(hour, FORMATS, NOW.plusSeconds(86_400))
+        assertTrue(late, late.startsWith("Snoozed until ") && late.endsWith("$time."))
         assertEquals("Snoozed.", message(hour, change(true, """"status":"pending"""")))
         val byOther =
             """"status":"acknowledged","acknowledged_by":"other.operator@example.com","acknowledged_at":"$until""""
         assertEquals(
-            "Already acknowledged by other.operator@example.com, $time.",
+            "Already acknowledged by other.operator@example.com, $date.",
             message(AlertAction.Acknowledge, change(false, byOther)),
         )
         assertEquals("Already resolved.", message(hour, change(false, """"status":"resolved"""")))
@@ -106,7 +109,7 @@ class AlertTest {
         fun actions(json: String) = Alert(row(json)).actions(NOW).map { it.label }
         assertEquals(listOf("Acknowledge", "Snooze", "Resolve"), actions("""{"status":"pending"}"""))
         assertEquals(
-            listOf("Acknowledge", "Snooze", "Resolve", "Clear snooze"),
+            listOf("End snooze", "Resolve", "Acknowledge", "Snooze"),
             actions("""{"status":"escalated","snooze_until":"2026-06-12T12:00:01Z"}"""),
         )
         assertEquals(listOf("Resolve"), actions("""{"status":"acknowledged"}"""))

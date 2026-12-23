@@ -67,14 +67,16 @@ class ScenarioServer : HttpTransport {
         val name = "${request.method} ${url.path}"
         val query = if (url.path == "/api/query") json(request) else null
         sent += query?.let { describe(name, it) } ?: describe(request, name, url.rawQuery)
-        // A query can have an answer for what it searches.
-        val longer = query?.let { "$name in:${SrqlText.entity(it.getValue("query").text)}" }
+        // A query can have an answer of its own, or one for what it searches.
+        val text = query?.getValue("query")?.text
+        val names = listOfNotNull(text?.let { "$name $it" }, text?.let { "$name in:${SrqlText.entity(it)}" }, name)
+        val known = names.firstOrNull { it in answers } ?: name
         return try {
-            val answer = checkNotNull(answers[longer] ?: answers[name]) { "no answer" }.jsonObject
+            val answer = checkNotNull(answers[known]) { "no answer to ${text.orEmpty()}" }.jsonObject
             answer["leave"]?.let { whileAnswering(it.jsonPrimitive.int) }
             val response = response(answer)
             if (answer["hold"]?.jsonPrimitive?.boolean == true) {
-                CompletableDeferred<Unit>().also { held += name to it }.await()
+                CompletableDeferred<Unit>().also { held += known to it }.await()
             }
             if (name.endsWith("/playback") && response.status == CREATED) onPlayback(json(response.body))
             response

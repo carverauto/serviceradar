@@ -53,10 +53,10 @@ object SrqlResultFuzz {
             listOf(it.row(row, formats, now).row, RecordView.of(it, row, formats, now).summary)
         }
         InterfaceView.fields(row, formats)
+        DeviceView.of(row, formats, now)
         TraceQueries.spans("0123456789abcdef0123456789abcdef", row)
         return lists + listOf(
             Alert(row).details(formats, now).summary,
-            DeviceView.of(row, formats).state,
             DeviceView.change(row, formats),
             DeviceView.camera(row).row,
             InterfaceView.row(row).row,

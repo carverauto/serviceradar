@@ -35,7 +35,7 @@ import UIKit
 
     @objc private func didEnterBackground() {
         model.leftScreen()
-        closeLiveCameras(of: model)
+        finishRequests(of: model)
         isLeaving = true
         // The system takes the picture for the app switcher right after this.
         update()

@@ -13,17 +13,21 @@ private const val PAUSE_MS = 150L
 /** Below the field for the name of a query. */
 const val NAME_HINT = "Enter a name of 1 to 80 characters."
 
-enum class Look(val nightMode: String = "no", val fontScale: String = "1.0", val isTablet: Boolean = false) {
+/** The [tablet] is the size of its screen, two pixels for each dp. */
+enum class Look(val nightMode: String = "no", val fontScale: String = "1.0", val tablet: String? = null) {
     LIGHT,
     DARK(nightMode = "yes"),
     LARGEST_TEXT(fontScale = "2.0"),
-    TABLET(isTablet = true),
+    TABLET(tablet = "1600x2560"),
+
+    /** The tabs are at the side, and an alert is next to its list. */
+    WIDE_TABLET(tablet = "2560x1600"),
 }
 
 /** What a point on a map is drawn in, as in `design/tokens.json`. */
 enum class MapColor(val light: Int, val dark: Int) {
-    OK(0x0a7043, 0x74dfa6),
-    CRITICAL(0xc23b42, 0xf2666b),
+    OK(0x08683f, 0x5ad69b),
+    CRITICAL(0xb4232f, 0xff8f8c),
 }
 
 /** The emulator, used the way a person does: by what is on the screen. */
@@ -44,9 +48,8 @@ class Phone(private val look: Look = Look.LIGHT) {
     fun startInLook() {
         screen.run("cmd uimode night ${look.nightMode}")
         screen.run("settings put system font_scale ${look.fontScale}")
-        // 800 x 1280 dp.
-        screen.run("wm size ${if (look.isTablet) "1600x2560" else "reset"}")
-        screen.run("wm density ${if (look.isTablet) "320" else "reset"}")
+        screen.run("wm size ${look.tablet ?: "reset"}")
+        screen.run("wm density ${if (look.tablet != null) "320" else "reset"}")
         // Android can keep an app hidden that starts while the look changes.
         waitFor("the look") { items -> items.firstOrNull()?.takeIf { isInLook() } }
         startAnew()
@@ -57,7 +60,7 @@ class Phone(private val look: Look = Look.LIGHT) {
         val isDark = now.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
         return isDark == (look == Look.DARK) &&
             now.fontScale == look.fontScale.toFloat() &&
-            (now.smallestScreenWidthDp >= TABLET_DP) == look.isTablet
+            (now.smallestScreenWidthDp >= TABLET_DP) == (look.tablet != null)
     }
 
     /** Closes a browser that a test left open over the app. */
@@ -101,7 +104,32 @@ class Phone(private val look: Look = Look.LIGHT) {
     fun signInFromStart() {
         connect(StubServer.ADDRESS)
         signIn()
-        see("SITE01 overview")
+        seeTabs()
+    }
+
+    /** The user is signed in. Every user has these two tabs. */
+    fun seeTabs() {
+        see("Home")
+        see("Explore")
+    }
+
+    fun openHomeDashboard() {
+        openTab("Explore")
+        // The one that the user chose as home comes before the favorites.
+        tap("SITE01 overview")
+    }
+
+    /** The root of the folders. */
+    fun openDashboards() {
+        openTab("Explore")
+        scrollAndTap("All dashboards")
+        see("Network map")
+    }
+
+    /** A list or tool on the tab Explore. */
+    fun openData(name: String) {
+        openTab("Explore")
+        scrollAndTap(name)
     }
 
     /** The tabs are at the bottom. Other things can have the same name. */
@@ -111,6 +139,7 @@ class Phone(private val look: Look = Look.LIGHT) {
         },
     )
 
+    /** Only the first page of a tab has it. */
     fun openAccountMenu(item: String) {
         tap("Account")
         tap(item)
@@ -200,9 +229,8 @@ class Phone(private val look: Look = Look.LIGHT) {
         check(see(label).node.performAction(action, arguments)) { "$label did not move" }
     }
 
-    /** Opens a dashboard from the catalog. Its map has a point of this colour in the middle. */
+    /** Opens a dashboard of the folder on the screen. Its map has a point of this colour in the middle. */
     fun openMap(dashboard: String, point: MapColor): Item {
-        openTab("Dashboards")
         scrollTo(dashboard)
         tap(dashboard)
         return seeMap(point)
@@ -270,6 +298,15 @@ class Phone(private val look: Look = Look.LIGHT) {
         SystemClock.sleep(PAUSE_MS)
     }
 
+    /** Pulls Home or Alerts down until it shows [what]. That goes to its top first, and then asks the server again. */
+    fun pullUntil(what: String, isIt: (Item) -> Boolean = { it.label == what }) {
+        repeat(MAX_PULLS) {
+            swipe(from = 0.3, to = 0.75)
+            if (screen.items().any(isIt)) return
+        }
+        waitFor(what) { items -> items.find(isIt) }
+    }
+
     fun waitUntil(what: String, isTrue: () -> Boolean) {
         waitFor(what) { isTrue().takeIf { it } }
     }
@@ -297,6 +334,8 @@ class Phone(private val look: Look = Look.LIGHT) {
         const val TABLET_DP = 800
 
         const val MAX_KEYS = 3
+
+        const val MAX_PULLS = 5
 
         /** Longer than a sheet takes to close. */
         const val KEY_MS = 3_000L

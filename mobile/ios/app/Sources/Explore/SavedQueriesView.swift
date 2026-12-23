@@ -36,17 +36,17 @@ struct SavedQueriesView: View {
 
     @ViewBuilder private var content: some View {
         if saved.isUnreadable {
-            MessageView(symbol: "bookmark", title: "Saved queries", message: "Saved queries cannot be read.") {
+            MessageView(title: "Saved queries", message: "Saved queries cannot be read.") {
                 Button("Delete all", role: .destructive) { saved.deleteAll() }
             }
         } else if let queries = saved.queries?.all, !queries.isEmpty {
             List {
-                ForEach(queries) { row($0) }.listRowBackground(Palette.surface)
+                ForEach(queries) { row($0) }.pageRows()
             }
             .screenBackground()
         } else {
             MessageView(
-                symbol: "bookmark", title: "Saved queries",
+                title: "Saved queries",
                 message: "No saved queries yet. Write a query and save it to see it here."
             ) {}
         }

@@ -4,11 +4,11 @@ final class ObserveTests: XCTestCase {
     @MainActor func testFiltersLogsAndOpensTheTraceOfOne() throws {
         let phone = try Phone(self)
         phone.signInFromStart()
-        phone.openTab("Observe")
+        phone.openTab("Explore")
         let flows = phone.see(phone.app.buttons["Flows, Flows need StarRocks on this installation."])
         XCTAssertFalse(flows.isEnabled)
 
-        phone.openFromObserve("Logs")
+        phone.openFromExplore("Logs")
         phone.see(text: "Request 3 was answered")
         phone.tap("Severity")
         phone.tap("Errors")
@@ -39,8 +39,8 @@ final class ObserveTests: XCTestCase {
     @MainActor func testShowsEventsTracesAndMetrics() throws {
         let phone = try Phone(self)
         phone.signInFromStart()
-        phone.openTab("Observe")
-        phone.openFromObserve("Events")
+        phone.openTab("Explore")
+        phone.openFromExplore("Events")
         phone.see(text: "Configuration changed on host02.example.com")
         phone.tap("Severity")
         phone.tap("High and above")
@@ -51,7 +51,7 @@ final class ObserveTests: XCTestCase {
         phone.see(phone.app.buttons["Severity: High and above"])
         phone.goBack()
 
-        phone.openFromObserve("Traces")
+        phone.openFromExplore("Traces")
         phone.see(text: "POST /orders/2")
         phone.tap("Errors")
         phone.tap("With errors")
@@ -59,7 +59,7 @@ final class ObserveTests: XCTestCase {
         phone.see(text: "POST /orders/1, 1 error")
         phone.goBack()
 
-        phone.openFromObserve("Metrics")
+        phone.openFromExplore("Metrics")
         phone.see(text: "POST /orders/1")
         phone.tap("Speed")
         phone.tap("Slow only")
@@ -71,8 +71,8 @@ final class ObserveTests: XCTestCase {
         let phone = try Phone(self)
         try StubServer.addStarRocks()
         phone.signInFromStart()
-        phone.openTab("Observe")
-        phone.openFromObserve("Flows")
+        phone.openTab("Explore")
+        phone.openFromExplore("Flows")
         phone.see(text: "192.0.2.1:50001 to 198.51.100.7:443")
         phone.screenshot("flows")
 
@@ -83,14 +83,14 @@ final class ObserveTests: XCTestCase {
         phone.see(text: "Direction, inbound")
         phone.scroll(to: phone.element("Process, orders-api"))
         phone.scroll(to: phone.app.buttons["Open device"]).tap()
-        phone.see(text: "Name, Router 2")
+        phone.scroll(to: phone.element("Name, Router 2"))
     }
 
     @MainActor func testAFailedPageOfAListCanBeTriedAgain() throws {
         let phone = try Phone(self)
         phone.signInFromStart()
-        phone.openTab("Observe")
-        phone.openFromObserve("Logs")
+        phone.openTab("Explore")
+        phone.openFromExplore("Logs")
         phone.see(text: "Request 1 failed: connection refused")
 
         // The rows stay, and above them the user learns why there are no more.

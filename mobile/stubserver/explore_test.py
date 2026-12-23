@@ -59,6 +59,9 @@ class ExploreTest(unittest.TestCase):
                 # The chips of a list always find something. Searches and links are about other data.
                 if case["list"] and not case["search"] and not case["scope"]:
                     self.assertTrue(rows)
+        for case in example("state_queries"):
+            with self.subTest(id=case["id"]):
+                self.rows(case["text"])
 
     def test_without_starrocks_there_are_no_flows(self):
         self.server.has_starrocks = False
@@ -102,6 +105,12 @@ class ExploreTest(unittest.TestCase):
         # The apps show one page of a query with a limit, so it has to have all rows.
         answer = self.server.query({"query": "in:devices limit:30", "limit": 30, "cursor": None})
         self.assertEqual(30, len(answer["results"]))
+
+    def test_devices_that_do_not_answer_come_first(self):
+        found = self.rows("in:devices sort:is_available:asc,availability:asc,hostname:asc")
+        states = [row["availability_state"] for row in found]
+        self.assertEqual(["unavailable"] * 5 + ["unknown"] * 5 + ["available"] * 35, states)
+        self.assertEqual(["host02.example.com", "host12.example.com"], [row["hostname"] for row in found[:2]])
 
     def test_filters(self):
         def hosts(*numbers):

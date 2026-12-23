@@ -23,8 +23,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.R
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.dashboards.TimeRange
@@ -37,8 +37,10 @@ import com.serviceradar.mobile.explore.Part
 import com.serviceradar.mobile.explore.PartState
 import com.serviceradar.mobile.panels.Choice
 import com.serviceradar.mobile.ui.CenteredProgress
+import com.serviceradar.mobile.ui.LocalPageSide
 import com.serviceradar.mobile.ui.LocalPalette
 import com.serviceradar.mobile.ui.Notice
+import com.serviceradar.mobile.ui.SectionHeader
 
 /** The sections of one thing. Each one loads when the user scrolls to it. [onRefresh] is null when nothing can change. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -56,17 +58,8 @@ internal fun DetailPage(onRefresh: (() -> Unit)?, modifier: Modifier, sections: 
 /** A part of a screen below its [title]. */
 @Composable
 internal fun Section(title: String?, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) =
-    Column(
-        modifier.padding(vertical = Spacing.small),
-        verticalArrangement = Arrangement.spacedBy(Spacing.xsmall),
-    ) {
-        title?.let {
-            Text(
-                it,
-                Modifier.padding(horizontal = Spacing.medium).semantics { heading() },
-                style = MaterialTheme.typography.titleSmall,
-            )
-        }
+    Column(modifier.padding(bottom = Spacing.small), Arrangement.spacedBy(Spacing.xsmall)) {
+        title?.let { SectionHeader(it) }
         content()
     }
 
@@ -82,7 +75,7 @@ internal fun <T : Any> PartContent(
     when (val state = part.state.collectAsState().value) {
         PartState.Loading -> CenteredProgress()
 
-        PartState.Empty -> empty?.let { Text(it, Modifier.padding(horizontal = Spacing.medium)) }
+        PartState.Empty -> empty?.let { Text(it, Modifier.padding(horizontal = LocalPageSide.current)) }
 
         is PartState.Failed -> Notice(describe(state.error), part::refresh)
 
@@ -97,7 +90,7 @@ internal fun <T : Any> PartContent(
 @Composable
 internal fun FieldList(fields: List<RowView.Field>) = SelectionContainer {
     Column(
-        Modifier.padding(horizontal = Spacing.medium),
+        Modifier.padding(horizontal = LocalPageSide.current),
         verticalArrangement = Arrangement.spacedBy(Spacing.small),
     ) {
         for (field in fields) FieldItem(field)
@@ -119,8 +112,8 @@ private fun FieldItem(field: RowView.Field) = Column {
 
 /** Goes to something else that has to do with what is shown. */
 @Composable
-internal fun LinkButton(text: String, onOpen: () -> Unit) =
-    TextButton(onOpen, Modifier.padding(horizontal = Spacing.small)) { Text(text) }
+internal fun LinkButton(text: String, onOpen: () -> Unit) = // The button has 12 dp around its text.
+    TextButton(onOpen, Modifier.padding(horizontal = LocalPageSide.current - 12.dp)) { Text(text) }
 
 /** Null for a thing that has no page there. */
 @Composable

@@ -2,7 +2,7 @@ import ServiceRadarDashboards
 import ServiceRadarDesign
 import SwiftUI
 
-/// A status is its symbol and a word. The color only helps.
+/// A status is its symbol and a word. The color only helps. What is as it should be is quiet.
 struct StatusMark: View {
     let severity: Severity
     /// Nil for the word of the status itself.
@@ -11,14 +11,11 @@ struct StatusMark: View {
     var body: some View {
         let status = severity.status
         HStack(spacing: Spacing.xsmall) {
-            Image(systemName: status.symbol).accessibilityHidden(true)
+            if severity != .ok { Image(systemName: status.symbol).accessibilityHidden(true) }
             Text(word ?? status.word)
         }
-        .font(TypeScale.label)
-        .foregroundStyle(status.foreground)
-        .padding(.horizontal, Spacing.small)
-        .padding(.vertical, Spacing.xsmall)
-        .background(status.background, in: RoundedRectangle(cornerRadius: Radius.small))
+        .font(severity == .ok ? TypeScale.detail : TypeScale.label)
+        .foregroundStyle(severity == .ok ? Palette.muted : status.foreground)
     }
 }
 

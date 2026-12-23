@@ -109,7 +109,7 @@ public final class Part<Value: Equatable & Sendable> {
 }
 
 /// How long to wait before the next request that the user did not ask for.
-func refreshPause(after failure: APIError?) -> Duration {
+public func refreshPause(after failure: APIError?) -> Duration {
     guard case .serverUnavailable(let pause?)? = failure else { return .seconds(60) }
     return .seconds(max(pause, 60))
 }

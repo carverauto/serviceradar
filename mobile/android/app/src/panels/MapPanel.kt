@@ -210,8 +210,9 @@ private fun mapPalette(palette: Palette, isDark: Boolean) = MapPalette(
     ink = hex(palette.ink),
     muted = hex(palette.muted),
     surface = hex(palette.surface),
-    subtle = hex(palette.subtle),
-    outline = hex(palette.outline),
+    land = hex(palette.map.land),
+    border = hex(palette.map.border),
+    sea = hex(palette.map.sea),
 )
 
 /** The colour as `#rrggbb`. */

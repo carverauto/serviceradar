@@ -4,15 +4,16 @@ import com.serviceradar.mobile.cameras.CameraAccess
 import com.serviceradar.mobile.core.Bootstrap
 import com.serviceradar.mobile.dashboards.view.MapLink
 import com.serviceradar.mobile.explore.ExploreList
+import com.serviceradar.mobile.explore.state.StateAccess
 import kotlinx.serialization.json.JsonPrimitive
 
 /** [feature] is what the tab starts with. */
 enum class Tab(val feature: Feature) {
-    HOME(Feature.HOME_DASHBOARD),
-    DASHBOARDS(Feature.DASHBOARD_CATALOG),
+    HOME(Feature.HOME_STATE),
+    ALERTS(Feature.ALERT_OVERVIEW),
     DEVICES(Feature.DEVICE_LIST),
-    OBSERVE(Feature.QUERY_EDITOR),
     CAMERAS(Feature.CAMERA_LIST),
+    EXPLORE(Feature.QUERY_EDITOR),
 }
 
 /** Whether the installation provides something that the user is allowed to use. */
@@ -30,31 +31,44 @@ class Areas(bootstrap: Bootstrap) {
 
     private val permissions = bootstrap.permissions
 
-    /** The menu that the Observe tab starts with, without what the user may not see. */
+    /** The dashboards of the tab Explore. */
+    val dashboards: Availability? = availability("dashboards")
+
+    /** The menu of the tab Explore, without what the user may not see. */
     val observe: List<ObserveItem> =
         OBSERVE_LISTS.mapNotNull { list -> this[list]?.let { ObserveItem.OfList(list, it) } } +
             listOf(ObserveItem.Query, ObserveItem.SavedQueries)
+
+    /** What Home and Alerts may ask for and show. */
+    val state = StateAccess(
+        hasDevices = canOpen(ExploreList.DEVICES),
+        hasAlerts = canOpen(ExploreList.ALERTS),
+        canChangeAlerts = "observability.alerts.manage" in permissions,
+        email = Account.of(bootstrap).email,
+    )
 
     /** Whether a camera opens, also one of a device. */
     val canOpenCameras: Boolean = this[Tab.CAMERAS] == Availability.AVAILABLE
 
     val cameras = CameraAccess(cameraLive(), hasRecordings = "devices.cameras.recordings.view" in permissions)
 
-    val canChangeAlerts: Boolean = "observability.alerts.manage" in permissions
+    val canChangeAlerts: Boolean = state.canChangeAlerts
 
     val tabs: List<Tab> = Tab.entries.filter { this[it] != null }
 
     operator fun get(tab: Tab): Availability? = when (tab) {
         Tab.HOME -> Availability.AVAILABLE
 
-        Tab.DASHBOARDS -> availability("dashboards")
+        Tab.ALERTS -> this[ExploreList.ALERTS]
 
         Tab.DEVICES -> availability("devices")
 
-        // The tab explains each of its parts itself.
-        Tab.OBSERVE -> Availability.AVAILABLE.takeIf { observe.any { it is ObserveItem.OfList } }
-
         Tab.CAMERAS -> availability("cameras")
+
+        // The tab explains each of its parts itself.
+        Tab.EXPLORE -> Availability.AVAILABLE.takeIf {
+            dashboards != null || observe.any { it is ObserveItem.OfList }
+        }
     }
 
     operator fun get(list: ExploreList): Availability? = when (list) {

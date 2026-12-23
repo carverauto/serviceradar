@@ -1,0 +1,34 @@
+{
+  "about": "The connection is lost since the last answer to any question about the state, not since Home was open. The state has its own time.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by availability\"": {
+          "json": {"results": [{"availability": "available", "devices": 214}], "schema": {"columns": ["payload"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100": {"json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}},
+        "POST /api/query in:alerts time:last_24h sort:triggered_at:desc,id:desc limit:50": {"json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}},
+        "POST /api/query in:alerts status:resolved time:last_7d stats:\"count() as alerts by status\" limit:1": {"json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}},
+        "POST /api/query in:devices stats:\"count() as devices by type\" limit:20": {"json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}}
+      }
+    },
+    {"do": "see_home"},
+    {"expect": {"badge": null}},
+    {"do": "open_tab", "tab": "alerts"},
+    {"do": "wait", "seconds": 540},
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by availability\"": {"failure": "offline"},
+        "POST /api/query in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100": {"failure": "offline"},
+        "POST /api/query in:alerts time:last_24h sort:triggered_at:desc,id:desc limit:50": {"failure": "offline"},
+        "POST /api/query in:alerts status:resolved time:last_7d stats:\"count() as alerts by status\" limit:1": {"failure": "offline"}
+      }
+    },
+    {"do": "wait", "seconds": 60},
+    {"do": "open_tab", "tab": "home"},
+    {
+      "expect": {"field": {"state": "old", "title": "No connection since 12:09", "detail": "At 12:00: No device was offline.", "buttons": ["Try again"]}}
+    }
+  ]
+}

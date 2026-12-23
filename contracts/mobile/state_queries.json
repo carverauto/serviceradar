@@ -1,0 +1,20 @@
+[
+  {"id": "home_devices", "text": "in:devices stats:\"count() as devices by availability\""},
+  {"id": "home_devices_by_type", "text": "in:devices stats:\"count() as devices by type\" limit:20"},
+  {"id": "home_alerts", "text": "in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100"},
+  {"id": "home_last_hours", "text": "in:alerts time:last_24h sort:triggered_at:desc,id:desc limit:50"},
+  {"id": "home_offline_by_site", "text": "in:devices availability:unavailable stats:\"count() as devices by tags.site\" limit:100"},
+  {"id": "home_devices_of_alerts", "text": "in:devices uid:(\"sr:00000000-0000-4000-8000-0000000000d1\",\"sr:00000000-0000-4000-8000-0000000000d2\") limit:10"},
+  {"id": "home_offline_devices", "text": "in:devices availability:unavailable sort:last_seen:desc limit:24"},
+  {"id": "home_offline_devices_of_sites", "text": "in:devices availability:unavailable tags.site:(\"SITE01\",\"SITE \\\"B\\\"\") sort:last_seen:desc limit:24"},
+  {"id": "home_offline_by_type", "text": "in:devices availability:unavailable stats:\"count() as devices by type\" limit:20"},
+  {"id": "home_offline_by_type_of_site", "text": "in:devices availability:unavailable tags.site:(\"SITE01\") stats:\"count() as devices by type\" limit:20"},
+  {"id": "home_devices_by_site", "text": "in:devices tags.site:(\"SITE01\",\"SITE \\\"B\\\"\") stats:\"count() as devices by tags.site\" limit:5"},
+  {"id": "alerts_by_severity", "text": "in:alerts status:(pending,escalated,acknowledged) stats:\"count() as alerts by severity,status\" limit:20"},
+  {"id": "alerts_resolved_count", "text": "in:alerts status:resolved time:last_7d stats:\"count() as alerts by status\" limit:1"},
+  {"id": "alert_reply_time", "text": "in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-0000000000d1\" metric_name:(\"icmp_response_time_ns\",\"sweep.host.icmp_response_time_ns\") time:[2026-06-12T11:13:00Z,2026-06-12T12:00:00Z] bucket:1m agg:avg series:metric_name sort:timestamp:asc"},
+  {"id": "alert_metric", "text": "in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-0000000000d1\" metric_name:\"cpu.usage_percent\" time:[2026-06-12T07:15:00Z,2026-06-12T12:00:00Z] bucket:5m agg:avg sort:timestamp:asc"},
+  {"id": "alert_site", "text": "in:devices tags.site:(\"SITE01\") stats:\"count() as devices by availability\""},
+  {"id": "alert_other_alerts", "text": "in:alerts device_uid:(\"sr:00000000-0000-4000-8000-0000000000d1\",\"sr:00000000-0000-4000-8000-0000000000d2\") status:(pending,escalated,acknowledged) sort:triggered_at:desc,id:desc limit:10"},
+  {"id": "alert_logs", "text": "in:logs device_id:(\"sr:00000000-0000-4000-8000-0000000000d1\",\"sr:00000000-0000-4000-8000-0000000000d2\") time:[2026-06-12T11:13:00Z,2026-06-12T12:00:00Z] sort:timestamp:desc limit:50"}
+]

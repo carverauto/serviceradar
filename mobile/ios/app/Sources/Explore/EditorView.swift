@@ -2,6 +2,7 @@ import Accessibility
 import ServiceRadarAppModel
 import ServiceRadarDesign
 import ServiceRadarExplore
+import ServiceRadarUI
 import SwiftUI
 import UIKit
 
@@ -9,6 +10,7 @@ import UIKit
 struct EditorView: View {
     @Bindable var editor: EditorScreen
     let place: Place
+    @Environment(\.pageSide) private var side
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
@@ -23,16 +25,17 @@ struct EditorView: View {
             }
             FlowLayout(spacing: Spacing.small, lineSpacing: Spacing.small) {
                 Button("Run") { place.screens.run(editor, in: place.tab) }
-                    .buttonStyle(.borderedProminent)
-                    .foregroundStyle(Palette.onBrand)
+                    .buttonStyle(PillStyle(.main))
                 Button("Copy") { UIPasteboard.general.string = editor.text }
                 SaveQueryButton(saved: editor.saved, text: editor.text)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(PillStyle(.second))
             if !editor.suggestions.isEmpty { suggestions }
         }
-        .padding(Spacing.medium)
+        .padding(.horizontal, side)
+        .padding(.vertical, Spacing.medium)
         .background(Palette.canvas)
+        .fullWidth()
         .onAppear { editor.load() }
         .onChange(of: editor.problem) {
             if let problem = editor.problem { AccessibilityNotification.Announcement(problem).post() }
@@ -52,7 +55,7 @@ struct EditorView: View {
                     }
                 }
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(.chip)
         }
         .fixedSize(horizontal: false, vertical: true)
     }

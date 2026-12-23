@@ -27,6 +27,7 @@ swift_library(
     deps = [
         ":ServiceRadarDashboards",
         "//ios/core/fuzz:ServiceRadarCore",
+        "//ios/ui:ServiceRadarDrawing",
     ],
 )
 
