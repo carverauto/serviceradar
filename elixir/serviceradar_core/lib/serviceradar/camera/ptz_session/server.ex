@@ -60,7 +60,7 @@ defmodule ServiceRadar.Camera.PtzSession.Server do
        session_id: session_id,
        timing: Map.merge(@timing, Map.new(Keyword.get(args.opts, :timing, []))),
        owner_ref: Process.monitor(args.owner),
-       control_ref: Process.monitor(args.control_pid),
+       control_ref: nil,
        seq: 0,
        opened: nil,
        pending: nil,
@@ -120,8 +120,12 @@ defmodule ServiceRadar.Camera.PtzSession.Server do
   def handle_info({:camera_ptz_event, control_pid, event}, %{control_pid: control_pid} = state),
     do: handle_event(Protocol.event(event), event.seq, state)
 
+  def handle_info(:send_pending, %{pending: nil} = state),
+    do: {:noreply, %{state | move_timer: nil}}
+
+  # Permission may have been lost while the move waited.
   def handle_info(:send_pending, state) do
-    case send_pending(%{state | move_timer: nil}) do
+    case authorized(%{state | move_timer: nil}, &send_pending/1) do
       {:ok, state} -> {:noreply, state}
       {:error, reason, state} -> stop(state, reason)
     end
@@ -160,6 +164,8 @@ defmodule ServiceRadar.Camera.PtzSession.Server do
   defp open_on_agent(state) do
     case send_frame(state, {:open, state.target}) do
       {:ok, state} ->
+        # Reports a stream that has ended since, too.
+        state = %{state | control_ref: Process.monitor(state.control_pid)}
         PtzPubSub.broadcast_control(state.target.camera_source_id, state.controller)
         Process.send_after(self(), :open_timeout, state.timing.open_timeout_ms)
         {:reply, :ok, state |> touch() |> schedule_recheck()}
@@ -199,9 +205,9 @@ defmodule ServiceRadar.Camera.PtzSession.Server do
 
   defp handle_event(_event, _seq, state), do: {:noreply, state}
 
-  # An answer to an earlier press must not end the current one.
-  defp finish_answered(%{movement: %Movement{first_seq: first_seq}} = state, seq, reason)
-       when seq >= first_seq,
+  # An answer to an earlier move must not end the current one.
+  defp finish_answered(%{movement: %Movement{last_seq: last_seq}} = state, seq, reason)
+       when seq >= last_seq,
        do: finish_movement(state, reason)
 
   defp finish_answered(state, _seq, _reason), do: state
@@ -222,14 +228,16 @@ defmodule ServiceRadar.Camera.PtzSession.Server do
 
   # Operator requests
 
-  defp as_controller(state, fun) do
+  defp as_controller(state, fun), do: state |> authorized(fun) |> reply()
+
+  defp authorized(state, fun) do
     case PtzTarget.authorize(state.actor, state.target) do
       :ok ->
-        state |> fun.() |> reply()
+        fun.(state)
 
       {:error, reason} ->
         Audit.refused(state.target.camera_source_id, state.actor.id, reason, state.opts)
-        {:stop, :normal, {:error, reason}, close(state, reason)}
+        {:error, reason, state}
     end
   end
 
@@ -240,7 +248,6 @@ defmodule ServiceRadar.Camera.PtzSession.Server do
     do: {:stop, :normal, {:error, reason}, close(state, reason)}
 
   # Sends the latest waiting move, or arms a timer when one was just sent.
-  defp send_pending(%{pending: nil} = state), do: {:ok, state}
   defp send_pending(%{opened: nil} = state), do: {:ok, state}
 
   defp send_pending(%{pending: move} = state) do
@@ -268,7 +275,7 @@ defmodule ServiceRadar.Camera.PtzSession.Server do
          %{movement: %Movement{hold_id: hold_id} = movement} = state,
          %{hold_id: hold_id} = move
        ),
-       do: %{state | movement: Movement.track(movement, move)}
+       do: %{state | movement: Movement.track(movement, move, state.seq)}
 
   defp track(state, move),
     do: %{finish_movement(state, :superseded) | movement: Movement.start(move, state.seq)}

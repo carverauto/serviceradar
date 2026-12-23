@@ -1,28 +1,30 @@
 defmodule ServiceRadar.Camera.PtzSession.Movement do
   @moduledoc """
-  One press of a direction or zoom control: when it started, the first frame that
-  carried it, and the strongest speeds it reached. It becomes one audit row.
+  One press of a direction or zoom control: when it started, the last move
+  frame sent for it, and the strongest speeds it reached. It becomes one audit row.
   """
 
-  @enforce_keys [:hold_id, :first_seq, :started_at]
-  defstruct [:hold_id, :first_seq, :started_at, pan: 0, tilt: 0, zoom: 0]
+  @enforce_keys [:hold_id, :last_seq, :started_at]
+  defstruct [:hold_id, :last_seq, :started_at, pan: 0, tilt: 0, zoom: 0]
 
   @type t :: %__MODULE__{}
 
   @spec start(map(), non_neg_integer()) :: t()
   def start(move, seq) do
     track(
-      %__MODULE__{hold_id: move.hold_id, first_seq: seq, started_at: DateTime.utc_now()},
-      move
+      %__MODULE__{hold_id: move.hold_id, last_seq: seq, started_at: DateTime.utc_now()},
+      move,
+      seq
     )
   end
 
   @doc "Adds a change of direction or speed within the same press."
-  @spec track(t(), map()) :: t()
-  def track(%__MODULE__{} = movement, move) do
+  @spec track(t(), map(), non_neg_integer()) :: t()
+  def track(%__MODULE__{} = movement, move, seq) do
     %{
       movement
-      | pan: strongest(movement.pan, move.pan),
+      | last_seq: seq,
+        pan: strongest(movement.pan, move.pan),
         tilt: strongest(movement.tilt, move.tilt),
         zoom: strongest(movement.zoom, move.zoom)
     }
