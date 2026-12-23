@@ -13,7 +13,8 @@
     <link rel="icon" href={~p"/images/logo.svg"} type="image/svg+xml" />
     <link phx-track-static rel="stylesheet" href={~p"/assets/css/app.css"} />
     <link phx-track-static rel="stylesheet" href={~p"/assets/js/app.css"} />
-    <script defer phx-track-static type="text/javascript" src={~p"/assets/js/app.js"}>
+    <link :for={url <- AppScript.preload_urls()} rel="modulepreload" href={url} />
+    <script phx-track-static type="module" src={~p"/assets/js/app.js"}>
     </script>
     <script phx-track-static type="text/javascript" src={~p"/assets/js/theme_init.js"}>
     </script>
