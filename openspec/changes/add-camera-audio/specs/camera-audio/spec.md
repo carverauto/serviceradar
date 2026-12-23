@@ -27,17 +27,30 @@ Recording video SHALL NOT switch on recording sound.
 #### Scenario: Listening switched off during use
 - **GIVEN** an operator listening to a camera
 - **WHEN** an administrator switches listening off
-- **THEN** the operator's sound stops
-- **AND** the picture continues
+- **THEN** the operator's sound stops at once
+- **AND** the picture continues after at most the short interruption of reopening the relay
 
 ### Requirement: Sound never harms video
-The system SHALL carry a camera's sound as a separate track that cannot interrupt, delay or alter the relay, playback or recording of its video.
+The system SHALL carry a camera's sound as a separate track that cannot interrupt, delay or alter the relay, playback or recording of its video, except for the short gap while the relay reopens after an administrator changes one of that camera's sound switches.
+The page with the switches SHALL say that changing one briefly interrupts live video and recording. Listening, talking and sound failures SHALL NOT reopen the relay.
 Core SHALL request sound only from agents that advertise support for it.
 
 #### Scenario: Recorder on a camera with sound
 - **GIVEN** a camera that is being recorded
 - **WHEN** its relay carries sound
 - **THEN** the video recording has no gap or error caused by the sound chunks
+
+#### Scenario: Administrator changes a sound switch
+- **GIVEN** a camera that is being recorded
+- **WHEN** an administrator changes one of its sound switches
+- **THEN** the relay may reopen once, leaving a short gap in live video and the recording
+- **AND** the page has said so before the change
+
+#### Scenario: Listeners come and go
+- **GIVEN** a recorded camera with listening on
+- **WHEN** users start and stop listening or talking
+- **THEN** its relay is not reopened
+- **AND** its video recording has no gap caused by them
 
 #### Scenario: Unsupported sound format
 - **WHEN** a camera offers only a sound format the agent does not support
@@ -73,7 +86,7 @@ Sound SHALL be sent only to viewer sessions created for listening.
 - **THEN** the player says that sound needs WebRTC
 
 ### Requirement: Separate permissions to listen and to talk
-The system SHALL require `devices.cameras.audio.listen` to hear a camera and `devices.cameras.audio.talk` to speak through it, each in addition to live access to that camera and each grantable for a device group.
+The system SHALL require `devices.cameras.audio.listen` to hear a camera and `devices.cameras.audio.talk` to speak through it, each in addition to live access to that camera and each grantable for a device group. By default only administrators SHALL hold them.
 The system SHALL check the permission on every open and every press to talk, and SHALL end a listening session within 60 seconds after access is withdrawn.
 
 #### Scenario: Viewer without listen permission
@@ -142,10 +155,16 @@ Access to the user's camera and screen SHALL stay denied.
 ### Requirement: Audit of listening and talking
 The system SHALL record in an append-only audit who listened to and who talked through which camera and when, each refusal, and each change to a camera's sound switches, and SHALL NOT store any sound or transcript in it.
 The system SHALL write the record before sound flows and SHALL refuse the request if it cannot.
+Reading the audit SHALL require `settings.audit.view`; permission to listen, talk or manage recording SHALL NOT grant it.
 
 #### Scenario: Talk is recorded
 - **WHEN** an operator talks through a camera and releases it
 - **THEN** the audit shows the operator, the camera, the start and end of each press and why it ended
+
+#### Scenario: Reader without audit permission
+- **GIVEN** a user who may listen to and talk through a camera but lacks `settings.audit.view`
+- **WHEN** they request its sound audit
+- **THEN** no audit record is returned
 
 #### Scenario: Audit unavailable
 - **WHEN** the audit record cannot be written

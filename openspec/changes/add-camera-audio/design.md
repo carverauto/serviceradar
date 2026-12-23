@@ -46,7 +46,8 @@ What the code does today:
 ## Goals / Non-Goals
 
 - Goals: hear a camera live; answer a visitor; know who listened and talked;
-  sound never on without a decision; video never harmed by sound.
+  sound never on without a decision; video never harmed by sound, apart from the
+  short gap when an administrator changes a sound switch (D3).
 - Non-Goals: open-microphone (hands-free) talk; talking to several cameras at
   once; standalone network speakers; doorbell ring notifications; transcription,
   sound detection and search; sound in dashboard packages; recording the
@@ -107,6 +108,9 @@ A switch takes effect by reopening the relay, since the relay is shared and may
 never close by itself on a recorded camera. **This leaves a short gap in the
 video recording**, usually one keyframe interval, and the page says so. When
 listening is switched off, core also drops audio at once, before the reopen.
+Live viewers of that camera see the same short interruption. This is the only
+case in which sound may affect video, and it happens only when an administrator
+changes a sound switch. A listener, a talker or a sound failure never causes it.
 Alternative rejected for now: an agent command that changes tracks in place. It
 avoids the gap but needs a new command and a second RTSP session.
 
@@ -157,7 +161,7 @@ picture when it plays, and closes the first. The cached GOP makes that quick.
   sink creates tracks without one, so the offer must be given a common id, and
   the player must keep both tracks in one stream; today a second track would
   replace the first. Target: sound within 100 ms of the picture.
-- **Pacing.** `RTPPacer` sits after the H.264 payloader on the video pad only.
+- **Pacing.** `RTPPacer` (PR #7660, merged after this branch was cut) sits after the H.264 payloader on the video pad only.
   The audio pad has its own payloader and must never pass through the pacer. The
   pacer delays the last packets of a frame by at most 50 ms, inside the target.
 - **One unmuted tile.** Unmuting a tile mutes the other. Tiles start muted on
@@ -252,14 +256,15 @@ added.
 
 `SecurityHeaders` sends `microphone=()`, which blocks `getUserMedia` everywhere.
 It becomes `microphone=(self)`. The browser still asks the user, and other
-origins stay blocked.
+origins stay blocked. The owner approved this on 2026-12-22; the
+`platform-security` delta records it.
 
 It must apply to the whole application. The policy belongs to the page first
 loaded, and LiveView navigation does not load a new one, so a header on `/cameras`
 alone would fail for anyone arriving from another page. The scope is that any
 first-party script, including trusted dashboard modules, could ask for the
-microphone; the browser prompt is the remaining control. Camera and screen
-capture stay denied. `getUserMedia` also needs HTTPS; without it, the button is
+microphone; the browser prompt is the remaining control. Camera, geolocation,
+payment and screen capture stay denied. `getUserMedia` also needs HTTPS; without it, the button is
 disabled with that reason.
 
 ### D12. Permissions
@@ -276,18 +281,25 @@ every 60 seconds and closed if access is gone.
 
 ### D13. Audit
 
-New append-only `platform.camera_audio_audits`, with the trigger, 90-day
-retention and reader permission of `camera_ptz_audits`. Rows: listening started
+New append-only `platform.camera_audio_audits`, with the trigger and 90-day
+retention of `camera_ptz_audits`. Rows: listening started
 and ended, talk taken, each press (start, end, reason), talk released, refused,
 and settings changed with old and new values.
 
 - The row for listening or talk is written before any sound flows. If it cannot
   be written, the request is refused.
+- Reading needs `settings.audit.view`, the permission that gates the other audit
+  surfaces in `platform-security`. Permission to listen, talk or manage recording
+  does not give it. Its default roles include operators, so an operator may see
+  who listened without being able to listen.
 - No row holds sound, a transcript, a level or an address.
 - A second table rather than wider PTZ rows: the PTZ constraint requires speeds
   for each movement, and the two change for different reasons.
 
-### D14. Recorded sound is stored beside the video
+### D14. Recorded sound is stored beside the video (deferred)
+
+Not approved for building. This is the design to start from if the owner decides
+to record sound.
 
 The packager, block format and playlist accept exactly one H.264 track. Two ways
 to add sound:
@@ -343,13 +355,23 @@ constraint, two proto messages, later one companion table. Agents, plugins and
 core may be upgraded in any order. Rollback: switch sound off, or remove the
 buttons; video is unaffected.
 
+## Owner Decisions (2026-12-22)
+
+1. **Scope now:** build live listening and two-way talk.
+2. **Who may listen and talk:** administrators only at first. Others can be added
+   by role or device group. PTZ defaults to operators too, but hearing people is
+   more sensitive than moving a camera.
+3. **Recorded sound:** decided later, once live listening and talk are in use.
+   Phases 8 to 10 are deferred. They are about a third of the work and carry the
+   storage cost and the consent questions.
+4. **Visitors:** the product gives no notice that someone listens. The settings
+   page says that signs or consent may be needed.
+5. **Microphone policy:** allowed for ServiceRadar's own origin, site-wide (D11).
+6. **Hardware test:** short test sounds through the speaker of the owner's own
+   front-door camera are allowed. Its name, address and identifiers stay out of
+   the repository.
+
 ## Open Questions
 
-1. **Who may listen and talk by default?** Recommended: administrators only, with
-   others added by role or device group. PTZ defaults to operators too, but
-   hearing people is more sensitive than moving a camera.
-2. **Should recorded sound be built right after talk?** Recommended: use live
-   listening and talk first, then decide on phases 8 to 10. They are about a
-   third of the work and carry the storage cost and the consent questions.
-3. **Should visitors be told when someone listens?** Recommended: not in the
-   product at first; state in the settings that signs or consent may be needed.
+None for phases 1 to 7b. Whether to record sound is open and blocks only phases 8
+to 10.
