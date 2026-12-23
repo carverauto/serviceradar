@@ -54,12 +54,13 @@ separate `camera_snapshot` budget shared across cameras for each combination of
 client IP and authenticated user. With more than one web-ng replica, each
 replica counts on its own.
 
-Authentication runs first: requests rejected as unauthenticated return `401`
-without consuming this budget. Responses passing through the limiter include
-`x-ratelimit-limit`, `x-ratelimit-remaining`, and `x-ratelimit-reset` headers.
-When exhausted, JSON clients receive `429` with `error: "rate_limited"` and
-`retry_after` in the response body. Wait for the `retry-after` header's number
-of seconds before retrying, and reduce polling or request bursts.
+For signed-in routes, authentication runs first: requests rejected as
+unauthenticated return `401` without consuming a user budget. Responses passing
+through the limiter include `x-ratelimit-limit`, `x-ratelimit-remaining`, and
+`x-ratelimit-reset` headers. When exhausted, requests receive `429` with
+`error: "rate_limited"` and `retry_after` in a JSON response body. Wait for the
+`retry-after` header's number of seconds before retrying, and reduce polling or
+request bursts.
 
 For bucket configuration and defaults, see
 [`ServiceRadar.Security.RateLimiter`](https://github.com/carverauto/serviceradar/blob/staging/elixir/serviceradar_core/lib/serviceradar/security/rate_limiter.ex).
