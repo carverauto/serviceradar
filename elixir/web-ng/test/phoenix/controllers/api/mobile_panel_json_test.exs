@@ -106,6 +106,13 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSONTest do
            ]
   end
 
+  test "a camera grid reaches mobile as camera_grid with table data" do
+    rows = [%{"name" => "North Gate", "status" => "online"}]
+
+    assert %{type: "camera_grid", error: nil, data: %{kind: "table", rows: [["North Gate", "online"]]}} =
+             show(:camera_grid, rows)
+  end
+
   defp show(type, result, display \\ %{}, fields \\ [])
 
   defp show(type, rows, display, fields) when is_list(rows) do

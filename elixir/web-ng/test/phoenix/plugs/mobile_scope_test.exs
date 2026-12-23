@@ -26,8 +26,14 @@ defmodule ServiceRadarWebNGWeb.Plugs.MobileScopeTest do
     for {method, path} <- @requests do
       assert NarrowScopes.allowed?(["mobile"], method, path)
 
-      assert %{route: route} = Phoenix.Router.route_info(Router, method, path, "host01.example.com")
+      assert %{route: route, pipe_through: pipe_through} =
+               Phoenix.Router.route_info(Router, method, path, "host01.example.com")
+
       refute route =~ "*", "#{path} only matches a catch-all"
+
+      if String.starts_with?(path, "/api/mobile/v1/") do
+        assert pipe_through == [:api_auth, :rate_limit_api_user]
+      end
     end
   end
 

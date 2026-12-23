@@ -40,4 +40,12 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardRuntimeDataTest do
     panel = %{srql_query: "in:logs", visual_type: :table}
     assert {:error, :forbidden} = RuntimeData.preview_panel_query(:denied, panel, %{}, [], time: "last_1h")
   end
+
+  test "a camera grid keeps having no default time range" do
+    camera_grid = %{srql_query: "in:cameras", visual_type: :camera_grid}
+    assert {:ok, %{query: "in:cameras limit:250"}} = RuntimeData.preview_panel_query(:user, camera_grid, %{}, [])
+
+    assert {:ok, %{query: "in:cameras time:last_6h limit:250"}} =
+             RuntimeData.preview_panel_query(:user, camera_grid, %{}, [], time: "last_6h")
+  end
 end
