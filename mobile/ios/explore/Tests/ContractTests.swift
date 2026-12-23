@@ -33,7 +33,8 @@ import Testing
                 list.groups.flatMap { group in group.choices.map { "\(list) \(group.title) \($0.title)" } }
             })
         for example in try Self.examples() {
-            guard let word = example.list else { continue }
+            // The tests of the cameras have their own.
+            guard let word = example.list, word != "cameras" else { continue }
             let list = try #require(ExploreList(rawValue: word), "\(example.id)")
             var query = ExploreQuery(list, scope: example.scope.map { .init($0.key, $0.values) })
             for group in list.groups { query.choose(example.choices[group.title], in: group.title) }

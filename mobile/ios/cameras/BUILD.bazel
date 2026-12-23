@@ -1,0 +1,52 @@
+load("@rules_swift//swift:swift.bzl", "swift_library", "swift_test")
+
+COPTS = [
+    "-swift-version",
+    "6",
+    "-warnings-as-errors",
+]
+
+filegroup(
+    name = "sources",
+    srcs = glob(["Sources/**/*.swift"]),
+    visibility = ["//ios/cameras/fuzz:__pkg__"],
+)
+
+# Cameras: their list and stills, live view and recordings. Platform-free, as the core is. WebRTC and the
+# player are behind the protocols in Sources/CameraMedia.swift.
+swift_library(
+    name = "ServiceRadarCameras",
+    srcs = [":sources"],
+    copts = COPTS,
+    module_name = "ServiceRadarCameras",
+    visibility = ["//ios:__subpackages__"],
+    deps = [
+        "//ios/core:ServiceRadarCore",
+        "//ios/dashboards:ServiceRadarDashboards",
+        "//ios/explore:ServiceRadarExplore",
+    ],
+)
+
+swift_test(
+    name = "cameras_test",
+    size = "small",
+    srcs = glob(["Tests/**/*.swift"]) + [
+        "//ios/core:test_support",
+        "//ios/testing:ManualClock.swift",
+        "//ios/testing:SwiftTestingMain.swift",
+    ],
+    copts = COPTS,
+    data = [
+        "@mobile_contracts//:BUILD.bazel",
+        "@mobile_contracts//:files",
+    ],
+    discover_tests = False,
+    env = {"CONTRACTS_BUILD_FILE": "$(rootpath @mobile_contracts//:BUILD.bazel)"},
+    deps = [
+        ":ServiceRadarCameras",
+        "//ios/core:ServiceRadarCore",
+        "//ios/dashboards:ServiceRadarDashboards",
+        "//ios/explore:ServiceRadarExplore",
+        "@swift_property_based//:PropertyBased",
+    ],
+)

@@ -42,6 +42,25 @@ class DetailsTest {
         }
     }
 
+    /** The makers of cameras have words of their own. The server compares them exactly, and so does the filter. */
+    @Test
+    fun aCameraIsAvailableUnderEachOfItsNames() {
+        val words = listOf("available", "online", "active", "healthy", "unavailable", "ONLINE", "offline")
+            .associateWith { DeviceView.camera(row("""{"id":"c-1","availability_status":"$it"}""")).row }
+            .mapValues { (_, row) -> row.value to row.status }
+        val available = "Available" to Severity.OK
+        val expected = mapOf(
+            "available" to available,
+            "online" to available,
+            "active" to available,
+            "healthy" to available,
+            "unavailable" to ("Unavailable" to Severity.CRITICAL),
+            "ONLINE" to ("ONLINE" to Severity.UNKNOWN),
+            "offline" to ("offline" to Severity.UNKNOWN),
+        )
+        assertEquals(expected, words)
+    }
+
     @Test
     fun anInterfaceThatIsOffOnPurposeIsNotDown() {
         fun state(oper: Int, admin: Int) =

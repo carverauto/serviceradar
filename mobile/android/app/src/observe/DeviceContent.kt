@@ -19,6 +19,7 @@ import com.serviceradar.mobile.appmodel.screens.ChartPart
 import com.serviceradar.mobile.appmodel.screens.DeviceScreen
 import com.serviceradar.mobile.appmodel.screens.DeviceSection
 import com.serviceradar.mobile.appmodel.screens.InterfaceScreen
+import com.serviceradar.mobile.cameras.Camera
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.dashboards.SrqlRow
 import com.serviceradar.mobile.dashboards.view.FIRST_ROWS
@@ -150,8 +151,8 @@ private fun Cameras(screen: DeviceScreen, place: Place) {
     if (state == PartState.Loading || state == PartState.Empty) return
     Section(DeviceSection.CAMERAS.title) {
         PartContent(screen.cameras, place.describe, empty = null) { rows ->
-            val cameras = rows.map(DeviceView::camera)
-            Rows(cameras.map { it.row }) { index -> cameras[index].page?.let(place.openPage) }
+            val open = { index: Int -> Camera.of(rows[index])?.let { place.screens.openCamera(place.tab, it) } ?: Unit }
+            Rows(rows.map { DeviceView.camera(it).row }, open.takeIf { place.areas.canOpenCameras })
         }
     }
 }

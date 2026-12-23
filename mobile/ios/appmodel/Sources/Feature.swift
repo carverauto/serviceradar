@@ -24,7 +24,10 @@ public enum Feature: String, CaseIterable, Sendable {
     case savedQueries = "observe.saved_queries"
     case alertList = "alerts.list"
     case alertActions = "alerts.actions"
+    case cameraList = "cameras.browse"
+    case cameraLive = "cameras.live"
+    case cameraRecordings = "cameras.recordings"
 
     /// Unfinished features. A store build does not offer them.
-    public static let unreleased: Set<Feature> = []
+    public static let unreleased: Set<Feature> = [.cameraList, .cameraLive, .cameraRecordings]
 }

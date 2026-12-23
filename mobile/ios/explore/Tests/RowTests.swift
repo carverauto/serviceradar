@@ -46,6 +46,22 @@ import Testing
         #expect(ExploreList.metrics.pages.rows([try answer(rows)], context).map(\.row.title) == ["http", "grpc"])
     }
 
+    /// The makers of cameras have words of their own. The server compares them exactly, and so does the filter.
+    @Test(arguments: [
+        ("available", ["Available", "ok"]), ("online", ["Available", "ok"]), ("active", ["Available", "ok"]),
+        ("healthy", ["Available", "ok"]), ("unavailable", ["Unavailable", "critical"]),
+        ("degraded", ["Degraded", "warning"]), ("missing", ["Missing", "warning"]), ("ONLINE", ["ONLINE", "unknown"]),
+        ("offline", ["offline", "unknown"]), (nil, ["Unknown", "unknown"]),
+    ])
+    func aCameraIsAvailableUnderEachOfItsNames(state: String?, expected: [String]) throws {
+        let camera: SRQLRow = [
+            "id": .string("camera-1"), "display_name": .string("Gate"),
+            "availability_status": state.map(JSONValue.string) ?? .null,
+        ]
+        let row = try #require(RowPages.cameras.rows([try answer([camera])], context).first?.row)
+        #expect(words(row) == ["Gate"] + expected)
+    }
+
     /// A list can have 10,000 rows, and the screen is built again with every page.
     @Test func onlyTheRowsThatAreSeenAreWritten() {
         let written = Mutex(0)

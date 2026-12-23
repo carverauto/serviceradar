@@ -1,0 +1,162 @@
+{
+  "about": "A server that is busy is left alone for as long as it asks, or for the usual pause when that is longer. Nothing is sent after the user has left.",
+  "after": "camera_live.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/camera-relay-sessions": {
+          "status": 503,
+          "headers": {
+            "Retry-After": "10"
+          },
+          "json": {
+            "error": "temporarily_unavailable",
+            "message": "Try again shortly"
+          }
+        }
+      }
+    },
+    {
+      "do": "connection_fails"
+    },
+    {
+      "do": "wait",
+      "seconds": 1.5
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": [
+          {
+            "request": "DELETE /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2"
+          },
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/close",
+            "json": {}
+          },
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 9
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": []
+      }
+    },
+    {
+      "answers": {
+        "POST /api/camera-relay-sessions": {
+          "status": 429,
+          "headers": {
+            "Retry-After": "1"
+          },
+          "json": {
+            "error": "rate_limited"
+          }
+        }
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 1
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": [
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 3
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": []
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 1
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": [
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "do": "go_back"
+    },
+    {
+      "do": "wait",
+      "seconds": 31
+    },
+    {
+      "expect": {
+        "rows": [
+          "SITE01 entrance",
+          "Example Corp"
+        ],
+        "sent": []
+      }
+    }
+  ]
+}

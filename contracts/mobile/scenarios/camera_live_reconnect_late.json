@@ -1,0 +1,125 @@
+{
+  "about": "After a restart of the server a camera may take longer than 30 seconds. While the app reconnects, it closes that relay and tries again.",
+  "after": "camera_live.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/camera-relay-sessions": {
+          "file": "camera_relay_pending.json",
+          "status": 201
+        },
+        "GET /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1": {
+          "file": "camera_relay_pending.json"
+        }
+      }
+    },
+    {
+      "do": "connection_fails"
+    },
+    {
+      "do": "wait",
+      "seconds": 1.2
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [],
+        "sent": [
+          {
+            "request": "DELETE /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2"
+          },
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/close",
+            "json": {}
+          },
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 29
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [],
+        "sent": [
+          {
+            "request": "GET /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1"
+          }
+        ]
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 1
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": [
+          {
+            "request": "GET /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1"
+          },
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/close",
+            "json": {}
+          }
+        ]
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 1.4
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": []
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 0.6
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [],
+        "sent": [
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

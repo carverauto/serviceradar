@@ -69,7 +69,9 @@ class DeviceTest {
         phone.see("eth12")
         phone.goBack()
 
-        phone.scrollTo("SITE01 entrance")
+        phone.scrollAndTap("SITE01 entrance")
+        phone.see("Connecting")
+        phone.goBack()
         phone.scrollAndTap("Logs")
         phone.see("Request 41 failed: connection refused")
         phone.seePart("Device: sr:")

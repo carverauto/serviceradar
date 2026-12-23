@@ -8,6 +8,7 @@ import os
 import socket
 import struct
 import subprocess
+import time
 import unittest
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -19,6 +20,8 @@ SITE01 = "00000000-0000-4000-8000-000000000010"
 BOOTSTRAP = "/api/mobile/v1/bootstrap"
 DASHBOARDS = "/api/mobile/v1/dashboards"
 ALERT = "/api/mobile/v1/alerts/00000000-0000-4000-8000-300000000001"
+ENTRANCE = "00000000-0000-4000-8000-600000000001"
+RELAYS = "/api/camera-relay-sessions"
 OPEN_ALERTS = "in:alerts status:(pending,escalated)"
 
 
@@ -140,6 +143,9 @@ class StubServerTest(unittest.TestCase):
             ("POST", "/api/query"),
             ("GET", "/api/srql/catalog"),
             ("POST", f"{ALERT}/resolve"),
+            ("GET", f"/api/cameras/{ENTRANCE}/snapshot"),
+            ("POST", RELAYS),
+            ("POST", f"/api/mobile/v1/cameras/{ENTRANCE}/playback"),
         ):
             with self.subTest(path=path):
                 self.call(method, path, status=401)
@@ -240,6 +246,71 @@ class StubServerTest(unittest.TestCase):
         self.assertNotEqual(ALERT.split("/")[-1], first_open())
         self.call("POST", "/_stub/reset")
         self.assertEqual(ALERT.split("/")[-1], first_open())
+
+    def test_a_camera_opens_signals_and_closes(self):
+        token = self.sign_in()["access_token"]
+        still = self.request("GET", f"/api/cameras/{ENTRANCE}/snapshot", headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual((200, "image/jpeg"), (still.status, still.headers["Content-Type"]))
+        self.assertIsNotNone(still.headers["X-Camera-Captured-At"])
+
+        tile = {"width": 640, "height": 360}
+        relay = self.call("POST", RELAYS, {"camera_source_id": ENTRANCE, "tile": tile}, token, 201)["data"]
+        path = f"{RELAYS}/{relay['id']}"
+        self.assertEqual("ready", self.call("GET", path, token=token)["data"]["playback_state"])
+        signaling = relay["webrtc_signaling_path"]
+        self.call("POST", signaling, {}, token, 409)
+        viewer = self.call("POST", signaling, {}, token, 201)["data"]
+        watching = f"{signaling}/{viewer['viewer_session_id']}"
+        # Its own offer has all that an answer needs.
+        self.call("POST", f"{watching}/answer", {"sdp": viewer["offer_sdp"]}, token)
+        self.call("POST", f"{watching}/candidates", {"candidates": viewer["remote_ice_candidates"]}, token)
+        self.call("GET", watching, token=token)
+
+        def is_open():
+            [session] = self.call("GET", "/_stub/live")["sessions"]
+            return session["open"], [seen["open"] for seen in session["viewers"]]
+
+        self.assertEqual((True, [True]), is_open())
+        self.call("DELETE", watching, token=token)
+        self.call("POST", f"{path}/close", {}, token)
+        self.assertEqual((False, [False]), is_open())
+
+    def test_only_the_ticket_opens_a_recording_and_no_log_has_it(self):
+        token = self.sign_in()["access_token"]
+        now = int(time.time()) * 1_000_000
+        window = {"from_us": str(now - 2 * 3_600_000_000), "to_us": str(now)}
+        timeline = self.call("GET", f"/api/cameras/{ENTRANCE}/timeline?{urlencode(window)}", token=token)["data"]
+        block = timeline["blocks"][0]
+        window = {"from_us": block["timeline_start_us"], "to_us": block["timeline_end_us"]}
+        playback = f"/api/mobile/v1/cameras/{ENTRANCE}/playback"
+        path = self.call("POST", playback, window, token, 201)["data"]["playlist_path"]
+        response = self.request("GET", path)
+        self.assertEqual((200, "application/vnd.apple.mpegurl"), (response.status, response.headers["Content-Type"]))
+        self.call("GET", path.partition("?")[0], token=token, status=403)
+        self.assertNotIn("media_token", json.dumps(self.call("GET", "/_stub/requests")))
+
+        self.call("POST", "/_stub/tickets/expire")
+        self.assertEqual({"error": "media_ticket_refused"}, self.call("GET", path, status=403))
+
+    def test_the_cameras_can_change_until_a_reset(self):
+        def seen():
+            token = self.sign_in()["access_token"]
+            features = self.call("GET", BOOTSTRAP, token=token)["features"]
+            [live] = [feature["reason"] for feature in features if feature["id"] == "camera_live_view"]
+            return live, len(self.query(f'in:camera_sources id:"{ENTRANCE}"', token)["results"])
+
+        before = seen()
+        self.assertEqual((None, 1), before)
+        token = self.sign_in()["access_token"]
+        relay = self.call("POST", RELAYS, {"camera_source_id": ENTRANCE, "tile": {"width": 1, "height": 1}}, token, 201)
+        self.call("POST", "/_stub/live/end")
+        path = f"{RELAYS}/{relay['data']['id']}"
+        self.assertEqual("failed", self.call("GET", path, token=token)["data"]["playback_state"])
+        self.call("POST", "/_stub/cameras/remove", {"camera_source_id": ENTRANCE})
+        self.call("POST", "/_stub/live", {"available": False})
+        self.assertEqual(("webrtc_disabled", 0), seen())
+        self.call("POST", "/_stub/reset")
+        self.assertEqual((before, []), (seen(), self.call("GET", "/_stub/live")["sessions"]))
 
     def test_the_editor_gets_words_that_the_queries_know(self):
         self.call("POST", "/_stub/starrocks")

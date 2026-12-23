@@ -90,6 +90,12 @@ extension RowPages {
         })
 }
 
+/// What the server calls a camera that is available. The text comes from the maker's system, and the server compares
+/// it exactly.
+public let availableCameraStates = ["available", "online", "active", "healthy"]
+
+public func cameraVendor(_ row: SRQLRow) -> String? { row.camera.text("vendor") }
+
 /// Where the browser shows a camera of `RowPages.cameras`.
 public func cameraPath(_ row: ExploreRow) -> String? { row.key.flatMap { webPagePath("/cameras", $0) } }
 
@@ -116,7 +122,7 @@ extension Mark {
 
     fileprivate static func camera(_ state: String?) -> Self {
         switch state {
-        case "available": Self(.ok, "Available")
+        case let state? where availableCameraStates.contains(state): Self(.ok, "Available")
         case "unavailable": Self(.critical, "Unavailable")
         case "degraded": Self(.warning, "Degraded")
         case "missing": Self(.warning, "Missing")

@@ -2,16 +2,18 @@ import ServiceRadarCore
 import ServiceRadarDashboards
 import ServiceRadarExplore
 
-/// Which devices, observability data and alerts the user may see. The server still decides on each request.
+/// Which devices, observability data, alerts and cameras the user may see. The server still decides on each request.
 public struct ExploreAccess: Equatable, Sendable {
     private let permissions: Set<String>
     private let devices: Access
     private let flows: Access
+    public let cameras: CameraAccess
 
     public init(_ bootstrap: Bootstrap) {
         permissions = bootstrap.permissions
         devices = bootstrap.access(to: .devices)
         flows = bootstrap.access(to: .flows)
+        cameras = CameraAccess(bootstrap)
     }
 
     public func access(to list: ExploreList) -> Access {

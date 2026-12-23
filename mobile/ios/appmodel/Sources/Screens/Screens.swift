@@ -28,18 +28,24 @@ public final class Screens {
     @ObservationIgnored private var home: Home
     @ObservationIgnored private let api: DashboardsAPI
     @ObservationIgnored let source: ExploreSource
+    @ObservationIgnored let cameras: CameraSource
     @ObservationIgnored private var changing: Set<Change> = []
 
-    init(api: DashboardsAPI, source: ExploreSource, home: Home, access: ExploreAccess) {
+    init(
+        api: DashboardsAPI, source: ExploreSource, cameras: CameraSource, home: Home, access: ExploreAccess
+    ) {
         self.api = api
         self.source = source
+        self.cameras = cameras
         self.home = home
         self.access = access
         paths = [
             .dashboards: [.folder(FolderScreen(id: nil, title: "", api: api))],
             .devices: [.list(ListScreen(.devices, text: ExploreQuery(.devices).text, source: source))],
             .observe: [.observe],
+            .cameras: [.cameras(CameraListScreen(source: source, cameras: cameras))],
         ]
+        cameras.stills.isAllowed = access.cameras.live != .hidden
         paths[.home] = [first(home)]
     }
 
@@ -112,6 +118,7 @@ public final class Screens {
     /// The user's home or permissions may have changed since the app asked last.
     func show(_ next: Home, _ access: ExploreAccess) {
         self.access = access
+        cameras.stills.isAllowed = access.cameras.live != .hidden
         guard next != home else { return }
         home = next
         paths[.home] = [first(next)]

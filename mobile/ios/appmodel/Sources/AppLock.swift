@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import ServiceRadarCameras
 import ServiceRadarCore
 
 /// How long the app may be off the screen before it locks. The raw values are seconds.
@@ -87,6 +88,8 @@ public final class AppLock {
     @ObservationIgnored private let storage: any LockStorage
     @ObservationIgnored private let now: () -> DeviceTime
     @ObservationIgnored private let authentication: any DeviceAuthentication
+    /// Called each time the app comes back, also when it is locked then.
+    @ObservationIgnored var onReturn: @MainActor () -> Void = {}
 
     public init(
         storage: any LockStorage, now: @escaping () -> DeviceTime, authentication: any DeviceAuthentication
@@ -140,6 +143,7 @@ public final class AppLock {
     public func returned() {
         isOnScreen = true
         if state == .away { decide() }
+        onReturn()
     }
 
     private func decide() {
@@ -239,16 +243,18 @@ public final class AppLock {
     }
 }
 
-/// Sends nothing while the app is locked or off the screen. An answer that is on its way still arrives, because
-/// it may hold new tokens.
+/// Sends nothing while the app is locked or off the screen. Only live cameras do not wait for it. An answer that
+/// is on its way still arrives, because it may hold new tokens.
 struct LockedTransport: HTTPTransport {
     let lock: AppLock
     let transport: any HTTPTransport
 
     func send(_ request: HTTPRequest) async throws(TransportError) -> HTTPResponse {
-        await lock.opened()
-        // The user may have come back to something newer.
-        if Task.isCancelled { throw .cancelled }
+        if !LiveRequest.isSet {
+            await lock.opened()
+            // The user may have come back to something newer.
+            if Task.isCancelled { throw .cancelled }
+        }
         return try await transport.send(request)
     }
 }

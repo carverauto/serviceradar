@@ -5,16 +5,21 @@ import com.serviceradar.mobile.appmodel.AppState
 import com.serviceradar.mobile.appmodel.ConnectProblem
 import com.serviceradar.mobile.appmodel.LockDelay
 import com.serviceradar.mobile.appmodel.Phone
+import com.serviceradar.mobile.appmodel.VirtualClock
 import com.serviceradar.mobile.appmodel.displayName
+import com.serviceradar.mobile.cameras.FakeMedia
 import com.serviceradar.mobile.core.SignInAttempt
+import com.serviceradar.mobile.core.long
 import com.serviceradar.mobile.dashboards.DashboardsApi
 import com.serviceradar.mobile.dashboards.FolderPage
 import com.serviceradar.mobile.dashboards.OpenDashboard
 import com.serviceradar.mobile.dashboards.PagedList
 import com.serviceradar.mobile.dashboards.PanelData
 import com.serviceradar.mobile.dashboards.PanelState
+import java.time.Duration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.test.TestScope
 import kotlinx.serialization.json.JsonArray
@@ -22,17 +27,25 @@ import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
 /** The app on a phone, used and read in the words of the scenarios. */
-class ScenarioPhone(test: TestScope) {
+@OptIn(ExperimentalCoroutinesApi::class)
+class ScenarioPhone(private val test: TestScope) {
     val server = ScenarioServer()
-    private val phone = Phone(test, server)
+    private val media = FakeMedia(test.backgroundScope, VirtualClock(test.testScheduler))
+    private val phone = Phone(test, server, media)
     private val screens = CoroutineScope(test.coroutineContext + SupervisorJob())
-    private val explorer = ScenarioScreens(test) { phone.state }
+    private val explorer = ScenarioScreens(test, media) { phone.state }
     private var codes = 0
+
+    /** The picture of a camera stays over other apps, so that its screen is still seen. */
+    private var isPictureInPicture = false
     private var folder: PagedList<Int, FolderPage>? = null
     private var dashboard: OpenDashboard? = null
 
@@ -40,6 +53,13 @@ class ScenarioPhone(test: TestScope) {
         server.whileAnswering = {
             phone.app.leftScreen()
             phone.comeBackAfter(it)
+        }
+        val lengths = mutableMapOf<String, Duration>()
+        media.length = { lengths.entries.single { (path, _) -> it.endsWith(path) }.value }
+        server.onPlayback = { answer ->
+            val (from, to) = answer.getValue("data").jsonObject.let { listOf(it.long("from_us"), it.long("to_us")) }
+            val path = answer.getValue("data").jsonObject.getValue("playlist_path").text
+            lengths[path] = Duration.ofMillis((checkNotNull(to) - checkNotNull(from)) / MICROS)
         }
     }
 
@@ -58,7 +78,7 @@ class ScenarioPhone(test: TestScope) {
 
             "sign_in" -> signIn(parameter("browser"), parameters["seconds"]?.jsonPrimitive?.int)
 
-            "retry" -> phone.app.retry()
+            "retry" -> if (!explorer.perform(action, parameters)) phone.app.retry()
 
             "refresh" -> phone.app.refresh()
 
@@ -67,7 +87,17 @@ class ScenarioPhone(test: TestScope) {
                 phone.app.lock.change(seconds?.let { LockDelay.entries.single { delay -> delay.seconds == it } })
             }
 
-            "leave" -> phone.leaveFor(parameters.getValue("seconds").jsonPrimitive.int)
+            "leave" -> leave(parameters.getValue("seconds").jsonPrimitive.int)
+
+            "picture_in_picture" -> isPictureInPicture = parameters.getValue("active").jsonPrimitive.boolean
+
+            "answer" -> server.answer(parameter("request"))
+
+            "wait", "play_for" -> {
+                check(explorer.hasClock) { "the time passes only on the screens of cameras" }
+                val seconds = parameters.getValue("seconds").jsonPrimitive.double
+                test.testScheduler.advanceTimeBy((seconds * MILLIS).toLong())
+            }
 
             "unlock" -> phone.app.lock.unlock()
 
@@ -93,7 +123,21 @@ class ScenarioPhone(test: TestScope) {
 
             else -> check(explorer.perform(action, parameters)) { "unknown action $action" }
         }
-        phone.settle()
+        explorer.seeCameras()
+        settle()
+    }
+
+    /** The screens of cameras wait for time and for the picture, so that they are never done. */
+    private fun settle() {
+        if (explorer.hasClock) test.testScheduler.runCurrent() else phone.settle()
+    }
+
+    private fun leave(seconds: Int) {
+        if (!explorer.hasClock) return phone.leaveFor(seconds)
+        if (!isPictureInPicture) explorer.cover()
+        phone.app.leftScreen()
+        settle()
+        phone.comeBackAfter(seconds)
     }
 
     private fun signIn(answer: String, seconds: Int?) {
@@ -186,4 +230,9 @@ class ScenarioPhone(test: TestScope) {
             JsonPrimitive(it.value)
         },
     )
+
+    private companion object {
+        const val MILLIS = 1_000
+        const val MICROS = 1_000
+    }
 }

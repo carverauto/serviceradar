@@ -28,8 +28,10 @@ import XCTest
             MainActor.assumeIsolated {
                 // While the test runs, it has not succeeded either.
                 guard let run = test.testRun, run.totalFailureCount > 0 else { return }
-                screenshot("failed-\(name)")
-                save(Data(app.debugDescription.utf8), as: "failed-\(name).txt")
+                let failure = Self.failure(of: name)
+                screenshot(failure)
+                // With the time, to find the moment in the logs.
+                save(Data("\(Date.now.formatted(.iso8601))\n\(app.debugDescription)".utf8), as: failure + ".txt")
             }
         }
         app.launch()
@@ -239,12 +241,23 @@ import XCTest
     }
 
     /// A simulator writes to the disk of the Mac.
+    private static var outputs: URL? {
+        ProcessInfo.processInfo.environment["TEST_UNDECLARED_OUTPUTS_DIR"].map { URL(filePath: $0) }
+    }
+
+    /// A test that failed runs again, and a second failure must not replace what the first one left.
+    private static func failure(of test: String) -> String {
+        var attempt = 1
+        while let file = outputs?.appending(path: "failed-\(test)-\(attempt).txt"),
+            FileManager.default.fileExists(atPath: file.path(percentEncoded: false))
+        { attempt += 1 }
+        return "failed-\(test)-\(attempt)"
+    }
+
     private func save(_ content: Data, as name: String) {
-        guard let outputs = ProcessInfo.processInfo.environment["TEST_UNDECLARED_OUTPUTS_DIR"] else {
-            return XCTFail("run this with Bazel")
-        }
+        guard let outputs = Self.outputs else { return XCTFail("run this with Bazel") }
         do {
-            try content.write(to: URL(filePath: outputs).appending(path: name))
+            try content.write(to: outputs.appending(path: name))
         } catch {
             XCTFail("\(name) was not saved: \(error)")
         }

@@ -26,10 +26,13 @@ enum class Feature(val id: String) {
     SAVED_QUERIES("observe.saved_queries"),
     ALERT_LIST("alerts.list"),
     ALERT_ACTIONS("alerts.actions"),
+    CAMERA_LIST("cameras.browse"),
+    CAMERA_LIVE("cameras.live"),
+    CAMERA_RECORDINGS("cameras.recordings"),
     ;
 
     companion object {
         /** Unfinished features. A store build does not offer them. */
-        val unreleased: Set<Feature> = emptySet()
+        val unreleased: Set<Feature> = setOf(CAMERA_LIST, CAMERA_LIVE, CAMERA_RECORDINGS)
     }
 }

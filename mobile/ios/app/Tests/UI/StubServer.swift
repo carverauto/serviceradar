@@ -23,6 +23,32 @@ enum StubServer {
         let body: Body?
     }
 
+    /// A live session of the app, or a viewer in it.
+    struct LiveSession: Decodable {
+        struct Viewer: Decodable {
+            let open: Bool
+            let closes: Int
+        }
+
+        let open: Bool
+        let closes: Int
+        let viewers: [Viewer]
+
+        /// The app has got as far as it can here.
+        var isWatched: Bool { viewers.contains(where: \.open) }
+        /// The app closed all of it, each part once.
+        var isClosed: Bool { !open && closes == 1 && viewers.allSatisfy { !$0.open && $0.closes == 1 } }
+    }
+
+    struct LiveView: Encodable {
+        /// Whether the installation has live view.
+        var available: Bool?
+    }
+
+    private struct LiveSessions: Decodable {
+        let sessions: [LiveSession]
+    }
+
     private struct Requests: Decodable {
         let requests: [Request]
     }
@@ -39,7 +65,12 @@ enum StubServer {
 
     static let bootstrap = "/api/mobile/v1/bootstrap"
     static let dashboards = "/api/mobile/v1/dashboards"
+    /// Opens a live camera.
+    static let live = "/api/camera-relay-sessions"
     static let home = dashboards + "/authored/00000000-0000-4000-8000-000000000002"
+
+    /// The ID of the camera "SITE01 entrance".
+    static let entrance = "00000000-0000-4000-8000-600000000001"
 
     /// The path of a fault for all queries of one entity, or only for the page at this cursor.
     static func queries(of entity: String, cursor: String? = nil) -> String {
@@ -62,10 +93,24 @@ enum StubServer {
         try JSONDecoder().decode(Requests.self, from: try send("GET", "requests")).requests
     }
 
-    static func add(_ fault: Fault) throws {
+    static func add(_ fault: Fault) throws { try send("POST", "faults", encoded(fault)) }
+
+    /// Every live session since the last reset, from the first one.
+    static func liveSessions() throws -> [LiveSession] {
+        try JSONDecoder().decode(LiveSessions.self, from: try send("GET", "live")).sessions
+    }
+
+    /// Changes what is not nil, until a reset.
+    static func change(_ live: LiveView) throws { try send("POST", "live", encoded(live)) }
+
+    static func removeCamera(_ id: String) throws {
+        try send("POST", "cameras/remove", encoded(["camera_source_id": id]))
+    }
+
+    private static func encoded(_ body: some Encodable) throws -> Data {
         let encoder = JSONEncoder()
         encoder.keyEncodingStrategy = .convertToSnakeCase
-        try send("POST", "faults", try encoder.encode(fault))
+        return try encoder.encode(body)
     }
 
     /// Waits for the answer, because a failure cannot end a test that is asynchronous.

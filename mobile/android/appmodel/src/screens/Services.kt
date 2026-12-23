@@ -17,6 +17,7 @@ class Services internal constructor(
     decoding: CoroutineDispatcher,
     val savedQueries: SavedQueryList,
     internal val clock: Clock,
+    internal val cameras: Cameras,
     onSessionEnded: () -> Unit,
 ) {
     private val answers = Answers(decoding, onSessionEnded)

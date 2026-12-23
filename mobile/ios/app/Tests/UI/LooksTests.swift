@@ -62,6 +62,7 @@ final class LooksTests: XCTestCase {
         observability(phone)
         queries(phone)
         devices(phone)
+        cameras(phone)
         lock(phone)
     }
 

@@ -27,6 +27,7 @@ class Catalog:
         self._data = data
         self._favorites: dict[tuple[str, str], bool] = {}
         self.has_starrocks = False
+        self.has_live_view = True
 
     def discovery(self) -> dict:
         return self._read("discovery")
@@ -36,6 +37,9 @@ class Catalog:
         if self.has_starrocks:
             [flows] = [feature for feature in answer["features"] if feature["id"] == "flows"]
             flows.update(available=True, reason=None)
+        if not self.has_live_view:
+            [live] = [feature for feature in answer["features"] if feature["id"] == "camera_live_view"]
+            live.update(available=False, reason="webrtc_disabled")
         return answer
 
     def folder(self, folder: str | None, page: str) -> dict:

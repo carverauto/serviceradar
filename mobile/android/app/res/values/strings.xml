@@ -48,7 +48,6 @@
     <string name="devices">Devices</string>
     <string name="observe">Observe</string>
     <string name="cameras">Cameras</string>
-    <string name="not_built_yet">This part of the app is not ready yet. Use ServiceRadar in the browser.</string>
 
     <string name="no_dashboards">Your account may not see dashboards. Ask an administrator for access.</string>
     <string name="search">Search</string>
@@ -108,6 +107,23 @@
     <string name="resolve">Resolve</string>
     <string name="resolve_title">Resolve this alert?</string>
     <string name="resolve_message">Pending notifications for it stop.</string>
+
+    <string name="camera_search">Camera name</string>
+    <string name="picture_of">Picture of %1$s</string>
+    <string name="live_picture_of">Live picture of %1$s</string>
+    <string name="recording_of">Recording of %1$s</string>
+    <string name="recording_hint">Choose a time, or play the day from its first recording.</string>
+    <string name="recording_gap">Nothing was recorded at this time.</string>
+    <string name="go_to">Go to %1$s</string>
+    <string name="go_to_time">Go to time</string>
+    <string name="timeline">Timeline</string>
+    <string name="play">Play</string>
+    <string name="pause">Pause</string>
+    <string name="previous_recording">Previous recording</string>
+    <string name="next_recording">Next recording</string>
+    <string name="day">Day</string>
+    <string name="previous_day">Previous day</string>
+    <string name="next_day">Next day</string>
 
     <string name="no_saved_queries">No saved queries yet. Write a query and save it to see it here.</string>
     <string name="queries_unreadable">Saved queries cannot be read.</string>

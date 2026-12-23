@@ -1,0 +1,51 @@
+load("@rules_apple//apple:ios.bzl", "ios_build_test")
+load("@rules_swift//swift:swift.bzl", "swift_library", "swift_test")
+
+# Live and recorded camera video. Needs Xcode, so it is manual and built by the macOS workflow.
+swift_library(
+    name = "ServiceRadarMedia",
+    srcs = glob(["Sources/**/*.swift"]),
+    copts = ["-warnings-as-errors"],
+    data = ["//third_party/webrtc:ios_license"],
+    module_name = "ServiceRadarMedia",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:ios"],
+    visibility = ["//ios:__subpackages__"],
+    deps = [
+        ":ServiceRadarPlaylist",
+        "@webrtc_ios//:WebRTC",
+    ],
+)
+
+# Builds the library for iOS; the target above by itself would be built for the Mac.
+ios_build_test(
+    name = "build_test",
+    minimum_os_version = "18.0",
+    tags = ["manual"],
+    targets = [":ServiceRadarMedia"],
+)
+
+# Without Apple's frameworks, so its test runs on Linux.
+swift_library(
+    name = "ServiceRadarPlaylist",
+    srcs = glob(["Playlist/*.swift"]),
+    copts = [
+        "-swift-version",
+        "6",
+        "-warnings-as-errors",
+    ],
+    module_name = "ServiceRadarPlaylist",
+)
+
+swift_test(
+    name = "playlist_test",
+    size = "small",
+    srcs = glob(["Tests/*.swift"]) + ["//ios/testing:SwiftTestingMain.swift"],
+    copts = [
+        "-swift-version",
+        "6",
+        "-warnings-as-errors",
+    ],
+    discover_tests = False,
+    deps = [":ServiceRadarPlaylist"],
+)

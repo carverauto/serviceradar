@@ -1,0 +1,123 @@
+{
+  "about": "The server filters, searches and pages the cameras.",
+  "after": "cameras_list.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:camera_sources": {
+          "json": {
+            "results": [
+              {
+                "id": "00000000-0000-4000-8000-0000000000c1",
+                "display_name": "SITE01 entrance",
+                "vendor": "Example Corp",
+                "availability_status": "available"
+              },
+              {
+                "id": "00000000-0000-4000-8000-0000000000c3",
+                "display_name": "SITE01 gate",
+                "vendor": "Example Corp",
+                "availability_status": "available"
+              }
+            ],
+            "pagination": {
+              "next_cursor": "cursor-2"
+            }
+          }
+        }
+      }
+    },
+    {
+      "do": "choose",
+      "group": "Availability",
+      "choice": "Available"
+    },
+    {
+      "expect": {
+        "query": "in:camera_sources availability:(available,online,active,healthy) sort:display_name:asc",
+        "rows": [
+          "SITE01 entrance",
+          "SITE01 gate"
+        ],
+        "more": true,
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:camera_sources availability:(available,online,active,healthy) sort:display_name:asc"
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:camera_sources": {
+          "json": {
+            "results": [
+              {
+                "id": "00000000-0000-4000-8000-0000000000c4",
+                "display_name": "SITE02 gate",
+                "vendor": "Example Corp",
+                "availability_status": "available"
+              }
+            ],
+            "pagination": {
+              "next_cursor": null
+            }
+          }
+        }
+      }
+    },
+    {
+      "do": "load_more"
+    },
+    {
+      "expect": {
+        "rows": [
+          "SITE01 entrance",
+          "SITE01 gate",
+          "SITE02 gate"
+        ],
+        "more": false,
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:camera_sources availability:(available,online,active,healthy) sort:display_name:asc",
+            "cursor": "cursor-2"
+          }
+        ]
+      }
+    },
+    {
+      "do": "choose",
+      "group": "Vendor",
+      "choice": "Example Corp"
+    },
+    {
+      "expect": {
+        "query": "in:camera_sources availability:(available,online,active,healthy) vendor:\"Example Corp\" sort:display_name:asc",
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:camera_sources availability:(available,online,active,healthy) vendor:\"Example Corp\" sort:display_name:asc"
+          }
+        ]
+      }
+    },
+    {
+      "do": "search",
+      "text": "gate"
+    },
+    {
+      "expect": {
+        "query": "in:camera_sources availability:(available,online,active,healthy) vendor:\"Example Corp\" display_name:\"%gate%\" sort:display_name:asc",
+        "custom": false,
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:camera_sources availability:(available,online,active,healthy) vendor:\"Example Corp\" display_name:\"%gate%\" sort:display_name:asc"
+          }
+        ]
+      }
+    }
+  ]
+}

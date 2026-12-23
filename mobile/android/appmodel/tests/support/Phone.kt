@@ -1,5 +1,8 @@
 package com.serviceradar.mobile.appmodel
 
+import com.serviceradar.mobile.cameras.CameraMedia
+import com.serviceradar.mobile.cameras.FakeRandom
+import com.serviceradar.mobile.cameras.NoCameraMedia
 import com.serviceradar.mobile.core.HttpTransport
 import java.time.Clock
 import java.time.Instant
@@ -28,7 +31,11 @@ class VirtualClock(private val scheduler: TestCoroutineScheduler) : Clock() {
 
 /** The app on a phone, with a user who taps and waits. */
 @OptIn(ExperimentalCoroutinesApi::class)
-class Phone(private val test: TestScope, private val internet: HttpTransport) {
+class Phone(
+    private val test: TestScope,
+    private val internet: HttpTransport,
+    private val media: CameraMedia = NoCameraMedia,
+) {
     val storage = MemoryStorage()
 
     /** What the clock says that the lock uses, and what the user does when the phone asks for the passcode. */
@@ -108,6 +115,6 @@ class Phone(private val test: TestScope, private val internet: HttpTransport) {
                 passcodeAnswer
             }
         val clock = VirtualClock(test.testScheduler)
-        return AppModel(internet, storage, process, "Phone", lock, clock, Dispatchers.Unconfined)
+        return AppModel(internet, storage, process, "Phone", lock, clock, Dispatchers.Unconfined, media, FakeRandom())
     }
 }

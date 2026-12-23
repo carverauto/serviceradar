@@ -93,8 +93,18 @@ class Explore:
             "otel_metrics": Table(rows.metrics(now), "timestamp"),
             "interfaces": Table(rows.interfaces(now), "timestamp"),
             "device_availability_history": Table(rows.availability(now), "changed_at"),
-            "camera_sources": Table(rows.cameras(now), "updated_at", is_document=True),
+            "camera_sources": Table(
+                rows.cameras(now),
+                "updated_at",
+                {"availability": ("availability_status",), "name": ("display_name",)},
+                {"availability": ["available", "unavailable"]},
+                is_document=True,
+            ),
         }
+
+    @property
+    def cameras(self) -> list[dict]:
+        return self._tables["camera_sources"].rows
 
     def catalog(self) -> dict:
         """The words that the editor offers."""
@@ -172,12 +182,14 @@ def _found(query: srql.Query, table: Table, now: datetime) -> list[dict]:
         columns = table.columns_of(filter.key)
         if columns is None:
             raise srql.invalid(f"unsupported filter field for {query.entity}: '{filter.key}'")
+        if query.entity == "camera_sources" and filter.negated and len(filter.values) > 1:
+            raise srql.invalid("unsupported operator for camera_sources text filter: NotIn")
         checks.append((filter, columns))
 
     def accepts(row: dict) -> bool:
         if query.period and not query.period.has(row[table.time]):
             return False
-        answers = [(filter.key, any(filter.accepts(row[name], now) for name in names)) for filter, names in checks]
+        answers = [(filter.key, filter.accepts([row[name] for name in names], now)) for filter, names in checks]
         if query.any_severity:
             severities = [answer for key, answer in answers if key.startswith("severity")]
             answers = [(key, answer) for key, answer in answers if not key.startswith("severity")]

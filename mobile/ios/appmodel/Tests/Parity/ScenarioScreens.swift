@@ -1,19 +1,19 @@
 import Foundation
 import ServiceRadarAppModel
+import ServiceRadarCameras
 import ServiceRadarCore
 import ServiceRadarDashboards
 import ServiceRadarExplore
 
-/// The devices, observability data and alerts of the signed-in user, in the words of the scenarios.
+/// The devices, observability data, alerts and cameras of the signed-in user, in the words of the scenarios.
 @MainActor final class ScenarioScreens {
-    static let actions: Set = [
-        "open_tab", "open_list", "search", "choose", "edit_query", "pull", "open_row", "open_link", "alert_action",
-        "save_query", "open_saved_query",
-    ]
-
-    private let screens: Screens
-    private let name: String
-    private var tab = AppTab.home
+    let screens: Screens
+    let name: String
+    private(set) var tab = AppTab.home
+    /// The rows whose tiles are in sight, and all rows that were there then.
+    var tiles: (seen: [ExploreRow], rows: [String]) = ([], [])
+    /// Where the phone is.
+    var zone = TimeZone.gmt
     /// The work of the screen that is shown, until another one is.
     private var visible: (screen: Screen, work: Task<Void, Never>)?
 
@@ -27,10 +27,10 @@ import ServiceRadarExplore
         visible = nil
     }
 
-    private var context: RowContext {
+    var context: RowContext {
         RowContext(formats: Formats(timeZone: .gmt, locale: Locale(identifier: "en_US")), now: Date())
     }
-    private var shown: Screen? { screens.path(of: tab).last ?? screens.first(of: tab) }
+    var shown: Screen? { screens.path(of: tab).last ?? screens.first(of: tab) }
 
     func perform(_ action: String, _ parameters: [String: JSONValue]) async throws {
         switch action {
@@ -43,7 +43,7 @@ import ServiceRadarExplore
         case "search":
             let (list, text) = (try self.list(), try text(parameters["text"]))
             list.searchText = text
-            while list.query?.search != text { try await Task.sleep(for: .milliseconds(10)) }
+            while list.search != text { try await Task.sleep(for: .milliseconds(10)) }
         case "choose": try list().choose(try text(parameters["choice"]), in: try text(parameters["group"]))
         case "edit_query":
             screens.openEditor(try list().text, in: tab)
@@ -57,7 +57,12 @@ import ServiceRadarExplore
         case "open_row":
             guard case .integer(let index)? = parameters["index"] else { throw ScenarioError("no index") }
             let list = try list()
-            screens.open(list.contents(installation: name, context).rows[Int(index)], of: list.list, in: tab)
+            let row = list.contents(installation: name, context).rows[Int(index)]
+            if let list = list as? ListScreen {
+                screens.open(row, of: list.list, in: tab)
+            } else {
+                screens.openCamera(row, in: tab)
+            }
         case "open_link":
             let (type, id) = (try text(parameters["type"]), try text(parameters["id"]))
             let links = [MapLink.device(id: id), .alert(id: id), .dashboard(.authored, id: id)]
@@ -71,7 +76,8 @@ import ServiceRadarExplore
         case "open_saved_query":
             let name = try text(parameters["name"])
             screens.openQuery(try found(screens.savedQueries.queries?.named(name), name).text, in: tab)
-        default: throw ScenarioError("unknown action \(action)")
+        default:
+            guard try performOnCameras(action, parameters) else { throw ScenarioError("unknown action \(action)") }
         }
         look()
     }
@@ -104,6 +110,10 @@ import ServiceRadarExplore
                     await screen.keepFresh()
                 case .alert(let screen): await screen.keepFresh()
                 case .result(let screen): await screen.load()
+                case .cameras(let screen): await screen.keepFresh()
+                case .camera(let screen):
+                    screen.live?.tile = PixelSize(width: 1280, height: 720)
+                    await screen.keepOpen()
                 default: break
                 }
             }
@@ -132,16 +142,22 @@ import ServiceRadarExplore
         case .device(let screen):
             screen.identity.state != .loading && !sections(of: screen).contains { $0.part.state == .loading }
         case .alert(let screen): screen.alert.state != .loading
+        case .cameras(let screen): screen.rows.results.phase.isAtRest
+        case .camera(let screen):
+            screen.part != .recordings
+                || screen.recordings?.isLoading != true
+                    && screen.recordings?.timeline.state != .loading
         default: true
         }
     }
 
     /// Nil for a key that is about something else.
     func value(of key: String) throws -> JSONValue? {
+        if let value = try cameraValue(of: key) { return value }
         switch key {
         case "menu": return .array(ObserveItem.menu(for: screens.access).map { .string(describe($0)) })
         case "query": return .string(try list().text)
-        case "custom": return .bool(try list().query == nil)
+        case "custom": return .bool(try list().search == nil)
         case "rows":
             return .array(try list().contents(installation: name, context).rows.map { .string($0.row.title) })
         case "more": return .bool(try list().rows.results.hasMore)
@@ -190,9 +206,12 @@ import ServiceRadarExplore
         }
     }
 
-    private func list() throws -> ListScreen {
-        guard case .list(let screen)? = shown else { throw ScenarioError("no list is shown") }
-        return screen
+    private func list() throws -> any ScenarioList {
+        switch shown {
+        case .list(let screen): return screen
+        case .cameras(let screen): return screen
+        default: throw ScenarioError("no list is shown")
+        }
     }
 
     private func alert() throws -> AlertScreen {
@@ -200,7 +219,7 @@ import ServiceRadarExplore
         return screen
     }
 
-    private func found<Value>(_ value: Value?, _ word: String) throws -> Value {
+    func found<Value>(_ value: Value?, _ word: String) throws -> Value {
         guard let value else { throw ScenarioError("unknown word \(word)") }
         return value
     }

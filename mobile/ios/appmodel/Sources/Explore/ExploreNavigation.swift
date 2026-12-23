@@ -2,7 +2,7 @@ import ServiceRadarCore
 import ServiceRadarDashboards
 import ServiceRadarExplore
 
-/// The ways to devices, observability data and alerts. A second open of what is already on top does nothing.
+/// The ways to devices, observability data, alerts and cameras. A second open of what is already on top does nothing.
 extension Screens {
     /// `title` is what to show until the device is here.
     public func openDevice(_ uid: String, title: String, in tab: AppTab) {
@@ -47,6 +47,13 @@ extension Screens {
     public func openInterface(_ row: SRQLRow, of uid: String, in tab: AppTab) {
         if case .interface? = paths[tab]?.last { return }
         push(.interface(InterfaceScreen(uid, row: row, source: source)), tab)
+    }
+
+    /// Opens a row of a list of cameras, or of the cameras of a device.
+    public func openCamera(_ row: ExploreRow, in tab: AppTab) {
+        guard access.cameras.canOpen, let id = row.key else { return }
+        if case .camera(let shown)? = paths[tab]?.last, shown.id == id { return }
+        push(.camera(CameraScreen(id, row: row.row, access: access.cameras, source: cameras)), tab)
     }
 
     // MARK: Queries

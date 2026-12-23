@@ -1,0 +1,119 @@
+{
+  "about": "The app plays in windows of ten minutes at most, and has the next one before the end. Playback stops at a gap.",
+  "after": "camera_recordings.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/mobile/v1/cameras/00000000-0000-4000-8000-0000000000c1/playback": {
+          "status": 201,
+          "json": {
+            "data": {
+              "expires_at": "2026-06-12T15:15:00Z",
+              "from_us": 1781272800000000,
+              "to_us": 1781273400000000,
+              "playlist_path": "/api/mobile/v1/media/cameras/00000000-0000-4000-8000-0000000000c1/playlist.m3u8?media_token=media-ticket-2"
+            }
+          }
+        }
+      }
+    },
+    {
+      "do": "jump_to",
+      "time": "09:00:00"
+    },
+    {
+      "expect": {
+        "player": {
+          "state": "playing",
+          "at": "09:00:00",
+          "next": null
+        },
+        "sent": [
+          {
+            "request": "POST /api/mobile/v1/cameras/00000000-0000-4000-8000-0000000000c1/playback",
+            "json": {
+              "from_us": 1781272800000000,
+              "to_us": 1781273400000000,
+              "stream_profile_id": "00000000-0000-4000-8000-0000000000c9"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "POST /api/mobile/v1/cameras/00000000-0000-4000-8000-0000000000c1/playback": {
+          "status": 201,
+          "json": {
+            "data": {
+              "expires_at": "2026-06-12T15:15:00Z",
+              "from_us": 1781273400000000,
+              "to_us": 1781273520000000,
+              "playlist_path": "/api/mobile/v1/media/cameras/00000000-0000-4000-8000-0000000000c1/playlist.m3u8?media_token=media-ticket-3"
+            }
+          }
+        }
+      }
+    },
+    {
+      "do": "play_for",
+      "seconds": 300
+    },
+    {
+      "expect": {
+        "sent": []
+      }
+    },
+    {
+      "do": "play_for",
+      "seconds": 295
+    },
+    {
+      "expect": {
+        "player": {
+          "state": "playing",
+          "at": "09:09:55",
+          "next": null
+        },
+        "sent": [
+          {
+            "request": "POST /api/mobile/v1/cameras/00000000-0000-4000-8000-0000000000c1/playback",
+            "json": {
+              "from_us": 1781273400000000,
+              "to_us": 1781273520000000,
+              "stream_profile_id": "00000000-0000-4000-8000-0000000000c9"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "do": "play_for",
+      "seconds": 65
+    },
+    {
+      "expect": {
+        "player": {
+          "state": "playing",
+          "at": "09:11:00",
+          "next": null
+        },
+        "sent": []
+      }
+    },
+    {
+      "do": "play_for",
+      "seconds": 60
+    },
+    {
+      "expect": {
+        "player": {
+          "state": "gap",
+          "at": "09:12:00",
+          "next": "09:30:00"
+        },
+        "sent": []
+      }
+    }
+  ]
+}

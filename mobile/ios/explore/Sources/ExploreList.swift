@@ -99,6 +99,13 @@ public struct ChipGroup: Equatable, Sendable {
         self.choices = choices
         self.none = none
     }
+
+    /// For a list with a query of its own.
+    public init(_ title: String, titles: [String], none: String = "Any") {
+        self.title = title
+        choices = titles.map { Choice($0) }
+        self.none = none
+    }
 }
 
 extension ExploreList {

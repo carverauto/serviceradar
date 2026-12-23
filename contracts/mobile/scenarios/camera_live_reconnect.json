@@ -1,0 +1,410 @@
+{
+  "about": "A lost picture is tried again after 1, 2, 4, 8, 16 and then every 30 seconds, as long as the screen is open. Try again does it at once.",
+  "after": "camera_live.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/camera-relay-sessions": {
+          "failure": "offline"
+        }
+      }
+    },
+    {
+      "do": "connection_fails"
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": [
+          {
+            "request": "DELETE /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2"
+          },
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/close",
+            "json": {}
+          }
+        ]
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 0.5
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": []
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 1
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": [
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 1
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": []
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 1
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": [
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 3
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": []
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 1
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": [
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 7
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": []
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 1
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": [
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 15
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": []
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 1
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": [
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 29
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": [
+          {
+            "request": "GET /api/cameras/00000000-0000-4000-8000-0000000000c1/snapshot"
+          }
+        ]
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 1
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": [
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 29
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": []
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 1
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [
+          "Try again"
+        ],
+        "sent": [
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session": {
+          "status": 201,
+          "json": {
+            "data": {
+              "expires_at": "2026-06-12T12:01:02Z",
+              "ice_credentials": "minted",
+              "ice_gathering_state": "complete",
+              "ice_servers": [
+                {
+                  "urls": [
+                    "stun:stun.example.com:3478"
+                  ]
+                },
+                {
+                  "credential": "example-credential",
+                  "urls": [
+                    "turn:turn.example.com:3478?transport=udp"
+                  ],
+                  "username": "example-user"
+                }
+              ],
+              "offer_sdp": "v=0\r\no=- 1000000000000000001 0 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=sendonly\r\na=rtcp-mux\r\na=setup:actpass\r\na=ice-ufrag:exmp\r\na=ice-pwd:example-ice-password-000\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n",
+              "relay_session_id": "00000000-0000-4000-8000-0000000000f1",
+              "remote_ice_candidates": [
+                {
+                  "candidate": "candidate:1 1 UDP 2122252543 192.0.2.20 40000 typ host",
+                  "sdpMLineIndex": 0,
+                  "sdpMid": "0"
+                }
+              ],
+              "signaling_path": "/api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session",
+              "signaling_state": "offer_created",
+              "transport": "membrane_webrtc",
+              "viewer_session_id": "00000000-0000-4000-8000-0000000000f2"
+            }
+          }
+        },
+        "POST /api/camera-relay-sessions": {
+          "file": "camera_relay_ready.json",
+          "status": 201
+        }
+      }
+    },
+    {
+      "do": "retry"
+    },
+    {
+      "expect": {
+        "live": "Reconnecting",
+        "message": null,
+        "actions": [],
+        "sent": [
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          },
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session",
+            "json": {}
+          },
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2/answer",
+            "json": {
+              "sdp": "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=recvonly\r\na=ice-ufrag:phon\r\na=ice-pwd:phoneexampleexample00001\r\na=fingerprint:sha-256 CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD\r\na=setup:active\r\na=rtcp-mux\r\na=rtpmap:96 H264/90000\r\n"
+            }
+          },
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2/candidates",
+            "json": {
+              "candidates": [
+                {
+                  "candidate": "candidate:1 1 udp 2130706431 192.0.2.20 50000 typ host",
+                  "sdpMid": "0",
+                  "sdpMLineIndex": 0
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    {
+      "do": "first_frame"
+    },
+    {
+      "expect": {
+        "live": "Live",
+        "actions": [],
+        "sent": []
+      }
+    }
+  ]
+}

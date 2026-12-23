@@ -1,0 +1,240 @@
+{
+  "data": {
+    "blocks": [
+      {
+        "anchor_id": null,
+        "archive_deleted_reason": null,
+        "archive_state": "not_required",
+        "block_key": "1111111111111111111111111111111111111111111111111111111111111111",
+        "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+        "clock_epoch": null,
+        "contiguous_with_previous?": false,
+        "copy_state": "local_only",
+        "entry_id": "00000000-0000-4000-8000-000000000101",
+        "fragment_count": 3,
+        "hold_summary": {
+          "archive_missing?": false,
+          "hold_count": 0,
+          "hold_ids": [],
+          "kinds": [],
+          "pinned_copy": null
+        },
+        "id": "00000000-0000-4000-8000-000000000101",
+        "local_state": "present",
+        "media_bytes": 3000000,
+        "media_end_ns": 12000000000,
+        "media_start_ns": 0,
+        "playable?": true,
+        "provisional?": false,
+        "reanchored?": false,
+        "recording_block_id": "00000000-0000-4000-8000-000000000201",
+        "run_id": null,
+        "storage_id": "00000000-0000-4000-8000-0000000000f3",
+        "stream_profile_id": "00000000-0000-4000-8000-0000000000c9",
+        "time_basis": "received",
+        "time_uncertainty": "unmeasured",
+        "time_uncertainty_us": null,
+        "timeline_end_us": 1781258412000000,
+        "timeline_start_us": 1781258400000000
+      },
+      {
+        "anchor_id": null,
+        "archive_deleted_reason": null,
+        "archive_state": "not_required",
+        "block_key": "2222222222222222222222222222222222222222222222222222222222222222",
+        "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+        "clock_epoch": null,
+        "contiguous_with_previous?": false,
+        "copy_state": "local_only",
+        "entry_id": "00000000-0000-4000-8000-000000000102",
+        "fragment_count": 3,
+        "hold_summary": {
+          "archive_missing?": false,
+          "hold_count": 0,
+          "hold_ids": [],
+          "kinds": [],
+          "pinned_copy": null
+        },
+        "id": "00000000-0000-4000-8000-000000000102",
+        "local_state": "present",
+        "media_bytes": 3000000,
+        "media_end_ns": 24000000000,
+        "media_start_ns": 12000000000,
+        "playable?": true,
+        "provisional?": false,
+        "reanchored?": false,
+        "recording_block_id": "00000000-0000-4000-8000-000000000202",
+        "run_id": null,
+        "storage_id": "00000000-0000-4000-8000-0000000000f3",
+        "stream_profile_id": "00000000-0000-4000-8000-0000000000c9",
+        "time_basis": "received",
+        "time_uncertainty": "unmeasured",
+        "time_uncertainty_us": null,
+        "timeline_end_us": 1781258424000000,
+        "timeline_start_us": 1781258412000000
+      },
+      {
+        "anchor_id": null,
+        "archive_deleted_reason": null,
+        "archive_state": "not_required",
+        "block_key": "3333333333333333333333333333333333333333333333333333333333333333",
+        "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+        "clock_epoch": null,
+        "contiguous_with_previous?": false,
+        "copy_state": "local_only",
+        "entry_id": "00000000-0000-4000-8000-000000000103",
+        "fragment_count": 3,
+        "hold_summary": {
+          "archive_missing?": false,
+          "hold_count": 0,
+          "hold_ids": [],
+          "kinds": [],
+          "pinned_copy": null
+        },
+        "id": "00000000-0000-4000-8000-000000000103",
+        "local_state": "present",
+        "media_bytes": 3000000,
+        "media_end_ns": 52000000000,
+        "media_start_ns": 40000000000,
+        "playable?": true,
+        "provisional?": false,
+        "reanchored?": false,
+        "recording_block_id": "00000000-0000-4000-8000-000000000203",
+        "run_id": null,
+        "storage_id": "00000000-0000-4000-8000-0000000000f3",
+        "stream_profile_id": "00000000-0000-4000-8000-0000000000c9",
+        "time_basis": "received",
+        "time_uncertainty": "unmeasured",
+        "time_uncertainty_us": null,
+        "timeline_end_us": 1781258452000000,
+        "timeline_start_us": 1781258440000000
+      }
+    ],
+    "bucket_count": 6,
+    "buckets": [
+      {
+        "block_count": 1,
+        "end_us": 1781258410000000,
+        "gap_count": 0,
+        "gap_reasons": [],
+        "held?": false,
+        "index": 0,
+        "provisional?": false,
+        "reanchored?": false,
+        "start_us": 1781258400000000,
+        "state": "local_only",
+        "states": [
+          "local_only"
+        ]
+      },
+      {
+        "block_count": 2,
+        "end_us": 1781258420000000,
+        "gap_count": 0,
+        "gap_reasons": [],
+        "held?": false,
+        "index": 1,
+        "provisional?": false,
+        "reanchored?": false,
+        "start_us": 1781258410000000,
+        "state": "local_only",
+        "states": [
+          "local_only"
+        ]
+      },
+      {
+        "block_count": 1,
+        "end_us": 1781258430000000,
+        "gap_count": 1,
+        "gap_reasons": [
+          "source_unavailable"
+        ],
+        "held?": false,
+        "index": 2,
+        "provisional?": false,
+        "reanchored?": false,
+        "start_us": 1781258420000000,
+        "state": "local_only",
+        "states": [
+          "local_only",
+          "gap"
+        ]
+      },
+      {
+        "block_count": 0,
+        "end_us": 1781258440000000,
+        "gap_count": 1,
+        "gap_reasons": [
+          "source_unavailable"
+        ],
+        "held?": false,
+        "index": 3,
+        "provisional?": false,
+        "reanchored?": false,
+        "start_us": 1781258430000000,
+        "state": "gap",
+        "states": [
+          "gap"
+        ]
+      },
+      {
+        "block_count": 1,
+        "end_us": 1781258450000000,
+        "gap_count": 0,
+        "gap_reasons": [],
+        "held?": false,
+        "index": 4,
+        "provisional?": false,
+        "reanchored?": false,
+        "start_us": 1781258440000000,
+        "state": "local_only",
+        "states": [
+          "local_only"
+        ]
+      },
+      {
+        "block_count": 1,
+        "end_us": 1781258460000000,
+        "gap_count": 0,
+        "gap_reasons": [],
+        "held?": false,
+        "index": 5,
+        "provisional?": false,
+        "reanchored?": false,
+        "start_us": 1781258450000000,
+        "state": "local_only",
+        "states": [
+          "local_only"
+        ]
+      }
+    ],
+    "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+    "from_us": 1781258400000000,
+    "gaps": [
+      {
+        "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+        "clock_epoch": null,
+        "detail_class": null,
+        "effective_end_us": 1781258440000000,
+        "end_us": 1781258440000000,
+        "id": "00000000-0000-4000-8000-000000000301",
+        "media_gap_ns": null,
+        "open?": false,
+        "reason": "source_unavailable",
+        "run_id": null,
+        "start_us": 1781258424000000,
+        "storage_id": "00000000-0000-4000-8000-0000000000f3",
+        "stream_profile_id": "00000000-0000-4000-8000-0000000000c9",
+        "time_basis": "received",
+        "time_uncertainty": "unmeasured"
+      }
+    ],
+    "holds": [],
+    "reanchors": [],
+    "scheduled_continuous?": false,
+    "stream_profile_id": null,
+    "time_basis": "received",
+    "time_uncertainty": "unmeasured",
+    "to_us": 1781258460000000
+  }
+}

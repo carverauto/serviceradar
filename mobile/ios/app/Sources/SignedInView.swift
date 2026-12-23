@@ -13,6 +13,8 @@ struct SignedInView: View {
     @State private var selection = AppTab.home
     private var reading = Reading()
     @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.verticalSizeClass) private var height
+    @Environment(\.dynamicTypeSize) private var textSize
 
     init(
         model: AppModel, installation: Installation, bootstrap: Bootstrap, screens: Screens,
@@ -57,9 +59,12 @@ struct SignedInView: View {
     }
 
     private func stack(of tab: AppTab) -> some View {
-        let path = Binding(get: { screens.path(of: tab) }, set: { screens.setPath($0, of: tab) })
+        let camera = cameraNextToList(in: tab)
+        let path = Binding(
+            get: { camera == nil ? screens.path(of: tab) : [] },
+            set: { if camera == nil { screens.setPath($0, of: tab) } })
         return NavigationStack(path: path) {
-            root(of: tab)
+            root(of: tab, camera)
                 .toolbar {
                     if tab == .home, screens.access.canSee(.alerts) {
                         ToolbarItem(placement: .topBarTrailing) {
@@ -75,9 +80,17 @@ struct SignedInView: View {
         }
     }
 
-    @ViewBuilder private func root(of tab: AppTab) -> some View {
+    /// The camera that the user opened from the list, where there is room for both.
+    private func cameraNextToList(in tab: AppTab) -> CameraScreen? {
+        guard width == .regular, height == .regular, !textSize.isAccessibilitySize,
+            case .cameras? = screens.first(of: tab), case .camera(let camera)? = screens.path(of: tab).first
+        else { return nil }
+        return camera
+    }
+
+    @ViewBuilder private func root(of tab: AppTab, _ camera: CameraScreen?) -> some View {
         if tab.feature != nil, access(to: tab) == .available, let first = screens.first(of: tab) {
-            ScreenView(screen: first, tab: tab, screens: screens, installation: installation)
+            ScreenView(screen: first, tab: tab, screens: screens, installation: installation, openedCamera: camera)
                 // The user's home can change while the app runs.
                 .id(first)
         } else {

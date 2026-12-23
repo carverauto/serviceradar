@@ -1,0 +1,130 @@
+{
+  "about": "The cameras tab lists cameras. Only a tile the user sees asks for its still, which has its time.",
+  "after": "sign_in.json",
+  "steps": [
+    {
+      "answers": {
+        "GET /api/mobile/v1/bootstrap": {
+          "json": {
+            "api_level": 1,
+            "features": [
+              {
+                "available": true,
+                "id": "dashboards",
+                "reason": null
+              },
+              {
+                "available": true,
+                "id": "devices",
+                "reason": null
+              },
+              {
+                "available": true,
+                "id": "observability",
+                "reason": null
+              },
+              {
+                "available": false,
+                "id": "flows",
+                "reason": "starrocks_required"
+              },
+              {
+                "available": true,
+                "id": "cameras",
+                "reason": null
+              },
+              {
+                "available": true,
+                "id": "camera_live_view",
+                "reason": null
+              }
+            ],
+            "home_dashboard": {
+              "id": "00000000-0000-4000-8000-000000000002",
+              "path": "/dashboard/site01-overview",
+              "title": "SITE01 overview",
+              "type": "authored"
+            },
+            "permissions": [
+              "analytics.view",
+              "devices.cameras.recordings.view",
+              "devices.cameras.view",
+              "devices.view"
+            ],
+            "user": {
+              "display_name": "Example Operator",
+              "email": "operator@example.com",
+              "id": "00000000-0000-4000-8000-000000000001",
+              "role": "operator",
+              "timezone": "America/Chicago"
+            }
+          }
+        }
+      }
+    },
+    {
+      "do": "refresh"
+    },
+    {
+      "answers": {
+        "POST /api/query in:camera_sources": {
+          "file": "query_cameras.json"
+        },
+        "GET /api/cameras/00000000-0000-4000-8000-0000000000c1/snapshot": {
+          "base64": "/9j/2wBDAAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAj/wAARCAAIAAgDAREAAhEAAxEA/8QAHAAAAAAJAAAAAAAAAAAAAAAAAAECAwQFBgcI/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACAAMAAD8AbQAH/9k=",
+          "headers": {
+            "Content-Type": "image/jpeg",
+            "X-Camera-Captured-At": "2026-06-12T11:58:00Z",
+            "X-Camera-Image-Source": "cache"
+          }
+        }
+      }
+    },
+    {
+      "expect": {
+        "signed_in": true
+      }
+    },
+    {
+      "do": "open_tab",
+      "tab": "cameras"
+    },
+    {
+      "expect": {
+        "query": "in:camera_sources sort:display_name:asc",
+        "rows": [
+          "SITE01 entrance",
+          "Example Corp"
+        ],
+        "more": false,
+        "stills": {},
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:camera_sources sort:display_name:asc"
+          }
+        ]
+      }
+    },
+    {
+      "do": "see_tiles",
+      "indexes": [
+        0
+      ]
+    },
+    {
+      "expect": {
+        "stills": {
+          "SITE01 entrance": {
+            "captured_at": "2026-06-12T11:58:00Z"
+          }
+        },
+        "sent": [
+          {
+            "request": "GET /api/cameras/00000000-0000-4000-8000-0000000000c1/snapshot"
+          }
+        ]
+      }
+    }
+  ]
+}

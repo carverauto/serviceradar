@@ -107,7 +107,8 @@ private fun Filters(screen: ListScreen, query: ExploreQuery) = Column(
     Modifier.padding(horizontal = Spacing.medium),
     verticalArrangement = Arrangement.spacedBy(Spacing.small),
 ) {
-    SearchField(screen)
+    val state by screen.state.collectAsState()
+    SearchField(screen.list.search.placeholder, state.typed, { screen.state.value.typed }, state.hint, screen::search)
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(Spacing.small),
         verticalArrangement = Arrangement.spacedBy(Spacing.xsmall),
@@ -134,28 +135,34 @@ private fun Filters(screen: ListScreen, query: ExploreQuery) = Column(
 
 /** A chip with one choice of [group]. The first one in its menu takes the choice back. */
 @Composable
-private fun GroupChip(group: Group, chosen: String?, onChoose: (String?) -> Unit) {
+internal fun GroupChip(group: Group, chosen: String?, onChoose: (String?) -> Unit) {
     val none = group.none ?: stringResource(R.string.any)
     val label = if (chosen == null) group.title else stringResource(R.string.choice, group.title, chosen)
     Choice(group.title, chosen, listOf(null) + group.choices.map { it.title }, { it ?: none }, label, onChoose)
 }
 
+/** [typed] is what the model has, and [latest] reads it at any moment. */
 @Composable
-private fun SearchField(screen: ListScreen) {
-    val state by screen.state.collectAsState()
-    var typed by rememberSaveable { mutableStateOf(state.typed) }
+internal fun SearchField(
+    label: String,
+    typed: String,
+    latest: () -> String,
+    hint: String? = null,
+    onSearch: (String) -> Unit,
+) {
+    var shown by rememberSaveable { mutableStateOf(typed) }
     // Only a reset changes the text without the user.
-    LaunchedEffect(state.typed) { typed = screen.state.value.typed }
+    LaunchedEffect(typed) { shown = latest() }
     OutlinedTextField(
-        value = typed,
+        value = shown,
         onValueChange = {
-            typed = it
-            screen.search(it)
+            shown = it
+            onSearch(it)
         },
         modifier = Modifier.fillMaxWidth(),
         // A placeholder would show only once the field has the focus.
-        label = { Text(screen.list.search.placeholder) },
-        supportingText = state.hint?.let { { Text(it) } },
+        label = { Text(label) },
+        supportingText = hint?.let { { Text(it) } },
         keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Search),
         singleLine = true,
     )

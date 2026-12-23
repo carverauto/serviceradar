@@ -1,0 +1,118 @@
+{
+  "about": "A tile without a still says why, and asks again only when the server allows it.",
+  "after": "cameras_list.json",
+  "steps": [
+    {
+      "answers": {
+        "GET /api/cameras/00000000-0000-4000-8000-0000000000c2/snapshot": {
+          "file": "camera_snapshot_not_available.json",
+          "status": 404,
+          "headers": {
+            "Retry-After": "5"
+          }
+        }
+      }
+    },
+    {
+      "do": "see_tiles",
+      "indexes": [
+        1
+      ]
+    },
+    {
+      "expect": {
+        "stills": {
+          "Example Corp": {
+            "message": "No picture yet. The camera was asked for one."
+          }
+        },
+        "sent": [
+          {
+            "request": "GET /api/cameras/00000000-0000-4000-8000-0000000000c2/snapshot"
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "GET /api/cameras/00000000-0000-4000-8000-0000000000c2/snapshot": {
+          "status": 404,
+          "headers": {
+            "Retry-After": "20"
+          },
+          "json": {
+            "error": "snapshot_not_available",
+            "reason": "agent_offline",
+            "availability_status": "unavailable"
+          }
+        }
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 4
+    },
+    {
+      "expect": {
+        "sent": []
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 2
+    },
+    {
+      "expect": {
+        "stills": {
+          "Example Corp": {
+            "message": "No picture. The agent of this camera is offline."
+          }
+        },
+        "sent": [
+          {
+            "request": "GET /api/cameras/00000000-0000-4000-8000-0000000000c2/snapshot"
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "GET /api/cameras/00000000-0000-4000-8000-0000000000c2/snapshot": {
+          "base64": "/9j/2wBDAAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAj/wAARCAAIAAgDAREAAhEAAxEA/8QAHAAAAAAJAAAAAAAAAAAAAAAAAAECAwQFBgcI/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACAAMAAD8AbQAH/9k=",
+          "headers": {
+            "Content-Type": "image/jpeg",
+            "X-Camera-Captured-At": "2026-06-12T12:01:00Z",
+            "X-Camera-Image-Source": "cache"
+          }
+        }
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 18
+    },
+    {
+      "expect": {
+        "sent": []
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 3
+    },
+    {
+      "expect": {
+        "stills": {
+          "Example Corp": {
+            "captured_at": "2026-06-12T12:01:00Z"
+          }
+        },
+        "sent": [
+          {
+            "request": "GET /api/cameras/00000000-0000-4000-8000-0000000000c2/snapshot"
+          }
+        ]
+      }
+    }
+  ]
+}

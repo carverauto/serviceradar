@@ -1,4 +1,4 @@
-"""A client that trusts only the authority of the installation can use it, also for the sign-in page."""
+"""A client that trusts only the authority of the installation can use it, and the log shows how far each got."""
 
 import base64
 import hashlib
@@ -7,6 +7,7 @@ import http.client
 import json
 from pathlib import Path
 import re
+import socket
 import ssl
 import tempfile
 import unittest
@@ -25,7 +26,8 @@ class InstallationTest(unittest.TestCase):
         cls.addClassCleanup(scratch.cleanup)
         directory = Path(scratch.name) / "installation"
         installation.make_certificates(directory)
-        process, cls.port = installation.start(directory, Path(scratch.name) / "log", port=0)
+        cls.log = Path(scratch.name) / "log"
+        process, cls.port = installation.start(directory, cls.log, port=0)
         cls.addClassCleanup(process.stdout.close)
         cls.addClassCleanup(process.wait)
         cls.addClassCleanup(process.terminate)
@@ -65,6 +67,46 @@ class InstallationTest(unittest.TestCase):
                 form = client | {"grant_type": "authorization_code", "code": answer["code"][0]}
                 tokens = self.request(host, "POST", "/oauth/token", form | {"code_verifier": VERIFIER})
                 self.assertIn("access_token", json.loads(tokens))
+
+    def logged(self, client):
+        """What the log says about the connection from this port."""
+        lines = (line.split(" ", 2) for line in self.log.read_text().splitlines())
+        return [text for _, port, text in lines if port == str(client)]
+
+    def test_requests_share_a_connection_and_the_log_has_no_secret(self):
+        connection = http.client.HTTPSConnection("127.0.0.1", self.port, timeout=20, context=self.tls)
+        self.addCleanup(connection.close)
+        connection.connect()
+        connected = connection.sock
+        client = connected.getsockname()[1]
+        connection.request("GET", "/oauth/authorize?code=secret")
+        connection.getresponse().read()
+        connection.request("DELETE", "/api/query", '{"query": "secret"}', {"Authorization": "Bearer secret"})
+        connection.getresponse().read()
+        connection.request("POST", "/_stub/reset", headers={"Connection": "close"})
+        response = connection.getresponse()
+        # The server closes a connection after it has written to the log.
+        self.assertEqual(b"", connected.recv(1))
+        self.assertEqual(200, response.status)
+        steps = ["connected", "said hello", "secured", "GET /oauth/authorize", "answered 400"]
+        steps += ["DELETE /api/query", "answered 401", "POST /_stub/reset", "answered 200", "closed"]
+        self.assertEqual(steps, self.logged(client))
+
+    def test_the_log_shows_a_client_that_never_accepts_the_certificate(self):
+        incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        with self.assertRaises(ssl.SSLWantReadError):
+            self.tls.wrap_bio(incoming, outgoing, server_hostname="localhost").do_handshake()
+        with socket.create_connection(("127.0.0.1", self.port), timeout=20) as connection:
+            client = connection.getsockname()[1]
+            connection.sendall(outgoing.read())
+            self.assertTrue(connection.recv(1))
+            self.assertEqual(["connected", "said hello"], self.logged(client))
+            connection.shutdown(socket.SHUT_WR)
+            while connection.recv(4096):
+                pass
+        *steps, end = self.logged(client)
+        self.assertEqual(["connected", "said hello"], steps)
+        self.assertRegex(end, "^failed: SSL")
 
 
 if __name__ == "__main__":

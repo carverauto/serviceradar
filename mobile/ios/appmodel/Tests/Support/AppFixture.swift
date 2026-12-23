@@ -92,7 +92,7 @@ import Testing
     ) -> AppModel {
         AppModel(
             storage: storage, transport: network, browser: browser, digest: PlainDigest(), deviceName: "Test phone",
-            lock: user.lock(storage), now: { clock.now }, time: clock.screenTime)
+            media: network.live.media, lock: user.lock(storage), now: { clock.now }, time: clock.screenTime)
     }
 
     /// Adds an installation and signs in to it.

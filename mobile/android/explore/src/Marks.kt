@@ -76,9 +76,15 @@ internal fun interfaceMark(row: SrqlRow): Mark = when (row.long("if_oper_status"
     else -> Mark.UNKNOWN
 }
 
+/**
+ * What the server calls a camera that is available. The text comes from the maker's system, and the server compares
+ * it exactly.
+ */
+val AVAILABLE_CAMERA_STATES = listOf("available", "online", "active", "healthy")
+
 internal fun cameraMark(status: String?): Mark = when (status) {
     null -> Mark.UNKNOWN
-    "available" -> Mark("Available", Severity.OK)
+    in AVAILABLE_CAMERA_STATES -> Mark("Available", Severity.OK)
     "unavailable" -> Mark("Unavailable", Severity.CRITICAL)
     "degraded" -> Mark("Degraded", Severity.WARNING)
     "missing" -> Mark("Missing", Severity.WARNING)

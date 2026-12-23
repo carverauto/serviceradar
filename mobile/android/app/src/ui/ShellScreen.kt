@@ -2,6 +2,8 @@ package com.serviceradar.mobile.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.padding
@@ -19,12 +21,14 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -41,6 +45,8 @@ import com.serviceradar.mobile.appmodel.Tab
 import com.serviceradar.mobile.appmodel.displayName
 import com.serviceradar.mobile.appmodel.message
 import com.serviceradar.mobile.appmodel.screens.AlertScreen
+import com.serviceradar.mobile.appmodel.screens.CameraListScreen
+import com.serviceradar.mobile.appmodel.screens.CameraScreen
 import com.serviceradar.mobile.appmodel.screens.DashboardScreen
 import com.serviceradar.mobile.appmodel.screens.DeviceScreen
 import com.serviceradar.mobile.appmodel.screens.EditorScreen
@@ -60,6 +66,7 @@ import com.serviceradar.mobile.appmodel.screens.SearchScreen
 import com.serviceradar.mobile.appmodel.screens.TraceScreen
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.dashboards.WebPath
+import com.serviceradar.mobile.dashboards.view.showsGrid
 import com.serviceradar.mobile.explore.DeviceView
 import com.serviceradar.mobile.explore.ExploreList
 import com.serviceradar.mobile.explore.PartState
@@ -77,12 +84,15 @@ import com.serviceradar.mobile.observe.SavedQueriesContent
 import com.serviceradar.mobile.observe.TraceContent
 import com.serviceradar.mobile.panels.DashboardContent
 import com.serviceradar.mobile.panels.MapLinks
+import com.serviceradar.mobile.platform.LocalPictureInPicture
 import com.serviceradar.mobile.platform.openInBrowser
 import com.serviceradar.mobile.tabs.CatalogActions
 import com.serviceradar.mobile.tabs.FavoriteButton
 import com.serviceradar.mobile.tabs.FavoritesContent
 import com.serviceradar.mobile.tabs.FolderContent
 import com.serviceradar.mobile.tabs.SearchContent
+import com.serviceradar.mobile.video.CameraContent
+import com.serviceradar.mobile.video.CameraListContent
 
 /**
  * The tabs of the installation the user is signed in to. While it [isCovered] by another screen,
@@ -98,6 +108,9 @@ fun ShellScreen(state: AppState.Ready, isCovered: Boolean, onOpen: (Feature) -> 
     // A refresh can take the permission for the chosen tab away.
     val tab = chosen.takeIf { it in state.areas.tabs } ?: Tab.HOME
     val path = paths[tab].orEmpty().takeIf { state.areas[tab] == Availability.AVAILABLE }.orEmpty()
+    // Then there is room for the picture alone.
+    val isSmall = LocalPictureInPicture.current.isActive
+    val shown = if (isSmall) path.takeLast(1) else shownTogether(path)
     val screen = path.lastOrNull()
     val back = { screens.back(tab) }.takeIf { path.size > 1 }
 
@@ -106,6 +119,7 @@ fun ShellScreen(state: AppState.Ready, isCovered: Boolean, onOpen: (Feature) -> 
     AlertResult(screens, state.installation.displayName)
     Scaffold(
         topBar = {
+            if (isSmall) return@Scaffold
             TopAppBar(
                 title = { Text(title(tab, screen)) },
                 navigationIcon = {
@@ -120,6 +134,9 @@ fun ShellScreen(state: AppState.Ready, isCovered: Boolean, onOpen: (Feature) -> 
             )
         },
         bottomBar = {
+            // On a phone on its side, a camera gets this place too.
+            val isLow = LocalConfiguration.current.screenHeightDp < LOW_SCREEN_DP
+            if (isSmall || (isLow && screen is CameraScreen)) return@Scaffold
             NavigationBar {
                 for (each in state.areas.tabs) {
                     NavigationBarItem(
@@ -134,13 +151,36 @@ fun ShellScreen(state: AppState.Ready, isCovered: Boolean, onOpen: (Feature) -> 
         },
     ) { padding ->
         val modifier = Modifier.padding(padding).consumeWindowInsets(padding)
-        if (screen == null) {
-            TabContent(tab, state, modifier)
-        } else {
-            // The place in a list stays while the user is on a screen after it.
-            saved.SaveableStateProvider(screen.key) { ScreenContent(screen, tab, state, isCovered, modifier) }
+        if (screen == null) TabContent(tab, state, modifier)
+        Row(modifier) {
+            for (each in shown) {
+                key(each.key) {
+                    Box(Modifier.weight(if (each == screen) CAMERA_WIDTH else LIST_WIDTH)) {
+                        // The place in a list stays while the user is on a screen after it.
+                        saved.SaveableStateProvider(each.key) {
+                            ScreenContent(each, opened = screen, tab, state, isCovered)
+                        }
+                    }
+                }
+            }
         }
     }
+}
+
+private const val LOW_SCREEN_DP = 480
+
+/** The parts of the width that a camera and its list get next to each other. */
+private const val CAMERA_WIDTH = 3f
+private const val LIST_WIDTH = 2f
+
+/** The screens at the end of [path] that are seen at once. A tablet shows the list next to a camera of it. */
+@Composable
+private fun shownTogether(path: List<Screen>): List<Screen> {
+    val narrow = LocalConfiguration.current.smallestScreenWidthDp
+    val hasRoom = showsGrid(narrow.toFloat(), LocalDensity.current.fontScale)
+    val last = path.takeLast(2)
+    val isCamera = last.firstOrNull() is CameraListScreen && last.last() is CameraScreen
+    return if (hasRoom && isCamera) last else path.takeLast(1)
 }
 
 /** Five names fit side by side only in their usual size. iOS does not enlarge them either. */
@@ -152,15 +192,15 @@ private fun TabLabel(name: String) {
     }
 }
 
-/** A tab without screens says why. */
+/** A tab that the installation cannot fill says why. */
 @Composable
 private fun TabContent(tab: Tab, state: AppState.Ready, modifier: Modifier) {
-    val reason = state.areas[tab]?.message(stringResource(tab.title))
-    TabText(reason ?: stringResource(R.string.not_built_yet), modifier)
+    state.areas[tab]?.message(stringResource(tab.title))?.let { TabText(it, modifier) }
 }
 
+/** [opened] is the last screen of the tab. It is another one when that is next to this one. */
 @Composable
-private fun ScreenContent(screen: Screen, tab: Tab, state: AppState.Ready, isCovered: Boolean, modifier: Modifier) {
+private fun ScreenContent(screen: Screen, opened: Screen?, tab: Tab, state: AppState.Ready, isCovered: Boolean) {
     val owner = LocalLifecycleOwner.current
     LaunchedEffect(screen, owner, isCovered) {
         if (!isCovered) owner.repeatOnLifecycle(Lifecycle.State.STARTED) { screen.whileShown() }
@@ -202,11 +242,11 @@ private fun ScreenContent(screen: Screen, tab: Tab, state: AppState.Ready, isCov
             openHomePage = { openPage((screen as? FavoritesScreen)?.link?.page) },
         )
     when (screen) {
-        is FavoritesScreen -> FavoritesContent(screen, describe, actions, modifier)
+        is FavoritesScreen -> FavoritesContent(screen, describe, actions)
 
-        is FolderScreen -> FolderContent(screen, describe, actions, modifier)
+        is FolderScreen -> FolderContent(screen, describe, actions)
 
-        is SearchScreen -> SearchContent(screen, describe, actions, modifier)
+        is SearchScreen -> SearchContent(screen, describe, actions)
 
         is DashboardScreen -> DashboardContent(
             screen,
@@ -215,35 +255,38 @@ private fun ScreenContent(screen: Screen, tab: Tab, state: AppState.Ready, isCov
             remember(state.areas, tab) {
                 MapLinks(state.areas::canOpen) { link, title -> screens.open(tab, link, title) }
             },
-            modifier,
         )
 
         is NoDashboardsScreen -> {
             val reason = screen.availability?.message(stringResource(R.string.dashboards))
-            TabText(reason ?: stringResource(R.string.no_dashboards), modifier)
+            TabText(reason ?: stringResource(R.string.no_dashboards))
         }
 
-        is ObserveScreen -> ObserveContent(place, modifier)
+        is ObserveScreen -> ObserveContent(place)
 
-        is ListScreen -> ListContent(screen, place, modifier)
+        is ListScreen -> ListContent(screen, place)
 
-        is ResultScreen -> ResultContent(screen, place, modifier)
+        is ResultScreen -> ResultContent(screen, place)
 
-        is DeviceScreen -> DeviceContent(screen, place, modifier)
+        is DeviceScreen -> DeviceContent(screen, place)
 
-        is InterfacesScreen -> InterfacesContent(screen, place, modifier)
+        is InterfacesScreen -> InterfacesContent(screen, place)
 
-        is InterfaceScreen -> InterfaceContent(screen, place, modifier)
+        is InterfaceScreen -> InterfaceContent(screen, place)
 
-        is RecordScreen -> RecordContent(screen, place, modifier)
+        is RecordScreen -> RecordContent(screen, place)
 
-        is TraceScreen -> TraceContent(screen, place, modifier)
+        is TraceScreen -> TraceContent(screen, place)
 
-        is AlertScreen -> AlertContent(screen, place, modifier)
+        is AlertScreen -> AlertContent(screen, place)
 
-        is EditorScreen -> EditorContent(screen, place, modifier)
+        is EditorScreen -> EditorContent(screen, place)
 
-        is SavedQueriesScreen -> SavedQueriesContent(screen, place, modifier)
+        is SavedQueriesScreen -> SavedQueriesContent(screen, place)
+
+        is CameraListScreen -> CameraListContent(screen, place, chosen = (opened as? CameraScreen)?.camera?.id)
+
+        is CameraScreen -> CameraContent(screen, place)
     }
 }
 
@@ -308,7 +351,8 @@ private fun title(tab: Tab, screen: Screen?): String {
             is AlertScreen -> stringResource(R.string.alert)
             is EditorScreen -> ObserveItem.Query.title
             is SavedQueriesScreen -> ObserveItem.SavedQueries.title
-            is ObserveScreen, is FavoritesScreen, is NoDashboardsScreen, null -> ""
+            is CameraScreen -> screen.title
+            is ObserveScreen, is FavoritesScreen, is NoDashboardsScreen, is CameraListScreen, null -> ""
         }
     return own.ifEmpty { stringResource(tab.title) }
 }

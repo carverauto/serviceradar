@@ -1,0 +1,96 @@
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library", "kt_jvm_test")
+
+# Cameras, live and recorded. Platform-free like the core: the app brings the video libraries.
+kt_jvm_library(
+    name = "cameras",
+    srcs = glob(["src/**/*.kt"]),
+    visibility = ["//visibility:public"],
+    deps = [
+        "//android/core",
+        "//android/dashboards",
+        "//android/explore",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json_jvm",
+    ],
+)
+
+kt_jvm_library(
+    name = "test_support",
+    testonly = True,
+    srcs = glob(["tests/support/*.kt"]),
+    visibility = [
+        "//android/appmodel:__pkg__",
+        "//android/appmodel/tests/parity:__pkg__",
+    ],
+    deps = [
+        ":cameras",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+    ],
+)
+
+# One target for each test class, named after its file.
+[
+    kt_jvm_test(
+        name = name,
+        size = "small",
+        srcs = ["tests/%s.kt" % name],
+        data = ["@mobile_contracts//:queries.json"],
+        env = {"QUERIES": "$(rootpath @mobile_contracts//:queries.json)"},
+        test_class = "com.serviceradar.mobile.cameras." + name,
+        deps = [
+            ":cameras",
+            ":test_support",
+            "//android/core",
+            "//android/core:test_support",
+            "//android/dashboards",
+            "//android/dashboards:test_support",
+            "//android/explore",
+            "@mobile_maven//:io_kotest_kotest_property_jvm",
+            "@mobile_maven//:junit_junit",
+            "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+            "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test_jvm",
+            "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json_jvm",
+        ],
+    )
+    for name in [
+        path.removeprefix("tests/").removesuffix(".kt")
+        for path in glob(["tests/*Test.kt"])
+    ]
+]
+
+# One target for each fuzz class, named after its file. The answers of the contract are the seeds.
+# Jazzer instruments the decoders while it loads them.
+[
+    kt_jvm_test(
+        name = name,
+        size = "small",
+        srcs = ["fuzz/%s.kt" % name],
+        args = [
+            "--target_class=com.serviceradar.mobile.cameras." + name,
+            "--instrumentation_includes=com.serviceradar.**",
+            "-runs=50000",
+            "-max_len=8192",
+            "-seed=1",
+            "-seed_inputs=" + ",".join(["$(rootpath %s)" % seed for seed in seeds]),
+        ],
+        data = seeds,
+        main_class = "com.code_intelligence.jazzer.Jazzer",
+        deps = [
+            ":cameras",
+            "//android/core",
+            "@mobile_maven//:com_code_intelligence_jazzer",
+            "@mobile_maven//:com_code_intelligence_jazzer_api",
+        ],
+    )
+    for name, seeds in {
+        "SignallingFuzz": [
+            "@mobile_contracts//:camera_relay_pending.json",
+            "@mobile_contracts//:camera_relay_ready.json",
+            "@mobile_contracts//:camera_webrtc_session.json",
+        ],
+        "TimelineFuzz": [
+            "@mobile_contracts//:camera_playback.json",
+            "@mobile_contracts//:camera_timeline.json",
+        ],
+    }.items()
+]

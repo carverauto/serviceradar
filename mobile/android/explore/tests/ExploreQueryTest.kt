@@ -56,7 +56,8 @@ class ExploreQueryTest {
 
     @Test
     fun writesAndReadsTheQueriesOfTheContract() {
-        val ofLists = contract.filter { it["list"] != JsonNull }
+        // The tests of the cameras have their own.
+        val ofLists = contract.filter { it.text("list") !in listOf(null, "cameras") }
         assertEquals(ExploreList.entries.size, ofLists.map { it["list"] }.distinct().size)
         for (entry in ofLists) {
             val text = checkNotNull(entry.text("text"))

@@ -1,0 +1,362 @@
+{
+  "about": "While a relay starts, the app asks after half a second, a second, and then every 2 seconds. A busy server is asked again when it said.",
+  "after": "cameras_list.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/camera-relay-sessions": {
+          "file": "camera_relay_pending.json",
+          "status": 201
+        },
+        "GET /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1": {
+          "file": "camera_relay_pending.json"
+        },
+        "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session": {
+          "status": 429,
+          "headers": {
+            "Retry-After": "3"
+          },
+          "json": {
+            "error": "rate_limited"
+          }
+        },
+        "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2/answer": {
+          "json": {
+            "data": {
+              "relay_session_id": "00000000-0000-4000-8000-0000000000f1",
+              "viewer_session_id": "00000000-0000-4000-8000-0000000000f2",
+              "signaling_state": "answer_applied"
+            }
+          }
+        },
+        "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2/candidates": {
+          "json": {
+            "data": {
+              "relay_session_id": "00000000-0000-4000-8000-0000000000f1",
+              "viewer_session_id": "00000000-0000-4000-8000-0000000000f2",
+              "signaling_state": "answer_applied"
+            }
+          }
+        },
+        "GET /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2": {
+          "json": {
+            "data": {
+              "relay_session_id": "00000000-0000-4000-8000-0000000000f1",
+              "viewer_session_id": "00000000-0000-4000-8000-0000000000f2",
+              "signaling_state": "answer_applied",
+              "ice_gathering_state": "complete",
+              "remote_ice_candidates": [
+                {
+                  "candidate": "candidate:2 1 UDP 1686052863 198.51.100.20 40000 typ srflx raddr 0.0.0.0 rport 0",
+                  "sdpMid": "0",
+                  "sdpMLineIndex": 0
+                }
+              ]
+            }
+          }
+        },
+        "DELETE /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2": {
+          "json": {
+            "data": {
+              "relay_session_id": "00000000-0000-4000-8000-0000000000f1",
+              "viewer_session_id": "00000000-0000-4000-8000-0000000000f2",
+              "signaling_state": "closed",
+              "close_reason": "viewer closed"
+            }
+          }
+        },
+        "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/close": {
+          "json": {
+            "data": {
+              "agent_id": "agent-site01",
+              "available_playback_transports": [
+                "membrane_webrtc",
+                "websocket_h264_annexb_webcodecs",
+                "websocket_h264_annexb_jmuxer_mse"
+              ],
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "close_reason": "viewer disconnected",
+              "failure_reason": null,
+              "gateway_id": "gateway-site01",
+              "id": "00000000-0000-4000-8000-0000000000f1",
+              "inserted_at": "2026-06-12T12:00:00.000000Z",
+              "lease_expires_at": "2026-06-12T12:01:00.000000Z",
+              "media_ingest_id": "00000000-0000-4000-8000-0000000000f4",
+              "playback_codec_hint": "h264",
+              "playback_container_hint": "annexb",
+              "playback_state": "closed",
+              "playback_transport_requirements": {
+                "websocket_h264_annexb_webcodecs": [
+                  "websocket",
+                  "webcodecs",
+                  "video_decoder"
+                ],
+                "websocket_h264_annexb_jmuxer_mse": [
+                  "websocket",
+                  "media_source",
+                  "mse_h264"
+                ]
+              },
+              "preferred_playback_transport": "membrane_webrtc",
+              "status": "closed",
+              "stream_profile_id": "00000000-0000-4000-8000-0000000000c9",
+              "termination_kind": "viewer_idle",
+              "updated_at": "2026-06-12T12:00:02.000000Z",
+              "viewer_count": 0,
+              "viewer_stream_path": "/v1/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/stream",
+              "webrtc_enabled": true,
+              "webrtc_ice_servers": [
+                {
+                  "urls": [
+                    "stun:stun.example.com:3478"
+                  ]
+                }
+              ],
+              "webrtc_playback_transport": "membrane_webrtc",
+              "webrtc_signaling_path": "/api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session"
+            }
+          }
+        }
+      }
+    },
+    {
+      "do": "open_row",
+      "index": 0
+    },
+    {
+      "do": "wait",
+      "seconds": 0.4
+    },
+    {
+      "expect": {
+        "live": "Connecting",
+        "sent": [
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 0.2
+    },
+    {
+      "expect": {
+        "sent": [
+          {
+            "request": "GET /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1"
+          }
+        ]
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 0.8
+    },
+    {
+      "expect": {
+        "sent": []
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 0.2
+    },
+    {
+      "expect": {
+        "sent": [
+          {
+            "request": "GET /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1"
+          }
+        ]
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 1.8
+    },
+    {
+      "expect": {
+        "sent": []
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 0.2
+    },
+    {
+      "expect": {
+        "sent": [
+          {
+            "request": "GET /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1"
+          }
+        ]
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 1.8
+    },
+    {
+      "expect": {
+        "sent": []
+      }
+    },
+    {
+      "answers": {
+        "GET /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1": {
+          "status": 503,
+          "headers": {
+            "Retry-After": "5"
+          },
+          "json": {
+            "error": "temporarily_unavailable",
+            "message": "Try again shortly"
+          }
+        }
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 0.2
+    },
+    {
+      "expect": {
+        "live": "Connecting",
+        "sent": [
+          {
+            "request": "GET /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1"
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "GET /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1": {
+          "file": "camera_relay_ready.json"
+        }
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 4.8
+    },
+    {
+      "expect": {
+        "sent": []
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 0.2
+    },
+    {
+      "expect": {
+        "live": "Connecting",
+        "message": null,
+        "sent": [
+          {
+            "request": "GET /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1"
+          },
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session",
+            "json": {}
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session": {
+          "status": 201,
+          "json": {
+            "data": {
+              "expires_at": "2026-06-12T12:01:02Z",
+              "ice_credentials": "minted",
+              "ice_gathering_state": "complete",
+              "ice_servers": [
+                {
+                  "urls": [
+                    "stun:stun.example.com:3478"
+                  ]
+                },
+                {
+                  "credential": "example-credential",
+                  "urls": [
+                    "turn:turn.example.com:3478?transport=udp"
+                  ],
+                  "username": "example-user"
+                }
+              ],
+              "offer_sdp": "v=0\r\no=- 1000000000000000001 0 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=sendonly\r\na=rtcp-mux\r\na=setup:actpass\r\na=ice-ufrag:exmp\r\na=ice-pwd:example-ice-password-000\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f\r\n",
+              "relay_session_id": "00000000-0000-4000-8000-0000000000f1",
+              "remote_ice_candidates": [
+                {
+                  "candidate": "candidate:1 1 UDP 2122252543 192.0.2.20 40000 typ host",
+                  "sdpMLineIndex": 0,
+                  "sdpMid": "0"
+                }
+              ],
+              "signaling_path": "/api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session",
+              "signaling_state": "offer_created",
+              "transport": "membrane_webrtc",
+              "viewer_session_id": "00000000-0000-4000-8000-0000000000f2"
+            }
+          }
+        }
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 2.8
+    },
+    {
+      "expect": {
+        "sent": []
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 0.2
+    },
+    {
+      "expect": {
+        "live": "Connecting",
+        "message": null,
+        "actions": [],
+        "sent": [
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session",
+            "json": {}
+          },
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2/answer",
+            "json": {
+              "sdp": "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=recvonly\r\na=ice-ufrag:phon\r\na=ice-pwd:phoneexampleexample00001\r\na=fingerprint:sha-256 CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD\r\na=setup:active\r\na=rtcp-mux\r\na=rtpmap:96 H264/90000\r\n"
+            }
+          },
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2/candidates",
+            "json": {
+              "candidates": [
+                {
+                  "candidate": "candidate:1 1 udp 2130706431 192.0.2.20 50000 typ host",
+                  "sdpMid": "0",
+                  "sdpMLineIndex": 0
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

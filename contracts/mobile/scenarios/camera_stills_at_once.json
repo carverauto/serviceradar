@@ -1,0 +1,201 @@
+{
+  "about": "At most four stills load at once, and none for a tile that is out of sight again.",
+  "after": "cameras_list.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:camera_sources": {
+          "json": {
+            "results": [
+              {
+                "id": "00000000-0000-4000-8000-0000000000d1",
+                "display_name": "SITE01 door 1",
+                "vendor": "Example Corp",
+                "availability_status": "available"
+              },
+              {
+                "id": "00000000-0000-4000-8000-0000000000d2",
+                "display_name": "SITE01 door 2",
+                "vendor": "Example Corp",
+                "availability_status": "available"
+              },
+              {
+                "id": "00000000-0000-4000-8000-0000000000d3",
+                "display_name": "SITE01 door 3",
+                "vendor": "Example Corp",
+                "availability_status": "available"
+              },
+              {
+                "id": "00000000-0000-4000-8000-0000000000d4",
+                "display_name": "SITE01 door 4",
+                "vendor": "Example Corp",
+                "availability_status": "available"
+              },
+              {
+                "id": "00000000-0000-4000-8000-0000000000d5",
+                "display_name": "SITE01 door 5",
+                "vendor": "Example Corp",
+                "availability_status": "available"
+              },
+              {
+                "id": "00000000-0000-4000-8000-0000000000d6",
+                "display_name": "SITE01 door 6",
+                "vendor": "Example Corp",
+                "availability_status": "available"
+              }
+            ],
+            "pagination": {
+              "next_cursor": null
+            }
+          }
+        },
+        "GET /api/cameras/00000000-0000-4000-8000-0000000000d1/snapshot": {
+          "base64": "/9j/2wBDAAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAj/wAARCAAIAAgDAREAAhEAAxEA/8QAHAAAAAAJAAAAAAAAAAAAAAAAAAECAwQFBgcI/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACAAMAAD8AbQAH/9k=",
+          "headers": {
+            "Content-Type": "image/jpeg",
+            "X-Camera-Captured-At": "2026-06-12T11:58:00Z",
+            "X-Camera-Image-Source": "cache"
+          },
+          "hold": true
+        },
+        "GET /api/cameras/00000000-0000-4000-8000-0000000000d2/snapshot": {
+          "base64": "/9j/2wBDAAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAj/wAARCAAIAAgDAREAAhEAAxEA/8QAHAAAAAAJAAAAAAAAAAAAAAAAAAECAwQFBgcI/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACAAMAAD8AbQAH/9k=",
+          "headers": {
+            "Content-Type": "image/jpeg",
+            "X-Camera-Captured-At": "2026-06-12T11:58:00Z",
+            "X-Camera-Image-Source": "cache"
+          },
+          "hold": true
+        },
+        "GET /api/cameras/00000000-0000-4000-8000-0000000000d3/snapshot": {
+          "base64": "/9j/2wBDAAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAj/wAARCAAIAAgDAREAAhEAAxEA/8QAHAAAAAAJAAAAAAAAAAAAAAAAAAECAwQFBgcI/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACAAMAAD8AbQAH/9k=",
+          "headers": {
+            "Content-Type": "image/jpeg",
+            "X-Camera-Captured-At": "2026-06-12T11:58:00Z",
+            "X-Camera-Image-Source": "cache"
+          },
+          "hold": true
+        },
+        "GET /api/cameras/00000000-0000-4000-8000-0000000000d4/snapshot": {
+          "base64": "/9j/2wBDAAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAj/wAARCAAIAAgDAREAAhEAAxEA/8QAHAAAAAAJAAAAAAAAAAAAAAAAAAECAwQFBgcI/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACAAMAAD8AbQAH/9k=",
+          "headers": {
+            "Content-Type": "image/jpeg",
+            "X-Camera-Captured-At": "2026-06-12T11:58:00Z",
+            "X-Camera-Image-Source": "cache"
+          },
+          "hold": true
+        },
+        "GET /api/cameras/00000000-0000-4000-8000-0000000000d5/snapshot": {
+          "base64": "/9j/2wBDAAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAj/wAARCAAIAAgDAREAAhEAAxEA/8QAHAAAAAAJAAAAAAAAAAAAAAAAAAECAwQFBgcI/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACAAMAAD8AbQAH/9k=",
+          "headers": {
+            "Content-Type": "image/jpeg",
+            "X-Camera-Captured-At": "2026-06-12T11:58:00Z",
+            "X-Camera-Image-Source": "cache"
+          },
+          "hold": true
+        },
+        "GET /api/cameras/00000000-0000-4000-8000-0000000000d6/snapshot": {
+          "base64": "/9j/2wBDAAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAj/wAARCAAIAAgDAREAAhEAAxEA/8QAHAAAAAAJAAAAAAAAAAAAAAAAAAECAwQFBgcI/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACAAMAAD8AbQAH/9k=",
+          "headers": {
+            "Content-Type": "image/jpeg",
+            "X-Camera-Captured-At": "2026-06-12T11:58:00Z",
+            "X-Camera-Image-Source": "cache"
+          },
+          "hold": true
+        }
+      }
+    },
+    {
+      "do": "pull"
+    },
+    {
+      "expect": {
+        "rows": [
+          "SITE01 door 1",
+          "SITE01 door 2",
+          "SITE01 door 3",
+          "SITE01 door 4",
+          "SITE01 door 5",
+          "SITE01 door 6"
+        ],
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:camera_sources sort:display_name:asc"
+          }
+        ]
+      }
+    },
+    {
+      "do": "see_tiles",
+      "indexes": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    },
+    {
+      "expect": {
+        "stills": {},
+        "sent": [
+          {
+            "request": "GET /api/cameras/00000000-0000-4000-8000-0000000000d1/snapshot"
+          },
+          {
+            "request": "GET /api/cameras/00000000-0000-4000-8000-0000000000d2/snapshot"
+          },
+          {
+            "request": "GET /api/cameras/00000000-0000-4000-8000-0000000000d3/snapshot"
+          },
+          {
+            "request": "GET /api/cameras/00000000-0000-4000-8000-0000000000d4/snapshot"
+          }
+        ]
+      }
+    },
+    {
+      "do": "answer",
+      "request": "GET /api/cameras/00000000-0000-4000-8000-0000000000d1/snapshot"
+    },
+    {
+      "expect": {
+        "stills": {
+          "SITE01 door 1": {
+            "captured_at": "2026-06-12T11:58:00Z"
+          }
+        },
+        "sent": [
+          {
+            "request": "GET /api/cameras/00000000-0000-4000-8000-0000000000d5/snapshot"
+          }
+        ]
+      }
+    },
+    {
+      "do": "see_tiles",
+      "indexes": [
+        1,
+        2,
+        3,
+        4
+      ]
+    },
+    {
+      "do": "answer",
+      "request": "GET /api/cameras/00000000-0000-4000-8000-0000000000d2/snapshot"
+    },
+    {
+      "expect": {
+        "stills": {
+          "SITE01 door 2": {
+            "captured_at": "2026-06-12T11:58:00Z"
+          }
+        },
+        "sent": []
+      }
+    }
+  ]
+}

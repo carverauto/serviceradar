@@ -1,6 +1,6 @@
 """Reads the queries that the apps write, and those that a test types into the editor.
 
-It knows the entity, filters with lists, `%`, `<` and `>`, `time`, `sort`, `limit` and
+It knows the entity, filters with lists, `!`, `%`, `<` and `>`, `time`, `sort`, `limit` and
 `stats:"count() as total by severity"`. Everything else is a filter, which the entity may refuse.
 """
 
@@ -39,9 +39,12 @@ class Period:
 class Filter:
     key: str
     values: list[str]
+    # `!key:value`, which also accepts a row without a value.
+    negated: bool = False
 
-    def accepts(self, value, now: datetime) -> bool:
-        return any(_matches(value, wanted, now) for wanted in self.values)
+    def accepts(self, values: list, now: datetime) -> bool:
+        """The values are those of the columns that the key is about."""
+        return any(_matches(value, wanted, now) for value in values for wanted in self.values) != self.negated
 
 
 @dataclass(frozen=True)
@@ -80,7 +83,7 @@ def parse(text: str, now: datetime) -> Query:
         if key in ("in", "time", "sort", "limit", "stats", "severity_match"):
             fields[key] = values
         elif key not in _IGNORED:
-            filters.append(Filter(key, values))
+            filters.append(Filter(key.removeprefix("!"), values, key.startswith("!")))
     if "in" not in fields:
         raise invalid("queries must include an in:<entity> token")
 

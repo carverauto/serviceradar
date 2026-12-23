@@ -132,6 +132,24 @@ class ExploreTest(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertEqual(expected, [row[column] for row in self.rows(query)])
 
+    def test_a_negated_filter_has_all_other_rows(self):
+        def numbers(filters):
+            return [int(row["id"][-3:]) for row in self.rows(f"in:camera_sources {filters} sort:display_name:asc")]
+
+        available = numbers("availability:(available,online,active,healthy)")
+        self.assertEqual({2, 3, 12, 14, 16, 22}, set(range(1, 25)) - set(available))
+        # The third camera has no status, so it has none of the four.
+        self.assertEqual(
+            [2, 3, 12, 14, 16, 22],
+            numbers("!availability:available !availability:online !availability:active !availability:healthy"),
+        )
+        # An address is at one end of a flow or the other.
+        flows = self.rows("in:flows")
+        others = self.rows('in:flows !ip:"198.51.100.8"')
+        ends = [{row["src_endpoint_ip"], row["dst_endpoint_ip"]} for row in flows]
+        self.assertEqual(sum("198.51.100.8" not in pair for pair in ends), len(others))
+        self.assertLess(len(others), len(flows))
+
     def test_a_log_leads_to_its_trace_and_an_alert_to_its_device(self):
         log = self.rows("in:logs sort:timestamp:desc")[0]
         [trace] = self.rows(f'in:otel_trace_summaries trace_id:"{log["trace_id"]}" time:last_7d', limit=1)
@@ -199,6 +217,10 @@ class ExploreTest(unittest.TestCase):
             ("in:logs sort:colour:asc", "invalid request: unsupported sort field for logs: 'colour'"),
             ("in:logs time:yesterday", "invalid request: unsupported time range 'yesterday'"),
             ("in:logs limit:0", "invalid request: limit must be a positive integer"),
+            (
+                "in:camera_sources !availability:(available,online)",
+                "invalid request: unsupported operator for camera_sources text filter: NotIn",
+            ),
             ('in:logs body:"open', "invalid request: unbalanced quotes or brackets"),
         ):
             with self.subTest(query=query):

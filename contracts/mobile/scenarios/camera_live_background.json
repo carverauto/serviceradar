@@ -1,0 +1,88 @@
+{
+  "about": "Live closes in the background and opens again with the app. Picture in picture keeps it.",
+  "after": "camera_live.json",
+  "steps": [
+    {
+      "do": "picture_in_picture",
+      "active": true
+    },
+    {
+      "do": "leave",
+      "seconds": 10
+    },
+    {
+      "expect": {
+        "live": "Live",
+        "sent": [
+          {
+            "request": "GET /api/mobile/v1/bootstrap"
+          }
+        ]
+      }
+    },
+    {
+      "do": "picture_in_picture",
+      "active": false
+    },
+    {
+      "do": "leave",
+      "seconds": 10
+    },
+    {
+      "do": "wait",
+      "seconds": 3
+    },
+    {
+      "expect": {
+        "live": "Connecting",
+        "sent": [
+          {
+            "request": "DELETE /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2"
+          },
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/close",
+            "json": {}
+          },
+          {
+            "request": "GET /api/mobile/v1/bootstrap"
+          },
+          {
+            "request": "POST /api/camera-relay-sessions",
+            "json": {
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "tile": {
+                "width": 1280,
+                "height": 720
+              }
+            }
+          },
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session",
+            "json": {}
+          },
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2/answer",
+            "json": {
+              "sdp": "v=0\r\no=- 2 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\na=group:BUNDLE 0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\nc=IN IP4 0.0.0.0\r\na=mid:0\r\na=recvonly\r\na=ice-ufrag:phon\r\na=ice-pwd:phoneexampleexample00001\r\na=fingerprint:sha-256 CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD:CD\r\na=setup:active\r\na=rtcp-mux\r\na=rtpmap:96 H264/90000\r\n"
+            }
+          },
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2/candidates",
+            "json": {
+              "candidates": [
+                {
+                  "candidate": "candidate:1 1 udp 2130706431 192.0.2.20 50000 typ host",
+                  "sdpMid": "0",
+                  "sdpMLineIndex": 0
+                }
+              ]
+            }
+          },
+          {
+            "request": "GET /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2"
+          }
+        ]
+      }
+    }
+  ]
+}

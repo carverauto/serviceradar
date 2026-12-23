@@ -493,6 +493,80 @@
           "android/app/tests/ui/AlertTest.kt"
         ]
       }
+    },
+    {
+      "id": "cameras.browse",
+      "title": "Browse cameras",
+      "requirement": "mobile-cameras: Users can browse cameras",
+      "scenarios": [
+        "cameras_list.json",
+        "cameras_filter.json",
+        "camera_without_still.json",
+        "camera_still_busy.json",
+        "camera_stills_at_once.json",
+        "device_camera.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "cameras.live",
+      "title": "Watch a camera live",
+      "requirement": "mobile-cameras: Users can watch a camera live",
+      "scenarios": [
+        "camera_live.json",
+        "camera_live_leave.json",
+        "camera_live_late.json",
+        "camera_live_close_fails.json",
+        "camera_live_pending.json",
+        "camera_live_polls.json",
+        "camera_live_refused.json",
+        "camera_live_off.json",
+        "camera_live_network.json",
+        "camera_live_reconnect.json",
+        "camera_live_reconnect_steady.json",
+        "camera_live_reconnect_late.json",
+        "camera_live_reconnect_busy.json",
+        "camera_live_reconnect_refused.json",
+        "camera_live_background.json",
+        "camera_live_sign_out.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "cameras.recordings",
+      "title": "Play recordings",
+      "requirement": "mobile-cameras: Users can play recordings",
+      "scenarios": [
+        "camera_recordings.json",
+        "camera_recordings_gap.json",
+        "camera_recordings_windows.json",
+        "camera_thumbnail_busy.json",
+        "camera_ticket_renewed.json",
+        "camera_no_recordings.json",
+        "camera_recordings_only.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
     }
   ]
 }

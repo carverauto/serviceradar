@@ -1,0 +1,8 @@
+{
+  "data": {
+    "expires_at": "2026-06-12T12:15:00Z",
+    "from_us": 1781258400000000,
+    "playlist_path": "/api/mobile/v1/media/cameras/00000000-0000-4000-8000-0000000000c1/playlist.m3u8?media_token=example-header.example-claims.example-signature",
+    "to_us": 1781258460000000
+  }
+}
