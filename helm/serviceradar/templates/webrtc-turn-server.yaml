@@ -146,6 +146,9 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       {{- include "serviceradar.imagePullSecrets" . | nindent 6 }}
+      {{- with $turn.affinity }}
+      affinity: {{ toYaml . | nindent 8 }}
+      {{- end }}
       initContainers:
       - name: render-config
         image: {{ $imageRef }}

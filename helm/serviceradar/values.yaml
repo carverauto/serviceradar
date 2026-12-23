@@ -3168,6 +3168,9 @@ webrtc:
     # "recommended" list (RFC 1918, loopback, link-local, CGNAT, ULA, ...).
     # Add the cluster pod and service CIDRs when they fall outside it.
     deniedPeerCIDRs: []
+    # Kubernetes affinity for the TURN pod. The relay forwards live video, so a
+    # node that stalls stalls every viewer.
+    affinity: {}
     # Per-username TURN permission cap (eturnal max_permissions).
     maxPermissions: 10
     logLevel: info
