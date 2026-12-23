@@ -103,7 +103,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
       )
       when is_pid(session), do: request(socket, &deps(socket).session.hold(&1, hold_id))
 
-  # What the page shows
   def handle_event("ptz_stop", _params, socket),
     do: socket |> update_ptz(%{moving?: false}) |> request(&deps(socket).session.stop(&1))
 
@@ -203,8 +202,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
     end
   end
 
-  # The operator's requests
-
   # A session that ended during a press needs a new press, not the rest of that one.
   defp move(%{assigns: %{ptz: %{session: nil, hold_id: hold_id}}} = socket, %{hold_id: hold_id}), do: socket
 
@@ -214,8 +211,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
     |> update_ptz(%{hold_id: move.hold_id, home_waiting?: false})
     |> request(&deps(socket).session.move(&1, move), %{moving?: true, may_be_moving?: false, notice: nil})
   end
-
-  # The session's messages
 
   defp preset(%{assigns: %{ptz: %{session: nil}}} = socket, _id), do: socket
 
