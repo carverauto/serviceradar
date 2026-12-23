@@ -1,6 +1,7 @@
 package com.serviceradar.mobile.uitests
 
 import android.graphics.Color
+import android.graphics.Rect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -31,68 +32,24 @@ class RecordingTest {
         phone.tap(phone.seePart("Go to 12:30").label)
         phone.see("Pause")
         phone.seePart("12:30:")
-        phone.seeGreenBar()
+        phone.seePicture(minute = 30)
         phone.screenshot("recordings-playing")
 
         phone.tap("Pause")
-        phone.scrollAndTap("Next recording")
-        phone.seePart("1:30:00")
-        phone.seeGreenBar()
+        // Each jump goes to a picture that differs from the one before.
+        phone.setProgress("Timeline", secondsOfDay(minute = 65, second = 2))
+        phone.seePart("1:05:0")
+        phone.seePicture(minute = 5)
         phone.scrollAndTap("Go to time")
         // The hour is the first field. The minutes stay.
         phone.write("3")
         phone.tap("OK")
+        phone.seePart("3:05:00")
+        phone.seePicture(minute = 5, step = 0)
+        phone.scrollAndTap("Next recording")
         phone.seePart("3:30:00")
+        phone.seePicture(minute = 30, step = 0)
     }
-
-    /** Counts how often the picture stays black after a jump, and what brings it back. */
-    @Test
-    fun probe() {
-        val phone = Phone().reset()
-        phone.signInFromStart()
-        phone.openTab("Cameras")
-        phone.tap("SITE01 entrance")
-        phone.tap("Recordings")
-        phone.tap("Previous day")
-        phone.scrollTo("Timeline")
-        phone.setProgress("Timeline", secondsOfDay(minute = 31, second = 0))
-        phone.scrollAndTap("Play")
-        phone.see("Pause")
-        phone.seeGreenBar()
-        phone.tap("Pause")
-        for (round in 1..40) {
-            // Half of them jump again at once, the others when the picture has been there for a while.
-            val isQuick = round % 2 == 0
-            if (round == 21) phone.tap("Previous day")
-            if (round == 21) phone.setProgress("Timeline", secondsOfDay(minute = 31, second = 0))
-            // A few play for a moment first, as the failed test did.
-            val hasPlayed = round % 4 < 2
-            if (hasPlayed) {
-                phone.tap("Play")
-                phone.see("Pause")
-                android.os.SystemClock.sleep(1500)
-                phone.tap("Pause")
-            }
-            android.util.Log.i("Probe", "round $round quick=$isQuick played=$hasPlayed")
-            phone.tap("Next recording")
-            android.os.SystemClock.sleep(if (isQuick) 1200 else 4000)
-            val isGreen = phone.isGreen()
-            android.util.Log.i("Probe", "round $round green=$isGreen loading=${phone.find("Loading") != null}")
-            if (isGreen) continue
-            phone.screenshot("probe-$round-black")
-            android.os.SystemClock.sleep(6000)
-            android.util.Log.i("Probe", "round $round later green=${phone.isGreen()}")
-            phone.tap("Play")
-            android.os.SystemClock.sleep(3000)
-            android.util.Log.i("Probe", "round $round playing green=${phone.isGreen()}")
-            phone.screenshot("probe-$round-playing")
-            phone.tap("Pause")
-        }
-    }
-
-    private fun Phone.isGreen(): Boolean = find("Recording of SITE01 entrance")?.let { picture ->
-        screen.shows(picture.bounds) { Color.green(it) > 140 && Color.red(it) < 60 && Color.blue(it) < 60 }
-    } == true
 
     /** How far each one is below the choice of the day, however far the user has scrolled. */
     private fun Phone.placesOfButtons(): List<Int> {
@@ -100,12 +57,34 @@ class RecordingTest {
         return listOf("Previous recording", "Play", "Next recording").map { see(it).bounds.centerY() - day }
     }
 
-    /** In the middle of what every camera of the stub sees. The app's own green is darker. */
-    private fun Phone.seeGreenBar() = waitUntil("a picture of the recording") {
-        find("Recording of SITE01 entrance")?.let { picture ->
-            screen.shows(picture.bounds) { Color.green(it) > 140 && Color.red(it) < 60 && Color.blue(it) < 60 }
-        } == true
+    /**
+     * Waits for the picture of this minute of the hour, as `camera_picture.py` draws it: a white box in the lower half
+     * takes a step every three minutes, and one in the upper half with each picture. A paused player stands at a [step].
+     */
+    private fun Phone.seePicture(minute: Int, step: Int? = null) =
+        waitUntil("the picture of minute $minute") {
+            find("Recording of SITE01 entrance")?.let { picture ->
+                hasBox(picture.bounds, minute / 3, LOWER_BOX) && (step == null || hasBox(picture.bounds, step, UPPER_BOX))
+            } == true
+        }
+
+    /** The boxes are the only plain white. The brightest colour bar is grey. */
+    private fun Phone.hasBox(picture: Rect, column: Int, middle: Float): Boolean {
+        val width = picture.width() / BOX_COLUMNS
+        val (left, y) = picture.left + column * width to picture.top + (picture.height() * middle).toInt()
+        return screen.shows(Rect(left, y, left + width, y)) { pixel ->
+            listOf(Color.red(pixel), Color.green(pixel), Color.blue(pixel)).all { it > WHITE }
+        }
     }
 
     private fun secondsOfDay(minute: Int, second: Int): Float = (minute * 60 + second) / (24 * 60 * 60f)
+
+    private companion object {
+        const val BOX_COLUMNS = 20
+
+        /** The middle of a box, as a part of the height. */
+        const val LOWER_BOX = 144f / 180
+        const val UPPER_BOX = 80f / 180
+        const val WHITE = 225
+    }
 }

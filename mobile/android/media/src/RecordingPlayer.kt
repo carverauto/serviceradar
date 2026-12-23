@@ -3,6 +3,8 @@ package com.serviceradar.mobile.media
 import android.content.Context
 import android.util.Log
 import android.view.SurfaceView
+import android.view.TextureView
+import android.view.View
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.setValue
@@ -36,6 +38,7 @@ class RecordingPlayer(context: Context, private val onEvent: (RecordingEvent) ->
     }
     private val player = ExoPlayer.Builder(
         context,
+        TrialRenderers(context),
         HlsMediaSource.Factory(source).setLoadErrorHandlingPolicy(RetryUnlessRefused()),
     ).build()
     private var state: RecordingState? = null
@@ -88,9 +91,19 @@ class RecordingPlayer(context: Context, private val onEvent: (RecordingEvent) ->
         if (!player.isReleased) player.release()
     }
 
-    internal fun show(view: SurfaceView) = player.setVideoSurfaceView(view)
+    internal fun show(view: View) {
+        PictureTrial.shown = view
+        val isLate = PictureTrial.surfaceTime == PictureTrial.SurfaceTime.LATE
+        view.postDelayed({ attach(view) }, if (isLate) PictureTrial.LATE_MS else 0)
+    }
 
-    internal fun hide(view: SurfaceView) = player.clearVideoSurfaceView(view)
+    private fun attach(view: View) {
+        if (player.isReleased) return
+        if (view is TextureView) player.setVideoTextureView(view) else player.setVideoSurfaceView(view as SurfaceView)
+    }
+
+    internal fun hide(view: View) =
+        if (view is TextureView) player.clearVideoTextureView(view) else player.clearVideoSurfaceView(view as SurfaceView)
 
     private inner class PlayerEvents : Player.Listener {
         override fun onEvents(player: Player, events: Player.Events) {
