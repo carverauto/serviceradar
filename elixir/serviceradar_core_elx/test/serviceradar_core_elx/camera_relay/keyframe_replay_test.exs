@@ -85,6 +85,12 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeReplayTest do
       assert sent == [idr(5), p(6)]
     end
 
+    test "gets only the keyframe of a truncated stream without timestamps" do
+      untimed = for buffer <- [idr(0), p(1), p(2), p(3)], do: %{buffer | pts: nil, dts: nil}
+      {sent, _tee} = [max_gop_buffers: 2] |> new() |> play(untimed) |> connect()
+      assert sent == [hd(untimed)]
+    end
+
     test "gets the parameter sets that passed while it waited" do
       {_sent, tee} = [max_gop_buffers: 2] |> new() |> play([idr(0), p(1), p(2), p(3)]) |> connect()
 

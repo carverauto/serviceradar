@@ -25,6 +25,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.GopCache do
             gop_pps: nil,
             gop_buffers_rev: [],
             gop_count: 0,
+            idr_count: 0,
             gop_bytes: 0,
             gop_truncated?: false,
             in_idr_au?: false,
@@ -68,7 +69,8 @@ defmodule ServiceRadarCoreElx.CameraRelay.GopCache do
       state.in_idr_au? and state.gop_count > 0 and buffer.pts != nil and buffer.pts == state.idr_pts
 
     if continuation_idr? do
-      append_to_gop(state, buffer, not end_access_unit?(buffer))
+      appended = append_to_gop(state, buffer, not end_access_unit?(buffer))
+      %{appended | idr_count: state.idr_count + appended.gop_count - state.gop_count}
     else
       start_new_gop(state, buffer, types)
     end
@@ -87,6 +89,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.GopCache do
           gop_pps: if(has_inline_pps?, do: nil, else: state.latest_pps),
           gop_buffers_rev: [buffer],
           gop_count: 1,
+          idr_count: 1,
           gop_bytes: size,
           gop_truncated?: false,
           in_idr_au?: not end_access_unit?(buffer),
@@ -99,6 +102,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.GopCache do
           gop_pps: nil,
           gop_buffers_rev: [],
           gop_count: 0,
+          idr_count: 0,
           gop_bytes: 0,
           gop_truncated?: true,
           in_idr_au?: false,
@@ -139,26 +143,22 @@ defmodule ServiceRadarCoreElx.CameraRelay.GopCache do
   end
 
   @doc "The buffers a joining viewer decodes first, oldest first; empty before the first keyframe."
-  def burst(%{gop_buffers_rev: []}), do: []
+  def burst(state), do: with_parameter_sets(state, Enum.reverse(state.gop_buffers_rev))
 
-  def burst(state) do
-    gop_buffers = Enum.reverse(state.gop_buffers_rev)
-    first_idr = hd(gop_buffers)
+  @doc "The start of `burst/1`: the keyframe alone, without the pictures after it."
+  def keyframe(state) do
+    with_parameter_sets(state, state.gop_buffers_rev |> Enum.reverse() |> Enum.take(state.idr_count))
+  end
 
+  defp with_parameter_sets(_state, []), do: []
+
+  defp with_parameter_sets(state, [first_idr | _] = gop_buffers) do
     prefix =
       [state.gop_sps, state.gop_pps]
       |> Enum.reject(&is_nil/1)
       |> Enum.map(&align_parameter_set(&1, first_idr))
 
     prefix ++ gop_buffers
-  end
-
-  @doc "The start of `burst/1`: the keyframe alone, without the pictures after it."
-  def keyframe(state) do
-    case burst(state) do
-      [] -> []
-      [%Buffer{pts: pts} | _] = burst -> Enum.take_while(burst, &(&1.pts == pts))
-    end
   end
 
   defp align_parameter_set(%Buffer{} = param_buffer, %Buffer{} = idr_buffer) do
