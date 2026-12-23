@@ -339,7 +339,7 @@ closets). A device can belong to any number of groups. A grant on a group also
 covers every group below it, including groups created later; moving a group out
 from under a granted parent removes that coverage on the members' next request.
 
-A grant accepts three permission keys. `devices.update` allows ordinary edits such as changing a device's name, tags or
+A grant accepts four permission keys. `devices.update` allows ordinary edits such as changing a device's name, tags or
 metadata when **any** of its groups is covered. When a user relies on a grant
 to update several devices at once, only covered devices are updated. The
 **Bulk Edit** button in the device list still requires `devices.bulk_edit`.
@@ -347,7 +347,9 @@ to update several devices at once, only covered devices are updated. The
 `devices.cameras.view` shows the cameras whose device is in a covered group and
 their live video. `devices.cameras.recordings.view` opens those cameras'
 recordings, timelines, thumbnails, clips and clip search. Each is separate, and
-neither needs any fleet-wide permission. The Cameras page and SRQL
+neither needs any fleet-wide permission. `devices.cameras.ptz.control` (**Move
+cameras**) allows moving those cameras, and takes effect only for cameras whose
+live video the user may also see. The Cameras page and SRQL
 `in:cameras` queries use [live camera access](#live-camera-video) for
 inventory, counts and pagination.
 
