@@ -20,7 +20,8 @@ publisher per entry in [paths.json](paths.json):
 4. As soon as a clip is ready, start one authenticated publisher per path that
    uses it, without waiting for the other clips:
    `ffmpeg -re -stream_loop -1 -i <rendition> -c copy -f rtsp ...`.
-5. If any child exits, stop the rest and exit nonzero (Kubernetes restarts).
+5. If an encode fails or MediaMTX or any publisher exits, stop the rest and
+   exit nonzero (Kubernetes restarts).
 
 Readers need no credentials. Publishing requires the per-boot `replayer`
 password and a loopback source address (`127.0.0.1` or `::1`). The supervisor
