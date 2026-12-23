@@ -78,6 +78,9 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
     live = assigns |> Map.put(:live_mode?, true) |> render_recordings_doc()
     refute has_selector?(live, "#camera-recordings-evidence")
     refute has_selector?(live, "#camera-switcher-evidence")
+    # Another camera opens in the view that is showing.
+    assert has_selector?(live, "#camera-switcher-item-second[href$='mode=live']")
+    assert has_selector?(test_doc, "#camera-switcher-item-second[href$='mode=timeline']")
 
     assert has_selector?(
              live,

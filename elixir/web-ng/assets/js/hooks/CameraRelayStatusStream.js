@@ -1,5 +1,6 @@
 import {CAMERA_RELAY_MSE_TRANSPORT, CAMERA_RELAY_WEBRTC_TRANSPORT} from "../lib/camera_relay/player"
 import {announceVideoState} from "../lib/camera_relay/stage"
+import {toggleFullscreen} from "../lib/fullscreen"
 import {CAMERA_VIEWER_STATES, CameraRelayViewer, playbackMetadataFromDataset} from "../lib/camera_relay/viewer"
 
 function setText(root, role, value) {
@@ -93,6 +94,11 @@ export default {
         this.viewer.setPreloadedWebRtcSession(payload.data)
       })
     }
+
+    const fullscreenButton = this.el.querySelector("[data-role='live-fullscreen']")
+    fullscreenButton?.addEventListener("click", () =>
+      toggleFullscreen(fullscreenButton.parentElement, this.el.querySelector("[data-role='video-element']"))
+    )
 
     this.viewer.start()
   },
