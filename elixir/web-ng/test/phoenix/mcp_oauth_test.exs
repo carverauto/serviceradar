@@ -22,8 +22,6 @@ defmodule ServiceRadarWebNGWeb.McpOAuthTest do
   @client_id "serviceradar-mcp"
 
   setup do
-    RateLimiter.clear(:oauth_authorize, @ip)
-    RateLimiter.clear(:oauth_authorization_code, @ip)
     RateLimiter.clear(:oauth_client_credentials, @ip)
 
     previous_flag = Application.get_env(:serviceradar_web_ng, :mcp_enabled, false)
@@ -39,8 +37,6 @@ defmodule ServiceRadarWebNGWeb.McpOAuthTest do
       Application.put_env(:serviceradar_web_ng, :mcp_client_credentials_enabled, previous_cc)
       restore_env(:mcp_idp_session_checker, previous_checker)
       restore_env(:mcp_logout_token_verifier, previous_logout)
-      RateLimiter.clear(:oauth_authorize, @ip)
-      RateLimiter.clear(:oauth_authorization_code, @ip)
       RateLimiter.clear(:oauth_client_credentials, @ip)
     end)
 
@@ -109,8 +105,6 @@ defmodule ServiceRadarWebNGWeb.McpOAuthTest do
           "https://antigravity.google.evil.com/oauth-callback",
           "https://antigravity.google/other"
         ] do
-      RateLimiter.clear(:oauth_authorize, @ip)
-
       conn =
         build_conn()
         |> Map.put(:remote_ip, {127, 0, 0, 1})

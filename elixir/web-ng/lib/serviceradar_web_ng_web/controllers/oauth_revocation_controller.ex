@@ -12,11 +12,21 @@ defmodule ServiceRadarWebNGWeb.OAuthRevocationController do
   alias ServiceRadarWebNGWeb.OAuth.TokenResponse
 
   def create(conn, params) do
-    with :ok <- TokenResponse.rate_limit(conn),
-         :ok <- Server.revoke_token(params) do
+    grant = Server.revocable_grant(params)
+
+    with :ok <- TokenResponse.rate_limit(conn, :oauth_grant, limit_key(grant)),
+         {:ok, grant} <- grant,
+         :ok <- revoke(grant) do
       send_resp(conn, 200, "")
     else
       failure -> TokenResponse.error(conn, failure)
     end
   end
+
+  # Apart from the grant's refreshes, so a device that used those up can still sign out.
+  defp limit_key({:ok, %{id: id}}), do: {:ok, {:revoke, id}}
+  defp limit_key(unknown), do: unknown
+
+  defp revoke(nil), do: :ok
+  defp revoke(grant), do: Server.revoke_grant(grant, route: "/oauth/revoke")
 end

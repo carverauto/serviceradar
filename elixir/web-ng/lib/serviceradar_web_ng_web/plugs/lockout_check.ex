@@ -19,8 +19,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.LockoutCheck do
 
   ## Options
 
-    * `:actor_id_param` — params key to read the actor identifier
-      from (e.g. `"email"` for a password sign-in form). Optional.
+    * `:actor_id_param` — params key, or path of keys, to read the actor
+      identifier from (e.g. `["user", "email"]` for a sign-in form). Optional.
     * `:actor_id_assign` — conn assign key to read the actor
       identifier from (e.g. `:current_user`). Optional.
     * `:assign_id_field` — when reading from an assign that's a
@@ -157,7 +157,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.LockoutCheck do
   defp resolve_redirect(path) when is_binary(path), do: path
 
   defp maybe_put_flash(conn, key, message) do
-    if Map.has_key?(conn.private, :phoenix_flash) do
+    if Map.has_key?(conn.assigns, :flash) do
       Phoenix.Controller.put_flash(conn, key, message)
     else
       conn
@@ -178,11 +178,14 @@ defmodule ServiceRadarWebNGWeb.Plugs.LockoutCheck do
   defp actor_id_from_param(%{params: %Plug.Conn.Unfetched{}}, _param), do: nil
 
   defp actor_id_from_param(conn, param) do
-    case conn.params[param] do
+    case Enum.reduce(List.wrap(param), conn.params, &param_value/2) do
       value when is_binary(value) and value != "" -> value
       _ -> nil
     end
   end
+
+  defp param_value(key, %{} = params), do: Map.get(params, key)
+  defp param_value(_key, _not_nested), do: nil
 
   defp actor_id_from_assign(_conn, nil, _field), do: nil
 
@@ -213,7 +216,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.LockoutCheck do
     Events.record(%{
       kind: :policy_denied,
       severity: :warning,
-      actor_id: actor_id,
+      actor_id: Lockouts.account_key(actor_id),
       ip: client_ip(conn),
       route: conn.request_path,
       details: %{"reason" => "account_locked"}

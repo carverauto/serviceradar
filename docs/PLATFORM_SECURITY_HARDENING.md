@@ -51,7 +51,7 @@ Land + observe in this order. Each step is independently revertible.
    side-effect on the device row; that's a protocol requirement,
    not a shim holdover. The `local_sign_in` LiveView's pre-render
    display calls `ServiceRadar.Security.RateLimiter.check/3`
-   directly.
+   directly, for the ceiling of its address.
 8. **Flip CSP to enforce.** `config :serviceradar_web_ng,
    ServiceRadarWebNGWeb.Plugs.SecurityHeaders, csp_mode: :enforce`
    once report-only has been clean for ≥ 7 days. Keep the report URI
@@ -87,7 +87,22 @@ config :serviceradar_core, ServiceRadar.Security.RateLimiter,
 
 `config.exs` ships sensible defaults for all named buckets.
 
+Sign-in buckets count failures, not people, so an office behind one address
+needs no higher number. `auth_password_address` and `auth_oidc_failure` are the
+two that a whole address shares. A request takes its place before the password
+or the identity provider is checked and gets it back on success, so more than
+100 sign-ins in flight at one moment from one address can still be refused. A
+limit is exact on one web-ng node: a burst spread over several nodes can fill it
+once on each before they learn of each other. `auth_account_lockout` holds the
+number of failures, and the time they count for, that lock an account. The
+[API reference](docs/api-reference.md#sign-in-and-token-requests) lists all of
+them.
+
 ## 4. Unlocking an account
+
+Anybody who knows the name of an account can lock it with 20 wrong passwords,
+also for `/auth/local` and also the emergency administrator. Keep a second
+administrator account, and restrict `/auth/local` at the network.
 
 1. `Settings → Audit → Lockouts`.
 2. Confirm the actor in the table (a lockout row also lists the
@@ -100,7 +115,9 @@ config :serviceradar_core, ServiceRadar.Security.RateLimiter,
 Automatic expiration: lockouts default to a 1h `expires_at`. If you
 want a tenant-wide permanent lockout, drop a row directly via
 `ServiceRadar.Security.AuthLockout.lock_actor/2` with
-`expires_at: nil`.
+`expires_at: nil`. Accounts are compared in lower case and without surrounding
+space. `lock_actor/2` stores them that way; a row an earlier release stored in
+another spelling no longer locks the account and must be added again.
 
 ## 5. CSP escape hatch
 

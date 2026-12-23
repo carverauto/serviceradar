@@ -22,7 +22,6 @@ defmodule ServiceRadarWebNGWeb.AuthController do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Identity.Users
-  alias ServiceRadar.Security.Lockouts
   alias ServiceRadarWebNG.Audit.UserAuthEvents
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Auth.Hooks
@@ -30,6 +29,7 @@ defmodule ServiceRadarWebNGWeb.AuthController do
   alias ServiceRadarWebNGWeb.Auth.LoginPolicy
   alias ServiceRadarWebNGWeb.AuthURL
   alias ServiceRadarWebNGWeb.ClientIP
+  alias ServiceRadarWebNGWeb.PasswordLogin
   alias ServiceRadarWebNGWeb.UserAuth
 
   # Shown on a server-side local-login deny. Intentionally generic so it is not an
@@ -55,14 +55,11 @@ defmodule ServiceRadarWebNGWeb.AuthController do
 
   Authenticates the user with email and password, then creates a Guardian JWT token.
   """
-  def create(conn, %{"user" => %{"email" => email, "password" => password}}) do
-    # Rate limiting + lockout short-circuit happen at the
-    # `:rate_limit_auth_local` pipeline (router.ex). By the time we
-    # reach the controller the actor is unlocked and the IP is under
-    # its window — we only need to do the credential check.
-    actor = SystemActor.system(:auth_controller)
-
-    case User.authenticate(email, password, actor: actor) do
+  def create(conn, %{"user" => %{"email" => email, "password" => password}})
+      when is_binary(email) and is_binary(password) do
+    # The `:rate_limit_auth_local` pipeline (router.ex) has taken this request's
+    # places in the limits and refused a locked account.
+    case PasswordLogin.verify(conn, email, password, "password") do
       {:ok, user} ->
         # Credentials are valid; the bcrypt verify already ran. Now enforce
         # local-login-vs-SSO server-side (fail closed) before creating a session.
@@ -83,12 +80,6 @@ defmodule ServiceRadarWebNGWeb.AuthController do
         end
 
       {:error, _} ->
-        Lockouts.record_failed_login(email, %{
-          ip: ClientIP.get(conn),
-          route: conn.request_path,
-          method: "password"
-        })
-
         conn
         |> put_flash(:error, "Invalid email or password.")
         |> redirect(to: ~p"/users/log-in")
@@ -107,18 +98,16 @@ defmodule ServiceRadarWebNGWeb.AuthController do
   end
 
   @doc """
-  Handles local admin sign-in with rate limiting.
+  Handles local admin sign-in.
 
   This is the "backdoor" for administrators when SSO/proxy auth is primary.
-  Rate limited to 5 attempts per minute per IP.
+  It has the limits and the lockout of the main sign-in form.
   """
-  def local_sign_in(conn, %{"user" => %{"email" => email, "password" => password}}) do
-    # Rate limiting + lockout short-circuit happen at the
-    # `:rate_limit_auth_local` pipeline (router.ex).
+  def local_sign_in(conn, %{"user" => %{"email" => email, "password" => password}})
+      when is_binary(email) and is_binary(password) do
     client_ip = ClientIP.get(conn)
-    actor = SystemActor.system(:auth_controller)
 
-    case User.authenticate(email, password, actor: actor) do
+    case PasswordLogin.verify(conn, email, password, "local_password") do
       {:ok, user} ->
         # The /auth/local backdoor must honor the same server-side policy as the
         # main login — a valid password is not sufficient when SSO is enforced.
@@ -147,12 +136,6 @@ defmodule ServiceRadarWebNGWeb.AuthController do
 
       {:error, _} ->
         Logger.warning("Failed local admin login attempt for #{email} from IP: #{client_ip}")
-
-        Lockouts.record_failed_login(email, %{
-          ip: client_ip,
-          route: conn.request_path,
-          method: "local_password"
-        })
 
         conn
         |> put_flash(:error, "Invalid email or password.")

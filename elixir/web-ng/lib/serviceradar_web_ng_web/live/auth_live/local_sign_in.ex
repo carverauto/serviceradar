@@ -9,7 +9,7 @@ defmodule ServiceRadarWebNGWeb.AuthLive.LocalSignIn do
 
   ## Security Considerations
 
-  - Rate limited to prevent brute force attacks
+  - Failed passwords are limited; see `ServiceRadarWebNGWeb.SignInLimits`
   - Only accessible at `/auth/local`
   - Should be protected by network-level controls in production
   - Logs all access attempts for audit purposes
@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.AuthLive.LocalSignIn do
   use ServiceRadarWebNGWeb, :live_view
 
   alias ServiceRadar.Security.RateLimiter
+  alias ServiceRadarWebNGWeb.SignInLimits
 
   require Logger
 
@@ -122,14 +123,11 @@ defmodule ServiceRadarWebNGWeb.AuthLive.LocalSignIn do
   end
 
   @impl true
-  def mount(_params, _session, socket) do
-    # Get client IP for rate limiting
-    client_ip = get_client_ip(socket)
-
-    # Log access attempt
+  def mount(_params, session, socket) do
+    # A page rendered by another release can reconnect without the address.
+    client_ip = Map.get(session, "client_ip", "unknown")
     Logger.info("Local admin login page accessed from IP: #{client_ip}")
 
-    # Check rate limit
     {rate_limited, retry_after} = check_rate_limit(client_ip)
 
     form = to_form(%{"email" => "", "password" => ""}, as: :user)
@@ -138,21 +136,12 @@ defmodule ServiceRadarWebNGWeb.AuthLive.LocalSignIn do
      assign(socket,
        form: form,
        rate_limited: rate_limited,
-       retry_after: retry_after,
-       client_ip: client_ip
+       retry_after: retry_after
      )}
   end
 
-  defp get_client_ip(socket) do
-    # Try to get IP from socket assigns (set by endpoint)
-    case socket.assigns do
-      %{client_ip: ip} when is_binary(ip) -> ip
-      _ -> "unknown"
-    end
-  end
-
   defp check_rate_limit(ip) do
-    case RateLimiter.check(:auth_local, ip, limit: 5, window_seconds: 60) do
+    case RateLimiter.check(:auth_password_address, SignInLimits.address_key(ip)) do
       :ok -> {false, 0}
       {:error, retry_after} -> {true, retry_after}
     end

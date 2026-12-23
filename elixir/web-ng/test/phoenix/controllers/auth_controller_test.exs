@@ -14,7 +14,7 @@ defmodule ServiceRadarWebNGWeb.AuthControllerTest do
 
   @moduletag :web_ng_shared_fixture_db
 
-  @password_action :auth_local
+  @password_action :auth_password_address
   @reset_action :auth_password_reset
   @ip "127.0.0.1"
   @fixture_password "test_password_123!"
@@ -32,7 +32,7 @@ defmodule ServiceRadarWebNGWeb.AuthControllerTest do
   end
 
   test "password login is rate limited before authentication work begins", %{conn: conn} do
-    Enum.each(1..10, fn _ -> RateLimiter.record(@password_action, @ip) end)
+    Enum.each(1..100, fn _ -> RateLimiter.record(@password_action, @ip) end)
 
     conn =
       conn

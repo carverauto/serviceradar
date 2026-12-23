@@ -9,9 +9,18 @@ defmodule ServiceRadarWebNGWeb.Plugs.RateLimit do
   (programmatic clients). The `x-ratelimit-{limit,remaining,reset}`
   headers are set on every response; denials also carry `retry-after`.
 
+  A controller that must know the request before it can name the limit calls
+  `take/2` and answers a denial itself.
+
   ## Options
 
-    * `:bucket` — bucket atom, required (e.g. `:auth_local`, `:webhook_ingest`).
+    * `:bucket` — bucket atom (e.g. `:mcp`, `:webhook_ingest`). Required unless
+      `:limits` is given.
+    * `:limits` — 1-arity function of the conn returning `[{bucket, key}]`. The
+      request takes one place in each or is denied. The controller returns
+      places with `give_back/2`, so that a limit counts failures only. The
+      informational headers describe the first limit. `:bucket`, `:subject`,
+      `:limit` and `:window_seconds` do not apply.
     * `:subject` — `:ip` (default), `:ip_and_actor` to key the limit on
       `{ip, current_actor_id || :anonymous}` for password-spray defense, or
       `:oauth_client` to key the limit per authenticated OAuth client.
@@ -53,6 +62,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.RateLimit do
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNGWeb.ClientIP
 
+  @places :rate_limit_places
   @default_html_redirect "/users/log-in"
   # The template uses a literal `{retry_after}` placeholder (no `\#`) —
   # `render_flash/2` swaps it for the integer at call time.
@@ -60,7 +70,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.RateLimit do
 
   @impl true
   def init(opts) do
-    bucket = Keyword.fetch!(opts, :bucket)
+    limits = Keyword.get(opts, :limits)
+    bucket = if is_nil(limits), do: Keyword.fetch!(opts, :bucket)
     subject = Keyword.get(opts, :subject, :ip)
     limit = Keyword.get(opts, :limit)
     window = Keyword.get(opts, :window_seconds)
@@ -78,6 +89,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.RateLimit do
     end
 
     %{
+      limits: limits,
       bucket: bucket,
       subject: subject,
       limit: limit,
@@ -90,6 +102,24 @@ defmodule ServiceRadarWebNGWeb.Plugs.RateLimit do
   end
 
   @impl true
+  def call(conn, %{limits: limits} = config) when is_function(limits, 1) do
+    [first | _] = limits = limits.(conn)
+
+    case RateLimiter.take(limits) do
+      {:ok, places} ->
+        conn |> hold(places) |> put_limit_headers(first, elem(RateLimiter.resolve_bucket(elem(first, 0)), 1))
+
+      {:error, limit, retry_after} ->
+        emit_denied(conn, limit, retry_after)
+
+        conn
+        |> put_limit_headers(limit, retry_after)
+        |> put_resp_header("retry-after", Integer.to_string(retry_after))
+        |> respond_denied(retry_after, config)
+        |> halt()
+    end
+  end
+
   def call(conn, %{bucket: bucket, subject: subject_kind} = config) do
     opts = build_opts(config)
     {limit, window} = RateLimiter.resolve_bucket(bucket, opts)
@@ -102,12 +132,52 @@ defmodule ServiceRadarWebNGWeb.Plugs.RateLimit do
         key: subject_fun(subject_kind),
         backend: RateLimiter,
         on_deny: fn denied, retry_after ->
-          emit_denied(denied, bucket, derive_subject_key(denied, subject_kind), retry_after)
+          emit_denied(denied, {bucket, derive_subject_key(denied, subject_kind)}, retry_after)
           respond_denied(denied, retry_after, config)
         end
       )
 
     PalisadeRateLimit.call(conn, palisade)
+  end
+
+  @doc """
+  Takes one place in each of `limits`, or in none when one is full. A denial is
+  recorded as a security event and left to the caller to answer.
+  """
+  @spec take(Plug.Conn.t(), [{RateLimiter.bucket(), RateLimiter.subject_key()}]) ::
+          {:ok, Plug.Conn.t()} | {:error, pos_integer()}
+  def take(conn, limits) do
+    case RateLimiter.take(limits) do
+      {:ok, places} ->
+        {:ok, hold(conn, places)}
+
+      {:error, limit, retry_after} ->
+        emit_denied(conn, limit, retry_after)
+        {:error, retry_after}
+    end
+  end
+
+  @doc "Returns the places this request holds in `bucket`."
+  @spec give_back(Plug.Conn.t(), RateLimiter.bucket()) :: :ok
+  def give_back(conn, bucket), do: conn |> held(bucket) |> RateLimiter.give_back()
+
+  @doc "Forgets every attempt counted under the keys this request holds in `bucket`."
+  @spec clear(Plug.Conn.t(), RateLimiter.bucket()) :: :ok
+  def clear(conn, bucket) do
+    Enum.each(held(conn, bucket), fn {^bucket, key, _at} -> RateLimiter.clear(bucket, key) end)
+  end
+
+  defp hold(conn, places), do: put_private(conn, @places, places ++ Map.get(conn.private, @places, []))
+
+  defp held(conn, bucket), do: conn.private |> Map.get(@places, []) |> Enum.filter(&(elem(&1, 0) == bucket))
+
+  defp put_limit_headers(conn, {bucket, key}, reset_in) do
+    {limit, _window} = RateLimiter.resolve_bucket(bucket)
+
+    conn
+    |> put_resp_header("x-ratelimit-limit", Integer.to_string(limit))
+    |> put_resp_header("x-ratelimit-remaining", Integer.to_string(RateLimiter.remaining(bucket, key)))
+    |> put_resp_header("x-ratelimit-reset", Integer.to_string(System.system_time(:second) + reset_in))
   end
 
   defp subject_fun(:ip), do: &client_ip/1
@@ -187,7 +257,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.RateLimit do
     end
   end
 
-  defp emit_denied(conn, bucket, subject_key, retry_after) do
+  defp emit_denied(conn, {bucket, subject_key}, retry_after) do
     Events.record(%{
       kind: :rate_limit_denied,
       severity: :warning,
