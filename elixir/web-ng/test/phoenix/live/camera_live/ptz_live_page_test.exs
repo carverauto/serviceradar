@@ -164,7 +164,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzLivePageTest do
       list_event_clips: fn _id, params, _scope ->
         {:ok, [] |> RecordingEventClips.paginate_clips(params) |> Map.put(:markers, [])}
       end,
-      list_cameras: fn _scope, _opts -> {:ok, %{cameras: [], total_count: 0, page: 1, per_page: 20, total_pages: 1}} end,
+      list_cameras: fn _scope, _opts ->
+        {:ok, %{cameras: [], total_count: 0, page: 1, per_page: 20, total_pages: 1}}
+      end,
       list_window_overlays: fn _id, _from_us, _to_us, _profile_id, _scope -> [] end,
       get_frame_overlay: fn _id, _frame_id, _scope -> [] end,
       open_source_preview: fn _scope, id, _opts ->
