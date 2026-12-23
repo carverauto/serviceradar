@@ -53,6 +53,10 @@ core-elx's relay allocation, both on the same TURN pod. Host and
 server-reflexive pairs are still tried first, so a viewer on a network that can
 reach the peer directly does not use the relay.
 
+core-elx spreads the packets of a large video frame over up to 50 ms. Sent all
+at once, a high-resolution keyframe can overflow the TURN server's receive
+buffer, which then drops packets of every camera it is relaying.
+
 ## Which features use it
 
 | Feature | Status |
