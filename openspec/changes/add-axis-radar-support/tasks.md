@@ -23,11 +23,11 @@ address, name, position, build number or captured payload.
 
 ## 1. A radar is shown as a radar (PR 1)
 
-- [ ] 1.1 Plugin: derive `sensor_kind` from `ProdType` (design D2) for single and fleet polling.
-- [ ] 1.2 Core: nullable `camera_sources.sensor_kind`, migration, ingest rules.
-- [ ] 1.3 SRQL: `sensor_kind` filter and field on `in:cameras`, documented.
-- [ ] 1.4 Web-NG: Radar label on lists, tiles and the device page.
-- [ ] 1.5 Tests: radar, camera, empty type, unknown value, older plugin.
+- [x] 1.1 Plugin: derive `sensor_kind` from `ProdType` (design D2) for single and fleet polling.
+- [x] 1.2 Core: nullable `camera_sources.sensor_kind`, migration, ingest rules.
+- [x] 1.3 SRQL: `sensor_kind` filter and field on `in:cameras`, documented.
+- [x] 1.4 Web-NG: Radar label on lists, tiles and the device page.
+- [x] 1.5 Tests: radar, camera, empty type, unknown value, older plugin.
 
 ## 2. Radar events (PR 2)
 
