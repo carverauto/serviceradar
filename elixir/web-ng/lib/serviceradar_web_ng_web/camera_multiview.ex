@@ -8,6 +8,8 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   alias ServiceRadarWebNGWeb.CameraLifecycleView
   alias ServiceRadarWebNGWeb.CameraLiveBudget
 
+  require Ash.Query
+
   @source_limit 96
   @quality_options ["auto", "low", "medium", "high"]
   # Tiles follow relay state broadcasts; this timer is only a fallback for a
@@ -66,6 +68,32 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
 
   def open_preview_tiles(_scope, _count, _opts), do: []
 
+  @doc """
+  A tile without a session for each of `camera_source_ids` the caller may view,
+  in the order given. A camera that cannot be streamed has no
+  `:stream_profile_id` and says why in `:error`.
+  """
+  def camera_tiles(scope, camera_source_ids, opts \\ []) do
+    opts = Keyword.put(opts, :camera_source_ids, camera_source_ids)
+    tiles = Map.new(load_relay_candidates(scope, length(camera_source_ids), opts), &{&1.camera_source_id, &1})
+    Enum.flat_map(camera_source_ids, &List.wrap(Map.get(tiles, &1)))
+  end
+
+  @doc """
+  Opens a relay for each of `tiles` at once, as `open_preview_tiles/3` does but
+  without spares: a camera that fails keeps its own tile. `on_tile` is called
+  with each tile once its open has finished. Returns the tiles in order.
+  """
+  def open_camera_tiles(scope, tiles, on_tile) when is_list(tiles) and is_function(on_tile, 1) do
+    open_preview_candidates(tiles, length(tiles), %{
+      scope: scope,
+      on_tile: fn {_slot, tile} -> on_tile.(tile) end,
+      on_candidates: fn _tiles -> :ok end,
+      on_spare: fn _slot_candidate -> :ok end,
+      timeout_ms: @open_timeout_ms
+    })
+  end
+
   def open_source_preview(scope, camera_source_id, opts \\ [])
 
   @doc """
@@ -83,17 +111,9 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
         CameraLifecycleView.retired_tile(source)
 
       {:ok, source} ->
-        source
-        |> candidate_from_source(quality: quality, stream_profile_id: profile_id, layout_count: 1)
-        |> case do
+        case candidate_from_source(source, quality: quality, stream_profile_id: profile_id, layout_count: 1) do
           nil ->
-            %{
-              camera_source_id: source.id,
-              label: camera_label(source),
-              detail: "Primary stream",
-              session: nil,
-              error: preview_unavailable_reason(source)
-            }
+            unavailable_tile(source)
 
           candidate ->
             on_source.(candidate)
@@ -121,10 +141,15 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
     end
   end
 
+  # Named cameras (`:camera_source_ids`) all get a tile; otherwise only the
+  # cameras that can be streamed are candidates.
   defp load_relay_candidates_from_db(scope, limit, opts) do
+    ids = Keyword.get(opts, :camera_source_ids)
+
     query =
       CameraSource
       |> Ash.Query.for_read(:viewable)
+      |> filter_camera_ids(ids)
       |> Ash.Query.load(:stream_profiles)
       |> Ash.Query.sort(inserted_at: :asc)
       |> Ash.Query.limit(limit)
@@ -133,13 +158,16 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
       {:ok, results} ->
         results
         |> page_results()
-        |> Enum.map(&candidate_from_source(&1, opts))
+        |> Enum.map(&(candidate_from_source(&1, opts) || if(ids, do: unavailable_tile(&1))))
         |> Enum.reject(&is_nil/1)
 
       {:error, _reason} ->
         []
     end
   end
+
+  defp filter_camera_ids(query, nil), do: query
+  defp filter_camera_ids(query, ids), do: Ash.Query.filter(query, id in ^ids)
 
   defp open_preview_candidates(candidates, count, ctx) when is_list(candidates) do
     ctx.on_candidates.(candidates)
@@ -469,10 +497,22 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   # the agent's live control-session gateway when it opens the relay.
   defp assigned_for_relay?(source), do: present?(Map.get(source, :assigned_agent_id))
 
+  defp unavailable_tile(source) do
+    %{
+      camera_source_id: source.id,
+      label: camera_label(source),
+      detail: "Primary stream",
+      session: nil,
+      error: preview_unavailable_reason(source)
+    }
+  end
+
   defp preview_unavailable_reason(source) do
-    if assigned_for_relay?(source),
-      do: "No relay-capable stream profile",
-      else: "Camera source has no assigned agent"
+    cond do
+      not assigned_for_relay?(source) -> "Camera source has no assigned agent"
+      unavailable?(source) -> "Camera is #{String.downcase(to_string(source.availability_status))}"
+      true -> "No relay-capable stream profile"
+    end
   end
 
   defp unavailable?(source) do

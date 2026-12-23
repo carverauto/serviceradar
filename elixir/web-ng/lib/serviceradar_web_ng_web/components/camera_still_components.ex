@@ -18,8 +18,18 @@ defmodule ServiceRadarWebNGWeb.CameraStillComponents do
   attr(:timezone, :string, required: true)
   attr(:fullscreen, :boolean, default: false)
 
+  attr(:fallback_error, :string,
+    default: "No live relay available",
+    doc: "caption when the tile has no error and `show_fallback` is true"
+  )
+
+  attr(:show_fallback, :boolean, default: true)
+
   def camera_stage(assigns) do
-    assigns = assign(assigns, :camera_source_id, camera_source_id(assigns.tile))
+    assigns =
+      assigns
+      |> assign(:camera_source_id, camera_source_id(assigns.tile))
+      |> assign(:caption, stage_caption(assigns.tile, assigns.fallback_error, assigns.show_fallback))
 
     ~H"""
     <div
@@ -45,12 +55,22 @@ defmodule ServiceRadarWebNGWeb.CameraStillComponents do
         id_prefix={"#{@id_prefix}-relay"}
         fullscreen={@fullscreen}
       />
-      <div :if={!@tile.session} class="sr-camera-cell-empty">
+      <div :if={!@tile.session && @caption} class="sr-camera-cell-empty">
         <.icon name="hero-video-camera-slash" class="size-8" />
-        <span>{@tile.error || "No live relay available"}</span>
+        <span>{@caption}</span>
       </div>
     </div>
     """
+  end
+
+  defp stage_caption(tile, fallback, show_fallback) do
+    error = Map.get(tile, :error)
+
+    cond do
+      is_binary(error) and error != "" -> error
+      (show_fallback && is_binary(fallback)) and fallback != "" -> fallback
+      true -> nil
+    end
   end
 
   defp camera_source_id(tile) do

@@ -533,4 +533,49 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionTest do
       File.rm_rf!(dir)
     end
   end
+
+  describe "camera grid panels" do
+    defp camera_grid(overrides) do
+      panel(
+        Map.merge(
+          %{"srql_query" => "in:cameras group:$site", "visual_type" => "camera_grid", "data_binding" => %{}},
+          overrides
+        )
+      )
+    end
+
+    test "an exported wall imports with the same query, pins, options and layout" do
+      config = %{
+        "page_size" => 16,
+        "pinned_camera_ids" => ["00000000-0000-4000-8000-00000000000b", "00000000-0000-4000-8000-00000000000a"],
+        "tour_interval_seconds" => 20,
+        "show_offline" => false
+      }
+
+      wall = definition(%{"panels" => [camera_grid(%{"visual_config" => config})]})
+      assert {:ok, spec} = Definition.validate(wall, "wall.json")
+      assert [%{visual_type: :camera_grid, visual_config: ^config}] = spec.panels
+
+      exported =
+        spec
+        |> Map.new()
+        |> Map.put(:panels, Enum.map(spec.panels, &struct!(ServiceRadar.Dashboards.DashboardPanel, &1)))
+        |> DefinitionSerializer.serialize()
+
+      assert {:ok, again} = Definition.validate(exported, "exported.json")
+      assert again.panels == spec.panels
+    end
+
+    test "refuses a query for anything but cameras and an option outside the format" do
+      for {overrides, reason} <- [
+            {%{"srql_query" => "in:devices group:$site"}, "in:cameras"},
+            {%{"visual_config" => %{"page_size" => 12}}, "page_size"}
+          ] do
+        wall = definition(%{"panels" => [camera_grid(overrides)]})
+        assert {:error, message} = Definition.validate(wall, "wall.json")
+        assert message =~ "wall.json panel 0"
+        assert message =~ reason
+      end
+    end
+  end
 end
