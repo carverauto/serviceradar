@@ -34,12 +34,12 @@ if stopped not in (0, NOT_RUNNING):
 process, _ = installation.start(directory, Path(os.environ["TEST_UNDECLARED_OUTPUTS_DIR"]) / "stub_server.log")
 (directory / "pid").write_text(str(process.pid))
 
-if e.KIND == "bootout":
+if e.KIND == "quiet":
     for action in ("disable", "bootout"):
         done = subprocess.run([*launchctl, action, "user/foreground/com.apple.chronod"], capture_output=True, text=True)
         e.note(f"{action} chronod {done.returncode} {done.stderr.strip()}")
-if e.KIND == "settle":
-    e.note(f"settled after {settled.wait_until_settled(at_least=50, in_a_row=5, limit=120)}")
+if e.KIND in ("wait", "quiet"):
+    e.note(f"settled after {settled.wait_until_settled(average=40, over=10, limit=120)}")
 if e.DEEP:
     for name, command in {
         "help.txt": ["xcrun", "simctl", "help", "boot"],

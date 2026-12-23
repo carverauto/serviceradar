@@ -22,7 +22,7 @@ def going():
 
 
 def idle():
-    with subprocess.Popen(["iostat", "-n", "0", "-w", "2"], stdout=subprocess.PIPE, text=True) as p, open(out + "/idle.txt", "w") as f:
+    with subprocess.Popen(["/usr/sbin/iostat", "-n", "0", "-w", "1"], stdout=subprocess.PIPE, text=True) as p, open(out + "/idle.txt", "w") as f:
         for line in p.stdout:
             if line[6:9].strip().isdigit():
                 f.write(f"{now()} {line.rstrip()}\n")
@@ -63,7 +63,7 @@ def programs():
 
 def pictures():
     while going():
-        time.sleep(30)
+        time.sleep(60)
         try:
             subprocess.run(["xcrun", "simctl", "io", udid, "screenshot", "--type=jpeg", f"{out}/{now().replace(':', '')}.jpg"],
                            capture_output=True, timeout=25)

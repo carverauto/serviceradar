@@ -1,6 +1,8 @@
 load("@rules_apple//apple:ios.bzl", "ios_application", "ios_ui_test")
 load("@rules_apple//apple/testing/default_runner:ios_xctestrun_runner.bzl", "ios_xctestrun_runner")
 load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
 load("@rules_swift//swift:swift.bzl", "swift_library")
 
 swift_library(
@@ -73,13 +75,30 @@ swift_library(
     target_compatible_with = ["@platforms//os:ios"],
 )
 
+py_library(
+    name = "settled",
+    testonly = True,
+    srcs = ["Tests/simulator/settled.py"],
+    imports = ["Tests/simulator"],
+)
+
+py_test(
+    name = "settled_test",
+    size = "small",
+    srcs = ["Tests/simulator/settled_test.py"],
+    deps = [":settled"],
+)
+
 py_binary(
     name = "open_installation",
     testonly = True,
-    srcs = ["Tests/simulator/open_installation.py", "Tests/simulator/experiment.py", "Tests/simulator/settled.py"],
+    srcs = ["Tests/simulator/open_installation.py", "Tests/simulator/experiment.py"],
     main = "Tests/simulator/open_installation.py",
     imports = ["Tests/simulator"],
-    deps = ["//stubserver:installation"],
+    deps = [
+        ":settled",
+        "//stubserver:installation",
+    ],
 )
 
 py_binary(
