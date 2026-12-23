@@ -18,7 +18,7 @@ CLIENT_ID = "serviceradar-mobile"
 REDIRECT_URI = "com.serviceradar.mobile:/oauth/callback"
 SCOPE = "mobile"
 ACCESS_SECONDS = 3600
-CODE_SECONDS = 60
+CODE_SECONDS = 600
 RETRY_SECONDS = 60
 
 
