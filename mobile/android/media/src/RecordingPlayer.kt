@@ -1,6 +1,7 @@
 package com.serviceradar.mobile.media
 
 import android.content.Context
+import android.util.Log
 import android.view.SurfaceView
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -62,6 +63,7 @@ class RecordingPlayer(context: Context, private val onEvent: (RecordingEvent) ->
     fun open(playlist: String, at: Duration = Duration.ZERO) {
         state = null
         this.playlist = playlist
+        Log.i("Probe", "open at=$at")
         player.setMediaItem(MediaItem.fromUri(playlist), at.inWholeMilliseconds)
         player.prepare()
     }
@@ -102,6 +104,7 @@ class RecordingPlayer(context: Context, private val onEvent: (RecordingEvent) ->
                 // Nothing is open, or playing failed.
                 else -> return
             }
+            Log.i("Probe", "state $next was $state play=${player.playWhenReady} at=${player.currentPosition}")
             if (next == state) return
             state = next
             onEvent(RecordingEvent.State(next))
@@ -112,6 +115,10 @@ class RecordingPlayer(context: Context, private val onEvent: (RecordingEvent) ->
             // The current playlist is always the first one.
             player.removeMediaItem(0)
             onEvent(RecordingEvent.NextStarted)
+        }
+
+        override fun onRenderedFirstFrame() {
+            Log.i("Probe", "first frame at=${player.currentPosition}")
         }
 
         override fun onVideoSizeChanged(size: VideoSize) {

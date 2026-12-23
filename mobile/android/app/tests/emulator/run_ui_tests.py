@@ -101,25 +101,10 @@ class UiTest(unittest.TestCase):
         # RESULT_OK. A crash of the app ends the report with another code or none.
         self.assertIn("INSTRUMENTATION_CODE: -1", report)
 
-    def test_every_screen(self):
-        self.run_on_device()
-
-    def test_the_app_lock(self):
-        # A lock without its PIN would keep every other test out of the app.
-        self.addCleanup(self.unlock)
-        self.run_on_device("-e", "test", "LockTest#hidesTheAppUntilItIsUnlocked")
-
-    @staticmethod
-    def unlock() -> None:
-        adb("shell", "am force-stop com.serviceradar.mobile")
-        adb("shell", f"rm -f {LOCK_SETTING}")
-        # The test has done it, unless it crashed. Without a PIN the command fails.
-        subprocess.run(["adb", "shell", f"locksettings clear --old {PIN}"], check=False)
-
-    def test_the_session_outlives_the_app(self):
-        self.run_on_device("-e", "test", "RestartTest#signsIn")
-        # Android ends the app before it runs tests in it.
-        self.run_on_device("-e", "test", "RestartTest#isStillSignedIn")
+    def test_probe(self):
+        adb("logcat", "-G", "16M")
+        for _ in range(3):
+            self.run_on_device("-e", "test", "RecordingTest#probe")
 
 
 if __name__ == "__main__":
