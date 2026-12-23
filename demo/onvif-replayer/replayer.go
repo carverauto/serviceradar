@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"text/template"
 	"time"
+
+	"github.com/carverauto/serviceradar/demo/mqttemitter"
 )
 
 //go:embed mediamtx.yml
@@ -102,24 +104,34 @@ func Run(ctx context.Context, cfg Config, stdout, stderr io.Writer) int {
 		ffmpegErr <- Supervise(runCtx, logger, publishers)
 	}()
 
+	mqttDone := make(chan struct{})
+	go func() {
+		defer close(mqttDone)
+		mqttemitter.Run(runCtx, cfg.MQTT, logger)
+	}()
+
 	select {
 	case err := <-httpErr:
 		stopAll()
 		<-mediamtxErr
 		<-ffmpegErr
+		<-mqttDone
 		return exitFor(err, ctx, stderr)
 	case err := <-mediamtxErr:
 		stopAll()
 		<-ffmpegErr
+		<-mqttDone
 		return exitFor(err, ctx, stderr)
 	case err := <-ffmpegErr:
 		stopAll()
 		<-mediamtxErr
+		<-mqttDone
 		return exitFor(err, ctx, stderr)
 	case <-ctx.Done():
 		stopAll()
 		<-mediamtxErr
 		<-ffmpegErr
+		<-mqttDone
 		return 0
 	}
 }

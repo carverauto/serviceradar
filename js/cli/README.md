@@ -135,7 +135,7 @@ Configure the synthetic airport cameras in `dashboard.config.mjs`. See the
 
 ```js
 export default {
-  harness: {camera: {cameras: 120, budget: 4, heldElsewhere: 2}},
+  harness: {camera: {cameras: 120}},
 }
 ```
 
@@ -156,19 +156,13 @@ snapshots of retired cameras such as `harness-cam-017` fail with
 not also retired appears as `missing`. Its live open fails without a reason
 code. Camera IDs outside the estate still open and play.
 
-In the example above, `await api.camera.budget()` returns `{limit: 4}`.
-Two sessions are already in use elsewhere, leaving two for direct opens
-and wall tiles together. Once those slots fill, otherwise eligible opens
-report `failed` with `live_budget_exhausted` through `onState`. With
-`budget: null`, the mock omits `budget()` and a tenth concurrent live open
-throws `session_limit`.
+There is no limit on how many cameras play at once.
 
 Each view renders into an element and returns a handle with `onState` and
 `close`. Declare the corresponding capability in the dashboard manifest.
 
 - `wall(element, wallId)` requires `camera.stream.view`. It pages through
-  the first panel nine tiles at a time and shows posters for active cameras
-  beyond the live budget.
+  the first panel nine tiles at a time.
 - `playback(element, cameraId, {start, end})` requires `camera.recordings.view`.
   Use ISO-8601 timestamps with an explicit time zone and an end after the start.
 - `snapshot(element, cameraId)` requires `camera.snapshot.view`. Its `ready`

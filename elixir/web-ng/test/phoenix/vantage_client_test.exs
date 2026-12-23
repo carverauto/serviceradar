@@ -619,6 +619,118 @@ defmodule ServiceRadarWebNG.Vantage.ClientTest do
     end
   end
 
+  describe "stream_metadata_config_available?/1 and stream_metadata_config/2" do
+    test "detects stream_metadata_config capability and dispatches config actions" do
+      Application.put_env(:serviceradar_web_ng, :vantage_rpc_enabled, true)
+
+      cap_request_fn = fn "vantage.rpc.capabilities.v1", "{}", _opts ->
+        {:ok,
+         %{
+           body:
+             Jason.encode!(%{
+               "status" => "ok",
+               "capabilities" => %{"stream_metadata_config" => true}
+             })
+         }}
+      end
+
+      assert Client.stream_metadata_config_available?(
+               bypass_cache: true,
+               request_fn: cap_request_fn
+             )
+
+      test_pid = self()
+
+      cfg_request_fn = fn subject, json_body, _opts ->
+        send(test_pid, {:cfg_rpc, subject, Jason.decode!(json_body)})
+
+        {:ok,
+         %{
+           body:
+             Jason.encode!(%{
+               "status" => "ok",
+               "ok" => true,
+               "settings" => %{"tenant_id" => "t-1", "publish" => true, "retry_seconds" => 1800},
+               "integrations" => [],
+               "recent_events" => [],
+               "unmapped_terminals" => []
+             })
+         }}
+      end
+
+      assert {:ok, state} =
+               Client.stream_metadata_config(%{"action" => "get_state"},
+                 request_fn: cfg_request_fn
+               )
+
+      assert_received {:cfg_rpc, "vantage.rpc.stream_metadata_config.v1", %{"action" => "get_state"}}
+
+      assert state["settings"]["tenant_id"] == "t-1"
+    end
+
+    test "maps stream metadata config error responses" do
+      assert {:error, :signing_secret_required} =
+               Client.stream_metadata_config(%{"action" => "upsert_integration"},
+                 request_fn: fn _, _, _ ->
+                   {:ok,
+                    %{
+                      body:
+                        Jason.encode!(%{
+                          "status" => "error",
+                          "error" => "signing_secret_required"
+                        })
+                    }}
+                 end
+               )
+    end
+  end
+
+  describe "stream_metadata_webhook/2" do
+    test "forwards raw body and headers and returns upstream HTTP status and JSON body" do
+      test_pid = self()
+      raw_body = ~s({ "id" : 42, "total_price" : "10.00" })
+
+      request_fn = fn subject, json_body, _opts ->
+        send(test_pid, {:webhook_rpc, subject, Jason.decode!(json_body)})
+
+        {:ok,
+         %{
+           body:
+             Jason.encode!(%{
+               "ok" => true,
+               "http_status" => 202,
+               "body" => %{"status" => "accepted", "pending" => true}
+             })
+         }}
+      end
+
+      assert {:ok, %{http_status: 202, body: %{"status" => "accepted", "pending" => true}}} =
+               Client.stream_metadata_webhook(
+                 %{
+                   integration_id: "shopify-main",
+                   raw_body: raw_body,
+                   headers: %{"x-shopify-hmac-sha256" => "sig123", "x-shopify-topic" => "orders/paid"}
+                 },
+                 request_fn: request_fn
+               )
+
+      assert_received {:webhook_rpc, "vantage.rpc.stream_metadata_webhook.v1", payload}
+      assert payload["integration_id"] == "shopify-main"
+      assert payload["raw_body"] == raw_body
+      assert payload["headers"]["x-shopify-hmac-sha256"] == "sig123"
+    end
+
+    test "fails closed on invalid arguments or transport error" do
+      assert {:error, :invalid_request} = Client.stream_metadata_webhook(%{})
+
+      assert {:error, :vantage_unavailable} =
+               Client.stream_metadata_webhook(
+                 %{integration_id: "shopify-main", raw_body: "{}", headers: %{}},
+                 request_fn: fn _, _, _ -> {:error, :timeout} end
+               )
+    end
+  end
+
   defp synthetic_scope(perms) do
     %Scope{
       user: %{

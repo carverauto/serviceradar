@@ -20,6 +20,30 @@ H.264 (no B-frames) RTSP streams on `:8554` via MediaMTX and ffmpeg.
   an H.264 (`-bf 0`) `testsrc2` stream matching each profile's resolution and
   framerate so the replayer runs with zero external storage dependencies.
 
+## Synthetic Axis MQTT Event Emission (Opt-In)
+
+When `MQTT_BROKER_ADDR` is set (for example,
+`serviceradar-nats.demo.svc.cluster.local:8883`), `onvif-replayer` runs a
+background MQTT 3.1.1 publisher that emits synthetic AXIS OS MQTT event JSON
+payloads to `<MQTT_TOPIC_PREFIX>/<MQTT_SITE>/<serial>/<event_slug>` (default
+`mqtt/events/axis/demo/<serial>/<event_slug>`). When `MQTT_BROKER_ADDR` is
+unset, the emitter is inactive.
+
+| Env var | Default | Description |
+| --- | --- | --- |
+| `MQTT_BROKER_ADDR` | *(unset)* | Broker `host:port`; enables the emitter when non-empty |
+| `MQTT_TOPIC_PREFIX` | `mqtt/events/axis` | MQTT topic prefix mapped to NATS subjects |
+| `MQTT_SITE` | `demo` | Site segment in `mqtt/events/axis/<site>/<serial>/<event>` |
+| `MQTT_CLIENT_ID` | `onvif-replayer` | MQTT 3.1.1 client identifier |
+| `MQTT_CAMERA_SERIALS` | `ONVIF_SERIAL_NUMBER` | Comma-separated camera serials to cycle through |
+| `MQTT_INTERVAL_SECONDS` | `15` | Seconds between synthetic events (`>= 1`) |
+| `MQTT_TLS_ENABLED` | `true` | Use TLS (`false` for isolated plaintext labs only) |
+| `MQTT_TLS_CA_FILE` | *(system roots)* | PEM CA bundle path |
+| `MQTT_TLS_CERT_FILE` / `MQTT_TLS_KEY_FILE` | *(unset)* | Optional mTLS client certificate and key paths (set both together) |
+| `MQTT_TLS_SERVER_NAME` | *(`MQTT_BROKER_ADDR` host)* | Optional TLS SNI / certificate verification server name |
+| `MQTT_TLS_INSECURE_SKIP_VERIFY` | `false` | Skip TLS server certificate verification (lab/demo only) |
+| `MQTT_USERNAME` / `MQTT_PASSWORD` | *(unset)* | Optional credentials (also supports `*_FILE` variants; `MQTT_PASSWORD` requires `MQTT_USERNAME`) |
+
 ## Build
 
 ```sh

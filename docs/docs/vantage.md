@@ -20,6 +20,7 @@ queries, OCSF alerting, and per-request Role-Based Access Control (RBAC).
 | Surface | Route |
 | --- | --- |
 | Camera Fleet & Live Console | `/cameras` |
+| Camera Events (VAPIX & MQTT) | `/observability/events` |
 | Unified Timeline, Clips & Legal Holds | `/cameras/:camera_source_id/recordings` |
 | Recording, Spool & Archive Settings | `/settings/recording` |
 | Unified Credentials & Rules | `/settings/networks/credentials` |
@@ -109,6 +110,25 @@ names, for a wall display. Press Esc to leave. Choose the number of cameras
 first. iPhone browsers cannot show a page full screen, so the button is hidden
 there.
 
+## Camera events and event ingestion status
+
+Camera events from VAPIX WebSocket polling (`log_name:vapix_events`) and native
+NATS MQTT push (`log_name:mqtt_events`) are stored in the unified OCSF event
+stream without requiring operators to memorize SRQL syntax:
+
+- **Fleet-wide camera events:** Select **Camera Events** in the `/cameras`
+  toolbar, or open `/observability/events` and use the **Camera Events**,
+  **Axis VAPIX**, and **Axis MQTT** quick-filter chips alongside the `1h`,
+  `24h`, and `7d` time-window controls.
+- **Per-camera events and mode badge:** On `/cameras/:camera_source_id`, select
+  **Events** to open `/observability/events` filtered to that camera's
+  `device_uid`. When the camera plugin reports event-ingestion metadata, a
+  status badge next to the camera title shows its active mode (`MQTT Connected`,
+  `MQTT Disconnected`, `MQTT Unsupported`, `MQTT Push`, `VAPIX WebSocket`, or
+  `Events Disabled`).
+- **SRQL queries:** See the [SRQL Cookbook camera recipes](./srql-cookbook.md#camera-inventory-and-camera-events)
+  for custom event filters and alert rules.
+
 ## Missing and removed cameras
 
 On `/cameras`, choose **Remove camera** on an open tile to remove the
@@ -148,23 +168,6 @@ notice. With recording access, you can still play retained footage from
 the removed cameras page and find it in semantic search results marked **Removed**.
 [Recording retention and holds](./camera-recording.md) still apply. The
 camera stays in the removed list even after its last recording expires.
-
-## Live camera limit
-
-Each person can watch a limited number of live cameras at once, counted across
-all their tabs and devices. The default limit is 16. An administrator can set
-it from 1 to 256. The same camera at the same quality counts once. Recording
-does not count. A camera over the limit shows a message instead of video, and
-opening its relay through the API returns HTTP 409 (`live_budget_exhausted`).
-
-A camera stops counting when you close it, close its tab, or its stream ends. If
-a browser crashes, its cameras stop counting within a minute.
-
-To change the limit, open **Settings -> System -> Camera Recording -> Recording
-& Storage -> Live view** (`/settings/recording?tab=live`). This requires
-`settings.recording.manage`. Lowering the limit does not stop cameras already
-playing. `GET /api/camera-live-budget` returns your own `limit`, `in_use` and
-`available`.
 
 ## Smart Alerts and Detection Zones
 

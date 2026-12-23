@@ -499,6 +499,23 @@ defmodule ServiceRadarWebNGWeb.Router do
     )
   end
 
+  pipeline :stream_metadata_webhook do
+    plug(:accepts, ["json"])
+    plug(SecurityHeaders)
+    plug(RejectRumSessionSummaryToken)
+    plug(RejectDocsSearchToken)
+  end
+
+  pipeline :rate_limit_stream_metadata_webhook do
+    plug(RateLimit,
+      bucket: :stream_metadata_webhook,
+      limit: 300,
+      window_seconds: 60,
+      subject: :ip,
+      response_mode: :json
+    )
+  end
+
   pipeline :rate_limit_notification_action do
     plug(RateLimit,
       bucket: :notification_action,
@@ -565,6 +582,16 @@ defmodule ServiceRadarWebNGWeb.Router do
     pipe_through([:notification_callback, :rate_limit_notification_callback])
 
     post("/:provider", NotificationCallbackController, :create)
+  end
+
+  # Public webhook ingress for external camera stream-metadata integrations.
+  # RawBodyReader buffers exact request bytes under `/api/cameras/metadata/webhooks/`
+  # and StreamMetadataWebhookBody bounds the envelope to 256 KiB before forwarding
+  # over NATS RPC to the configured stream-metadata service for signature verification.
+  scope "/api/cameras/metadata/webhooks", ServiceRadarWebNGWeb.Api do
+    pipe_through([:stream_metadata_webhook, :rate_limit_stream_metadata_webhook])
+
+    post("/:integration_id", StreamMetadataWebhookController, :create)
   end
 
   scope "/api/v1/automation", ServiceRadarWebNGWeb.Api do
@@ -695,7 +722,6 @@ defmodule ServiceRadarWebNGWeb.Router do
     delete("/devices/:uid/metadata/facts/:key", DeviceController, :delete_metadata)
     put("/devices/:uid/source-facts/:fact_key", DeviceSourceFactController, :update)
     delete("/devices/:uid/source-facts/:fact_key", DeviceSourceFactController, :delete)
-    get("/camera-live-budget", CameraLiveBudgetController, :show)
     post("/camera-relay-sessions", CameraRelaySessionController, :create)
     get("/camera-relay-sessions/:id", CameraRelaySessionController, :show)
     post("/camera-relay-sessions/:id/close", CameraRelaySessionController, :close)
@@ -1558,6 +1584,7 @@ defmodule ServiceRadarWebNGWeb.Router do
       live("/settings/mail", Settings.MailLive, :index)
       live("/settings/data-retention", Settings.DataRetentionLive, :index)
       live("/settings/recording", Settings.RecordingLive, :index)
+      live("/settings/cameras/metadata", Settings.CameraMetadataLive.Index, :index)
 
       # Integration sources configuration
       live("/settings/networks/integrations", Settings.IntegrationsLive.Index, :index)

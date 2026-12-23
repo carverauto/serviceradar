@@ -240,3 +240,40 @@ func TestPlaybackTrackerAndEndpoint(t *testing.T) {
 		t.Fatalf("unexpected /playback/state payload: %+v", decoded)
 	}
 }
+
+func TestConfigFromEnvMQTTWiring(t *testing.T) {
+	t.Setenv("MQTT_BROKER_ADDR", "")
+	t.Setenv("ONVIF_SERIAL_NUMBER", "SYNTH-ONVIF-42")
+
+	cfg, err := ConfigFromEnv()
+	if err != nil {
+		t.Fatalf("ConfigFromEnv (mqtt disabled): %v", err)
+	}
+	if cfg.MQTT.Enabled() {
+		t.Fatal("expected MQTT emitter to remain opt-in disabled when MQTT_BROKER_ADDR is empty")
+	}
+
+	t.Setenv("MQTT_BROKER_ADDR", "broker.example.test:8883")
+	t.Setenv("MQTT_CAMERA_SERIALS", "")
+	t.Setenv("MQTT_USERNAME", "")
+	t.Setenv("MQTT_PASSWORD", "")
+
+	cfg, err = ConfigFromEnv()
+	if err != nil {
+		t.Fatalf("ConfigFromEnv (mqtt enabled): %v", err)
+	}
+	if !cfg.MQTT.Enabled() {
+		t.Fatal("expected MQTT emitter to be enabled when MQTT_BROKER_ADDR is set")
+	}
+	if cfg.MQTT.ClientID != "onvif-replayer" {
+		t.Fatalf("ClientID = %q, want onvif-replayer", cfg.MQTT.ClientID)
+	}
+	if len(cfg.MQTT.CameraSerials) != 1 || cfg.MQTT.CameraSerials[0] != "SYNTH-ONVIF-42" {
+		t.Fatalf("CameraSerials = %v, want [SYNTH-ONVIF-42]", cfg.MQTT.CameraSerials)
+	}
+
+	t.Setenv("MQTT_PASSWORD", "secret-without-user")
+	if _, err := ConfigFromEnv(); err == nil {
+		t.Fatal("expected ConfigFromEnv to reject MQTT_PASSWORD without MQTT_USERNAME")
+	}
+}

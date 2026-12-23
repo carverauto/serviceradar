@@ -23,6 +23,8 @@ defmodule ServiceRadarWebNG.Vantage.Client do
   @semantic_search_subject "vantage.rpc.semantic_search.v1"
   @frame_overlay_subject "vantage.rpc.frame_overlay.v1"
   @visual_frames_subject "vantage.rpc.visual_frames.v1"
+  @stream_metadata_config_subject "vantage.rpc.stream_metadata_config.v1"
+  @stream_metadata_webhook_subject "vantage.rpc.stream_metadata_webhook.v1"
 
   @capabilities_cache_table :serviceradar_web_ng_vantage_capabilities_cache
   @capabilities_cache_key :capabilities
@@ -53,7 +55,15 @@ defmodule ServiceRadarWebNG.Vantage.Client do
     "embedder_timeout" => :embedder_timeout,
     "nats_unavailable" => :nats_unavailable,
     "vantage_unavailable" => :vantage_unavailable,
-    "semantic_search_unavailable" => :semantic_search_unavailable
+    "semantic_search_unavailable" => :semantic_search_unavailable,
+    "unsupported_action" => :unsupported_action,
+    "database_unavailable" => :database_unavailable,
+    "invalid_settings" => :invalid_settings,
+    "invalid_integration" => :invalid_integration,
+    "invalid_mapping" => :invalid_mapping,
+    "signing_secret_required" => :signing_secret_required,
+    "integration_not_found" => :integration_not_found,
+    "not_found" => :not_found
   }
 
   @doc """
@@ -247,6 +257,89 @@ defmodule ServiceRadarWebNG.Vantage.Client do
       with {:ok, json} <- encode_payload(payload),
            {:ok, decoded} <- rpc_request(@visual_frames_subject, json, timeout_ms, opts) do
         parse_visual_frames_response(decoded)
+      end
+    else
+      {:error, :invalid_request}
+    end
+  end
+
+  @doc """
+  Returns `true` when Vantage RPC is enabled and advertises the
+  `stream_metadata_config` management capability.
+  """
+  @spec stream_metadata_config_available?(keyword()) :: boolean()
+  def stream_metadata_config_available?(opts \\ []) when is_list(opts) do
+    if enabled?() do
+      case capabilities(opts) do
+        %{available: true, capabilities: caps} when is_map(caps) ->
+          Map.get(caps, "stream_metadata_config") == true or
+            Map.get(caps, :stream_metadata_config) == true
+
+        _ ->
+          false
+      end
+    else
+      false
+    end
+  end
+
+  @doc """
+  Dispatches a stream-metadata configuration management action over
+  `vantage.rpc.stream_metadata_config.v1`.
+  """
+  @spec stream_metadata_config(map(), keyword()) :: {:ok, map()} | {:error, atom()}
+  def stream_metadata_config(params, opts \\ []) when is_map(params) and is_list(opts) do
+    timeout_ms =
+      Keyword.get(
+        opts,
+        :timeout_ms,
+        Application.get_env(
+          :serviceradar_web_ng,
+          :vantage_rpc_timeout_ms,
+          @default_rpc_timeout_ms
+        )
+      )
+
+    with {:ok, json} <- encode_payload(params),
+         {:ok, decoded} <- rpc_request(@stream_metadata_config_subject, json, timeout_ms, opts) do
+      parse_stream_metadata_config_response(decoded)
+    end
+  end
+
+  @doc """
+  Forwards a raw inbound stream-metadata webhook payload and allowlisted headers
+  to `vantage.rpc.stream_metadata_webhook.v1` for provider authentication and
+  ingestion.
+  """
+  @spec stream_metadata_webhook(map(), keyword()) ::
+          {:ok, %{http_status: pos_integer(), body: map()}} | {:error, atom()}
+  def stream_metadata_webhook(params, opts \\ []) when is_map(params) and is_list(opts) do
+    integration_id = fetch_val(params, :integration_id)
+    raw_body = fetch_val(params, :raw_body)
+    headers = fetch_val(params, :headers) || %{}
+
+    if is_binary(integration_id) and is_binary(raw_body) and is_map(headers) do
+      timeout_ms =
+        Keyword.get(
+          opts,
+          :timeout_ms,
+          Application.get_env(
+            :serviceradar_web_ng,
+            :vantage_rpc_timeout_ms,
+            @default_rpc_timeout_ms
+          )
+        )
+
+      payload = %{
+        "integration_id" => integration_id,
+        "raw_body" => raw_body,
+        "headers" => headers
+      }
+
+      with {:ok, json} <- encode_payload(payload),
+           {:ok, decoded} <-
+             rpc_request(@stream_metadata_webhook_subject, json, timeout_ms, opts) do
+        parse_stream_metadata_webhook_response(decoded)
       end
     else
       {:error, :invalid_request}
@@ -457,6 +550,35 @@ defmodule ServiceRadarWebNG.Vantage.Client do
       dominant_colors: det |> fetch_val(:dominant_colors) |> List.wrap() |> Enum.map(&to_string/1)
     }
   end
+
+  defp parse_stream_metadata_config_response(%{"status" => "ok"} = body) do
+    {:ok, Map.drop(body, ["status", "ok"])}
+  end
+
+  defp parse_stream_metadata_config_response(%{"status" => "error"} = body) do
+    reason = Map.get(body, "error") || Map.get(body, "reason")
+    {:error, map_error_reason(reason)}
+  end
+
+  defp parse_stream_metadata_config_response(_), do: {:error, :vantage_unavailable}
+
+  defp parse_stream_metadata_webhook_response(%{"http_status" => status} = reply)
+       when is_integer(status) and status in 200..599 do
+    body =
+      case Map.get(reply, "body") do
+        map when is_map(map) -> map
+        _ -> %{}
+      end
+
+    {:ok, %{http_status: status, body: body}}
+  end
+
+  defp parse_stream_metadata_webhook_response(%{"status" => "error"} = body) do
+    reason = Map.get(body, "error") || Map.get(body, "reason")
+    {:error, map_error_reason(reason)}
+  end
+
+  defp parse_stream_metadata_webhook_response(_), do: {:error, :vantage_unavailable}
 
   defp map_error_reason(reason) when is_binary(reason) do
     normalized = reason |> String.trim() |> String.downcase()

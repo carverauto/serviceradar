@@ -1641,7 +1641,7 @@ func runMultiCameraSweep(
 
 			cam.details.Enrichment = buildEnrichment(cam.details)
 			cam.details.CameraDescriptors = buildCameraDescriptors(cam.details)
-			attachMQTTDescriptorMetadata(cam.details.CameraDescriptors, cam.eventMode, cam.mqttStatus)
+			attachMQTTDescriptorMetadata(cam.details.CameraDescriptors, cam.eventMode, cam.cfg.CollectEvents, cam.mqttStatus)
 
 			healthMetrics := buildHealthMetrics(cam.details, len(cam.events))
 			addMQTTHealthMetrics(healthMetrics, cam.eventMode, cam.mqttStatus)

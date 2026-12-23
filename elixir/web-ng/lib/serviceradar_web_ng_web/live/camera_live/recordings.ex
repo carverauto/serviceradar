@@ -100,6 +100,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         timeline_coverage: nil,
         recording_evidence: nil,
         recording_evidence_token: nil,
+        stream_metadata_settings_available?:
+          if(connected?(socket), do: VantageClient.stream_metadata_config_available?(), else: false),
         evidence_export_available?: false,
         evidence_export_capabilities_token: nil,
         evidence_export_in_progress_hold_id: nil,
@@ -332,6 +334,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         loading={@loading}
         timezone={@current_scope.user.timezone || "Etc/UTC"}
         can_view_recording_settings={can_view_recording_settings?(@current_scope)}
+        stream_metadata_settings_available?={@stream_metadata_settings_available?}
         can_manage_holds={RBAC.can?(@current_scope, "devices.cameras.recordings.hold")}
         can_view_live={@can_view_live?}
         can_edit_detection_zones={can_edit_detection_zones?(@current_scope)}
