@@ -123,6 +123,23 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.PagerTest do
     assert [{"in:cameras tags.Building:North Sort:tags.Building:asc sort:id:asc", %{limit: 9}}] = queries()
   end
 
+  test "adds the id tie-breaker only when the panel's sort does not already order by id" do
+    for {query, sent} <- [
+          {"in:cameras sort:id:desc", "in:cameras sort:id:desc"},
+          {"in:cameras sort:vendor:asc,id:desc", "in:cameras sort:vendor:asc,id:desc"},
+          {"in:cameras order:ID", "in:cameras order:ID"},
+          {"in:cameras sort:device_id:desc", "in:cameras sort:device_id:desc sort:id:asc"},
+          {"in:cameras sort:vendor", "in:cameras sort:vendor sort:id:asc"}
+        ] do
+      install(cameras(1))
+      settings = CameraGrid.settings(%{"page_size" => 9})
+
+      {:ok, _pager, _page} = Pager.load(Pager.new(query, settings), 0, :viewer)
+
+      assert [{^sent, %{limit: 9}}] = queries()
+    end
+  end
+
   defp pager(config), do: Pager.new("in:cameras", CameraGrid.settings(config))
 
   # Every page until the grid is back at its first one, as a tour reads them.

@@ -113,9 +113,13 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Pager do
   # SRQL's default camera order ends with the id. A sort in the query does not,
   # and cameras that compare equal could then repeat on, or miss, the next page.
   defp sort_tie_breaker(tokens) do
-    if Enum.any?(tokens, fn {key, _value} -> String.downcase(key) in ["sort", "order"] end),
-      do: ["sort:id:asc"],
-      else: []
+    fields =
+      for {key, value} <- tokens,
+          String.downcase(key) in ["sort", "order"],
+          clause <- String.split(value, ","),
+          do: clause |> String.split(":", parts: 2) |> hd() |> String.trim() |> String.downcase()
+
+    if fields == [] or "id" in fields, do: [], else: ["sort:id:asc"]
   end
 
   defp run(query, opts, scope) do
