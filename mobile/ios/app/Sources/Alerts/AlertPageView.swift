@@ -33,12 +33,18 @@ struct AlertPageView: View {
 
     var body: some View {
         let title = alert?.title ?? (screen.title.isEmpty ? "Alert" : screen.title)
-        content(title)
+        trial(title)
             .background(Palette.canvas)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let alert, !textSize.isAccessibilitySize { answers(to: alert) }
+            .unless("noInset") {
+                $0.safeAreaInset(edge: .bottom, spacing: 0) {
+                    if Trial.on("emptyInset") {
+                        Color.gray.frame(height: 74)
+                    } else if let alert, !textSize.isAccessibilitySize {
+                        answers(to: alert)
+                    }
+                }
             }
-            .fullWidth()
+            .unless("noFull") { $0.fullWidth() }
             .whileVisible { await screen.keepFresh() }
             .whileVisible { await screen.keepFactsFresh(place.access) }
             .onChange(of: result) {
@@ -48,7 +54,11 @@ struct AlertPageView: View {
             }
             .navigationTitle(isFieldGone ? title : "")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(ground == .critical && !isFieldGone && !isTablet ? .dark : nil, for: .navigationBar)
+            .unless("noScheme") {
+                $0.toolbarColorScheme(
+                    ground == .critical && !isFieldGone && !isTablet ? .dark : nil, for: .navigationBar)
+            }
+            .only("inPage") { $0.toolbar(isTablet ? .automatic : .hidden, for: .tabBar) }
     }
 
     /// How the last answer ended.
@@ -69,6 +79,19 @@ struct AlertPageView: View {
         }
     }
 
+    @ViewBuilder private func trial(_ title: String) -> some View {
+        if Trial.on("plain") {
+            VStack { Text("History of this alert") }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if Trial.on("plainScroll") {
+            ScrollView {
+                Text("History of this alert")
+                ForEach(0..<60, id: \.self) { Text("Line \($0)").frame(maxWidth: .infinity) }
+            }
+        } else {
+            content(title)
+        }
+    }
+
     @ViewBuilder private func content(_ title: String) -> some View {
         if screen.alert.state == .failed(.notFound) {
             MessageView(title: title, message: APIError.notFound.message(for: place.name)) {}
@@ -83,10 +106,13 @@ struct AlertPageView: View {
                     .environment(\.isFieldBehindBar, !isTablet)
                 }
             }
-            .onScrollGeometryChange(for: Bool.self) { space in
-                space.contentOffset.y + space.contentInsets.top > max(0, fieldHeight - 22)
-            } action: {
-                isFieldGone = $1
+            .unless("noField") {
+                $0.onScrollGeometryChange(for: Bool.self) { space in
+                    space.contentOffset.y + space.contentInsets.top > max(0, fieldHeight - 22)
+                } action: {
+                    Trial.log("field gone \($1)")
+                    isFieldGone = $1
+                }
             }
             .refreshable {
                 await screen.alert.refresh()
@@ -112,7 +138,7 @@ struct AlertPageView: View {
             fieldHeight = $0
         }
         // The largest text leaves no room for them below the page.
-        if textSize.isAccessibilitySize { answers(to: alert) }
+        if textSize.isAccessibilitySize || Trial.on("inline") { answers(to: alert) }
         AlertEvidence(screen: screen, alert: alert, page: page, context: context, place: place)
     }
 }

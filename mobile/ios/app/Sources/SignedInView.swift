@@ -31,18 +31,21 @@ struct SignedInView: View {
                     Label(tab.title, systemImage: tab.symbol)
                         .environment(\.symbolVariants, tab == selection ? .fill : .none)
                 }
-                .badge(tab == .alerts ? badge : nil)
+                .badge(tab == .alerts && !Trial.on("noBadge") ? badge : nil)
             }
         }
         .environment(\.isTablet, isTablet)
-        .redBar(screens, on: selection)
-        .whileVisible { await screens.board.keepFresh(.badge) }
+        .onAppear { TrialWatch.shared.begin() }
+        .unless("noRed") { $0.redBar(screens, on: selection) }
+        .unless("noWrap") { $0.whileVisible { await screens.board.keepFresh(.badge) } }
         .onChange(of: tabs) {
             // The user may have lost the permission for the open tab.
             if !tabs.contains(selection) { selection = .home }
         }
-        .sensoryFeedback(.success, trigger: screens.acknowledgements)
-        .answers(screens, installation: installation.name)
+        .unless("noWrap") {
+            $0.sensoryFeedback(.success, trigger: screens.acknowledgements)
+                .answers(screens, installation: installation.name)
+        }
     }
 
     private func stack(of tab: AppTab) -> some View {
@@ -53,6 +56,7 @@ struct SignedInView: View {
         // On a phone the answers to an alert have the place of the tab bar. Not set by the page: iOS 26 can leave the
         // bar there when the red bar goes at the same time.
         let isBarHidden = if !isTablet, case .alert? = screens.path(of: tab).last { true } else { false }
+        Trial.log("stack \(tab) hides=\(isBarHidden)")
         return NavigationStack(path: path) {
             root(of: tab, camera)
                 .navigationDestination(for: Screen.self) { screen in
@@ -61,8 +65,9 @@ struct SignedInView: View {
                         openInstallations: openInstallations, select: { selection = $0 })
                 }
         }
-        .toolbar(isBarHidden ? .hidden : .automatic, for: .tabBar)
-        .stateStrips(screens, on: tab)
+        .unless("noStack") { $0.toolbar(isBarHidden ? .hidden : .automatic, for: .tabBar) }
+        .only("kit") { $0.background { TrialHider(isHidden: isBarHidden) } }
+        .unless("noStrips") { $0.stateStrips(screens, on: tab) }
     }
 
     /// The camera that the user opened from the list, where there is room for both.
@@ -88,7 +93,7 @@ struct SignedInView: View {
                     // The title is only for the button that comes back here.
                     .toolbar(removing: .title)
                     .onPreferenceChange(HomeTone.Key.self) { homeTone = $0 }
-                    .toolbarColorScheme(homeTone == .canvas ? nil : .dark, for: .navigationBar)
+                    .unless("noScheme") { $0.toolbarColorScheme(homeTone == .canvas ? nil : .dark, for: .navigationBar) }
             } else {
                 view
             }
