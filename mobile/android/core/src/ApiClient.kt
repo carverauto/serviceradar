@@ -111,7 +111,7 @@ private fun HttpResponse.throwIfUnavailable() {
 }
 
 private fun formEncode(fields: Map<String, String>): String =
-    fields.entries.joinToString("&") { (name, value) -> "$name=${formEncode(value)}" }
+    fields.entries.joinToString("&") { (name, value) -> "${formEncode(name)}=${formEncode(value)}" }
 
 /** Form encoding. The overload that takes a Charset needs Android API 33. */
 internal fun formEncode(text: String): String = URLEncoder.encode(text, "UTF-8")

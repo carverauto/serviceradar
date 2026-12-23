@@ -146,7 +146,7 @@ public final class AppLock {
         let now = now()
         let isStillOpen = openUntil.map { $0.boot == now.boot && now.millis < $0.millis } ?? false
         hasAsked = false
-        problem = nil
+        if problem == .noPasscode { problem = nil }
         if isStillOpen { open() } else { state = .locked }
     }
 

@@ -199,6 +199,21 @@ class AppLockTest {
         }
     }
 
+    @Test
+    fun aSettingThatCannotBeSavedIsStillShownWhenTheQuestionCoveredTheApp() = runTest {
+        val phone = phone(LockDelay.ONE_MINUTE)
+        phone.storage.isReadOnly = true
+        phone.whileAsked = phone.app::leftScreen
+        phone.app.lock.change(LockDelay.FIFTEEN_MINUTES)
+        phone.settle()
+        phone.time = phone.time.copy(millis = phone.time.millis + 1_000)
+        phone.app.lock.returned()
+        phone.settle()
+        assertEquals(AppLock.State.OPEN, phone.app.lock.state.value)
+        assertEquals(LockDelay.ONE_MINUTE, phone.app.lock.delay.value)
+        assertEquals(LockProblem.NOT_SAVED, phone.app.lock.problem.value)
+    }
+
     /** The setting is in the list of installations, which a phone without any does not have. */
     @Test
     fun removingTheLastInstallationSwitchesTheLockOff() = runTest {

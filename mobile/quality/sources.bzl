@@ -24,7 +24,8 @@ def _mobile_sources_impl(repository_ctx):
             break
         for entry in pending.pop().readdir(watch = "no"):
             if entry.is_dir:
-                pending.append(entry)
+                if not entry.basename.startswith(("bazel-", ".")):
+                    pending.append(entry)
             elif entry.basename.endswith(_SUFFIXES) or entry.basename in _FORMAT_SETTINGS:
                 repository_ctx.symlink(entry, str(entry)[prefix:])
     if pending:

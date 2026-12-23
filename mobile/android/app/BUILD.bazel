@@ -1,4 +1,5 @@
 load("@rules_android//android:rules.bzl", "android_application", "android_binary")
+load("@rules_java//java:java_binary.bzl", "java_binary")
 load("@rules_java//java:java_test.bzl", "java_test")
 load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
 load("@rules_kotlin//kotlin:core.bzl", "kt_compiler_plugin")
@@ -120,10 +121,25 @@ py_test(
     deps = ["//stubserver:installation"],
 )
 
+java_binary(
+    name = "bundletool",
+    main_class = "com.android.tools.build.bundletool.BundleToolMain",
+    runtime_deps = ["@bundletool//jar"],
+)
+
+# The merged manifest of the bundle as XML, as Play reads it.
+genrule(
+    name = "bundle_manifest",
+    srcs = [":ServiceRadar_unsigned.aab"],
+    outs = ["bundle_manifest.xml"],
+    cmd = "$(execpath :bundletool) dump manifest --bundle=$(execpath :ServiceRadar_unsigned.aab) > $@",
+    tools = [":bundletool"],
+)
+
 py_test(
     name = "bundle_content_test",
     size = "small",
     srcs = ["tests/bundle_content_test.py"],
-    data = [":ServiceRadar_unsigned.aab"],
-    env = {"BUNDLE": "$(rootpath :ServiceRadar_unsigned.aab)"},
+    data = [":bundle_manifest"],
+    env = {"MANIFEST": "$(rootpath :bundle_manifest)"},
 )

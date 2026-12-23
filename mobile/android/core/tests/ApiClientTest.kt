@@ -44,6 +44,13 @@ class ApiClientTest {
     }
 
     @Test
+    fun aQueryNameKeepsItsText() = runTest {
+        client { reply(200) }.get(Bootstrap.PATH, "access-1", mapOf("filter[site] & name" to "1"))
+        val url = "https://host01.example.com/api/mobile/v1/bootstrap?filter%5Bsite%5D+%26+name=1"
+        assertEquals(url, sent.single().url)
+    }
+
+    @Test
     fun postsJsonWithTheToken() = runTest {
         val body = buildJsonObject { put("query", "in:logs \"é\"") }
         client { reply(200) }.postJson(Bootstrap.PATH, "access-1", body)

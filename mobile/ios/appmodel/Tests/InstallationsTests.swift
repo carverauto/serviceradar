@@ -118,6 +118,25 @@ import Testing
         #expect(!device.network.hasOpenGrant(at: otherHost))
     }
 
+    @Test func signingOutLeavesNothingButTheAddress() async throws {
+        let other = try await device.signIn(to: otherHost)
+        let installation = try await device.signIn(to: host)
+        app.signOut()
+        // The user does not wait for it.
+        app.open(other)
+        try await device.settle()
+        try device.shown(otherHost)
+        try await device.wait { !device.network.hasOpenGrant(at: host) }
+        #expect(device.storage.content.tokens[installation.id] == nil)
+        #expect(device.storage.content.data == [other.id])
+        #expect(app.list.installations.map(\.id) == [other.id, installation.id])
+
+        app.signOut()
+        try await device.settle()
+        #expect(app.state.installation?.id == other.id)
+        guard case .signIn(_, nil) = app.state else { return #expect(Bool(false), "\(app.state)") }
+    }
+
     @Test func leavingTheConnectScreenDuringARemovalWaitsForIt() async throws {
         let installation = try await device.signIn(to: host)
         device.network.isHolding = true

@@ -131,7 +131,7 @@ class AppLock(
         val (now, end) = now() to openUntil
         val isOpen = end != null && now.boot == end.boot && now.millis < end.millis
         hasAsked = false
-        failure.value = null
+        if (failure.value == LockProblem.NO_PASSCODE) failure.value = null
         if (isOpen) open() else current.value = State.LOCKED
     }
 

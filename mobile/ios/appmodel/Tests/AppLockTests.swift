@@ -167,6 +167,18 @@ import Testing
         #expect(lock.problem == .notSaved)
     }
 
+    @Test func aSettingThatCannotBeSavedIsStillShownWhenTheQuestionCoveredTheApp() async throws {
+        try await change(to: .oneMinute)
+        device.storage.change { $0.isLockUnavailable = true }
+        user.whileAsked = { [device] in device.app.leftScreen() }
+        try await change(to: .fifteenMinutes)
+        user.time.millis += 1_000
+        lock.returned()
+        #expect(lock.isOpen)
+        #expect(lock.delay == .oneMinute)
+        #expect(lock.problem == .notSaved)
+    }
+
     /// The setting is in the list of installations, which a device without any does not have.
     @Test func removingTheLastInstallationSwitchesTheLockOff() async throws {
         let first = try await device.signIn(to: "host01.example.com")
