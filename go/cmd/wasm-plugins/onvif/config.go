@@ -17,10 +17,11 @@ type onvifError string
 func (e onvifError) Error() string { return string(e) }
 
 const (
-	errMissingHost    onvifError = "onvif-camera: missing target host"
-	errRTSPStreamIdle onvifError = "rtsp stream idle"
-	errSourceNotFound onvifError = "onvif camera or profile not found"
-	errUnauthorized   onvifError = "onvif authentication failed"
+	errDeviceInfoUnread onvifError = "camera identity not read"
+	errMissingHost      onvifError = "onvif-camera: missing target host"
+	errRTSPStreamIdle   onvifError = "rtsp stream idle"
+	errSourceNotFound   onvifError = "onvif camera or profile not found"
+	errUnauthorized     onvifError = "onvif authentication failed"
 )
 
 type Config struct {
