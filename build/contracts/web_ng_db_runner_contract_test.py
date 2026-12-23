@@ -58,6 +58,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/app_domain/plugins/package_policy_test.exs",
     "test/app_domain/plugins/packages_test.exs",
     "test/app_domain/rbac_test.exs",
+    "test/app_domain/srql_alert_order_db_test.exs",
     "test/app_domain/srql_param_types_test.exs",
     "test/app_domain/srql_plan_cache_mode_test.exs",
     "test/app_domain/tenant_usage_test.exs",

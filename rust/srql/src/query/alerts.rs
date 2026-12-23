@@ -14,9 +14,12 @@ use crate::{
     time::TimeRange,
 };
 use diesel::PgTextExpressionMethods;
+use diesel::dsl::sql;
+use diesel::expression::SqlLiteral;
 use diesel::pg::Pg;
 use diesel::prelude::*;
 use diesel::query_builder::{AsQuery, BoxedSelectStatement, FromClause};
+use diesel::sql_types::Integer;
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use uuid::Uuid;
 
@@ -266,55 +269,38 @@ fn collect_filter_params(params: &mut Vec<BindParam>, filter: &Filter) -> Result
     }
 }
 
+/// Severity as a number, so that `desc` means worst first.
+fn severity_rank() -> SqlLiteral<Integer> {
+    sql::<Integer>(
+        r#"CASE "alerts"."severity" WHEN 'emergency' THEN 4 WHEN 'critical' THEN 3 WHEN 'warning' THEN 2 WHEN 'info' THEN 1 ELSE 0 END"#,
+    )
+}
+
 fn apply_ordering<'a>(mut query: AlertsQuery<'a>, order: &[OrderClause]) -> AlertsQuery<'a> {
-    let mut applied = false;
     for clause in order {
-        query = if !applied {
-            applied = true;
-            match clause.field.as_str() {
-                "triggered_at" | "timestamp" => match clause.direction {
-                    OrderDirection::Asc => query.order(col_triggered_at.asc()),
-                    OrderDirection::Desc => query.order(col_triggered_at.desc()),
-                },
-                "severity" => match clause.direction {
-                    OrderDirection::Asc => query.order(col_severity.asc()),
-                    OrderDirection::Desc => query.order(col_severity.desc()),
-                },
-                "status" => match clause.direction {
-                    OrderDirection::Asc => query.order(col_status.asc()),
-                    OrderDirection::Desc => query.order(col_status.desc()),
-                },
-                "title" => match clause.direction {
-                    OrderDirection::Asc => query.order(col_title.asc()),
-                    OrderDirection::Desc => query.order(col_title.desc()),
-                },
-                _ => query,
-            }
-        } else {
-            match clause.field.as_str() {
-                "triggered_at" | "timestamp" => match clause.direction {
-                    OrderDirection::Asc => query.then_order_by(col_triggered_at.asc()),
-                    OrderDirection::Desc => query.then_order_by(col_triggered_at.desc()),
-                },
-                "severity" => match clause.direction {
-                    OrderDirection::Asc => query.then_order_by(col_severity.asc()),
-                    OrderDirection::Desc => query.then_order_by(col_severity.desc()),
-                },
-                "status" => match clause.direction {
-                    OrderDirection::Asc => query.then_order_by(col_status.asc()),
-                    OrderDirection::Desc => query.then_order_by(col_status.desc()),
-                },
-                "title" => match clause.direction {
-                    OrderDirection::Asc => query.then_order_by(col_title.asc()),
-                    OrderDirection::Desc => query.then_order_by(col_title.desc()),
-                },
-                _ => query,
-            }
+        query = match clause.field.as_str() {
+            "triggered_at" | "timestamp" => match clause.direction {
+                OrderDirection::Asc => query.then_order_by(col_triggered_at.asc()),
+                OrderDirection::Desc => query.then_order_by(col_triggered_at.desc()),
+            },
+            "severity" => match clause.direction {
+                OrderDirection::Asc => query.then_order_by(severity_rank().asc()),
+                OrderDirection::Desc => query.then_order_by(severity_rank().desc()),
+            },
+            "status" => match clause.direction {
+                OrderDirection::Asc => query.then_order_by(col_status.asc()),
+                OrderDirection::Desc => query.then_order_by(col_status.desc()),
+            },
+            "title" => match clause.direction {
+                OrderDirection::Asc => query.then_order_by(col_title.asc()),
+                OrderDirection::Desc => query.then_order_by(col_title.desc()),
+            },
+            _ => query,
         };
     }
 
     // Default ordering: newest alerts first
-    if !applied {
+    if order.is_empty() {
         query = query.order(col_triggered_at.desc());
     }
 

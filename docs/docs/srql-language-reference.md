@@ -1283,6 +1283,12 @@ in:horizon_isp_accountability asn:64512 target_id:tgt-1 first_blame_tier:isp_tra
 | `escalation_reason` | Escalation reason |
 
 Sort alerts by `triggered_at` (alias `timestamp`), `severity`, `status`, or `title`.
+
+`sort:severity` follows how severe an alert is, not the text. `desc` puts the worst
+first: `emergency`, `critical`, `warning`, `info`, then any other value. That is also
+the order when no direction is written. `asc` is the reverse, so `info` comes before
+`emergency`.
+
 To break ties by descending alert ID, use exactly `sort:triggered_at:desc,id:desc`
 or `sort:timestamp:desc,id:desc`. Other sort combinations ignore `id`.
 
