@@ -709,7 +709,9 @@ For the TURN server itself, the chart can deploy one
 (`webrtc.turnServer`); see [WebRTC TURN Relay](./webrtc-turn-relay.md). Remote
 desktop still mints from its own `remoteAccess.desktop.rdp.webRTC.turn` Secret,
 so to point RDP at the chart TURN server, reference the same Secret there as in
-`webrtc.iceCredentials.staticSecret`.
+`webrtc.iceCredentials.staticSecret` (with `webrtc.turnServer.singleHop` left at
+its default `false`; see
+[Single hop](./webrtc-turn-relay.md#single-hop)).
 
 STUN-only example for a deployment whose public server-reflexive candidates
 are reachable:

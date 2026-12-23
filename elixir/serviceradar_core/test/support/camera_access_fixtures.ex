@@ -32,7 +32,7 @@ defmodule ServiceRadar.Test.CameraAccessFixtures do
     |> Ash.create!()
   end
 
-  # A camera on its own device, in `groups`.
+  # A camera on its own device, in `groups`, stored as inventory stores one.
   def camera!(groups, attrs \\ %{}, device_attrs \\ %{}) do
     n = unique()
 
@@ -61,7 +61,7 @@ defmodule ServiceRadar.Test.CameraAccessFixtures do
         assigned_gateway_id: "gateway-example"
       }
       |> Map.merge(attrs)
-      |> Source.create_source!(actor: system())
+      |> Source.upsert_source!(actor: system())
 
     profile =
       StreamProfile.create_profile!(%{camera_source_id: source.id, profile_name: "main"},

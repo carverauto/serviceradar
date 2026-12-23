@@ -1,0 +1,310 @@
+suite: single-hop TURN relay
+templates:
+  - templates/core.yaml
+  - templates/web.yaml
+  - templates/webrtc-turn-server.yaml
+  - templates/webrtc-turn-single-hop-policies.yaml
+release:
+  namespace: serviceradar-test
+set:
+  webrtc.iceCredentials.backend: static_secret
+  webrtc.iceCredentials.staticSecret.existingSecretName: turn-shared-secret
+  webrtc.turnServer.enabled: true
+  webrtc.turnServer.externalHostname: turn.example.com
+  webrtc.turnServer.exposure: service
+  webrtc.turnServer.singleHop: true
+  webrtc.turnServer.mediaPeerCIDRs: ["192.0.2.0/24"]
+tests:
+  - it: leaves core-elx unbounded and renders no single-hop policy while the switch is off
+    set:
+      webrtc.turnServer.singleHop: false
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_MEDIA_PORT_RANGE
+          any: true
+        template: templates/core.yaml
+        documentSelector: &deployment
+          path: kind
+          value: Deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_ICE_BACKEND
+            value: static_secret
+        template: templates/core.yaml
+        documentSelector: *deployment
+      - hasDocuments:
+          count: 0
+        template: templates/webrtc-turn-single-hop-policies.yaml
+
+  - it: gives core-elx its media ports and no TURN credentials, and keeps the browser's
+    set:
+      webrtc.media.portRange.min: 30000
+      webrtc.media.portRange.max: 30099
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_MEDIA_PORT_RANGE
+            value: "30000-30099"
+        template: templates/core.yaml
+        documentSelector: *deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_MEDIA_CIDRS
+            value: "192.0.2.0/24"
+        template: templates/core.yaml
+        documentSelector: *deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_ICE_BACKEND
+            value: none
+        template: templates/core.yaml
+        documentSelector: *deployment
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: webrtc-turn-shared-secret
+          any: true
+        template: templates/core.yaml
+        documentSelector: *deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_ICE_BACKEND
+            value: static_secret
+        template: templates/web.yaml
+        documentSelector: *deployment
+
+  - it: keeps core-elx allocating on an external relay only
+    set:
+      webrtc.iceCredentials.peerTurnUrls: ["turn:external.example.com:3478"]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_TURN_URLS_JSON
+            value: '["turn:external.example.com:3478"]'
+        template: templates/core.yaml
+        documentSelector: *deployment
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: webrtc-turn-shared-secret
+          any: true
+        template: templates/core.yaml
+        documentSelector: *deployment
+
+  - it: relays to the media networks and nothing else
+    template: templates/webrtc-turn-server.yaml
+    documentSelector:
+      path: kind
+      value: ConfigMap
+    asserts:
+      - matchRegex:
+          path: data["eturnal.yml.tmpl"]
+          pattern: 'blacklist_peers:\n\s+- "0.0.0.0/0"\n\s+- "::/0"\n\s+whitelist_peers:\n\s+- "192.0.2.0/24"\n\s+max_permissions'
+
+  - it: limits TURN egress to the media ports even without the chart-wide policy
+    template: templates/webrtc-turn-single-hop-policies.yaml
+    set:
+      networkPolicy.enabled: false
+    asserts:
+      # A lone ingress policy on core-elx would close its other ports.
+      - hasDocuments:
+          count: 1
+      - equal:
+          path: spec
+          value:
+            podSelector:
+              matchLabels:
+                app: serviceradar-turn
+            policyTypes: [Egress]
+            egress:
+              - to:
+                  - podSelector:
+                      matchLabels:
+                        serviceradar.io/webrtc-media: "true"
+                ports:
+                  - protocol: UDP
+                    port: 20000
+                    endPort: 20499
+  - it: labels core-elx as the pod that policy admits
+    template: templates/core.yaml
+    documentSelector: *deployment
+    asserts:
+      - equal:
+          path: spec.template.metadata.labels["serviceradar.io/webrtc-media"]
+          value: "true"
+
+  - it: opens the media ports of core-elx to the TURN server under the chart-wide policy
+    template: templates/webrtc-turn-single-hop-policies.yaml
+    set:
+      networkPolicy.enabled: true
+    documentSelector:
+      path: metadata.name
+      value: serviceradar-turn-media-ingress
+    asserts:
+      - equal:
+          path: spec
+          value:
+            podSelector:
+              matchLabels:
+                serviceradar.io/webrtc-media: "true"
+            policyTypes: [Ingress]
+            ingress:
+              - from:
+                  - podSelector:
+                      matchLabels:
+                        app: serviceradar-turn
+                ports:
+                  - protocol: UDP
+                    port: 20000
+                    endPort: 20499
+
+  - it: denies the rest in the Calico variant too
+    template: templates/webrtc-turn-single-hop-policies.yaml
+    set:
+      networkPolicy.enabled: true
+      networkPolicy.calicoLogDenied.enabled: true
+    documentSelector:
+      path: metadata.name
+      value: serviceradar-turn-media-egress-calico
+    asserts:
+      - equal:
+          path: spec.egress
+          value:
+            - action: Allow
+              protocol: UDP
+              destination:
+                selector: "serviceradar.io/webrtc-media == 'true'"
+                ports: ["20000:20499"]
+            - action: Log
+            - action: Deny
+
+  - it: closes the TURN client port to core-elx, which no longer allocates
+    template: templates/webrtc-turn-server.yaml
+    set:
+      networkPolicy.enabled: true
+    documentSelector:
+      path: metadata.name
+      value: serviceradar-turn-core-egress
+    asserts:
+      - equal:
+          path: spec.egress[0].ports
+          value:
+            - protocol: UDP
+              port: 49160
+              endPort: 50159
+
+  - it: fails rendering without the media networks
+    set:
+      webrtc.turnServer.mediaPeerCIDRs: []
+    template: templates/webrtc-turn-single-hop-policies.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "singleHop needs webrtc.turnServer.mediaPeerCIDRs"
+
+  - it: fails rendering a catch-all media network
+    set:
+      webrtc.turnServer.mediaPeerCIDRs: ["0.0.0.0/0"]
+    template: templates/webrtc-turn-single-hop-policies.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "mediaPeerCIDRs entries must be CIDRs and not a catch-all"
+
+  - it: fails rendering an invalid media port range
+    set:
+      webrtc.media.portRange.min: 20500
+    template: templates/webrtc-turn-single-hop-policies.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "webrtc.media.portRange must satisfy"
+
+  - it: fails rendering the malformed media network 999.0.0.1/24
+    set:
+      webrtc.turnServer.mediaPeerCIDRs: ["999.0.0.1/24"]
+    template: templates/webrtc-turn-single-hop-policies.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "mediaPeerCIDRs entries must be CIDRs and not a catch-all"
+
+  - it: fails rendering the malformed media network 010.0.0.0/8
+    set:
+      webrtc.turnServer.mediaPeerCIDRs: ["010.0.0.0/8"]
+    template: templates/webrtc-turn-single-hop-policies.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "mediaPeerCIDRs entries must be CIDRs and not a catch-all"
+
+  - it: fails rendering the malformed media network 2001:db8:::1/64
+    set:
+      webrtc.turnServer.mediaPeerCIDRs: ["2001:db8:::1/64"]
+    template: templates/webrtc-turn-single-hop-policies.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "mediaPeerCIDRs entries must be CIDRs and not a catch-all"
+
+  - it: fails rendering the malformed media network :/64
+    set:
+      webrtc.turnServer.mediaPeerCIDRs: [":/64"]
+    template: templates/webrtc-turn-single-hop-policies.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "mediaPeerCIDRs entries must be CIDRs and not a catch-all"
+
+  - it: fails rendering an explicit media port min of 0
+    set:
+      webrtc.media.portRange.min: 0
+    template: templates/webrtc-turn-single-hop-policies.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "webrtc.media.portRange must satisfy"
+
+  - it: fails rendering an explicit media port max of 0
+    set:
+      webrtc.media.portRange.max: 0
+    template: templates/webrtc-turn-single-hop-policies.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "webrtc.media.portRange must satisfy"
+
+  - it: renders the well-formed media network 198.51.100.0/24
+    set:
+      webrtc.turnServer.mediaPeerCIDRs: ["198.51.100.0/24"]
+    template: templates/core.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_MEDIA_CIDRS
+            value: "198.51.100.0/24"
+
+  - it: renders the well-formed media network 2001:db8:100::/56
+    set:
+      webrtc.turnServer.mediaPeerCIDRs: ["2001:db8:100::/56"]
+    template: templates/core.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_MEDIA_CIDRS
+            value: "2001:db8:100::/56"
+
+  - it: fails rendering a deny list that single hop would ignore
+    set:
+      webrtc.turnServer.deniedPeerCIDRs: ["198.51.100.0/24"]
+    template: templates/webrtc-turn-single-hop-policies.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "deniedPeerCIDRs does not apply with webrtc.turnServer.singleHop"

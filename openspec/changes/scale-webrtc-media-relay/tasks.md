@@ -10,18 +10,18 @@ can still cross the relay twice; slice 2 removes that mode, so slice 3 follows i
 - [x] 0.3 Sender pacing (#7660); it is required for media through the shared gateway
 
 ## 1. Single hop
-- [ ] 1.1 Pass `ice_port_range` and `ice_ip_filter` from configuration through
+- [x] 1.1 Pass `ice_port_range` and `ice_ip_filter` from configuration through
       `WebRTCViewerBin` to the Membrane WebRTC sink
-- [ ] 1.2 Refuse a viewer with a capacity error when the range is full; count refusals
-- [ ] 1.3 Opt-in value `webrtc.turnServer.singleHop`, default false. With it off nothing
+- [x] 1.2 Refuse a viewer with a capacity error when the range is full; count refusals
+- [x] 1.3 Opt-in value `webrtc.turnServer.singleHop`, default false. With it off nothing
       changes, including peer credentials and rendering. With it on, stop minting peer
       credentials for the chart-managed server; keep them for external relays
-- [ ] 1.4 Chart, only with `singleHop` on: media port range on core-elx, `mediaPeerCIDRs`
+- [x] 1.4 Chart, only with `singleHop` on: media port range on core-elx, `mediaPeerCIDRs`
       for the TURN server, always-rendered TURN NetworkPolicy (and the Calico variant),
       egress check at TURN start; render failures for missing values
-- [ ] 1.5 Only with `singleHop` on: remove the TURN pods from every chart-wide egress
+- [x] 1.5 Only with `singleHop` on: remove the TURN pods from every chart-wide egress
       allow policy
-- [ ] 1.6 Tests: helm unittest for the policies and failures with `singleHop` on and for
+- [x] 1.6 Tests: helm unittest for the policies and failures with `singleHop` on and for
       unchanged rendering with it off; an integration test in which a relay-only client
       connects and core-elx holds no allocation
 - [ ] 1.7 Prove on a dev cluster that a credentialed client cannot reach a pod or a
@@ -46,6 +46,9 @@ can still cross the relay twice; slice 2 removes that mode, so slice 3 follows i
       relay destination; remove the old image and its init-time configuration, the
       double hop, the `singleHop` value and peer credentials for the chart-managed server
 - [ ] 2.9 Browser matrix: UDP, TCP and TLS relay in the supported browsers
+- [ ] 2.10 Remote desktop peers in core-elx bind inside the media port range and pair with
+      the browser's relay address, like camera peers. Without this, remote desktop loses
+      the chart-managed relay when 2.8 removes the double hop. Must land before 2.8
 
 ## 3. Replicas
 - [ ] 3.1 `replicas: 3`, topology spread, PodDisruptionBudget, RollingUpdate with

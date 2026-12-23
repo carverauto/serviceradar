@@ -166,11 +166,34 @@ The dashboard builder can offer visualizations based on query output shape:
 - **Gauge / availability** for ratio outputs such as available versus total.
 - **Bar and line charts** for grouped or bucketed numeric data.
 - **Pivot tables** for grouped summaries where users need to compare dimensions.
+- **Camera grids** for `in:cameras` queries.
 
 Panel forms should present field selectors and display options rather than raw
 JSON. If a visualization requires a field such as a numerator, denominator,
 label, timestamp, or metric value, the builder should offer compatible fields
 from the source query output.
+
+### Camera grids
+
+A camera grid shows pages of live camera tiles, so a dashboard that has one is a
+camera wall. Its query selects the cameras, for example
+`in:cameras group:$site`, and must not contain `stats:`. Choose **Camera Grid**
+after previewing the query, then set:
+
+- **Tiles per page**: 1, 2, 4, 8, 9, 16, 25, 32, 36, 49 or 64.
+- **Offline cameras**: whether they keep a tile or are left out.
+- **Tour interval**: 10 to 3600 seconds, or empty for no tour. A tour shows the
+  next page after each interval and starts over after the last page. With no
+  tour, the same page is read again every 60 seconds.
+- **Pinned cameras**: up to 200, shown first in your order, even when the query
+  does not select them, and not repeated on a later page.
+
+Each viewer sees only the cameras they may view, pinned ones included. Every tile
+shows the camera's latest still. Only tiles in view play live video, and a tile
+stops 30 seconds after it leaves the view or the browser tab is hidden. A camera
+without live video keeps its tile and shows the reason. **Refresh** in the panel
+menu reads the current page again and retries the cameras in view that failed;
+cameras that are playing keep playing.
 
 ## Layout
 

@@ -45,6 +45,14 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerBin do
       spec: [Configuration.ice_server()],
       default: [%{urls: "stun:stun.l.google.com:19302"}]
     ],
+    ice_port_range: [
+      spec: Enumerable.t(non_neg_integer()),
+      default: [0]
+    ],
+    ice_ip_filter: [
+      spec: (:inet.ip_address() -> boolean()),
+      default: &WebRTCSink.default_ice_ip_filter/1
+    ],
     payload_rtp: [
       spec: boolean(),
       default: true

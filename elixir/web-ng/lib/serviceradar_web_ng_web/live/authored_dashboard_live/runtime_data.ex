@@ -34,9 +34,22 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData do
 
   def panel_results(scope, panels, variable_values, variables \\ []) do
     Map.new(panels, fn panel ->
-      {panel.id, preview_panel_query(scope, panel, variable_values, variables)}
+      {panel.id, panel_result(scope, panel, variable_values, variables)}
     end)
   end
+
+  @doc """
+  What a panel renders from. A camera grid reads its own pages, so its result is
+  only the query with the variables filled in.
+  """
+  def panel_result(_scope, %{visual_type: visual_type} = panel, variable_values, variables)
+      when visual_type in [:camera_grid, "camera_grid"] do
+    query = DashboardVariables.substitute(panel.srql_query, variable_values, variables)
+    {:ok, %{query: query, rows: [], row_count: 0, fields: [], compatible_visuals: [:table, :camera_grid]}}
+  end
+
+  def panel_result(scope, panel, variable_values, variables),
+    do: preview_panel_query(scope, panel, variable_values, variables)
 
   def trend_results(scope, panels, variable_values, variables \\ []) do
     Map.new(panels, fn panel ->
@@ -48,7 +61,13 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData do
     query = DashboardVariables.substitute(panel.srql_query, variable_values, variables)
     query = aggregate_panel_query(panel, query)
     limit = panel_render_limit(panel)
-    Dashboards.preview_authored_query(scope, query, limit: limit, max_limit: limit)
+
+    # A camera grid has no default time range: it shows every camera its query selects.
+    Dashboards.preview_authored_query(scope, query,
+      limit: limit,
+      max_limit: limit,
+      default_time?: Map.get(panel, :visual_type) not in [:camera_grid, "camera_grid"]
+    )
   end
 
   def preview_trend_query(scope, panel, variable_values, variables \\ []) do

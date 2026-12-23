@@ -264,6 +264,7 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
          :ok <- optional_type(panel, "visual_config", :object, where),
          :ok <- panel_config(&PanelConfig.validate_display_config/2, panel["display_config"], "display_config", where),
          :ok <- panel_config(&PanelConfig.validate_visual_config/2, panel["visual_config"], "visual_config", where),
+         :ok <- visual_options(visual, query, panel["visual_config"], where),
          :ok <- validate_position(Map.get(panel, "position"), where),
          binding = if(is_nil(panel["data_binding"]), do: %{}, else: panel["data_binding"]),
          :ok <- panel_config(&binding_shape/2, binding, "data_binding", where),
@@ -344,6 +345,13 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
     case validate.(config, :any) do
       :ok -> :ok
       {:error, reason} -> {:error, "#{where}: #{key} is malformed (#{inspect(reason)})"}
+    end
+  end
+
+  defp visual_options(visual, query, config, where) do
+    case PanelConfig.validate_visual_options(visual, query, config || %{}) do
+      :ok -> :ok
+      {:error, message} -> {:error, "#{where}: #{message}"}
     end
   end
 

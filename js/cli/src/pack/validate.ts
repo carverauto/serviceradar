@@ -92,6 +92,7 @@ const ALLOWED_DASHBOARD_VISUAL_TYPES = new Set([
   "category",
   "status_list",
   "pivot",
+  "camera_grid",
 ])
 
 const DASHBOARD_GRID_COLUMNS = 12

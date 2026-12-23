@@ -7,6 +7,7 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
   crontab from this module so the two config trees cannot drift apart.
   """
 
+  alias ServiceRadar.Camera.PtzAuditPruneWorker
   alias ServiceRadar.Camera.RelaySessionReaperWorker
   alias ServiceRadar.Camera.SnapshotPruneWorker
   alias ServiceRadar.CompositeChecks.TickWorker
@@ -97,6 +98,7 @@ defmodule ServiceRadar.Jobs.CoreCrontab do
       {"41 * * * *", EdgeLedgerRetentionWorker, queue: :maintenance},
       {"*/2 * * * *", RelaySessionReaperWorker, queue: :maintenance},
       {"27 * * * *", SnapshotPruneWorker, queue: :maintenance},
+      {"33 3 * * *", PtzAuditPruneWorker, queue: :maintenance},
       {"*/5 * * * *", ExecutionReaperWorker, queue: :maintenance},
       {"*/5 * * * *", PluginServiceStateReconcileWorker, queue: :maintenance},
       {"* * * * *", ResolverWorker, queue: :maintenance},

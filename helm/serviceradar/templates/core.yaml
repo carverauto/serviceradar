@@ -10,6 +10,7 @@
 {{- $coreSA := (include "serviceradar.componentServiceAccount" (dict "values" .Values "component" "core")) -}}
 {{- $cnpg := include "serviceradar.effectiveCNPG" . | fromYaml -}}
 {{- $webrtcIce := include "serviceradar.webrtcIce" . | fromYaml -}}
+{{- $webrtcIce = merge (dict "backend" $webrtcIce.peerBackend) $webrtcIce -}}
 {{- $cnpgClusterName := include "serviceradar.cnpgClusterName" . -}}
 {{- $cnpgPooler := default (dict) $cnpg.pooler -}}
 {{- $cnpgPoolerRoute := default (dict) $cnpgPooler.route -}}
@@ -163,6 +164,10 @@ spec:
       labels:
         app: serviceradar-core
         app.kubernetes.io/part-of: serviceradar
+        {{- if $webrtcIce.singleHop }}
+        # The pods the TURN server may relay to.
+        serviceradar.io/webrtc-media: "true"
+        {{- end }}
       annotations:
         {{- include "serviceradar.runtimeCertRollAnnotations" . | nindent 8 }}
         checksum/db-credentials: {{ include "serviceradar.dbCredentialsChecksum" . }}
@@ -213,6 +218,9 @@ spec:
         - name: LC_ALL
           value: "C.UTF-8"
         {{- include "serviceradar.webrtcIceEnv" (dict "ice" $webrtcIce "audience" "peer") | nindent 8 }}
+        {{- with include "serviceradar.webrtcMediaEnv" $webrtcIce }}
+        {{- . | nindent 8 }}
+        {{- end }}
         {{- with (default (dict) $coreVals.netprobeAddon) }}
         {{- if .artifacts }}
         # Per-arch signed artifact refs for the netprobe native add-on, from the published

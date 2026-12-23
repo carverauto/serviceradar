@@ -27,8 +27,9 @@
 - Add admin UI and API for managing grants.
 - A grant on a device group also covers every descendant group, so granting
   a region covers its sites without one grant per site.
-- Grants may confer `devices.update`, `devices.cameras.view` and
-  `devices.cameras.recordings.view`. Camera viewing is the one scoped read:
+- Grants may confer `devices.update`, `devices.cameras.view`,
+  `devices.cameras.recordings.view` and `devices.cameras.ptz.control` (added by
+  `add-camera-ptz-control`). Camera viewing is the one scoped read:
   `add-camera-walls-and-dashboard-catalog` applies it to every camera surface.
   Device inventory reads stay fleet-wide.
 - Add the device group management the grants depend on, which has no UI
