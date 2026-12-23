@@ -73,6 +73,7 @@ defmodule ServiceRadarWebNG.CameraFleetSummary do
   defp tile(source) do
     %{
       id: source.id,
+      sensor_kind: source.sensor_kind,
       label: source.display_name || source.device_uid || "Camera",
       status: tile_status(source)
     }

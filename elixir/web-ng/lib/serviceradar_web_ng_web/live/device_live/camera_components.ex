@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraComponents do
   alias ServiceRadar.Camera.RelayTermination
   alias ServiceRadarWebNGWeb.CameraLifecycleView
   alias ServiceRadarWebNGWeb.CameraRelayComponents
+  alias ServiceRadarWebNGWeb.CameraSensorComponents
 
   attr(:camera_sources, :list, default: [])
   attr(:inventory_error, :string, default: nil)
@@ -57,7 +58,9 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraComponents do
         <div :for={source <- @sources} class="rounded-xl border border-sr-line/80 bg-base-50/40">
           <div class="flex flex-wrap items-center justify-between gap-3 border-b border-sr-line/80 px-4 py-3">
             <div>
-              <div class="font-medium text-sm">{source.display_name}</div>
+              <div class="flex items-center gap-2 font-medium text-sm">
+                {source.display_name}<CameraSensorComponents.radar_badge source={source} />
+              </div>
               <div class="mt-1 flex flex-wrap items-center gap-2 text-xs text-sr-muted">
                 <span>{String.upcase(source.vendor)}</span>
                 <span :if={present?(source.assigned_agent_id)}>agent {source.assigned_agent_id}</span>
@@ -295,6 +298,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CameraComponents do
       %{
         id: Map.get(source, :id),
         vendor: Map.get(source, :vendor) || "camera",
+        sensor_kind: Map.get(source, :sensor_kind),
         display_name: camera_source_display_name(source),
         assigned_agent_id: Map.get(source, :assigned_agent_id),
         assigned_gateway_id: Map.get(source, :assigned_gateway_id),

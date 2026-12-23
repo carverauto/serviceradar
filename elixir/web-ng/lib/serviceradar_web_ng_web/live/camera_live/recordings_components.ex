@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraLive.RecordingEvidenceComponents, as: Evidence
   alias ServiceRadarWebNGWeb.CameraRelayComponents
+  alias ServiceRadarWebNGWeb.CameraSensorComponents
 
   attr :source, :any, required: true
   attr :items, :list, required: true
@@ -115,6 +116,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                   else: "ServiceRadar Vantage"
                 )}
               </h1>
+              <CameraSensorComponents.radar_badge :if={@source} source={@source} />
               <LifecycleComponents.removed_badge
                 :if={@source}
                 id="camera-header-removed-badge"
@@ -762,6 +764,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 <span class="truncate text-xs font-semibold text-sr-ink">
                   {@source.display_name || "Active camera"}
                 </span>
+                <CameraSensorComponents.radar_badge source={@source} />
                 <LifecycleComponents.removed_badge
                   id="camera-switcher-removed-badge"
                   source={@source}
@@ -808,8 +811,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                   class="flex items-center justify-between gap-2 rounded-lg border border-transparent px-2.5 py-1.5 text-left transition-colors hover:border-sr-line hover:bg-sr-canvas"
                 >
                   <div class="min-w-0">
-                    <span class="block truncate text-xs font-medium text-sr-ink">
-                      {cam.display_name || cam.vendor_camera_id || "Camera"}
+                    <span class="flex min-w-0 items-center gap-1.5">
+                      <span class="truncate text-xs font-medium text-sr-ink">
+                        {cam.display_name || cam.vendor_camera_id || "Camera"}
+                      </span>
+                      <CameraSensorComponents.radar_badge source={cam} />
                     </span>
                     <span class="block truncate text-[10px] text-sr-muted">
                       {camera_subtitle(cam)}

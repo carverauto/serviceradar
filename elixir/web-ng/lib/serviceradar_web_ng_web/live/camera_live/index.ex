@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.CameraSemanticSearch
+  alias ServiceRadarWebNGWeb.CameraSensorComponents
   alias ServiceRadarWebNGWeb.CameraStillComponents
   alias ServiceRadarWebNGWeb.LogLive.EventSummary
 
@@ -512,6 +513,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                 <% else %>
                   <span class="sr-camera-cell-name">{tile.label}</span>
                 <% end %>
+                <CameraSensorComponents.radar_badge source={tile} />
               </div>
               <div class="flex shrink-0 items-center gap-2">
                 <small>{tile.detail || tile.source_status || "Camera stream"}</small>
