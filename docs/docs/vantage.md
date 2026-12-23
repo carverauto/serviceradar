@@ -87,6 +87,18 @@ TLS (mTLS), keeping camera VLANs isolated from the control plane:
 | **Outage resilience** | Local recording continues uninterrupted if upstream connectivity or AI services restart. |
 | **Timeline provenance** | Coverage bands clearly distinguish local, archived, pending-archive, gap, and retention-deleted spans. |
 
+## Opening live cameras
+
+On `/cameras` and the single-camera page, the camera name appears while the
+relay opens. If a [snapshot](./camera-recording.md#camera-snapshots) is
+available, check the **Still from** timestamp to see how old the image is.
+
+If a snapshot is pending, the viewer retries a few times. Without a still,
+you see the camera name and opening status while you wait. Once live video
+plays, it replaces the still and timestamp, and snapshot requests stop.
+If playback fails, the error appears over the still when one is available.
+Changing video quality on `/cameras` fetches the stills again.
+
 ## Missing and removed cameras
 
 On `/cameras`, choose **Remove camera** on an open tile to remove the

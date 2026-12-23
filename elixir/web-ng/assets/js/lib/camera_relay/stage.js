@@ -9,7 +9,7 @@ const FAILED_CLASS = "is-failed"
 export function announceVideoState(player, playing, failed = false) {
   player.classList.toggle(PLAYING_CLASS, playing)
   if (playing || failed) player.classList.toggle(FAILED_CLASS, failed)
-  player.dispatchEvent(new CustomEvent(VIDEO_STATE_EVENT, {bubbles: true, detail: {playing}}))
+  player.dispatchEvent(new globalThis.CustomEvent(VIDEO_STATE_EVENT, {bubbles: true, detail: {playing}}))
 }
 
 export function hasPlayingVideo(stage) {

@@ -20,7 +20,7 @@ async function isPending(response) {
 // The page's content security policy allows data: images but not blob: ones.
 function dataUrl(blob) {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader()
+    const reader = new globalThis.FileReader()
     reader.onload = () => resolve(reader.result)
     reader.onerror = () => reject(reader.error)
     reader.readAsDataURL(blob)
