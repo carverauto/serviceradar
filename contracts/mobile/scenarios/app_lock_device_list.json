@@ -26,6 +26,10 @@
         "sent": [
           {
             "request": "POST /api/query",
+            "text": "in:devices stats:\"count() as devices by tags.site,availability\" sort:availability:desc,devices:desc limit:500"
+          },
+          {
+            "request": "POST /api/query",
             "text": "in:devices sort:is_available:asc,availability:asc,hostname:asc"
           }
         ]
@@ -57,6 +61,10 @@
       "expect": {
         "locked": true,
         "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:devices stats:\"count() as devices by tags.site,availability\" sort:availability:desc,devices:desc limit:500"
+          },
           {
             "request": "POST /api/query",
             "text": "in:devices sort:is_available:asc,availability:asc,hostname:asc"
@@ -101,6 +109,10 @@
         "sent": [
           {
             "request": "GET /api/mobile/v1/bootstrap"
+          },
+          {
+            "request": "POST /api/query",
+            "text": "in:devices stats:\"count() as devices by tags.site,availability\" sort:availability:desc,devices:desc limit:500"
           },
           {
             "request": "POST /api/query",

@@ -27,7 +27,7 @@ import SwiftUI
 }
 
 enum GalleryPage: String, CaseIterable {
-    case home, taken, sites, calm, types, small, old, alert, limit, alerts, bars, buttons, mark, right
+    case home, taken, sites, calm, types, small, old, alert, limit, alerts, devices, bars, buttons, mark, right
 
     @MainActor @ViewBuilder var content: some View {
         switch self {
@@ -49,6 +49,7 @@ enum GalleryPage: String, CaseIterable {
         case .alert: AlertPage()
         case .limit: ScrollView { LimitPart() }
         case .alerts: ScrollView { AlertsPart() }
+        case .devices: ScrollView { DevicesPart() }
         case .bars: ScrollView { BarsPart() }
         case .buttons: ScrollView { ButtonsPart() }
         case .mark: MarkPart()

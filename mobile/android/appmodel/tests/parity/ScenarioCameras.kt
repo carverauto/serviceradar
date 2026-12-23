@@ -7,6 +7,7 @@ import com.serviceradar.mobile.appmodel.screens.CameraListScreen
 import com.serviceradar.mobile.appmodel.screens.CameraScreen
 import com.serviceradar.mobile.appmodel.screens.Screen
 import com.serviceradar.mobile.cameras.Camera
+import com.serviceradar.mobile.cameras.CameraListView
 import com.serviceradar.mobile.cameras.CameraQuery
 import com.serviceradar.mobile.cameras.FakeMedia
 import com.serviceradar.mobile.cameras.LiveEvent
@@ -17,8 +18,13 @@ import com.serviceradar.mobile.cameras.Recordings
 import com.serviceradar.mobile.cameras.Still
 import com.serviceradar.mobile.cameras.TRY_AGAIN
 import com.serviceradar.mobile.cameras.Thumbnail
+import com.serviceradar.mobile.dashboards.view.Formats
+import com.serviceradar.mobile.explore.CameraState
 import com.serviceradar.mobile.explore.PartState
 import com.serviceradar.mobile.explore.RowsView
+import com.serviceradar.mobile.explore.Stale
+import java.time.Clock
+import java.time.Duration
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -33,9 +39,15 @@ import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 
 /** The cameras of the signed-in user, in the words of the scenarios. */
-class ScenarioCameras(private val media: FakeMedia, private val ready: () -> AppState.Ready) {
+class ScenarioCameras(
+    private val formats: Formats,
+    private val media: FakeMedia,
+    private val clock: Clock,
+    private val ready: () -> AppState.Ready,
+) {
     /** The cameras whose tiles were scrolled into sight, and the rows that the list had then. */
     private var tiles = emptyList<String>()
     private var rowsThen = emptyList<String?>()
@@ -61,7 +73,12 @@ class ScenarioCameras(private val media: FakeMedia, private val ready: () -> App
                 screen.choose(group, choice)
             }
 
-            "pull" -> screen.rows.refresh()
+            "pull" -> screen.refresh()
+
+            "press" -> {
+                check(parameters.getValue("button").text == view(screen).moreNotOnline) { "no such button" }
+                screen.showNotOnline()
+            }
 
             "load_more" -> screen.rows.loadMore()
 
@@ -104,6 +121,8 @@ class ScenarioCameras(private val media: FakeMedia, private val ready: () -> App
 
             "step" -> recordings.step(isForward = parameter("to").text == "next")
 
+            "skip" -> recordings.skip(Duration.ofSeconds(parameter("seconds").long))
+
             "play" -> recordings.play()
 
             "pause" -> recordings.pause()
@@ -118,10 +137,10 @@ class ScenarioCameras(private val media: FakeMedia, private val ready: () -> App
     private fun timeOf(text: String, day: Recordings.Day): Instant =
         day.date.atTime(LocalTime.parse(text)).atZone(day.zone).toInstant()
 
-    fun rows(screen: CameraListScreen): RowsView =
-        RowsView.of(screen.rows.state.value, CameraQuery.EMPTY_TEXT, { it.message(name()) }) { row, _ ->
-            Camera.listed(row)
-        }
+    fun view(screen: CameraListScreen): CameraListView =
+        screen.view(screen.rows.state.value, screen.start.value, screen.isAsking.value) { it.message(name()) }
+
+    private fun rows(screen: CameraListScreen): RowsView = view(screen).rows
 
     private fun name() = ready().installation.displayName
 
@@ -133,12 +152,24 @@ class ScenarioCameras(private val media: FakeMedia, private val ready: () -> App
     }
 
     private fun valueOfList(screen: CameraListScreen, key: String): JsonElement? = when (key) {
+        "rows_failure" -> JsonPrimitive(
+            Stale.of(screen.stale.value, screen.rows.state.value)?.text({
+                it.message(name())
+            }, formats, clock.instant()),
+        )
+
         "query" -> JsonPrimitive(screen.state.value.query.text)
 
         // Only the chips and the search field make this query.
         "custom" -> JsonPrimitive(false)
 
         "rows" -> texts(rows(screen).rows.map { it.row.title })
+
+        "sentence" -> JsonPrimitive(view(screen).sentence)
+
+        "states" -> texts(rows(screen).rows.map { CameraState.text(it.source, clock.instant()) })
+
+        "more_not_online" -> JsonPrimitive(view(screen).moreNotOnline)
 
         "more" -> JsonPrimitive(rows(screen).hasMore)
 
@@ -163,7 +194,10 @@ class ScenarioCameras(private val media: FakeMedia, private val ready: () -> App
 
             "live" -> JsonPrimitive(live?.word)
 
-            "message" -> JsonPrimitive(live?.text ?: screen.recordings?.let(::message))
+            "message" -> {
+                val recorded = screen.recordings?.let(::message)
+                JsonPrimitive(if (live == LiveState.Off) recorded ?: live.text else live?.text ?: recorded)
+            }
 
             "actions" -> texts(
                 listOf(TRY_AGAIN).filter { live?.canRetry == true || playback?.state == Playback.State.FAILED },
@@ -175,6 +209,8 @@ class ScenarioCameras(private val media: FakeMedia, private val ready: () -> App
             }
 
             "recorded" -> recorded(checkNotNull(screen.recordings))
+
+            "gaps" -> gaps(checkNotNull(screen.recordings))
 
             "player" -> {
                 screen.recordings?.update()
@@ -210,6 +246,23 @@ class ScenarioCameras(private val media: FakeMedia, private val ready: () -> App
         )
     }
 
+    private fun gaps(recordings: Recordings): JsonElement {
+        val zone = recordings.day.value.zone
+        val gaps = (recordings.recorded.state.value as? PartState.Shown)?.value?.gaps(clock.instant()).orEmpty()
+        return JsonArray(
+            gaps.map {
+                JsonObject(
+                    mapOf(
+                        "from" to time(it.from, zone),
+                        "to" to (if (it.isOpen) JsonNull else time(it.to, zone)),
+                        "length" to JsonPrimitive(it.length),
+                        "reason" to JsonPrimitive(it.reason),
+                    ),
+                )
+            },
+        )
+    }
+
     private fun player(playback: Playback, zone: ZoneId) = JsonObject(
         mapOf(
             "state" to JsonPrimitive(playback.state.name.lowercase()),
@@ -227,15 +280,21 @@ class ScenarioCameras(private val media: FakeMedia, private val ready: () -> App
         buildMap {
             for ((title, still) in byTitle) {
                 when (still) {
-                    is Still.Picture -> put(title, field("captured_at", "${still.capturedAt}"))
-                    is Still.Missing -> put(title, field("message", still.message))
+                    is Still.Picture -> put(
+                        title,
+                        fields("captured_at" to "${still.capturedAt}", "age" to still.age(clock.instant())),
+                    )
+
+                    is Still.Missing -> put(title, fields("message" to still.message))
+
                     null -> Unit
                 }
             }
         },
     )
 
-    private fun field(name: String, value: String) = JsonObject(mapOf(name to JsonPrimitive(value)))
+    private fun fields(vararg pairs: Pair<String, String>) =
+        JsonObject(pairs.toMap().mapValues { JsonPrimitive(it.value) })
 
     private fun texts(items: List<String>) = JsonArray(items.map(::JsonPrimitive))
 

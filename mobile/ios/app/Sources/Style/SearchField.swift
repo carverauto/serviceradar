@@ -1,12 +1,26 @@
 import ServiceRadarDesign
 import SwiftUI
 
+extension View {
+    /// A search field that appears at the top of these rows is in sight, however far the user has scrolled.
+    func scrollsToSearch(_ isShown: Bool) -> some View { modifier(ScrollsToSearch(isShown: isShown)) }
+}
+
+private struct ScrollsToSearch: ViewModifier {
+    let isShown: Bool
+    @State private var position = ScrollPosition()
+
+    func body(content: Content) -> some View {
+        content.scrollPosition($position).onChange(of: isShown) { if isShown { position.scrollTo(edge: .top) } }
+    }
+}
+
 /// What the user searches for, at the top of a list.
 struct SearchField: View {
     let prompt: String
     @Binding var text: String
-    @FocusState private var isTyping: Bool
     var startsTyping = false
+    @FocusState private var isTyping: Bool
 
     var body: some View {
         HStack(spacing: 12) {

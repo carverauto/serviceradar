@@ -53,7 +53,7 @@ public enum ObserveItem: Hashable, Sendable {
         }
     }
 
-    /// The entries, without what the user may not see.
+    /// The entries, without what the user cannot see.
     public static func menu(for access: ExploreAccess) -> [ObserveItem] {
         lists(for: access).map(ObserveItem.list) + [.query, .savedQueries]
     }

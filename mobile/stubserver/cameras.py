@@ -80,8 +80,8 @@ class Relay:
 
 class Cameras:
     def __init__(self, rows: list[dict], clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)):
-        """The rows are those of the queries. A camera that is removed leaves them."""
-        self._rows = rows
+        self._rows: list[dict]
+        self.know(rows)
         self._removed: set[str] = set()
         self._clock = clock
         self._relays: list[Relay] = []
@@ -89,6 +89,10 @@ class Cameras:
         self.has_live_view = True
         # No camera sends anything, so a relay never gets ready.
         self.is_silent = False
+
+    def know(self, rows: list[dict]) -> None:
+        """The rows are those of the queries. A camera that is removed leaves them."""
+        self._rows = rows
 
     def remove(self, id) -> None:
         self._rows.remove(self._camera(id))
@@ -111,13 +115,13 @@ class Cameras:
         if _uuid(id, "camera_source_id") in self._removed:
             raise Rejected(409, "camera_retired", "This camera was removed, so it has no snapshot.")
         camera = self._camera(id)
-        if camera["availability_status"] == "unavailable":
+        if camera["_still"] is None:
             raise _no_still("agent_offline", 60, camera)
         # The server has no still of a camera with an unknown state, and has to ask it for one first.
         if camera["availability_status"] is None and id not in self._asked_for_still:
             self._asked_for_still.add(id)
             raise _no_still("pending", 5, camera)
-        taken = self._clock() - timedelta(minutes=1)
+        taken = self._clock() - timedelta(minutes=camera["_still"])
         return camera_picture.still(taken.second % camera_picture.COLUMNS, taken.minute), {
             "Content-Type": "image/jpeg",
             "Cache-Control": "private, no-store",

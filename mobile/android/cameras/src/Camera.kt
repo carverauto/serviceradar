@@ -10,8 +10,8 @@ import com.serviceradar.mobile.explore.ExploreRow
 import com.serviceradar.mobile.explore.text
 import kotlinx.serialization.json.JsonObject
 
-/** A camera of the list, or of a device. The [row] has its name, vendor and availability. */
-data class Camera(val id: String, val vendor: String?, val row: RowView) {
+/** A camera of the list, or of a device. The [row] has its name, vendor and availability, and [source] all of it. */
+data class Camera(val id: String, val vendor: String?, val row: RowView, val source: SrqlRow) {
     val name: String
         get() = row.title
 
@@ -20,7 +20,7 @@ data class Camera(val id: String, val vendor: String?, val row: RowView) {
         fun of(row: SrqlRow): Camera? {
             val fields = fields(row)
             val id = fields.text("id")?.takeIf(WebPath::isId) ?: return null
-            return Camera(id, fields.text("vendor"), DeviceView.camera(fields).row)
+            return Camera(id, fields.text("vendor"), DeviceView.camera(fields).row, fields)
         }
 
         /** The row of the list. Its key is the ID of the camera. */

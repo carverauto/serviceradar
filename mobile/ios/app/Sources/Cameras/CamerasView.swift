@@ -6,50 +6,53 @@ import ServiceRadarExplore
 import ServiceRadarUI
 import SwiftUI
 
-/// The cameras with their stills. A tablet has room for one of them next to the list.
+/// The cameras with their stills. Those that are not online stand first.
 struct CamerasView: View {
-    /// The part of the width that a camera gets next to the list.
-    private static let cameraWidth: CGFloat = 0.6
-
     let screen: CameraListScreen
-    /// Nil on a phone, where a camera is a screen of its own.
-    let opened: CameraScreen?
     let place: Place
+    @State private var isSearching = false
 
     var body: some View {
-        HStack(spacing: 0) {
-            CameraGrid(screen: screen, opened: opened?.id, place: place).pictureSides().pageSides()
-            if let opened {
-                Rectangle().fill(Palette.line).frame(width: 1).accessibilityHidden(true)
-                CameraView(screen: opened, place: place)
-                    .pictureSides()
-                    .pageSides()
-                    .id(opened)
-                    .containerRelativeFrame(.horizontal) { width, _ in width * Self.cameraWidth }
-            }
-        }
+        CameraGrid(
+            screen: screen, place: place, showsSearch: isSearching || screen.isSearched, startsTyping: isSearching
+        )
+        .pictureSides()
         .background(Palette.canvas)
         .fullWidth()
         .whileVisible { await screen.keepFresh() }
-        .modifier(CamerasTitle(isHome: place.tab == .home))
-        .toolbar {
-            if opened != nil {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Close camera", systemImage: "xmark") { place.screens.setPath([], of: place.tab) }
-                }
-            }
-        }
+        .modifier(CamerasTitle(screen: screen, isHome: place.tab == .home, isSearching: $isSearching))
     }
 }
 
 private struct CamerasTitle: ViewModifier {
+    let screen: CameraListScreen
     let isHome: Bool
+    @Binding var isSearching: Bool
 
     func body(content: Content) -> some View {
         if isHome {
             content.navigationTitle("Home").navigationBarTitleDisplayMode(.inline)
         } else {
-            content.firstPage("Cameras")
+            content.firstPage("Cameras") {
+                if !screen.isEmpty { buttons }
+            }
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        let closes = isSearching || screen.isSearched
+        Button(closes ? "Close search" : "Search", systemImage: closes ? "xmark" : "magnifyingglass") {
+            if closes { screen.clear() }
+            isSearching = !closes
+        }
+        Menu {
+            FilterPickers(groups: screen.groups) {
+                screen.query.choice(in: $0.title)
+            } choose: {
+                screen.choose($0 == $1.none ? nil : $0, in: $1.title)
+            }
+        } label: {
+            Label("Filter", systemImage: "slider.horizontal.3")
         }
     }
 }
@@ -57,14 +60,21 @@ private struct CamerasTitle: ViewModifier {
 /// Apart from the tiles, so that typing does not build them again.
 private struct CameraSearch: View {
     @Bindable var screen: CameraListScreen
+    let startsTyping: Bool
 
-    var body: some View { SearchField(prompt: CameraQuery.searchPrompt, text: $screen.searchText) }
+    var body: some View {
+        SearchField(prompt: CameraQuery.searchPrompt, text: $screen.searchText, startsTyping: startsTyping)
+    }
 }
 
 private struct CameraGrid: View {
     let screen: CameraListScreen
-    let opened: String?
     let place: Place
+    let showsSearch: Bool
+    let startsTyping: Bool
+    /// So many cameras that are not online stand before the pictures. A few more make no difference.
+    private static let fewNotOnline = 4
+    @State private var showsAllNotOnline = false
     @State private var sight = Sight()
     /// What a name and a state need.
     @ScaledMetric(relativeTo: .subheadline) private var tileWidth: CGFloat = 160
@@ -72,65 +82,117 @@ private struct CameraGrid: View {
     @Environment(\.pageSide) private var side
     @Environment(\.isTablet) private var isTablet
     private var reading = Reading()
-    private var captions = StillCaptions()
 
-    init(screen: CameraListScreen, opened: String?, place: Place) {
+    init(screen: CameraListScreen, place: Place, showsSearch: Bool, startsTyping: Bool) {
         self.screen = screen
-        self.opened = opened
         self.place = place
+        self.showsSearch = showsSearch
+        self.startsTyping = startsTyping
     }
+
+    private var isHome: Bool { place.tab == .home }
 
     /// The largest text has room for one tile in a line.
     private var column: GridItem {
         GridItem(
-            textSize.isAccessibilitySize ? .flexible() : .adaptive(minimum: isTablet ? tileWidth * 1.4 : tileWidth),
-            spacing: 2,
-            alignment: .top)
+            textSize.isAccessibilitySize ? .flexible() : .adaptive(minimum: isHome && isTablet ? 300 : tileWidth),
+            spacing: 3, alignment: .top)
+    }
+
+    /// The camera that is open beside the list.
+    private var opened: String? {
+        guard place.isBesideDetail, case .camera(let camera)? = place.screens.path(of: place.tab).first else {
+            return nil
+        }
+        return camera.id
     }
 
     var body: some View {
-        let contents = screen.contents(
-            installation: place.name, faultsFirst: place.tab == .home, reading.context)
-        let retry: (() -> Void)? = contents.canRetry ? { Task { await screen.rows.retry() } } : nil
+        let context = reading.context
+        let contents = screen.contents(installation: place.name, isHome: isHome, context)
+        let retry: (() -> Void)? = contents.canRetry ? { Task { await screen.retry() } } : nil
+        let count = min(screen.notOnlineCount(context), contents.rows.count)
+        let isFolded = count > Self.fewNotOnline + 2 && !showsAllNotOnline
+        let notOnline = contents.rows.prefix(isFolded ? Self.fewNotOnline : count)
+        let others = contents.rows.dropFirst(count)
+        // One picture is worth more than its share. It is of a camera that can show something.
+        let first = !isHome && screen.query.isPlain ? others.first { $0.row.status == .ok } : nil
         ScrollView {
-            VStack(alignment: .leading, spacing: Spacing.medium) {
-                if place.tab == .home {
-                    VStack(alignment: .leading, spacing: 0) {
-                        if isTablet { TabletHeader(place: place) }
-                        state(contents)
-                    }
-                } else {
-                    choices(contents)
-                }
+            LazyVStack(alignment: .leading, spacing: 0) {
+                head(contents, context)
                 if let message = contents.message {
                     VStack(alignment: .leading, spacing: Spacing.small) { Problem(text: message, retry: retry) }
                         .padding(.horizontal, side)
+                        .padding(.top, Spacing.medium)
                 }
-                LazyVGrid(columns: [column], alignment: .leading, spacing: Spacing.medium) {
-                    Section {
-                        ForEach(contents.rows) { tile($0) }
-                    } footer: {
-                        if contents.hasMore { NextPage(list: screen.rows.results) }
+                if isHome, isTablet, !textSize.isAccessibilitySize {
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 0) {
+                        ForEach(notOnline) { tile($0, .row, context) }
                     }
+                } else {
+                    ForEach(notOnline) { tile($0, .row, context) }
                 }
-                // Only the outer tiles need the room beside the camera of a phone on its side.
-                .padding(.horizontal, max(0, side - Spacing.wideSide))
-                .environment(\.pageSide, min(side, Spacing.wideSide))
+                if isFolded {
+                    Button("All \(context.formats.count(screen.notOnline ?? count)) that are not online") {
+                        showsAllNotOnline = true
+                    }
+                    .font(TypeScale.label)
+                    .foregroundStyle(Palette.brand)
+                    .frame(minHeight: 48)
+                    .padding(.horizontal, side)
+                } else if let more = screen.moreNotOnline(context) {
+                    Button(more) { screen.showNotOnline() }
+                        .font(TypeScale.label)
+                        .foregroundStyle(Palette.brand)
+                        .frame(minHeight: 48)
+                        .padding(.horizontal, side)
+                }
+                if count > 0, !others.isEmpty {
+                    SectionHeader(screen.online.map { "Online \(context.formats.count($0))" } ?? "Online")
+                }
+                if let first { tile(first, .large, context) }
+                LazyVGrid(columns: [column], alignment: .leading, spacing: 0) {
+                    ForEach(others.filter { $0.id != first?.id }) { tile($0, .small, context) }
+                }
+                if contents.hasMore { NextPage(list: screen.rows.results).padding(.vertical, Spacing.medium) }
             }
             .padding(.bottom, Spacing.medium)
             .environment(\.isFieldBehindBar, !isTablet)
         }
+        .scrollsToSearch(showsSearch)
         .overlay {
             if contents.isLoading { ProgressView().accessibilityLabel("Loading") }
         }
-        .refreshable { await screen.rows.refresh() }
+        .refreshable { await screen.refresh() }
         .notice(contents.failure, retry: retry)
+        .opensFirst(screen.isAsking ? nil : first ?? contents.rows.first, place) { open($0) }
+    }
+
+    @ViewBuilder private func head(_ contents: ListContents, _ context: RowContext) -> some View {
+        if isHome {
+            if isTablet { TabletHeader(place: place) }
+            state(contents, context)
+        } else {
+            VStack(alignment: .leading, spacing: 12) {
+                PageTitle("Cameras")
+                if showsSearch {
+                    CameraSearch(screen: screen, startsTyping: startsTyping)
+                    CameraFilters(screen: screen)
+                } else if let sentence = screen.sentence(context) {
+                    Text(sentence).font(TypeScale.body).foregroundStyle(Palette.muted)
+                }
+                notes(contents)
+            }
+            .padding(.horizontal, side)
+            .padding(.top, isTablet ? 0 : Spacing.xsmall)
+            .padding(.bottom, 12)
+        }
     }
 
     /// Home of a user who sees nothing else.
-    @ViewBuilder private func state(_ contents: ListContents) -> some View {
+    @ViewBuilder private func state(_ contents: ListContents, _ context: RowContext) -> some View {
         let field = HomeField(
-            place.screens.board.state, name: place.name, cameras: (contents.rows, contents.hasMore), reading.context)
+            place.screens.board.state, name: place.name, cameras: screen.sentence(context), context)
         if let title = field.title {
             let states = contents.rows.map(\.row.status)
             StateField(
@@ -138,34 +200,24 @@ private struct CameraGrid: View {
             ) {
                 Verdict(title, detail: field.detail ?? "", size: .small)
             }
-            .padding(.bottom, -Spacing.medium)
+            .padding(.bottom, states.first == .ok ? 0 : 6)
         }
     }
 
-    private func choices(_ contents: ListContents) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            PageTitle("Cameras")
-            CameraSearch(screen: screen)
-            CameraFilters(screen: screen)
-            notes(contents)
+    @ViewBuilder private func notes(_ contents: ListContents) -> some View {
+        let notes = contents.notes
+        if !notes.isEmpty {
+            VStack(alignment: .leading, spacing: Spacing.xsmall) { ForEach(notes, id: \.self) { Text($0) } }
+                .font(TypeScale.caption)
+                .foregroundStyle(Palette.muted)
         }
-        .padding(.horizontal, side)
-        .padding(.top, Spacing.small)
     }
 
-    private func notes(_ contents: ListContents) -> some View {
-        VStack(alignment: .leading, spacing: Spacing.xsmall) {
-            if let age = contents.age { Text(age) }
-            ForEach(contents.notes, id: \.self) { Text($0) }
-        }
-        .font(TypeScale.caption)
-        .foregroundStyle(Palette.muted)
-    }
-
-    private func tile(_ row: ExploreRow) -> some View {
-        let still = screen.still(of: row)
+    private func tile(_ row: ExploreRow, _ shape: CameraTile.Shape, _ context: RowContext) -> some View {
+        // The largest text has no room beside a picture.
+        let shape = shape == .row && textSize.isAccessibilitySize ? .large : shape
         return CameraTile(
-            row: row.row, still: still, caption: captions.caption(of: still),
+            row: row.row, state: CameraState(row.source, context), still: screen.still(of: row), shape: shape,
             isOpen: opened != nil && row.key == opened
         ) { open(row) }
         .onAppear {
@@ -173,16 +225,13 @@ private struct CameraGrid: View {
             screen.see(sight.cameras)
         }
         .onDisappear {
-            sight.cameras.removeAll { $0 == row.key }
+            if let index = sight.cameras.firstIndex(where: { $0 == row.key }) { sight.cameras.remove(at: index) }
             screen.see(sight.cameras)
         }
     }
 
     private func open(_ row: ExploreRow) {
-        guard opened == nil || row.key != opened else { return }
-        // It takes the place of the one that is open.
-        if opened != nil { place.screens.setPath([], of: place.tab) }
-        place.screens.openCamera(row, in: place.tab)
+        place.openFromList { place.screens.openCamera(row, in: place.tab) }
     }
 }
 

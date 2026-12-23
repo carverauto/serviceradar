@@ -44,7 +44,7 @@ class Screens internal constructor(
         mapOf(
             Tab.HOME to listOf<Screen>(home(areas)),
             Tab.ALERTS to listOf<Screen>(AlertsScreen(services, scope.child())),
-            Tab.DEVICES to listOf<Screen>(list(ExploreList.DEVICES, ExploreQuery(ExploreList.DEVICES).text)),
+            Tab.DEVICES to listOf<Screen>(DevicesScreen(services, scope.child())),
             Tab.CAMERAS to listOf<Screen>(CameraListScreen(services, scope.child())),
             Tab.EXPLORE to listOf<Screen>(explore(home, areas)),
         ),
@@ -53,6 +53,7 @@ class Screens internal constructor(
     private val changing = mutableSetOf<Pair<DashboardType, String>>()
     private var showsCameras = showsCameras(areas)
     private var hasDashboards = areas.hasDashboards
+    private var devices = areas.devices
 
     /** The tabs that are built. The last screen of a path is the one to show. */
     val paths: StateFlow<Map<Tab, List<Screen>>> = current.asStateFlow()
@@ -89,15 +90,13 @@ class Screens internal constructor(
     // Devices, observability and alerts
 
     fun openDevice(tab: Tab, uid: String, title: String) {
-        if ((path(tab).last() as? DeviceScreen)?.uid !=
-            uid
-        ) {
-            push(tab, DeviceScreen(uid, title, services, scope.child()))
-        }
+        if ((path(tab).last() as? DeviceScreen)?.uid == uid) return
+        push(tab, DeviceScreen(uid, title, devices, services, scope.child()))
     }
 
-    fun openInterfaces(tab: Tab, uid: String) {
-        if (path(tab).last() !is InterfacesScreen) push(tab, InterfacesScreen(uid, services, scope.child()))
+    /** The list of the ports of the [device] that is open. */
+    fun openPorts(tab: Tab, device: DeviceScreen) {
+        if (path(tab).last() == device) push(tab, PortsScreen(device, services, scope.child()))
     }
 
     fun openInterface(tab: Tab, uid: String, row: SrqlRow) {
@@ -126,7 +125,7 @@ class Screens internal constructor(
     /** Shows the rows of the query [text], or of the list as it is without a filter. */
     fun openList(tab: Tab, list: ExploreList, text: String = ExploreQuery(list).text) {
         val shown = path(tab).last() as? ListScreen
-        if (shown?.list != list || shown.state.value.text != text) push(tab, list(list, text))
+        if (shown?.list != list || shown.filter.state.value.text != text) push(tab, list(list, text))
     }
 
     /** Opens what [row] is about. */
@@ -182,11 +181,16 @@ class Screens internal constructor(
         if (!editor.canRun()) return
         val text = editor.state.value.text
         val list = ExploreList.of(text)
-        val before = path.getOrNull(path.size - 2) as? ListScreen
-        // A tab always starts with its own list.
-        val replaces = list != null && before != null && (path.size > 2 || before.list == list)
-        val answer = if (list != null) list(list, text) else ResultScreen(text, services, scope.child())
-        if (replaces) keep(tab, path.size - 2, answer) else push(tab, answer)
+        if (list == null) return push(tab, ResultScreen(text, services, scope.child()))
+        val kept = when (path.getOrNull(path.size - 2)) {
+            is ListScreen -> path.size - 2
+
+            // A tab always starts with its own screen.
+            is DevicesScreen -> path.size - 1
+
+            else -> path.size
+        }
+        keep(tab, kept, list(list, text))
     }
 
     // Folders and favorites
@@ -211,6 +215,12 @@ class Screens internal constructor(
     /** Does nothing on the first screen of [tab]. */
     fun back(tab: Tab) = keep(tab, (path(tab).size - 1).coerceAtLeast(1))
 
+    /** Leaves all that came after [screen]. */
+    fun backTo(tab: Tab, screen: Screen) {
+        val index = path(tab).indexOf(screen)
+        if (index in 0 until path(tab).lastIndex) keep(tab, index + 1)
+    }
+
     /** Does nothing while the last change of the same dashboard is on its way. */
     fun setFavorite(type: DashboardType, id: String, isFavorite: Boolean) {
         if (!changing.add(type to id)) return
@@ -234,6 +244,7 @@ class Screens internal constructor(
     /** The user's home and permissions may have changed since the app asked last. */
     internal fun show(next: HomeDashboard?, areas: Areas) {
         services.cameras.access = areas.cameras
+        devices = areas.devices
         monitor.allow(areas.state)
         if (showsCameras(areas) != showsCameras) {
             showsCameras = !showsCameras
@@ -258,10 +269,13 @@ class Screens internal constructor(
     }
 
     private fun home(areas: Areas) =
-        HomeScreen(if (showsCameras(areas)) CameraListScreen(services, scope.child()) else null)
+        HomeScreen(if (showsCameras(areas)) CameraListScreen(services, scope.child(), isHome = true) else null)
 
     private fun explore(home: HomeDashboard?, areas: Areas) =
         if (areas.hasDashboards) ExploreScreen(home, folder(null, "")) else ExploreScreen(null, null)
+
+    private val Areas.devices: DeviceAccess
+        get() = DeviceAccess(canOpen(ExploreList.ALERTS), canOpen(ExploreList.LOGS), canOpen(ExploreList.METRICS))
 
     private val Areas.hasDashboards: Boolean
         get() = dashboards == Availability.AVAILABLE

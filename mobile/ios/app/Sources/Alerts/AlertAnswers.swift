@@ -6,12 +6,14 @@ import ServiceRadarExplore
 import ServiceRadarUI
 import SwiftUI
 
-/// The bar below an alert: how the last answer ended, and what the user can do now.
+/// The bar below an alert, or below its device: how the last answer ended, and what the user can do now.
 struct AlertAnswers: View {
-    let screen: AlertScreen
     let alert: ServiceRadarExplore.Alert
+    /// The name of its device.
+    let device: String?
     /// How the last answer ended.
     let result: String?
+    var isOnItsPage = true
     let place: Place
     @State private var isSnoozing = false
     @State private var sent: AlertAnswer?
@@ -42,7 +44,7 @@ struct AlertAnswers: View {
             }
         }
         .sheet(isPresented: $isSnoozing) {
-            SnoozeSheet(name: screen.facts?.device?.name) { send(.snooze($0), as: .snooze) }.pageSides()
+            SnoozeSheet(name: device) { send(.snooze($0), as: .snooze) }.pageSides()
         }
     }
 
@@ -52,11 +54,14 @@ struct AlertAnswers: View {
     }
 
     private var busy: AlertAnswer? {
-        guard place.screens.changingAlerts.contains(screen.id) else { return nil }
+        guard let id = alert.id, place.screens.changingAlerts.contains(id) else { return nil }
         return sent ?? stage.answers.first
     }
 
     @ViewBuilder private var menu: some View {
+        if !isOnItsPage, let link = AlertLink(alert) {
+            Button("Open alert", systemImage: "bell") { place.open(link) }
+        }
         ForEach(others, id: \.self) { kind in
             Button(kind.label, systemImage: symbol(kind)) { answer(AlertAnswer(kind)) }
         }
@@ -85,14 +90,16 @@ struct AlertAnswers: View {
         case .snooze: isSnoozing = true
         case .endSnooze: send(.unsnooze, as: answer)
         case .resolve:
+            guard let id = alert.id else { return }
             sent = answer
-            place.screens.resolve(screen.id, title: alert.title)
+            place.screens.resolve(id, title: alert.title)
         }
     }
 
     private func send(_ action: AlertAction, as answer: AlertAnswer) {
+        guard let id = alert.id else { return }
         sent = answer
-        place.screens.changeAlert(screen.id, title: alert.title, action)
+        place.screens.changeAlert(id, title: alert.title, action)
     }
 }
 

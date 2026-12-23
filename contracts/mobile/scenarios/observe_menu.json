@@ -1,5 +1,5 @@
 {
-  "about": "The menu of Observe has what the user may see. More permissions add to it, without a new sign-in.",
+  "about": "The menu of Observe has what the user may see and what the installation has. More permissions add to it, without a new sign-in.",
   "after": "sign_in.json",
   "steps": [
     {
@@ -10,7 +10,6 @@
       "expect": {
         "menu": [
           "Logs",
-          "Flows: Flows need StarRocks on this installation.",
           "SRQL query",
           "Saved queries"
         ],

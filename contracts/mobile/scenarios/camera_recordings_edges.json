@@ -1,0 +1,212 @@
+{
+  "about": "A gap that the server has at the start or at the end of a day is one, as far as it touches the day. No time is called a gap without a report. A reason is named only when the reports cover the whole gap.",
+  "after": "camera_live_off.json",
+  "steps": [
+    {
+      "answers": {
+        "GET /api/cameras/00000000-0000-4000-8000-0000000000c1/timeline": {
+          "json": {
+            "data": {
+              "blocks": [
+                {
+                  "anchor_id": null,
+                  "archive_deleted_reason": null,
+                  "archive_state": "not_required",
+                  "block_key": "1111111111111111111111111111111111111111111111111111111111111111",
+                  "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+                  "clock_epoch": null,
+                  "contiguous_with_previous?": false,
+                  "copy_state": "local_only",
+                  "entry_id": "00000000-0000-4000-8000-000000000001",
+                  "fragment_count": 3,
+                  "hold_summary": {"archive_missing?": false, "hold_count": 0, "hold_ids": [], "kinds": [], "pinned_copy": null},
+                  "id": "00000000-0000-4000-8000-000000000001",
+                  "local_state": "present",
+                  "media_bytes": 3000000,
+                  "media_end_ns": 12000000000,
+                  "media_start_ns": 0,
+                  "playable?": true,
+                  "provisional?": false,
+                  "reanchored?": false,
+                  "recording_block_id": "00000000-0000-4000-8000-000000000201",
+                  "run_id": null,
+                  "storage_id": "00000000-0000-4000-8000-0000000000f3",
+                  "stream_profile_id": "00000000-0000-4000-8000-0000000000c9",
+                  "time_basis": "received",
+                  "time_uncertainty": "unmeasured",
+                  "time_uncertainty_us": null,
+                  "timeline_end_us": 1781071200000000,
+                  "timeline_start_us": 1781055000000000
+                },
+                {
+                  "anchor_id": null,
+                  "archive_deleted_reason": null,
+                  "archive_state": "not_required",
+                  "block_key": "1111111111111111111111111111111111111111111111111111111111111111",
+                  "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+                  "clock_epoch": null,
+                  "contiguous_with_previous?": false,
+                  "copy_state": "local_only",
+                  "entry_id": "00000000-0000-4000-8000-000000000002",
+                  "fragment_count": 3,
+                  "hold_summary": {"archive_missing?": false, "hold_count": 0, "hold_ids": [], "kinds": [], "pinned_copy": null},
+                  "id": "00000000-0000-4000-8000-000000000002",
+                  "local_state": "present",
+                  "media_bytes": 3000000,
+                  "media_end_ns": 12000000000,
+                  "media_start_ns": 0,
+                  "playable?": true,
+                  "provisional?": false,
+                  "reanchored?": false,
+                  "recording_block_id": "00000000-0000-4000-8000-000000000201",
+                  "run_id": null,
+                  "storage_id": "00000000-0000-4000-8000-0000000000f3",
+                  "stream_profile_id": "00000000-0000-4000-8000-0000000000c9",
+                  "time_basis": "received",
+                  "time_uncertainty": "unmeasured",
+                  "time_uncertainty_us": null,
+                  "timeline_end_us": 1781092800000000,
+                  "timeline_start_us": 1781074800000000
+                },
+                {
+                  "anchor_id": null,
+                  "archive_deleted_reason": null,
+                  "archive_state": "not_required",
+                  "block_key": "1111111111111111111111111111111111111111111111111111111111111111",
+                  "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+                  "clock_epoch": null,
+                  "contiguous_with_previous?": false,
+                  "copy_state": "local_only",
+                  "entry_id": "00000000-0000-4000-8000-000000000003",
+                  "fragment_count": 3,
+                  "hold_summary": {"archive_missing?": false, "hold_count": 0, "hold_ids": [], "kinds": [], "pinned_copy": null},
+                  "id": "00000000-0000-4000-8000-000000000003",
+                  "local_state": "present",
+                  "media_bytes": 3000000,
+                  "media_end_ns": 12000000000,
+                  "media_start_ns": 0,
+                  "playable?": true,
+                  "provisional?": false,
+                  "reanchored?": false,
+                  "recording_block_id": "00000000-0000-4000-8000-000000000201",
+                  "run_id": null,
+                  "storage_id": "00000000-0000-4000-8000-0000000000f3",
+                  "stream_profile_id": "00000000-0000-4000-8000-0000000000c9",
+                  "time_basis": "received",
+                  "time_uncertainty": "unmeasured",
+                  "time_uncertainty_us": null,
+                  "timeline_end_us": 1781128800000000,
+                  "timeline_start_us": 1781096400000000
+                }
+              ],
+              "bucket_count": 6,
+              "buckets": [],
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "from_us": 1781049600000000,
+              "gaps": [
+                {"camera_source_id": "00000000-0000-4000-8000-0000000000c1", "clock_epoch": null, "detail_class": null, "effective_end_us": 1781055000000000, "end_us": 1781055000000000, "id": "00000000-0000-4000-8000-000000000001", "media_gap_ns": null, "open?": false, "reason": "source_unavailable", "run_id": null, "start_us": 1781042400000000, "storage_id": "00000000-0000-4000-8000-0000000000f3", "stream_profile_id": "00000000-0000-4000-8000-0000000000c9", "time_basis": "received", "time_uncertainty": "unmeasured"},
+                {"camera_source_id": "00000000-0000-4000-8000-0000000000c1", "clock_epoch": null, "detail_class": null, "effective_end_us": 1781074800000000, "end_us": 1781074800000000, "id": "00000000-0000-4000-8000-000000000002", "media_gap_ns": null, "open?": false, "reason": "run_stopped", "run_id": null, "start_us": 1781072400000000, "storage_id": "00000000-0000-4000-8000-0000000000f3", "stream_profile_id": "00000000-0000-4000-8000-0000000000c9", "time_basis": "received", "time_uncertainty": "unmeasured"},
+                {"camera_source_id": "00000000-0000-4000-8000-0000000000c1", "clock_epoch": null, "detail_class": null, "effective_end_us": 1781096400000000, "end_us": 1781096400000000, "id": "00000000-0000-4000-8000-000000000003", "media_gap_ns": null, "open?": false, "reason": "run_stopped", "run_id": null, "start_us": 1781092800000000, "storage_id": "00000000-0000-4000-8000-0000000000f3", "stream_profile_id": "00000000-0000-4000-8000-0000000000c9", "time_basis": "received", "time_uncertainty": "unmeasured"},
+                {"camera_source_id": "00000000-0000-4000-8000-0000000000c1", "clock_epoch": null, "detail_class": null, "effective_end_us": 1781136000000000, "end_us": null, "id": "00000000-0000-4000-8000-000000000004", "media_gap_ns": null, "open?": true, "reason": "nvr_refused", "run_id": null, "start_us": 1781128800000000, "storage_id": "00000000-0000-4000-8000-0000000000f3", "stream_profile_id": "00000000-0000-4000-8000-0000000000c9", "time_basis": "received", "time_uncertainty": "unmeasured"}
+              ],
+              "holds": [],
+              "reanchors": [],
+              "scheduled_continuous?": false,
+              "stream_profile_id": null,
+              "time_basis": "received",
+              "time_uncertainty": "unmeasured",
+              "to_us": 1781136000000000
+            }
+          }
+        },
+        "POST /api/mobile/v1/cameras/00000000-0000-4000-8000-0000000000c1/playback": {
+          "status": 201,
+          "json": {
+            "data": {"expires_at": "2026-06-12T12:15:00Z", "from_us": 1781071195000000, "to_us": 1781071200000000, "playlist_path": "/api/mobile/v1/media/cameras/00000000-0000-4000-8000-0000000000c1/playlist.m3u8?media_token=example-token"}
+          }
+        }
+      }
+    },
+    {"do": "open_recordings", "day": "2026-06-10", "zone": "Etc/UTC"},
+    {
+      "expect": {
+        "gaps": [
+          {"from": "00:00:00", "to": "01:30:00", "length": "1 h 30 min", "reason": "No video came from the camera"},
+          {"from": "06:00:00", "to": "07:00:00", "length": "1 h", "reason": null},
+          {"from": "12:00:00", "to": "13:00:00", "length": "1 h", "reason": "The recording stopped"},
+          {"from": "22:00:00", "to": "00:00:00", "length": "2 h", "reason": "The recorder gave no video"}
+        ]
+      }
+    },
+    {"do": "jump_to", "time": "05:59:55"},
+    {"expect": {"player": {"state": "paused", "at": "05:59:55", "next": null}}},
+    {"do": "skip", "seconds": 10},
+    {"expect": {"player": {"state": "gap", "at": "06:00:05", "next": "07:00:00"}}},
+    {"do": "jump_to", "time": "00:00:05"},
+    {"do": "skip", "seconds": -10},
+    {"expect": {"player": {"state": "gap", "at": "00:00:00", "next": "01:30:00"}}},
+    {
+      "answers": {
+        "GET /api/cameras/00000000-0000-4000-8000-0000000000c1/timeline": {
+          "json": {
+            "data": {
+              "blocks": [
+                {
+                  "anchor_id": null,
+                  "archive_deleted_reason": null,
+                  "archive_state": "not_required",
+                  "block_key": "1111111111111111111111111111111111111111111111111111111111111111",
+                  "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+                  "clock_epoch": null,
+                  "contiguous_with_previous?": false,
+                  "copy_state": "local_only",
+                  "entry_id": "00000000-0000-4000-8000-000000000001",
+                  "fragment_count": 3,
+                  "hold_summary": {"archive_missing?": false, "hold_count": 0, "hold_ids": [], "kinds": [], "pinned_copy": null},
+                  "id": "00000000-0000-4000-8000-000000000001",
+                  "local_state": "present",
+                  "media_bytes": 3000000,
+                  "media_end_ns": 12000000000,
+                  "media_start_ns": 0,
+                  "playable?": true,
+                  "provisional?": false,
+                  "reanchored?": false,
+                  "recording_block_id": "00000000-0000-4000-8000-000000000201",
+                  "run_id": null,
+                  "storage_id": "00000000-0000-4000-8000-0000000000f3",
+                  "stream_profile_id": "00000000-0000-4000-8000-0000000000c9",
+                  "time_basis": "received",
+                  "time_uncertainty": "unmeasured",
+                  "time_uncertainty_us": null,
+                  "timeline_end_us": 1781168400000000,
+                  "timeline_start_us": 1781164800000000
+                }
+              ],
+              "bucket_count": 6,
+              "buckets": [],
+              "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+              "from_us": 1781136000000000,
+              "gaps": [],
+              "holds": [],
+              "reanchors": [],
+              "scheduled_continuous?": false,
+              "stream_profile_id": null,
+              "time_basis": "received",
+              "time_uncertainty": "unmeasured",
+              "to_us": 1781222400000000
+            }
+          }
+        }
+      }
+    },
+    {"do": "open_recordings", "day": "2026-06-11", "zone": "Etc/UTC"},
+    {
+      "expect": {
+        "gaps": [],
+        "sent": [
+          {"request": "GET /api/cameras/00000000-0000-4000-8000-0000000000c1/timeline", "query": {"from_us": "1781136000000000", "to_us": "1781222400000000"}}
+        ]
+      }
+    }
+  ]
+}

@@ -28,10 +28,9 @@ struct AlertsView: View {
         .refreshable { await refresh() }
         .notice(screen.board.state.failure?.message(for: place.name)) { Task { await refresh() } }
         .whileVisible { await screen.board.keepFresh(.alerts) }
-        .firstPage("Alerts")
-        .toolbar {
-            TopButton {
-                Button("Search", systemImage: "magnifyingglass") { place.screens.openList(.alerts, in: place.tab) }
+        .firstPage("Alerts") {
+            Button("Search", systemImage: "magnifyingglass") {
+                place.openFromList { place.screens.openList(.alerts, in: place.tab) }
             }
         }
     }
@@ -48,9 +47,12 @@ struct AlertsView: View {
             let segment = overview.titles[screen.segment] == nil ? .open : screen.segment
             VStack(alignment: .leading, spacing: 0) {
                 PageTitle("Alerts").padding(.horizontal, side)
-                SegmentChoice(titles: overview.titles, chosen: $screen.segment)
-                    .padding(.horizontal, side)
-                    .padding(.vertical, Spacing.small)
+                SegmentChoice(
+                    "Alerts", AlertSegment.allCases.compactMap { part in overview.titles[part].map { (part, $0) } },
+                    chosen: $screen.segment
+                )
+                .padding(.horizontal, side)
+                .padding(.vertical, Spacing.small)
                 switch segment {
                 case .open: open(overview, context)
                 case .snoozed:
@@ -60,9 +62,16 @@ struct AlertsView: View {
                 }
             }
             .padding(.bottom, Spacing.large)
+            .opensFirst(first(overview), place) { place.screens.openAlert($0.id, title: $0.title, in: place.tab) }
         } else if screen.board.state.failure == nil {
             ProgressView().accessibilityLabel("Loading").frame(maxWidth: .infinity).padding(.top, 120)
         }
+    }
+
+    /// The first alert on the page.
+    private func first(_ overview: AlertsOverview) -> AlertLink? {
+        let alerts = overview.band.map(\.alert) + (overview.open + overview.snoozed).flatMap(\.alerts)
+        return alerts.lazy.compactMap(AlertLink.init).first
     }
 
     // MARK: Open
@@ -76,9 +85,6 @@ struct AlertsView: View {
         }
         if overview.band.isEmpty, overview.open.isEmpty {
             empty("No open alerts", overview.snoozed.isEmpty ? nil : "The snoozed ones are under Snoozed.")
-            SectionHeader("Last resolved") {
-                Button("All") { screen.segment = .resolved }.frame(minWidth: 44, minHeight: 44, alignment: .trailing)
-            }
             ResolvedAlerts(screen: screen, place: place, limit: 5)
         } else {
             groups(overview.open, context)
@@ -130,45 +136,6 @@ struct AlertsView: View {
         }
         .padding(.horizontal, side)
         .padding(.vertical, Spacing.small)
-    }
-}
-
-/// Open, snoozed or resolved. In the largest text sizes the choices stand below each other.
-private struct SegmentChoice: View {
-    let titles: [AlertSegment: String]
-    @Binding var chosen: AlertSegment
-    @Environment(\.dynamicTypeSize) private var textSize
-
-    var body: some View {
-        let segments = AlertSegment.allCases.filter { titles[$0] != nil }
-        if textSize.isAccessibilitySize {
-            VStack(spacing: 2) {
-                ForEach(segments, id: \.self) { segment in
-                    Button {
-                        chosen = segment
-                    } label: {
-                        HStack {
-                            Text(titles[segment] ?? "").font(TypeScale.button)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                            if segment == chosen { Image(systemName: "checkmark").accessibilityHidden(true) }
-                        }
-                        .padding(12)
-                        .background(segment == chosen ? Palette.segment : .clear, in: .rect(cornerRadius: 14))
-                        .contentShape(.rect)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(segment == chosen ? .isSelected : [])
-                }
-            }
-            .padding(3)
-            .background(Palette.selected, in: .rect(cornerRadius: Radius.control))
-        } else {
-            Picker("Alerts", selection: $chosen) {
-                ForEach(segments, id: \.self) { Text(titles[$0] ?? "").tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .controlSize(.large)
-        }
     }
 }
 
@@ -288,10 +255,17 @@ private struct ResolvedAlerts: View {
         let context = reading.context
         let contents = screen.resolved.contents(installation: place.name, context)
         LazyVStack(alignment: .leading, spacing: 0) {
+            if limit != nil, !contents.rows.isEmpty {
+                SectionHeader("Last resolved") {
+                    Button("All") { screen.segment = .resolved }
+                        .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                }
+            }
             if contents.isLoading {
                 ProgressView().accessibilityLabel("Loading").frame(maxWidth: .infinity).padding(Spacing.large)
             }
-            if let message = contents.message ?? contents.failure {
+            // The short list leaves out that there is none.
+            if let message = contents.message ?? contents.failure, limit == nil || contents.canRetry {
                 VStack(alignment: .leading, spacing: Spacing.small) {
                     Problem(
                         text: message, retry: contents.canRetry ? { Task { await screen.resolved.rows.retry() } } : nil)

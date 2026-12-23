@@ -49,33 +49,6 @@ struct RowsList<Item: View, Header: View>: View {
     private var retry: (() -> Void)? { contents.canRetry ? { Task { await rows.retry() } } : nil }
 }
 
-/// All interfaces of a device.
-struct InterfacesView: View {
-    let screen: InterfacesScreen
-    let place: Place
-    private var reading = Reading()
-
-    init(screen: InterfacesScreen, place: Place) {
-        self.screen = screen
-        self.place = place
-    }
-
-    var body: some View {
-        RowsList(
-            rows: screen.rows, contents: screen.contents(installation: place.name, reading.context),
-            edit: edit
-        ) { row in
-            OpenRow(row: row.row) { place.screens.openInterface(row.source, of: screen.uid, in: place.tab) }
-        } header: {
-        }
-        .whileVisible { await screen.keepFresh() }
-        .navigationTitle("Interfaces")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func edit() { place.screens.openEditor(screen.rows.text, in: place.tab) }
-}
-
 /// The answer to a query that has no list of its own.
 struct ResultScreenView: View {
     let screen: ResultScreen

@@ -1,0 +1,123 @@
+{
+  "about": "With thousands of cameras the numbers are those of the server. The list has at most 24 that are not online before the others, and says how many more there are.",
+  "after": "cameras_list.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:camera_sources stats:\"count() as cameras by availability_status\" limit:20": {
+          "json": {
+            "results": [
+              {"availability_status": "available", "cameras": 2289},
+              {"availability_status": "unavailable", "cameras": 44},
+              {"availability_status": null, "cameras": 7}
+            ],
+            "schema": {"columns": ["availability_status", "cameras"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:camera_sources !availability:available !availability:online !availability:active !availability:healthy sort:display_name:asc limit:24": {
+          "json": {
+            "results": [
+              {
+                "id": "00000000-0000-4000-8000-600000000002",
+                "display_name": "SITE01 gate 02",
+                "vendor": "Example Corp",
+                "availability_status": "unavailable",
+                "last_activity_at": "2026-06-11T02:40:00Z",
+                "stream_profiles": [
+                  {"id": "00000000-0000-4000-8000-700000000002", "profile_name": "main", "vendor_profile_id": "profile-1", "codec_hint": "h264", "container_hint": null, "rtsp_transport": "tcp", "last_seen_at": "2026-06-12T12:00:00Z"}
+                ]
+              },
+              {
+                "id": "00000000-0000-4000-8000-600000000012",
+                "display_name": "SITE01 gate 12",
+                "vendor": "Example Corp",
+                "availability_status": "unavailable",
+                "last_activity_at": "2026-06-11T02:40:00Z",
+                "stream_profiles": [
+                  {"id": "00000000-0000-4000-8000-700000000012", "profile_name": "main", "vendor_profile_id": "profile-1", "codec_hint": "h264", "container_hint": null, "rtsp_transport": "tcp", "last_seen_at": "2026-06-12T12:00:00Z"}
+                ]
+              },
+              {
+                "id": "00000000-0000-4000-8000-600000000022",
+                "display_name": "SITE01 gate 22",
+                "vendor": "Example Corp",
+                "availability_status": "unavailable",
+                "last_activity_at": "2026-06-12T08:50:00Z",
+                "stream_profiles": [
+                  {"id": "00000000-0000-4000-8000-700000000022", "profile_name": "main", "vendor_profile_id": "profile-1", "codec_hint": "h264", "container_hint": null, "rtsp_transport": "tcp", "last_seen_at": "2026-06-12T12:00:00Z"}
+                ]
+              }
+            ],
+            "schema": {
+              "columns": [
+                "id",
+                "display_name",
+                "vendor",
+                "availability_status",
+                "last_activity_at",
+                "stream_profiles"
+              ]
+            },
+            "pagination": {"next_cursor": "cursor-2"}
+          }
+        },
+        "POST /api/query in:camera_sources availability:(available,online,active,healthy) sort:display_name:asc": {
+          "json": {
+            "results": [
+              {
+                "id": "00000000-0000-4000-8000-600000000001",
+                "display_name": "SITE01 entrance",
+                "vendor": "Example Vendor",
+                "availability_status": "available",
+                "last_activity_at": "2026-06-12T12:00:00Z",
+                "stream_profiles": [
+                  {"id": "00000000-0000-4000-8000-700000000001", "profile_name": "main", "vendor_profile_id": "profile-1", "codec_hint": "h264", "container_hint": null, "rtsp_transport": "tcp", "last_seen_at": "2026-06-12T12:00:00Z"}
+                ]
+              },
+              {
+                "id": "00000000-0000-4000-8000-600000000004",
+                "display_name": "SITE01 gate 04",
+                "vendor": "Example Corp",
+                "availability_status": "available",
+                "last_activity_at": "2026-06-12T12:00:00Z",
+                "stream_profiles": [
+                  {"id": "00000000-0000-4000-8000-700000000004", "profile_name": "main", "vendor_profile_id": "profile-1", "codec_hint": "h264", "container_hint": null, "rtsp_transport": "tcp", "last_seen_at": "2026-06-12T12:00:00Z"}
+                ]
+              }
+            ],
+            "schema": {
+              "columns": [
+                "id",
+                "display_name",
+                "vendor",
+                "availability_status",
+                "last_activity_at",
+                "stream_profiles"
+              ]
+            },
+            "pagination": {"next_cursor": "cursor-2"}
+          }
+        }
+      }
+    },
+    {"do": "pull"},
+    {
+      "expect": {
+        "sentence": "51 of 2,340 cameras are not online",
+        "rows": ["SITE01 gate 02", "SITE01 gate 12", "SITE01 gate 22", "SITE01 entrance", "SITE01 gate 04"],
+        "more_not_online": "48 more are not online",
+        "more": true
+      }
+    },
+    {"do": "press", "button": "48 more are not online"},
+    {
+      "expect": {
+        "query": "in:camera_sources !availability:available !availability:online !availability:active !availability:healthy sort:display_name:asc",
+        "sent": [
+          {"request": "POST /api/query", "text": "in:camera_sources !availability:available !availability:online !availability:active !availability:healthy sort:display_name:asc"}
+        ]
+      }
+    }
+  ]
+}

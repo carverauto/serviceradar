@@ -14,8 +14,6 @@ internal object StillText {
     const val BUSY = "No picture. The server is busy."
     const val NONE = "No picture. The camera did not give one."
 
-    fun takenAt(time: String) = "Picture from $time"
-
     /** The [reason] is a code of the server. */
     fun of(reason: String?): String = when (reason) {
         "pending" -> "No picture yet. The camera was asked for one."
@@ -32,6 +30,15 @@ object RecordingText {
     const val THUMBNAIL_BUSY = "The server is busy."
     const val NOT_PLAYED = "The recording could not be played."
     const val NOTHING_RECORDED = "Nothing was recorded on this day."
+
+    /** Why nothing was recorded, by the [code] of the server. The others say nothing to a user. */
+    internal fun reason(code: String): String? = when (code) {
+        "source_unavailable" -> "No video came from the camera"
+        "run_stopped" -> "The recording stopped"
+        "nvr_refused" -> "The recorder gave no video"
+        "archive_capacity_exhausted" -> "The storage was full"
+        else -> null
+    }
 }
 
 const val TRY_AGAIN = "Try again"

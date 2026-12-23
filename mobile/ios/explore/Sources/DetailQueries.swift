@@ -20,31 +20,8 @@ public struct PartQuery: Equatable, Sendable {
             limit: 1)
     }
 
-    public static func availability(of uid: String) -> Self {
-        Self(
-            "in:device_availability_history device_uid:\(SRQLText.quoted(uid)) time:last_7d sort:changed_at:desc",
-            limit: 20)
-    }
-
-    public static func openAlerts(of uid: String) -> Self {
-        Self(
-            "in:alerts device_uid:\(SRQLText.quoted(uid)) status:(pending,escalated) time:last_30d "
-                + ExploreList.alerts.sort, limit: 5)
-    }
-
-    public static func interfaces(of uid: String) -> Self {
-        Self("in:interfaces device_id:\(SRQLText.quoted(uid)) latest:true sort:if_name:asc", limit: 100)
-    }
-
     public static func cameras(of uid: String) -> Self {
         Self("in:camera_sources device_uid:\(SRQLText.quoted(uid)) sort:display_name:asc", limit: 20)
-    }
-
-    public static func usage(_ chart: UsageChart, of uid: String, _ time: TimeRange) -> Self {
-        Self(
-            "in:timeseries_metrics device_id:\(SRQLText.quoted(uid)) metric_type:\"\(chart.type)\" "
-                + "metric_name:\"\(chart.metric)\" time:\(time.rawValue) bucket:\(time.bucket) agg:avg "
-                + "sort:timestamp:desc", limit: 400)
     }
 
     public static func traffic(ofInterface index: Int64, of uid: String, _ time: TimeRange) -> Self {

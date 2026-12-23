@@ -6,8 +6,7 @@ final class RecordingTests: XCTestCase {
         let phone = try Phone(self)
         phone.signInFromStart()
         phone.openTab("Cameras")
-        phone.see(text: "SITE01 entrance").tap()
-        phone.tap("Recordings")
+        phone.scroll(to: phone.element("SITE01 entrance")).tap()
         // A whole one, whatever the time is now.
         phone.tap("Previous day")
         phone.see(text: "Timeline")
@@ -19,16 +18,16 @@ final class RecordingTests: XCTestCase {
         for (before, now) in zip(places, placesOfButtons(phone)) {
             XCTAssertEqual(before, now, accuracy: 1, "the first time moved a button")
         }
-        phone.scroll(to: phone.app.buttons["Play"]).tap()
+        phone.tap("Play")
         // Only a player that plays gets from there to the gap. It takes a minute, so this waits in two steps.
         let goOn = phone.labelled("Go to 12:30")
-        let halfWay = NSPredicate(format: "label MATCHES %@", "12:19:[345].*")
+        let halfWay = NSPredicate(format: "label MATCHES %@", ".*12:19:[345].*")
         phone.waitUntil("half a minute of the recording") {
             goOn.exists || phone.app.staticTexts.matching(halfWay).firstMatch.exists
         }
         phone.see(goOn)
         phone.screenshot("recordings-gap")
-        phone.scroll(to: goOn).tap()
+        goOn.tap()
         phone.see(phone.app.buttons["Pause"])
         phone.see(textWith: "12:30:")
         seeGreenBar(phone)
@@ -51,17 +50,16 @@ final class RecordingTests: XCTestCase {
         }
     }
 
-    /// How far each one is below the choice of the day, however far the user has scrolled.
     @MainActor private func placesOfButtons(_ phone: Phone) -> [CGFloat] {
-        let day = phone.see(phone.app.buttons["Previous day"]).frame.midY
-        return ["Previous recording", "Play", "Next recording"].map {
-            phone.see(phone.app.buttons[$0]).frame.midY - day
-        }
+        ["Previous recording", "Play", "Next recording"].map { phone.see(phone.app.buttons[$0]).frame.midY }
     }
 
     /// In the afternoon.
     @MainActor private func goToTime(_ hour: String, _ minute: String, _ phone: Phone) {
-        phone.scroll(to: phone.app.buttons["Go to time"]).tap()
+        let button = phone.see(phone.app.buttons["Go to time"])
+        // The day has moved to the time that was chosen before.
+        for _ in 0..<20 where !button.isHittable { phone.swipe(from: 0.5, to: 0.8) }
+        button.tap()
         let wheels = phone.app.pickerWheels
         phone.see(wheels.firstMatch)
         // Last, because the hours can change it.

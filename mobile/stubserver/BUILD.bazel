@@ -23,11 +23,13 @@ py_library(
     srcs = [
         "explore.py",
         "explore_rows.py",
+        "explore_series.py",
         "srql.py",
         "story.py",
         "story_alerts.py",
         "story_devices.py",
         "story_logs.py",
+        "story_ports.py",
     ],
     imports = ["."],
     deps = [":errors"],
@@ -122,6 +124,7 @@ py_library(
     )
     for name in [
         "explore_test",
+        "page_test",
         "story_test",
     ]
 ]

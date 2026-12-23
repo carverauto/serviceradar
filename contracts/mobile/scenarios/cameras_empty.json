@@ -1,0 +1,18 @@
+{
+  "about": "An installation without cameras says so once.",
+  "after": "cameras_list.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:camera_sources": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        }
+      }
+    },
+    {"do": "pull"},
+    {"expect": {"rows": [], "sentence": null, "rows_failure": null, "message": "No cameras yet."}}
+  ]
+}

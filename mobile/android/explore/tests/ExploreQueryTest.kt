@@ -1,6 +1,7 @@
 package com.serviceradar.mobile.explore
 
 import com.serviceradar.mobile.dashboards.TimeRange
+import com.serviceradar.mobile.explore.device.Traffic
 import io.kotest.property.Arb
 import io.kotest.property.arbitrary.arbitrary
 import io.kotest.property.arbitrary.bind
@@ -72,14 +73,15 @@ class ExploreQueryTest {
         val device = "sr:00000000-0000-4000-8000-0000000000d1"
         val trace = "0123456789abcdef0123456789abcdef"
         val asks = with(DeviceQueries(device)) {
-            listOf(identity, changes, openAlerts, interfaces, cameras).map { it.text }
-        } + MetricChart.Agent.entries.flatMap { agent -> TimeRange.entries.map { agent.chart(device, it).query } } +
-            MetricChart.traffic(device, index = 3, TimeRange.LAST_24_HOURS).query +
+            listOf(identity, cameras).map { it.text }
+        } + Traffic.query(device, index = 3, TimeRange.LAST_24_HOURS).text +
             TraceQueries.summary(trace).text + TraceQueries.spans(trace, null).text +
             TraceQueries.spans(trace, row("""{"timestamp":"2026-06-12T12:00:00.250000Z"}""")).text
-        // The screen of an alert is in the app model.
-        val expected = contract.filter { it["list"] == JsonNull && it.text("id") != "alert" }.map { it.text("text") }
-        assertEquals(emptyList<String?>(), expected - asks.toSet())
+        // The screen of an alert is in the app model. The page of a device has its own file of the contract.
+        val others = setOf("alert", "device_availability", "device_open_alerts", "device_interfaces")
+        val expected = contract.filter { it["list"] == JsonNull && it.text("id") !in others }
+            .filterNot { it.text("id").orEmpty().matches(Regex("device_(cpu|memory|disk)_.*")) }
+        assertEquals(emptyList<String?>(), expected.map { it.text("text") } - asks.toSet())
     }
 
     @Test

@@ -58,7 +58,11 @@ class ScenarioAlerts(
                 openWhole(tab, checkNotNull(alerts.first { it.title == title }.id), title)
             }
 
-            "pull" -> if (screen is HomeScreen || screen is AlertsScreen) screens.monitor.refresh(tab) else return false
+            "pull" -> when {
+                screen is HomeScreen && screen.cameras != null -> screen.cameras?.refresh()
+                screen is HomeScreen || screen is AlertsScreen -> screens.monitor.refresh(tab)
+                else -> return false
+            }
 
             else -> return false
         }
@@ -109,7 +113,15 @@ class ScenarioAlerts(
 
     private fun field(): HomeField {
         val home = screens.paths.value.getValue(Tab.HOME).first() as HomeScreen
-        return HomeField.of(state, ready().installation.displayName, formats, now, home.cameras?.let(cameras::rows))
+        return HomeField.of(
+            state,
+            ready().installation.displayName,
+            formats,
+            now,
+            home.cameras?.let {
+                cameras.view(it).sentence
+            },
+        )
     }
 
     private fun overview() = checkNotNull(AlertsOverview.of(state, now)) { "no answer yet" }

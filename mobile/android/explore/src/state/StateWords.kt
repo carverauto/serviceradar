@@ -8,7 +8,7 @@ import java.util.Locale
 // The iOS app says the same.
 
 /** "1,940" */
-internal fun numberOf(count: Int): String = "%,d".format(Locale.ENGLISH, count)
+fun numberOf(count: Int): String = "%,d".format(Locale.ENGLISH, count)
 
 /** "1 device" or "12 devices". */
 internal fun counted(count: Int, noun: String): String = if (count == 1) "1 $noun" else "${numberOf(count)} ${noun}s"
@@ -16,6 +16,16 @@ internal fun counted(count: Int, noun: String): String = if (count == 1) "1 $nou
 internal fun isOrAre(count: Int): String = if (count == 1) "is" else "are"
 
 internal fun wasOrWere(count: Int): String = if (count == 1) "was" else "were"
+
+/** "12 of 31" */
+internal fun offlineText(counts: DeviceCounts): String = "${numberOf(counts.offline)} of ${numberOf(counts.total)}"
+
+/** "12 of 31 devices are offline at Porto". Null when none is. */
+internal fun siteText(counts: DeviceCounts, site: String?): String? = if (counts.offline == 0 || site == null) {
+    null
+} else {
+    "${offlineText(counts)} devices ${isOrAre(counts.offline)} offline at $site"
+}
 
 /** "a", "a and b" or "a, b and c". */
 internal fun listed(items: List<String>): String =

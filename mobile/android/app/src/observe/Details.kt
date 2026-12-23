@@ -9,6 +9,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -27,7 +28,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.R
 import com.serviceradar.mobile.core.ApiException
-import com.serviceradar.mobile.dashboards.TimeRange
 import com.serviceradar.mobile.dashboards.WebPath
 import com.serviceradar.mobile.dashboards.view.RowView
 import com.serviceradar.mobile.dashboards.view.label
@@ -35,12 +35,14 @@ import com.serviceradar.mobile.design.Spacing
 import com.serviceradar.mobile.explore.LongText
 import com.serviceradar.mobile.explore.Part
 import com.serviceradar.mobile.explore.PartState
-import com.serviceradar.mobile.panels.Choice
+import com.serviceradar.mobile.panels.RowItem
 import com.serviceradar.mobile.ui.CenteredProgress
 import com.serviceradar.mobile.ui.LocalPageSide
 import com.serviceradar.mobile.ui.LocalPalette
 import com.serviceradar.mobile.ui.Notice
 import com.serviceradar.mobile.ui.SectionHeader
+import com.serviceradar.mobile.ui.WholeText
+import com.serviceradar.mobile.ui.drawing.withWholeUnits
 
 /** The sections of one thing. Each one loads when the user scrolls to it. [onRefresh] is null when nothing can change. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -98,12 +100,12 @@ internal fun FieldList(fields: List<RowView.Field>) = SelectionContainer {
 }
 
 @Composable
-private fun FieldItem(field: RowView.Field) = Column {
+internal fun FieldItem(field: RowView.Field) = Column {
     val text = remember(field.value) { LongText(field.value) }
     var showsAll by rememberSaveable { mutableStateOf(false) }
     Column(Modifier.semantics(mergeDescendants = true) {}) {
         Text(field.label, color = LocalPalette.current.muted, style = MaterialTheme.typography.bodySmall)
-        Text(text.start.takeIf { !showsAll } ?: text.text)
+        WholeText((text.start.takeIf { !showsAll } ?: text.text).withWholeUnits)
     }
     if (text.start != null && !showsAll) {
         TextButton({ showsAll = true }) { Text(stringResource(R.string.show_all_text)) }
@@ -121,6 +123,11 @@ internal fun BrowserButton(page: WebPath?, place: Place) {
     page?.let { LinkButton(stringResource(R.string.open_in_browser)) { place.openPage(it) } }
 }
 
+/** A few rows as a part of a screen. */
 @Composable
-internal fun TimeChoice(time: TimeRange, onChoose: (TimeRange) -> Unit) =
-    Choice(stringResource(R.string.time_range), time, TimeRange.entries, { it.label }, onChoose = onChoose)
+internal fun Rows(rows: List<RowView>, onOpen: ((index: Int) -> Unit)? = null) = Column {
+    rows.forEachIndexed { index, row ->
+        if (index > 0) HorizontalDivider()
+        RowItem(row, onOpen?.let { open -> { open(index) } }, inset = LocalPageSide.current, isShort = onOpen != null)
+    }
+}

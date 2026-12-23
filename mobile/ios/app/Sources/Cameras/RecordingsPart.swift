@@ -5,39 +5,12 @@ import ServiceRadarMedia
 import ServiceRadarUI
 import SwiftUI
 
-/// The recordings of one day: the picture, the timeline and the few buttons to move with.
-struct RecordingsPart<Choice: View>: View {
+/// The picture of a recording, or what is in its place.
+struct RecordingPicture: View {
     let recordings: Recordings
     /// The name of the camera.
     let camera: String
-    /// The name of the installation.
-    let installation: String
-    let picture: CGSize
-    /// Comes below the picture.
-    @ViewBuilder let choice: () -> Choice
-    @Environment(\.pageSide) private var side
-    /// Where the finger is on the timeline.
-    @State private var finger: Date?
-
-    var body: some View {
-        RecordingPicture(recordings: recordings, camera: camera, isScrubbing: finger != nil)
-            .frame(width: picture.width, height: picture.height)
-            .background(Palette.subtle)
-        choice()
-        VStack(alignment: .leading, spacing: Spacing.medium) {
-            DayChoice(day: recordings.day) { recordings.open($0) }
-            PartRows(part: recordings.timeline, name: installation, empty: Recordings.emptyText) { recorded in
-                RecordingControls(recordings: recordings, recorded: recorded, finger: $finger)
-            }
-            if recordings.state == .failed { Problem(text: Recordings.failedText) { recordings.retry() } }
-        }
-        .padding(.horizontal, side)
-    }
-}
-
-private struct RecordingPicture: View {
-    let recordings: Recordings
-    let camera: String
+    let size: CGSize
     let isScrubbing: Bool
 
     var body: some View {
@@ -51,8 +24,11 @@ private struct RecordingPicture: View {
             // The player keeps its last picture, which can be of another time.
             if isScrubbing {
                 PicturePlace {
-                    if let file = recordings.thumbnails.picture { JPEGPicture(file: file) }
-                    if let message = recordings.thumbnails.message { PictureText(text: message) }
+                    if let picture = recordings.thumbnails.picture {
+                        JPEGPicture(file: picture)
+                    } else if let message = recordings.thumbnails.message {
+                        PictureText(text: message)
+                    }
                 }
             } else if recordings.position == nil {
                 PicturePlace {
@@ -68,92 +44,151 @@ private struct RecordingPicture: View {
                 ProgressView().accessibilityLabel("Loading")
             }
         }
+        .frame(width: size.width, height: size.height)
+        .background(Palette.subtle, ignoresSafeAreaEdges: [])
     }
 }
 
-/// The timeline of a day with recordings, and the ways to move in it.
-private struct RecordingControls: View {
+/// The line below a recorded picture: when it is from, and the way back to the live one.
+struct RecordingLine: View {
     let recordings: Recordings
-    let recorded: RecordedTime
-    @Binding var finger: Date?
+    /// Where a finger is on the timeline.
+    let finger: Date?
+    /// Nil for a user who may not see the live picture.
+    let backToLive: (() -> Void)?
+    @Environment(\.pageSide) private var side
+    @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.verticalSizeClass) private var height
     private var reading = Reading()
 
-    init(recordings: Recordings, recorded: RecordedTime, finger: Binding<Date?>) {
+    init(recordings: Recordings, finger: Date?, backToLive: (() -> Void)?) {
         self.recordings = recordings
-        self.recorded = recorded
-        _finger = finger
+        self.finger = finger
+        self.backToLive = backToLive
     }
 
     var body: some View {
         let time = finger ?? recordings.position
-        VStack(spacing: Spacing.medium) {
-            // It has its place from the start. The buttons would move when the first time appears.
-            Text(reading.second(time ?? recordings.day.time.lowerBound))
-                .font(TypeScale.title.monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.5)
-                .opacity(time == nil ? 0 : 1)
-                .accessibilityHidden(time == nil)
-            RecordingTimeline(day: recordings.day, recorded: recorded, time: time) {
-                finger = $0
-                if let time = $0 {
-                    recordings.thumbnails.show(time, in: recorded)
-                } else {
-                    recordings.thumbnails.hide()
+        let day = reading.day(recordings.day.time.lowerBound)
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            if textSize.isAccessibilitySize {
+                line(time, day)
+                back
+            } else {
+                HStack(spacing: Spacing.small) {
+                    line(time, day).lineLimit(1).minimumScaleFactor(0.75)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    // A phone on its side has little height and much width.
+                    if height == .compact { next }
+                    back.fixedSize()
                 }
-            } jump: {
-                recordings.jump(to: $0)
             }
-            ViewThatFits(in: .horizontal) {
-                buttons
-                buttons.dynamicTypeSize(...DynamicTypeSize.accessibility1)
-            }
-            if let next = recordings.nextStart {
-                Button("Go to \(reading.formats.time(next))") { recordings.jump(to: next) }.buttonStyle(.chip)
-            }
-            TimeChoice(time: time ?? recordings.day.time.lowerBound) { recordings.jump(to: $0) }
+            if recordings.state == .failed { Problem(text: Recordings.failedText) { recordings.retry() } }
+            if height != .compact || textSize.isAccessibilitySize { next.padding(.bottom, Spacing.medium) }
         }
-        .frame(maxWidth: .infinity)
-        .onChange(of: recordings.day) { finger = nil }
+        .padding(.horizontal, side)
+        .padding(.top, 10)
+        .frame(maxWidth: .infinity, minHeight: 58, alignment: .leading)
     }
 
-    private var buttons: some View {
-        let isPlaying = recordings.state == .playing
-        return HStack(spacing: Spacing.large) {
-            stepButton("Previous recording", "backward.end.fill") { recordings.stepBack() }
-            Button {
-                if isPlaying { recordings.pause() } else { recordings.play() }
-            } label: {
-                Label(isPlaying ? "Pause" : "Play", systemImage: isPlaying ? "pause.fill" : "play.fill")
-                    .labelStyle(.iconOnly)
-                    .font(TypeScale.title)
-                    .padding(Spacing.small)
-            }
-            .buttonStyle(PillStyle(.main))
-            .buttonBorderShape(.circle)
-            .foregroundStyle(Palette.onBrand)
-            stepButton("Next recording", "forward.end.fill") { recordings.stepForward() }
+    @ViewBuilder private var next: some View {
+        if let next = recordings.nextStart {
+            Button("Go to \(reading.formats.time(next))") { recordings.jump(to: next) }.buttonStyle(.chip)
         }
     }
 
-    private func stepButton(_ name: String, _ symbol: String, step: @escaping () -> Void) -> some View {
-        Button(action: step) {
-            Label(name, systemImage: symbol)
-                .labelStyle(.iconOnly)
-                .font(TypeScale.title)
-                .padding(Spacing.small)
-                .contentShape(Rectangle())
+    private func line(_ time: Date?, _ day: String) -> some View {
+        HStack(spacing: 9) {
+            if !textSize.isAccessibilitySize {
+                Image(systemName: "clock.arrow.circlepath").font(.system(size: 16, weight: .medium))
+                    .accessibilityHidden(true)
+            }
+            Text(verbatim: words(time, day))
+                .font(TypeScale.label.monospacedDigit())
         }
-        .buttonStyle(StepStyle())
-        .foregroundStyle(Palette.brand)
+        .foregroundStyle(Palette.ink)
+    }
+
+    private func words(_ time: Date?, _ day: String) -> String {
+        let day =
+            recordings.state == .gap && finger == nil ? day.prefix(1).uppercased() + day.dropFirst() : "Recorded \(day)"
+        return ([day] + [time].compactMap { $0.map(reading.second) }).joined(separator: ", ")
+    }
+
+    @ViewBuilder private var back: some View {
+        if let backToLive { Button("Back to live", action: backToLive).buttonStyle(PillStyle(.second)) }
     }
 }
 
-/// The style of the system fades after a tap, and the button then glides behind when its place changes meanwhile.
-private struct StepStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .opacity(configuration.isPressed ? 0.5 : 1)
-            .transaction { $0.animation = nil }
+/// The recordings of one day, with the ways to another day and to a time.
+struct RecordingsDay: View {
+    let recordings: Recordings
+    /// The name of the installation.
+    let installation: String
+    /// The picture above is recorded, and not live.
+    let isShown: Bool
+    @Binding var finger: Date?
+    /// Scrolls to an hour of the day.
+    let showRow: (Date) -> Void
+    /// The user chose a time.
+    let jump: (Date) -> Void
+    /// The user wants to see the recordings of another day.
+    let open: (RecordingDay) -> Void
+    @Environment(\.pageSide) private var side
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionHeader("Recordings") { DayChoice(day: recordings.day, open: open) }
+            if let recorded = recordings.timeline.value, let axis = recordings.axis {
+                let layout =
+                    textSize.isAccessibilitySize
+                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 14))
+                    : AnyLayout(HStackLayout(spacing: Spacing.medium))
+                layout {
+                    legend("Recorded", isRecorded: true)
+                    legend("Not recorded", isRecorded: false)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    TimeChoice(day: recordings.day, time: recordings.timeToChoose, jump: jump)
+                }
+                .padding(.horizontal, side)
+                .padding(.bottom, 14)
+                DayTimeline(
+                    axis: axis, recorded: recorded, pictures: recordings.pictures,
+                    time: finger ?? (isShown ? recordings.position : nil)
+                ) { time in
+                    finger = time
+                    if let time { recordings.thumbnails.show(time, in: recorded) } else { recordings.thumbnails.hide() }
+                } jump: {
+                    jump($0)
+                } showRow: {
+                    showRow($0)
+                }
+                .padding(.bottom, 24)
+            } else {
+                VStack(alignment: .leading, spacing: Spacing.small) {
+                    PartRows(part: recordings.timeline, name: installation, empty: Recordings.emptyText) { _ in }
+                }
+                .padding(.horizontal, side)
+            }
+        }
+        .onChange(of: recordings.day) { finger = nil }
+    }
+
+    private func legend(_ word: String, isRecorded: Bool) -> some View {
+        HStack(spacing: 6) {
+            Canvas { context, size in
+                let place = CGRect(origin: .zero, size: size)
+                if isRecorded {
+                    context.fill(Path(roundedRect: place, cornerRadius: 3), with: .color(Palette.chart[0]))
+                } else {
+                    context.hatch(place, Palette.outline)
+                }
+            }
+            .frame(width: 11, height: 11)
+            .accessibilityHidden(true)
+            Text(word).font(TypeScale.caption).foregroundStyle(Palette.muted)
+        }
+        .dynamicTypeSize(...DynamicTypeSize.accessibility1)
     }
 }

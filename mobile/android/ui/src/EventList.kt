@@ -119,8 +119,9 @@ private fun Words(item: EventItem, modifier: Modifier = Modifier) {
     val tone = LocalTone.current
     Column(modifier, Arrangement.spacedBy(2.dp)) {
         // What is over is quieter than what is open.
-        Text(item.title, color = if (item.mark is EventMark.Over) tone.muted else tone.ink, style = TypeScale.heading)
-        if (item.detail.isNotEmpty()) Text(item.detail, color = tone.muted, style = TypeScale.detail)
+        val ink = if (item.mark is EventMark.Over) tone.muted else tone.ink
+        NameText(item.title, style = TypeScale.heading, color = ink)
+        if (item.detail.isNotEmpty()) NameText(item.detail, style = TypeScale.detail, color = tone.muted)
     }
 }
 

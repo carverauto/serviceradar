@@ -57,13 +57,15 @@ extension LooksTests {
 
     @MainActor func devices(_ phone: Phone) {
         phone.openTab("Devices")
-        seeList(phone)
+        phone.see(text: "host02.example.com")
         phone.screenshot("devices")
+        phone.scroll(to: phone.app.buttons["All 45"]).tap()
         phone.scroll(to: phone.element("host01.example.com")).tap()
         phone.see(phone.labelled("Online for "))
         phone.screenshot("device")
-        phone.scroll(to: phone.labelled("Line chart from "))
+        let ports = phone.scroll(to: phone.app.buttons["All 12 ports"])
         phone.screenshot("device-charts")
+        ports.tap()
         phone.scroll(to: phone.element("eth01"))
         phone.screenshot("device-interfaces")
         phone.element("eth01").tap()
@@ -74,19 +76,18 @@ extension LooksTests {
     @MainActor func cameras(_ phone: Phone) {
         phone.openTab("Cameras")
         let entrance = phone.element("SITE01 entrance")
-        phone.waitUntil("the stills are there") { entrance.exists && entrance.label.contains("Picture from ") }
+        phone.waitUntil("the stills are there") { entrance.exists && entrance.label.contains("Picture ") }
         phone.screenshot("cameras")
         phone.scroll(to: entrance).tap()
         phone.see(text: "Connecting")
         phone.screenshot("camera")
-        phone.scroll(to: phone.app.buttons["Recordings"]).tap()
         phone.scroll(to: phone.app.buttons["Previous day"]).tap()
-        phone.scroll(to: phone.element("Timeline"))
-        phone.scroll(to: phone.app.buttons["Next recording"]).tap()
+        phone.see(text: "Timeline")
+        phone.tap("Next recording")
         phone.screenshot("recordings")
         let width = phone.app.windows.firstMatch.frame.width
         for name in [
-            "Live", "Recordings", "Previous day", "Next day", "Timeline", "Previous recording", "Next recording",
+            "Back to live", "Previous day", "Next day", "Timeline", "Previous recording", "Play", "Next recording",
         ] {
             let frame = phone.element(name).frame
             XCTAssertTrue(frame.minX >= 0 && frame.maxX <= width, "\(name) leaves the screen: \(frame)")

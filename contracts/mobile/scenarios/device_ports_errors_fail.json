@@ -1,0 +1,80 @@
+{
+  "about": "That the errors of the ports are not known is not the same as no errors. The page says it, and the ports keep the rest.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000321\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000321", "name": "host321", "hostname": "host321.example.com", "ip": "192.0.2.71", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000321\" latest:true sort:if_index:asc limit:200": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000321", "interface_uid": "ifindex:1", "if_index": 1, "if_name": "eth1", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000321", "interface_uid": "ifindex:2", "if_index": 2, "if_name": "eth2", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000321", "interface_uid": "ifindex:3", "if_index": 3, "if_name": "eth3", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000321", "interface_uid": "ifindex:4", "if_index": 4, "if_name": "eth4", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false}
+            ],
+            "schema": {
+              "columns": [
+                "timestamp",
+                "device_id",
+                "interface_uid",
+                "if_index",
+                "if_name",
+                "if_alias",
+                "interface_kind",
+                "speed_bps",
+                "if_admin_status",
+                "if_oper_status",
+                "favorited"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-000000000321\" metric_name:(\"ifInErrors\",\"ifOutErrors\") time:last_1h bucket:1h agg:rate series:if_index sort:timestamp:desc": {"status": 503, "json": {"error": "unavailable"}}
+      }
+    },
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000321", "title": "host321"},
+    {
+      "expect": {"ports": {"title": "4 of 4 ports are up", "drawn": 4, "state": null}, "faults": [], "ports_note": "The errors of the ports could not be loaded.", "sections": {"Availability": "shown", "Ports": "shown"}}
+    },
+    {
+      "answers": {
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-000000000321\" metric_name:(\"ifInErrors\",\"ifOutErrors\") time:last_1h bucket:1h agg:rate series:if_index sort:timestamp:desc": {
+          "json": {
+            "results": [{"timestamp": "2026-06-12T12:00:00Z", "series": "3", "value": 0.1}],
+            "schema": {"columns": ["timestamp", "series", "value"]},
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "wait", "seconds": 61},
+    {
+      "expect": {"ports": {"title": "eth3 has errors", "drawn": 4, "state": null}, "faults": ["eth3"], "ports_note": null}
+    }
+  ]
+}

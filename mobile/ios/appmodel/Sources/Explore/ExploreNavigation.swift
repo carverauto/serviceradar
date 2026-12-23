@@ -15,6 +15,11 @@ extension Screens {
         push(.device(DeviceScreen(uid, title: title, source: source)), tab)
     }
 
+    /// Opens a row of the tab Devices.
+    public func openDevice(_ row: DeviceRow, in tab: AppTab) {
+        if let uid = row.source.key { openDevice(uid, title: row.source.row.title, in: tab) }
+    }
+
     public func openAlert(_ id: String, title: String, in tab: AppTab) {
         if case .alert(let shown)? = paths[tab]?.last, shown.id == id { return }
         push(.alert(AlertScreen(id, title: title, source: source)), tab)
@@ -49,9 +54,9 @@ extension Screens {
         push(.trace(TraceScreen(id, summary: summary, source: source)), tab)
     }
 
-    public func openInterfaces(of uid: String, in tab: AppTab) {
-        if case .interfaces? = paths[tab]?.last { return }
-        push(.interfaces(InterfacesScreen(uid, source: source)), tab)
+    public func openPorts(of device: DeviceScreen, in tab: AppTab) {
+        if case .ports? = paths[tab]?.last { return }
+        push(.ports(PortsScreen(device)), tab)
     }
 
     public func openInterface(_ row: SRQLRow, of uid: String, in tab: AppTab) {
@@ -63,7 +68,7 @@ extension Screens {
     public func openCamera(_ row: ExploreRow, in tab: AppTab) {
         guard access.cameras.canOpen, let id = row.key else { return }
         if case .camera(let shown)? = paths[tab]?.last, shown.id == id { return }
-        push(.camera(CameraScreen(id, row: row.row, access: access.cameras, source: cameras)), tab)
+        push(.camera(CameraScreen(id, row: row, access: access.cameras, source: cameras)), tab)
     }
 
     // MARK: Queries
@@ -113,7 +118,13 @@ extension Screens {
             return push(.result(ResultScreen(editor.text, source: source)), tab)
         }
         let before = paths[tab]?.dropLast().last
-        if case .list(let shown)? = before, shown.list == list {
+        let shown: ListScreen? =
+            switch before {
+            case .list(let shown)?: shown
+            case .devices(let screen)?: screen.list
+            default: nil
+            }
+        if let shown, shown.list == list {
             paths[tab]?.removeLast()
             return shown.show(editor.text)
         }

@@ -64,6 +64,8 @@ class Device:
     # When it stopped to answer, and when it sent its last data, if it does neither any more.
     offline: int | None = None
     silent: int | None = None
+    # Somebody added it, and nothing was ever heard of it.
+    is_new: bool = False
 
     @property
     def uid(self) -> str:
@@ -80,7 +82,9 @@ class Device:
 
     @property
     def state(self) -> str:
-        return "unavailable" if self.offline is not None else "unknown" if self.silent is not None else "available"
+        if self.offline is not None:
+            return "unavailable"
+        return "unknown" if self.silent is not None or self.is_new else "available"
 
 
 def devices(

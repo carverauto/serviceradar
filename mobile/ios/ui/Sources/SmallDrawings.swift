@@ -70,7 +70,7 @@ public struct AnswerStrip: View {
                 context.bar(end, 3, start - end - 1, 2, tone.outline)
                 let block = CGRect(x: start, y: 3, width: stop - start, height: size.height - 3)
                 if gap.isUnknown {
-                    draw(hatch: block, in: context)
+                    context.hatch(block, tone.outline)
                 } else {
                     context.bar(block.minX, 3, block.width, block.height, tone.critical, radius: 1.5)
                 }
@@ -81,13 +81,5 @@ public struct AnswerStrip: View {
         .frame(height: height)
         .environment(\.layoutDirection, .leftToRight)
         .accessibilityHidden(true)
-    }
-
-    private func draw(hatch block: CGRect, in context: GraphicsContext) {
-        var context = context
-        context.clip(to: Path(block))
-        for x in stride(from: block.minX - block.height, to: block.maxX, by: 5) {
-            context.line(CGPoint(x: x, y: block.maxY), CGPoint(x: x + block.height, y: block.minY), tone.outline)
-        }
     }
 }

@@ -43,7 +43,7 @@ class CameraScreensTest {
             phone.settle()
             phone.signInTo(host)
             val screens = (phone.state as AppState.Ready).screens
-            screens.openCamera(Tab.CAMERAS, Camera("camera-1", null, RowView("SITE01 entrance")))
+            screens.openCamera(Tab.CAMERAS, Camera("camera-1", null, RowView("SITE01 entrance"), emptyMap()))
             screen = screens.paths.value.getValue(Tab.CAMERAS).last() as CameraScreen
             visible = test.backgroundScope.launch { screen.whileShown() }
             if (isWatching) seePicture()

@@ -1,5 +1,5 @@
 {
-  "about": "One section of a device is refused. The others show what they have.",
+  "about": "One part of a device is refused and another one fails. The refused part has no place on the page, the other one can be loaded again, and the rest shows what it has.",
   "after": "observe_menu.json",
   "steps": [
     {
@@ -26,6 +26,12 @@
           "json": {
             "error": "forbidden"
           }
+        },
+        "POST /api/query in:timeseries_metrics": {
+          "status": 500,
+          "json": {
+            "error": "internal_error"
+          }
         }
       }
     },
@@ -41,12 +47,9 @@
       "expect": {
         "title": "host01.example.com",
         "sections": {
-          "Availability": "empty",
-          "Open alerts": "shown",
-          "CPU": "empty",
-          "Memory": "empty",
-          "Disk (average)": "empty",
-          "Interfaces": "failed",
+          "Availability": "shown",
+          "Alerts": "shown",
+          "Measures": "failed",
           "Cameras": "shown"
         }
       }

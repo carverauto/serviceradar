@@ -52,22 +52,16 @@ import Testing
     @Test func theDetailsWriteTheirQueries() throws {
         let device = "sr:00000000-0000-4000-8000-0000000000d1"
         let trace = "0123456789abcdef0123456789abcdef"
-        var expected = [
-            "device": PartQuery.device(device), "device_availability": .availability(of: device),
-            "device_open_alerts": .openAlerts(of: device), "device_interfaces": .interfaces(of: device),
-            "device_cameras": .cameras(of: device),
+        let queries: [String: PartQuery] = [
+            "device": .device(device), "device_cameras": .cameras(of: device),
             "interface_traffic_last_24h": .traffic(ofInterface: 3, of: device, .last24Hours),
-            "device_memory_last_24h": .usage(.memory, of: device, .last24Hours),
-            "device_disk_last_24h": .usage(.disk, of: device, .last24Hours), "trace_summary": .trace(trace),
+            "trace_summary": .trace(trace),
             "trace_spans": .spans(of: trace, near: ["timestamp": .string("2026-06-12T12:00:00.000000Z")]),
             "trace_spans_without_summary": .spans(of: trace, near: nil),
             "alert": .alert("00000000-0000-4000-8000-0000000000e1"),
-        ].mapValues(\.text)
-        for time in TimeRange.allCases {
-            expected["device_cpu_\(time.rawValue)"] = PartQuery.usage(.cpu, of: device, time).text
-        }
-        let examples = try Self.examples().filter { $0.list == nil }.map { ($0.id, $0.text) }
-        #expect(Dictionary(uniqueKeysWithValues: examples) == expected)
+        ]
+        let examples = Dictionary(uniqueKeysWithValues: try Self.examples().map { ($0.id, $0.text) })
+        for (id, query) in queries { #expect(query.text == examples[id], "\(id)") }
     }
 
     @Test func aDeviceLeadsToItsOwnRows() throws {

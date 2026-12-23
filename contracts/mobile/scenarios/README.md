@@ -33,10 +33,10 @@ word fails the test, and so does a file that no feature names. The last step is 
     `address`, `problem`, `notice`, `installations`, `signed_in`, `pages`, `more`, `variables`,
     `panels`, `locked`, and `sent`, the requests since the `expect` before, in any order. Of a query,
     `sent` has the `text`, and the `cursor` when there is one. Of the screen that is shown: `menu` (the
-    entries of Observe, with the reason behind those that are closed), `query` (the text), `custom`
+    entries of Observe), `query` (the text), `custom`
     (whether the chips cannot say it), `rows` (their titles), `more`, `title` (of a device or an
-    alert), `sections` (`shown`, `empty` or `failed`), `actions` (the buttons of an alert) and
-    `message` (what stands in place of the rows, or what came of the last action on the alert).
+    alert), `sections` (of a device), `actions` (the buttons of an alert), `severities` (the word of each
+    row of the logs) and `message` (what stands in place of the rows, or what came of the last action on the alert).
     `saved_queries` has the names of the user's queries.
 
 ## Home and alerts
@@ -146,10 +146,153 @@ What the scenarios fix:
   is no lane. The page of an alert that is over says nothing about what is offline now, and the app does not ask for
   the site. Resolve asks first while the device is offline, and while the app does not know whether it is.
 - **Lists.** Devices that are offline come first, then the unknown ones, then the others by name. A device or a camera
-  is Online, Offline or Unknown. For a camera, "Not online" is the choice of all that are not online.
-  The severity of a log is written as a word: Error, Warning, Info. A name of a person in a row stands without the
-  server of the address. A limit stands in a row only with its unit, and a message that begins as the title does not
-  stand there.
+  is Online, Offline or Unknown. For a camera, "Not online" is the choice of all that are not online. The severity of
+  a log is one word. Its text counts, without white space, the prefix `SEVERITY_NUMBER_` and the digits at its end:
+  `warn` is Warning, `err` is Error, and every other text is written with a capital. Without a text its number counts:
+  1 to 8 Debug, 9 to 12 Info, 13 to 16 Warning, 17 to 20 Error, 21 to 24 Fatal, and Unknown otherwise. A name of a
+  person in a row stands without the server of the address. A limit stands in a row only with its unit, and a message
+  that begins as the title does not stand there. A name that is too long loses its middle, and no line breaks inside a
+  word.
+- **Errors in the logs.** The full height of the lane stands for at least 5 errors in a minute, so that a single error
+  is a small bar.
+- **Limit.** A value that is above its limit from the first measurement of the axis on is above it "since 07:15 or
+  longer".
+- **Flows.** The menu has no Flows when the installation keeps none, and when the user may not see them. No text names
+  a product behind it. When the server refuses the flows later with `starrocks_required`, the message is "This
+  installation keeps no flows." For any other query it is "This installation does not keep this data."
+- **No open alerts.** Alerts says "No open alerts" once. "Last resolved" has a place below it only when there is one.
+
+## Devices
+
+The words of the scenarios `device_*` and `devices_*`. Phone, texts and clock are those of Home and alerts.
+
+- `do`:
+  - `open_segment` (`segment`: `Offline`, `Unknown`, `All`) and `choose_site` (`site`, null for all) on the tab Devices.
+  - On the page of a device: `open_ports` (the list of its ports), `choose_measure` (`measure`), `choose_range`
+    (`range`: `1 hour`, `6 hours`, `24 hours`, `7 days`, `30 days`), `choose_moment` (`time`: the finger is there on the
+    time axis). `alert_action` is for the alert of the answer bar.
+- `expect` on the tab Devices:
+  - `sites`: `name` and `text` of each site, and `more_sites`, the line below them, or null.
+  - `segments` with their numbers, and `segment`, the chosen one. Empty and null when there is nothing to choose.
+  - `groups`: `title` and `rows`, each with `name`, `detail` (below the name), `value` (at the right) and `below` (below
+    the value).
+  - `rows_failure`: why the last answer failed, when what was here before stays. Null otherwise. Cameras has it too.
+- `expect` on the page of a device:
+  - `sentence`, `place`, `note`: the texts at its top.
+  - `last_reply`, `site` and `logs` (the texts of the lines) of a device that is offline. `alerts`: the titles, and
+    `actions`: the buttons of the answer bar.
+  - `availability`: `title`, `detail`, and the `parts` of the time axis with `state`, `from` and `to`. Or null.
+  - `ports`: `title`, `drawn` (how many are drawn), `state` ("As of 11:42"), or null. `faults`: the names of the ports
+    in the rows below the drawing. `ports_note`: what is not known about the ports, or null. After `open_ports`:
+    `title`, `state`, `groups` and `more` of the list.
+  - `measures`: the names to choose from. `measure`: the chosen one with `name`, `range`, `at` and `value`. The last two
+    are null when there is no measurement at this moment.
+  - `sections`: the parts that have a place on the page, by the names `Last reply`, `Availability`, `Logs`, `Alerts`,
+    `Ports`, `Measures` and `Cameras`, with `shown` or `failed`. The facts and the links to the lists always have one.
+  - `parts`: the same names in the order of the page, with `Busiest ports`, `Related` (the links to the lists) and
+    `Facts`.
+
+What the scenarios fix:
+
+- **Requests.** The texts are the entries of `page_queries.json` with the names `devices_*`, `device_*` and `ports_*`,
+  and the older ones in `queries.json`. The tab needs two: the devices counted by site and state, and one page of the
+  list that is shown. Another segment or another site asks only for its list. A pull and a minute in front ask for
+  both again. No request loads all devices, and none is for a single row.
+- **A later answer that fails** takes nothing away: the numbers, the sites, the segments and the rows stay. Above them
+  stands why, and when the last good answers came: "host01.example.com cannot be reached. Check your connection, then
+  try again. This is from 11:58." The same is true of Cameras.
+- **No devices.** "No devices yet. Open host01.example.com on a computer to add the first ones.", with the ways to add
+  devices of Home. There is no search and no filter then.
+- **Numbers.** The segments, the sites and "of 1,940" are the sums of the counts. When 500 groups come, the last ones
+  may be missing: the segments then have the numbers of `home_devices`, and a site has "312 offline" without a whole.
+  When the counts never came, or the answer has no counts in it, there are neither sites nor segments, but the list
+  of all devices.
+- **Sites.** Those with trouble first: by offline devices, then by unknown ones, then by all devices, the largest
+  first, then by name. The text is "12 of 31 offline", else "2 of 27 unknown", else the number of devices. A site with
+  more than 40 devices is one bar with shares instead of a tick for each device. At most 12 stand there. Below them is
+  "128 more sites, all online", or "5 more sites" when one of them has trouble, which opens all of them. The server
+  calls a missing site `Unknown`: that one is "Without a site", stands last and cannot be chosen, because no query
+  finds its devices. When it is the only one there is no such part.
+- **Segments.** A segment without devices is missing, and without a choice there is no control. The tab begins with
+  Offline when a device is offline, and with All otherwise. So does each site.
+- **Order.** Of a list that is there as a whole, the offline ones that failed first stand first, then by name, and the
+  unknown ones that were seen last. A list that goes on keeps the order of the server, which has the newest first, and
+  so does All: offline, unknown, online, each by name.
+- **Groups.** Offline, Unknown and Online. The title names the site when one is chosen, or when all offline devices
+  are at one site: "Offline at Porto". Its rows do not name it again.
+- **Row.** An offline device has "17 min" and "since 11:43", or "since 10 Jun" when it was not today. An unknown one has
+  "Unknown" and "for 14 h", and one that is online "Online" and "for 44 days". Without the time of the change only the
+  word stands there. A row has no measurement, because no single request has those of 50 devices.
+- **Name.** The name when the hostname is this name with a domain behind it: `core-sw-01`, and not
+  `core-sw-01.example.com`. The hostname otherwise, then the name, the address and the ID. The title of the page is the
+  whole hostname.
+- **Search and filter.** With one of them the list is that of `queries.json`, for all sites, without sites and segments.
+- **Sentence of a device.** The word for its state and the time since `availability_changed_at`: "Offline for 17 min".
+  Only the word when this time is not known. The place is its type and its site. The note says that the device was
+  deleted or is out of service. When its state is unknown, without the time of the change, and the page has nothing
+  else, the note is "No measurements in the last 24 hours." It stands there only when the server answered both
+  questions about the measurements, and had none: not for a user who may not see them, and not after a refusal.
+- **Parts of the page.** A part without data has no place on the page, and neither has one that the user may not see.
+  One that fails has a sentence and a way to load it again. No part says that there is nothing. Two columns on a wide
+  page keep the order.
+  - Online: Alerts, Availability, Ports, Measures, Busiest ports, Cameras, Related, Facts.
+  - Offline: Last reply, Availability, Logs, Alerts, Measures, Ports, Cameras, Related, Facts.
+  - The headings are "Last log lines", "Alerts", "Busiest ports", "Cameras", "Related" and "Facts", and otherwise the
+    titles below. No heading has the number of the alerts, because the app asks for ten at most. The facts have "Copy
+    all". The busiest ports are the three with the highest load, of a device with more than three ports.
+- **Offline device.** The app asks for the replies and the last five lines from 30 minutes before the change to 30
+  minutes after it, or to now. After a change more than 7 days ago it asks for neither. The last measurement of the
+  replies is "Last reply at 11:42". Their unit is a minute, so nothing finer is said. It can be later than the change,
+  and the time without a reply begins with it. "All lines" opens the lines of the same time. The app asks for the site,
+  too:
+  "12 of 31 devices are offline at Porto". What is behind the device is not known. It does not ask what the ports
+  carry now.
+- **Answer bar.** It is about the most severe alert that nobody acknowledged, the oldest of several, else about the most
+  severe one. The answer of the server changes all screens at once.
+- **Availability.** The last 7 days until now, because the server keeps the changes for 14 days. The state of the
+  device counts since `availability_changed_at`. Each change before it closes the time from `from_since` to
+  `changed_at`, in the state `from_state`. All other time is unknown: without `from_since`, between two changes that
+  do not touch, and before the oldest one. The percentage is the time online of the time that is known, cut after one
+  decimal, and 100 only without an outage. With a minute or more of unknown time the title names the time that is
+  known: "98.8% online in the known 2 days 23 h", and otherwise "99.8% online in 7 days". Below it: "1 outage, unknown for 4
+  days". When all of it is unknown there is no such part. When the list of changes goes on, all before its last one is
+  unknown.
+- **Ports.** Those that nobody expects to be up are no fault. The first rule that is true wins:
+  1. Switched off: `if_admin_status` is 2.
+  2. Down: `if_oper_status` is 2, and the port has an `if_alias` or is a favourite. Without either it has "No link".
+  3. Unknown: `if_oper_status` is neither 1 nor 2.
+  4. Errors in the last hour: one of its rates in the answer is above 0, not only the newest. The rate is no number of
+     errors, so none is named. `in_errors` and `out_errors` count since the start of the device and are not used.
+  5. Up.
+  The list has the groups Down, Errors in the last hour, Up, No link, Switched off and Unknown. Up and the errors are
+  ordered by load, the others by `if_index`. The load is the larger of the two directions in the newest answer, divided by
+  the speed, as whole percent, "under 1%" below that. Without a speed there is only the rate, and such ports stand last.
+  No port has a load or a rate when one of the two questions about the directions was not answered.
+- **Errors that are not known.** When the question about the errors was not answered, the ports have "The errors of
+  the ports could not be loaded." and a way to load them again. A user who may not see measurements is not told so.
+- **Drawing of the ports.** The first 48 whose `interface_kind` is `physical`, by `if_index`. Without a physical one
+  there is no drawing. Below it stand at most four ports with a fault: first those that are down, then those with
+  errors, each by `if_index`.
+- **Title of the ports.** It counts all physical ports, also those that are not drawn, or all ports when none is
+  physical. The first that is true:
+  1. A fault: "2 ports are down, 2 have errors", with the name of the port instead of "1 port".
+  2. A single port: "eth0 is up", "eth0 has no link", "eth0 is switched off", "The state of eth0 is unknown".
+  3. The state of all is unknown: "The state of 4 ports is unknown".
+  4. "29 of 48 ports are up", "1 of 48 ports is up", and "29 of 48 ports are up, 4 unknown".
+  The interfaces of a device are asked for at most 200 at once. When there are more, the title says "188 of the first
+  200 ports are up" and "2 of the first 200 ports are down, 1 has errors", and the list keeps the order of the server
+  and has no groups.
+- **Ports of an offline device** are those of the last reading, "As of 11:42", in past words: "39 of 48 ports were up",
+  "eth1 was down".
+- **Measures.** Reply time, CPU, Memory and Disk (average), as far as the last 24 hours have a measurement. The page
+  begins with the one that the alert of its answer bar is about, else with the first. The chosen
+  moment is the last measurement at first, also after another range. A moment without one has "No measurement". A
+  range without any keeps its choices and has "No measurements in this time." The three of the agent are one request.
+  Some checks run less often than once in a bucket. So a step is the length of a bucket, or the median time between two
+  measurements when that is longer. A line has a gap where two are more than 2.5 steps apart, and a moment has the
+  nearest measurement within half a step.
+  The points of a chart come with the oldest first, whatever the query asks for. The traffic of all ports together is
+  not known.
 
 ## Cameras
 
@@ -169,7 +312,8 @@ for a held answer, or for the picture.
     `leave` puts the app in the background, as for the lock.
   - `open_recordings`: the user goes to the Recordings part, on a day (`day`) in the time zone of the
     phone (`zone`). `jump_to` (`time`), `step` (`to`: `next` or `previous` recorded part), `play`,
-    `pause`. `scrub` (`time`, null when the finger is lifted): the finger is on the timeline. `play_for`
+    `pause`, `skip` (`seconds`: 10 or -10). `scrub` (`time`, null when the finger is lifted): the finger is on the
+    timeline. `play_for`
     (`seconds`): so much is played. `player_fails` (`status`): the server refuses the media with this
     status.
 - `expect`:
@@ -178,10 +322,13 @@ for a held answer, or for the picture.
     or null without the permission for it.
   - `stills`: of each tile in sight, or of the camera that is open, `captured_at`, or `message` when
     there is none. A tile that waits for its first answer is not listed. An open camera has none while
-    its picture is shown.
-  - `recorded`: the recorded parts of the day, as times of the day. `player`: `state` (`paused`,
-    `playing`, `gap` when nothing was recorded there, `failed`), `at`, and `next`, the recorded time that
-    is offered in a gap. `thumbnail`: what stands under the finger: `picture`, a sentence, or null.
+    its picture is shown. `age` is how old the picture is.
+  - Of the list: `sentence` (null when nothing was counted, and with a search or a filter), `states` (the text with
+    the state in each row), and `more_not_online`, the way to those that have no place, which `press` opens.
+  - `recorded`: the recorded parts of the day, as times of the day. `player`: `state` (`paused`, `playing`, `gap` when
+    nothing was recorded there, `failed`), `at`, and `next`, the recorded time that is offered in a gap. `gaps`:
+    `from`, `to` (null while it goes on), `length` and `reason` of each. `thumbnail`: what stands under the finger:
+    `picture`, a sentence, or null.
   - `sent`: a request that an app repeats while it waits is listed once. That is each `GET` below
     `/api/camera-relay-sessions/` and the `POST` to `webrtc/session`. An app repeats them at least every 2
     seconds, unless the server asks for a longer pause. All other requests are listed each time.
@@ -225,10 +372,36 @@ What the scenarios fix, beyond the contract of the server:
   Degraded and Missing. Online is each of `available`, `online`, `active` and `healthy`, exactly as written, and
   Not online is everything else, also Degraded, Missing and a camera without a status. A row with `unavailable` or
   `offline` has the word Offline, one without a status has Unknown, and one with another text has this text.
-- Home of a user who sees neither devices nor alerts counts the cameras of its list: "2 of 14 cameras are offline", or
-  "are not online" when one of them has another word than Offline. "All 14 cameras are online" otherwise. While the
-  list goes on, it is about "the first 50 cameras".
-  "The first" are as many as are loaded, and those that are not online stand first on their page.
+- **List.** The tab asks for the number of cameras in each state, for the first 24 that are not online, and for a page
+  of those that are. Without a camera of a kind it does not ask for them. The texts are `cameras_by_state`,
+  `cameras_not_online_first` and `cameras_online` of `page_queries.json`. When more than 24 are not online, "48 more
+  are not online" stands behind them and chooses the filter Not online. With a search or a filter, or when the counts
+  do not come, there is one list by name, as in `queries.json`.
+- **Order.** Offline, Unknown, those with another word, Online, each by name. Home of a user with only cameras has the
+  same order and the same requests.
+- **Sentence.** "6 of 24 cameras are not online" with the numbers of the server, "are offline" when all of them have
+  the word Offline, and "All 24 cameras are online". Without the counts it is about the cameras of the list: "2 of 14
+  cameras are offline", and while the list goes on about "the first 50 cameras". Those that are not online stand first
+  on their page then.
+- **State.** A camera that is not online has the time of its `last_activity_at`: "Offline, last active 3 h 10 min ago",
+  unless that was in the last 2 minutes. The server does not say since when it is offline. On a tile the second half has
+  its own line, and a camera that is online has no word for it.
+- **No cameras.** "No cameras yet." There is no search and no filter then.
+- **Still.** The server keeps the last picture for 24 hours, also of a camera that is offline. Every still has its
+  age: "3 h 10 min ago". The site of a camera is not known.
+- **Day.** The view asks for the day of the recordings as soon as a camera opens, because the day stands below the
+  live picture. The scenarios of the live picture leave that out.
+- **Go to time.** The user chooses an hour and a minute, which are those of the day that is open. When the clocks go back
+  and the hour is there twice, it is the one that is nearer to the position.
+- **Gaps.** The time between two recorded parts of the day, with its length. Before the first part and after the last
+  one there is a gap only where the server has one, so far as it touches the day. One that the server has as open ends
+  now, whatever its `effective_end_us`, and has no end only on the day of now. A day without any
+  recording has its sentence and no gaps. The reason stands there only when the reports of the server cover the whole
+  gap, with a second to spare at each end, and all have the same word: `source_unavailable` "No
+  video came from the camera", `run_stopped` "The recording stopped", `nvr_refused` "The recorder gave no video" and
+  `archive_capacity_exhausted` "The storage was full". Any other has none. Parts that are at most one second apart
+  are one.
+- On a tablet that has the list beside the page, the first row opens by itself.
 - Home without any device says how to get one, under "Ways to add devices", with the same words in both apps: "Install
   an agent", "Connect a controller" and "Add cameras". The user does it in the browser.
 

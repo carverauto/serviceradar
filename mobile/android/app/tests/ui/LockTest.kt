@@ -27,15 +27,16 @@ class LockTest {
         phone.tap("Back")
 
         phone.openTab("Devices")
+        phone.tap("Search")
         phone.write("host4")
         phone.tap("host42.example.com")
-        phone.see("Access point 42")
+        phone.seePart("Offline for ")
         leaveAndFindItLocked()
         unlock()
-        phone.see("Access point 42")
+        phone.seePart("Offline for ")
         phone.goBack()
         phone.see("host4")
-        phone.see("host43.example.com")
+        phone.see("host42.example.com")
 
         // A dialog and a sheet are windows of their own.
         phone.openTab("Alerts")

@@ -65,7 +65,7 @@ class ExploreScreensTest {
     /** A word for each screen of the tab, and the query of a list. */
     private fun Phone.way(tab: Tab) = path(tab).map { screen ->
         when (screen) {
-            is ListScreen -> screen.state.value.text
+            is ListScreen -> screen.filter.state.value.text
             else -> checkNotNull(screen::class.simpleName)
         }
     }
@@ -100,11 +100,10 @@ class ExploreScreensTest {
         val screens = phone.screens
         screens.openEditor(Tab.DEVICES, "in:devices")
         phone.run(Tab.DEVICES, "in:devices a:1")
-        assertEquals(listOf("in:devices a:1"), phone.way(Tab.DEVICES))
+        assertEquals(listOf("DevicesScreen", "in:devices a:1"), phone.way(Tab.DEVICES))
         screens.openEditor(Tab.DEVICES, "in:devices")
         phone.run(Tab.DEVICES, "in:logs")
-        assertEquals("in:devices a:1", phone.way(Tab.DEVICES).first())
-        assertEquals("in:logs", phone.way(Tab.DEVICES).last())
+        assertEquals(listOf("DevicesScreen", "in:logs"), phone.way(Tab.DEVICES))
     }
 
     @Test
@@ -132,7 +131,7 @@ class ExploreScreensTest {
         for (screen in listOf(logs, phone.path(Tab.HOME).last())) backgroundScope.launch { screen.whileShown() }
         advanceTimeBy(5_000)
 
-        logs.search("login")
+        logs.filter.search("login")
         screens.alerts.change("a-1", "Disk full", AlertAction.Acknowledge)
         val editor = backgroundScope.launch { phone.path(Tab.EXPLORE).last().whileShown() }
         phone.app.leftScreen()
@@ -140,7 +139,7 @@ class ExploreScreensTest {
         val sent = host.paths.size
         advanceTimeBy(60_000)
         assertEquals(AppLock.State.LOCKED, phone.app.lock.state.value)
-        assertTrue("the search has started", "login" in logs.state.value.text)
+        assertTrue("the search has started", "login" in logs.filter.state.value.text)
         assertTrue("the editor waits", editor.isActive)
         assertEquals(emptyList<String>(), host.paths.drop(sent))
 

@@ -1,0 +1,611 @@
+{
+  "about": "The title of the ports has the faults first, counts also the ports that are not drawn, and names those whose state is unknown. Errors of the whole hour count. The ports of a device that is offline have past words.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000301\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000301", "name": "host301", "hostname": "host301.example.com", "ip": "192.0.2.51", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000301\" latest:true sort:if_index:asc limit:200": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:1", "if_index": 1, "if_name": "eth1", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:2", "if_index": 2, "if_name": "eth2", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:3", "if_index": 3, "if_name": "eth3", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:4", "if_index": 4, "if_name": "eth4", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:5", "if_index": 5, "if_name": "eth5", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:6", "if_index": 6, "if_name": "eth6", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:7", "if_index": 7, "if_name": "eth7", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:8", "if_index": 8, "if_name": "eth8", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:9", "if_index": 9, "if_name": "eth9", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:10", "if_index": 10, "if_name": "eth10", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:11", "if_index": 11, "if_name": "eth11", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:12", "if_index": 12, "if_name": "eth12", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:13", "if_index": 13, "if_name": "eth13", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:14", "if_index": 14, "if_name": "eth14", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:15", "if_index": 15, "if_name": "eth15", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:16", "if_index": 16, "if_name": "eth16", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:17", "if_index": 17, "if_name": "eth17", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:18", "if_index": 18, "if_name": "eth18", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:19", "if_index": 19, "if_name": "eth19", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:20", "if_index": 20, "if_name": "eth20", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:21", "if_index": 21, "if_name": "eth21", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:22", "if_index": 22, "if_name": "eth22", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:23", "if_index": 23, "if_name": "eth23", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:24", "if_index": 24, "if_name": "eth24", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:25", "if_index": 25, "if_name": "eth25", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:26", "if_index": 26, "if_name": "eth26", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:27", "if_index": 27, "if_name": "eth27", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:28", "if_index": 28, "if_name": "eth28", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:29", "if_index": 29, "if_name": "eth29", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:30", "if_index": 30, "if_name": "eth30", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:31", "if_index": 31, "if_name": "eth31", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:32", "if_index": 32, "if_name": "eth32", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:33", "if_index": 33, "if_name": "eth33", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:34", "if_index": 34, "if_name": "eth34", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:35", "if_index": 35, "if_name": "eth35", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:36", "if_index": 36, "if_name": "eth36", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:37", "if_index": 37, "if_name": "eth37", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:38", "if_index": 38, "if_name": "eth38", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:39", "if_index": 39, "if_name": "eth39", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:40", "if_index": 40, "if_name": "eth40", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:41", "if_index": 41, "if_name": "eth41", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:42", "if_index": 42, "if_name": "eth42", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:43", "if_index": 43, "if_name": "eth43", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:44", "if_index": 44, "if_name": "eth44", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:45", "if_index": 45, "if_name": "eth45", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:46", "if_index": 46, "if_name": "eth46", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:47", "if_index": 47, "if_name": "eth47", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:48", "if_index": 48, "if_name": "eth48", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:49", "if_index": 49, "if_name": "eth49", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:50", "if_index": 50, "if_name": "eth50", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:51", "if_index": 51, "if_name": "eth51", "if_alias": "Uplink", "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000301", "interface_uid": "ifindex:52", "if_index": 52, "if_name": "eth52", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false}
+            ],
+            "schema": {
+              "columns": [
+                "timestamp",
+                "device_id",
+                "interface_uid",
+                "if_index",
+                "if_name",
+                "if_alias",
+                "interface_kind",
+                "speed_bps",
+                "if_admin_status",
+                "if_oper_status",
+                "favorited"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-000000000301\" metric_name:(\"ifInErrors\",\"ifOutErrors\") time:last_1h bucket:1h agg:rate series:if_index sort:timestamp:desc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T12:00:00Z", "series": "2", "value": 0},
+              {"timestamp": "2026-06-12T11:00:00Z", "series": "2", "value": 0.5}
+            ],
+            "schema": {"columns": ["timestamp", "series", "value"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000302\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000302", "name": "host302", "hostname": "host302.example.com", "ip": "192.0.2.52", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000302\" latest:true sort:if_index:asc limit:200": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000302", "interface_uid": "ifindex:0", "if_index": 0, "if_name": "eth0", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false}
+            ],
+            "schema": {
+              "columns": [
+                "timestamp",
+                "device_id",
+                "interface_uid",
+                "if_index",
+                "if_name",
+                "if_alias",
+                "interface_kind",
+                "speed_bps",
+                "if_admin_status",
+                "if_oper_status",
+                "favorited"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000303\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000303", "name": "host303", "hostname": "host303.example.com", "ip": "192.0.2.53", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000303\" latest:true sort:if_index:asc limit:200": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000303", "interface_uid": "ifindex:0", "if_index": 0, "if_name": "eth0", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false}
+            ],
+            "schema": {
+              "columns": [
+                "timestamp",
+                "device_id",
+                "interface_uid",
+                "if_index",
+                "if_name",
+                "if_alias",
+                "interface_kind",
+                "speed_bps",
+                "if_admin_status",
+                "if_oper_status",
+                "favorited"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000304\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000304", "name": "host304", "hostname": "host304.example.com", "ip": "192.0.2.54", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000304\" latest:true sort:if_index:asc limit:200": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000304", "interface_uid": "ifindex:0", "if_index": 0, "if_name": "eth0", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 2, "if_oper_status": 2, "favorited": false}
+            ],
+            "schema": {
+              "columns": [
+                "timestamp",
+                "device_id",
+                "interface_uid",
+                "if_index",
+                "if_name",
+                "if_alias",
+                "interface_kind",
+                "speed_bps",
+                "if_admin_status",
+                "if_oper_status",
+                "favorited"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000305\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000305", "name": "host305", "hostname": "host305.example.com", "ip": "192.0.2.55", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000305\" latest:true sort:if_index:asc limit:200": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000305", "interface_uid": "ifindex:0", "if_index": 0, "if_name": "eth0", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 4, "favorited": false}
+            ],
+            "schema": {
+              "columns": [
+                "timestamp",
+                "device_id",
+                "interface_uid",
+                "if_index",
+                "if_name",
+                "if_alias",
+                "interface_kind",
+                "speed_bps",
+                "if_admin_status",
+                "if_oper_status",
+                "favorited"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000306\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000306", "name": "host306", "hostname": "host306.example.com", "ip": "192.0.2.56", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000306\" latest:true sort:if_index:asc limit:200": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000306", "interface_uid": "ifindex:1", "if_index": 1, "if_name": "eth1", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000306", "interface_uid": "ifindex:2", "if_index": 2, "if_name": "eth2", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 4, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000306", "interface_uid": "ifindex:3", "if_index": 3, "if_name": "eth3", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000306", "interface_uid": "ifindex:4", "if_index": 4, "if_name": "eth4", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000306", "interface_uid": "ifindex:5", "if_index": 5, "if_name": "eth5", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000306", "interface_uid": "ifindex:6", "if_index": 6, "if_name": "eth6", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false}
+            ],
+            "schema": {
+              "columns": [
+                "timestamp",
+                "device_id",
+                "interface_uid",
+                "if_index",
+                "if_name",
+                "if_alias",
+                "interface_kind",
+                "speed_bps",
+                "if_admin_status",
+                "if_oper_status",
+                "favorited"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000307\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000307", "name": "host307", "hostname": "host307.example.com", "ip": "192.0.2.57", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000307\" latest:true sort:if_index:asc limit:200": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000307", "interface_uid": "ifindex:1", "if_index": 1, "if_name": "eth1", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 4, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000307", "interface_uid": "ifindex:2", "if_index": 2, "if_name": "eth2", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 4, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000307", "interface_uid": "ifindex:3", "if_index": 3, "if_name": "eth3", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 4, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000307", "interface_uid": "ifindex:4", "if_index": 4, "if_name": "eth4", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 4, "favorited": false}
+            ],
+            "schema": {
+              "columns": [
+                "timestamp",
+                "device_id",
+                "interface_uid",
+                "if_index",
+                "if_name",
+                "if_alias",
+                "interface_kind",
+                "speed_bps",
+                "if_admin_status",
+                "if_oper_status",
+                "favorited"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000308\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000308", "name": "host308", "hostname": "host308.example.com", "ip": "192.0.2.58", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000308\" latest:true sort:if_index:asc limit:200": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000308", "interface_uid": "ifindex:1", "if_index": 1, "if_name": "eth1", "if_alias": null, "interface_kind": null, "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000308", "interface_uid": "ifindex:2", "if_index": 2, "if_name": "eth2", "if_alias": null, "interface_kind": null, "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000308", "interface_uid": "ifindex:3", "if_index": 3, "if_name": "eth3", "if_alias": null, "interface_kind": null, "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000308", "interface_uid": "ifindex:4", "if_index": 4, "if_name": "eth4", "if_alias": null, "interface_kind": null, "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000308", "interface_uid": "ifindex:5", "if_index": 5, "if_name": "eth5", "if_alias": null, "interface_kind": null, "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false}
+            ],
+            "schema": {
+              "columns": [
+                "timestamp",
+                "device_id",
+                "interface_uid",
+                "if_index",
+                "if_name",
+                "if_alias",
+                "interface_kind",
+                "speed_bps",
+                "if_admin_status",
+                "if_oper_status",
+                "favorited"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000309\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000309", "name": "host309", "hostname": "host309.example.com", "ip": "192.0.2.59", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000309\" latest:true sort:if_index:asc limit:200": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000309", "interface_uid": "ifindex:1", "if_index": 1, "if_name": "eth1", "if_alias": "Uplink", "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000309", "interface_uid": "ifindex:2", "if_index": 2, "if_name": "eth2", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000309", "interface_uid": "ifindex:3", "if_index": 3, "if_name": "eth3", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false}
+            ],
+            "schema": {
+              "columns": [
+                "timestamp",
+                "device_id",
+                "interface_uid",
+                "if_index",
+                "if_name",
+                "if_alias",
+                "interface_kind",
+                "speed_bps",
+                "if_admin_status",
+                "if_oper_status",
+                "favorited"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000310\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000310", "name": "host310", "hostname": "host310.example.com", "ip": "192.0.2.60", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000310\" latest:true sort:if_index:asc limit:200": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000310", "interface_uid": "ifindex:1", "if_index": 1, "if_name": "eth1", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000310", "interface_uid": "ifindex:2", "if_index": 2, "if_name": "eth2", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000310", "interface_uid": "ifindex:3", "if_index": 3, "if_name": "eth3", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false}
+            ],
+            "schema": {
+              "columns": [
+                "timestamp",
+                "device_id",
+                "interface_uid",
+                "if_index",
+                "if_name",
+                "if_alias",
+                "interface_kind",
+                "speed_bps",
+                "if_admin_status",
+                "if_oper_status",
+                "favorited"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000311\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000311", "name": "host311", "hostname": "host311.example.com", "ip": "192.0.2.61", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000311\" latest:true sort:if_index:asc limit:200": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000311", "interface_uid": "ifindex:0", "if_index": 0, "if_name": "eth0", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false}
+            ],
+            "schema": {
+              "columns": [
+                "timestamp",
+                "device_id",
+                "interface_uid",
+                "if_index",
+                "if_name",
+                "if_alias",
+                "interface_kind",
+                "speed_bps",
+                "if_admin_status",
+                "if_oper_status",
+                "favorited"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000301", "title": "host301"},
+    {
+      "expect": {
+        "ports": {"title": "eth51 is down, eth2 has errors", "drawn": 48, "state": null},
+        "faults": ["eth51", "eth2"]
+      }
+    },
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000302", "title": "host302"},
+    {"expect": {"ports": {"title": "eth0 is up", "drawn": 1, "state": null}, "faults": []}},
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000303", "title": "host303"},
+    {"expect": {"ports": {"title": "eth0 has no link", "drawn": 1, "state": null}, "faults": []}},
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000304", "title": "host304"},
+    {"expect": {"ports": {"title": "eth0 is switched off", "drawn": 1, "state": null}, "faults": []}},
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000305", "title": "host305"},
+    {"expect": {"ports": {"title": "The state of eth0 is unknown", "drawn": 1, "state": null}, "faults": []}},
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000306", "title": "host306"},
+    {
+      "expect": {
+        "ports": {"title": "4 of 6 ports are up, 1 unknown", "drawn": 6, "state": null},
+        "faults": []
+      }
+    },
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000307", "title": "host307"},
+    {
+      "expect": {
+        "ports": {"title": "The state of 4 ports is unknown", "drawn": 4, "state": null},
+        "faults": []
+      }
+    },
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000308", "title": "host308"},
+    {"expect": {"ports": {"title": "4 of 5 ports are up", "drawn": 0, "state": null}, "faults": []}},
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000309", "title": "host309"},
+    {"expect": {"ports": {"title": "eth1 was down", "drawn": 3, "state": "As of 11:42"}, "faults": ["eth1"]}},
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000310", "title": "host310"},
+    {"expect": {"ports": {"title": "2 of 3 ports were up", "drawn": 3, "state": "As of 11:42"}, "faults": []}},
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000311", "title": "host311"},
+    {"expect": {"ports": {"title": "eth0 was up", "drawn": 1, "state": "As of 11:42"}, "faults": []}}
+  ]
+}

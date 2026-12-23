@@ -3,6 +3,7 @@ package com.serviceradar.mobile.state
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -19,8 +20,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.appmodel.Tab
-import com.serviceradar.mobile.appmodel.screens.AlertScreen
-import com.serviceradar.mobile.appmodel.screens.Screen
 import com.serviceradar.mobile.appmodel.screens.Screens
 import com.serviceradar.mobile.explore.AlertAction
 import com.serviceradar.mobile.explore.state.AlertBand
@@ -38,14 +37,20 @@ fun rememberMonitor(screens: Screens): Pair<InstallationState, Instant> {
     return state to rememberNow(state)
 }
 
-/** The critical alert that nobody has, on the tabs that say nothing about it. [isLast] when no tabs stand below it. */
+/** What the red bar tells on the tabs that do not show it anyway. Undo needs its place. */
 @Composable
-fun RedBar(band: AlertBand?, tab: Tab, screen: Screen?, screens: Screens, isLast: Boolean) {
-    val alert = band?.alert ?: return
-    val id = alert.id ?: return
+fun redBand(monitor: InstallationState, now: Instant, tab: Tab, screens: Screens): AlertBand? {
     val waiting by screens.alerts.undo.collectAsState()
-    // The page of an alert has its own buttons, and Undo needs the place.
-    if (tab == Tab.HOME || tab == Tab.ALERTS || screen is AlertScreen || waiting != null) return
+    return monitor.redBar(now)?.takeIf {
+        it.alert.id != null && tab != Tab.HOME && tab != Tab.ALERTS && waiting == null
+    }
+}
+
+/** The most important alert that nobody has. When it [isLast], its ground goes down to the edge of the screen. */
+@Composable
+fun RedBar(band: AlertBand, tab: Tab, screens: Screens, isLast: Boolean) {
+    val alert = band.alert
+    val id = alert.id ?: return
     val changing by screens.alerts.changing.collectAsState()
     val end = if (isLast) Modifier.background(LocalPalette.current.field.critical).navigationBarsPadding() else Modifier
     val mayChange = screens.monitor.state.collectAsState().value.access.canChangeAlerts

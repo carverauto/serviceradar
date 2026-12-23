@@ -2,12 +2,10 @@ package com.serviceradar.mobile.cameras
 
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.dashboards.attempt
-import com.serviceradar.mobile.dashboards.view.Formats
+import com.serviceradar.mobile.ui.drawing.durationText
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
-import java.time.ZoneId
-import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -20,12 +18,8 @@ import kotlinx.coroutines.launch
 sealed interface Still {
     /** The user always sees the time with it. */
     class Picture(val jpeg: ByteArray, val capturedAt: Instant) : Still {
-        /** When it was taken. For a picture of today only the time, because a tile has little room. */
-        fun caption(now: Instant, zone: ZoneId, locale: Locale): String {
-            val formats = Formats(zone, locale)
-            val isOfToday = capturedAt.atZone(zone).toLocalDate() == now.atZone(zone).toLocalDate()
-            return StillText.takenAt(if (isOfToday) formats.time(capturedAt) else formats.dateTime(capturedAt))
-        }
+        /** "3 h 10 min ago". The server keeps the last picture for a day, also of a camera that is offline. */
+        fun age(now: Instant): String = "${durationText(Duration.between(capturedAt, maxOf(capturedAt, now)))} ago"
     }
 
     data class Missing(val message: String) : Still

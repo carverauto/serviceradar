@@ -167,6 +167,11 @@ class Phone(private val look: Look = Look.LIGHT) {
         screen.run("input keyevent KEYCODE_BACK")
     }
 
+    /** A page that stands next to its list has no way back. */
+    fun backToList() {
+        if (find("Back") != null) goBack()
+    }
+
     /** Closes the sheet that has the [label]. Android can lose a key that comes just as a sheet opens. */
     fun closeSheet(label: String) {
         repeat(MAX_KEYS) {
@@ -288,20 +293,19 @@ class Phone(private val look: Look = Look.LIGHT) {
         throw AssertionError("not found by scrolling: $what")
     }
 
-    /** Slow, so that the list stops where the finger does. Both are parts of the height. */
-    fun swipe(from: Double, to: Double) {
+    /** Slow, so that the list stops where the finger does. All are parts of the screen, and [at] is one of its width. */
+    fun swipe(from: Double, to: Double, at: Double = 0.5) {
         val (width, height) = SCREEN_SIZE.findAll(screen.run("wm size")).last().destructured
-        val middle = width.toInt() / 2
-        screen.run(
-            "input swipe $middle ${(height.toInt() * from).toInt()} $middle ${(height.toInt() * to).toInt()} 900",
-        )
+        val x = (width.toInt() * at).toInt()
+        screen.run("input swipe $x ${(height.toInt() * from).toInt()} $x ${(height.toInt() * to).toInt()} 900")
         SystemClock.sleep(PAUSE_MS)
     }
 
     /** Pulls Home or Alerts down until it shows [what]. That goes to its top first, and then asks the server again. */
     fun pullUntil(what: String, isIt: (Item) -> Boolean = { it.label == what }) {
         repeat(MAX_PULLS) {
-            swipe(from = 0.3, to = 0.75)
+            // A list is at the front, and may have a page next to it.
+            swipe(from = 0.3, to = 0.75, at = 0.25)
             if (screen.items().any(isIt)) return
         }
         waitFor(what) { items -> items.find(isIt) }

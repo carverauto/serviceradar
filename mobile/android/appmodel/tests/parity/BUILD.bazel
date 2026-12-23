@@ -11,6 +11,7 @@ kt_jvm_test(
         "Scenario.kt",
         "ScenarioAlerts.kt",
         "ScenarioCameras.kt",
+        "ScenarioDevices.kt",
         "ScenarioPhone.kt",
         "ScenarioScreens.kt",
         "ScenarioServer.kt",

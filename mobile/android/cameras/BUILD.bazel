@@ -9,6 +9,7 @@ kt_jvm_library(
         "//android/core",
         "//android/dashboards",
         "//android/explore",
+        "//android/ui:drawing",
         "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
         "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json_jvm",
     ],
@@ -34,7 +35,10 @@ kt_jvm_library(
         name = name,
         size = "small",
         srcs = ["tests/%s.kt" % name],
-        data = ["@mobile_contracts//:queries.json"],
+        data = [
+            "@mobile_contracts//:files",
+            "@mobile_contracts//:queries.json",
+        ],
         env = {"QUERIES": "$(rootpath @mobile_contracts//:queries.json)"},
         test_class = "com.serviceradar.mobile.cameras." + name,
         deps = [

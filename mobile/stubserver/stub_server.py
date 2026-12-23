@@ -30,11 +30,14 @@ These endpoints are for the test itself:
         outage        12 of 214 devices went offline at Porto 17 minutes ago, and nobody acknowledged it.
                       Acknowledge, Snooze and Resolve do what they do on a real installation
         calm          everything is online, and no alert is open
+        devices       as outage, for the pages of devices: core-sw-02 has 48 ports with faults, acc-sw-09 has none,
+                      db-02 has an agent, badge-srv-04 sends no data any more, and of meter-01 nothing was ever heard
         fault         one access point is offline
+        unknown       two devices send no data any more, and everything else is online
         warnings      no device is offline, and two warnings are open
         three_sites   71 devices are offline at 3 sites, with a critical alert for each
         very_many     312 of the 1,940 devices at Lisbon are offline, of 12,480 at 140 sites. 318 alerts are open,
-                      and 24 more are snoozed
+                      and 24 more are snoozed. It has 2,340 cameras, and only this story has other cameras
         no_sites      as outage, but no device has a site
         one_site      64 devices at one site, all online
         empty         no devices and no alerts
@@ -43,6 +46,9 @@ These endpoints are for the test itself:
       A server that cannot be reached is a fault with "drop", and a slow one has a "delay_ms".
 
       curl --insecure --data '{"name": "calm"}' https://localhost:8443/_stub/story
+
+SITE01 gate 05 has a long and a short gap in its recordings, and gates 06 and 22 were never recorded. Gate 22 is
+offline and still has a picture, from before it stopped.
 
 And for the cameras. No video flows over WebRTC, so live view stays at "Connecting":
 
@@ -144,6 +150,8 @@ class Installation:
         with self._lock:
             self._explore.tell(name)
             self._catalog.only_cameras = self._explore.only_cameras
+            self._cameras.know(self._explore.cameras)
+            self._recordings.know(self._explore.cameras)
 
     def live(self) -> list[dict]:
         with self._lock:

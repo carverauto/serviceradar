@@ -58,7 +58,9 @@ struct AlertPageView: View {
 
     private func answers(to alert: ServiceRadarExplore.Alert) -> some View {
         // The top of the page says what has worked.
-        AlertAnswers(screen: screen, alert: alert, result: screen.result?.isDone == true ? nil : result, place: place)
+        AlertAnswers(
+            alert: alert, device: screen.facts?.device?.name,
+            result: screen.result?.isDone == true ? nil : result, place: place)
     }
 
     private var ground: FieldState {

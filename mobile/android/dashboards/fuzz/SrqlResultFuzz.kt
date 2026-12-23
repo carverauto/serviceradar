@@ -4,14 +4,24 @@ import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.dashboards.view.Formats
 import com.serviceradar.mobile.dashboards.view.RowView
 import com.serviceradar.mobile.explore.Alert
+import com.serviceradar.mobile.explore.CameraState
+import com.serviceradar.mobile.explore.CameraTally
 import com.serviceradar.mobile.explore.DeviceView
 import com.serviceradar.mobile.explore.ExploreList
 import com.serviceradar.mobile.explore.InterfaceView
-import com.serviceradar.mobile.explore.MetricChart
+import com.serviceradar.mobile.explore.PartState
 import com.serviceradar.mobile.explore.RecordView
 import com.serviceradar.mobile.explore.ResultView
 import com.serviceradar.mobile.explore.TraceQueries
 import com.serviceradar.mobile.explore.TraceView
+import com.serviceradar.mobile.explore.device.DeviceGroup
+import com.serviceradar.mobile.explore.device.DevicePage
+import com.serviceradar.mobile.explore.device.DevicesChoice
+import com.serviceradar.mobile.explore.device.DevicesTally
+import com.serviceradar.mobile.explore.device.Measure
+import com.serviceradar.mobile.explore.device.PortRates
+import com.serviceradar.mobile.explore.device.Rows
+import com.serviceradar.mobile.explore.device.Traffic
 import com.serviceradar.mobile.explore.row
 import java.time.Instant
 import java.time.ZoneOffset
@@ -44,7 +54,8 @@ object SrqlResultFuzz {
             check(0 <= bar.start && bar.start <= bar.end && bar.end <= 1)
         }
         ResultView.chart("in:timeseries_metrics bucket:1m", result.rows, formats)
-        MetricChart.traffic("sr:1", index = 1, TimeRange.LAST_HOUR).view(result.rows, formats)
+        page(result)
+        for (sample in Traffic.entries.flatMap { it.samples(result.rows) }) sample.value?.let(Traffic::text)
     }
 
     /** The row as each of the screens shows it. */
@@ -57,10 +68,46 @@ object SrqlResultFuzz {
         TraceQueries.spans("0123456789abcdef0123456789abcdef", row)
         return lists + listOf(
             Alert(row).details(formats, now).summary,
-            DeviceView.change(row, formats),
             DeviceView.camera(row).row,
             InterfaceView.row(row).row,
             ResultView.row(result.columns, row, formats),
         )
+    }
+
+    /** The rows as the parts of the page of a device, and as the tab Devices. */
+    private fun page(result: SrqlResult) {
+        val rows = PartState.Shown(Rows(result.rows, hasMore = result.next != null))
+        for (device in result.rows.take(1)) {
+            val page = DevicePage(
+                identity = PartState.Shown(device),
+                changes = rows,
+                alerts = rows,
+                lastReplies = rows,
+                lastLogs = rows,
+                interfaces = rows,
+                rates = PartState.Shown(
+                    PortRates.newest(result.rows).let {
+                        PortRates(it, it, PortRates.faulty(result.rows))
+                    },
+                ),
+                cameras = rows,
+                lastDay = Measure.Source.entries.associateWith { rows },
+                measured = rows,
+            )
+            page.sections(now)
+            page.uptime(now)?.let { check(it.parts.last().to == now) { it.parts } }
+            page.ports()?.let { ports -> check(ports.title.isNotEmpty() && ports.groups.isNotEmpty()) }
+            page.measureLine(now)?.at(null)
+            page.logs(formats, now)
+            page.alertToAnswer()
+            check(!page.view(formats, now)?.sentence.isNullOrEmpty())
+        }
+        val tally = DevicesTally.of(result.rows)
+        for (segment in tally?.segments(null).orEmpty().values) check(segment > 0)
+        val devices = result.rows.map { ExploreList.DEVICES.row(it, formats, now) }
+        val groups = DeviceGroup.of(devices, isWhole = true, tally, DevicesChoice(), formats, now)
+        check(groups.sumOf { it.rows.size } == devices.size)
+        CameraTally.listed(result.rows, hasMore = false).sentence
+        result.rows.forEach { CameraState.text(it, now) }
     }
 }

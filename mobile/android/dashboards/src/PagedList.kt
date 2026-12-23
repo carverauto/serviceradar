@@ -23,6 +23,8 @@ data class PagedState<out P : ResultPage<*>>(
     val pages: List<P> = emptyList(),
     val loading: Loading? = null,
     val failure: ApiException? = null,
+    /** The [failure] is about the page after the last one. */
+    val lacksMore: Boolean = false,
 ) {
     enum class Loading {
         /** The first page, which replaces every page there is. */
@@ -108,7 +110,8 @@ class PagedList<K : Any, P : ResultPage<K>>(private val scope: CoroutineScope) {
                         onSuccess = { PagedState(if (loading == Loading.FIRST) listOf(it) else shown + it) },
                         onFailure = {
                             val failure = it as ApiException
-                            PagedState(if (failure.needsStarRocks) emptyList() else shown, failure = failure)
+                            val pages = if (failure.needsStarRocks) emptyList() else shown
+                            PagedState(pages, failure = failure, lacksMore = loading == Loading.MORE)
                         },
                     )
             }

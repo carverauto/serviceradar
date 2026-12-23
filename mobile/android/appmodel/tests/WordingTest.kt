@@ -2,7 +2,6 @@ package com.serviceradar.mobile.appmodel
 
 import com.serviceradar.mobile.core.ApiException
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WordingTest {
@@ -23,6 +22,9 @@ class WordingTest {
         val reason = "Unknown field: ipp"
         assertEquals(reason, ApiException.Rejected(reason).message("host01.example.com"))
         // This one is a code and not a sentence.
-        assertTrue("StarRocks" in ApiException.Rejected("starrocks_required").message("host01.example.com"))
+        val noStore = ApiException.Rejected("starrocks_required")
+        val about = { query: String -> noStore.message("host01.example.com", query) }
+        assertEquals("This installation keeps no flows.", about("IN:flows time:last_1h"))
+        assertEquals("This installation does not keep this data.", about("in:exposure_incidents"))
     }
 }

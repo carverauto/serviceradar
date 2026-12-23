@@ -3,8 +3,10 @@ package com.serviceradar.mobile.appmodel.screens
 import com.serviceradar.mobile.dashboards.attempt
 import com.serviceradar.mobile.explore.Alert
 import com.serviceradar.mobile.explore.AlertAction
-import com.serviceradar.mobile.explore.AlertChange
+import com.serviceradar.mobile.explore.PartState
+import com.serviceradar.mobile.explore.device.DevicePage
 import com.serviceradar.mobile.explore.state.ResolveQuestion
+import com.serviceradar.mobile.explore.state.StateDevice
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
@@ -69,11 +71,7 @@ class AlertChanges internal constructor(
     /** [hasMore] when the server has more like them, for which the app asks then. */
     fun acknowledge(alerts: List<Alert>, hasMore: Boolean = false) {
         if (waiting.value != null) return
-        if (alerts.size ==
-            1
-        ) {
-            return change(alerts.single().id.orEmpty(), alerts.single().title, AlertAction.Acknowledge)
-        }
+        alerts.singleOrNull()?.let { return change(it.id.orEmpty(), it.title, AlertAction.Acknowledge) }
         countdown =
             scope.launch {
                 for (seconds in UNDO_SECONDS downTo 1) {
@@ -148,13 +146,21 @@ class AlertChanges internal constructor(
     private fun question(id: String, title: String): ResolveQuestion? {
         val state = monitor.state.value
         val pages = pages(id)
-        val uid = (pages.firstNotNullOfOrNull { it.current } ?: state.open?.alerts?.find { it.id == id })?.deviceUid
+        val uid = (
+            pages.firstNotNullOfOrNull { it.current } ?: state.open?.alerts?.find { it.id == id }
+                ?: devicePages().firstNotNullOfOrNull { page -> page.openAlerts().find { it.id == id } }
+            )?.deviceUid
             ?: return null
-        val device = pages.firstNotNullOfOrNull { it.device } ?: state.alertDevices[uid]
+        val page = devicePages().find { it.device?.let(::StateDevice)?.uid == uid }
+        val device = pages.firstNotNullOfOrNull { it.device } ?: page?.device?.let(::StateDevice)
+            ?: state.alertDevices[uid]
         val offline = pages.firstNotNullOfOrNull { it.around.value?.site?.offline }
+            ?: (page?.site as? PartState.Shown)?.value?.offline
             ?: device?.site?.let { state.home?.outage?.bySite?.get(it) }
         return ResolveQuestion.of(id, title, device, offline)
     }
+
+    private fun devicePages(): List<DevicePage> = screens().filterIsInstance<DeviceScreen>().map { it.page.value }
 
     private fun pages(id: String) = screens().filterIsInstance<AlertScreen>().filter { it.id == id }
 

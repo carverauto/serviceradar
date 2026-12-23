@@ -37,7 +37,7 @@ final class QueryTests: XCTestCase {
         phone.goBack()
         phone.writeQuery("in:flows")
         phone.tap("Run")
-        phone.see(textWith: "This needs StarRocks on this installation.")
+        phone.see(textWith: "This installation keeps no flows.")
     }
 
     @MainActor func testSavesRenamesAndDeletesAQuery() throws {

@@ -90,8 +90,11 @@ data class TimeAxis(val start: Instant, val end: Instant) {
     internal val range = "time:[$start,$end]"
 
     internal val text: String
-        get() {
-            val hours = bucket.toHours()
-            return "$range bucket:${if (hours > 0) "${hours}h" else "${bucket.toMinutes()}m"}"
-        }
+        get() = "$range bucket:${stepText(bucket)}"
+}
+
+/** "15m" or "2h", as the server reads it. */
+internal fun stepText(bucket: Duration): String {
+    val hours = bucket.toHours()
+    return if (hours > 0) "${hours}h" else "${bucket.toMinutes()}m"
 }

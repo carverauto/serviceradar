@@ -5,8 +5,12 @@ final class DeviceTests: XCTestCase {
         let phone = try Phone(self)
         phone.signInFromStart()
         phone.openTab("Devices")
-        phone.see(text: "host01.example.com")
+        // The tab begins with the devices that are offline.
+        phone.see(text: "host02.example.com")
+        phone.tap("All 45")
+        phone.scroll(to: phone.element("host01.example.com"))
 
+        phone.tap("Search")
         try StubServer.add(.init(path: StubServer.queries(of: "devices"), status: 503, times: 1))
         phone.tap("Availability")
         phone.tap("Offline")
@@ -18,21 +22,22 @@ final class DeviceTests: XCTestCase {
         XCTAssertFalse(phone.element("host01.example.com").exists)
         phone.tap("Availability: Offline")
         phone.tap("Any")
-        phone.see(text: "host01.example.com")
-
-        phone.scroll(to: phone.element("host21.example.com"))
-        phone.waitForRequest("the second page") { $0.body?.cursor == "20" }
-        phone.scroll(to: phone.element("host45.example.com"))
-        phone.waitForRequest("the third page") { $0.body?.cursor == "40" }
 
         let field = phone.searchField
         phone.write("host21", in: field)
-        phone.seeNoLonger(phone.element("host45.example.com"))
         phone.see(text: "host21.example.com")
+        phone.seeNoLonger(phone.element("host02.example.com"))
         phone.write("192.0.2.10", in: field)
         phone.see(text: "host10.example.com")
         phone.write("nothing like this", in: field)
         phone.see(text: "No devices match.")
+
+        phone.tap("Close search")
+        phone.see(text: "host02.example.com")
+        phone.scroll(to: phone.element("host21.example.com"))
+        phone.waitForRequest("the second page") { $0.body?.cursor == "20" }
+        phone.scroll(to: phone.element("host45.example.com"))
+        phone.waitForRequest("the third page") { $0.body?.cursor == "40" }
     }
 
     @MainActor func testShowsADeviceAndTriesAFailedSectionAgain() throws {
@@ -41,28 +46,33 @@ final class DeviceTests: XCTestCase {
         try StubServer.add(.init(path: StubServer.queries(of: "interfaces"), status: 503, times: 1))
         phone.signInFromStart()
         phone.openTab("Devices")
-        phone.see(text: "host01.example.com").tap()
+        phone.tap("All 45")
+        phone.scroll(to: phone.element("host01.example.com")).tap()
         phone.see(phone.labelled("Online for "))
-        phone.scroll(to: phone.element("Offline to Online"))
-        phone.scroll(to: phone.saying("CPU usage is high on host01.example.com"))
-        phone.scroll(to: phone.labelled("Line chart from "))
-        phone.scroll(to: phone.element("Disk (average)"))
+        phone.see(phone.saying("CPU usage is high on host01.example.com"))
+        phone.scroll(to: phone.app.buttons["All times"]).tap()
+        phone.see(phone.labelled("Offline for 10 min"))
+        phone.tap("OK")
 
         phone.scroll(to: phone.app.buttons["Try again"])
         phone.see(textWith: "localhost:8443 cannot answer right now. Try again in a moment.")
         phone.screenshot("device-section-failed")
         phone.tap("Try again")
-        phone.scroll(to: phone.element("eth01")).tap()
+        phone.scroll(to: phone.app.buttons["All 12 ports"]).tap()
+        phone.see(text: "eth01").tap()
         phone.see(text: "Alias, Uplink to SITE02")
         phone.scroll(to: phone.app.buttons["Time: Last 24 hours"]).tap()
         phone.tap("Last hour")
         phone.see(phone.app.buttons["Time: Last hour"])
         phone.scroll(to: phone.labelled("Line chart from "))
         phone.goBack()
-        phone.scroll(to: phone.app.buttons["All interfaces"]).tap()
         phone.scroll(to: phone.element("eth12"))
         phone.goBack()
 
+        phone.scroll(to: phone.app.buttons["Memory"]).tap()
+        phone.scroll(to: phone.app.buttons["Time: 24 hours"]).tap()
+        phone.tap("1 hour")
+        phone.scroll(to: phone.labelled("Memory, last 1 hour"))
         phone.scroll(to: phone.element("SITE01 entrance")).tap()
         phone.see(text: "Connecting")
         phone.goBack()
@@ -72,7 +82,9 @@ final class DeviceTests: XCTestCase {
         phone.goBack()
         phone.scroll(to: phone.element("Name, Switch 1"))
         phone.scroll(to: phone.element("MAC address, 00:00:5E:00:53:01"))
-        phone.scroll(to: phone.app.buttons["Open in browser"]).tap()
+        // The answers to the alert have a button with the same name.
+        phone.see(phone.app.navigationBars.buttons["More"]).tap()
+        phone.tap("Open in browser")
         phone.seeInBrowser("/devices/sr:00000000-0000-4000-8000-000000000101")
     }
 }

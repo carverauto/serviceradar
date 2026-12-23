@@ -16,6 +16,7 @@ import com.serviceradar.mobile.dashboards.OpenDashboard
 import com.serviceradar.mobile.dashboards.PagedList
 import com.serviceradar.mobile.dashboards.PanelData
 import com.serviceradar.mobile.dashboards.PanelState
+import java.time.Clock
 import java.time.Duration
 import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
@@ -35,11 +36,14 @@ import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 
-/** The app on a phone, used and read in the words of the scenarios. Its clock begins at [start]. */
+/**
+ * The app on a phone, used and read in the words of the scenarios. Its clock begins at [start] and shows whole
+ * seconds, because the short pauses of the app are no step of a scenario.
+ */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ScenarioPhone(private val test: TestScope, start: Instant) {
     val server = ScenarioServer()
-    private val clock = VirtualClock(test.testScheduler, start)
+    private val clock = Clock.tick(VirtualClock(test.testScheduler, start), Duration.ofSeconds(1))
     private val media = FakeMedia(test.backgroundScope, clock)
     private val phone = Phone(test, server, media, clock)
     private val screens = CoroutineScope(test.coroutineContext + SupervisorJob())
@@ -96,7 +100,7 @@ class ScenarioPhone(private val test: TestScope, start: Instant) {
             "answer" -> server.answer(parameter("request"))
 
             "wait", "play_for" -> {
-                check(explorer.hasClock) { "the time passes only on a screen that goes on by itself" }
+                explorer.stay()
                 val seconds = parameters.getValue("seconds").jsonPrimitive.double
                 test.testScheduler.advanceTimeBy((seconds * MILLIS).toLong())
             }

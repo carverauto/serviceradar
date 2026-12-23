@@ -35,7 +35,7 @@ class StateLoader(private val srql: SrqlApi, private val clock: Clock) {
         val recent = last.await()
         val open = opened.getOrThrow()?.let { OpenAlerts(at, alerts(it), it.next != null) }
         val counts = if (access.hasAlerts) counted.getOrNull() else counted.getOrThrow()
-        val round = HomeRound(at, counts?.let { counts(it.rows) }, recent.getOrNull()?.let(::alerts), Outage())
+        val round = HomeRound(at, counts?.let { DeviceCounts.of(it.rows) }, recent.getOrNull()?.let(::alerts), Outage())
         val state = before.copy(
             home = round,
             open = open,
@@ -152,13 +152,3 @@ class StateLoader(private val srql: SrqlApi, private val clock: Clock) {
 }
 
 internal fun SrqlRow.count(name: String): Int = number(name)?.toInt() ?: 0
-
-/** From an answer that counts devices by their availability. */
-internal fun counts(rows: List<SrqlRow>): DeviceCounts {
-    val counts = rows.map {
-        it.unpacked()
-    }.groupBy({ it.text("availability") }, { it.count("devices") }).mapValues { it.value.sum() }
-    val online = counts["available"] ?: 0
-    val offline = counts["unavailable"] ?: 0
-    return DeviceCounts(online, offline, counts.values.sum() - online - offline)
-}

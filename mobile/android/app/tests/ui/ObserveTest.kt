@@ -1,6 +1,7 @@
 package com.serviceradar.mobile.uitests
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ObserveTest {
@@ -9,9 +10,9 @@ class ObserveTest {
         val phone = Phone().reset()
         phone.signInFromStart()
         phone.openTab("Explore")
-        phone.scrollTo("Flows need StarRocks on this installation.")
-        // It leads nowhere, so the list is still there.
-        phone.tap("Flows")
+        // The server of this test has no store for them.
+        phone.scrollTo("SRQL query")
+        assertNull(phone.find("Flows"))
 
         phone.tap("Logs")
         phone.see("Request 3 was answered")
@@ -83,7 +84,7 @@ class ObserveTest {
         phone.see("inbound")
         phone.scrollTo("orders-api")
         phone.scrollAndTap("Open device")
-        phone.see("Router 2")
+        phone.see("host02.example.com")
     }
 
     @Test

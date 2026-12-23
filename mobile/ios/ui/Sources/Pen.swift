@@ -23,6 +23,23 @@ extension GraphicsContext {
         fill(Path(ellipseIn: rect), with: .color(color))
     }
 
+    /// This is not known.
+    public func hatch(_ block: CGRect, _ color: Color) {
+        var context = self
+        context.clip(to: Path(block))
+        for x in stride(from: block.minX - block.height, to: block.maxX, by: 5) {
+            context.line(CGPoint(x: x, y: block.maxY), CGPoint(x: x + block.height, y: block.minY), color)
+        }
+    }
+
+    /// A cross in a drawing, such as for a device that does not answer.
+    func cross(_ center: CGPoint, _ size: Double, _ color: Color, width: Double = 2) {
+        for side in [-size, size] {
+            let from = CGPoint(x: center.x - size, y: center.y - side)
+            line(from, CGPoint(x: center.x + size, y: center.y + side), color, width: width)
+        }
+    }
+
     /// The width of a text on one line.
     func width(_ text: Text) -> Double {
         resolve(text).measure(in: CGSize(width: Double.infinity, height: .infinity)).width

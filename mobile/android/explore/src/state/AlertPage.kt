@@ -1,11 +1,9 @@
 package com.serviceradar.mobile.explore.state
 
 import com.serviceradar.mobile.dashboards.Severity
-import com.serviceradar.mobile.dashboards.SrqlRow
 import com.serviceradar.mobile.dashboards.view.Formats
 import com.serviceradar.mobile.dashboards.view.numberText
 import com.serviceradar.mobile.explore.Alert
-import com.serviceradar.mobile.explore.firstOf
 import com.serviceradar.mobile.explore.instant
 import com.serviceradar.mobile.explore.logMark
 import com.serviceradar.mobile.explore.number
@@ -34,15 +32,6 @@ data class AlertPage(
     val history: List<HistoryLine>,
 ) {
     data class DeviceLine(val uid: String, val title: String, val detail: String, val isOffline: Boolean)
-
-    data class LogLine(
-        val at: String?,
-        val word: String,
-        val severity: Severity?,
-        val source: String?,
-        val text: String,
-        val row: SrqlRow,
-    )
 
     /** [isUser] for what a person did. */
     data class HistoryLine(val time: String, val text: String, val isRaise: Boolean, val isUser: Boolean)
@@ -78,9 +67,8 @@ data class AlertPage(
                 lanes = around?.let { lanes(alert, it, formats, now) }.orEmpty(),
                 metric = around?.let { metric(alert, it) },
                 device = around?.device?.let { deviceLine(it, formats, now) },
-                site = around?.site?.takeIf { it.offline > 0 && site != null && !alert.isResolved }
-                    ?.let { "${part(it)} devices ${isOrAre(it.offline)} offline at $site" },
-                logs = around?.logs.orEmpty().map { logLine(it, formats, now) },
+                site = around?.site?.takeUnless { alert.isResolved }?.let { siteText(it, site) },
+                logs = around?.logs.orEmpty().map { LogLine.of(it, formats, now) },
                 history = history(alert, me, formats, now),
             )
         }
@@ -117,8 +105,6 @@ data class AlertPage(
             else -> "$by $what it"
         }
 
-        private fun part(counts: DeviceCounts) = "${numberOf(counts.offline)} of ${numberOf(counts.total)}"
-
         private fun lanes(alert: Alert, around: AlertAround, formats: Formats, now: Instant): List<ScoreLane> {
             val failed = failedAt(alert, around) ?: return emptyList()
             // What is offline now is no part of an alert that is over.
@@ -134,7 +120,7 @@ data class AlertPage(
         private fun replies(around: AlertAround, offline: StateDevice?, formats: Formats, now: Instant): ScoreLane? {
             val axis = around.axis ?: return null
             val last = around.replies.lastOrNull { it.value != null } ?: return null
-            val time = "${short((last.value ?: 0.0) / NANOS_IN_MILLI)} ms"
+            val time = "${short(last.value ?: 0.0)} ms"
             val isOld = Duration.between(last.at, axis.end) > axis.bucket.multipliedBy(NEWEST_STEPS)
             val value = when {
                 offline != null -> offline.changedAt?.let { "None for ${lengthText(it, now)}" } ?: "None"
@@ -155,7 +141,7 @@ data class AlertPage(
             val site = around.device?.site ?: return null
             val steps = around.offline.takeIf { it.size == counts.offline }.orEmpty()
                 .mapNotNull { it.changedAt }.groupingBy { it }.eachCount().map { (at, count) -> FailureStep(at, count) }
-            return ScoreLane("Offline at $site", part(counts), ScoreLane.Values.Failures(steps), isFault = true)
+            return ScoreLane("Offline at $site", offlineText(counts), ScoreLane.Values.Failures(steps), isFault = true)
         }
 
         /** [failed] is counted from the start of its minute, because a device and its logs do not have the same clock. */
@@ -217,18 +203,6 @@ data class AlertPage(
             return device.uid?.let { DeviceLine(it, device.name, detail, device.isOffline) }
         }
 
-        private fun logLine(row: SrqlRow, formats: Formats, now: Instant): LogLine {
-            val mark = logMark(row)
-            return LogLine(
-                row.instant("timestamp")?.let { formats.timeOfLine(it, now) },
-                mark.word,
-                mark.severity,
-                row.firstOf("source", "service_name"),
-                row.firstOf("body", "event_name").orEmpty(),
-                row,
-            )
-        }
-
         private fun history(alert: Alert, me: String, formats: Formats, now: Instant): List<HistoryLine> {
             fun line(at: Instant?, text: String, isRaise: Boolean = false, by: String? = null) =
                 at?.let { it to HistoryLine(formats.point(it, now), text, isRaise, by != null && by != "system") }
@@ -249,7 +223,6 @@ data class AlertPage(
 
         /** The newest average can come so many steps late. */
         private const val NEWEST_STEPS = 3L
-        private const val NANOS_IN_MILLI = 1e6
     }
 }
 

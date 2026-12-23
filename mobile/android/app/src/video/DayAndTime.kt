@@ -1,8 +1,7 @@
 package com.serviceradar.mobile.video
 
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -11,7 +10,6 @@ import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -29,8 +27,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.R
 import com.serviceradar.mobile.cameras.Recordings
+import com.serviceradar.mobile.design.Spacing
+import com.serviceradar.mobile.design.TypeScale
+import com.serviceradar.mobile.ui.LocalPalette
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -55,22 +59,33 @@ internal fun rememberTimes(zone: ZoneId): RecordingTimes {
     return remember(zone, locale) { RecordingTimes(zone, locale) }
 }
 
+/** "today", "yesterday" or the date. */
+@Composable
+internal fun dayName(day: Recordings.Day): String {
+    val today = LocalDate.now(day.zone)
+    return when (day.date) {
+        today -> stringResource(R.string.today)
+        today.minusDays(1) -> stringResource(R.string.yesterday)
+        else -> rememberTimes(day.zone).day(day.date)
+    }
+}
+
 /** The day before and after, and any other up to today. */
 @Composable
-internal fun DayChoice(day: Recordings.Day, onChoose: (Recordings.Day) -> Unit) {
+internal fun DayChoice(day: Recordings.Day, onChoose: (Recordings.Day) -> Unit, modifier: Modifier = Modifier) {
     var isOpen by rememberSaveable { mutableStateOf(false) }
     val today = LocalDate.now(day.zone)
-    Row(
-        Modifier.fillMaxWidth(),
-        Arrangement.Center,
-        Alignment.CenterVertically,
-    ) {
+    val name = dayName(day).replaceFirstChar(Char::uppercaseChar)
+    val label = stringResource(R.string.choice, stringResource(R.string.day), name)
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         IconButton({ onChoose(day.copy(date = day.date.minusDays(1))) }) {
             Icon(painterResource(R.drawable.ic_previous_day), stringResource(R.string.previous_day))
         }
-        OutlinedButton({ isOpen = true }, Modifier.weight(1f, fill = false)) {
-            Text(stringResource(R.string.choice, stringResource(R.string.day), rememberTimes(day.zone).day(day.date)))
-        }
+        TextButton(
+            { isOpen = true },
+            Modifier.weight(1f, fill = false).semantics { contentDescription = label },
+            contentPadding = PaddingValues(horizontal = Spacing.xsmall),
+        ) { Text(name, color = LocalPalette.current.brand, style = TypeScale.label) }
         IconButton({ onChoose(day.copy(date = day.date.plusDays(1))) }, enabled = day.date < today) {
             Icon(painterResource(R.drawable.ic_next_day), stringResource(R.string.next_day))
         }
@@ -109,7 +124,9 @@ private fun dateOf(utcMillis: Long): LocalDate = Instant.ofEpochMilli(utcMillis)
 @Composable
 internal fun TimeChoice(day: Recordings.Day, at: Instant, onJump: (Instant) -> Unit) {
     var isOpen by rememberSaveable { mutableStateOf(false) }
-    TextButton({ isOpen = true }) { Text(stringResource(R.string.go_to_time)) }
+    TextButton({ isOpen = true }, contentPadding = PaddingValues(horizontal = 0.dp)) {
+        Text(stringResource(R.string.go_to_time), color = LocalPalette.current.brand, style = TypeScale.label)
+    }
     if (!isOpen) return
 
     val start = remember { at.atZone(day.zone) }
@@ -120,7 +137,7 @@ internal fun TimeChoice(day: Recordings.Day, at: Instant, onJump: (Instant) -> U
         confirmButton = {
             TextButton({
                 close()
-                onJump(day.date.atTime(state.hour, state.minute).atZone(day.zone).toInstant())
+                onJump(day.at(state.hour, state.minute, near = at))
             }) { Text(stringResource(R.string.ok)) }
         },
         dismissButton = { TextButton(close) { Text(stringResource(R.string.cancel)) } },

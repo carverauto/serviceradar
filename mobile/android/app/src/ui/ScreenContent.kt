@@ -20,13 +20,14 @@ import com.serviceradar.mobile.appmodel.screens.CameraListScreen
 import com.serviceradar.mobile.appmodel.screens.CameraScreen
 import com.serviceradar.mobile.appmodel.screens.DashboardScreen
 import com.serviceradar.mobile.appmodel.screens.DeviceScreen
+import com.serviceradar.mobile.appmodel.screens.DevicesScreen
 import com.serviceradar.mobile.appmodel.screens.EditorScreen
 import com.serviceradar.mobile.appmodel.screens.ExploreScreen
 import com.serviceradar.mobile.appmodel.screens.FolderScreen
 import com.serviceradar.mobile.appmodel.screens.HomeScreen
 import com.serviceradar.mobile.appmodel.screens.InterfaceScreen
-import com.serviceradar.mobile.appmodel.screens.InterfacesScreen
 import com.serviceradar.mobile.appmodel.screens.ListScreen
+import com.serviceradar.mobile.appmodel.screens.PortsScreen
 import com.serviceradar.mobile.appmodel.screens.RecordScreen
 import com.serviceradar.mobile.appmodel.screens.ResultScreen
 import com.serviceradar.mobile.appmodel.screens.SavedQueriesScreen
@@ -36,12 +37,13 @@ import com.serviceradar.mobile.appmodel.screens.TraceScreen
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.dashboards.WebPath
 import com.serviceradar.mobile.observe.DeviceContent
+import com.serviceradar.mobile.observe.DevicesContent
 import com.serviceradar.mobile.observe.EditorContent
 import com.serviceradar.mobile.observe.ExploreContent
 import com.serviceradar.mobile.observe.InterfaceContent
-import com.serviceradar.mobile.observe.InterfacesContent
 import com.serviceradar.mobile.observe.ListContent
 import com.serviceradar.mobile.observe.Place
+import com.serviceradar.mobile.observe.PortsContent
 import com.serviceradar.mobile.observe.RecordContent
 import com.serviceradar.mobile.observe.ResultContent
 import com.serviceradar.mobile.observe.SavedQueriesContent
@@ -72,9 +74,13 @@ class Frame(
     val openInstallations: () -> Unit,
     /** The button of the account. */
     val account: @Composable () -> Unit,
+    /** Null on the first page of a tab, and next to its list. */
+    val onBack: (() -> Unit)?,
+    /** There is room for a page next to the list that the tab begins with. */
+    val hasPlaceBeside: Boolean,
 )
 
-/** [opened] is the last screen of the tab. It is another one when that is next to this one. */
+/** [opened] is the screen that the user opened from this one. Null when this is the last one. */
 @Composable
 fun ScreenContent(screen: Screen, opened: Screen?, frame: Frame) {
     WhileStarted(screen, frame.isCovered) { if (!frame.isCovered) screen.whileShown() }
@@ -104,7 +110,15 @@ fun ScreenContent(screen: Screen, opened: Screen?, frame: Frame) {
     }
 
     val (tab, screens) = frame.tab to state.screens
-    val describe = remember(address) { { e: ApiException -> e.message(address.displayName) } }
+    val describe = remember(address, screen) {
+        { e: ApiException ->
+            when (screen) {
+                is ListScreen -> e.message(address.displayName, screen.filter.state.value.text)
+                is ResultScreen -> e.message(address.displayName, screen.text)
+                else -> e.message(address.displayName)
+            }
+        }
+    }
     val place = Place(tab, screens, state.areas, address.displayName, describe, ::openPage)
     val actions = CatalogActions(
         openFolder = { id, title -> screens.openFolder(tab, id, title) },
@@ -112,9 +126,9 @@ fun ScreenContent(screen: Screen, opened: Screen?, frame: Frame) {
         setFavorite = { entry, isFavorite -> screens.setFavorite(entry.type, entry.id, isFavorite) },
     )
     when (screen) {
-        is HomeScreen -> HomeContent(screen, place, frame, opened = opened as? AlertScreen)
+        is HomeScreen -> HomeContent(screen, place, frame, opened)
 
-        is AlertsScreen -> AlertsContent(screen, place, frame, opened = opened as? AlertScreen)
+        is AlertsScreen -> AlertsContent(screen, place, frame, opened)
 
         is AlertScreen -> AlertContent(screen, place, frame)
 
@@ -133,15 +147,17 @@ fun ScreenContent(screen: Screen, opened: Screen?, frame: Frame) {
 
         is ExploreScreen -> ExploreContent(screen, place, actions)
 
+        is DevicesScreen -> DevicesContent(screen, place, frame, opened)
+
         is ListScreen -> ListContent(screen, place)
 
         is ResultScreen -> ResultContent(screen, place)
 
-        is DeviceScreen -> DeviceContent(screen, place, frame.now)
+        is DeviceScreen -> DeviceContent(screen, place, frame)
 
-        is InterfacesScreen -> InterfacesContent(screen, place)
+        is PortsScreen -> PortsContent(screen, place, frame)
 
-        is InterfaceScreen -> InterfaceContent(screen, place)
+        is InterfaceScreen -> InterfaceContent(screen, place, frame)
 
         is RecordScreen -> RecordContent(screen, place)
 
@@ -151,8 +167,8 @@ fun ScreenContent(screen: Screen, opened: Screen?, frame: Frame) {
 
         is SavedQueriesScreen -> SavedQueriesContent(screen, place)
 
-        is CameraListScreen -> CameraListContent(screen, place, chosen = (opened as? CameraScreen)?.camera?.id)
+        is CameraListScreen -> CameraListContent(screen, place, frame, opened)
 
-        is CameraScreen -> CameraContent(screen, place)
+        is CameraScreen -> CameraContent(screen, place, frame)
     }
 }

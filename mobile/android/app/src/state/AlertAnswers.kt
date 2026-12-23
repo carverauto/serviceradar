@@ -21,6 +21,7 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.R
+import com.serviceradar.mobile.appmodel.screens.AlertResult
 import com.serviceradar.mobile.appmodel.screens.AlertScreen
 import com.serviceradar.mobile.dashboards.WebPath
 import com.serviceradar.mobile.dashboards.view.Formats
@@ -31,18 +32,39 @@ import com.serviceradar.mobile.observe.Place
 import com.serviceradar.mobile.ui.AnswerBar
 import com.serviceradar.mobile.ui.LocalPageSide
 import com.serviceradar.mobile.ui.LocalPalette
+import com.serviceradar.mobile.ui.NameText
 import com.serviceradar.mobile.ui.PillButton
 import com.serviceradar.mobile.ui.drawing.AlertAnswer
 import com.serviceradar.mobile.ui.drawing.AlertStage
+import com.serviceradar.mobile.ui.isLowScreen
 import java.time.Instant
 
 /** The bar below an alert: how the last answer ended, and what the user can do now. */
 @Composable
 internal fun AlertAnswers(screen: AlertScreen, alert: Alert, place: Place, formats: Formats, now: Instant) {
-    val palette = LocalPalette.current
     val result by screen.result.collectAsState()
-    val changing by place.screens.alerts.changing.collectAsState()
     val around by screen.around.collectAsState()
+    AnswersTo(alert, screen.id, around?.device?.name, place, formats, now, result)
+}
+
+/**
+ * The answers to the [alert] with this [id]. [name] is its device. [onOpen] opens the alert from another page, which
+ * says with [caption] what is answered when that is not plain.
+ */
+@Composable
+internal fun AnswersTo(
+    alert: Alert,
+    id: String,
+    name: String?,
+    place: Place,
+    formats: Formats,
+    now: Instant,
+    result: AlertResult? = null,
+    caption: String? = null,
+    onOpen: (() -> Unit)? = null,
+) {
+    val palette = LocalPalette.current
+    val changing by place.screens.alerts.changing.collectAsState()
     var sent by rememberSaveable { mutableStateOf<AlertAnswer?>(null) }
     var isSnoozing by rememberSaveable { mutableStateOf(false) }
     val stage = when {
@@ -53,7 +75,7 @@ internal fun AlertAnswers(screen: AlertScreen, alert: Alert, place: Place, forma
 
     fun send(action: AlertAction) {
         sent = action.kind.answer
-        place.screens.alerts.change(screen.id, alert.title, action)
+        place.screens.alerts.change(id, alert.title, action)
     }
 
     fun answer(answer: AlertAnswer) = when (answer) {
@@ -75,12 +97,30 @@ internal fun AlertAnswers(screen: AlertScreen, alert: Alert, place: Place, forma
                 style = TypeScale.label,
             )
         }
+        // On a phone on its side the page needs the height more.
+        val isLow = isLowScreen()
+        caption?.takeIf { !isLow }?.let {
+            HorizontalDivider(color = palette.line)
+            NameText(
+                it,
+                Modifier.padding(horizontal = LocalPageSide.current).padding(top = 10.dp),
+                TypeScale.label,
+                palette.ink,
+                maxLines = 2,
+            )
+        }
         val page = alert.id?.let { WebPath.of("/alerts", it) }
         if (place.areas.canChangeAlerts && alert.isOpen) {
-            val busy = if (screen.id in changing) sent ?: stage.answers.first() else null
-            AnswerBar(stage, ::answer, busy = busy) { close ->
+            val busy = if (id in changing) sent ?: stage.answers.first() else null
+            AnswerBar(stage, ::answer, busy = busy, hasLine = caption == null || isLow, isLow = isLow) { close ->
+                onOpen?.let {
+                    MenuItem(stringResource(R.string.open_this_alert)) {
+                        close()
+                        it()
+                    }
+                }
                 for (kind in alert.actions(now).filter { it.answer !in stage.answers }) {
-                    MenuItem(kind.label, screen.id !in changing) {
+                    MenuItem(kind.label, id !in changing) {
                         close()
                         answer(kind.answer)
                     }
@@ -102,7 +142,7 @@ internal fun AlertAnswers(screen: AlertScreen, alert: Alert, place: Place, forma
         }
     }
     if (isSnoozing) {
-        SnoozeSheet(around?.device?.name, now, { send(AlertAction.Snooze(it)) }) { isSnoozing = false }
+        SnoozeSheet(name, now, { send(AlertAction.Snooze(it)) }) { isSnoozing = false }
     }
 }
 

@@ -1,0 +1,346 @@
+{
+  "about": "The devices are counted by site and state, and the list begins with those that are offline, the first to fail first. No request loads all devices.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by tags.site,availability\" sort:availability:desc,devices:desc limit:500": {
+          "json": {
+            "results": [
+              {"tags.site": "Oslo", "availability": "unknown", "devices": 2},
+              {"tags.site": "Krakow", "availability": "unknown", "devices": 1},
+              {"tags.site": "Porto", "availability": "unavailable", "devices": 12},
+              {"tags.site": "Vienna", "availability": "available", "devices": 34},
+              {"tags.site": "Hamburg", "availability": "available", "devices": 33},
+              {"tags.site": "Dublin", "availability": "available", "devices": 29},
+              {"tags.site": "Oslo", "availability": "available", "devices": 25},
+              {"tags.site": "Lyon", "availability": "available", "devices": 22},
+              {"tags.site": "Krakow", "availability": "available", "devices": 20},
+              {"tags.site": "Porto", "availability": "available", "devices": 19},
+              {"tags.site": "Palermo", "availability": "available", "devices": 18}
+            ],
+            "schema": {"columns": ["tags.site", "availability", "devices"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices availability:unavailable sort:last_seen:desc": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000012", "name": "ap-03", "hostname": "ap-03.example.com", "ip": "192.0.2.12", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000013", "name": "ap-04", "hostname": "ap-04.example.com", "ip": "192.0.2.13", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000014", "name": "ap-05", "hostname": "ap-05.example.com", "ip": "192.0.2.14", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000015", "name": "cam-01", "hostname": "cam-01.example.com", "ip": "192.0.2.15", "device_type": "Camera", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000016", "name": "cam-02", "hostname": "cam-02.example.com", "ip": "192.0.2.16", "device_type": "Camera", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000005", "name": "acc-sw-03", "hostname": "acc-sw-03.example.com", "ip": "192.0.2.5", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000006", "name": "acc-sw-04", "hostname": "acc-sw-04.example.com", "ip": "192.0.2.6", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000007", "name": "acc-sw-05", "hostname": "acc-sw-05.example.com", "ip": "192.0.2.7", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000010", "name": "ap-01", "hostname": "ap-01.example.com", "ip": "192.0.2.10", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000011", "name": "ap-02", "hostname": "ap-02.example.com", "ip": "192.0.2.11", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000002", "name": "core-sw-01", "hostname": "core-sw-01.example.com", "ip": "192.0.2.2", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000004", "name": "ups-02", "hostname": "ups-02.example.com", "ip": "192.0.2.4", "device_type": "UPS", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "is_active": true, "tags": {"site": "Porto"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices availability:unknown sort:last_seen:desc": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000035", "name": "badge-srv-04", "hostname": "badge-srv-04.example.com", "ip": "192.0.2.35", "device_type": "Server", "availability_state": "unknown", "availability_changed_at": "2026-06-12T00:49:00Z", "last_seen_time": "2026-06-12T00:48:00Z", "is_active": true, "tags": {"site": "Oslo"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000034", "name": "wlan-ctl-05", "hostname": "wlan-ctl-05.example.com", "ip": "192.0.2.34", "device_type": "Server", "availability_state": "unknown", "availability_changed_at": "2026-06-11T22:05:00Z", "last_seen_time": "2026-06-11T22:04:00Z", "is_active": true, "tags": {"site": "Oslo"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000215", "name": "meter-01", "hostname": "meter-01.example.com", "ip": "192.0.2.215", "device_type": "Sensor", "availability_state": "unknown", "availability_changed_at": null, "last_seen_time": "2025-11-24T08:25:00Z", "is_active": true, "tags": {"site": "Krakow"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices sort:is_available:asc,availability:asc,hostname:asc": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000005", "name": "acc-sw-03", "hostname": "acc-sw-03.example.com", "ip": "192.0.2.5", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000006", "name": "acc-sw-04", "hostname": "acc-sw-04.example.com", "ip": "192.0.2.6", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000007", "name": "acc-sw-05", "hostname": "acc-sw-05.example.com", "ip": "192.0.2.7", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000010", "name": "ap-01", "hostname": "ap-01.example.com", "ip": "192.0.2.10", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000011", "name": "ap-02", "hostname": "ap-02.example.com", "ip": "192.0.2.11", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000012", "name": "ap-03", "hostname": "ap-03.example.com", "ip": "192.0.2.12", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000013", "name": "ap-04", "hostname": "ap-04.example.com", "ip": "192.0.2.13", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000014", "name": "ap-05", "hostname": "ap-05.example.com", "ip": "192.0.2.14", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000015", "name": "cam-01", "hostname": "cam-01.example.com", "ip": "192.0.2.15", "device_type": "Camera", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000016", "name": "cam-02", "hostname": "cam-02.example.com", "ip": "192.0.2.16", "device_type": "Camera", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000002", "name": "core-sw-01", "hostname": "core-sw-01.example.com", "ip": "192.0.2.2", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000004", "name": "ups-02", "hostname": "ups-02.example.com", "ip": "192.0.2.4", "device_type": "UPS", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000035", "name": "badge-srv-04", "hostname": "badge-srv-04.example.com", "ip": "192.0.2.35", "device_type": "Server", "availability_state": "unknown", "availability_changed_at": "2026-06-12T00:49:00Z", "last_seen_time": "2026-06-12T00:48:00Z", "is_active": true, "tags": {"site": "Oslo"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000215", "name": "meter-01", "hostname": "meter-01.example.com", "ip": "192.0.2.215", "device_type": "Sensor", "availability_state": "unknown", "availability_changed_at": null, "last_seen_time": "2025-11-24T08:25:00Z", "is_active": true, "tags": {"site": "Krakow"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000034", "name": "wlan-ctl-05", "hostname": "wlan-ctl-05.example.com", "ip": "192.0.2.34", "device_type": "Server", "availability_state": "unknown", "availability_changed_at": "2026-06-11T22:05:00Z", "last_seen_time": "2026-06-11T22:04:00Z", "is_active": true, "tags": {"site": "Oslo"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000008", "name": "acc-sw-06", "hostname": "acc-sw-06.example.com", "ip": "192.0.2.8", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "last_seen_time": "2026-06-12T12:00:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000009", "name": "acc-sw-07", "hostname": "acc-sw-07.example.com", "ip": "192.0.2.9", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "last_seen_time": "2026-06-12T12:00:00Z", "is_active": true, "tags": {"site": "Porto"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": "cursor-2"}
+          }
+        },
+        "POST /api/query in:devices tags.site:(\"Vienna\") sort:is_available:asc,availability:asc,hostname:asc": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000062", "name": "acc-sw-09", "hostname": "acc-sw-09.example.com", "ip": "192.0.2.62", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-06-12T10:16:00Z", "last_seen_time": "2026-06-12T12:00:00Z", "is_active": true, "tags": {"site": "Vienna"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000066", "name": "acc-sw-26", "hostname": "acc-sw-26.example.com", "ip": "192.0.2.66", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "last_seen_time": "2026-06-12T12:00:00Z", "is_active": true, "tags": {"site": "Vienna"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000074", "name": "acc-sw-27", "hostname": "acc-sw-27.example.com", "ip": "192.0.2.74", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "last_seen_time": "2026-06-12T12:00:00Z", "is_active": true, "tags": {"site": "Vienna"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": "cursor-2"}
+          }
+        },
+        "POST /api/query in:devices availability:unavailable tags.site:(\"Porto\") sort:last_seen:desc": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000012", "name": "ap-03", "hostname": "ap-03.example.com", "ip": "192.0.2.12", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000013", "name": "ap-04", "hostname": "ap-04.example.com", "ip": "192.0.2.13", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000014", "name": "ap-05", "hostname": "ap-05.example.com", "ip": "192.0.2.14", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000015", "name": "cam-01", "hostname": "cam-01.example.com", "ip": "192.0.2.15", "device_type": "Camera", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000016", "name": "cam-02", "hostname": "cam-02.example.com", "ip": "192.0.2.16", "device_type": "Camera", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000005", "name": "acc-sw-03", "hostname": "acc-sw-03.example.com", "ip": "192.0.2.5", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000006", "name": "acc-sw-04", "hostname": "acc-sw-04.example.com", "ip": "192.0.2.6", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000007", "name": "acc-sw-05", "hostname": "acc-sw-05.example.com", "ip": "192.0.2.7", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000010", "name": "ap-01", "hostname": "ap-01.example.com", "ip": "192.0.2.10", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000011", "name": "ap-02", "hostname": "ap-02.example.com", "ip": "192.0.2.11", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000002", "name": "core-sw-01", "hostname": "core-sw-01.example.com", "ip": "192.0.2.2", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "is_active": true, "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000004", "name": "ups-02", "hostname": "ups-02.example.com", "ip": "192.0.2.4", "device_type": "UPS", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "is_active": true, "tags": {"site": "Porto"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "open_tab", "tab": "devices"},
+    {
+      "expect": {
+        "sites": [
+          {"name": "Porto", "text": "12 of 31 offline"},
+          {"name": "Oslo", "text": "2 of 27 unknown"},
+          {"name": "Krakow", "text": "1 of 21 unknown"},
+          {"name": "Vienna", "text": "34"},
+          {"name": "Hamburg", "text": "33"},
+          {"name": "Dublin", "text": "29"},
+          {"name": "Lyon", "text": "22"},
+          {"name": "Palermo", "text": "18"}
+        ],
+        "more_sites": null,
+        "segments": ["Offline 12", "Unknown 3", "All 215"],
+        "segment": "Offline 12",
+        "groups": [
+          {
+            "title": "Offline at Porto",
+            "rows": [
+              {"name": "core-sw-01", "detail": "Switch", "value": "17 min", "below": "since 11:43"},
+              {"name": "ups-02", "detail": "UPS", "value": "17 min", "below": "since 11:43"},
+              {"name": "acc-sw-03", "detail": "Switch", "value": "16 min", "below": "since 11:44"},
+              {"name": "acc-sw-04", "detail": "Switch", "value": "16 min", "below": "since 11:44"},
+              {"name": "acc-sw-05", "detail": "Switch", "value": "16 min", "below": "since 11:44"},
+              {"name": "ap-01", "detail": "Access Point", "value": "16 min", "below": "since 11:44"},
+              {"name": "ap-02", "detail": "Access Point", "value": "16 min", "below": "since 11:44"},
+              {"name": "ap-03", "detail": "Access Point", "value": "15 min", "below": "since 11:45"},
+              {"name": "ap-04", "detail": "Access Point", "value": "15 min", "below": "since 11:45"},
+              {"name": "ap-05", "detail": "Access Point", "value": "15 min", "below": "since 11:45"},
+              {"name": "cam-01", "detail": "Camera", "value": "15 min", "below": "since 11:45"},
+              {"name": "cam-02", "detail": "Camera", "value": "15 min", "below": "since 11:45"}
+            ]
+          }
+        ],
+        "more": false,
+        "sent": [
+          {"request": "POST /api/query", "text": "in:devices stats:\"count() as devices by tags.site,availability\" sort:availability:desc,devices:desc limit:500"},
+          {"request": "POST /api/query", "text": "in:devices availability:unavailable sort:last_seen:desc"}
+        ]
+      }
+    },
+    {"do": "open_segment", "segment": "Unknown"},
+    {
+      "expect": {
+        "segment": "Unknown 3",
+        "groups": [
+          {
+            "title": "Unknown",
+            "rows": [
+              {"name": "badge-srv-04", "detail": "Server at Oslo", "value": "Unknown", "below": "for 11 h 11 min"},
+              {"name": "wlan-ctl-05", "detail": "Server at Oslo", "value": "Unknown", "below": "for 13 h 55 min"},
+              {"name": "meter-01", "detail": "Sensor at Krakow", "value": "Unknown", "below": null}
+            ]
+          }
+        ],
+        "sent": [
+          {"request": "POST /api/query", "text": "in:devices availability:unknown sort:last_seen:desc"}
+        ]
+      }
+    },
+    {"do": "open_segment", "segment": "All"},
+    {
+      "expect": {
+        "segment": "All 215",
+        "groups": [
+          {
+            "title": "Offline",
+            "rows": [
+              {"name": "acc-sw-03", "detail": "Switch at Porto", "value": "16 min", "below": "since 11:44"},
+              {"name": "acc-sw-04", "detail": "Switch at Porto", "value": "16 min", "below": "since 11:44"},
+              {"name": "acc-sw-05", "detail": "Switch at Porto", "value": "16 min", "below": "since 11:44"},
+              {"name": "ap-01", "detail": "Access Point at Porto", "value": "16 min", "below": "since 11:44"},
+              {"name": "ap-02", "detail": "Access Point at Porto", "value": "16 min", "below": "since 11:44"},
+              {"name": "ap-03", "detail": "Access Point at Porto", "value": "15 min", "below": "since 11:45"},
+              {"name": "ap-04", "detail": "Access Point at Porto", "value": "15 min", "below": "since 11:45"},
+              {"name": "ap-05", "detail": "Access Point at Porto", "value": "15 min", "below": "since 11:45"},
+              {"name": "cam-01", "detail": "Camera at Porto", "value": "15 min", "below": "since 11:45"},
+              {"name": "cam-02", "detail": "Camera at Porto", "value": "15 min", "below": "since 11:45"},
+              {"name": "core-sw-01", "detail": "Switch at Porto", "value": "17 min", "below": "since 11:43"},
+              {"name": "ups-02", "detail": "UPS at Porto", "value": "17 min", "below": "since 11:43"}
+            ]
+          },
+          {
+            "title": "Unknown",
+            "rows": [
+              {"name": "badge-srv-04", "detail": "Server at Oslo", "value": "Unknown", "below": "for 11 h 11 min"},
+              {"name": "meter-01", "detail": "Sensor at Krakow", "value": "Unknown", "below": null},
+              {"name": "wlan-ctl-05", "detail": "Server at Oslo", "value": "Unknown", "below": "for 13 h 55 min"}
+            ]
+          },
+          {
+            "title": "Online",
+            "rows": [
+              {"name": "acc-sw-06", "detail": "Switch at Porto", "value": "Online", "below": "for 44 days"},
+              {"name": "acc-sw-07", "detail": "Switch at Porto", "value": "Online", "below": "for 44 days"}
+            ]
+          }
+        ],
+        "more": true,
+        "sent": [
+          {"request": "POST /api/query", "text": "in:devices sort:is_available:asc,availability:asc,hostname:asc"}
+        ]
+      }
+    },
+    {"do": "choose_site", "site": "Vienna"},
+    {
+      "expect": {
+        "segments": [],
+        "segment": null,
+        "groups": [
+          {
+            "title": "Online at Vienna",
+            "rows": [
+              {"name": "acc-sw-09", "detail": "Switch", "value": "Online", "below": "for 1 h 44 min"},
+              {"name": "acc-sw-26", "detail": "Switch", "value": "Online", "below": "for 44 days"},
+              {"name": "acc-sw-27", "detail": "Switch", "value": "Online", "below": "for 44 days"}
+            ]
+          }
+        ],
+        "more": true,
+        "sent": [
+          {"request": "POST /api/query", "text": "in:devices tags.site:(\"Vienna\") sort:is_available:asc,availability:asc,hostname:asc"}
+        ]
+      }
+    },
+    {"do": "choose_site", "site": "Porto"},
+    {
+      "expect": {
+        "segments": ["Offline 12", "All 31"],
+        "segment": "Offline 12",
+        "groups": [
+          {
+            "title": "Offline at Porto",
+            "rows": [
+              {"name": "core-sw-01", "detail": "Switch", "value": "17 min", "below": "since 11:43"},
+              {"name": "ups-02", "detail": "UPS", "value": "17 min", "below": "since 11:43"},
+              {"name": "acc-sw-03", "detail": "Switch", "value": "16 min", "below": "since 11:44"},
+              {"name": "acc-sw-04", "detail": "Switch", "value": "16 min", "below": "since 11:44"},
+              {"name": "acc-sw-05", "detail": "Switch", "value": "16 min", "below": "since 11:44"},
+              {"name": "ap-01", "detail": "Access Point", "value": "16 min", "below": "since 11:44"},
+              {"name": "ap-02", "detail": "Access Point", "value": "16 min", "below": "since 11:44"},
+              {"name": "ap-03", "detail": "Access Point", "value": "15 min", "below": "since 11:45"},
+              {"name": "ap-04", "detail": "Access Point", "value": "15 min", "below": "since 11:45"},
+              {"name": "ap-05", "detail": "Access Point", "value": "15 min", "below": "since 11:45"},
+              {"name": "cam-01", "detail": "Camera", "value": "15 min", "below": "since 11:45"},
+              {"name": "cam-02", "detail": "Camera", "value": "15 min", "below": "since 11:45"}
+            ]
+          }
+        ],
+        "sent": [
+          {"request": "POST /api/query", "text": "in:devices availability:unavailable tags.site:(\"Porto\") sort:last_seen:desc"}
+        ]
+      }
+    },
+    {"do": "choose_site", "site": null},
+    {
+      "expect": {
+        "segments": ["Offline 12", "Unknown 3", "All 215"],
+        "segment": "Offline 12",
+        "sent": [
+          {"request": "POST /api/query", "text": "in:devices availability:unavailable sort:last_seen:desc"}
+        ]
+      }
+    }
+  ]
+}

@@ -26,6 +26,38 @@ import Testing
         #expect(recorded.block(at: Self.start + 30) == nil)
     }
 
+    /// The scenarios have a gap for each reason.
+    @Test func aGapHasAReasonOnlyWhenTheServerHasOneForAllOfIt() {
+        func reasons(_ found: (Double, Double?, String?)...) -> [String?] {
+            let reasons = found.map { from, to, code in
+                RecordedTime.Reason(start: Self.start + from, end: to.map { Self.start + $0 }, code: code)
+            }
+            return RecordedTime([Self.block(0, 10), Self.block(20, 30)], reasons: reasons)
+                .gaps(of: Self.start..<Self.start + 100, now: Self.start + 100).map(\.reason)
+        }
+        #expect(reasons((10, 15, "run_stopped"), (15, 20, "run_stopped")) == ["The recording stopped"])
+        #expect(reasons((10, 15, "run_stopped"), (15, 20, "nvr_refused")) == [nil])
+        #expect(reasons((10, 15, "run_stopped"), (15, 20, nil)) == [nil])
+        #expect(reasons((30, 40, "run_stopped")) == [nil, "The recording stopped"])
+        #expect(reasons((10, 20, nil), (30, nil, "nvr_refused")) == [nil, "The recorder gave no video"])
+        // Of a part of the time nothing is known.
+        #expect(reasons((12, 20, "run_stopped")) == [nil] && reasons((10, 14, "run_stopped")) == [nil])
+        #expect(reasons((10, 13, "run_stopped"), (17, 20, "run_stopped")) == [nil])
+        #expect(reasons((10.9, 19.1, "run_stopped")) == ["The recording stopped"])
+    }
+
+    /// What goes on now is no gap of an earlier day.
+    @Test func aGapThatGoesOnBeginsWithItsReport() {
+        let recorded = RecordedTime(
+            [Self.block(0, 10)], reasons: [.init(start: Self.start + 50, end: nil, code: "run_stopped")])
+        func gaps(_ now: Double) -> [[Double]] {
+            recorded.gaps(of: Self.start..<Self.start + 100, now: Self.start + now).map {
+                [$0.start.timeIntervalSince(Self.start), $0.end.timeIntervalSince(Self.start), $0.isOpen ? 1 : 0]
+            }
+        }
+        #expect(gaps(70) == [[50, 70, 1]] && gaps(500) == [[50, 100, 0]] && gaps(40) == [])
+    }
+
     @Test func leavesOutWhatCannotBePlayedOrRead() throws {
         let document = """
             {"data":{"blocks":[
@@ -76,5 +108,20 @@ import Testing
         #expect(day.time.upperBound.timeIntervalSince(day.time.lowerBound) == hours * 3600)
         #expect(day.next.previous == day && day.previous.next == day)
         #expect(day.next.time.lowerBound == day.time.upperBound)
+    }
+
+    /// The clocks go back at 2 o'clock on the first of these days, and forward on the second.
+    @Test(arguments: [
+        ("2026-06-11T18:00:00Z", 14, 30, "2026-06-11T19:30:00Z"),
+        ("2026-06-11T18:00:00Z", 0, 0, "2026-06-11T05:00:00Z"),
+        ("2026-11-01T06:10:00Z", 1, 30, "2026-11-01T06:30:00Z"),
+        ("2026-11-01T07:20:00Z", 1, 30, "2026-11-01T07:30:00Z"),
+        ("2026-11-01T18:00:00Z", 23, 59, "2026-11-02T05:59:00Z"),
+        ("2026-03-08T18:00:00Z", 2, 30, "2026-03-08T08:00:00Z"),
+    ])
+    func aChosenTimeIsOnTheOpenDay(position: String, hour: Int, minute: Int, wanted: String) throws {
+        let position = try #require(Date(serverText: position))
+        let day = RecordingDay(containing: position, zone: try #require(TimeZone(identifier: "America/Chicago")))
+        #expect(day.time(hour: hour, minute: minute, near: position) == Date(serverText: wanted))
     }
 }

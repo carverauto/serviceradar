@@ -17,6 +17,9 @@ public final class AlertsScreen: ScreenModel {
         resolved = ListScreen(.alerts, text: query.text, source: source)
     }
 
+    /// The server answered that there is no open alert.
+    public var isEmpty: Bool { board.state.open?.alerts.isEmpty == true }
+
     /// Nil before the first answer.
     public func overview(_ context: RowContext) -> AlertsOverview? { AlertsOverview(board.state, context) }
 }

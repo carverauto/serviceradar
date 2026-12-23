@@ -34,7 +34,7 @@ public enum HomeButton: Hashable, Sendable {
 }
 
 /// An alert that can be opened or changed.
-public struct AlertLink: Hashable, Sendable {
+public struct AlertLink: Hashable, Identifiable, Sendable {
     public let id: String
     public let title: String
 
@@ -75,12 +75,12 @@ public struct HomeField: Equatable, Sendable {
 
     /// `name` is where the first devices are added. `cameras` is for a user who sees nothing else.
     public init(
-        _ state: InstallationState, name: String, cameras: (rows: [ExploreRow], hasMore: Bool)? = nil,
+        _ state: InstallationState, name: String, cameras: String? = nil,
         _ context: RowContext
     ) {
         let lost = state.failure.map { $0 == .offline ? "No connection" : "No answer" }
         if !state.access.hasDevices, !state.access.hasAlerts {
-            self.init(.cameras, cameras.flatMap { camerasTitle($0.rows, hasMore: $0.hasMore) })
+            self.init(.cameras, cameras)
         } else if let home = state.home {
             let words = StateSentence(state, home, context)
             if state.isHomeOld(at: context.now) {

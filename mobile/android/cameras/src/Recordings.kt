@@ -51,6 +51,13 @@ class Recordings(
         val start: Instant = date.atStartOfDay(zone).toInstant()
         val end: Instant = date.plusDays(1).atStartOfDay(zone).toInstant()
 
+        /** A time on the clock. When the clocks go back an hour is there twice, and the one nearer to [near] counts. */
+        fun at(hour: Int, minute: Int, near: Instant): Instant {
+            val time = date.atTime(hour, minute)
+            return listOf(time.atZone(zone).withEarlierOffsetAtOverlap(), time.atZone(zone).withLaterOffsetAtOverlap())
+                .map { it.toInstant() }.minBy { Duration.between(it, near).abs() }
+        }
+
         companion object {
             fun of(time: Instant, zone: ZoneId) = Day(time.atZone(zone).toLocalDate(), zone)
         }
@@ -83,7 +90,11 @@ class Recordings(
     val thumbnail: StateFlow<Thumbnail?>
         get() = thumbnails.state
 
-    private val thumbnails = Thumbnails(camera, api, scope)
+    /** The small pictures for the places that [seeBlocks] names, by their blocks. */
+    val pictures: StateFlow<Map<String, Thumbnail.Picture>>
+        get() = thumbnails.pictures
+
+    private val thumbnails = Thumbnails(camera, api, scope, clock)
     private var loaded: Loaded? = null
     private var request: Job? = null
     private var next: Loaded? = null
@@ -100,6 +111,7 @@ class Recordings(
         if (day == chosen.value) return
         leave()
         current.value = null
+        thumbnails.see(emptyList())
         chosen.value = day
         recorded.restart()
     }
@@ -120,6 +132,13 @@ class Recordings(
         val at = current.value?.at ?: if (isForward) Instant.MIN else return
         val part = if (isForward) timeline?.next(at) else timeline?.previous(at)
         part?.let { jumpTo(it.from) }
+    }
+
+    /** Goes on [by] a little time, or back, and stays on the day. Does nothing without a time. */
+    fun skip(by: Duration) {
+        val at = current.value?.at ?: return
+        val day = chosen.value
+        jumpTo((at + by).coerceIn(day.start, day.end.minusMillis(1)))
     }
 
     /** From a gap it goes on with the next part. Without a time yet it starts with the first one. */
@@ -156,6 +175,7 @@ class Recordings(
 
     /** Called every second while the user sees the player. */
     fun update() {
+        thumbnails.load()
         // The camera still records this day.
         if (clock.instant() in chosen.value.start..chosen.value.end) recorded.refreshIfDue()
         val now = current.value ?: return
@@ -174,10 +194,14 @@ class Recordings(
         screen.value?.close()
         screen.value = null
         current.value = current.value?.copy(isLoading = false)
+        thumbnails.pause()
     }
 
     /** The finger is at [time] on the timeline, or has left it. */
     fun scrub(time: Instant?) = thumbnails.show(time?.let { timeline?.blockAt(it) })
+
+    /** The user sees the places of the pictures of these [blocks], and no others. */
+    fun seeBlocks(blocks: List<String>) = thumbnails.see(blocks)
 
     private fun load(time: Instant) {
         val profile = loaded?.profile

@@ -27,6 +27,9 @@ class SrqlResult private constructor(
     /** The page after the user changed something that is on it. */
     fun mapRows(change: (SrqlRow) -> SrqlRow) = SrqlResult(columns, rows.map(change), next, notice)
 
+    /** The page with its rows in another order. */
+    fun ordered(order: (List<SrqlRow>) -> List<SrqlRow>) = SrqlResult(columns, order(rows), next, notice)
+
     /** The page as the last one, for a query that says itself how many rows it wants. */
     fun asLastPage() = SrqlResult(columns, rows, next = null, notice)
 

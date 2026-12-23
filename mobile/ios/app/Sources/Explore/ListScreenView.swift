@@ -42,7 +42,8 @@ private struct ListTitle: ViewModifier {
     }
 }
 
-private struct ListRows: View {
+/// The rows of a list below its search field and its filters.
+struct ListRows: View {
     let screen: ListScreen
     let place: Place
     let isFirst: Bool
@@ -64,7 +65,7 @@ private struct ListRows: View {
                 if isFirst { PageTitle(screen.list.title) }
                 if screen.query != nil { ListSearch(screen: screen) }
                 SearchNote(screen: screen)
-                if let query = screen.query { Filters(screen: screen, query: query) } else { customQuery }
+                if let query = screen.query { ListFilters(screen: screen, query: query) } else { customQuery }
             }
             .pageRows()
             .listRowSeparator(.hidden)
@@ -103,13 +104,16 @@ private struct ListRows: View {
 }
 
 /// Apart from the rows, so that typing does not build them again.
-private struct ListSearch: View {
+struct ListSearch: View {
     @Bindable var screen: ListScreen
+    var startsTyping = false
 
-    var body: some View { SearchField(prompt: screen.list.searchPrompt, text: $screen.searchText) }
+    var body: some View {
+        SearchField(prompt: screen.list.searchPrompt, text: $screen.searchText, startsTyping: startsTyping)
+    }
 }
 
-private struct SearchNote: View {
+struct SearchNote: View {
     let screen: ListScreen
 
     var body: some View {
@@ -146,7 +150,7 @@ struct QueryLine: View {
     }
 }
 
-private struct Filters: View {
+struct ListFilters: View {
     let screen: ListScreen
     let query: ExploreQuery
 

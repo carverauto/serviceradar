@@ -15,6 +15,8 @@ class LimitDrawing private constructor(
     val limitPlace: Float?,
     /** When the value went beyond the limit, if it has been there since. */
     val beyondSince: Instant?,
+    /** Then nobody knows how long it was there before. */
+    private val isBeyondFromStart: Boolean,
     private val last: Double,
     private val limit: Limit?,
 ) {
@@ -23,36 +25,46 @@ class LimitDrawing private constructor(
     /** "Limit 85%" */
     fun limitText(value: (Double) -> String): String? = limit?.let { "Limit ${value(it.value)}" }
 
+    /** "07:15 or longer" when it was beyond the limit at the first measurement already. */
+    private fun sinceText(time: (Instant) -> String): String? =
+        beyondSince?.let { time(it) + if (isBeyondFromStart) " or longer" else "" }
+
     /** [end] is the time of the last value, for something that is over. */
     fun sentence(value: (Double) -> String, time: (Instant) -> String, end: String = "now"): String {
         val now = "${if (end == "now") "Now" else "At $end"} ${value(last)}"
         if (limit == null) return "$now."
         val side = if (limit.side == Limit.Side.ABOVE) "above" else "below"
         return if (beyondSince != null) {
-            "$now, $side the limit of ${value(limit.value)} since ${time(beyondSince)}."
+            "$now, $side the limit of ${value(limit.value)} since ${sinceText(time)}."
         } else {
             "$now, not $side the limit of ${value(limit.value)}."
         }
     }
 
     companion object {
-        /** Null without a value. */
-        fun of(samples: List<Sample>, limit: Limit?, now: Instant): LimitDrawing? {
+        /** Null without a value. It begins at [start], or with the first value. A drawing with a ground [hasZero]. */
+        fun of(
+            samples: List<Sample>,
+            limit: Limit?,
+            now: Instant,
+            start: Instant? = null,
+            hasZero: Boolean = false,
+        ): LimitDrawing? {
             val known = samples.filter { it.known != null && it.at <= now }.sortedBy { it.at }
             val values = known.mapNotNull { it.known }
             if (values.isEmpty()) return null
-            val all = values + listOfNotNull(limit?.value)
-            val window = TimeWindow(known.first().at, now)
+            val all = values + listOfNotNull(limit?.value, 0.0.takeIf { hasZero })
+            val window = TimeWindow(start ?: known.first().at, now)
             val lines = roundValues(all.min(), all.max())
             val range = lines.first()..lines.last()
+            val beyond = limit?.let { known.takeLastWhile { sample -> it.isBeyond(sample.known ?: it.value) } }
             return LimitDrawing(
                 window,
                 lines.map { GridLine(it, range.placeOf(it)) },
                 MeasuredLine.of(samples.sortedBy { it.at }, window, range, limit),
                 limit?.let { range.placeOf(it.value) },
-                limit?.let {
-                    known.takeLastWhile { sample -> it.isBeyond(sample.known ?: it.value) }
-                }?.firstOrNull()?.at,
+                beyond?.firstOrNull()?.at,
+                isBeyondFromStart = beyond?.size == known.size,
                 values.last(),
                 limit,
             )

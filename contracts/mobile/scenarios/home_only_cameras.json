@@ -1,5 +1,5 @@
 {
-  "about": "Who may see neither devices nor alerts has the cameras on Home, and the app asks for nothing else. The sentence counts the cameras of the list.",
+  "about": "Who may see neither devices nor alerts has the cameras on Home, and the app asks for nothing else. Without the numbers of the server the sentence counts the cameras of the list. Those that are not online stand first.",
   "after": "observe_menu.json",
   "steps": [
     {
@@ -20,6 +20,7 @@
             "user": {"display_name": "Example Operator", "email": "operator@example.com", "id": "00000000-0000-4000-8000-000000000001", "role": "operator", "timezone": "America/Chicago"}
           }
         },
+        "POST /api/query in:camera_sources stats:\"count() as cameras by availability_status\" limit:20": {"status": 503, "json": {"error": "unavailable"}},
         "POST /api/query in:camera_sources sort:display_name:asc": {"file": "query_cameras.json"}
       }
     },
@@ -30,9 +31,10 @@
         "tabs": ["Home", "Cameras"],
         "badge": null,
         "field": {"state": "cameras", "title": "1 of 2 cameras is not online", "detail": null, "buttons": []},
-        "rows": ["SITE01 entrance", "Example Corp"],
+        "rows": ["Example Corp", "SITE01 entrance"],
         "sent": [
           {"request": "GET /api/mobile/v1/bootstrap"},
+          {"request": "POST /api/query", "text": "in:camera_sources stats:\"count() as cameras by availability_status\" limit:20"},
           {"request": "POST /api/query", "text": "in:camera_sources sort:display_name:asc"}
         ]
       }

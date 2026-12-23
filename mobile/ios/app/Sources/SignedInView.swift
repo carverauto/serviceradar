@@ -35,7 +35,7 @@ struct SignedInView: View {
             }
         }
         .environment(\.isTablet, isTablet)
-        .redBar(screens, on: selection)
+        .redBar(screens, on: selection, isBelowTabs: !hasListBesideDetail(selection))
         .whileVisible { await screens.board.keepFresh(.badge) }
         .onChange(of: tabs) {
             // The user may have lost the permission for the open tab.
@@ -45,40 +45,69 @@ struct SignedInView: View {
         .answers(screens, installation: installation.name)
     }
 
-    private func stack(of tab: AppTab) -> some View {
-        let camera = cameraNextToList(in: tab)
-        let path = Binding(
-            get: { camera == nil ? screens.path(of: tab) : [] },
-            set: { if camera == nil { screens.setPath($0, of: tab) } })
-        return NavigationStack(path: path) {
-            root(of: tab, camera)
-                .navigationDestination(for: Screen.self) { screen in
-                    ScreenView(
-                        screen: screen, tab: tab, screens: screens, installation: installation,
-                        openInstallations: openInstallations, select: { selection = $0 })
-                }
+    @ViewBuilder private func stack(of tab: AppTab) -> some View {
+        if hasListBesideDetail(tab) {
+            HStack(spacing: 0) {
+                NavigationStack { root(of: tab, isBesideDetail: true) }
+                    .stateStrips(screens, on: tab)
+                    .environment(\.isBesideDetail, true)
+                    .environment(\.pageSide, Spacing.side)
+                    .frame(width: Self.listWidth)
+                Palette.line.frame(width: 1).ignoresSafeArea().accessibilityHidden(true)
+                detail(in: tab).pageSides()
+            }
+            .background(Palette.canvas)
+        } else {
+            let path = Binding(get: { screens.path(of: tab) }, set: { screens.setPath($0, of: tab) })
+            NavigationStack(path: path) {
+                root(of: tab).navigationDestination(for: Screen.self) { page($0, tab) }
+            }
+            .stateStrips(screens, on: tab)
         }
-        .stateStrips(screens, on: tab)
     }
 
-    /// The camera that the user opened from the list, where there is room for both.
-    private func cameraNextToList(in tab: AppTab) -> CameraScreen? {
-        guard isTablet, !textSize.isAccessibilitySize,
-            case .cameras? = screens.first(of: tab), case .camera(let camera)? = screens.path(of: tab).first
-        else { return nil }
-        return camera
+    /// The width of a list beside what is open.
+    private static let listWidth: CGFloat = 400
+
+    /// On a tablet these lists have what a row opens beside them.
+    private func hasListBesideDetail(_ tab: AppTab) -> Bool {
+        guard isTablet, !textSize.isAccessibilitySize, case .available = access(to: tab) else { return false }
+        // Nothing would stand beside an empty list.
+        let isOpen = !screens.path(of: tab).isEmpty
+        return switch screens.first(of: tab) {
+        case .devices(let screen): isOpen || !screen.isEmpty
+        case .cameras(let screen): tab != .home && (isOpen || !screen.isEmpty)
+        case .alerts(let screen): isOpen || !screen.isEmpty
+        default: false
+        }
     }
 
-    @ViewBuilder private func root(of tab: AppTab, _ camera: CameraScreen?) -> some View {
+    /// What is open beside the list, and what the user opened from there.
+    @ViewBuilder private func detail(in tab: AppTab) -> some View {
+        if let first = screens.path(of: tab).first {
+            let rest = Binding(
+                get: { Array(screens.path(of: tab).dropFirst()) }, set: { screens.setPath([first] + $0, of: tab) })
+            NavigationStack(path: rest) {
+                page(first, tab).navigationDestination(for: Screen.self) { page($0, tab) }
+            }
+            .id(first)
+        } else {
+            Palette.canvas.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func page(_ screen: Screen, _ tab: AppTab, isBesideDetail: Bool = false) -> ScreenView {
+        ScreenView(
+            screen: screen, tab: tab, screens: screens, installation: installation,
+            openInstallations: openInstallations, select: { selection = $0 }, isBesideDetail: isBesideDetail)
+    }
+
+    @ViewBuilder private func root(of tab: AppTab, isBesideDetail: Bool = false) -> some View {
         if case .unavailable(let reason) = access(to: tab) {
             MessageView(title: tab.title, message: reason) {}
         } else if let first = screens.first(of: tab) {
-            let view = ScreenView(
-                screen: first, tab: tab, screens: screens, installation: installation,
-                openInstallations: openInstallations, select: { selection = $0 }, openedCamera: camera
-            )
             // The first screen of Home can change while the app runs.
-            .id(first)
+            let view = page(first, tab, isBesideDetail: isBesideDetail).id(first)
             if tab == .home {
                 view.toolbar { homeBar }
                     // The title is only for the button that comes back here.

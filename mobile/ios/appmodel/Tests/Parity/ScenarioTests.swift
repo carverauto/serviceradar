@@ -15,11 +15,26 @@ import Testing
                 let sent = try phone.value(of: "sent")
                 for (key, value) in expected {
                     let actual = key == "sent" ? sent : try phone.value(of: key)
-                    let isExpected = key == "sent" ? hasSameItems(actual, value) : actual == value
+                    let isExpected =
+                        switch key {
+                        case "sent": hasSameItems(actual, value)
+                        case "stills": hasStills(actual, value)
+                        default: actual == value
+                        }
                     #expect(isExpected, "\(name), step \(number): \(key) is \(actual), not \(value)")
                 }
             }
             #expect(phone.server.problems == [], "\(name), step \(number)")
+        }
+    }
+
+    /// The older scenarios do not name the age of a still.
+    private func hasStills(_ actual: JSONValue, _ expected: JSONValue) -> Bool {
+        guard case .object(let stills) = actual, case .object(let wanted) = expected, stills.count == wanted.count
+        else { return false }
+        return wanted.allSatisfy { title, value in
+            guard case .object(let still)? = stills[title], case .object(let fields) = value else { return false }
+            return still.filter { $0.key != "age" || fields["age"] != nil } == fields
         }
     }
 

@@ -21,12 +21,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.R
-import com.serviceradar.mobile.appmodel.screens.InterfacesScreen
 import com.serviceradar.mobile.appmodel.screens.ResultScreen
 import com.serviceradar.mobile.dashboards.SrqlRow
 import com.serviceradar.mobile.design.Spacing
 import com.serviceradar.mobile.explore.ExploreRow
-import com.serviceradar.mobile.explore.InterfaceView
 import com.serviceradar.mobile.explore.ResultView
 import com.serviceradar.mobile.explore.RowList
 import com.serviceradar.mobile.explore.RowPages
@@ -41,18 +39,6 @@ import com.serviceradar.mobile.ui.Notice
 import com.serviceradar.mobile.ui.TabText
 import com.serviceradar.mobile.ui.rememberFormats
 import java.time.Instant
-
-/** The interfaces of a device, page by page. */
-@Composable
-fun InterfacesContent(screen: InterfacesScreen, place: Place, modifier: Modifier = Modifier) = RowsContent(
-    screen.rows,
-    read = { row, _ -> InterfaceView.row(row) },
-    empty = stringResource(R.string.no_interfaces),
-    place,
-    modifier,
-    refreshes = true,
-    onOpen = { place.screens.openInterface(place.tab, screen.uid, it.source) },
-)
 
 /** The answer to a query that no list can show. */
 @Composable

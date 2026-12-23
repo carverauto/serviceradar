@@ -14,6 +14,7 @@ CONTRACTS = Path(os.environ["CONTRACTS_BUILD_FILE"]).parent
 ENTRANCE = "00000000-0000-4000-8000-600000000001"
 OFFLINE = "00000000-0000-4000-8000-600000000002"
 UNKNOWN = "00000000-0000-4000-8000-600000000003"
+STOPPED = "00000000-0000-4000-8000-600000000022"
 TILE = {"width": 640, "height": 360}
 ANSWER = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=ice-ufrag:a\r\na=ice-pwd:b\r\na=fingerprint:sha-256 AB\r\n"
 CANDIDATE = {"candidate": "candidate:1 1 udp 1 192.0.2.30 50000 typ host", "sdpMid": "0", "sdpMLineIndex": 0}
@@ -145,6 +146,9 @@ class CamerasTest(unittest.TestCase):
                 self.assertEqual((reason, retry), (rejection.body["reason"], rejection.headers["Retry-After"]))
         # It was asked for, so the next one has it.
         self.cameras.still(UNKNOWN)
+        # The server keeps the last picture of a camera that stopped.
+        _, headers = self.cameras.still(STOPPED)
+        self.assertEqual(self.now - timedelta(minutes=190), datetime.fromisoformat(headers["X-Camera-Captured-At"]))
 
 
 if __name__ == "__main__":

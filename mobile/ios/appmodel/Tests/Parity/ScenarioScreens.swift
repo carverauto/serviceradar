@@ -71,7 +71,11 @@ import ServiceRadarExplore
         case "pull":
             let rows = try list().rows
             // Not awaited: a locked app gets the answer only after a later step.
-            Task { await rows.refresh() }
+            switch shown {
+            case .devices(let screen)?: Task { await screen.refresh() }
+            case .cameras(let screen)?: Task { await screen.refresh() }
+            default: Task { await rows.refresh() }
+            }
         case "open_row":
             guard case .integer(let index)? = parameters["index"] else { throw ScenarioError("no index") }
             let list = try list()
@@ -95,7 +99,10 @@ import ServiceRadarExplore
             let name = try text(parameters["name"])
             screens.openQuery(try found(screens.savedQueries.queries?.named(name), name).text, in: tab)
         default:
-            guard try performOnState(action, parameters) || performOnCameras(action, parameters) else {
+            guard
+                try performOnDevices(action, parameters) || performOnState(action, parameters)
+                    || performOnCameras(action, parameters)
+            else {
                 throw ScenarioError("unknown action \(action)")
             }
         }
@@ -112,8 +119,8 @@ import ServiceRadarExplore
     }
 
     private func change(_ word: String, _ duration: JSONValue?) throws {
-        let screen = try alert()
-        if word == "resolve" { return screens.resolve(screen.id, title: screen.title) }
+        let alert = try answeredAlert()
+        if word == "resolve" { return screens.resolve(alert.id, title: alert.title) }
         let action: AlertAction =
             switch word {
             case "acknowledge": .acknowledge
@@ -122,7 +129,7 @@ import ServiceRadarExplore
             case "unsnooze": .unsnooze
             default: throw ScenarioError("unknown alert action \(word)")
             }
-        screens.changeAlert(screen.id, title: screen.title, action)
+        screens.changeAlert(alert.id, title: alert.title, action)
     }
 
     /// Does what the app does while the user sees a screen.
@@ -137,9 +144,9 @@ import ServiceRadarExplore
             Task {
                 switch shown {
                 case .list(let screen): await screen.keepFresh()
-                case .device(let screen):
-                    for part in sections(of: screen).map(\.part) { part.show() }
-                    await screen.keepFresh()
+                case .devices(let screen): await screen.keepFresh()
+                case .device(let screen): await screen.keepFresh(screens.access)
+                case .ports(let screen): await screen.keepFresh(screens.access)
                 case .state(let board): await board.keepFresh(.home)
                 case .alerts(let screen): await screen.board.keepFresh(.alerts)
                 case .alert(let screen):
@@ -160,32 +167,18 @@ import ServiceRadarExplore
         )
     }
 
-    /// The sections that ask the server, by what stands above them.
-    private func sections(of screen: DeviceScreen) -> [(title: String, part: Part<[SRQLRow]>)] {
-        DeviceSection.visible(for: screens.access).flatMap { section -> [(String, Part<[SRQLRow]>)] in
-            switch section {
-            case .availability: [(section.title, screen.availability)]
-            case .alerts: [(section.title, screen.alerts)]
-            case .usage: UsageChart.allCases.map { ($0.title, screen.usage($0)) }
-            case .interfaces: [(section.title, screen.interfaces)]
-            case .cameras: [(section.title, screen.cameras)]
-            case .links: []
-            }
-        }
-    }
-
     var isAtRest: Bool {
         guard screens.changingAlerts.isEmpty, !screens.board.isAsking || isHolding() else { return false }
         return switch shown {
         case .list(let screen): screen.rows.results.phase.isAtRest
         case .result(let screen): screen.rows.results.phase.isAtRest
-        case .device(let screen):
-            screen.identity.state != .loading && !sections(of: screen).contains { $0.part.state == .loading }
+        case .devices(let screen): screen.list.rows.results.phase.isAtRest && !screen.isAsking
+        case .device(let screen): !screen.isLoading
         case .alert(let screen):
             isHolding()
                 || screen.alert.state != .loading && !screen.isLoadingFacts
                     && (visible?.isWhole != true || screen.facts != nil)
-        case .cameras(let screen): screen.rows.results.phase.isAtRest
+        case .cameras(let screen): screen.rows.results.phase.isAtRest && !screen.isAsking
         case .camera(let screen):
             screen.part != .recordings
                 || screen.recordings?.isLoading != true
@@ -196,24 +189,17 @@ import ServiceRadarExplore
 
     /// Nil for a key that is about something else.
     func value(of key: String) throws -> JSONValue? {
-        if let value = try cameraValue(of: key) { return value }
+        if let value = try cameraValue(of: key) ?? deviceValue(of: key) { return value }
         if let value = try stateValue(of: key) { return value }
         switch key {
         case "menu": return .array(ObserveItem.menu(for: screens.access).map { .string(describe($0)) })
         case "query": return .string(try list().text)
         case "custom": return .bool(try list().search == nil)
         case "rows":
-            return .array(try list().contents(installation: name, context).rows.map { .string($0.row.title) })
+            return .array(try rows().map { .string($0.row.title) })
+        case "severities": return .array(try rows().map { word($0.row.value) })
         case "more": return .bool(try list().rows.results.hasMore)
-        case "sections":
-            guard case .device(let screen)? = shown else { throw ScenarioError("no device is shown") }
-            return .object(
-                Dictionary(uniqueKeysWithValues: sections(of: screen).map { ($0.title, .string(word($0.part.state))) }))
         case "title":
-            if case .device(let screen)? = shown {
-                return .string(
-                    screen.identity.value.map { DeviceView($0, uid: screen.uid, context).title } ?? screen.title)
-            }
             let screen = try alert()
             return .string(page(of: screen)?.title ?? screen.title)
         case "actions":
@@ -241,17 +227,17 @@ import ServiceRadarExplore
         return "\(item.title): \(reason)"
     }
 
-    private func word(_ state: PartState<[SRQLRow]>) -> String {
-        switch state {
-        case .loading: "loading"
-        case .shown: "shown"
-        case .empty: "empty"
-        case .failed: "failed"
+    /// Without counts and at the start of a user with only cameras, those that are not online stand first.
+    func rows() throws -> [ExploreRow] {
+        if case .cameras(let screen)? = shown {
+            return screen.contents(installation: name, isHome: tab == .home, context).rows
         }
+        return try list().contents(installation: name, context).rows
     }
 
     private func list() throws -> any ScenarioList {
         switch shown {
+        case .devices(let screen): return screen.list
         case .list(let screen): return screen
         case .cameras(let screen): return screen
         default: throw ScenarioError("no list is shown")

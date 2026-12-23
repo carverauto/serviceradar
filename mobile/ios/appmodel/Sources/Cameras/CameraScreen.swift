@@ -21,8 +21,6 @@ public enum CameraPart: Sendable {
 @MainActor @Observable
 public final class CameraScreen: ScreenModel {
     public let id: String
-    /// The camera as its list shows it.
-    public let row: RowView
     /// Nil without the permission for it.
     public let live: LiveCamera?
     /// Nil without the permission for them.
@@ -30,14 +28,16 @@ public final class CameraScreen: ScreenModel {
     /// The one that the user sees. Nil when they may see none.
     public private(set) var part: CameraPart?
 
+    @ObservationIgnored private let camera: ExploreRow
     @ObservationIgnored private let source: CameraSource
     @ObservationIgnored private var isVisible = false
+    @ObservationIgnored private var showsDay = false
     /// Goes up each time the user comes to the screen.
     @ObservationIgnored private var visits = 0
 
-    init(_ id: String, row: RowView, access: CameraAccess, source: CameraSource) {
+    init(_ id: String, row: ExploreRow, access: CameraAccess, source: CameraSource) {
         self.id = id
-        self.row = row
+        camera = row
         self.source = source
         live = access.live == .hidden ? nil : LiveCamera(id, isOff: access.live == .off, sessions: source.live)
         recordings =
@@ -48,7 +48,12 @@ public final class CameraScreen: ScreenModel {
         part = parts.first
     }
 
+    /// The camera as its list shows it.
+    public var row: RowView { camera.row }
     public var title: String { row.title }
+
+    /// As the list had it.
+    public func state(_ context: RowContext) -> CameraState { CameraState(camera.source, context) }
 
     public var parts: [CameraPart] {
         [live == nil ? nil : .live, recordings == nil ? nil : .recordings].compactMap(\.self)
@@ -65,6 +70,12 @@ public final class CameraScreen: ScreenModel {
         if isVisible { begin() }
     }
 
+    /// The page has the day of the recordings also below the live picture.
+    public func showDay() {
+        showsDay = true
+        recordings?.timeline.show()
+    }
+
     /// Shows the live picture or the recordings until the calling task is cancelled. For use while the screen is
     /// visible.
     public func keepOpen() async {
@@ -75,7 +86,7 @@ public final class CameraScreen: ScreenModel {
         begin()
         await everySecond(source.time) {
             if source.isSuspended { return }
-            if part == .recordings { recordings?.follow() }
+            if part == .recordings { recordings?.follow() } else if showsDay { recordings?.refreshDay() }
             // The still is not seen with the others.
             if part == .recordings || live?.state == .live {
                 source.stills.leave(self)

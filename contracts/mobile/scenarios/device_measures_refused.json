@@ -1,0 +1,37 @@
+{
+  "about": "Whether a device has measurements is said only when the server answered that.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000361\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000361", "name": "host361", "hostname": "host361.example.com", "ip": "192.0.2.111", "device_type": "Switch", "availability_state": null, "availability_changed_at": null, "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:timeseries_metrics": {"status": 400, "json": {"error": "starrocks_required"}}
+      }
+    },
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000361", "title": "host361"},
+    {"expect": {"sentence": "Unknown", "note": null, "sections": {}, "parts": ["Related", "Facts"]}}
+  ]
+}

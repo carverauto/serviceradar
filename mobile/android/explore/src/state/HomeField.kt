@@ -3,7 +3,6 @@ package com.serviceradar.mobile.explore.state
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.dashboards.view.Formats
 import com.serviceradar.mobile.explore.Alert
-import com.serviceradar.mobile.explore.RowsView
 import java.time.Instant
 
 /** A button of the state field. */
@@ -65,7 +64,7 @@ data class HomeField(
 
     companion object {
         /**
-         * [address] is where the first devices are added, and [cameras] are for a user who sees nothing else. The iOS
+         * [address] is where the first devices are added, and [cameras] is the sentence for a user who sees nothing else. The iOS
          * app says the same.
          */
         fun of(
@@ -73,13 +72,13 @@ data class HomeField(
             address: String,
             formats: Formats,
             now: Instant,
-            cameras: RowsView? = null,
+            cameras: String? = null,
         ): HomeField {
             val access = state.access
             val home = state.home
             return when {
                 !access.hasDevices && !access.hasAlerts ->
-                    HomeField(Situation.CAMERAS, cameras?.let(::camerasTitle))
+                    HomeField(Situation.CAMERAS, cameras)
 
                 home == null -> when (state.failure) {
                     null -> HomeField(Situation.LOADING)

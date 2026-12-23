@@ -19,7 +19,7 @@ public enum Area: String, Sendable {
 
 public enum Access: Equatable, Sendable {
     case available
-    /// The user has no permission. The app does not mention the area.
+    /// The user has no permission, or the installation has no store for it. The app does not mention the area.
     case hidden
     /// The user may use it, but this installation does not offer it. Says why.
     case unavailable(String)
@@ -30,8 +30,8 @@ extension Bootstrap {
         let feature = features.first { $0.id == area.rawValue }
         if let feature, feature.available { return .available }
         return switch feature?.reason {
-        case "permission_required": .hidden
-        case "starrocks_required": .unavailable("\(area.name) need StarRocks on this installation.")
+        // The installation keeps nothing of the second kind, which the user cannot change.
+        case "permission_required", "starrocks_required": .hidden
         default: .unavailable("\(area.name) are not available on this installation.")
         }
     }

@@ -79,7 +79,7 @@ import Testing
     @Test(
         arguments: [
             ("Error", 9, "Error", .critical), ("SEVERITY_NUMBER_WARN2", nil, "Warning", .warning),
-            ("ERROR3", nil, "Error", .critical), (" info ", nil, "Info", nil),
+            ("ERROR3", nil, "Error", .critical), (" SEVERITY_NUMBER_\n INFO2", nil, "Info", nil),
             (nil, 24, "Fatal", .critical),
             ("", 13, "Warning", .warning), (nil, 8, "Debug", nil), ("notice", nil, "Notice", nil),
             (nil, 0, "Unknown", .unknown),
@@ -91,15 +91,9 @@ import Testing
             "severity_number": number.map(JSONValue.integer) ?? .null,
         ]
         #expect(Mark.log(row) == Mark(severity, word))
-    }
-
-    @Test func aSwitchedOffInterfaceIsNotAFault() {
-        func words(_ operation: Int64, _ administration: Int64) -> (String?, Severity?) {
-            let row: SRQLRow = ["if_oper_status": .integer(operation), "if_admin_status": .integer(administration)]
-            let view = InterfaceView(row, context).summary
-            return (view.value, view.status)
-        }
-        #expect(words(2, 1) == ("Down", .critical) && words(2, 2) == ("Disabled", nil))
+        let line = LogLine(
+            row.merging(["timestamp": .string("2026-06-12T11:45:00Z"), "body": .string("a line")]) { $1 })
+        #expect(line?.level == (severity == .critical ? .error : severity == .warning ? .warning : .other))
     }
 
     @Test func aDeviceThatIsGoneSaysSo() {

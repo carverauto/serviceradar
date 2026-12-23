@@ -31,9 +31,13 @@ public final class Part<Value: Equatable & Sendable> {
         self.load = load
     }
 
+    /// Nobody has asked for it yet.
+    public var isAsked: Bool { askedAt != nil }
+
     public var value: Value? { if case .shown(let value, _) = state { value } else { nil } }
 
-    private var failure: APIError? {
+    /// Why the last request failed.
+    public var failure: APIError? {
         switch state {
         case .failed(let error), .shown(_, let error?): error
         default: nil
@@ -43,6 +47,13 @@ public final class Part<Value: Equatable & Sendable> {
     /// Loads it the first time.
     public func show() {
         if askedAt == nil { ask() }
+    }
+
+    /// The same, and waits for the answer.
+    public func loaded() async -> Value? {
+        show()
+        await request?.value
+        return value
     }
 
     /// Loads it again when it was shown and is a minute old, or later when the server asked for a pause.

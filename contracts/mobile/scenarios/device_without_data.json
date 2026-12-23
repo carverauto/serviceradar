@@ -1,0 +1,75 @@
+{
+  "about": "Of this device only the name and the address are known. Its page says so in one sentence, and no part stands there empty.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-900000000215\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000215", "name": "meter-01", "hostname": "meter-01.example.com", "ip": "192.0.2.215", "device_type": "Sensor", "availability_state": "unknown", "availability_changed_at": null, "last_seen_time": "2025-11-24T08:25:00Z", "is_active": true, "tags": {"site": "Krakow"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:device_availability_history device_uid:\"sr:00000000-0000-4000-8000-900000000215\" time:last_7d sort:changed_at:desc limit:100": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:alerts device_uid:(\"sr:00000000-0000-4000-8000-900000000215\") status:(pending,escalated,acknowledged) sort:triggered_at:desc,id:desc limit:10": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000215\" metric_name:(\"icmp_response_time_ns\",\"sweep.host.icmp_response_time_ns\") time:last_24h bucket:15m agg:avg series:metric_name sort:timestamp:desc": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000215\" metric_type:(\"sysmon.cpu\",\"sysmon.memory\",\"sysmon.disk\") metric_name:(\"cpu.usage_percent\",\"memory.used_percent\",\"disk.used_percent\") time:last_24h bucket:15m agg:avg series:metric_name sort:timestamp:desc": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-900000000215\" latest:true sort:if_index:asc limit:200": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:camera_sources device_uid:\"sr:00000000-0000-4000-8000-900000000215\" sort:display_name:asc": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        }
+      }
+    },
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-900000000215", "title": "meter-01"},
+    {
+      "expect": {
+        "title": "meter-01.example.com",
+        "sentence": "Unknown",
+        "place": "Sensor at Krakow",
+        "note": "No measurements in the last 24 hours.",
+        "availability": null,
+        "ports": null,
+        "measures": [],
+        "alerts": [],
+        "logs": [],
+        "last_reply": null,
+        "sections": {},
+        "sent": [
+          {"request": "POST /api/query", "text": "in:devices uid:\"sr:00000000-0000-4000-8000-900000000215\" include_deleted:true include_inactive:true include_retired:true"},
+          {"request": "POST /api/query", "text": "in:device_availability_history device_uid:\"sr:00000000-0000-4000-8000-900000000215\" time:last_7d sort:changed_at:desc limit:100"},
+          {"request": "POST /api/query", "text": "in:alerts device_uid:(\"sr:00000000-0000-4000-8000-900000000215\") status:(pending,escalated,acknowledged) sort:triggered_at:desc,id:desc limit:10"},
+          {"request": "POST /api/query", "text": "in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000215\" metric_name:(\"icmp_response_time_ns\",\"sweep.host.icmp_response_time_ns\") time:last_24h bucket:15m agg:avg series:metric_name sort:timestamp:desc"},
+          {"request": "POST /api/query", "text": "in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000215\" metric_type:(\"sysmon.cpu\",\"sysmon.memory\",\"sysmon.disk\") metric_name:(\"cpu.usage_percent\",\"memory.used_percent\",\"disk.used_percent\") time:last_24h bucket:15m agg:avg series:metric_name sort:timestamp:desc"},
+          {"request": "POST /api/query", "text": "in:interfaces device_id:\"sr:00000000-0000-4000-8000-900000000215\" latest:true sort:if_index:asc limit:200"},
+          {"request": "POST /api/query", "text": "in:camera_sources device_uid:\"sr:00000000-0000-4000-8000-900000000215\" sort:display_name:asc"}
+        ]
+      }
+    }
+  ]
+}

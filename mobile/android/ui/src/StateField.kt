@@ -109,7 +109,7 @@ private fun TapWhenTaken(state: FieldState) {
 }
 
 /** Diagonal lines: this is not known. */
-internal fun DrawScope.hatch(topLeft: Offset, size: Size, color: Color) {
+fun DrawScope.hatch(topLeft: Offset, size: Size, color: Color) {
     val end = topLeft + Offset(size.width, size.height)
     clipRect(topLeft.x, topLeft.y, end.x, end.y) {
         val step = 7.dp.toPx()

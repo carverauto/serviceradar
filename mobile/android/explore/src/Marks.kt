@@ -90,7 +90,7 @@ val AVAILABLE_CAMERA_STATES = listOf("available", "online", "active", "healthy")
 internal fun cameraMark(status: String?): Mark = when (status) {
     null -> Mark.UNKNOWN
     in AVAILABLE_CAMERA_STATES -> Mark.ONLINE
-    "unavailable" -> Mark.OFFLINE
+    "unavailable", "offline" -> Mark.OFFLINE
     "degraded" -> Mark("Degraded", Severity.WARNING)
     "missing" -> Mark("Missing", Severity.WARNING)
     else -> Mark(status, Severity.UNKNOWN)
@@ -117,13 +117,6 @@ internal fun durationText(millis: Double): String =
     if (millis < 1000) "${numberText(millis)} ms" else "${numberText(millis / 1000)} s"
 
 internal fun counted(number: Long, noun: String): String = if (number == 1L) "1 $noun" else "$number ${noun}s"
-
-/** The speed of an interface from bits per second. 0 counts as missing. */
-internal fun speedText(row: SrqlRow): String? {
-    val bits = listOf("speed_bps", "if_speed").firstNotNullOfOrNull { name -> row.number(name)?.takeIf { it > 0 } }
-        ?: return null
-    return if (bits >= 1e9) "${numberText(bits / 1e9)} Gbit/s" else "${numberText(bits / 1e6)} Mbit/s"
-}
 
 /** An IPv6 address needs brackets before a port. Null when the address is missing. */
 internal fun endpoint(row: SrqlRow, side: String): String? {

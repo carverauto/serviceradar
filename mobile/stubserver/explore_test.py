@@ -59,7 +59,7 @@ class ExploreTest(unittest.TestCase):
                 # The chips of a list always find something. Searches and links are about other data.
                 if case["list"] and not case["search"] and not case["scope"]:
                     self.assertTrue(rows)
-        for case in example("state_queries"):
+        for case in example("state_queries") + example("page_queries"):
             with self.subTest(id=case["id"]):
                 self.rows(case["text"])
 
@@ -202,9 +202,18 @@ class ExploreTest(unittest.TestCase):
         self.assertFalse(change("unsnooze")[0])
 
     def test_a_chart_has_a_point_for_each_bucket(self):
-        usage = 'in:timeseries_metrics device_id:"{}" metric_name:"cpu.usage_percent" time:last_24h bucket:15m agg:avg'
+        usage = (
+            'in:timeseries_metrics device_id:"{}" metric_name:"cpu.usage_percent" time:last_24h bucket:15m agg:avg '
+            "sort:timestamp:desc"
+        )
         times = [row["timestamp"] for row in self.rows(usage.format(HOST01), limit=400)]
-        self.assertEqual(("2026-01-05T12:00:00Z", "2026-01-05T11:45:00Z", 97), (*times[:2], len(times)))
+        self.assertEqual(("2026-01-04T12:00:00Z", "2026-01-05T12:00:00Z", 97), (times[0], times[-1], len(times)))
+        # With fewer, the newest are kept, and they still begin with the oldest.
+        first = self.server.query({"query": usage.format(HOST01), "limit": 2})
+        self.assertEqual(
+            (["2026-01-05T11:45:00Z", "2026-01-05T12:00:00Z"], "2"),
+            ([row["timestamp"] for row in first["results"]], first["pagination"]["next_cursor"]),
+        )
         # Without an agent.
         self.assertEqual([], self.rows(usage.format(HOST01.replace("101", "102")), limit=400))
 

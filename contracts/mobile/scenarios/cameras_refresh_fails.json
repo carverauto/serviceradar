@@ -1,0 +1,76 @@
+{
+  "about": "When the cameras cannot be asked for again, those that were here stay, with their number.",
+  "after": "cameras_list.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:camera_sources stats:\"count() as cameras by availability_status\" limit:20": {
+          "json": {
+            "results": [
+              {"availability_status": "available", "cameras": 1},
+              {"availability_status": "unavailable", "cameras": 1}
+            ],
+            "schema": {"columns": ["availability_status", "cameras"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:camera_sources !availability:available !availability:online !availability:active !availability:healthy sort:display_name:asc limit:24": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-0000000000c2", "display_name": "SITE01 gate 02", "vendor": "Example Corp", "availability_status": "unavailable", "last_activity_at": null, "stream_profiles": []}
+            ],
+            "schema": {
+              "columns": [
+                "id",
+                "display_name",
+                "vendor",
+                "availability_status",
+                "last_activity_at",
+                "stream_profiles"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:camera_sources availability:(available,online,active,healthy) sort:display_name:asc": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-0000000000c1", "display_name": "SITE01 entrance", "vendor": "Example Corp", "availability_status": "available", "last_activity_at": null, "stream_profiles": []}
+            ],
+            "schema": {
+              "columns": [
+                "id",
+                "display_name",
+                "vendor",
+                "availability_status",
+                "last_activity_at",
+                "stream_profiles"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "pull"},
+    {
+      "expect": {"rows": ["SITE01 gate 02", "SITE01 entrance"], "sentence": "1 of 2 cameras is offline", "rows_failure": null}
+    },
+    {
+      "answers": {"POST /api/query in:camera_sources stats:\"count() as cameras by availability_status\" limit:20": {"failure": "offline"}, "POST /api/query in:camera_sources !availability:available !availability:online !availability:active !availability:healthy sort:display_name:asc limit:24": {"failure": "offline"}, "POST /api/query in:camera_sources availability:(available,online,active,healthy) sort:display_name:asc": {"failure": "offline"}}
+    },
+    {"do": "pull"},
+    {
+      "expect": {
+        "rows": ["SITE01 gate 02", "SITE01 entrance"],
+        "sentence": "1 of 2 cameras is offline",
+        "rows_failure": "host01.example.com cannot be reached. Check your connection, then try again. This is from 12:00.",
+        "sent": [
+          {"request": "POST /api/query", "text": "in:camera_sources stats:\"count() as cameras by availability_status\" limit:20"},
+          {"request": "POST /api/query", "text": "in:camera_sources !availability:available !availability:online !availability:active !availability:healthy sort:display_name:asc limit:24"},
+          {"request": "POST /api/query", "text": "in:camera_sources availability:(available,online,active,healthy) sort:display_name:asc"}
+        ]
+      }
+    }
+  ]
+}

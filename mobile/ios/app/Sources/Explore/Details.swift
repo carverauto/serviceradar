@@ -85,6 +85,12 @@ struct FieldRows: View {
 struct FieldRow: View {
     let field: RowView.Field
     @State private var showsAll = false
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    /// Such as an ID, which gets smaller before it breaks.
+    private var isOneWord: Bool {
+        !textSize.isAccessibilitySize && field.value.count <= 44 && !field.value.contains(where: \.isWhitespace)
+    }
 
     var body: some View {
         let text = LongText(field.value)
@@ -92,6 +98,7 @@ struct FieldRow: View {
             VStack(alignment: .leading, spacing: Spacing.xsmall) {
                 Text(field.label).font(TypeScale.caption).foregroundStyle(Palette.muted)
                 Text(showsAll ? field.value : text.start).font(TypeScale.body).textSelection(.enabled)
+                    .lineLimit(isOneWord ? 1 : nil).minimumScaleFactor(0.6)
             }
             .accessibilityElement(children: .combine)
             if !text.isComplete, !showsAll {

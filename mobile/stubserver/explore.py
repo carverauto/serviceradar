@@ -8,10 +8,11 @@ that the real server would give.
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from errors import BadRequest, NotFound, Rejected
 import explore_rows as rows
+import explore_series
 import srql
 import story
 
@@ -25,8 +26,6 @@ OPEN = ("pending", "escalated")
 # Columns of an alert that only a query has, not the answer to an action.
 NOT_ANSWERED = {"escalation_level", "last_notification_at", "notification_count"}
 SNOOZE = {"15m", "1h", "4h", "24h"}
-# Points over time are made for each query.
-SERIES = "timeseries_metrics"
 CAMERAS = "camera_sources"
 CONTROLS = ["agg:", "bucket:", "limit:", "series:", "sort:", "stats:", "time:"]
 
@@ -120,13 +119,14 @@ class Explore:
                 {"availability": ("availability_status",), "name": ("display_name",)},
                 {"availability": ["available", "unavailable"]},
                 is_document=True,
+                counts_are_documents=True,
             ),
         }
         self._first = dict(self._tables)
         self.tell(name)
 
     def tell(self, name: str) -> None:
-        """Another story. The cameras stay, and so does what was done to them."""
+        """Another story. The cameras stay, and so does what was done to them, unless it has its own."""
         told = story.tell(name, self._clock())
         changed = {
             entity: replace(self._first[entity], rows=found, shape=tuple(self._first[entity].columns))
@@ -151,7 +151,8 @@ class Explore:
             for name, table in self._tables.items()
             if name != "flows" or self.has_starrocks
         }
-        entities[SERIES] = {"fields": {"filter": ["device_id", "if_index", "metric_name", "metric_type"]}, "enums": {}}
+        filters = ["device_id", "if_index", "metric_name", "metric_type"]
+        entities[explore_series.ENTITY] = {"fields": {"filter": filters}, "enums": {}}
         return {"entities": entities, "control_tokens": CONTROLS}
 
     def query(self, body: dict) -> dict:
@@ -166,8 +167,10 @@ class Explore:
             raise BadRequest("starrocks_required")
         if self.only_cameras and query.entity != CAMERAS:
             raise Rejected(403, "forbidden", "You do not have permission to query this entity")
-        if query.entity == SERIES:
-            return _answer(["timestamp", "series", "value"], _series(query, self._values, now)[:asked], asked)
+        if query.entity == explore_series.ENTITY:
+            limit, ports = min(asked, MOST), self._tables["interfaces"].rows
+            points, after = explore_series.answer(query, self._values, ports, now, limit, _offset(body.get("cursor")))
+            return _answer(["timestamp", "series", "value"], points, limit, after)
         table = self._tables.get(query.entity)
         if table is None:
             raise srql.invalid(f"unsupported entity '{query.entity}'")
@@ -257,7 +260,7 @@ def _sorted(query: srql.Query, table: Table, found: list[dict]) -> list[dict]:
 
 
 def _counted(query: srql.Query, table: Table, found: list[dict]) -> dict:
-    """The largest group first."""
+    """The largest group first, or as `sort:` says. A sort by something else changes nothing."""
     name, fields = query.count
     if not fields:
         if query.entity == "alerts":
@@ -270,44 +273,14 @@ def _counted(query: srql.Query, table: Table, found: list[dict]) -> dict:
     # A device without a type or a tag is counted, too.
     missing = "Unknown" if table.has_tags else None
     counts = Counter(tuple(_value(row, names[0]) or missing for names in columns) for row in found)
-    limit = query.limit or GROUPS
-    result = [dict(zip(fields, group)) | {name: count} for group, count in counts.most_common(limit)]
+    limit = min(query.limit or GROUPS, MOST)
+    groups = [dict(zip(fields, group)) | {name: count} for group, count in counts.most_common()]
+    for key, is_descending in reversed(query.sort):
+        if key in (*fields, name):
+            # An empty group is the greatest.
+            groups.sort(key=lambda group: (group[key] is None, group[key] or 0), reverse=is_descending)
+    result = groups[:limit]
     return _answer(["payload"] if table.counts_are_documents else [*fields, name], result, limit)
-
-
-def _series(query: srql.Query, value: Callable | None, now: datetime) -> list[dict]:
-    """The newest point first, as the apps ask for it, or the oldest."""
-    buckets, names = query.values("bucket"), query.values("metric_name")
-    if not buckets or not names:
-        raise srql.invalid(f"{SERIES} needs bucket and metric_name")
-    period = query.period or srql.Period(now - timedelta(hours=24), now)
-    step = srql.length(buckets[0])
-    found = _points(query, names, period, step) if value is None else _values(query, value, names, period, step)
-    return found[::-1] if ("timestamp", False) in query.sort else found
-
-
-def _points(query: srql.Query, names: list[str], period: srql.Period, step: timedelta) -> list[dict]:
-    """The agent of the first host measures it, and every device counts the bytes of its interfaces."""
-    is_counter = bool(query.values("if_index"))
-    if not is_counter and query.values("device_id") not in ([], [rows.device_uid(1)]):
-        return []
-    return [
-        point
-        for name in names
-        if name in rows.SERIES and name.startswith("if") == is_counter
-        for point in rows.series(name, period.start, period.end, step)
-    ]
-
-
-def _values(query: srql.Query, value: Callable, names: list[str], period: srql.Period, step: timedelta) -> list[dict]:
-    """Those of a story, for each device that is asked for."""
-    return [
-        {"timestamp": rows.written(time), "series": name, "value": found}
-        for name in names
-        for uid in query.values("device_id")
-        for time in rows.times(period.start, period.end, step)
-        if (found := value(uid, name, time)) is not None
-    ]
 
 
 def _offset(cursor) -> int:

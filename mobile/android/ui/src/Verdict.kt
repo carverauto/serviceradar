@@ -41,13 +41,13 @@ fun Verdict(
         },
         Arrangement.spacedBy(12.dp),
     ) {
-        Text(title, style = if (isSmall) TypeScale.smallFault else TypeScale.verdict)
+        NameText(title, style = if (isSmall) TypeScale.smallFault else TypeScale.verdict)
         Row(horizontalArrangement = Arrangement.spacedBy(Spacing.small)) {
             if (isWorking) {
                 val ring = Modifier.padding(top = 2.dp).size(18.dp).clearAndSetSemantics {}
                 CircularProgressIndicator(ring, LocalTone.current.link, strokeWidth = 2.dp)
             }
-            if (detail.isNotEmpty()) Text(detail, color = LocalTone.current.muted, style = TypeScale.body)
+            if (detail.isNotEmpty()) NameText(detail, style = TypeScale.body, color = LocalTone.current.muted)
         }
     }
 }
@@ -59,8 +59,8 @@ fun AlertHeadline(title: String, detail: String, sign: AlertSign, modifier: Modi
         .semantics(mergeDescendants = true) { heading() }
     val words = @Composable {
         Column(verticalArrangement = Arrangement.spacedBy(Spacing.small)) {
-            Text(title, style = TypeScale.alertTitle)
-            if (detail.isNotEmpty()) Text(detail, color = LocalTone.current.muted, style = TypeScale.body)
+            NameText(title, style = TypeScale.alertTitle)
+            if (detail.isNotEmpty()) NameText(detail, style = TypeScale.body, color = LocalTone.current.muted)
         }
     }
     if (isLargeText()) {

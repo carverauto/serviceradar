@@ -1,0 +1,17 @@
+{
+  "about": "An installation without devices says how to get the first one, in place of a list.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        }
+      }
+    },
+    {"do": "open_tab", "tab": "devices"},
+    {
+      "expect": {"sites": [], "segments": [], "groups": [], "rows_failure": null, "message": "No devices yet. Open host01.example.com on a computer to add the first ones."}
+    }
+  ]
+}

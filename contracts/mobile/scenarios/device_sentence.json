@@ -1,0 +1,95 @@
+{
+  "about": "The sentence at the top of a device page has the state and its length, and names no time that is not known.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query": {"json": {"results": [], "pagination": {"next_cursor": null}}},
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-0000000000e1\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-0000000000e1", "name": "host01", "hostname": "host01.example.com", "ip": "192.0.2.1", "device_type": "Switch", "is_active": true, "tags": {"site": "SITE01"}, "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z"}
+            ],
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-0000000000e2\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-0000000000e2", "name": "host02", "hostname": "host02.example.com", "ip": "192.0.2.2", "device_type": "Switch", "is_active": true, "tags": {}, "availability_state": "unavailable", "availability_changed_at": "2026-06-12T10:54:00Z"}
+            ],
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-0000000000e3\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-0000000000e3", "name": "host03", "hostname": "host03.example.com", "ip": "192.0.2.3", "device_type": "Switch", "is_active": true, "tags": {"site": "SITE01"}, "availability_state": "unknown", "availability_changed_at": "2026-06-11T21:05:00Z"}
+            ],
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-0000000000e4\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-0000000000e4", "name": "host04", "hostname": "host04.example.com", "ip": "192.0.2.4", "device_type": "Switch", "is_active": true, "tags": {"site": "SITE01"}, "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:59:30Z"}
+            ],
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-0000000000e5\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-0000000000e5", "name": "host05", "hostname": "host05.example.com", "ip": "192.0.2.5", "device_type": "server", "is_active": true, "tags": {"site": "SITE01"}, "availability_state": "available", "availability_changed_at": null}
+            ],
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-0000000000e6\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-0000000000e6", "name": "host06", "hostname": "host06.example.com", "ip": "192.0.2.6", "device_type": null, "is_active": true, "tags": null, "availability_state": null, "availability_changed_at": null}
+            ],
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-0000000000e7\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-0000000000e7", "name": "host07", "hostname": "host07.example.com", "ip": "192.0.2.7", "device_type": "Switch", "is_active": false, "tags": {"site": "SITE01"}, "availability_state": "unavailable", "availability_changed_at": "2026-06-10T09:00:00Z"}
+            ],
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-0000000000e8\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-0000000000e8", "name": "host08", "hostname": "host08.example.com", "ip": "192.0.2.8", "device_type": "Switch", "is_active": true, "tags": {"site": "SITE01"}, "availability_state": "unknown", "availability_changed_at": "2026-06-11T12:00:00Z", "deleted_at": "2026-06-11T12:00:00Z"}
+            ],
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-0000000000e1", "title": "host01"},
+    {"expect": {"sentence": "Online for 44 days", "place": "Switch at SITE01", "note": null}},
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-0000000000e2", "title": "host02"},
+    {"expect": {"sentence": "Offline for 1 h 6 min", "place": "Switch", "note": null}},
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-0000000000e3", "title": "host03"},
+    {"expect": {"sentence": "Unknown for 14 h 55 min", "place": "Switch at SITE01", "note": null}},
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-0000000000e4", "title": "host04"},
+    {"expect": {"sentence": "Offline for under 1 min", "place": "Switch at SITE01", "note": null}},
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-0000000000e5", "title": "host05"},
+    {"expect": {"sentence": "Online", "place": "Server at SITE01", "note": null}},
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-0000000000e6", "title": "host06"},
+    {"expect": {"sentence": "Unknown", "place": null, "note": "No measurements in the last 24 hours."}},
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-0000000000e7", "title": "host07"},
+    {
+      "expect": {"sentence": "Offline for 2 days 3 h", "place": "Switch at SITE01", "note": "This device is out of service."}
+    },
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-0000000000e8", "title": "host08"},
+    {
+      "expect": {"sentence": "Unknown for 1 day", "place": "Switch at SITE01", "note": "This device was deleted."}
+    }
+  ]
+}

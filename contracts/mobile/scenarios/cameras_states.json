@@ -1,0 +1,268 @@
+{
+  "about": "The cameras that are not online stand first, and the server counts all of them. A camera that is offline still shows its last picture, with its age.",
+  "after": "cameras_list.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:camera_sources stats:\"count() as cameras by availability_status\" limit:20": {
+          "json": {
+            "results": [
+              {"availability_status": "available", "cameras": 17},
+              {"availability_status": "unavailable", "cameras": 3},
+              {"availability_status": null, "cameras": 1},
+              {"availability_status": "online", "cameras": 1},
+              {"availability_status": "degraded", "cameras": 1},
+              {"availability_status": "missing", "cameras": 1}
+            ],
+            "schema": {"columns": ["availability_status", "cameras"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:camera_sources !availability:available !availability:online !availability:active !availability:healthy sort:display_name:asc limit:24": {
+          "json": {
+            "results": [
+              {
+                "id": "00000000-0000-4000-8000-600000000002",
+                "display_name": "SITE01 gate 02",
+                "vendor": "Example Corp",
+                "availability_status": "unavailable",
+                "last_activity_at": "2026-06-11T02:40:00Z",
+                "stream_profiles": [
+                  {"id": "00000000-0000-4000-8000-700000000002", "profile_name": "main", "vendor_profile_id": "profile-1", "codec_hint": "h264", "container_hint": null, "rtsp_transport": "tcp", "last_seen_at": "2026-06-12T12:00:00Z"}
+                ]
+              },
+              {
+                "id": "00000000-0000-4000-8000-600000000003",
+                "display_name": "SITE01 gate 03",
+                "vendor": "Example Vendor",
+                "availability_status": null,
+                "last_activity_at": "2026-06-12T12:00:00Z",
+                "stream_profiles": [
+                  {"id": "00000000-0000-4000-8000-700000000003", "profile_name": "main", "vendor_profile_id": "profile-1", "codec_hint": "h264", "container_hint": null, "rtsp_transport": "tcp", "last_seen_at": "2026-06-12T12:00:00Z"}
+                ]
+              },
+              {
+                "id": "00000000-0000-4000-8000-600000000012",
+                "display_name": "SITE01 gate 12",
+                "vendor": "Example Corp",
+                "availability_status": "unavailable",
+                "last_activity_at": "2026-06-11T02:40:00Z",
+                "stream_profiles": [
+                  {"id": "00000000-0000-4000-8000-700000000012", "profile_name": "main", "vendor_profile_id": "profile-1", "codec_hint": "h264", "container_hint": null, "rtsp_transport": "tcp", "last_seen_at": "2026-06-12T12:00:00Z"}
+                ]
+              },
+              {
+                "id": "00000000-0000-4000-8000-600000000014",
+                "display_name": "SITE01 gate 14",
+                "vendor": "Example Corp",
+                "availability_status": "degraded",
+                "last_activity_at": "2026-06-12T12:00:00Z",
+                "stream_profiles": [
+                  {"id": "00000000-0000-4000-8000-700000000014", "profile_name": "main", "vendor_profile_id": "profile-1", "codec_hint": "h264", "container_hint": null, "rtsp_transport": "tcp", "last_seen_at": "2026-06-12T12:00:00Z"}
+                ]
+              },
+              {
+                "id": "00000000-0000-4000-8000-600000000016",
+                "display_name": "SITE01 gate 16",
+                "vendor": "Example Corp",
+                "availability_status": "missing",
+                "last_activity_at": "2026-06-12T12:00:00Z",
+                "stream_profiles": [
+                  {"id": "00000000-0000-4000-8000-700000000016", "profile_name": "main", "vendor_profile_id": "profile-1", "codec_hint": "h264", "container_hint": null, "rtsp_transport": "tcp", "last_seen_at": "2026-06-12T12:00:00Z"}
+                ]
+              },
+              {
+                "id": "00000000-0000-4000-8000-600000000022",
+                "display_name": "SITE01 gate 22",
+                "vendor": "Example Corp",
+                "availability_status": "unavailable",
+                "last_activity_at": "2026-06-12T08:50:00Z",
+                "stream_profiles": [
+                  {"id": "00000000-0000-4000-8000-700000000022", "profile_name": "main", "vendor_profile_id": "profile-1", "codec_hint": "h264", "container_hint": null, "rtsp_transport": "tcp", "last_seen_at": "2026-06-12T12:00:00Z"}
+                ]
+              }
+            ],
+            "schema": {
+              "columns": [
+                "id",
+                "display_name",
+                "vendor",
+                "availability_status",
+                "last_activity_at",
+                "stream_profiles"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:camera_sources availability:(available,online,active,healthy) sort:display_name:asc": {
+          "json": {
+            "results": [
+              {
+                "id": "00000000-0000-4000-8000-600000000001",
+                "display_name": "SITE01 entrance",
+                "vendor": "Example Vendor",
+                "availability_status": "available",
+                "last_activity_at": "2026-06-12T12:00:00Z",
+                "stream_profiles": [
+                  {"id": "00000000-0000-4000-8000-700000000001", "profile_name": "main", "vendor_profile_id": "profile-1", "codec_hint": "h264", "container_hint": null, "rtsp_transport": "tcp", "last_seen_at": "2026-06-12T12:00:00Z"}
+                ]
+              },
+              {
+                "id": "00000000-0000-4000-8000-600000000004",
+                "display_name": "SITE01 gate 04",
+                "vendor": "Example Corp",
+                "availability_status": "available",
+                "last_activity_at": "2026-06-12T12:00:00Z",
+                "stream_profiles": [
+                  {"id": "00000000-0000-4000-8000-700000000004", "profile_name": "main", "vendor_profile_id": "profile-1", "codec_hint": "h264", "container_hint": null, "rtsp_transport": "tcp", "last_seen_at": "2026-06-12T12:00:00Z"}
+                ]
+              },
+              {
+                "id": "00000000-0000-4000-8000-600000000005",
+                "display_name": "SITE01 gate 05",
+                "vendor": "Example Vendor",
+                "availability_status": "available",
+                "last_activity_at": "2026-06-12T12:00:00Z",
+                "stream_profiles": [
+                  {"id": "00000000-0000-4000-8000-700000000005", "profile_name": "main", "vendor_profile_id": "profile-1", "codec_hint": "h264", "container_hint": null, "rtsp_transport": "tcp", "last_seen_at": "2026-06-12T12:00:00Z"}
+                ]
+              }
+            ],
+            "schema": {
+              "columns": [
+                "id",
+                "display_name",
+                "vendor",
+                "availability_status",
+                "last_activity_at",
+                "stream_profiles"
+              ]
+            },
+            "pagination": {"next_cursor": "cursor-2"}
+          }
+        },
+        "GET /api/cameras/00000000-0000-4000-8000-600000000022/snapshot": {
+          "base64": "/9j/2wBDAAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAj/wAARCAAIAAgDAREAAhEAAxEA/8QAHAAAAAAJAAAAAAAAAAAAAAAAAAECAwQFBgcI/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACAAMAAD8AbQAH/9k=",
+          "headers": {"Content-Type": "image/jpeg", "X-Camera-Captured-At": "2026-06-12T08:50:00Z", "X-Camera-Image-Source": "cache"}
+        },
+        "GET /api/cameras/00000000-0000-4000-8000-600000000001/snapshot": {
+          "base64": "/9j/2wBDAAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAj/wAARCAAIAAgDAREAAhEAAxEA/8QAHAAAAAAJAAAAAAAAAAAAAAAAAAECAwQFBgcI/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACAAMAAD8AbQAH/9k=",
+          "headers": {"Content-Type": "image/jpeg", "X-Camera-Captured-At": "2026-06-12T11:59:00Z", "X-Camera-Image-Source": "cache"}
+        },
+        "GET /api/cameras/00000000-0000-4000-8000-600000000002/snapshot": {
+          "status": 404,
+          "json": {"availability_status": "available", "error": "snapshot_not_available", "reason": "agent_offline"},
+          "headers": {"Retry-After": "60"}
+        },
+        "GET /api/cameras/00000000-0000-4000-8000-600000000012/snapshot": {
+          "status": 404,
+          "json": {"availability_status": "available", "error": "snapshot_not_available", "reason": "agent_offline"},
+          "headers": {"Retry-After": "60"}
+        }
+      }
+    },
+    {"do": "pull"},
+    {
+      "expect": {
+        "sentence": "6 of 24 cameras are not online",
+        "rows": [
+          "SITE01 gate 02",
+          "SITE01 gate 12",
+          "SITE01 gate 22",
+          "SITE01 gate 03",
+          "SITE01 gate 14",
+          "SITE01 gate 16",
+          "SITE01 entrance",
+          "SITE01 gate 04",
+          "SITE01 gate 05"
+        ],
+        "states": [
+          "Offline, last active 1 day 9 h ago",
+          "Offline, last active 1 day 9 h ago",
+          "Offline, last active 3 h 10 min ago",
+          "Unknown",
+          "Degraded",
+          "Missing",
+          "Online",
+          "Online",
+          "Online"
+        ],
+        "more": true,
+        "sent": [
+          {"request": "POST /api/query", "text": "in:camera_sources stats:\"count() as cameras by availability_status\" limit:20"},
+          {"request": "POST /api/query", "text": "in:camera_sources !availability:available !availability:online !availability:active !availability:healthy sort:display_name:asc limit:24"},
+          {"request": "POST /api/query", "text": "in:camera_sources availability:(available,online,active,healthy) sort:display_name:asc"}
+        ]
+      }
+    },
+    {"do": "see_tiles", "indexes": [0, 1, 2, 6]},
+    {
+      "expect": {
+        "stills": {
+          "SITE01 gate 02": {"message": "No picture. The agent of this camera is offline."},
+          "SITE01 gate 12": {"message": "No picture. The agent of this camera is offline."},
+          "SITE01 gate 22": {"captured_at": "2026-06-12T08:50:00Z", "age": "3 h 10 min ago"},
+          "SITE01 entrance": {"captured_at": "2026-06-12T11:59:00Z", "age": "1 min ago"}
+        },
+        "sent": [
+          {"request": "GET /api/cameras/00000000-0000-4000-8000-600000000002/snapshot"},
+          {"request": "GET /api/cameras/00000000-0000-4000-8000-600000000012/snapshot"},
+          {"request": "GET /api/cameras/00000000-0000-4000-8000-600000000022/snapshot"},
+          {"request": "GET /api/cameras/00000000-0000-4000-8000-600000000001/snapshot"}
+        ]
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:camera_sources display_name:\"%gate 1%\" sort:display_name:asc": {
+          "json": {
+            "results": [
+              {
+                "id": "00000000-0000-4000-8000-600000000010",
+                "display_name": "SITE01 gate 10",
+                "vendor": "Example Corp",
+                "availability_status": "available",
+                "last_activity_at": "2026-06-12T12:00:00Z",
+                "stream_profiles": [
+                  {"id": "00000000-0000-4000-8000-700000000010", "profile_name": "main", "vendor_profile_id": "profile-1", "codec_hint": "h264", "container_hint": null, "rtsp_transport": "tcp", "last_seen_at": "2026-06-12T12:00:00Z"}
+                ]
+              },
+              {
+                "id": "00000000-0000-4000-8000-600000000011",
+                "display_name": "SITE01 gate 11",
+                "vendor": "Example Vendor",
+                "availability_status": "available",
+                "last_activity_at": "2026-06-12T12:00:00Z",
+                "stream_profiles": [
+                  {"id": "00000000-0000-4000-8000-700000000011", "profile_name": "main", "vendor_profile_id": "profile-1", "codec_hint": "h264", "container_hint": null, "rtsp_transport": "tcp", "last_seen_at": "2026-06-12T12:00:00Z"}
+                ]
+              }
+            ],
+            "schema": {
+              "columns": [
+                "id",
+                "display_name",
+                "vendor",
+                "availability_status",
+                "last_activity_at",
+                "stream_profiles"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "search", "text": "gate 1"},
+    {
+      "expect": {
+        "sentence": null,
+        "rows": ["SITE01 gate 10", "SITE01 gate 11"],
+        "sent": [
+          {"request": "POST /api/query", "text": "in:camera_sources display_name:\"%gate 1%\" sort:display_name:asc"}
+        ]
+      }
+    }
+  ]
+}

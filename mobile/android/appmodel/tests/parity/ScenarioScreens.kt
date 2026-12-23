@@ -9,24 +9,23 @@ import com.serviceradar.mobile.appmodel.screens.AlertScreen
 import com.serviceradar.mobile.appmodel.screens.CameraListScreen
 import com.serviceradar.mobile.appmodel.screens.CameraScreen
 import com.serviceradar.mobile.appmodel.screens.DeviceScreen
-import com.serviceradar.mobile.appmodel.screens.DeviceSection
+import com.serviceradar.mobile.appmodel.screens.DevicesScreen
 import com.serviceradar.mobile.appmodel.screens.EditorScreen
 import com.serviceradar.mobile.appmodel.screens.ExploreScreen
 import com.serviceradar.mobile.appmodel.screens.ListScreen
+import com.serviceradar.mobile.appmodel.screens.PortsScreen
+import com.serviceradar.mobile.appmodel.screens.ResultScreen
 import com.serviceradar.mobile.appmodel.screens.Screen
 import com.serviceradar.mobile.cameras.Camera
 import com.serviceradar.mobile.cameras.FakeMedia
 import com.serviceradar.mobile.dashboards.DashboardType
 import com.serviceradar.mobile.dashboards.view.Formats
 import com.serviceradar.mobile.dashboards.view.MapLink
-import com.serviceradar.mobile.explore.AlertAction
-import com.serviceradar.mobile.explore.DeviceView
 import com.serviceradar.mobile.explore.ExploreRow
-import com.serviceradar.mobile.explore.Part
 import com.serviceradar.mobile.explore.PartState
 import com.serviceradar.mobile.explore.RowsView
 import com.serviceradar.mobile.explore.SavedQueries
-import com.serviceradar.mobile.explore.SnoozeTime
+import com.serviceradar.mobile.explore.device.DeviceSection
 import com.serviceradar.mobile.explore.row
 import java.time.Clock
 import java.time.ZoneOffset
@@ -52,7 +51,8 @@ class ScenarioScreens(
 ) {
     private val formats = Formats(ZoneOffset.UTC, Locale.US, is24Hour = true)
     private var tab = Tab.HOME
-    private val cameras = ScenarioCameras(media) { ready }
+    private val cameras = ScenarioCameras(formats, media, clock) { ready }
+    private val devices = ScenarioDevices(formats, clock) { ready }
     private val alerts = ScenarioAlerts(formats, clock, cameras) { ready }
 
     /** The screen that the user looks at, and what it does meanwhile. */
@@ -102,7 +102,8 @@ class ScenarioScreens(
             if (action == "search") test.testScheduler.advanceTimeBy(TYPING_MILLIS)
             return true
         }
-        if (alerts.perform(tab, shown, action, parameters)) {
+        if (devices.perform(tab, shown, action, parameters) || alerts.perform(tab, shown, action, parameters)) {
+            if (action == "search") test.testScheduler.advanceTimeBy(TYPING_MILLIS)
             look()
             return true
         }
@@ -117,7 +118,7 @@ class ScenarioScreens(
             "open_section_row" -> {
                 check(ready.areas.canOpenCameras) { "no link to a camera" }
                 check(parameter("section") == DeviceSection.CAMERAS.title) { "only cameras open from a section" }
-                val rows = (shown<DeviceScreen>().cameras.state.value as PartState.Shown).value
+                val rows = shown<DeviceScreen>().page.value.cameras()
                 screens.openCamera(tab, checkNotNull(Camera.of(rows[index()])))
             }
 
@@ -129,15 +130,15 @@ class ScenarioScreens(
 
             "open_list" -> screens.openList(tab, word(parameter("list")))
 
-            "search" -> shown<ListScreen>().search(parameter("text"))
+            "search" -> shown<ListScreen>().filter.search(parameter("text"))
 
             "choose" -> {
                 val list = shown<ListScreen>()
-                list.choose(list.list.groups.single { it.title == parameter("group") }, parameter("choice"))
+                list.filter.choose(list.list.groups.single { it.title == parameter("group") }, parameter("choice"))
             }
 
             "edit_query" -> {
-                screens.openEditor(tab, shown<ListScreen>().state.value.text)
+                screens.openEditor(tab, (shown as? DevicesScreen)?.text ?: shown<ListScreen>().filter.state.value.text)
                 parameter("text").let { shown<EditorScreen>().edit(it, it.length) }
                 screens.run(tab)
             }
@@ -160,13 +161,13 @@ class ScenarioScreens(
                 screens.alerts.change(
                     screen.id,
                     screen.title,
-                    action(parameter("action"), parameters["duration"]?.text),
+                    alertAction(parameter("action"), parameters["duration"]?.text),
                 )
             }
 
             "save_query" -> {
                 val name = checkNotNull(SavedQueries.name(parameter("name")))
-                screens.savedQueries.save(name, shown<ListScreen>().state.value.text)
+                screens.savedQueries.save(name, shown<ListScreen>().filter.state.value.text)
             }
 
             "open_saved_query" -> {
@@ -192,14 +193,6 @@ class ScenarioScreens(
         screens.open(tab, link, title)
     }
 
-    private fun action(name: String, duration: String?): AlertAction = when (name) {
-        "acknowledge" -> AlertAction.Acknowledge
-        "snooze" -> AlertAction.Snooze(SnoozeTime.entries.single { it.code == duration })
-        "unsnooze" -> AlertAction.Unsnooze
-        "resolve" -> AlertAction.Resolve
-        else -> error("unknown alert action $name")
-    }
-
     /** Some screens are seen until the user goes to another one. */
     fun see() {
         val ready = state() as? AppState.Ready
@@ -209,47 +202,40 @@ class ScenarioScreens(
         if (hasState && watched == null) {
             watched = tab to test.backgroundScope.launch { screens.monitor.watch(tab) }
         }
-        val isLong = hasState || screen is CameraListScreen || screen is CameraScreen
-        if (visible == null && isLong) visible = screen to test.backgroundScope.launch { screen.whileShown() }
+        if (hasState || screen is CameraListScreen || screen is CameraScreen) stay()
+    }
+
+    /** The user goes on looking at the screen. */
+    fun stay() {
+        if (visible == null) shown.let { visible = it to test.backgroundScope.launch { it.whileShown() } }
     }
 
     /** The user sees the screen for a moment, with all of its sections. */
     private fun look() {
         see()
         val screen = shown
-        if (screen is DeviceScreen) sections(screen).values.forEach { it.show() }
         if (visible != null) return
-        if (screen !is ListScreen && screen !is DeviceScreen && screen !is AlertScreen) return
+        val asks = screen is ListScreen || screen is DevicesScreen || screen is DeviceScreen || screen is PortsScreen
+        if (!asks && screen !is AlertScreen) return
         val visible = test.launch { screen.whileShown() }
-        test.testScheduler.advanceTimeBy(LOOK_MILLIS)
+        test.testScheduler.runCurrent()
         visible.cancel()
-    }
-
-    /** The sections that ask the server, by what stands above them. */
-    private fun sections(screen: DeviceScreen): Map<String, Part<*>> = buildMap {
-        for (section in DeviceSection.of(ready.areas)) {
-            when (section) {
-                DeviceSection.AVAILABILITY -> put(section.title, screen.changes)
-                DeviceSection.ALERTS -> put(section.title, screen.openAlerts)
-                DeviceSection.CHARTS -> screen.charts.forEach { (agent, chart) -> put(agent.title, chart.rows) }
-                DeviceSection.INTERFACES -> put(section.title, screen.interfaces)
-                DeviceSection.CAMERAS -> put(section.title, screen.cameras)
-                DeviceSection.LINKS -> Unit
-            }
-        }
     }
 
     private fun rows(): RowsView {
         val screen = shown<ListScreen>()
-        val empty = screen.list.emptyText(screen.state.value.query)
-        return RowsView.of(screen.rows.state.value, empty, { it.message(ready.installation.displayName) }) { row, at ->
+        val (_, query, text) = screen.filter.state.value.run { Triple(typed, query, text) }
+        val name = ready.installation.displayName
+        return RowsView.of(screen.rows.state.value, screen.list.emptyText(query), {
+            it.message(name, text)
+        }) { row, at ->
             screen.list.row(row, formats, at)
         }
     }
 
     /** What the app shows for one key of an `expect` step, or null for a key that is about something else. */
     fun value(key: String): JsonElement? =
-        cameras.value(shown, key) ?: alerts.value(tab, shown, key) ?: valueOfOther(key)
+        cameras.value(shown, key) ?: devices.value(shown, key) ?: alerts.value(tab, shown, key) ?: valueOfOther(key)
 
     private fun valueOfOther(key: String): JsonElement? = when (key) {
         "menu" -> {
@@ -257,21 +243,17 @@ class ScenarioScreens(
             texts(ready.areas.observe.map(::describe))
         }
 
-        "query" -> JsonPrimitive(shown<ListScreen>().state.value.text)
+        "query" -> JsonPrimitive(shown<ListScreen>().filter.state.value.text)
 
-        "custom" -> JsonPrimitive(shown<ListScreen>().state.value.query == null)
+        "custom" -> JsonPrimitive(shown<ListScreen>().filter.state.value.query == null)
 
         "rows" -> texts(rows().rows.map { row: ExploreRow -> row.row.title })
+
+        "severities" -> texts(rows().rows.map { it.row.value.orEmpty() })
 
         "more" -> JsonPrimitive(shown<ListScreen>().rows.state.value.hasMore)
 
         "title" -> JsonPrimitive(title())
-
-        "sections" -> JsonObject(
-            sections(shown<DeviceScreen>()).mapValues { (_, part) ->
-                JsonPrimitive(part.state.value.let { it::class.simpleName }?.lowercase())
-            },
-        )
 
         "actions" -> texts(
             alert()?.takeIf { ready.areas.canChangeAlerts }?.actions(clock.instant()).orEmpty().map { it.label },
@@ -294,11 +276,7 @@ class ScenarioScreens(
     }
 
     private fun title(): String = when (val screen = shown) {
-        is DeviceScreen -> (screen.identity.state.value as? PartState.Shown)?.value
-            ?.let(DeviceView::title) ?: screen.title
-
         is AlertScreen -> alert()?.title ?: screen.title
-
         else -> error("$screen has no title")
     }
 
@@ -306,6 +284,7 @@ class ScenarioScreens(
 
     private fun message(): String? = when (val screen = shown) {
         is AlertScreen -> screen.result.value?.message(ready.installation.displayName, formats)
+        is ResultScreen -> screen.rows.state.value.failure?.message(ready.installation.displayName, screen.text)
         else -> rows().let { view -> (view.failure ?: view.empty).takeIf { view.rows.isEmpty() } }
     }
 
@@ -317,9 +296,6 @@ class ScenarioScreens(
     private fun texts(items: List<String>) = JsonArray(items.map(::JsonPrimitive))
 
     private companion object {
-        /** Longer than the pause of the search field, and shorter than the time until a refresh. */
-        const val LOOK_MILLIS = 5_000L
-
         /** Longer than the pause of the search field. */
         const val TYPING_MILLIS = 500L
     }

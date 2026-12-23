@@ -8,10 +8,10 @@ struct ExploreScreenView: View {
 
     var body: some View {
         switch screen {
-        case .state, .alerts, .explore, .folder, .search, .dashboard, .cameras, .camera: EmptyView()
+        case .state, .alerts, .explore, .folder, .search, .dashboard, .cameras, .camera, .devices: EmptyView()
         case .list(let list): ListScreenView(screen: list, place: place)
-        case .device(let device): DeviceScreenView(screen: device, place: place)
-        case .interfaces(let interfaces): InterfacesView(screen: interfaces, place: place)
+        case .device(let device): DevicePageView(screen: device, place: place)
+        case .ports(let ports): PortsView(screen: ports, place: place)
         case .interface(let interface): InterfaceScreenView(screen: interface, place: place)
         case .trace(let trace): TraceScreenView(screen: trace, place: place)
         case .record(let record): RecordScreenView(screen: record, place: place)

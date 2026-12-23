@@ -31,18 +31,12 @@ import Testing
         #expect(unused == [], "no example has these choices")
     }
 
-    /// Another page must not move the cameras that the user looks at.
-    @Test func camerasThatAreNotOnlineStandFirstOnTheirPage() throws {
-        let pages = try [["online", "", "degraded", "offline", "online"], ["online", "offline"]].map { states in
-            let rows = states.map { JSONValue.object(["availability_status": .string($0)]) }
-            return try SRQLResult(document: JSONEncoder().encode(["results": rows]))
-        }
-        let context = RowContext(formats: Formats(timeZone: .gmt, locale: Locale(identifier: "en_US")), now: Date())
-        func order(_ pages: [SRQLResult]) -> [String?] {
-            faultsFirst(RowPages.cameras.rows(pages, context), pages: pages.map(\.rows.count)).map(\.row.value)
-        }
-        let first = ["Offline", "Degraded", "Unknown", "Online", "Online"]
-        #expect(order([pages[0]]) == first)
-        #expect(order(pages) == first + ["Offline", "Online"])
+    /// The list of all cameras begins with those that are not online.
+    @Test func writesTheQueriesOfTheFirstPage() throws {
+        struct Example: Decodable { let id, text: String }
+        let examples = try JSONDecoder().decode([Example].self, from: contract("page_queries"))
+        let texts = Dictionary(uniqueKeysWithValues: examples.map { ($0.id, $0.text) })
+        #expect(CameraQuery.notOnlineFirst == texts["cameras_not_online_first"])
+        #expect(CameraQuery.online == texts["cameras_online"])
     }
 }

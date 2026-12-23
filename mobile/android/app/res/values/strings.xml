@@ -72,6 +72,7 @@
     <string name="search_dashboards">Search dashboards</string>
     <string name="all_dashboards">All dashboards</string>
     <string name="search">Search</string>
+    <string name="end_search">End search</string>
     <string name="search_hint">Folders and dashboards</string>
     <string name="folder">Folder</string>
     <string name="favorite_label">Favorite %1$s</string>
@@ -113,8 +114,13 @@
     <string name="snooze_this_alert">Snooze this alert</string>
     <string name="snooze_message">You are not notified about this alert until then. It stays in the list, and you can end the snooze there.</string>
     <string name="device">Device</string>
-    <string name="device_details">About this device</string>
-    <string name="interfaces">Interfaces</string>
+    <string name="offline_for">Offline for %1$s</string>
+    <string name="open_this_alert">Open this alert</string>
+    <string name="all_ports">All ports</string>
+    <string name="all_ports_of">All %1$s ports</string>
+    <string name="at_time">at %1$s</string>
+    <string name="not_measured">Nothing was measured in this time.</string>
+    <string name="not_measured_at">Nothing was measured at %1$s.</string>
     <string name="log">Log</string>
     <string name="event">Event</string>
     <string name="metric">Metric</string>
@@ -135,14 +141,9 @@
     <string name="trace_missing">This trace is not stored any more.</string>
     <string name="trace_logs">Logs of this trace</string>
     <string name="show_all_text">Show all</string>
-    <string name="no_changes">No changes in the last 7 days.</string>
     <string name="no_open_alerts">No open alerts</string>
     <string name="all_alerts">All alerts</string>
-    <string name="no_agent_metrics">No agent metrics in this time range.</string>
-    <string name="no_interfaces">No interfaces are known.</string>
-    <string name="all_interfaces">All interfaces</string>
     <string name="traffic">Traffic</string>
-    <string name="no_traffic">No traffic data in this time range.</string>
 
     <string name="camera_search">Camera name</string>
     <string name="picture_of">Picture of %1$s</string>
@@ -150,6 +151,17 @@
     <string name="recording_of">Recording of %1$s</string>
     <string name="recording_hint">Choose a time, or play the day from its first recording.</string>
     <string name="recording_gap">Nothing was recorded at this time.</string>
+    <string name="recorded">Recorded</string>
+    <string name="not_recorded">Not recorded</string>
+    <string name="not_recorded_for">Not recorded for %1$s</string>
+    <string name="recorded_on">Recorded %1$s</string>
+    <string name="recordings">Recordings</string>
+    <string name="back_to_live">Back to live</string>
+    <string name="picture_from">Picture from %1$s</string>
+    <string name="today">today</string>
+    <string name="yesterday">yesterday</string>
+    <string name="back_10">Back 10 seconds</string>
+    <string name="forward_10">Forward 10 seconds</string>
     <string name="go_to">Go to %1$s</string>
     <string name="go_to_time">Go to time</string>
     <string name="timeline">Timeline</string>
@@ -181,4 +193,17 @@
     <string name="start_over_title">Remove all installations from this device?</string>
     <string name="start_over_message">You are signed out of all of them, and their data is deleted from this device.</string>
     <string name="remove_all">Remove all</string>
+    <string name="more">More</string>
+    <string name="facts">Facts</string>
+    <string name="copy_all">Copy all</string>
+    <string name="copied">Copied</string>
+    <string name="all_times">All times</string>
+    <string name="last_7_days">Last 7 days</string>
+    <string name="port">Port</string>
+    <string name="errors">Errors</string>
+    <string name="ports">Ports</string>
+    <string name="all_not_online">All %1$s that are not online</string>
+    <string name="online_count">Online %1$s</string>
+    <string name="all_sites">All sites</string>
+    <string name="fewer_sites">Fewer sites</string>
 </resources>

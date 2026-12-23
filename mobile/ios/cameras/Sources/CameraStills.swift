@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import ServiceRadarCore
 import ServiceRadarDashboards
+import ServiceRadarExplore
 
 /// The newest picture of a camera that the installation has, or why there is none.
 public enum CameraStill: Equatable, Sendable {
@@ -37,13 +38,10 @@ public enum CameraStill: Equatable, Sendable {
         self = .missing(sentence)
     }
 
-    /// When the picture was taken. For one of today only the time, because a tile has little room. Nil without a
-    /// picture.
-    public func caption(now: Date, timeZone: TimeZone, locale: Locale) -> String? {
+    /// "3 h 10 min ago". Nil without a picture.
+    public func age(at now: Date) -> String? {
         guard case .picture(_, let time) = self else { return nil }
-        let formats = Formats(timeZone: timeZone, locale: locale)
-        let isOfToday = RecordingDay(containing: now, zone: timeZone).time.contains(time)
-        return "Picture from \(isOfToday ? formats.time(time) : formats.dateTime(time))"
+        return "\(lengthText(from: time, to: now)) ago"
     }
 
     private struct Refusal: Decodable { let reason: String? }

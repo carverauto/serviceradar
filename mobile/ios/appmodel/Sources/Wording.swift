@@ -50,9 +50,12 @@ extension AppFailure {
 
 extension APIError {
     /// Why a screen of the installation with this name could not load or change something.
-    public func message(for name: String) -> String {
+    /// `query` is what the server was asked.
+    public func message(for name: String, query: String = "") -> String {
         switch self {
-        case .rejected("starrocks_required"): "This needs StarRocks on this installation."
+        case .rejected("starrocks_required"):
+            query.split(separator: " ").contains { $0 == "in:flows" || $0 == "in:attributed_flows" }
+                ? "This installation keeps no flows." : "This installation does not keep this data."
         case .rejected(let reason?): reason
         case .rejected(nil): "\(name) did not accept the request."
         case .forbidden: "Your account may not see this. Ask an administrator of \(name) for access."

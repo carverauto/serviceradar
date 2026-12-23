@@ -2,6 +2,7 @@ import Accessibility
 import ServiceRadarCameras
 import ServiceRadarDashboards
 import ServiceRadarDesign
+import ServiceRadarExplore
 import ServiceRadarMedia
 import SwiftUI
 import UIKit
@@ -36,9 +37,8 @@ struct LivePicture: View {
             }
         }
         .frame(width: size.width, height: size.height)
-        .background(Palette.subtle)
+        .background(Palette.subtle, ignoresSafeAreaEdges: [])
         .animation(.easeOut(duration: 0.3), value: isLive)
-        .overlay(alignment: .bottomLeading) { StateMark(state: live.state).padding(Spacing.small) }
         .keepsScreenOn(isLive)
         .onChange(of: size, initial: true) {
             live.tile = PixelSize(width: max(Int(size.width * scale), 1), height: max(Int(size.height * scale), 1))
@@ -58,51 +58,63 @@ extension LiveCamera.State {
     fileprivate var spoken: String { [title, message].compactMap(\.self).joined(separator: ". ") }
 }
 
-private struct StateMark: View {
+/// The line below a live picture: whether it is live, how old the still is, and why there is no live picture.
+struct LiveLine: View {
+    let live: LiveCamera
+    let still: CameraStill?
+    /// The camera as its list showed it.
+    let state: CameraState
+    @Environment(\.pageSide) private var side
+
+    private var isEnded: Bool { if case .ended = live.state { true } else { false } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            FlowLayout(spacing: 12, lineSpacing: Spacing.xsmall) {
+                // The state of the camera says why it ended.
+                if !(isEnded && state.severity == .critical) { StateWord(state: live.state) }
+                if !state.isOnline { CameraMark(state: state) }
+                // The age counts on while there is nothing newer.
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    if let age = still?.age(at: context.date) {
+                        Text("Picture from \(age)").font(TypeScale.detail.monospacedDigit())
+                            .foregroundStyle(Palette.muted)
+                    }
+                }
+            }
+            Problem(text: live.state.message, retry: live.canRetry ? { live.retry() } : nil)
+        }
+        .padding(.horizontal, side)
+        .padding(.top, 14)
+        .frame(maxWidth: .infinity, minHeight: 48, alignment: .topLeading)
+    }
+}
+
+private struct StateWord: View {
     let state: LiveCamera.State
 
     var body: some View {
         switch state {
-        case .live: StatusMark(severity: .ok, word: state.title)
-        case .ended: StatusMark(severity: .warning, word: state.title)
-        case .connecting, .reconnecting: waiting
+        case .live: word("record.circle", Status.critical.fill)
+        case .ended: word("video.slash", Palette.muted)
+        case .connecting, .reconnecting:
+            HStack(spacing: Spacing.small) {
+                ProgressView().controlSize(.small).accessibilityHidden(true)
+                Text(state.title).font(TypeScale.label)
+            }
+            .foregroundStyle(Palette.ink)
         // A sentence says it.
         case .off: EmptyView()
         }
     }
 
-    private var waiting: some View {
-        HStack(spacing: Spacing.xsmall) {
-            ProgressView().controlSize(.small).tint(Status.unknown.foreground).accessibilityHidden(true)
-            // One word, which cannot wrap.
-            Text(state.title).lineLimit(1).minimumScaleFactor(0.5)
+    private func word(_ symbol: String, _ color: Color) -> some View {
+        HStack(spacing: Spacing.small) {
+            Image(systemName: symbol).font(.system(size: 16, weight: .bold)).foregroundStyle(color)
+                .accessibilityHidden(true)
+            Text(state.title).font(TypeScale.label).foregroundStyle(Palette.ink)
         }
-        .font(TypeScale.label)
-        .foregroundStyle(Status.unknown.foreground)
-        .padding(.horizontal, Spacing.small)
-        .padding(.vertical, Spacing.xsmall)
-        .background(Status.unknown.background, in: RoundedRectangle(cornerRadius: Radius.small))
-    }
-}
-
-/// When the still was taken, and why there is no live picture.
-struct LiveNotes: View {
-    let live: LiveCamera
-    let still: CameraStill?
-    @Environment(\.pageSide) private var side
-    private var captions = StillCaptions()
-
-    init(live: LiveCamera, still: CameraStill?) {
-        self.live = live
-        self.still = still
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.small) {
-            if let caption = captions.caption(of: still) { StillCaption(text: caption) }
-            Problem(text: live.state.message, retry: live.canRetry ? { live.retry() } : nil)
-        }
-        .padding(.horizontal, side)
+        .accessibilityElement(children: .combine)
     }
 }
 

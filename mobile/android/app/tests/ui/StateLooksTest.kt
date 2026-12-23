@@ -28,6 +28,7 @@ class StateLooksTest {
         phone.see("core-sw-01 is offline")
         phone.screenshot("explore-red-bar")
         alerts(phone)
+        devices(phone)
 
         // The outage begins anew, and its alert is acknowledged.
         phone.openTab("Home")
@@ -61,7 +62,7 @@ class StateLooksTest {
         // Below all that is asked for only then.
         phone.scrollTo("Alert raised")
         phone.screenshot("alert-below")
-        phone.goBack()
+        phone.backToList()
         phone.tap("Open")
         phone.see("More")
         phone.scrollTo("Offline at Porto")
@@ -78,17 +79,45 @@ class StateLooksTest {
         phone.screenshot("alert-resolve")
         phone.tap("Keep it open")
         phone.seeNoLonger("Keep it open")
-        phone.goBack()
+        phone.backToList()
 
         phone.scrollAndTap("db-02 disk is 88% full")
         phone.see("Resolve")
         phone.scrollTo("above the limit of 85% since ")
         phone.screenshot("alert-limit")
-        phone.goBack()
+        phone.backToList()
 
         StubServer.tell("very_many")
         phone.pullUntil("more alerts than the app has") { it.label.startsWith("Open ") && it.label.endsWith("+") }
         phone.screenshot("alerts-very-many")
+    }
+
+    /** The same outage, with ports that have faults. */
+    private fun devices(phone: Phone) {
+        StubServer.tell("devices")
+        phone.openTab("Devices")
+        phone.pullUntil("12 of 31 offline")
+        phone.screenshot("devices-outage")
+        phone.scrollAndTap("core-sw-01")
+        phone.seePart("Last reply at ")
+        phone.screenshot("device-offline")
+        phone.scrollTo("Power supply 2 has no input")
+        phone.screenshot("device-offline-below")
+        phone.backToList()
+        phone.pullUntil("Porto")
+        phone.tap("Porto")
+        phone.tap("All 31")
+        phone.tap("Search")
+        phone.write("core-sw-02")
+        phone.tap("core-sw-02")
+        phone.scrollTo("2 ports are down, 2 have errors")
+        phone.screenshot("device-ports-with-faults")
+        phone.scrollAndTap("All 50 ports")
+        phone.see("Errors in the last hour")
+        phone.screenshot("ports")
+        phone.goBack()
+        phone.see("All 50 ports")
+        phone.backToList()
     }
 
     private companion object {

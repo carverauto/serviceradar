@@ -28,18 +28,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.R
 import com.serviceradar.mobile.appmodel.Tab
-import com.serviceradar.mobile.appmodel.screens.AlertScreen
 import com.serviceradar.mobile.appmodel.screens.HomeScreen
+import com.serviceradar.mobile.appmodel.screens.Screen
+import com.serviceradar.mobile.dashboards.Severity
 import com.serviceradar.mobile.dashboards.view.Formats
 import com.serviceradar.mobile.design.Spacing
 import com.serviceradar.mobile.design.TypeScale
 import com.serviceradar.mobile.explore.Alert
+import com.serviceradar.mobile.explore.CameraState
 import com.serviceradar.mobile.explore.ExploreList
 import com.serviceradar.mobile.explore.state.FailureLine
 import com.serviceradar.mobile.explore.state.HomeField
@@ -54,32 +59,34 @@ import com.serviceradar.mobile.ui.CountBar
 import com.serviceradar.mobile.ui.CountBars
 import com.serviceradar.mobile.ui.EventItem
 import com.serviceradar.mobile.ui.EventList
+import com.serviceradar.mobile.ui.FieldState
 import com.serviceradar.mobile.ui.Frame
 import com.serviceradar.mobile.ui.LocalPageSide
 import com.serviceradar.mobile.ui.LocalPalette
 import com.serviceradar.mobile.ui.PageRow
 import com.serviceradar.mobile.ui.SectionHeader
+import com.serviceradar.mobile.ui.StateField
 import com.serviceradar.mobile.ui.StatusBarOnField
 import com.serviceradar.mobile.ui.Verdict
 import com.serviceradar.mobile.ui.drawing.EventMark
 import com.serviceradar.mobile.ui.isLargeText
 import com.serviceradar.mobile.ui.rememberFormats
-import com.serviceradar.mobile.video.CameraListContent
-import com.serviceradar.mobile.video.cameraRows
+import com.serviceradar.mobile.video.CameraTiles
+import com.serviceradar.mobile.video.Filters
 import java.time.Instant
 
 /** What is broken, and what happened in the last hours. */
 @Composable
-fun HomeContent(screen: HomeScreen, place: Place, frame: Frame, opened: AlertScreen?, modifier: Modifier = Modifier) {
+fun HomeContent(screen: HomeScreen, place: Place, frame: Frame, opened: Screen?, modifier: Modifier = Modifier) {
     val state by place.screens.monitor.state.collectAsState()
     val formats = rememberFormats()
     val now = frame.now
     val field = remember(state, formats, now) { HomeField.of(state, place.installation, formats, now) }
-    if (field.situation == Situation.CAMERAS) return CamerasHome(screen, state, formats, place, frame, modifier)
+    if (field.situation == Situation.CAMERAS) return CamerasHome(screen, state, formats, place, frame, opened, modifier)
     val list = rememberLazyListState()
     val isAtTop by remember(list) { derivedStateOf { list.firstVisibleItemIndex == 0 } }
     StatusBarOnField(field.situation.isOnField && !frame.isCovered && isAtTop)
-    val open = { alert: Alert -> place.openAlert(alert, opened) }
+    val open = { alert: Alert -> place.openAlert(alert, screen, opened) }
     // An old state is told as it was then.
     val isOld = field.situation == Situation.OLD
     val at = HomeOutage.at(state, now)
@@ -128,7 +135,7 @@ internal fun HomeTop(name: String, isOnField: Boolean, frame: Frame) {
     }
     Column(Modifier.statusBarsPadding()) {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = side, end = Spacing.xsmall),
+            Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = side, end = side - 12.dp),
             Arrangement.spacedBy(10.dp),
             Alignment.CenterVertically,
         ) {
@@ -154,13 +161,7 @@ private fun AlsoOffline(others: List<HomeOutage.Other>, place: Place) {
             PageRow(
                 other.text,
                 open,
-                icon = if (open ==
-                    null
-                ) {
-                    R.drawable.ic_devices
-                } else {
-                    R.drawable.ic_place
-                },
+                icon = if (open == null) R.drawable.ic_devices else R.drawable.ic_place,
                 isFault = true,
             )
         }
@@ -179,7 +180,7 @@ private fun AllByType(lines: List<FailureLine>) {
 
 /** The first steps with a new installation. The user takes them in the browser. */
 @Composable
-private fun WaysToAddDevices() = Column {
+internal fun WaysToAddDevices() = Column {
     SectionHeader(stringResource(R.string.ways_to_add))
     Way(R.string.way_agent, R.string.way_agent_detail, R.drawable.ic_devices)
     Way(R.string.way_controller, R.string.way_controller_detail, R.drawable.ic_wifi)
@@ -236,6 +237,7 @@ private fun CamerasHome(
     formats: Formats,
     place: Place,
     frame: Frame,
+    opened: Screen?,
     modifier: Modifier,
 ) = Column(modifier) {
     HomeTop(place.installation, isOnField = false, frame)
@@ -244,10 +246,20 @@ private fun CamerasHome(
         PageTitle(stringResource(R.string.no_state_title), Modifier.padding(horizontal = LocalPageSide.current))
         PageText(stringResource(R.string.no_state), Modifier.padding(top = Spacing.small))
     } else {
-        CameraListContent(cameras, place, chosen = null) {
-            val rows by cameras.rows.state.collectAsState()
-            HomeField.of(state, place.installation, formats, frame.now, cameraRows(rows, place)).title?.let {
-                Verdict(it, detail = "", Modifier.padding(top = Spacing.small, bottom = Spacing.large))
+        val filter by cameras.state.collectAsState()
+        val rows by cameras.rows.state.collectAsState()
+        val start by cameras.start.collectAsState()
+        val edge = when (CameraState.worst(start?.notOnline.orEmpty() + rows.pages.flatMap { it.result.rows })) {
+            Severity.OK, null -> FieldState.PLAIN
+            Severity.CRITICAL -> FieldState.CRITICAL_EDGE
+            else -> FieldState.WARNING_EDGE
+        }
+        CameraTiles(screen, cameras, place, frame, opened, isHome = true) { sentence ->
+            // The way back from those that are not online.
+            if (!filter.query.isPlain) Filters(cameras)
+            val field = HomeField.of(state, place.installation, formats, frame.now, sentence)
+            field.title?.let {
+                StateField(edge) { Verdict(it, field.detail.orEmpty(), isSmall = true) }
             }
         }
     }

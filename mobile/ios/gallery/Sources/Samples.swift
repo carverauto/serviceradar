@@ -71,6 +71,26 @@ enum Samples {
 
     static let disk = wave(97, from: at(20, 31), every: 3.75) { 71 + $0 * 0.177 + 0.3 * sin($0 * 1.7) }
     static let battery = wave(40, from: at(25, 52), every: 1) { $0 == 20 ? .nan : max(4, 60 - $0 * 1.5) }
+    static let charge = ValueChart(battery, in: TimeWindow(start: at(25, 52), now: now), bucket: 60, whole: 100)
+    static let replies = LastReplies(
+        wave(23, from: at(25, 52), every: 1) { 3 + sin($0 * 0.8) },
+        in: TimeWindow(start: at(25, 52), now: now))
+    static let uptime = UptimeStrip([
+        .init(state: .unknown, from: at(2, 31), to: at(6, 0)), .init(state: .online, from: at(6, 0), to: at(15, 40)),
+        .init(state: .offline, from: at(15, 40), to: at(16, 46)), .init(state: .online, from: at(16, 46), to: now),
+    ])
+    static let ports: [(number: String, mark: PortFace.Mark)] = (1...26).map { number in
+        let mark: PortFace.Mark =
+            switch number {
+            case 4: .down
+            case 9: .errors(0.3)
+            case 12: .unknown
+            case 14...18: .free
+            case 25: .used(0.95)
+            default: .used(Double(number) / 40)
+            }
+        return (String(number), mark)
+    }
     static let link = wave(40, from: at(25, 52), every: 1) { 70 + 6 * sin($0 * 0.9) + ($0 > 33 ? 16 : 0) }
 
     static let score = TimeScore(

@@ -101,6 +101,10 @@
         "sent": [
           {
             "request": "POST /api/query",
+            "text": "in:camera_sources stats:\"count() as cameras by availability_status\" limit:20"
+          },
+          {
+            "request": "POST /api/query",
             "text": "in:camera_sources sort:display_name:asc"
           }
         ]

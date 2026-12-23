@@ -20,6 +20,27 @@ public struct RecordingDay: Equatable, Sendable {
         self.time = start..<calendar.startOfDay(for: noon)
     }
 
+    /// The time of this day on a clock. Twice on the day when the clocks go back, then the one nearer to `position`. Where
+    /// they go forward, the first time after the hour that does not exist.
+    public func time(hour: Int, minute: Int, near position: Date) -> Date {
+        let clock = DateComponents(hour: hour, minute: minute)
+        let found = [Calendar.RepeatedTimePolicy.first, .last].compactMap { policy in
+            calendar.nextDate(
+                after: time.lowerBound - 1, matching: clock, matchingPolicy: .nextTime, repeatedTimePolicy: policy)
+        }
+        .filter(time.contains)
+        return found.min { abs($0.timeIntervalSince(position)) < abs($1.timeIntervalSince(position)) }
+            ?? time.lowerBound
+    }
+
+    /// What a clock shows at a time.
+    public func clock(at time: Date) -> (hour: Int, minute: Int) {
+        let parts = calendar.dateComponents([.hour, .minute], from: time)
+        return (parts.hour ?? 0, parts.minute ?? 0)
+    }
+
+    public var zone: TimeZone { calendar.timeZone }
+
     public var next: RecordingDay { RecordingDay(startingAt: time.upperBound, calendar) }
     public var previous: RecordingDay { RecordingDay(startingAt: time.lowerBound - 1, calendar) }
 }

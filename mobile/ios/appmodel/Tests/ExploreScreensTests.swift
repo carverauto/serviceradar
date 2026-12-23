@@ -221,7 +221,8 @@ import Testing
 
     @Test func theFirstScreenOfATabStays() async throws {
         let screens = try await signIn()
-        guard case .list(let devices)? = screens.first(of: .devices) else { return #expect(Bool(false)) }
+        guard case .devices(let tab)? = screens.first(of: .devices) else { return #expect(Bool(false)) }
+        let devices = tab.list
         func run(_ text: String) {
             screens.openEditor(devices.text, in: .devices)
             guard case .editor(let editor)? = screens.path(of: .devices).last else { return #expect(Bool(false)) }
@@ -231,7 +232,7 @@ import Testing
         run("in:devices vendor_name:Example")
         #expect(screens.path(of: .devices).isEmpty && devices.text == "in:devices vendor_name:Example")
         run("in:logs")
-        #expect(screens.first(of: .devices) == .list(devices))
+        #expect(screens.first(of: .devices) == .devices(tab) && !tab.isOverview)
         guard case .list(let logs)? = screens.path(of: .devices).last else { return #expect(Bool(false)) }
         #expect(logs.list == .logs)
     }
@@ -268,17 +269,19 @@ import Testing
 
     @Test func anActionIsSentOnceAndShowsEverywhere() async throws {
         server.rows = [FakeExplore.alert("a-1"), FakeExplore.alert("a-2")]
+        device.network.permissions = ["observability.alerts.view"]
         let screens = try await signIn()
         let alerts = try list(screens, .alerts)
         alerts.load()
         screens.openDevice("d1", title: "host01", in: .devices)
         guard case .device(let home)? = screens.path(of: .devices).last else { return #expect(Bool(false)) }
-        home.alerts.show()
+        let visible = Task { await home.keepFresh(screens.access) }
+        defer { visible.cancel() }
         screens.openAlert("a-1", title: "Alert a-1", in: .home)
         guard case .alert(let alert)? = screens.path(of: .home).last else { return #expect(Bool(false)) }
         alert.alert.show()
         try await device.wait {
-            !alerts.rows.results.pages.isEmpty && home.alerts.value != nil && alert.alert.value != nil
+            !alerts.rows.results.pages.isEmpty && home.page(context)?.alerts.value != nil && alert.alert.value != nil
         }
 
         device.network.isHolding = true
@@ -294,7 +297,7 @@ import Testing
         #expect(alert.alert.value.map { Alert($0).status } == .acknowledged)
         let both: [Alert.Status] = [.acknowledged, .pending]
         #expect(alerts.rows.results.pages.flatMap(\.rows).map { Alert($0).status } == both)
-        #expect(home.alerts.value?.map { Alert($0).status } == both)
+        #expect(home.page(context)?.alerts.value?.map(\.status) == both)
     }
 
     /// The server may have done it, so the user has to learn how it ended.

@@ -19,13 +19,12 @@ enum class Tab(val feature: Feature) {
 /** Whether the installation provides something that the user is allowed to use. */
 enum class Availability {
     AVAILABLE,
-    STARROCKS_REQUIRED,
 
     /** Unavailable for a reason this app does not know. */
     UNAVAILABLE,
 }
 
-/** What the signed-in user can open. Null means that the user may not use it and does not see it. */
+/** What the signed-in user can open. Null means that nobody offers it to them, so that they do not see it. */
 class Areas(bootstrap: Bootstrap) {
     private val features = bootstrap.features.associateBy { it.id }
 
@@ -34,7 +33,7 @@ class Areas(bootstrap: Bootstrap) {
     /** The dashboards of the tab Explore. */
     val dashboards: Availability? = availability("dashboards")
 
-    /** The menu of the tab Explore, without what the user may not see. */
+    /** The menu of the tab Explore, without what the user cannot see. */
     val observe: List<ObserveItem> =
         OBSERVE_LISTS.mapNotNull { list -> this[list]?.let { ObserveItem.OfList(list, it) } } +
             listOf(ObserveItem.Query, ObserveItem.SavedQueries)
@@ -104,8 +103,10 @@ class Areas(bootstrap: Bootstrap) {
         val feature = features[id]
         return when {
             feature?.available == true -> Availability.AVAILABLE
-            feature?.reason == "permission_required" -> null
-            feature?.reason == "starrocks_required" -> Availability.STARROCKS_REQUIRED
+
+            // The installation has no store for it, which is nothing that the user can change.
+            feature?.reason in setOf("permission_required", "starrocks_required") -> null
+
             else -> Availability.UNAVAILABLE
         }
     }

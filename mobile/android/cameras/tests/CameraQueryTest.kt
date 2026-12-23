@@ -34,6 +34,20 @@ class CameraQueryTest {
         assertEquals("no example has these choices", emptySet<String>(), unused)
     }
 
+    /** The server parses and runs each of these texts in its own tests. */
+    @Test
+    fun theOverviewAsksTheQueriesOfTheContract() {
+        val file = File(checkNotNull(System.getenv("QUERIES"))).resolveSibling("page_queries.json")
+        val contract = Json.parseToJsonElement(file.readText()).jsonArray.map { it.jsonObject }
+            .associate { it.text("id") to it.text("text") }.filterKeys { it.orEmpty().startsWith("cameras_") }
+        val queries = mapOf(
+            "cameras_by_state" to CameraQuery.BY_STATE.text,
+            "cameras_not_online_first" to CameraQuery.NOT_ONLINE_FIRST.text,
+            "cameras_online" to CameraQuery.ONLINE.text,
+        )
+        assertEquals(contract, queries)
+    }
+
     private fun JsonObject.text(name: String) = getValue(name).jsonPrimitive.contentOrNull
 
     @Test

@@ -128,10 +128,10 @@ public struct AlertBar: View {
         HStack(spacing: 10) {
             Button(action: onOpen) {
                 HStack(spacing: 10) {
-                    // The largest text needs the room.
+                    // The largest text needs the room, also that of the button. The page of the alert has it.
                     if !isLarge { SignMark(.critical, size: 22) }
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(title).font(TypeScale.label.weight(.semibold))
+                        Text(title).font(TypeScale.label.weight(.semibold)).truncationMode(.middle)
                         ViewThatFits(in: .horizontal) {
                             Text(detail)
                             // Only how long, when there is no room for the rest.
@@ -148,8 +148,11 @@ public struct AlertBar: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(AlertSign.critical.word), \(title), \(detail)")
-            if let onAcknowledge {
+            if isLarge {
+                Image(systemName: "chevron.forward").padding(.trailing, Spacing.medium).accessibilityHidden(true)
+            } else if let onAcknowledge {
                 Button(AlertAnswer.acknowledge.title, action: onAcknowledge).buttonStyle(SmallPill(isBusy: isBusy))
+                    .fixedSize()
             }
         }
         // It grows only a little, or it would hide the page. A long press shows its words in large.

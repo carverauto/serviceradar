@@ -1,8 +1,8 @@
 package com.serviceradar.mobile.explore
 
 import com.serviceradar.mobile.dashboards.Severity
-import com.serviceradar.mobile.dashboards.TimeRange
 import com.serviceradar.mobile.dashboards.view.RowView
+import com.serviceradar.mobile.explore.device.Traffic
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -77,8 +77,7 @@ class ContractRowsTest {
             contract("cameras").rows.map { words(DeviceView.camera(it).row) },
         )
         // 125000.5 bytes are a million bits.
-        val traffic = MetricChart.traffic("sr:1", index = 3, TimeRange.LAST_24_HOURS)
-        assertEquals("1 Mbit/s", traffic.view(contract("series").rows, FORMATS)?.lines?.first()?.latest)
+        assertEquals("1 Mbit/s", Traffic.IN.samples(contract("series").rows).last().value?.let(Traffic::text))
     }
 
     @Test

@@ -12,11 +12,10 @@ struct ScreenView: View {
     let installation: Installation
     let openInstallations: () -> Void
     let select: (AppTab) -> Void
-    /// The camera that is open next to the list of cameras.
-    var openedCamera: CameraScreen?
+    /// It is the list of a tablet, which has what a row opens beside it.
+    var isBesideDetail = false
     @Environment(\.openURL) private var openURL
     @Environment(\.isTablet) private var isTablet
-    @Environment(\.verticalSizeClass) private var height
     @State private var isPageMissing = false
 
     var body: some View {
@@ -31,7 +30,7 @@ struct ScreenView: View {
     @ViewBuilder private var page: some View {
         switch screen {
         // Their own bars and pictures go down to the edge.
-        case .alert, .camera, .editor: content
+        case .alert, .camera, .editor, .device: content
         default: content.fadesAboveTabs()
         }
     }
@@ -39,6 +38,7 @@ struct ScreenView: View {
     @ViewBuilder private var content: some View {
         switch screen {
         case .state(let board): HomeView(board: board, place: place)
+        case .devices(let devices): DevicesView(screen: devices, place: place)
         case .alerts(let alerts): AlertsView(screen: alerts, place: place)
         case .explore(let folder): ExploreView(folder: folder, place: place, actions: actions)
         case .folder(let folder):
@@ -55,24 +55,24 @@ struct ScreenView: View {
                 links: MapLinks(
                     canOpen: { screens.access.canOpen($0) },
                     open: { link, title in screens.open(link, title: title, in: tab) }))
-        case .list, .device, .interfaces, .interface, .trace, .record, .alert, .editor, .result, .savedQueries:
+        case .list, .device, .ports, .interface, .trace, .record, .alert, .editor, .result, .savedQueries:
             ExploreScreenView(screen: screen, place: place)
-        case .cameras(let list): CamerasView(screen: list, opened: openedCamera, place: place)
+        case .cameras(let list): CamerasView(screen: list, place: place)
         case .camera(let camera):
             CameraView(screen: camera, place: place)
                 // It stays inside of the safe area, so its words need no more room beside the camera of the phone.
                 .environment(\.pageSide, isTablet ? Spacing.wideSide : Spacing.side)
-                .navigationTitle(camera.title)
+                .navigationTitle("")
                 .navigationBarTitleDisplayMode(.inline)
-                // On its side, a phone has room only for the picture.
-                .toolbar(height == .compact ? .hidden : .automatic, for: .tabBar)
+                // A phone needs the room for the picture and the day.
+                .toolbar(isTablet ? .automatic : .hidden, for: .tabBar)
         }
     }
 
     private var place: Place {
         Place(
             tab: tab, screens: screens, installation: installation, openPage: { openPage($0) },
-            openInstallations: openInstallations, select: select)
+            openInstallations: openInstallations, select: select, isBesideDetail: isBesideDetail)
     }
 
     private var actions: CatalogActions {

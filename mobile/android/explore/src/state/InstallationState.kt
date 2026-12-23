@@ -7,6 +7,7 @@ import com.serviceradar.mobile.explore.firstOf
 import com.serviceradar.mobile.explore.instant
 import com.serviceradar.mobile.explore.nested
 import com.serviceradar.mobile.explore.text
+import com.serviceradar.mobile.explore.unpacked
 import java.time.Duration
 import java.time.Instant
 
@@ -46,6 +47,17 @@ data class StateDevice(val row: SrqlRow) {
 
 data class DeviceCounts(val online: Int, val offline: Int, val unknown: Int) {
     val total: Int = online + offline + unknown
+
+    companion object {
+        /** From an answer that counts devices by their availability. */
+        fun of(rows: List<SrqlRow>): DeviceCounts {
+            val counts = rows.map { it.unpacked() }.groupBy({ it.text("availability") }, { it.count("devices") })
+                .mapValues { it.value.sum() }
+            val online = counts["available"] ?: 0
+            val offline = counts["unavailable"] ?: 0
+            return DeviceCounts(online, offline, counts.values.sum() - online - offline)
+        }
+    }
 }
 
 /** The open alerts, the most severe first. [hasMore] when the server has more than these. */

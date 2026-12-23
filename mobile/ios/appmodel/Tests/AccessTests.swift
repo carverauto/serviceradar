@@ -17,12 +17,18 @@ import Testing
                 "cameras: added_later",
             ], [], [.home, .cameras]
         ),
-        // Explore holds several lists, and one is enough, also one that is closed.
+        // Explore holds several lists, and one is enough, also one that is closed. One that is not kept does not count.
+        (
+            [
+                "dashboards: permission_required", "devices: permission_required", "flows: added_later",
+                "cameras: permission_required",
+            ], [], [.home, .explore]
+        ),
         (
             [
                 "dashboards: permission_required", "devices: permission_required", "flows: starrocks_required",
                 "cameras: permission_required",
-            ], [], [.home, .explore]
+            ], [], [.home]
         ),
         (
             [
@@ -36,11 +42,10 @@ import Testing
     }
 
     /// The server refuses the rest, so a link to it would only lead to an error.
-    @Test func linksAndSectionsNeedTheirPermission() async throws {
+    @Test func linksNeedTheirPermission() async throws {
         let nothing = ExploreAccess(try await bootstrap(features: ["devices: permission_required"]))
         #expect(!nothing.canOpen(.device(id: "a")) && !nothing.canOpen(.alert(id: "a")) && !nothing.canChangeAlerts)
         #expect(nothing.canOpen(.dashboard(.authored, id: "a")))
-        #expect(DeviceSection.visible(for: nothing) == [.availability, .interfaces, .cameras])
 
         let some = ExploreAccess(
             try await bootstrap(
@@ -49,7 +54,6 @@ import Testing
                     "observability.alerts.view", "observability.alerts.manage", "observability.events.view",
                 ]))
         #expect(some.canOpen(.device(id: "a")) && some.canOpen(.alert(id: "a")) && some.canChangeAlerts)
-        #expect(DeviceSection.visible(for: some) == [.availability, .alerts, .interfaces, .cameras, .links])
         #expect(!some.canSee(.flows) && !some.canSee(.logs))
     }
 
@@ -58,7 +62,7 @@ import Testing
             "dashboards", "flows: starrocks_required", "cameras: added_later",
         ])
         #expect(bootstrap.access(to: .dashboards) == .available)
-        #expect(bootstrap.access(to: .flows) == .unavailable("Flows need StarRocks on this installation."))
+        #expect(bootstrap.access(to: .flows) == .hidden)
         #expect(bootstrap.access(to: .cameras) == .unavailable("Cameras are not available on this installation."))
         // An installation that does not list the area does not offer it.
         #expect(bootstrap.access(to: .devices) == .unavailable("Devices are not available on this installation."))

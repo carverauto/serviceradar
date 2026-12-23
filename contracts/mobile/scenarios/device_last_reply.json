@@ -1,0 +1,51 @@
+{
+  "about": "The last reply is the last one that the server has, also when it came after the change of the state.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000331\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000331", "name": "host331", "hostname": "host331.example.com", "ip": "192.0.2.81", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-000000000331\" metric_name:(\"icmp_response_time_ns\",\"sweep.host.icmp_response_time_ns\") time:[2026-06-12T11:13:00Z,2026-06-12T12:00:00Z] bucket:1m agg:avg series:metric_name sort:timestamp:asc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:40:00Z", "series": "icmp_response_time_ns", "value": 2000000.0},
+              {"timestamp": "2026-06-12T11:41:00Z", "series": "icmp_response_time_ns", "value": 2000000.0},
+              {"timestamp": "2026-06-12T11:42:00Z", "series": "icmp_response_time_ns", "value": 2000000.0},
+              {"timestamp": "2026-06-12T11:43:00Z", "series": "icmp_response_time_ns", "value": 2000000.0},
+              {"timestamp": "2026-06-12T11:44:00Z", "series": "icmp_response_time_ns", "value": 2000000.0}
+            ],
+            "schema": {"columns": ["timestamp", "series", "value"]},
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000331", "title": "host331"},
+    {
+      "expect": {"sentence": "Offline for 17 min", "last_reply": "Last reply at 11:44", "sections": {"Last reply": "shown", "Availability": "shown"}, "parts": ["Last reply", "Availability", "Related", "Facts"]}
+    }
+  ]
+}

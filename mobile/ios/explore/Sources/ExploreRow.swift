@@ -142,7 +142,7 @@ extension Mark {
     }
 
     static func log(_ row: SRQLRow) -> Self {
-        var word = row.text("severity_text")?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+        var word = (row.text("severity_text") ?? "").filter { !$0.isWhitespace }.lowercased()
         if word.hasPrefix("severity_number_") { word.removeFirst("severity_number_".count) }
         while word.last?.isNumber == true { word.removeLast() }
         if word.isEmpty {

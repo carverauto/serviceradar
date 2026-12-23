@@ -52,7 +52,7 @@ public final class Screens {
         board = StateBoard(source: source, access: StateAccess(bootstrap))
         paths = [
             .alerts: [.alerts(AlertsScreen(source: source, board: board))],
-            .devices: [.list(ListScreen(.devices, text: ExploreQuery(.devices).text, source: source))],
+            .devices: [.devices(DevicesScreen(source: source))],
             .cameras: [.cameras(CameraListScreen(source: source, cameras: cameras))],
             .explore: [.explore(FolderScreen(id: nil, title: "", api: api))],
         ]
@@ -76,6 +76,15 @@ public final class Screens {
     /// The user went back.
     public func setPath(_ path: [Screen], of tab: AppTab) {
         if let first = first(of: tab) { paths[tab] = [first] + path }
+    }
+
+    /// What `open` opens takes the place of all that is open in the tab. When it is the first of that already, the user
+    /// goes back to it.
+    public func replacePath(of tab: AppTab, _ open: () -> Void) {
+        let before = path(of: tab)
+        setPath([], of: tab)
+        open()
+        if let first = before.first, path(of: tab).first?.shows(sameAs: first) == true { setPath([first], of: tab) }
     }
 
     /// Opens a dashboard. One that runs only in the browser has no screen.

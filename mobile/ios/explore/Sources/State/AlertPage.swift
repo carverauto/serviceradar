@@ -95,9 +95,7 @@ public struct AlertPage: Equatable, Sendable {
         logs = Array((facts?.logs ?? []).prefix(AlertFacts.mostLogs))
         history = Self.history(alert, me, context)
         site = (alert.isUnresolved ? facts?.site : nil).flatMap { site in
-            guard site.offline > 0, let name = device?.site else { return nil }
-            let known = "\(context.formats.count(site.offline)) of \(context.formats.count(site.all)) devices"
-            return "\(known) \(isOrAre(site.offline)) offline at \(name)"
+            device?.site.flatMap { site.offlineText(at: $0, context.formats) }
         }
         guard let facts else {
             (limit, isLimitNow, score, lanes) = (nil, false, nil, [])

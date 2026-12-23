@@ -22,21 +22,28 @@ public struct ListContents: Sendable {
     /// The user can scroll on.
     public let hasMore: Bool
 
-    /// `empty` is what to say about a list without rows, and `name` the installation's name.
+    /// `lists` have their rows one below the other, and only the last one can go on. `empty` is what to say without rows,
+    /// and `name` the installation's name. `countsFailure` is why the numbers above the rows are old, and `goodAt` when
+    /// all of it was new.
     @MainActor init(
-        _ list: RowList, _ rows: [ExploreRow], empty: String, refreshes: Bool, name: String, _ context: RowContext
+        _ lists: [RowList], _ rows: [ExploreRow], empty: String, refreshes: Bool, name: String,
+        countsFailure: APIError? = nil, goodAt: Date? = nil, _ context: RowContext
     ) {
-        let results = list.results
-        let error = list.failure
-        let reason = error?.message(for: name)
+        let last = lists[lists.count - 1]
+        let results = last.results
+        let error = lists.lazy.compactMap(\.failure).first ?? (rows.isEmpty ? nil : countsFailure)
+        let reason = error?.message(for: name, query: last.text)
         self.rows = rows
         // A page can be empty although there are more.
-        let isWaiting =
+        let isWaiting = lists.map(\.results).contains { results in
             results.pages.isEmpty || results.phase == .loadingFirst || results.phase == .loadingMore || results.hasMore
+        }
         isLoading = rows.isEmpty && error == nil && isWaiting
         message = rows.isEmpty && !isLoading ? reason ?? empty : nil
-        failure = rows.isEmpty ? nil : reason
-        notes = [results.pages.first?.notice, list.cutNote].compactMap(\.self)
+        failure =
+            rows.isEmpty
+            ? nil : reason.map { "\($0)\(goodAt.map { " This is from \(context.point($0))." } ?? "")" }
+        notes = [results.pages.first?.notice, last.cutNote].compactMap(\.self)
         age = results.refreshedAt.map {
             let isFresh = refreshes && results.pages.count == 1
             return "Updated \(context.formats.time($0)). "
@@ -48,11 +55,17 @@ public struct ListContents: Sendable {
     }
 }
 
+private func noDevicesText(_ name: String) -> String {
+    "No devices yet. Open \(name) on a computer to add the first ones."
+}
+
 extension ListScreen {
     public func contents(installation name: String, _ context: RowContext) -> ListContents {
         ListContents(
-            rows, list.pages.rows(rows.results.pages, context),
-            empty: list.emptyText + (query?.time == nil ? "" : " Try a longer time range."), refreshes: true,
+            [rows], list.pages.rows(rows.results.pages, context),
+            empty: query == ExploreQuery(.devices)
+                ? noDevicesText(name)
+                : list.emptyText + (query?.time == nil ? "" : " Try a longer time range."), refreshes: true,
             name: name, context)
     }
 
@@ -60,11 +73,20 @@ extension ListScreen {
     public var searchNote: String? { list.searchNote(for: searchText) }
 }
 
-extension InterfacesScreen {
+extension DevicesScreen {
     public func contents(installation name: String, _ context: RowContext) -> ListContents {
-        ListContents(
-            rows, RowPages.interfaces.rows(rows.results.pages, context), empty: "No interfaces are known.",
-            refreshes: true, name: name, context)
+        guard isOverview else { return list.contents(installation: name, context) }
+        return ListContents(
+            [list.rows], ExploreList.devices.pages.rows(list.rows.results.pages, context),
+            empty: noDevicesText(name), refreshes: true, name: name, countsFailure: tally == nil ? nil : counts.failure,
+            goodAt: goodAt, context)
+    }
+
+    /// The server answered that there is no device.
+    public var isEmpty: Bool {
+        let results = list.rows.results
+        return isOverview && !isAsking && results.phase == .idle && !results.pages.isEmpty
+            && results.pages.allSatisfy(\.rows.isEmpty) && !results.hasMore && (tally?.counts.all ?? 0) == 0
     }
 }
 
@@ -74,7 +96,7 @@ extension ResultScreen {
         return (
             view.chart,
             ListContents(
-                rows, view.rows, empty: "The query has no rows.", refreshes: false, name: name, context)
+                [rows], view.rows, empty: "The query has no rows.", refreshes: false, name: name, context)
         )
     }
 }

@@ -308,13 +308,22 @@ def interfaces(now: datetime) -> list[dict]:
             "if_name": f"eth{port:02}",
             "if_descr": f"Ethernet {port}",
             "if_alias": "Uplink to SITE02" if port == 1 else None,
+            "if_type": 6,
             "if_type_name": "ethernetCsmacd",
+            "interface_kind": "physical",
             "speed_bps": 1_000_000_000,
             "mtu": 1500,
             "if_phys_address": f"00:00:5E:00:53:{0x80 + port:02X}",
             "ip_addresses": [_ip(n)] if port == 1 else [],
             "if_admin_status": 2 if port == 3 else 1,
             "if_oper_status": 2 if port in (2, 3) else 1,
+            "in_errors": 0.0,
+            "out_errors": 0.0,
+            "favorited": port == 1,
+            "created_at": written(now - timedelta(days=200)),
+            "_load": (0.02, 0.01) if port not in (2, 3) else (0, 0),
+            "_errors": 0,
+            "_stopped": None,
         }
 
     return [interface(n, port) for n in range(1, HOSTS + 1) for port in range(1, 13 if n == 1 else 3)]
@@ -323,26 +332,45 @@ def interfaces(now: datetime) -> list[dict]:
 def availability(now: datetime) -> list[dict]:
     """The first host was away for ten minutes."""
 
-    def change(before, after, age):
-        time = written(now - age)
-        return {"device_uid": device_uid(1), "from_state": before, "to_state": after, "changed_at": time}
-
+    back, away = written(now - timedelta(days=2)), written(now - timedelta(days=2, minutes=10))
     return [
-        change("unavailable", "available", timedelta(days=2)),
-        change("available", "unavailable", timedelta(days=2, minutes=10)),
+        availability_change(device_uid(1), "unavailable", away, "available", back),
+        availability_change(device_uid(1), "available", written(now - timedelta(days=40)), "unavailable", away),
     ]
 
 
-def cameras(now: datetime) -> list[dict]:
-    """More than a page. The state of the third is not known, and the second and each tenth after it are offline."""
+def availability_change(uid: str, before: str, since: str, after: str, time: str) -> dict:
+    return {
+        "device_uid": uid,
+        "changed_at": time,
+        "to_state": after,
+        "from_state": before,
+        "from_since": since,
+        "authority_class": "active_probe",
+        "source_kind": "sweep",
+        "reporter_agent_id": "agent-site01",
+        "rule": "single_reporter",
+        "conflict": False,
+        "created_at": time,
+    }
+
+
+def cameras(now: datetime, count: int = CAMERAS) -> list[dict]:
+    """More than a page. The state of the third is not known, and the second and each tenth after it are offline.
+
+    Of the offline ones only the last has a still, from before it stopped. Two were never recorded, and the
+    recordings of the fifth have a long gap. Of the further cameras of the largest installation few are offline.
+    """
     others = {3: None, 13: "online", 14: "degraded", 16: "missing"}
+    recordings = {5: "long_gap", 6: "none", 22: "none"}
 
     def camera(n):
-        offline = n % 10 == 2
+        offline = n % 10 == 2 if n <= CAMERAS else n % 400 == 0
+        stopped = now - timedelta(minutes=190 if n == 22 else 2000)
         return {
             "id": _id(6, n),
             "device_uid": device_uid(n),
-            "display_name": "SITE01 entrance" if n == 1 else f"SITE01 gate {n:02}",
+            "display_name": _camera_name(n),
             "vendor": "Example Vendor" if n % 2 else "Example Corp",
             "vendor_camera_id": f"camera-{n}",
             "availability_status": "unavailable" if offline else others.get(n, "available"),
@@ -350,7 +378,7 @@ def cameras(now: datetime) -> list[dict]:
             "lifecycle_state": "active",
             "assigned_agent_id": "agent-site01",
             "assigned_gateway_id": "gateway-site01",
-            "last_activity_at": None if offline else written(now),
+            "last_activity_at": written(stopped if offline else now),
             "stream_profiles": [
                 {
                     "id": _id(7, n),
@@ -363,9 +391,17 @@ def cameras(now: datetime) -> list[dict]:
                 }
             ],
             "updated_at": written(now),
+            "_still": 190 if n == 22 else None if offline else 1,
+            "_recordings": recordings.get(n, "each_hour"),
         }
 
-    return [camera(n) for n in range(1, CAMERAS + 1)]
+    return [camera(n) for n in range(1, count + 1)]
+
+
+def _camera_name(n: int) -> str:
+    if n > CAMERAS:
+        return f"SITE{2 + n % 9:02} hall {n:04}"
+    return "SITE01 entrance" if n == 1 else f"SITE01 gate {n:02}"
 
 
 # What the counters and gauges swing around: percent, or bytes in a second.

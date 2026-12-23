@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,8 +55,8 @@ fun PageRow(
                 Icon(painterResource(icon), iconLabel, Modifier.size(24.dp), color)
             }
             Column(Modifier.weight(1f), Arrangement.spacedBy(2.dp)) {
-                Text(title, color = ink, style = TypeScale.heading)
-                if (!detail.isNullOrEmpty()) Text(detail, color = palette.muted, style = TypeScale.detail)
+                NameText(title, style = TypeScale.heading, color = ink)
+                if (!detail.isNullOrEmpty()) NameText(detail, style = TypeScale.detail, color = palette.muted)
             }
             when {
                 trailing != null -> trailing()

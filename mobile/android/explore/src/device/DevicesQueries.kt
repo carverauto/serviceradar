@@ -1,0 +1,43 @@
+package com.serviceradar.mobile.explore.device
+
+import com.serviceradar.mobile.dashboards.SrqlApi
+import com.serviceradar.mobile.explore.ExploreList
+import com.serviceradar.mobile.explore.ExploreQuery
+import com.serviceradar.mobile.explore.PartQuery
+import com.serviceradar.mobile.explore.SrqlText
+import com.serviceradar.mobile.explore.state.DeviceCounts
+import com.serviceradar.mobile.explore.state.StateQueries
+
+/** What the tab Devices asks for. `contracts/mobile/page_queries.json` has the same texts. */
+object DevicesQueries {
+    /** The states with the fewest devices come first, so that only sites without trouble can be missing. */
+    val bySite = PartQuery(
+        "in:devices stats:\"count() as devices by tags.site,availability\" " +
+            "sort:availability:desc,devices:desc limit:${DevicesTally.MOST_GROUPS}",
+        DevicesTally.MOST_GROUPS,
+    )
+
+    /** Null when the answer has no counts in it. */
+    suspend fun count(srql: SrqlApi): DevicesTally? {
+        val rows = srql.query(bySite.text, limit = bySite.limit).rows
+        if (rows.size < DevicesTally.MOST_GROUPS) return DevicesTally.of(rows)
+        val all = StateQueries.devices.let { srql.query(it.text, limit = it.limit) }
+        return DevicesTally.of(rows, DeviceCounts.of(all.rows))
+    }
+
+    /** One segment of all devices, or of those at a [site]. */
+    fun list(segment: DevicesSegment, site: String?): String {
+        val filter = when (segment) {
+            DevicesSegment.OFFLINE -> "availability:unavailable"
+            DevicesSegment.UNKNOWN -> "availability:unknown"
+            DevicesSegment.ALL -> null
+        }
+        if (filter == null && site == null) return ExploreQuery(ExploreList.DEVICES).text
+        return listOfNotNull(
+            "in:devices",
+            filter,
+            site?.let { "tags.site:(${SrqlText.quoted(it)})" },
+            if (filter == null) ExploreList.DEVICES.sort else "sort:last_seen:desc",
+        ).joinToString(" ")
+    }
+}

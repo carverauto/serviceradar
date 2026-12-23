@@ -65,12 +65,7 @@ private fun Bar(item: CountBar, part: Float, color: Color, number: @Composable (
     Arrangement.spacedBy(12.dp),
     Alignment.CenterVertically,
 ) {
-    Text(
-        item.name,
-        Modifier.weight(0.42f),
-        fontWeight = FontWeight.Medium,
-        style = TypeScale.detail,
-    )
+    NameText(item.name, Modifier.weight(0.42f), TypeScale.detail.copy(fontWeight = FontWeight.Medium))
     number()
     Box(Modifier.weight(0.58f)) {
         val shape = RoundedCornerShape(Radius.bar)

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -19,15 +20,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.R
 import com.serviceradar.mobile.cameras.Still
+import com.serviceradar.mobile.design.Radius
 import com.serviceradar.mobile.design.Spacing
+import com.serviceradar.mobile.design.TypeScale
 import com.serviceradar.mobile.ui.LocalPalette
 import java.time.Instant
-import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -55,16 +57,18 @@ internal fun StillPicture(
     }
 }
 
-/** When the [still] was taken. Null without a picture. */
+/** How old the [still] is. It has a ground of its own, because it stands on the picture. */
 @Composable
-internal fun captionOf(still: Still?): String? {
-    val locale = LocalConfiguration.current.locales[0]
-    return (still as? Still.Picture)?.caption(Instant.now(), ZoneId.systemDefault(), locale)
+internal fun StillAge(still: Still.Picture, now: Instant, modifier: Modifier = Modifier) {
+    val palette = LocalPalette.current
+    Text(
+        still.age(now),
+        modifier.background(palette.canvas.copy(alpha = 0.86f), RoundedCornerShape(Radius.small))
+            .padding(horizontal = 7.dp, vertical = 3.dp),
+        color = palette.ink,
+        style = TypeScale.caption,
+    )
 }
-
-@Composable
-internal fun StillCaption(text: String, modifier: Modifier = Modifier) =
-    Text(text, modifier, color = LocalPalette.current.muted, style = MaterialTheme.typography.bodySmall)
 
 /** Fills the place of a picture. */
 @Composable

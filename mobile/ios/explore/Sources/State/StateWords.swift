@@ -13,7 +13,7 @@ func isOrAre(_ count: Int) -> String { count == 1 ? "is" : "are" }
 func wasOrWere(_ count: Int) -> String { count == 1 ? "was" : "were" }
 
 /// "17 min". A clock of the phone that is late makes no negative time.
-func lengthText(from start: Date, to end: Date) -> String { durationText(max(0, end.timeIntervalSince(start))) }
+public func lengthText(from start: Date, to end: Date) -> String { durationText(max(0, end.timeIntervalSince(start))) }
 
 /// The parts as one text, or nil when there is none.
 func sentences(_ parts: String?...) -> String? {

@@ -1,0 +1,55 @@
+{
+  "about": "The severity of a log is one word, whatever the sender calls it. Its number counts only when there is no text.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:logs": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-000000000100", "timestamp": "2026-06-12T11:59:59Z", "body": "Line 1", "severity_text": "ERROR", "severity_number": 17, "source": "host01.example.com"},
+              {"id": "00000000-0000-4000-8000-000000000101", "timestamp": "2026-06-12T11:59:58Z", "body": "Line 2", "severity_text": " warn ", "severity_number": 13, "source": "host01.example.com"},
+              {"id": "00000000-0000-4000-8000-000000000102", "timestamp": "2026-06-12T11:59:57Z", "body": "Line 3", "severity_text": "err", "severity_number": 17, "source": "host01.example.com"},
+              {"id": "00000000-0000-4000-8000-000000000103", "timestamp": "2026-06-12T11:59:56Z", "body": "Line 4", "severity_text": "SEVERITY_NUMBER_WARN2", "severity_number": 14, "source": "host01.example.com"},
+              {"id": "00000000-0000-4000-8000-000000000104", "timestamp": "2026-06-12T11:59:55Z", "body": "Line 5", "severity_text": "SEVERITY_NUMBER_FATAL", "severity_number": 21, "source": "host01.example.com"},
+              {"id": "00000000-0000-4000-8000-000000000105", "timestamp": "2026-06-12T11:59:54Z", "body": "Line 6", "severity_text": "critical", "severity_number": 18, "source": "host01.example.com"},
+              {"id": "00000000-0000-4000-8000-000000000106", "timestamp": "2026-06-12T11:59:53Z", "body": "Line 7", "severity_text": "notice", "severity_number": 10, "source": "host01.example.com"},
+              {"id": "00000000-0000-4000-8000-000000000107", "timestamp": "2026-06-12T11:59:52Z", "body": "Line 8", "severity_text": "info", "severity_number": 9, "source": "host01.example.com"},
+              {"id": "00000000-0000-4000-8000-000000000108", "timestamp": "2026-06-12T11:59:51Z", "body": "Line 9", "severity_text": null, "severity_number": 5, "source": "host01.example.com"},
+              {"id": "00000000-0000-4000-8000-000000000109", "timestamp": "2026-06-12T11:59:50Z", "body": "Line 10", "severity_text": "", "severity_number": 12, "source": "host01.example.com"},
+              {"id": "00000000-0000-4000-8000-000000000110", "timestamp": "2026-06-12T11:59:49Z", "body": "Line 11", "severity_text": null, "severity_number": 16, "source": "host01.example.com"},
+              {"id": "00000000-0000-4000-8000-000000000111", "timestamp": "2026-06-12T11:59:48Z", "body": "Line 12", "severity_text": null, "severity_number": 20, "source": "host01.example.com"},
+              {"id": "00000000-0000-4000-8000-000000000112", "timestamp": "2026-06-12T11:59:47Z", "body": "Line 13", "severity_text": null, "severity_number": 24, "source": "host01.example.com"},
+              {"id": "00000000-0000-4000-8000-000000000113", "timestamp": "2026-06-12T11:59:46Z", "body": "Line 14", "severity_text": null, "severity_number": 0, "source": "host01.example.com"},
+              {"id": "00000000-0000-4000-8000-000000000114", "timestamp": "2026-06-12T11:59:45Z", "body": "Line 15", "severity_text": null, "severity_number": null, "source": "host01.example.com"}
+            ],
+            "schema": {"columns": ["id", "timestamp", "body", "severity_text", "severity_number", "source"]},
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "open_list", "list": "logs"},
+    {
+      "expect": {
+        "severities": [
+          "Error",
+          "Warning",
+          "Error",
+          "Warning",
+          "Fatal",
+          "Critical",
+          "Notice",
+          "Info",
+          "Debug",
+          "Info",
+          "Warning",
+          "Error",
+          "Fatal",
+          "Unknown",
+          "Unknown"
+        ]
+      }
+    }
+  ]
+}

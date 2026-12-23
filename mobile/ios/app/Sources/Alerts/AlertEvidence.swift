@@ -105,18 +105,7 @@ struct AlertEvidence: View {
                     .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                 }
             }
-            VStack(alignment: .leading, spacing: 14) {
-                ForEach(page.logs) { line in
-                    Button {
-                        place.screens.openLog(line.row, in: place.tab)
-                    } label: {
-                        LogLineView(line: line, context: context)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, side)
-            .padding(.top, Spacing.xsmall)
+            LogLines(lines: page.logs, context: context, place: place)
         }
     }
 
@@ -157,6 +146,8 @@ struct PageRowButton: View {
     var isFault = false
     let title: String
     let detail: String
+    /// One of several rows without a second line.
+    var isLow = false
     let open: () -> Void
     @Environment(\.pageSide) private var side
     @Environment(\.dynamicTypeSize) private var textSize
@@ -177,12 +168,35 @@ struct PageRowButton: View {
                 Image(systemName: "chevron.forward").foregroundStyle(Palette.muted).accessibilityHidden(true)
             }
             .multilineTextAlignment(.leading)
-            .padding(.vertical, 10)
+            .padding(.vertical, isLow ? 6 : 10)
             .padding(.horizontal, side)
-            .frame(minHeight: 58)
+            .frame(minHeight: isLow ? 48 : 58)
             .contentShape(.rect)
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Lines of a log. A tap opens one.
+struct LogLines: View {
+    let lines: [LogLine]
+    let context: RowContext
+    let place: Place
+    @Environment(\.pageSide) private var side
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(lines) { line in
+                Button {
+                    place.screens.openLog(line.row, in: place.tab)
+                } label: {
+                    LogLineView(line: line, context: context)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, side)
+        .padding(.top, Spacing.xsmall)
     }
 }
 
@@ -213,7 +227,7 @@ private struct LogLineView: View {
 
     @ViewBuilder private var head: some View {
         Text(context.formats.second(line.at, now: context.now)).font(TypeScale.caption.monospaced())
-        if let word = color.word {
+        if let word = line.word {
             Text(word).font(TypeScale.caption.weight(.semibold)).foregroundStyle(color.text)
         }
         if let source = line.source {
@@ -221,11 +235,11 @@ private struct LogLineView: View {
         }
     }
 
-    private var color: (bar: Color, text: Color, word: String?) {
+    private var color: (bar: Color, text: Color) {
         switch line.level {
-        case .error: (Status.critical.fill, Status.critical.foreground, "Error")
-        case .warning: (Status.warning.fill, Status.warning.foreground, "Warning")
-        case .other: (Palette.outline, Palette.muted, nil)
+        case .error: (Status.critical.fill, Status.critical.foreground)
+        case .warning: (Status.warning.fill, Status.warning.foreground)
+        case .other: (Palette.outline, Palette.muted)
         }
     }
 }

@@ -32,6 +32,10 @@
         "sent": [
           {
             "request": "POST /api/query",
+            "text": "in:devices stats:\"count() as devices by tags.site,availability\" sort:availability:desc,devices:desc limit:500"
+          },
+          {
+            "request": "POST /api/query",
             "text": "in:devices sort:is_available:asc,availability:asc,hostname:asc"
           }
         ]
@@ -61,9 +65,7 @@
       "expect": {
         "title": "host01.example.com",
         "sections": {
-          "Availability": "empty",
-          "Interfaces": "empty",
-          "Cameras": "empty"
+          "Availability": "shown"
         },
         "sent": [
           {
@@ -72,11 +74,11 @@
           },
           {
             "request": "POST /api/query",
-            "text": "in:device_availability_history device_uid:\"sr:00000000-0000-4000-8000-0000000000d1\" time:last_7d sort:changed_at:desc"
+            "text": "in:device_availability_history device_uid:\"sr:00000000-0000-4000-8000-0000000000d1\" time:last_7d sort:changed_at:desc limit:100"
           },
           {
             "request": "POST /api/query",
-            "text": "in:interfaces device_id:\"sr:00000000-0000-4000-8000-0000000000d1\" latest:true sort:if_name:asc"
+            "text": "in:interfaces device_id:\"sr:00000000-0000-4000-8000-0000000000d1\" latest:true sort:if_index:asc limit:200"
           },
           {
             "request": "POST /api/query",

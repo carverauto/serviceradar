@@ -14,11 +14,15 @@ import story_alerts
 from story_alerts import Alert
 from story_devices import MODELS, NOW, OUTAGE, SILENT, SITES, START, Device, devices, large_sites, minutes
 from story_logs import logs
-from explore_rows import SERIES, written
+from story_ports import interfaces
+from explore_rows import SERIES, availability_change, cameras, written
 
 AFTERNOON = 820
 # The largest installation has too many devices to give each its interfaces.
 MOST_WITH_INTERFACES = 220
+MANY_CAMERAS = 2340
+# The devices that are online never stopped in so many days.
+UNBROKEN = 44
 
 
 @dataclass(frozen=True)
@@ -52,6 +56,13 @@ def _fault() -> Scene:
 
 def _unknown() -> Scene:
     return Scene(devices(SITES, silent=SILENT), story_alerts.DAY, AFTERNOON)
+
+
+def _devices() -> Scene:
+    """One device more than in the outage, of which only the name is known."""
+    scene = _outage()
+    new = Device(len(scene.devices) + 1, "meter-01", "Sensor", "Krakow", is_new=True)
+    return Scene([*scene.devices, new], scene.alerts)
 
 
 def _warnings() -> Scene:
@@ -98,6 +109,7 @@ def _one_site() -> Scene:
 
 SCENES = {
     "outage": _outage,
+    "devices": _devices,
     "calm": _calm,
     "fault": _fault,
     "unknown": _unknown,
@@ -128,16 +140,22 @@ def tell(name: str, now: datetime) -> Story:
         return written(moment(minute))
 
     uids = {device.name: device.uid for device in scene.devices}
+    history = _history(scene, uids, at)
+    # The newest change of a device is the last one that is set.
+    changes = {row["device_uid"]: row["changed_at"] for row in reversed(history)}
+    count = {"very_many": MANY_CAMERAS, "empty": 0}.get(name)
+    tables = {} if count is None else {"camera_sources": cameras(now, count)}
     return Story(
-        tables={
-            "devices": [_device(device, scene.told, at) for device in scene.devices],
+        tables=tables
+        | {
+            "devices": [_device(device, scene.told, at, changes.get(device.uid)) for device in scene.devices],
             "alerts": story_alerts.rows(scene.alerts, scene.told, uids, at),
             "logs": logs(scene.devices, scene.told, at),
-            "device_availability_history": _history(scene, uids, at),
+            "device_availability_history": history,
             "interfaces": [
-                _interface(device, port, at(scene.told))
+                port
                 for device in scene.devices[:MOST_WITH_INTERFACES]
-                for port in range(1, 25 if device.type in ("Router", "Switch") else 2)
+                for port in interfaces(device, at, scene.told, at(_found(device, scene.told)))
             ],
         },
         series=_series(scene, moment),
@@ -145,12 +163,18 @@ def tell(name: str, now: datetime) -> Story:
     )
 
 
-def _device(device: Device, told: int, at) -> dict:
+def _found(device: Device, told: int) -> int:
+    return told - 200 * 1440 - device.number
+
+
+def _device(device: Device, told: int, at, changed: str | None) -> dict:
     stopped = device.offline if device.offline is not None else device.silent
     seen = at(told if stopped is None else stopped - 1)
-    # 44 days without a break.
-    changed = at(told - 44 * 1440 if stopped is None else stopped)
-    found = at(told - 200 * 1440 - device.number)
+    found = at(_found(device, told))
+    if device.is_new:
+        seen = found
+    elif changed is None:
+        changed = at(told - UNBROKEN * 1440)
     return {
         "uid": device.uid,
         "hostname": device.host,
@@ -160,7 +184,7 @@ def _device(device: Device, told: int, at) -> dict:
         "type": device.type,
         "device_type": device.type,
         "vendor_name": "Example Vendor",
-        "model": MODELS[device.type],
+        "model": MODELS.get(device.type),
         "os": {"name": "Example OS", "version": "2.1"},
         "hw_info": {"serial_number": f"EXAMPLE-{device.number:05}"},
         "discovery_sources": ["mapper", "sweep"],
@@ -178,37 +202,20 @@ def _device(device: Device, told: int, at) -> dict:
 
 
 def _history(scene: Scene, uids: dict[str, str], at) -> list[dict]:
-    """The newest change first."""
-    changes = [(device.offline, device.uid, "available", "unavailable") for device in scene.devices if device.offline]
+    """The newest change first. A row closes the time that `from_since` begins."""
+    changes = [(device.offline, device.uid, "unavailable") for device in scene.devices if device.offline]
+    changes += [(device.silent, device.uid, "unknown") for device in scene.devices if device.silent is not None]
     for alert in scene.alerts:
         if alert.device and alert.title.endswith("is offline") and alert.ended and alert.ended <= scene.told:
-            changes.append((alert.raised, uids[alert.device], "available", "unavailable"))
-            changes.append((alert.ended, uids[alert.device], "unavailable", "available"))
-    return [
-        {"device_uid": uid, "from_state": before, "to_state": after, "changed_at": at(minute)}
-        for minute, uid, before, after in sorted(changes, reverse=True)
-    ]
-
-
-def _interface(device: Device, port: int, now: str) -> dict:
-    is_uplink = port == 1
-    return {
-        "timestamp": now,
-        "device_id": device.uid,
-        "device_ip": device.ip,
-        "interface_uid": f"ifindex:{port}",
-        "if_index": port,
-        "if_name": f"ge-0/0/{port}",
-        "if_descr": f"Ethernet {port}",
-        "if_alias": "Uplink" if is_uplink else None,
-        "if_type_name": "ethernetCsmacd",
-        "speed_bps": 1_000_000_000,
-        "mtu": 1500,
-        "if_phys_address": f"02:00:5F:{device.number >> 8 & 255:02X}:{device.number & 255:02X}:{port:02X}",
-        "ip_addresses": [device.ip] if is_uplink else [],
-        "if_admin_status": 1,
-        "if_oper_status": 2 if device.offline is not None or port % 5 == 0 else 1,
-    }
+            changes.append((alert.raised, uids[alert.device], "unavailable"))
+            changes.append((alert.ended, uids[alert.device], "available"))
+    before: dict[str, tuple[str, int]] = {}
+    rows = []
+    for minute, uid, after in sorted(changes):
+        state, since = before.get(uid, ("available", scene.told - UNBROKEN * 1440))
+        before[uid] = (after, minute)
+        rows.append(availability_change(uid, state, at(since), after, at(minute)))
+    return rows[::-1]
 
 
 def _series(scene: Scene, moment) -> Callable[[str, str, datetime], float | None]:
@@ -224,7 +231,10 @@ def _series(scene: Scene, moment) -> Callable[[str, str, datetime], float | None
 
     def value(uid: str, metric: str, time: datetime) -> float | None:
         device = by_uid.get(uid)
-        if device is None or (device.offline is not None and time >= moment(device.offline)):
+        if device is None or device.is_new:
+            return None
+        stopped = device.offline if device.offline is not None else device.silent
+        if stopped is not None and time >= moment(stopped):
             return None
         wave = 1 + math.sin(time.timestamp() / 600 + device.number) / 4
         if metric in ("icmp_response_time_ns", "sweep.host.icmp_response_time_ns"):
@@ -238,7 +248,7 @@ def _series(scene: Scene, moment) -> Callable[[str, str, datetime], float | None
             hours = (time - raised).total_seconds() / 3600
             # It grew to what the alert says, stays there, and was never below a third of it.
             return round(max(peak / 3, min(peak, peak * (1 + hours / 5))) * (1 + (wave - 1) / 40), 2)
-        if metric in SERIES and (metric.startswith("if") or device.type == "Server"):
+        if metric in SERIES and device.type == "Server":
             return round(SERIES[metric] * wave, 2)
         return None
 

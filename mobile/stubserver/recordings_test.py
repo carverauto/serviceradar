@@ -17,6 +17,8 @@ from sign_in import Grant
 CONTRACTS = Path(os.environ["CONTRACTS_BUILD_FILE"]).parent
 ENTRANCE = "00000000-0000-4000-8000-600000000001"
 GATE = "00000000-0000-4000-8000-600000000002"
+LONG_GAP = "00000000-0000-4000-8000-600000000005"
+NEVER_RECORDED = "00000000-0000-4000-8000-600000000006"
 PROFILE = "00000000-0000-4000-8000-700000000001"
 
 
@@ -46,8 +48,8 @@ class RecordingsTest(unittest.TestCase):
         self.assertEqual(error, caught.exception.body["error"])
         return caught.exception
 
-    def timeline(self, start, end):
-        return self.recordings.timeline(ENTRANCE, {"from_us": str(start), "to_us": str(end), "bucket_count": "4"})
+    def timeline(self, start, end, camera=ENTRANCE):
+        return self.recordings.timeline(camera, {"from_us": str(start), "to_us": str(end), "bucket_count": "4"})
 
     def play(self, start, end):
         window = {"from_us": start, "to_us": end, "stream_profile_id": PROFILE}
@@ -77,6 +79,24 @@ class RecordingsTest(unittest.TestCase):
             [["local_only", "gap"], ["local_only"], ["not_scheduled"], ["not_scheduled"]],
             [bucket["states"] for bucket in answer["buckets"]],
         )
+
+    def test_a_day_has_a_long_and_a_short_gap(self):
+        gaps = self.timeline(us(0), us(23), LONG_GAP)["gaps"]
+        self.assertEqual(
+            [(us(2), us(4, 10), "source_unavailable"), (us(6, 30), us(6, 40), "run_stopped")],
+            [(gap["start_us"], gap["end_us"], gap["reason"]) for gap in gaps],
+        )
+
+    def test_a_gap_that_goes_on_ends_with_the_window(self):
+        self.now = self.now.replace(hour=3)
+        [gap] = self.timeline(us(0), us(23), LONG_GAP)["gaps"]
+        self.assertEqual((None, us(23), True), (gap["end_us"], gap["effective_end_us"], gap["open?"]))
+
+    def test_a_camera_may_have_no_recordings(self):
+        answer = self.timeline(us(0), us(23), NEVER_RECORDED)
+        self.assertEqual(([], []), (answer["blocks"], answer["gaps"]))
+        window = {"from_us": us(11), "to_us": us(12)}
+        self.refused("recording_unavailable", self.recordings.playback, NEVER_RECORDED, window, self.grant)
 
     def test_every_picture_of_a_window_fits_to_the_one_before(self):
         # From the end of a block, over the gap, into the next one.

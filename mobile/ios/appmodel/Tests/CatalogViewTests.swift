@@ -109,7 +109,7 @@ import Testing
     @Test(
         arguments: [
             (.rejected(reason: "unknown entity 'x'"), "unknown entity 'x'"),
-            (.rejected(reason: "starrocks_required"), "This needs StarRocks on this installation."),
+            (.rejected(reason: "starrocks_required"), "This installation does not keep this data."),
             (.rejected(reason: nil), "host01 did not accept the request."),
             (.forbidden, "Your account may not see this. Ask an administrator of host01 for access."),
             (.serverUnavailable(retryAfter: 3600), "host01 cannot answer right now. Try again in 60 minutes."),

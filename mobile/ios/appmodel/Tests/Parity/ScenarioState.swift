@@ -31,6 +31,7 @@ extension ScenarioScreens {
     private func press(_ title: String) throws {
         if screens.undo != nil, title == "Undo" { return screens.undoAcknowledge() }
         if screens.question != nil { return screens.answerQuestion(resolve: title == "Resolve anyway") }
+        if case .cameras(let screen)? = shown, title == screen.moreNotOnline(context) { return screen.showNotOnline() }
         if case .alerts(let screen)? = shown {
             let button = try found(screen.overview(context)?.answer, title)
             guard title == button.title else { throw ScenarioError("no button \(title), but \(button.title)") }
@@ -41,11 +42,8 @@ extension ScenarioScreens {
     }
 
     private func field() throws -> HomeField {
-        var cameras: (rows: [ExploreRow], hasMore: Bool)?
-        if case .cameras(let screen)? = shown {
-            let contents = screen.contents(installation: name, context)
-            cameras = (contents.rows, contents.hasMore)
-        }
+        var cameras: String?
+        if case .cameras(let screen)? = shown { cameras = screen.sentence(context) }
         return HomeField(screens.board.state, name: name, cameras: cameras, context)
     }
 
@@ -144,7 +142,4 @@ extension ScenarioScreens {
         return .object(fields)
     }
 
-    private func object(_ fields: [String: String]) -> JSONValue { .object(fields.mapValues(JSONValue.string)) }
-    private func texts(_ items: [String]) -> JSONValue { .array(items.map(JSONValue.string)) }
-    private func word(_ value: String?) -> JSONValue { value.map(JSONValue.string) ?? .null }
 }

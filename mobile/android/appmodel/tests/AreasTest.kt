@@ -3,6 +3,7 @@ package com.serviceradar.mobile.appmodel
 import com.serviceradar.mobile.core.Bootstrap
 import com.serviceradar.mobile.dashboards.view.MapLink
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class AreasTest {
@@ -42,7 +43,7 @@ class AreasTest {
     @Test
     fun aTabThatTheInstallationLacksSaysWhy() {
         val areas = areas("dashboards" to "starrocks_required", "cameras" to "reason_of_next_year")
-        assertEquals(Availability.STARROCKS_REQUIRED, areas.dashboards)
+        assertNull("nothing that the user could wait for", areas.dashboards)
         assertEquals(Availability.UNAVAILABLE, areas[Tab.CAMERAS])
         assertEquals(Availability.AVAILABLE, areas[Tab.DEVICES])
     }

@@ -15,14 +15,21 @@ struct Place {
     let openInstallations: () -> Void
     /// Goes to another tab.
     let select: (AppTab) -> Void
+    /// It is the list of a tablet, which has what a row opens beside it.
+    var isBesideDetail = false
 
     var access: ExploreAccess { screens.access }
     var name: String { installation.name }
 
     func hasPage(_ webPath: String) -> Bool { installation.address.pageURL(webPath) != nil }
 
-    func open(_ row: ExploreRow, of list: ExploreList) { screens.open(row, of: list, in: tab) }
-    func open(_ alert: AlertLink) { screens.openAlert(alert.id, title: alert.title, in: tab) }
+    func open(_ row: ExploreRow, of list: ExploreList) { openFromList { screens.open(row, of: list, in: tab) } }
+    func open(_ alert: AlertLink) { openFromList { screens.openAlert(alert.id, title: alert.title, in: tab) } }
+
+    /// Beside a list, what `open` opens takes the place of what was there.
+    func openFromList(_ open: () -> Void) {
+        if isBesideDetail { screens.replacePath(of: tab, open) } else { open() }
+    }
 }
 
 /// How times are written here, and how late it is.
@@ -33,9 +40,19 @@ struct Reading: DynamicProperty {
     var formats: Formats { Formats(timeZone: timeZone, locale: locale) }
     var context: RowContext { RowContext(formats: formats, now: Date()) }
 
+    /// "today", "yesterday" or "Fri, 19 Dec"
+    func day(_ time: Date) -> String {
+        var calendar = Calendar.current
+        calendar.timeZone = timeZone
+        if calendar.isDateInToday(time) { return "today" }
+        if calendar.isDateInYesterday(time) { return "yesterday" }
+        let style = Date.FormatStyle(locale: locale, timeZone: timeZone)
+        return time.formatted(style.weekday(.abbreviated).day().month(.abbreviated))
+    }
+
     /// Recordings are looked at second by second, which the times of other screens leave out.
     func second(_ time: Date) -> String {
-        time.formatted(Date.FormatStyle(date: .omitted, time: .standard, locale: locale, timeZone: timeZone))
+        formats.second(time, now: time)
     }
 }
 

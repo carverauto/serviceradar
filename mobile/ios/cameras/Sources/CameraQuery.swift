@@ -51,6 +51,20 @@ public struct CameraQuery: Equatable, Sendable {
         search = text.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
     }
 
+    /// The cameras that stand first in the list of all cameras. There are 24 at most.
+    public static let notOnlineFirst = text(states: "Not online") + " limit:\(mostNotOnline)"
+    public static let mostNotOnline = 24
+    public static let online = text(states: "Online")
+
+    private static func text(states: String) -> String {
+        var query = Self()
+        query.choose(states, in: "Availability")
+        return query.text
+    }
+
+    /// Without a filter and without a search.
+    public var isPlain: Bool { self == Self() }
+
     public var text: String {
         var tokens = ["in:camera_sources"]
         if let state = Self.states.first(where: { $0.key == availability }) { tokens.append(state.value) }
@@ -58,16 +72,4 @@ public struct CameraQuery: Equatable, Sendable {
         if !search.isEmpty { tokens.append("display_name:\(SRQLText.quoted("%\(search)%"))") }
         return (tokens + ["sort:display_name:asc"]).joined(separator: " ")
     }
-}
-
-/// The cameras that are not online before the others, each page for itself: another page must not move the cameras
-/// that the user looks at. `pages` has the number of rows of each.
-public func faultsFirst(_ rows: [ExploreRow], pages: [Int]) -> [ExploreRow] {
-    let ranks: [Severity?: Int] = [.critical: 0, .warning: 1, .unknown: 2]
-    var ends = pages.reduce(into: [0]) { $0.append($0[$0.count - 1] + $1) }.dropFirst()
-    ends.append(.max)
-    let ranked = rows.enumerated().map { index, row in
-        (page: ends.firstIndex { index < $0 } ?? 0, rank: ranks[row.row.status, default: 3], index: index, row: row)
-    }
-    return ranked.sorted { ($0.page, $0.rank, $0.index) < ($1.page, $1.rank, $1.index) }.map(\.row)
 }

@@ -16,6 +16,8 @@ public final class ListScreen: ScreenModel {
     /// What the user typed. A search starts when they stop for a moment.
     public var searchText = "" { didSet { search() } }
 
+    /// Asks for the rows when it is not this list that knows the query.
+    @ObservationIgnored var onAsk: (() -> Void)?
     @ObservationIgnored private let source: ExploreSource
     @ObservationIgnored private var isOpen = false
     @ObservationIgnored private var pause: Task<Void, Never>?
@@ -85,6 +87,7 @@ public final class ListScreen: ScreenModel {
     }
 
     private func ask() {
+        if let onAsk { return onAsk() }
         let text = text
         Task { await rows.open(text, pageSize: list.pageSize) }
     }

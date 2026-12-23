@@ -44,6 +44,8 @@ public final class Recordings {
     public private(set) var player: (any RecordingPlayer)?
     /// Small pictures while the user looks for a place.
     public let thumbnails: RecordingThumbnails
+    /// The pictures beside the timeline.
+    public let pictures: DayPictures
 
     @ObservationIgnored private let camera: String
     @ObservationIgnored private let api: CamerasAPI
@@ -70,6 +72,7 @@ public final class Recordings {
         self.now = now
         timeline = Part(time: time, Self.load(camera, day, api))
         thumbnails = RecordingThumbnails(camera, api: api, time: time)
+        pictures = DayPictures(camera, api: api, time: time)
     }
 
     private static func load(_ camera: String, _ day: RecordingDay, _ api: CamerasAPI) -> Part<RecordedTime>.Load {
@@ -80,6 +83,18 @@ public final class Recordings {
     }
 
     private var recorded: RecordedTime { timeline.value ?? .nothing }
+
+    /// When nothing was recorded, in the order of the day.
+    public var gaps: [RecordingGap] { recorded.gaps(of: day.time, now: now()) }
+
+    /// The day for a drawing. Nil before its recordings are here.
+    public var axis: DayAxis? { timeline.value.map { DayAxis(day, $0, gaps: gaps, now: now()) } }
+
+    /// Today goes on. To be called again each second while the user sees the day, but not its recordings.
+    public func refreshDay() {
+        pictures.ask()
+        if day.time.contains(now()) { timeline.refreshIfDue() }
+    }
 
     /// When it goes on after a gap.
     public var nextStart: Date? {
@@ -127,6 +142,16 @@ public final class Recordings {
         player?.seek(to: time.timeIntervalSince(current.start))
     }
 
+    /// Goes back for a number below zero.
+    public func skip(seconds: Double) {
+        if let position { jump(to: position + seconds) }
+    }
+
+    /// What a choice of hour and minute begins with.
+    public var timeToChoose: Date {
+        position ?? min(now(), day.time.upperBound - 60)
+    }
+
     /// Goes to the next recorded part.
     public func stepForward() {
         if let start = recorded.start(after: position ?? .distantPast) { jump(to: start) }
@@ -162,7 +187,7 @@ public final class Recordings {
     public func follow() {
         guard isShown else { return }
         thumbnails.ask()
-        if day.time.contains(now()) { timeline.refreshIfDue() }
+        refreshDay()
         readPosition()
         guard let current, let position, askingNext == nil, state == .playing else { return }
         let end = current.window.time.upperBound

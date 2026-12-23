@@ -1,0 +1,124 @@
+{
+  "about": "Without site names there is no part for the sites. As long as the counts never came there is one list of all devices, and its rows still say what is offline. An app without counts asks for them again with the next pull.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by tags.site,availability\" sort:availability:desc,devices:desc limit:500": {"status": 503, "json": {"error": "unavailable"}},
+        "POST /api/query in:devices availability:unavailable sort:last_seen:desc": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000012", "name": "ap-03", "hostname": "ap-03.example.com", "ip": "192.0.2.12", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000013", "name": "ap-04", "hostname": "ap-04.example.com", "ip": "192.0.2.13", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000014", "name": "ap-05", "hostname": "ap-05.example.com", "ip": "192.0.2.14", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000015", "name": "cam-01", "hostname": "cam-01.example.com", "ip": "192.0.2.15", "device_type": "Camera", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000016", "name": "cam-02", "hostname": "cam-02.example.com", "ip": "192.0.2.16", "device_type": "Camera", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "is_active": true, "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000005", "name": "acc-sw-03", "hostname": "acc-sw-03.example.com", "ip": "192.0.2.5", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000006", "name": "acc-sw-04", "hostname": "acc-sw-04.example.com", "ip": "192.0.2.6", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000007", "name": "acc-sw-05", "hostname": "acc-sw-05.example.com", "ip": "192.0.2.7", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000010", "name": "ap-01", "hostname": "ap-01.example.com", "ip": "192.0.2.10", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000011", "name": "ap-02", "hostname": "ap-02.example.com", "ip": "192.0.2.11", "device_type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000002", "name": "core-sw-01", "hostname": "core-sw-01.example.com", "ip": "192.0.2.2", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "is_active": true, "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000004", "name": "ups-02", "hostname": "ups-02.example.com", "ip": "192.0.2.4", "device_type": "UPS", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "is_active": true, "tags": {}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices sort:is_available:asc,availability:asc,hostname:asc": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000005", "name": "acc-sw-03", "hostname": "acc-sw-03.example.com", "ip": "192.0.2.5", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000006", "name": "acc-sw-04", "hostname": "acc-sw-04.example.com", "ip": "192.0.2.6", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "is_active": true, "tags": {}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "open_tab", "tab": "devices"},
+    {
+      "expect": {
+        "sites": [],
+        "segments": [],
+        "groups": [
+          {
+            "title": "Offline",
+            "rows": [
+              {"name": "acc-sw-03", "detail": "Switch", "value": "16 min", "below": "since 11:44"},
+              {"name": "acc-sw-04", "detail": "Switch", "value": "16 min", "below": "since 11:44"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by tags.site,availability\" sort:availability:desc,devices:desc limit:500": {
+          "json": {
+            "results": [
+              {"tags.site": "Unknown", "availability": "unknown", "devices": 2},
+              {"tags.site": "Unknown", "availability": "unavailable", "devices": 12},
+              {"tags.site": "Unknown", "availability": "available", "devices": 200}
+            ],
+            "schema": {"columns": ["tags.site", "availability", "devices"]},
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "pull"},
+    {
+      "expect": {
+        "sites": [],
+        "segments": ["Offline 12", "Unknown 2", "All 214"],
+        "groups": [
+          {
+            "title": "Offline",
+            "rows": [
+              {"name": "core-sw-01", "detail": "Switch", "value": "17 min", "below": "since 11:43"},
+              {"name": "ups-02", "detail": "UPS", "value": "17 min", "below": "since 11:43"},
+              {"name": "acc-sw-03", "detail": "Switch", "value": "16 min", "below": "since 11:44"},
+              {"name": "acc-sw-04", "detail": "Switch", "value": "16 min", "below": "since 11:44"},
+              {"name": "acc-sw-05", "detail": "Switch", "value": "16 min", "below": "since 11:44"},
+              {"name": "ap-01", "detail": "Access Point", "value": "16 min", "below": "since 11:44"},
+              {"name": "ap-02", "detail": "Access Point", "value": "16 min", "below": "since 11:44"},
+              {"name": "ap-03", "detail": "Access Point", "value": "15 min", "below": "since 11:45"},
+              {"name": "ap-04", "detail": "Access Point", "value": "15 min", "below": "since 11:45"},
+              {"name": "ap-05", "detail": "Access Point", "value": "15 min", "below": "since 11:45"},
+              {"name": "cam-01", "detail": "Camera", "value": "15 min", "below": "since 11:45"},
+              {"name": "cam-02", "detail": "Camera", "value": "15 min", "below": "since 11:45"}
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

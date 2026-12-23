@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 private const val ENTRANCE = "SITE01 entrance"
+private const val OFFLINE = "SITE01 gate 02"
 
 /** The stub sends no video, so a live camera gets as far as "Connecting". */
 class CameraTest {
@@ -15,40 +16,42 @@ class CameraTest {
         val phone = Phone().reset()
         phone.signInFromStart()
         // Later, a refresh could send a query and take the failure.
-        StubServer.fail(StubServer.queriesOf("camera_sources"))
+        // The numbers are first, and the list stands in for them.
+        repeat(2) { StubServer.fail(StubServer.queriesOf("camera_sources")) }
         phone.openTab("Cameras")
         phone.see("localhost:8443 cannot answer right now. Try again in a moment.")
         phone.screenshot("cameras-failed")
         phone.tap("Try again")
+        // Those that are not online come first, with the time when they were there last.
+        phone.see(OFFLINE)
+        phone.seePart("Last active ")
+        phone.scrollTo(ENTRANCE)
         phone.waitUntil("the still of the entrance") {
             val tile = phone.tileOf(ENTRANCE)
-            phone.screen.items().any { "Picture from " in it.label && tile.contains(it.bounds) }
+            phone.screen.items().any { it.label.endsWith(" ago") && tile.contains(it.bounds) }
         }
-        // The other one has no line for the time of a picture.
-        val (tile, other) = phone.tileOf(ENTRANCE) to phone.tileOf("SITE01 gate 02")
-        assertEquals(tile.top to tile.bottom, other.top to other.bottom)
 
-        // Not on the first page, so only the server can find it.
+        // Not on the screen, so only the server can find it.
+        phone.tap("Search")
         phone.write("gate 21")
         phone.see("SITE01 gate 21")
-        assertNull(phone.find(ENTRANCE))
+        assertNull(phone.find(OFFLINE))
         phone.write("nothing like this")
         phone.see("No cameras match.")
 
         phone.write("")
+        phone.see(OFFLINE)
+        phone.choose("Availability", "Online")
+        phone.see("Availability: Online")
         phone.see(ENTRANCE)
-        phone.choose("Availability", "Not online")
-        phone.see("Availability: Not online")
-        phone.see("SITE01 gate 12")
-        phone.see("No picture. The agent of this camera is offline.")
-        assertNull(phone.find(ENTRANCE))
-        phone.choose("Availability: Not online", "Any")
-        phone.choose("Vendor", "Example Corp")
-        phone.see("Vendor: Example Corp")
-        phone.see("SITE01 gate 02")
-        assertNull(phone.find(ENTRANCE))
-        phone.choose("Vendor: Example Corp", "Any")
+        assertNull(phone.find(OFFLINE))
+        phone.choose("Availability: Online", "Any")
+        phone.choose("Vendor", "Example Vendor")
+        phone.see("Vendor: Example Vendor")
         phone.see(ENTRANCE)
+        assertNull(phone.find(OFFLINE))
+        phone.tap("End search")
+        phone.see(OFFLINE)
         phone.scrollTo("SITE01 gate 24")
         assertEquals(setOf(null, "20"), StubServer.pagesOf("camera_sources").toSet())
     }
@@ -62,7 +65,7 @@ class CameraTest {
     @Test
     fun closesLiveViewWhenTheUserLeaves() {
         val phone = Phone().openCameras()
-        phone.tap(ENTRANCE)
+        phone.scrollAndTap(ENTRANCE)
         phone.see("Connecting")
         phone.waitForLive(session = 1)
         phone.goBack()
@@ -75,18 +78,20 @@ class CameraTest {
         phone.returnToApp()
         // A session that had stayed open would be used again.
         phone.waitForLive(session = 3)
-        phone.tap("Recordings")
-        phone.waitUntil("the end of live view after another part") { StubServer.live().all { it.isClosed } }
+        phone.goToARecording()
+        phone.see("Back to live")
+        phone.waitUntil("the end of live view with a recording") { StubServer.live().all { it.isClosed } }
         assertEquals(3, StubServer.live().size)
     }
 
     @Test
     fun saysWhyThereIsNoLivePicture() {
         val phone = Phone().openCameras()
-        phone.tap("SITE01 gate 02")
+        phone.tap(OFFLINE)
         phone.see("The agent of this camera is offline.")
         phone.goBack()
 
+        phone.scrollTo(ENTRANCE)
         StubServer.fail(StubServer.LIVE)
         phone.tap(ENTRANCE)
         phone.see("The camera could not be opened.")
@@ -108,36 +113,39 @@ class CameraTest {
         StubServer.changeLive("available", false)
         phone.signInFromStart()
         phone.openTab("Cameras")
-        phone.tap(ENTRANCE)
+        phone.scrollAndTap(ENTRANCE)
         phone.see("Live view is turned off on this installation.")
-        phone.seePart("Picture from ")
+        phone.seePart(" ago")
         assertNull(phone.find("Try again"))
-        phone.tap("Recordings")
-        // Shortly after midnight today has none.
-        phone.tap("Previous day")
-        phone.see("Timeline")
+        phone.goToARecording()
+        phone.seePart("Recorded yesterday, 12:0")
+        assertNull(phone.find("Back to live"))
         assertTrue(StubServer.live().isEmpty())
     }
 
     @Test
     fun keepsTheListNextToACameraOnATablet() {
         val phone = Phone(Look.TABLET).openCameras()
-        phone.tap(ENTRANCE)
+        // The first one that is online opens by itself.
         phone.waitForLive(session = 1)
         phone.tap("SITE01 gate 04")
         phone.waitForLive(session = 2)
         phone.waitUntil("the end of the first camera") { StubServer.live().first().isClosed }
-        // One step, and not through the first camera.
-        phone.goBack()
-        phone.seeNoLonger("Recordings")
-        phone.see(ENTRANCE)
+        phone.see(OFFLINE)
+    }
+
+    /** Shortly after midnight today has none. */
+    private fun Phone.goToARecording() {
+        tap("Previous day")
+        scrollTo("Timeline")
+        setProgress("Timeline", 5 / (24 * 60f))
     }
 
     private fun Phone.openCameras(): Phone {
         reset()
         signInFromStart()
         openTab("Cameras")
-        see(ENTRANCE)
+        see(OFFLINE)
         return this
     }
 

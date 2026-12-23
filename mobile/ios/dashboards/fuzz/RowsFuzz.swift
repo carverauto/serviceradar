@@ -8,7 +8,7 @@ private let context = RowContext(
 
 /// Every screen can show every row. Each row has its own ID, which the lists rely on.
 func checkRows(of result: SRQLResult) {
-    let lists = ExploreList.allCases.map(\.pages) + [.availability, .interfaces, .cameras]
+    let lists = ExploreList.allCases.map(\.pages) + [.interfaces, .cameras]
     // The same page twice is what a list gets when many new rows arrive.
     for list in lists { checkIDs(list.rows([result, result], context)) }
     for text in ["in:devices", "in:timeseries_metrics bucket:5m"] {
@@ -29,6 +29,27 @@ func checkRows(of result: SRQLResult) {
     for bar in trace.spans.compactMap(\.bar) { precondition(bar.start >= 0 && bar.start <= bar.end && bar.end <= 1) }
     for chart in UsageChart.allCases { check(chart.chart(result.rows, context.formats)) }
     check(TrafficChart.chart(result.rows, context.formats))
+    checkDevices(result.rows)
+}
+
+/// What the tabs Devices and Cameras and the page of a device make of rows.
+private func checkDevices(_ rows: [SRQLRow]) {
+    if let tally = DeviceTally(rows) {
+        for site in tally.sites { _ = site.text(context.formats) }
+        _ = tally.segments(at: nil).map { tally.title(of: $0, at: nil, context.formats) }
+    }
+    _ = CameraTally(rows)?.sentence(context.formats)
+    for row in rows.prefix(1) {
+        guard let uptime = DeviceUptime(row, changes: rows, now: context.now) else { continue }
+        for (before, after) in zip(uptime.spans, uptime.spans.dropFirst()) { precondition(before.to == after.from) }
+    }
+    if let ports = DevicePorts(rows, received: rows, sent: rows, errors: rows, isOffline: false, context) {
+        _ = ports.title
+        for load in ports.ports.compactMap(\.load) { precondition((0...1).contains(load)) }
+    }
+    for measure in DeviceMeasure.all {
+        for value in measure.samples(rows).compactMap(\.value) { _ = measure.text(value) }
+    }
 }
 
 func checkAnswers(_ input: Data) {

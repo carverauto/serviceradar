@@ -21,9 +21,20 @@ struct AlertLine: View {
         } label: {
             AlertRow(
                 alert.sign(at: context.now), title: alert.title, detail: detail,
-                age: age ?? alert.age(at: context.now) ?? "")
+                age: age ?? alert.age(at: context.now) ?? ""
+            )
+            .background(isChosen ? Palette.selected : .clear)
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isChosen ? .isSelected : [])
+    }
+
+    /// It stands beside the list.
+    private var isChosen: Bool {
+        guard place.isBesideDetail, case .alert(let page)? = place.screens.path(of: place.tab).first else {
+            return false
+        }
+        return page.id == alert.id
     }
 }
 

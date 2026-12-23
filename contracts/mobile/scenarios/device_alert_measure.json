@@ -1,0 +1,94 @@
+{
+  "about": "The page of a device begins with the measure that its alert is about. The user can choose another one.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000351\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000351", "name": "host351", "hostname": "host351.example.com", "ip": "192.0.2.101", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:alerts device_uid:(\"sr:00000000-0000-4000-8000-000000000351\") status:(pending,escalated,acknowledged) sort:triggered_at:desc,id:desc limit:10": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-000000000351", "title": "host351 is at 96%", "severity": "warning", "status": "pending", "device_uid": "sr:00000000-0000-4000-8000-000000000351", "metric_name": "memory.used_percent", "metric_value": 96, "threshold_value": 90, "comparison": "greater_than", "triggered_at": "2026-06-12T11:30:00Z", "acknowledged_at": null, "acknowledged_by": null, "snooze_until": null}
+            ],
+            "schema": {
+              "columns": [
+                "id",
+                "title",
+                "severity",
+                "status",
+                "device_uid",
+                "metric_name",
+                "metric_value",
+                "threshold_value",
+                "comparison",
+                "triggered_at",
+                "acknowledged_at",
+                "acknowledged_by",
+                "snooze_until"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-000000000351\" metric_name:(\"icmp_response_time_ns\",\"sweep.host.icmp_response_time_ns\") time:last_24h bucket:15m agg:avg series:metric_name sort:timestamp:desc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T12:00:00Z", "series": "icmp_response_time_ns", "value": 2000000.0}
+            ],
+            "schema": {"columns": ["timestamp", "series", "value"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-000000000351\" metric_type:(\"sysmon.cpu\",\"sysmon.memory\",\"sysmon.disk\") metric_name:(\"cpu.usage_percent\",\"memory.used_percent\",\"disk.used_percent\") time:last_24h bucket:15m agg:avg series:metric_name sort:timestamp:desc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T12:00:00Z", "series": "cpu.usage_percent", "value": 12},
+              {"timestamp": "2026-06-12T12:00:00Z", "series": "memory.used_percent", "value": 96}
+            ],
+            "schema": {"columns": ["timestamp", "series", "value"]},
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000351", "title": "host351"},
+    {
+      "expect": {
+        "alerts": ["host351 is at 96%"],
+        "measures": ["Reply time", "CPU", "Memory"],
+        "measure": {"name": "Memory", "range": "24 hours", "at": "2026-06-12T12:00:00Z", "value": "96%"},
+        "parts": ["Alerts", "Availability", "Measures", "Related", "Facts"]
+      }
+    },
+    {"do": "choose_measure", "measure": "CPU"},
+    {
+      "expect": {
+        "measure": {"name": "CPU", "range": "24 hours", "at": "2026-06-12T12:00:00Z", "value": "12%"},
+        "sent": []
+      }
+    }
+  ]
+}

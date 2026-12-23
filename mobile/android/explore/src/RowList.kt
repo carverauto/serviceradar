@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.StateFlow
 class RowList(private val api: SrqlApi, scope: CoroutineScope, private val clock: Clock) {
     private val list = PagedList<String, RowPage>(scope)
     private var pauseUntil = Instant.MIN
+    private var query: String? = null
 
     /** A refresh that failed leaves the page as old as it was. */
     private var lastTry = Instant.EPOCH
@@ -25,6 +26,7 @@ class RowList(private val api: SrqlApi, scope: CoroutineScope, private val clock
      * because the server would otherwise start its limit again on each page.
      */
     fun open(query: String, pageSize: Int) {
+        this.query = query
         val limit = SrqlText.limit(query)
         list.open { cursor ->
             try {
@@ -37,6 +39,15 @@ class RowList(private val api: SrqlApi, scope: CoroutineScope, private val clock
                 throw e
             }
         }
+    }
+
+    /** Loads the rows of [query]. When these are here already they stay until the new ones come. */
+    fun reload(query: String, pageSize: Int) = if (query == this.query) refresh() else open(query, pageSize)
+
+    /** Shows nothing until the next [open]. */
+    fun clear() {
+        query = null
+        list.clear()
     }
 
     fun loadMore() = list.loadMore()

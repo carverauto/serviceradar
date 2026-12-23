@@ -152,6 +152,7 @@ public struct SectionHeader<Trailing: View>: View {
     let title: String
     let trailing: Trailing
     @Environment(\.pageSide) private var side
+    @Environment(\.dynamicTypeSize) private var textSize
 
     public init(_ title: String, @ViewBuilder trailing: () -> Trailing = { EmptyView() }) {
         self.title = title
@@ -159,11 +160,23 @@ public struct SectionHeader<Trailing: View>: View {
     }
 
     public var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Spacing.medium) {
-            Text(title).narrow(.section).foregroundStyle(Palette.ink).accessibilityAddTraits(.isHeader)
-            Spacer(minLength: 0)
-            // The place for the finger does not move the rows below.
-            trailing.font(TypeScale.label).foregroundStyle(Palette.brand).padding(.vertical, -12)
+        let title = Text(title).narrow(.section).foregroundStyle(Palette.ink).accessibilityAddTraits(.isHeader)
+        let trailing = trailing.font(TypeScale.label).foregroundStyle(Palette.brand)
+        Group {
+            if textSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 0) {
+                    title
+                    trailing
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                HStack(alignment: .firstTextBaseline, spacing: Spacing.medium) {
+                    title
+                    Spacer(minLength: 0)
+                    // The place for the finger does not move the rows below.
+                    trailing.padding(.vertical, -12)
+                }
+            }
         }
         .padding(.horizontal, side)
         .padding(.top, Spacing.aboveSection)

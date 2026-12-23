@@ -53,6 +53,7 @@ class StoryTest(unittest.TestCase):
                 self.assertEqual(availability, [count for _, count in self.counts(QUERIES["home_devices"])])
                 self.assertEqual(sites, self.counts(QUERIES["home_offline_by_site"]))
                 self.assertEqual(unowned, len(self.unowned()))
+                self.assertEqual(name != "empty", bool(self.rows("in:camera_sources sort:display_name:asc")))
 
     def test_a_very_large_installation_is_counted_and_its_lists_have_pages(self):
         self.server.tell("very_many")

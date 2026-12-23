@@ -2,6 +2,9 @@ package com.serviceradar.mobile.appmodel
 
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.core.InstallationAddress
+import com.serviceradar.mobile.dashboards.needsStarRocks
+import com.serviceradar.mobile.explore.ExploreList
+import com.serviceradar.mobile.explore.SrqlText
 
 // The iOS app says the same.
 
@@ -52,10 +55,18 @@ fun Failure.message(name: String): String = when (problem) {
     Problem.UNEXPECTED_ANSWER -> "$name sent an answer this app does not understand. Try again later."
 }
 
+/** The same for the answer to [query]. */
+fun ApiException.message(name: String, query: String): String =
+    if (needsStarRocks && SrqlText.entity(query) == ExploreList.FLOWS.entity) {
+        "This installation keeps no flows."
+    } else {
+        message(name)
+    }
+
 /** Why a screen of the installation with this [name] could not load or change something. */
 fun ApiException.message(name: String): String = when (this) {
     is ApiException.Rejected -> when (reason) {
-        "starrocks_required" -> "This needs StarRocks on this installation."
+        "starrocks_required" -> "This installation does not keep this data."
         null -> "$name did not accept the request."
         else -> reason.orEmpty()
     }
@@ -72,7 +83,6 @@ fun ApiException.message(name: String): String = when (this) {
 /** Why the installation does not offer the [area], such as "Flows". Null when it does. */
 fun Availability.message(area: String): String? = when (this) {
     Availability.AVAILABLE -> null
-    Availability.STARROCKS_REQUIRED -> "$area need StarRocks on this installation."
     Availability.UNAVAILABLE -> "$area are not available on this installation."
 }
 

@@ -266,6 +266,14 @@ class StubServerTest(unittest.TestCase):
         self.call("POST", "/_stub/story", {"name": "default"})
         self.assertEqual(before, state())
 
+    def test_a_story_with_more_cameras_has_their_pictures_and_recordings(self):
+        headers = {"Authorization": f"Bearer {self.sign_in()['access_token']}"}
+        last = "/api/cameras/00000000-0000-4000-8000-600000002339"
+        self.assertEqual(404, self.request("GET", f"{last}/snapshot", headers=headers).status)
+        self.call("POST", "/_stub/story", {"name": "very_many"})
+        self.assertEqual(200, self.request("GET", f"{last}/snapshot", headers=headers).status)
+        self.assertEqual(200, self.request("GET", f"{last}/timeline?from_us=0&to_us=1", headers=headers).status)
+
     def test_a_camera_opens_signals_and_closes(self):
         token = self.sign_in()["access_token"]
         still = self.request("GET", f"/api/cameras/{ENTRANCE}/snapshot", headers={"Authorization": f"Bearer {token}"})

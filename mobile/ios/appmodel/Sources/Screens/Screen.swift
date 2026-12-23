@@ -12,9 +12,11 @@ public enum Screen: Hashable, Sendable {
     case folder(FolderScreen)
     case search(SearchScreen)
     case dashboard(DashboardScreen)
+    /// The start of the tab Devices.
+    case devices(DevicesScreen)
     case list(ListScreen)
     case device(DeviceScreen)
-    case interfaces(InterfacesScreen)
+    case ports(PortsScreen)
     case interface(InterfaceScreen)
     case trace(TraceScreen)
     case record(RecordScreen)
@@ -35,7 +37,8 @@ public enum Screen: Hashable, Sendable {
         case .dashboard: .dashboardView
         case .list(let screen): screen.list.feature
         case .record(let screen): screen.list.feature
-        case .device, .interfaces, .interface: .deviceDetail
+        case .devices: .deviceList
+        case .device, .ports, .interface: .deviceDetail
         case .trace: .traces
         case .alert: .alertList
         case .editor, .result: .queryEditor
@@ -45,11 +48,21 @@ public enum Screen: Hashable, Sendable {
         }
     }
 
+    /// Both are the page of one device, alert or camera.
+    @MainActor func shows(sameAs other: Screen) -> Bool {
+        switch (self, other) {
+        case (.device(let one), .device(let two)): one.uid == two.uid
+        case (.alert(let one), .alert(let two)): one.id == two.id
+        case (.camera(let one), .camera(let two)): one.id == two.id
+        default: self == other
+        }
+    }
+
     /// The user changed a favorite, here or on another screen.
     @MainActor func favoriteChanged(_ isFavorite: Bool, _ type: DashboardType, id: String) {
         switch self {
-        case .state, .alerts, .list, .device, .interfaces, .interface, .trace, .record, .alert, .editor, .result,
-            .savedQueries, .cameras, .camera:
+        case .state, .alerts, .devices, .list, .device, .ports, .interface, .trace, .record, .alert, .editor,
+            .result, .savedQueries, .cameras, .camera:
             break
         case .folder(let screen), .explore(let screen): screen.favoriteChanged(isFavorite, type, id: id)
         case .search(let screen): screen.list.change { $0.with(favorite: isFavorite, type, id: id) }

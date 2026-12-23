@@ -23,6 +23,33 @@ class MeasureDrawingTest {
     }
 
     @Test
+    fun `nobody knows since when it is above a limit that it was above at first`() {
+        val now = cases["ticks"][0]["now"].time
+        val samples = listOf(95.0, 91.0, 92.0).mapIndexed { index, value ->
+            Sample(now.plusSeconds(index * 60L), value)
+        }
+        fun sentence(limit: Double): String {
+            val drawing = LimitDrawing.of(samples, Limit(limit, Limit.Side.ABOVE), now.plusSeconds(120))!!
+            return drawing.sentence({ "%.0f".format(it) }, { "minute ${Duration.between(now, it).toMinutes()}" })
+        }
+        assertEquals("Now 92, above the limit of 90 since minute 0 or longer.", sentence(90.0))
+        assertEquals("Now 92, above the limit of 91 since minute 2.", sentence(91.0))
+    }
+
+    @Test
+    fun `a single error is a small bar`() {
+        val now = cases["ticks"][0]["now"].time
+        fun heights(vararg counts: Int): List<Float> {
+            val steps = counts.mapIndexed { index, count -> FailureStep(now.minusSeconds(60L * (index + 1)), count) }
+            val lane = ScoreLane("Errors", "", ScoreLane.Values.Counts(steps, Duration.ofMinutes(1)))
+            val score = TimeScore.of(listOf(lane), now.minusSeconds(600), now, now)!!
+            return (score.lanes.single().shape as TimeScore.Shape.Bars).bars.map { it.height }
+        }
+        assertEquals(listOf(0.2f), heights(1))
+        assertEquals(listOf(0.1f, 1f), heights(1, 10))
+    }
+
+    @Test
     fun `a steady small line is in the middle`() {
         val now = cases["ticks"][0]["now"].time
         val line = MeasuredLine.small(listOf(Sample(now.minusSeconds(60), 5.0), Sample(now, 5.0)), null)
@@ -83,5 +110,24 @@ class MeasureDrawingTest {
             assertEquals(case[1].text, durationText(Duration.ofSeconds(case[0].int.toLong())))
         }
         for (case in cases["short_names"].list) assertEquals(case[2].text, shortened(case[0].text, case[1].int))
+    }
+
+    @Test
+    fun `a line ends between words, and only a name longer than it loses its middle`() {
+        fun lines(text: String, width: Int) = unbroken(text) { it.length <= width }.split("\u2060")
+        assertEquals(listOf("CPU is high on core-", "sw-", "01"), lines("CPU is high on core-sw-01", 12))
+        assertEquals(listOf("Offline at core…g-", "01"), lines("Offline at core-sw-building-01", 9))
+        // Its words have no space between them, so a line has to end somewhere.
+        assertEquals(listOf("\u6771\u4eac\u99c5-01"), lines("\u6771\u4eac\u99c5-01", 4))
+    }
+
+    @Test
+    fun `no line ends between a number and its unit`() {
+        fun parts(text: String) = text.withWholeUnits.split(' ')
+        assertEquals(listOf("Last", "active", "1\u00A0day", "9\u00A0h", "ago"), parts("Last active 1 day 9 h ago"))
+        assertEquals(listOf("4.5\u00A0Mbit/s", "of", "2\u00A0Gbit/s"), parts("4.5 Mbit/s of 2 Gbit/s"))
+        assertEquals(listOf("7:32\u00A0PM,", "16", "Dec"), parts("7:32 PM, 16 Dec"))
+        // Other words after a number are no units.
+        assertEquals(listOf("2", "devices", "and", "1", "hub"), parts("2 devices and 1 hub"))
     }
 }

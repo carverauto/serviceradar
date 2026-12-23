@@ -96,9 +96,15 @@ public struct DeviceCounts: Equatable, Sendable {
 
     public init(_ rows: [SRQLRow]) {
         let counts = Counted.read(rows, "availability", of: "devices")
-        func count(_ name: String) -> Int { counts.first { $0.name == name }?.count ?? 0 }
+        func count(_ name: String) -> Int { counts.reduce(0) { $0 + ($1.name == name ? $1.count : 0) } }
         (online, offline) = (count("available"), count("unavailable"))
         unknown = counts.reduce(0) { $0 + $1.count } - online - offline
+    }
+
+    /// "12 of 31 devices are offline at Porto". Nil when none is.
+    public func offlineText(at site: String, _ formats: Formats) -> String? {
+        guard offline > 0 else { return nil }
+        return "\(formats.count(offline)) of \(formats.count(all)) devices \(isOrAre(offline)) offline at \(site)"
     }
 }
 
@@ -140,6 +146,8 @@ public struct LogLine: Equatable, Identifiable, Sendable {
     public let text: String
     public let source: String?
     public let level: Level
+    /// "Error". Nil for a line that is no trouble.
+    public let word: String?
     public let row: SRQLRow
 
     public init?(_ row: SRQLRow) {
@@ -149,12 +157,14 @@ public struct LogLine: Equatable, Identifiable, Sendable {
         self.row = row
         id = row.text("id") ?? "\(at.timeIntervalSince1970) \(text)"
         source = row.first("service_name", "source")
+        let mark = Mark.log(row)
         level =
-            switch row.integer("severity_number") ?? 0 {
-            case 17...: .error
-            case 13..<17: .warning
+            switch mark.severity {
+            case .critical: .error
+            case .warning: .warning
             default: .other
             }
+        word = level == .other ? nil : mark.word
     }
 }
 
@@ -169,7 +179,7 @@ func measured(_ rows: [SRQLRow]) -> [(at: Date, value: Double)] {
 
 extension SRQLRow {
     /// The rows of an answer that counts are objects under the only column.
-    fileprivate var counted: SRQLRow { self["payload"] == nil ? self : object("payload") }
+    var counted: SRQLRow { self["payload"] == nil ? self : object("payload") }
 }
 
 extension RowContext {

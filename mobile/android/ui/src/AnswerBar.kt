@@ -31,7 +31,8 @@ import com.serviceradar.mobile.ui.drawing.undoText
 
 /**
  * The buttons at the bottom of the page of an alert. [busy] is the answer that is on its way to the server. [menu] has
- * everything that has no button; it gets a function that closes it.
+ * everything that has no button; it gets a function that closes it. A line above keeps it apart when it [hasLine]. It
+ * takes less when the screen [isLow].
  */
 @Composable
 fun AnswerBar(
@@ -40,6 +41,8 @@ fun AnswerBar(
     modifier: Modifier = Modifier,
     busy: AlertAnswer? = null,
     isEnabled: Boolean = true,
+    hasLine: Boolean = true,
+    isLow: Boolean = false,
     menu: @Composable ColumnScope.(close: () -> Unit) -> Unit,
 ) {
     val palette = LocalPalette.current
@@ -49,8 +52,8 @@ fun AnswerBar(
     }
     WithTone(canvasTone(palette)) {
         Column(modifier.fillMaxWidth().background(palette.surface)) {
-            HorizontalDivider(color = palette.line)
-            val inner = Modifier.padding(horizontal = LocalPageSide.current, vertical = 10.dp)
+            if (hasLine) HorizontalDivider(color = palette.line)
+            val inner = Modifier.padding(horizontal = LocalPageSide.current, vertical = if (isLow) 4.dp else 10.dp)
             if (isLargeText()) {
                 // Three rows of large text would hide the page, so the last answer shares its row with the menu.
                 Column(inner, space) {

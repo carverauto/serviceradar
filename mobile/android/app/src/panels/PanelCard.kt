@@ -44,6 +44,7 @@ import com.serviceradar.mobile.design.Spacing
 import com.serviceradar.mobile.design.Status
 import com.serviceradar.mobile.design.TypeScale
 import com.serviceradar.mobile.ui.LocalPalette
+import com.serviceradar.mobile.ui.NameText
 
 /** From this size on a text gets the whole width. */
 private const val LARGE_TEXT = 1.5f
@@ -190,20 +191,14 @@ internal fun RowItem(row: RowView, onDetails: (() -> Unit)?, inset: Dp = 0.dp, i
         }
         // The largest text has no room for two texts side by side.
         if (isLarge) {
-            Text(row.title, overflow = TextOverflow.Ellipsis, maxLines = titleLines, style = TypeScale.heading)
+            NameText(row.title, style = TypeScale.heading, maxLines = titleLines)
             RowValue(row)
         } else {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(Spacing.small),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    row.title,
-                    Modifier.weight(1f),
-                    overflow = TextOverflow.Ellipsis,
-                    maxLines = titleLines,
-                    style = TypeScale.heading,
-                )
+                NameText(row.title, Modifier.weight(1f), TypeScale.heading, maxLines = titleLines)
                 RowValue(row)
             }
         }

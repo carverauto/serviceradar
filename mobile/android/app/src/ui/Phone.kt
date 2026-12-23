@@ -64,4 +64,9 @@ private val WIDE = 840.dp
 fun isWide(): Boolean =
     LocalConfiguration.current.screenWidthDp >= WIDE.value && LocalDensity.current.fontScale <= LARGEST_SCALE
 
+/** A phone on its side. */
+@Composable
+fun isLowScreen(): Boolean = LocalConfiguration.current.screenHeightDp < LOW_SCREEN_DP
+
+private const val LOW_SCREEN_DP = 480
 private const val LARGEST_SCALE = 1.5f

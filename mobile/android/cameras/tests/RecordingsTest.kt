@@ -255,6 +255,32 @@ class RecordingsTest {
         assertTrue(recordings.thumbnail.value is Thumbnail.Picture)
     }
 
+    /** A finger goes first, and then one after the other of those that the user sees. */
+    @Test
+    fun thePicturesBesideTheDayAreAskedForOnceAndOnlyInSight() = life {
+        recordings.seeBlocks(listOf("block-1", "block-2"))
+        recordings.scrub(at("10:01:00"))
+        look(3)
+        assertEquals(listOf("block-3", "block-1", "block-2"), thumbnails)
+        assertEquals(setOf("block-1", "block-2"), recordings.pictures.value.keys)
+        recordings.seeBlocks(listOf("block-2", "block-3"))
+        look(1)
+        assertEquals("nothing is asked for twice", 3, thumbnails.size)
+        assertEquals(setOf("block-2", "block-3"), recordings.pictures.value.keys)
+    }
+
+    @Test
+    fun aSkipStaysOnTheDayAndNeedsATime() = life {
+        recordings.skip(Duration.ofSeconds(10))
+        assertEquals(null, recordings.playback.value)
+        recordings.jumpTo(at("00:00:04"))
+        recordings.skip(Duration.ofSeconds(-10))
+        assertEquals(at("00:00:00"), recordings.playback.value?.at)
+        recordings.jumpTo(at("23:59:56"))
+        recordings.skip(Duration.ofSeconds(10))
+        assertTrue(recordings.playback.value!!.at < at("23:59:59").plusSeconds(1))
+    }
+
     private companion object {
         private fun block(number: Int, from: String, to: String, profile: String): String {
             val (start, end) = listOf(from, to).map { microsOf(Instant.parse("2026-06-12T${it}Z")) }

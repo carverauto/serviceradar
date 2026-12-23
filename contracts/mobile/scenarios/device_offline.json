@@ -1,0 +1,358 @@
+{
+  "about": "The page of a device that is offline begins with since when, its last reply and its last lines. Its alert is answered there. What a device lacks has no place on its page.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-900000000002\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000002", "name": "core-sw-01", "hostname": "core-sw-01.example.com", "ip": "192.0.2.2", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "is_active": true, "tags": {"site": "Porto"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:device_availability_history device_uid:\"sr:00000000-0000-4000-8000-900000000002\" time:last_7d sort:changed_at:desc limit:100": {
+          "json": {
+            "results": [
+              {"device_uid": "sr:00000000-0000-4000-8000-900000000002", "changed_at": "2026-06-12T11:43:00Z", "to_state": "unavailable", "from_state": "available", "from_since": "2026-04-29T12:00:00Z"}
+            ],
+            "schema": {"columns": ["device_uid", "changed_at", "to_state", "from_state", "from_since"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:alerts device_uid:(\"sr:00000000-0000-4000-8000-900000000002\") status:(pending,escalated,acknowledged) sort:triggered_at:desc,id:desc limit:10": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-800000000002", "title": "core-sw-01 is offline", "severity": "critical", "status": "escalated", "device_uid": "sr:00000000-0000-4000-8000-900000000002", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:43:00Z", "acknowledged_at": null, "acknowledged_by": null, "snooze_until": null}
+            ],
+            "schema": {
+              "columns": [
+                "id",
+                "title",
+                "severity",
+                "status",
+                "device_uid",
+                "metric_name",
+                "metric_value",
+                "threshold_value",
+                "comparison",
+                "triggered_at",
+                "acknowledged_at",
+                "acknowledged_by",
+                "snooze_until"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000002\" metric_name:(\"icmp_response_time_ns\",\"sweep.host.icmp_response_time_ns\") time:[2026-06-12T11:13:00Z,2026-06-12T12:00:00Z] bucket:1m agg:avg series:metric_name sort:timestamp:asc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:13:00Z", "series": "icmp_response_time_ns", "value": 1832448},
+              {"timestamp": "2026-06-12T11:14:00Z", "series": "icmp_response_time_ns", "value": 1880316},
+              {"timestamp": "2026-06-12T11:15:00Z", "series": "icmp_response_time_ns", "value": 1929379},
+              {"timestamp": "2026-06-12T11:16:00Z", "series": "icmp_response_time_ns", "value": 1979148},
+              {"timestamp": "2026-06-12T11:17:00Z", "series": "icmp_response_time_ns", "value": 2029126},
+              {"timestamp": "2026-06-12T11:18:00Z", "series": "icmp_response_time_ns", "value": 2078812},
+              {"timestamp": "2026-06-12T11:19:00Z", "series": "icmp_response_time_ns", "value": 2127711},
+              {"timestamp": "2026-06-12T11:20:00Z", "series": "icmp_response_time_ns", "value": 2175334},
+              {"timestamp": "2026-06-12T11:21:00Z", "series": "icmp_response_time_ns", "value": 2221205},
+              {"timestamp": "2026-06-12T11:22:00Z", "series": "icmp_response_time_ns", "value": 2264866},
+              {"timestamp": "2026-06-12T11:23:00Z", "series": "icmp_response_time_ns", "value": 2305880},
+              {"timestamp": "2026-06-12T11:24:00Z", "series": "icmp_response_time_ns", "value": 2343838},
+              {"timestamp": "2026-06-12T11:25:00Z", "series": "icmp_response_time_ns", "value": 2378361},
+              {"timestamp": "2026-06-12T11:26:00Z", "series": "icmp_response_time_ns", "value": 2409103},
+              {"timestamp": "2026-06-12T11:27:00Z", "series": "icmp_response_time_ns", "value": 2435758},
+              {"timestamp": "2026-06-12T11:28:00Z", "series": "icmp_response_time_ns", "value": 2458058},
+              {"timestamp": "2026-06-12T11:29:00Z", "series": "icmp_response_time_ns", "value": 2475782},
+              {"timestamp": "2026-06-12T11:30:00Z", "series": "icmp_response_time_ns", "value": 2488752},
+              {"timestamp": "2026-06-12T11:31:00Z", "series": "icmp_response_time_ns", "value": 2496839},
+              {"timestamp": "2026-06-12T11:32:00Z", "series": "icmp_response_time_ns", "value": 2499961},
+              {"timestamp": "2026-06-12T11:33:00Z", "series": "icmp_response_time_ns", "value": 2498088},
+              {"timestamp": "2026-06-12T11:34:00Z", "series": "icmp_response_time_ns", "value": 2491238},
+              {"timestamp": "2026-06-12T11:35:00Z", "series": "icmp_response_time_ns", "value": 2479480},
+              {"timestamp": "2026-06-12T11:36:00Z", "series": "icmp_response_time_ns", "value": 2462931},
+              {"timestamp": "2026-06-12T11:37:00Z", "series": "icmp_response_time_ns", "value": 2441756},
+              {"timestamp": "2026-06-12T11:38:00Z", "series": "icmp_response_time_ns", "value": 2416168},
+              {"timestamp": "2026-06-12T11:39:00Z", "series": "icmp_response_time_ns", "value": 2386421},
+              {"timestamp": "2026-06-12T11:40:00Z", "series": "icmp_response_time_ns", "value": 6823160},
+              {"timestamp": "2026-06-12T11:41:00Z", "series": "icmp_response_time_ns", "value": 9494292},
+              {"timestamp": "2026-06-12T11:42:00Z", "series": "icmp_response_time_ns", "value": 12059589}
+            ],
+            "schema": {"columns": ["timestamp", "series", "value"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:logs device_id:(\"sr:00000000-0000-4000-8000-900000000002\") time:[2026-06-12T11:13:00Z,2026-06-12T12:00:00Z] sort:timestamp:desc limit:5": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-700000000121", "timestamp": "2026-06-12T11:40:12Z", "body": "Power supply 2 has no input", "severity_text": "WARN", "severity_number": 13, "source": "core-sw-01.example.com"}
+            ],
+            "schema": {"columns": ["id", "timestamp", "body", "severity_text", "severity_number", "source"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000002\" metric_name:(\"icmp_response_time_ns\",\"sweep.host.icmp_response_time_ns\") time:last_24h bucket:15m agg:avg series:metric_name sort:timestamp:desc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-11T12:00:00Z", "series": "icmp_response_time_ns", "value": 1506319},
+              {"timestamp": "2026-06-11T12:15:00Z", "series": "icmp_response_time_ns", "value": 2044123},
+              {"timestamp": "2026-06-11T12:30:00Z", "series": "icmp_response_time_ns", "value": 2499923},
+              {"timestamp": "2026-06-11T12:45:00Z", "series": "icmp_response_time_ns", "value": 2026603},
+              {"timestamp": "2026-06-11T13:00:00Z", "series": "icmp_response_time_ns", "value": 1503841},
+              {"timestamp": "2026-06-11T13:15:00Z", "series": "icmp_response_time_ns", "value": 1903203},
+              {"timestamp": "2026-06-11T13:30:00Z", "series": "icmp_response_time_ns", "value": 2482465},
+              {"timestamp": "2026-06-11T13:45:00Z", "series": "icmp_response_time_ns", "value": 2165054},
+              {"timestamp": "2026-06-11T14:00:00Z", "series": "icmp_response_time_ns", "value": 1540886},
+              {"timestamp": "2026-06-11T14:15:00Z", "series": "icmp_response_time_ns", "value": 1769994},
+              {"timestamp": "2026-06-11T14:30:00Z", "series": "icmp_response_time_ns", "value": 2426574},
+              {"timestamp": "2026-06-11T14:45:00Z", "series": "icmp_response_time_ns", "value": 2290356},
+              {"timestamp": "2026-06-11T15:00:00Z", "series": "icmp_response_time_ns", "value": 1614504},
+              {"timestamp": "2026-06-11T15:15:00Z", "series": "icmp_response_time_ns", "value": 1655106},
+              {"timestamp": "2026-06-11T15:30:00Z", "series": "icmp_response_time_ns", "value": 2336702},
+              {"timestamp": "2026-06-11T15:45:00Z", "series": "icmp_response_time_ns", "value": 2392528},
+              {"timestamp": "2026-06-11T16:00:00Z", "series": "icmp_response_time_ns", "value": 1718830},
+              {"timestamp": "2026-06-11T16:15:00Z", "series": "icmp_response_time_ns", "value": 1567693},
+              {"timestamp": "2026-06-11T16:30:00Z", "series": "icmp_response_time_ns", "value": 2220009},
+              {"timestamp": "2026-06-11T16:45:00Z", "series": "icmp_response_time_ns", "value": 2463432},
+              {"timestamp": "2026-06-11T17:00:00Z", "series": "icmp_response_time_ns", "value": 1845554},
+              {"timestamp": "2026-06-11T17:15:00Z", "series": "icmp_response_time_ns", "value": 1514718},
+              {"timestamp": "2026-06-11T17:30:00Z", "series": "icmp_response_time_ns", "value": 2085791},
+              {"timestamp": "2026-06-11T17:45:00Z", "series": "icmp_response_time_ns", "value": 2497420},
+              {"timestamp": "2026-06-11T18:00:00Z", "series": "icmp_response_time_ns", "value": 1984582},
+              {"timestamp": "2026-06-11T18:15:00Z", "series": "icmp_response_time_ns", "value": 1500399},
+              {"timestamp": "2026-06-11T18:30:00Z", "series": "icmp_response_time_ns", "value": 1944738},
+              {"timestamp": "2026-06-11T18:45:00Z", "series": "icmp_response_time_ns", "value": 2491783},
+              {"timestamp": "2026-06-11T19:00:00Z", "series": "icmp_response_time_ns", "value": 2124837},
+              {"timestamp": "2026-06-11T19:15:00Z", "series": "icmp_response_time_ns", "value": 1525878},
+              {"timestamp": "2026-06-11T19:30:00Z", "series": "icmp_response_time_ns", "value": 1808087},
+              {"timestamp": "2026-06-11T19:45:00Z", "series": "icmp_response_time_ns", "value": 2446971},
+              {"timestamp": "2026-06-11T20:00:00Z", "series": "icmp_response_time_ns", "value": 2255148},
+              {"timestamp": "2026-06-11T20:15:00Z", "series": "icmp_response_time_ns", "value": 1589126},
+              {"timestamp": "2026-06-11T20:30:00Z", "series": "icmp_response_time_ns", "value": 1686724},
+              {"timestamp": "2026-06-11T20:45:00Z", "series": "icmp_response_time_ns", "value": 2366553},
+              {"timestamp": "2026-06-11T21:00:00Z", "series": "icmp_response_time_ns", "value": 2365134},
+              {"timestamp": "2026-06-11T21:15:00Z", "series": "icmp_response_time_ns", "value": 1685104},
+              {"timestamp": "2026-06-11T21:30:00Z", "series": "icmp_response_time_ns", "value": 1590316},
+              {"timestamp": "2026-06-11T21:45:00Z", "series": "icmp_response_time_ns", "value": 2256936},
+              {"timestamp": "2026-06-11T22:00:00Z", "series": "icmp_response_time_ns", "value": 2446034},
+              {"timestamp": "2026-06-11T22:15:00Z", "series": "icmp_response_time_ns", "value": 1806166},
+              {"timestamp": "2026-06-11T22:30:00Z", "series": "icmp_response_time_ns", "value": 1526544},
+              {"timestamp": "2026-06-11T22:45:00Z", "series": "icmp_response_time_ns", "value": 2126852},
+              {"timestamp": "2026-06-11T23:00:00Z", "series": "icmp_response_time_ns", "value": 2491403},
+              {"timestamp": "2026-06-11T23:15:00Z", "series": "icmp_response_time_ns", "value": 1942669},
+              {"timestamp": "2026-06-11T23:30:00Z", "series": "icmp_response_time_ns", "value": 1500487},
+              {"timestamp": "2026-06-11T23:45:00Z", "series": "icmp_response_time_ns", "value": 1986663},
+              {"timestamp": "2026-06-12T00:00:00Z", "series": "icmp_response_time_ns", "value": 2497627},
+              {"timestamp": "2026-06-12T00:15:00Z", "series": "icmp_response_time_ns", "value": 2083739},
+              {"timestamp": "2026-06-12T00:30:00Z", "series": "icmp_response_time_ns", "value": 1514220},
+              {"timestamp": "2026-06-12T00:45:00Z", "series": "icmp_response_time_ns", "value": 1847536},
+              {"timestamp": "2026-06-12T01:00:00Z", "series": "icmp_response_time_ns", "value": 2464210},
+              {"timestamp": "2026-06-12T01:15:00Z", "series": "icmp_response_time_ns", "value": 2218138},
+              {"timestamp": "2026-06-12T01:30:00Z", "series": "icmp_response_time_ns", "value": 1566651},
+              {"timestamp": "2026-06-12T01:45:00Z", "series": "icmp_response_time_ns", "value": 1720554},
+              {"timestamp": "2026-06-12T02:00:00Z", "series": "icmp_response_time_ns", "value": 2393815},
+              {"timestamp": "2026-06-12T02:15:00Z", "series": "icmp_response_time_ns", "value": 2335160},
+              {"timestamp": "2026-06-12T02:30:00Z", "series": "icmp_response_time_ns", "value": 1653602},
+              {"timestamp": "2026-06-12T02:45:00Z", "series": "icmp_response_time_ns", "value": 1615833},
+              {"timestamp": "2026-06-12T03:00:00Z", "series": "icmp_response_time_ns", "value": 2292048},
+              {"timestamp": "2026-06-12T03:15:00Z", "series": "icmp_response_time_ns", "value": 2425484},
+              {"timestamp": "2026-06-12T03:30:00Z", "series": "icmp_response_time_ns", "value": 1768147},
+              {"timestamp": "2026-06-12T03:45:00Z", "series": "icmp_response_time_ns", "value": 1541715},
+              {"timestamp": "2026-06-12T04:00:00Z", "series": "icmp_response_time_ns", "value": 2167018},
+              {"timestamp": "2026-06-12T04:15:00Z", "series": "icmp_response_time_ns", "value": 2481914},
+              {"timestamp": "2026-06-12T04:30:00Z", "series": "icmp_response_time_ns", "value": 1901161},
+              {"timestamp": "2026-06-12T04:45:00Z", "series": "icmp_response_time_ns", "value": 1504103},
+              {"timestamp": "2026-06-12T05:00:00Z", "series": "icmp_response_time_ns", "value": 2028682},
+              {"timestamp": "2026-06-12T05:15:00Z", "series": "icmp_response_time_ns", "value": 2499955},
+              {"timestamp": "2026-06-12T05:30:00Z", "series": "icmp_response_time_ns", "value": 2042049},
+              {"timestamp": "2026-06-12T05:45:00Z", "series": "icmp_response_time_ns", "value": 1505994},
+              {"timestamp": "2026-06-12T06:00:00Z", "series": "icmp_response_time_ns", "value": 1888062},
+              {"timestamp": "2026-06-12T06:15:00Z", "series": "icmp_response_time_ns", "value": 2478170},
+              {"timestamp": "2026-06-12T06:30:00Z", "series": "icmp_response_time_ns", "value": 2179587},
+              {"timestamp": "2026-06-12T06:45:00Z", "series": "icmp_response_time_ns", "value": 1547237},
+              {"timestamp": "2026-06-12T07:00:00Z", "series": "icmp_response_time_ns", "value": 1756359},
+              {"timestamp": "2026-06-12T07:15:00Z", "series": "icmp_response_time_ns", "value": 2418294},
+              {"timestamp": "2026-06-12T07:30:00Z", "series": "icmp_response_time_ns", "value": 2302819},
+              {"timestamp": "2026-06-12T07:45:00Z", "series": "icmp_response_time_ns", "value": 1624547},
+              {"timestamp": "2026-06-12T08:00:00Z", "series": "icmp_response_time_ns", "value": 1644064},
+              {"timestamp": "2026-06-12T08:15:00Z", "series": "icmp_response_time_ns", "value": 2325097},
+              {"timestamp": "2026-06-12T08:30:00Z", "series": "icmp_response_time_ns", "value": 2401929},
+              {"timestamp": "2026-06-12T08:45:00Z", "series": "icmp_response_time_ns", "value": 1731766},
+              {"timestamp": "2026-06-12T09:00:00Z", "series": "icmp_response_time_ns", "value": 1560123},
+              {"timestamp": "2026-06-12T09:15:00Z", "series": "icmp_response_time_ns", "value": 2206003},
+              {"timestamp": "2026-06-12T09:30:00Z", "series": "icmp_response_time_ns", "value": 2469021},
+              {"timestamp": "2026-06-12T09:45:00Z", "series": "icmp_response_time_ns", "value": 1860351},
+              {"timestamp": "2026-06-12T10:00:00Z", "series": "icmp_response_time_ns", "value": 1511222},
+              {"timestamp": "2026-06-12T10:15:00Z", "series": "icmp_response_time_ns", "value": 2070499},
+              {"timestamp": "2026-06-12T10:30:00Z", "series": "icmp_response_time_ns", "value": 2498752},
+              {"timestamp": "2026-06-12T10:45:00Z", "series": "icmp_response_time_ns", "value": 2000062},
+              {"timestamp": "2026-06-12T11:00:00Z", "series": "icmp_response_time_ns", "value": 1501257},
+              {"timestamp": "2026-06-12T11:15:00Z", "series": "icmp_response_time_ns", "value": 1929379},
+              {"timestamp": "2026-06-12T11:30:00Z", "series": "icmp_response_time_ns", "value": 2488752}
+            ],
+            "schema": {"columns": ["timestamp", "series", "value"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000002\" metric_type:(\"sysmon.cpu\",\"sysmon.memory\",\"sysmon.disk\") metric_name:(\"cpu.usage_percent\",\"memory.used_percent\",\"disk.used_percent\") time:last_24h bucket:15m agg:avg series:metric_name sort:timestamp:desc": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-900000000002\" latest:true sort:if_index:asc limit:200": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:1", "if_index": 1, "if_name": "ge-0/0/1", "if_alias": "Uplink", "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": true},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:2", "if_index": 2, "if_name": "ge-0/0/2", "if_alias": "To dist-sw-02", "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:3", "if_index": 3, "if_name": "ge-0/0/3", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:4", "if_index": 4, "if_name": "ge-0/0/4", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:5", "if_index": 5, "if_name": "ge-0/0/5", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:6", "if_index": 6, "if_name": "ge-0/0/6", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:7", "if_index": 7, "if_name": "ge-0/0/7", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:8", "if_index": 8, "if_name": "ge-0/0/8", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:9", "if_index": 9, "if_name": "ge-0/0/9", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:10", "if_index": 10, "if_name": "ge-0/0/10", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:11", "if_index": 11, "if_name": "ge-0/0/11", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:12", "if_index": 12, "if_name": "ge-0/0/12", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:13", "if_index": 13, "if_name": "ge-0/0/13", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:14", "if_index": 14, "if_name": "ge-0/0/14", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:15", "if_index": 15, "if_name": "ge-0/0/15", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:16", "if_index": 16, "if_name": "ge-0/0/16", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:17", "if_index": 17, "if_name": "ge-0/0/17", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:18", "if_index": 18, "if_name": "ge-0/0/18", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:19", "if_index": 19, "if_name": "ge-0/0/19", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:20", "if_index": 20, "if_name": "ge-0/0/20", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:21", "if_index": 21, "if_name": "ge-0/0/21", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:22", "if_index": 22, "if_name": "ge-0/0/22", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:23", "if_index": 23, "if_name": "ge-0/0/23", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:24", "if_index": 24, "if_name": "ge-0/0/24", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:25", "if_index": 25, "if_name": "ge-0/0/25", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:26", "if_index": 26, "if_name": "ge-0/0/26", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:27", "if_index": 27, "if_name": "ge-0/0/27", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:28", "if_index": 28, "if_name": "ge-0/0/28", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:29", "if_index": 29, "if_name": "ge-0/0/29", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:30", "if_index": 30, "if_name": "ge-0/0/30", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:31", "if_index": 31, "if_name": "ge-0/0/31", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:32", "if_index": 32, "if_name": "ge-0/0/32", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:33", "if_index": 33, "if_name": "ge-0/0/33", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:34", "if_index": 34, "if_name": "ge-0/0/34", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:35", "if_index": 35, "if_name": "ge-0/0/35", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:36", "if_index": 36, "if_name": "ge-0/0/36", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:37", "if_index": 37, "if_name": "ge-0/0/37", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:38", "if_index": 38, "if_name": "ge-0/0/38", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:39", "if_index": 39, "if_name": "ge-0/0/39", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:40", "if_index": 40, "if_name": "ge-0/0/40", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:41", "if_index": 41, "if_name": "ge-0/0/41", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:42", "if_index": 42, "if_name": "ge-0/0/42", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:43", "if_index": 43, "if_name": "ge-0/0/43", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:44", "if_index": 44, "if_name": "ge-0/0/44", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:45", "if_index": 45, "if_name": "ge-0/0/45", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:46", "if_index": 46, "if_name": "ge-0/0/46", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:47", "if_index": 47, "if_name": "ge-0/0/47", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:48", "if_index": 48, "if_name": "ge-0/0/48", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:49", "if_index": 49, "if_name": "ae0", "if_alias": null, "interface_kind": "aggregate", "speed_bps": 2000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:42:00Z", "device_id": "sr:00000000-0000-4000-8000-900000000002", "interface_uid": "ifindex:50", "if_index": 50, "if_name": "vlan10", "if_alias": null, "interface_kind": "virtual", "speed_bps": null, "if_admin_status": 1, "if_oper_status": 1, "favorited": false}
+            ],
+            "schema": {
+              "columns": [
+                "timestamp",
+                "device_id",
+                "interface_uid",
+                "if_index",
+                "if_name",
+                "if_alias",
+                "interface_kind",
+                "speed_bps",
+                "if_admin_status",
+                "if_oper_status",
+                "favorited"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:camera_sources device_uid:\"sr:00000000-0000-4000-8000-900000000002\" sort:display_name:asc": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:devices tags.site:(\"Porto\") stats:\"count() as devices by availability\"": {
+          "json": {
+            "results": [
+              {"availability": "available", "devices": 19},
+              {"availability": "unavailable", "devices": 12}
+            ],
+            "schema": {"columns": ["availability", "devices"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-800000000002/acknowledge": {
+          "json": {
+            "applied": true,
+            "alert": {"id": "00000000-0000-4000-8000-800000000002", "title": "core-sw-01 is offline", "description": "core-sw-01 is offline since the last check", "severity": "critical", "status": "acknowledged", "source_type": "device", "device_uid": "sr:00000000-0000-4000-8000-900000000002", "agent_uid": "agent-site01", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:43:00Z", "escalated_at": "2026-06-12T11:49:00Z", "escalation_reason": "Not acknowledged for 6 minutes", "acknowledged_at": "2026-06-12T12:00:00Z", "acknowledged_by": "operator@example.com", "resolved_at": null, "resolved_by": null, "resolution_note": null, "snooze_until": null}
+          }
+        }
+      }
+    },
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-900000000002", "title": "core-sw-01"},
+    {
+      "expect": {
+        "title": "core-sw-01.example.com",
+        "sentence": "Offline for 17 min",
+        "place": "Switch at Porto",
+        "note": null,
+        "last_reply": "Last reply at 11:42",
+        "site": "12 of 31 devices are offline at Porto",
+        "logs": ["Power supply 2 has no input"],
+        "alerts": ["core-sw-01 is offline"],
+        "actions": ["Acknowledge", "Snooze", "Resolve"],
+        "availability": {
+          "title": "99.8% online in 7 days",
+          "detail": "1 outage",
+          "parts": [
+            {"state": "Online", "from": "2026-06-05T12:00:00Z", "to": "2026-06-12T11:43:00Z"},
+            {"state": "Offline", "from": "2026-06-12T11:43:00Z", "to": "2026-06-12T12:00:00Z"}
+          ]
+        },
+        "ports": {"title": "39 of 48 ports were up", "drawn": 48, "state": "As of 11:42"},
+        "sections": {"Last reply": "shown", "Availability": "shown", "Logs": "shown", "Alerts": "shown", "Ports": "shown", "Measures": "shown"},
+        "parts": ["Last reply", "Availability", "Logs", "Alerts", "Measures", "Ports", "Related", "Facts"],
+        "faults": [],
+        "sent": [
+          {"request": "POST /api/query", "text": "in:devices uid:\"sr:00000000-0000-4000-8000-900000000002\" include_deleted:true include_inactive:true include_retired:true"},
+          {"request": "POST /api/query", "text": "in:device_availability_history device_uid:\"sr:00000000-0000-4000-8000-900000000002\" time:last_7d sort:changed_at:desc limit:100"},
+          {"request": "POST /api/query", "text": "in:alerts device_uid:(\"sr:00000000-0000-4000-8000-900000000002\") status:(pending,escalated,acknowledged) sort:triggered_at:desc,id:desc limit:10"},
+          {"request": "POST /api/query", "text": "in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000002\" metric_name:(\"icmp_response_time_ns\",\"sweep.host.icmp_response_time_ns\") time:[2026-06-12T11:13:00Z,2026-06-12T12:00:00Z] bucket:1m agg:avg series:metric_name sort:timestamp:asc"},
+          {"request": "POST /api/query", "text": "in:logs device_id:(\"sr:00000000-0000-4000-8000-900000000002\") time:[2026-06-12T11:13:00Z,2026-06-12T12:00:00Z] sort:timestamp:desc limit:5"},
+          {"request": "POST /api/query", "text": "in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000002\" metric_name:(\"icmp_response_time_ns\",\"sweep.host.icmp_response_time_ns\") time:last_24h bucket:15m agg:avg series:metric_name sort:timestamp:desc"},
+          {"request": "POST /api/query", "text": "in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000002\" metric_type:(\"sysmon.cpu\",\"sysmon.memory\",\"sysmon.disk\") metric_name:(\"cpu.usage_percent\",\"memory.used_percent\",\"disk.used_percent\") time:last_24h bucket:15m agg:avg series:metric_name sort:timestamp:desc"},
+          {"request": "POST /api/query", "text": "in:interfaces device_id:\"sr:00000000-0000-4000-8000-900000000002\" latest:true sort:if_index:asc limit:200"},
+          {"request": "POST /api/query", "text": "in:camera_sources device_uid:\"sr:00000000-0000-4000-8000-900000000002\" sort:display_name:asc"},
+          {"request": "POST /api/query", "text": "in:devices tags.site:(\"Porto\") stats:\"count() as devices by availability\""}
+        ]
+      }
+    },
+    {"do": "alert_action", "action": "acknowledge"},
+    {
+      "expect": {
+        "actions": ["Resolve"],
+        "alerts": ["core-sw-01 is offline"],
+        "sent": [
+          {"request": "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-800000000002/acknowledge", "json": {}}
+        ]
+      }
+    }
+  ]
+}

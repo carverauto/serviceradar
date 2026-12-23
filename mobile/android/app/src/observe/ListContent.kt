@@ -32,13 +32,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import com.serviceradar.mobile.R
+import com.serviceradar.mobile.appmodel.screens.ListFilter
 import com.serviceradar.mobile.appmodel.screens.ListScreen
 import com.serviceradar.mobile.dashboards.TimeRange
 import com.serviceradar.mobile.dashboards.view.label
 import com.serviceradar.mobile.design.Radius
 import com.serviceradar.mobile.design.Spacing
 import com.serviceradar.mobile.design.TypeScale
-import com.serviceradar.mobile.explore.ExploreQuery
 import com.serviceradar.mobile.explore.Group
 import com.serviceradar.mobile.explore.RowList
 import com.serviceradar.mobile.explore.row
@@ -51,7 +51,7 @@ import com.serviceradar.mobile.ui.rememberFormats
 /** A list with its search field and filters. */
 @Composable
 fun ListContent(screen: ListScreen, place: Place, modifier: Modifier = Modifier) {
-    val state by screen.state.collectAsState()
+    val state by screen.filter.state.collectAsState()
     val pages = screen.rows.state.collectAsState().value.pages
     val formats = rememberFormats()
     val edit = { place.screens.openEditor(place.tab, state.text) }
@@ -66,10 +66,7 @@ fun ListContent(screen: ListScreen, place: Place, modifier: Modifier = Modifier)
         onOpen = { place.screens.openRow(place.tab, screen.list, it) },
     ) {
         item {
-            when (val query = state.query) {
-                null -> CustomQuery(state.text, edit, screen::reset)
-                else -> Filters(screen, query)
-            }
+            if (state.query == null) CustomQuery(state.text, edit, screen.filter::reset) else Filters(screen.filter)
         }
         RowList.note(state.text, pages)?.let { item { Note(it) } }
     }
@@ -110,13 +107,15 @@ private fun CustomQuery(text: String, onEdit: () -> Unit, onReset: () -> Unit) =
     }
 }
 
+/** The search field and the chips of a [filter]. */
 @Composable
-private fun Filters(screen: ListScreen, query: ExploreQuery) = Column(
+internal fun Filters(filter: ListFilter) = Column(
     Modifier.padding(horizontal = LocalPageSide.current),
     verticalArrangement = Arrangement.spacedBy(Spacing.small),
 ) {
-    val state by screen.state.collectAsState()
-    SearchField(screen.list.search.placeholder, state.typed, { screen.state.value.typed }, state.hint, screen::search)
+    val state by filter.state.collectAsState()
+    val query = state.query ?: return@Column
+    SearchField(filter.list.search.placeholder, state.typed, { filter.state.value.typed }, state.hint, filter::search)
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(Spacing.small),
         verticalArrangement = Arrangement.spacedBy(Spacing.xsmall),
@@ -124,13 +123,13 @@ private fun Filters(screen: ListScreen, query: ExploreQuery) = Column(
         query.scope?.let { scope ->
             val remove = "${stringResource(R.string.remove)} ${scope.label}"
             val label = Modifier.semantics { contentDescription = remove }
-            ChipButton(scope.label, screen::removeScope, label, R.drawable.ic_close)
+            ChipButton(scope.label, filter::removeScope, label, R.drawable.ic_close)
         }
-        for (group in screen.list.groups) {
-            GroupChip(group, query.choices[group.title]) { screen.choose(group, it) }
+        for (group in filter.list.groups) {
+            GroupChip(group, query.choices[group.title]) { filter.choose(group, it) }
         }
         query.time?.let { time ->
-            Choice(stringResource(R.string.time_range), time, TimeRange.entries, { it.label }) { screen.choose(it) }
+            Choice(stringResource(R.string.time_range), time, TimeRange.entries, { it.label }) { filter.choose(it) }
         }
     }
 }

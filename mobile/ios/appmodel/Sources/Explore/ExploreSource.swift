@@ -32,6 +32,16 @@ import ServiceRadarExplore
     /// A section with the rows of a query.
     func part(_ query: PartQuery) -> Part<[SRQLRow]> { Part(time: time, load(query)) }
 
+    /// The same for a query that goes on with the time.
+    func part(_ query: @escaping @Sendable (Date) -> PartQuery) -> Part<[SRQLRow]> {
+        let (srql, now) = (srql, now)
+        return Part(time: time) { () async throws(APIError) in
+            let query = query(now())
+            let rows = try await srql.query(query.text, limit: query.limit).rows
+            return rows.isEmpty ? nil : rows
+        }
+    }
+
     /// Gives nil when the query has no rows.
     func load(_ query: PartQuery) -> Part<[SRQLRow]>.Load {
         let srql = srql

@@ -10,6 +10,10 @@ class TimeWindow(val start: Instant, now: Instant) {
 
     fun place(at: Instant): Float = (seconds(start, at) / seconds(start, now)).coerceIn(0.0, 1.0).toFloat()
 
+    /** The moment at a [place], which a finger can leave. */
+    fun at(place: Float): Instant =
+        start.plusMillis((seconds(start, now) * MILLIS * place.coerceIn(0f, 1f).toDouble()).toLong())
+
     /** Round times of the clock in the window, at most [limit] of them. */
     fun ticks(limit: Int, zone: ZoneId): List<Instant> =
         STEPS.firstNotNullOfOrNull { step -> ticks(step, zone).takeIf { it.size <= limit } }.orEmpty()
@@ -23,6 +27,8 @@ class TimeWindow(val start: Instant, now: Instant) {
     }
 
     companion object {
+        private const val MILLIS = 1_000
+
         private val STEPS =
             listOf<Long>(1, 5, 10, 15, 30, 60, 120, 360, 720, 1440).map(Duration::ofMinutes)
 

@@ -1,0 +1,242 @@
+{
+  "about": "The time in which nobody knew the state of a device is kept apart. It lowers no percentage, and is never drawn as online. A switch without ports has no place for them.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-900000000062\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000062", "name": "acc-sw-09", "hostname": "acc-sw-09.example.com", "ip": "192.0.2.62", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-06-12T10:16:00Z", "last_seen_time": "2026-06-12T12:00:00Z", "is_active": true, "tags": {"site": "Vienna"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:device_availability_history device_uid:\"sr:00000000-0000-4000-8000-900000000062\" time:last_7d sort:changed_at:desc limit:100": {
+          "json": {
+            "results": [
+              {"device_uid": "sr:00000000-0000-4000-8000-900000000062", "changed_at": "2026-06-12T10:16:00Z", "to_state": "available", "from_state": "unavailable", "from_since": "2026-06-12T09:58:00Z"},
+              {"device_uid": "sr:00000000-0000-4000-8000-900000000062", "changed_at": "2026-06-12T09:58:00Z", "to_state": "unavailable", "from_state": "available", "from_since": "2026-04-29T12:00:00Z"}
+            ],
+            "schema": {"columns": ["device_uid", "changed_at", "to_state", "from_state", "from_since"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:alerts device_uid:(\"sr:00000000-0000-4000-8000-900000000062\") status:(pending,escalated,acknowledged) sort:triggered_at:desc,id:desc limit:10": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000062\" metric_name:(\"icmp_response_time_ns\",\"sweep.host.icmp_response_time_ns\") time:last_24h bucket:15m agg:avg series:metric_name sort:timestamp:desc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-11T12:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2446034},
+              {"timestamp": "2026-06-11T12:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1806166},
+              {"timestamp": "2026-06-11T12:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1526544},
+              {"timestamp": "2026-06-11T12:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2126852},
+              {"timestamp": "2026-06-11T13:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2491403},
+              {"timestamp": "2026-06-11T13:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1942669},
+              {"timestamp": "2026-06-11T13:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1500487},
+              {"timestamp": "2026-06-11T13:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1986663},
+              {"timestamp": "2026-06-11T14:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2497627},
+              {"timestamp": "2026-06-11T14:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2083739},
+              {"timestamp": "2026-06-11T14:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1514220},
+              {"timestamp": "2026-06-11T14:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1847536},
+              {"timestamp": "2026-06-11T15:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2464210},
+              {"timestamp": "2026-06-11T15:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2218138},
+              {"timestamp": "2026-06-11T15:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1566651},
+              {"timestamp": "2026-06-11T15:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1720554},
+              {"timestamp": "2026-06-11T16:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2393815},
+              {"timestamp": "2026-06-11T16:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2335160},
+              {"timestamp": "2026-06-11T16:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1653602},
+              {"timestamp": "2026-06-11T16:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1615833},
+              {"timestamp": "2026-06-11T17:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2292048},
+              {"timestamp": "2026-06-11T17:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2425484},
+              {"timestamp": "2026-06-11T17:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1768147},
+              {"timestamp": "2026-06-11T17:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1541715},
+              {"timestamp": "2026-06-11T18:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2167018},
+              {"timestamp": "2026-06-11T18:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2481914},
+              {"timestamp": "2026-06-11T18:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1901161},
+              {"timestamp": "2026-06-11T18:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1504103},
+              {"timestamp": "2026-06-11T19:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2028682},
+              {"timestamp": "2026-06-11T19:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2499955},
+              {"timestamp": "2026-06-11T19:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2042049},
+              {"timestamp": "2026-06-11T19:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1505994},
+              {"timestamp": "2026-06-11T20:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1888062},
+              {"timestamp": "2026-06-11T20:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2478170},
+              {"timestamp": "2026-06-11T20:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2179587},
+              {"timestamp": "2026-06-11T20:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1547237},
+              {"timestamp": "2026-06-11T21:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1756359},
+              {"timestamp": "2026-06-11T21:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2418294},
+              {"timestamp": "2026-06-11T21:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2302819},
+              {"timestamp": "2026-06-11T21:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1624547},
+              {"timestamp": "2026-06-11T22:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1644064},
+              {"timestamp": "2026-06-11T22:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2325097},
+              {"timestamp": "2026-06-11T22:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2401929},
+              {"timestamp": "2026-06-11T22:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1731766},
+              {"timestamp": "2026-06-11T23:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1560123},
+              {"timestamp": "2026-06-11T23:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2206003},
+              {"timestamp": "2026-06-11T23:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2469021},
+              {"timestamp": "2026-06-11T23:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1860351},
+              {"timestamp": "2026-06-12T00:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1511222},
+              {"timestamp": "2026-06-12T00:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2070499},
+              {"timestamp": "2026-06-12T00:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2498752},
+              {"timestamp": "2026-06-12T00:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2000062},
+              {"timestamp": "2026-06-12T01:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1501257},
+              {"timestamp": "2026-06-12T01:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1929379},
+              {"timestamp": "2026-06-12T01:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2488752},
+              {"timestamp": "2026-06-12T01:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2139767},
+              {"timestamp": "2026-06-12T02:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1531021},
+              {"timestamp": "2026-06-12T02:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1793885},
+              {"timestamp": "2026-06-12T02:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2439819},
+              {"timestamp": "2026-06-12T02:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2268338},
+              {"timestamp": "2026-06-12T03:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1598144},
+              {"timestamp": "2026-06-12T03:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1674809},
+              {"timestamp": "2026-06-12T03:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2355849},
+              {"timestamp": "2026-06-12T03:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2375534},
+              {"timestamp": "2026-06-12T04:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1697279},
+              {"timestamp": "2026-06-12T04:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1581638},
+              {"timestamp": "2026-06-12T04:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2243533},
+              {"timestamp": "2026-06-12T04:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2452815},
+              {"timestamp": "2026-06-12T05:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1820528},
+              {"timestamp": "2026-06-12T05:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1521794},
+              {"timestamp": "2026-06-12T05:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2111818},
+              {"timestamp": "2026-06-12T05:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2494025},
+              {"timestamp": "2026-06-12T06:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1958074},
+              {"timestamp": "2026-06-12T06:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1500043},
+              {"timestamp": "2026-06-12T06:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1971195},
+              {"timestamp": "2026-06-12T06:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2495882},
+              {"timestamp": "2026-06-12T07:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2098960},
+              {"timestamp": "2026-06-12T07:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1518119},
+              {"timestamp": "2026-06-12T07:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1832866},
+              {"timestamp": "2026-06-12T07:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2458236},
+              {"timestamp": "2026-06-12T08:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2231962},
+              {"timestamp": "2026-06-12T08:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1574581},
+              {"timestamp": "2026-06-12T08:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1707852},
+              {"timestamp": "2026-06-12T08:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2384088},
+              {"timestamp": "2026-06-12T09:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2346487},
+              {"timestamp": "2026-06-12T09:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1664931},
+              {"timestamp": "2026-06-12T09:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1606109},
+              {"timestamp": "2026-06-12T09:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2279343},
+              {"timestamp": "2026-06-12T10:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2433410},
+              {"timestamp": "2026-06-12T10:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1781973},
+              {"timestamp": "2026-06-12T10:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1535744},
+              {"timestamp": "2026-06-12T10:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2152347},
+              {"timestamp": "2026-06-12T11:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2485809},
+              {"timestamp": "2026-06-12T11:15:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1916383},
+              {"timestamp": "2026-06-12T11:30:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 1502361},
+              {"timestamp": "2026-06-12T11:45:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2013214},
+              {"timestamp": "2026-06-12T12:00:00Z", "series": "sweep.host.icmp_response_time_ns", "value": 2499508}
+            ],
+            "schema": {"columns": ["timestamp", "series", "value"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000062\" metric_type:(\"sysmon.cpu\",\"sysmon.memory\",\"sysmon.disk\") metric_name:(\"cpu.usage_percent\",\"memory.used_percent\",\"disk.used_percent\") time:last_24h bucket:15m agg:avg series:metric_name sort:timestamp:desc": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-900000000062\" latest:true sort:if_index:asc limit:200": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:camera_sources device_uid:\"sr:00000000-0000-4000-8000-900000000062\" sort:display_name:asc": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-900000000063\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000063", "name": "db-02", "hostname": "db-02.example.com", "ip": "192.0.2.63", "device_type": "Server", "availability_state": "available", "availability_changed_at": "2026-06-11T06:00:00Z", "last_seen_time": "2026-06-12T12:00:00Z", "is_active": true, "tags": {"site": "Vienna"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:device_availability_history device_uid:\"sr:00000000-0000-4000-8000-900000000063\" time:last_7d sort:changed_at:desc limit:100": {
+          "json": {
+            "results": [
+              {"device_uid": "sr:00000000-0000-4000-8000-900000000063", "changed_at": "2026-06-11T06:00:00Z", "to_state": "available", "from_state": "unknown", "from_since": "2026-06-10T09:15:00Z"},
+              {"device_uid": "sr:00000000-0000-4000-8000-900000000063", "changed_at": "2026-06-10T09:15:00Z", "to_state": "unknown", "from_state": "available", "from_since": "2026-06-10T09:00:00Z"},
+              {"device_uid": "sr:00000000-0000-4000-8000-900000000063", "changed_at": "2026-06-09T20:00:00Z", "to_state": "unavailable", "from_state": "available", "from_since": "2026-06-08T03:48:00Z"},
+              {"device_uid": "sr:00000000-0000-4000-8000-900000000063", "changed_at": "2026-06-08T03:48:00Z", "to_state": "available", "from_state": "unavailable", "from_since": "2026-06-08T03:00:00Z"},
+              {"device_uid": "sr:00000000-0000-4000-8000-900000000063", "changed_at": "2026-06-08T03:00:00Z", "to_state": "unavailable", "from_state": "unknown", "from_since": null}
+            ],
+            "schema": {"columns": ["device_uid", "changed_at", "to_state", "from_state", "from_since"]},
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-900000000062", "title": "acc-sw-09"},
+    {
+      "expect": {
+        "sentence": "Online for 1 h 44 min",
+        "availability": {
+          "title": "99.8% online in 7 days",
+          "detail": "1 outage",
+          "parts": [
+            {"state": "Online", "from": "2026-06-05T12:00:00Z", "to": "2026-06-12T09:58:00Z"},
+            {"state": "Offline", "from": "2026-06-12T09:58:00Z", "to": "2026-06-12T10:16:00Z"},
+            {"state": "Online", "from": "2026-06-12T10:16:00Z", "to": "2026-06-12T12:00:00Z"}
+          ]
+        },
+        "ports": null,
+        "sections": {"Availability": "shown", "Measures": "shown"},
+        "sent": [
+          {"request": "POST /api/query", "text": "in:devices uid:\"sr:00000000-0000-4000-8000-900000000062\" include_deleted:true include_inactive:true include_retired:true"},
+          {"request": "POST /api/query", "text": "in:device_availability_history device_uid:\"sr:00000000-0000-4000-8000-900000000062\" time:last_7d sort:changed_at:desc limit:100"},
+          {"request": "POST /api/query", "text": "in:alerts device_uid:(\"sr:00000000-0000-4000-8000-900000000062\") status:(pending,escalated,acknowledged) sort:triggered_at:desc,id:desc limit:10"},
+          {"request": "POST /api/query", "text": "in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000062\" metric_name:(\"icmp_response_time_ns\",\"sweep.host.icmp_response_time_ns\") time:last_24h bucket:15m agg:avg series:metric_name sort:timestamp:desc"},
+          {"request": "POST /api/query", "text": "in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-900000000062\" metric_type:(\"sysmon.cpu\",\"sysmon.memory\",\"sysmon.disk\") metric_name:(\"cpu.usage_percent\",\"memory.used_percent\",\"disk.used_percent\") time:last_24h bucket:15m agg:avg series:metric_name sort:timestamp:desc"},
+          {"request": "POST /api/query", "text": "in:interfaces device_id:\"sr:00000000-0000-4000-8000-900000000062\" latest:true sort:if_index:asc limit:200"},
+          {"request": "POST /api/query", "text": "in:camera_sources device_uid:\"sr:00000000-0000-4000-8000-900000000062\" sort:display_name:asc"}
+        ]
+      }
+    },
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-900000000063", "title": "db-02"},
+    {
+      "expect": {
+        "sentence": "Online for 1 day 6 h",
+        "availability": {
+          "title": "98.8% online in the known 2 days 23 h",
+          "detail": "1 outage, unknown for 4 days",
+          "parts": [
+            {"state": "Unknown", "from": "2026-06-05T12:00:00Z", "to": "2026-06-08T03:00:00Z"},
+            {"state": "Offline", "from": "2026-06-08T03:00:00Z", "to": "2026-06-08T03:48:00Z"},
+            {"state": "Online", "from": "2026-06-08T03:48:00Z", "to": "2026-06-09T20:00:00Z"},
+            {"state": "Unknown", "from": "2026-06-09T20:00:00Z", "to": "2026-06-10T09:00:00Z"},
+            {"state": "Online", "from": "2026-06-10T09:00:00Z", "to": "2026-06-10T09:15:00Z"},
+            {"state": "Unknown", "from": "2026-06-10T09:15:00Z", "to": "2026-06-11T06:00:00Z"},
+            {"state": "Online", "from": "2026-06-11T06:00:00Z", "to": "2026-06-12T12:00:00Z"}
+          ]
+        }
+      }
+    }
+  ]
+}

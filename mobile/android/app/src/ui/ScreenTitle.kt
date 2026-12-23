@@ -26,13 +26,14 @@ import com.serviceradar.mobile.appmodel.screens.CameraListScreen
 import com.serviceradar.mobile.appmodel.screens.CameraScreen
 import com.serviceradar.mobile.appmodel.screens.DashboardScreen
 import com.serviceradar.mobile.appmodel.screens.DeviceScreen
+import com.serviceradar.mobile.appmodel.screens.DevicesScreen
 import com.serviceradar.mobile.appmodel.screens.EditorScreen
 import com.serviceradar.mobile.appmodel.screens.ExploreScreen
 import com.serviceradar.mobile.appmodel.screens.FolderScreen
 import com.serviceradar.mobile.appmodel.screens.HomeScreen
 import com.serviceradar.mobile.appmodel.screens.InterfaceScreen
-import com.serviceradar.mobile.appmodel.screens.InterfacesScreen
 import com.serviceradar.mobile.appmodel.screens.ListScreen
+import com.serviceradar.mobile.appmodel.screens.PortsScreen
 import com.serviceradar.mobile.appmodel.screens.RecordScreen
 import com.serviceradar.mobile.appmodel.screens.ResultScreen
 import com.serviceradar.mobile.appmodel.screens.SavedQueriesScreen
@@ -41,19 +42,18 @@ import com.serviceradar.mobile.appmodel.screens.Screens
 import com.serviceradar.mobile.appmodel.screens.SearchScreen
 import com.serviceradar.mobile.appmodel.screens.TraceScreen
 import com.serviceradar.mobile.design.TypeScale
-import com.serviceradar.mobile.explore.DeviceView
 import com.serviceradar.mobile.explore.ExploreList
-import com.serviceradar.mobile.explore.PartState
 import com.serviceradar.mobile.tabs.FavoriteButton
 
-/** The pages about the state of the installation begin at the top of the screen. */
+/** These pages begin at the top of the screen, with a title of their own. */
 val Screen.hasOwnTop: Boolean
-    get() = this is HomeScreen || this is AlertsScreen || this is AlertScreen
+    get() = this is HomeScreen || this is AlertsScreen || this is AlertScreen || this is DevicesScreen ||
+        this is DeviceScreen || this is CameraListScreen || this is CameraScreen
 
 /** The top of all other pages. [onBack] is null on the first page of a [tab]. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun ScreenTop(tab: Tab, screen: Screen?, screens: Screens, onBack: (() -> Unit)?, account: @Composable () -> Unit) {
+fun ScreenTop(tab: Tab, screen: Screen?, screens: Screens, onBack: (() -> Unit)?, account: (@Composable () -> Unit)?) {
     val canvas = LocalPalette.current.canvas
     TopAppBar(
         title = {
@@ -62,7 +62,7 @@ fun ScreenTop(tab: Tab, screen: Screen?, screens: Screens, onBack: (() -> Unit)?
                 // The bar keeps 16 dp free by itself.
                 Modifier.padding(start = if (onBack == null) LocalPageSide.current - 16.dp else 0.dp)
                     .semantics { heading() },
-                overflow = TextOverflow.Ellipsis,
+                overflow = TextOverflow.MiddleEllipsis,
                 maxLines = 1,
                 style = if (onBack == null) TypeScale.pageTitle else TypeScale.title,
             )
@@ -70,7 +70,7 @@ fun ScreenTop(tab: Tab, screen: Screen?, screens: Screens, onBack: (() -> Unit)?
         navigationIcon = { onBack?.let { BackButton(it) } },
         actions = {
             ScreenActions(tab, screen, screens)
-            if (onBack == null) account()
+            if (onBack == null) account?.invoke()
         },
         colors = TopAppBarDefaults.topAppBarColors(canvas, canvas),
     )
@@ -97,7 +97,7 @@ private fun ScreenActions(tab: Tab, screen: Screen?, screens: Screens) {
         }
 
         is ListScreen -> {
-            val state by screen.state.collectAsState()
+            val state by screen.filter.state.collectAsState()
             IconButton({ screens.openEditor(tab, state.text) }) {
                 Icon(painterResource(R.drawable.ic_query), stringResource(R.string.edit_query))
             }
@@ -111,29 +111,32 @@ private fun ScreenActions(tab: Tab, screen: Screen?, screens: Screens) {
 private fun title(tab: Tab, screen: Screen?): String {
     val own = when (screen) {
         is DashboardScreen -> screen.state.collectAsState().value.title
+
         is FolderScreen -> screen.title.ifEmpty { stringResource(R.string.dashboards) }
+
         is SearchScreen -> stringResource(R.string.search)
+
         is ListScreen -> screen.list.title
+
         is ResultScreen -> stringResource(R.string.query_result)
-        is DeviceScreen -> deviceTitle(screen)
-        is InterfacesScreen -> stringResource(R.string.interfaces)
+
+        is PortsScreen -> screen.title(screen.device.page.collectAsState().value)
+
         is InterfaceScreen -> screen.title
+
         is RecordScreen -> recordTitle(screen.list)
+
         is TraceScreen -> stringResource(R.string.trace)
+
         is EditorScreen -> ObserveItem.Query.title
+
         is SavedQueriesScreen -> ObserveItem.SavedQueries.title
-        is CameraScreen -> screen.title
-        is HomeScreen, is AlertsScreen, is AlertScreen, is ExploreScreen, is CameraListScreen, null -> ""
+
+        is HomeScreen, is AlertsScreen, is AlertScreen, is ExploreScreen, is DevicesScreen, is DeviceScreen,
+        is CameraListScreen, is CameraScreen, null,
+        -> ""
     }
     return own.ifEmpty { stringResource(tab.title) }
-}
-
-@Composable
-private fun deviceTitle(screen: DeviceScreen): String {
-    val identity by screen.identity.state.collectAsState()
-    val row = (identity as? PartState.Shown)?.value
-    val name = row?.let(DeviceView::title) ?: screen.title
-    return name.ifEmpty { stringResource(R.string.device) }
 }
 
 @Composable

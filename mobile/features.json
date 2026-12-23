@@ -133,7 +133,8 @@
         "home_seven_sites.json",
         "home_acknowledge_twice.json",
         "home_acknowledge_sign_out.json",
-        "home_connection_lost_later.json"
+        "home_connection_lost_later.json",
+        "home_only_cameras_counted.json"
       ],
       "ios": {
         "state": "planned",
@@ -335,7 +336,12 @@
       "title": "Find devices",
       "requirement": "mobile-observability: Users can find and inspect devices",
       "scenarios": [
-        "device_search.json"
+        "device_search.json",
+        "devices_groups.json",
+        "devices_no_sites.json",
+        "devices_very_many.json",
+        "devices_empty.json",
+        "devices_refresh_fails.json"
       ],
       "ios": {
         "state": "done",
@@ -355,7 +361,19 @@
       "title": "See a device",
       "requirement": "mobile-observability: Users can find and inspect devices",
       "scenarios": [
-        "device_section_fails.json"
+        "device_section_fails.json",
+        "device_availability.json",
+        "device_measures.json",
+        "device_offline.json",
+        "device_ports.json",
+        "device_sentence.json",
+        "device_without_data.json",
+        "device_ports_titles.json",
+        "device_ports_errors_fail.json",
+        "device_last_reply.json",
+        "device_measures_seldom.json",
+        "device_alert_measure.json",
+        "device_measures_refused.json"
       ],
       "ios": {
         "state": "done",
@@ -375,7 +393,8 @@
       "title": "Read logs",
       "requirement": "mobile-observability: Users can explore observability data",
       "scenarios": [
-        "logs_filter_then_edit.json"
+        "logs_filter_then_edit.json",
+        "logs_severity_words.json"
       ],
       "ios": {
         "state": "done",
@@ -604,7 +623,11 @@
         "camera_without_still.json",
         "camera_still_busy.json",
         "camera_stills_at_once.json",
-        "device_camera.json"
+        "device_camera.json",
+        "cameras_states.json",
+        "cameras_very_many.json",
+        "cameras_empty.json",
+        "cameras_refresh_fails.json"
       ],
       "ios": {
         "state": "planned",
@@ -657,7 +680,9 @@
         "camera_thumbnail_busy.json",
         "camera_ticket_renewed.json",
         "camera_no_recordings.json",
-        "camera_recordings_only.json"
+        "camera_recordings_only.json",
+        "camera_recordings_lengths.json",
+        "camera_recordings_edges.json"
       ],
       "ios": {
         "state": "planned",

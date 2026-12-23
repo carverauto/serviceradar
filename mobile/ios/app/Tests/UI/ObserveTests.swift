@@ -5,9 +5,9 @@ final class ObserveTests: XCTestCase {
         let phone = try Phone(self)
         phone.signInFromStart()
         phone.openTab("Explore")
-        let flows = phone.see(phone.app.buttons["Flows, Flows need StarRocks on this installation."])
-        XCTAssertFalse(flows.isEnabled)
-
+        phone.scroll(to: phone.app.buttons["SRQL query"])
+        // This installation keeps none.
+        XCTAssertFalse(phone.app.buttons["Flows"].exists)
         phone.openFromExplore("Logs")
         phone.see(text: "Request 3 was answered")
         phone.tap("Severity")

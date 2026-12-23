@@ -7,8 +7,8 @@ import com.serviceradar.mobile.dashboards.SrqlRow
 import com.serviceradar.mobile.explore.Alert
 import com.serviceradar.mobile.explore.DeviceQueries
 import com.serviceradar.mobile.explore.PartQuery
+import com.serviceradar.mobile.explore.device.Measure
 import com.serviceradar.mobile.explore.instant
-import com.serviceradar.mobile.explore.number
 import com.serviceradar.mobile.explore.text
 import com.serviceradar.mobile.ui.drawing.Sample
 import java.time.Clock
@@ -23,6 +23,7 @@ import kotlinx.coroutines.launch
 data class AlertAround(
     val axis: TimeAxis?,
     val device: StateDevice? = null,
+    /** In milliseconds. */
     val replies: List<Sample> = emptyList(),
     val metric: List<Sample> = emptyList(),
     /** The devices at the site of the device. */
@@ -73,10 +74,14 @@ class AroundLoader(private val srql: SrqlApi, private val clock: Clock) {
         private suspend fun load(uid: String) = coroutineScope {
             val device = async { rows(DeviceQueries(uid).identity).firstOrNull()?.let(::StateDevice) }
             if (axis != null) {
-                launch { series(StateQueries.replyTime(uid, axis)).let { change { copy(replies = replies(it)) } } }
+                launch {
+                    series(StateQueries.replyTime(uid, axis)).let { change { copy(replies = Measure.replies(it)) } }
+                }
                 alert.row.text("metric_name")?.let { name ->
                     launch {
-                        series(StateQueries.metric(uid, name, axis)).let { change { copy(metric = samples(it)) } }
+                        series(StateQueries.metric(uid, name, axis)).let {
+                            change { copy(metric = Measure.samplesOf(it)) }
+                        }
                     }
                 }
             }
@@ -92,15 +97,15 @@ class AroundLoader(private val srql: SrqlApi, private val clock: Clock) {
         }
 
         private suspend fun atSite(name: String): List<StateDevice> {
-            val counts = counts(rows(StateQueries.site(name)))
-            val offline =
-                if (counts.offline ==
-                    0
-                ) {
-                    emptyList()
-                } else {
-                    rows(StateQueries.offlineDevices(listOf(name))).map(::StateDevice)
-                }
+            val counts = DeviceCounts.of(rows(StateQueries.site(name)))
+            val hasOffline = counts.offline > 0
+            val offline = if (hasOffline) {
+                rows(
+                    StateQueries.offlineDevices(listOf(name)),
+                ).map(::StateDevice)
+            } else {
+                emptyList()
+            }
             change { copy(site = counts, offline = offline) }
             // Of so many devices the server gives only some.
             return offline
@@ -135,15 +140,5 @@ class AroundLoader(private val srql: SrqlApi, private val clock: Clock) {
 
     private companion object {
         const val MOST_LOG_DEVICES = 5
-
-        /** The checks of the agent count more than those of a sweep. */
-        fun replies(rows: List<SrqlRow>): List<Sample> {
-            val series = rows.groupBy { it.text("series") }
-            return samples(series["icmp_response_time_ns"] ?: series.values.firstOrNull().orEmpty())
-        }
-
-        fun samples(rows: List<SrqlRow>): List<Sample> = rows.mapNotNull { row ->
-            row.instant("timestamp")?.let { Sample(it, row.number("value")) }
-        }.sortedBy { it.at }
     }
 }

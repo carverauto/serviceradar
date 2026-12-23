@@ -165,6 +165,19 @@ import Testing
         #expect(thumbnails.picture == nil)
     }
 
+    @Test func thePicturesBesideTheDayComeOneByOneAndOnlyForWhatIsInSight() async throws {
+        try await open("09:00")
+        let (pictures, recorded) = (recordings.pictures, try #require(recordings.timeline.value))
+        server.isHolding = true
+        for time in ["09:01", "09:21", "10:01"] { pictures.see(at(time), in: recorded) }
+        pictures.leave(at("09:21"), in: recorded)
+        try await until { server.thumbnails == ["block-1"] }
+        server.letGo()
+        try await until { pictures.picture(at: at("10:01"), in: recorded) == Data("block-3".utf8) }
+        #expect(server.thumbnails == ["block-1", "block-3"])
+        #expect(pictures.picture(at: at("09:01"), in: recorded) == Data("block-1".utf8))
+    }
+
     /// Also when it asks for none, or does not say how long.
     @Test(arguments: [("0", 1), (nil, 5)] as [(String?, Int)])
     func aBusyServerIsAskedAgainOnlyAfterAPause(retryAfter: String?, seconds: Int) async throws {

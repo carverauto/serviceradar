@@ -50,8 +50,8 @@ fun AlertRow(
         .heightIn(min = 68.dp).padding(horizontal = side, vertical = 10.dp)
     val words = @Composable { inner: Modifier ->
         Column(inner, Arrangement.spacedBy(2.dp)) {
-            Text(title, color = palette.ink, style = TypeScale.heading)
-            if (detail.isNotEmpty()) Text(detail, color = palette.muted, style = TypeScale.detail)
+            NameText(title, style = TypeScale.heading, color = palette.ink)
+            if (detail.isNotEmpty()) NameText(detail, style = TypeScale.detail, color = palette.muted)
         }
     }
     if (isLarge) {
@@ -97,8 +97,10 @@ fun AlertBand(
             ) {
                 SignMark(AlertSign.CRITICAL, size = 28.dp)
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(title, style = TypeScale.bandTitle)
-                    if (detail.isNotEmpty()) Text(detail, color = LocalTone.current.muted, style = TypeScale.detail)
+                    NameText(title, style = TypeScale.bandTitle)
+                    if (detail.isNotEmpty()) {
+                        NameText(detail, style = TypeScale.detail, color = LocalTone.current.muted)
+                    }
                 }
             }
             drawing?.invoke()
@@ -125,8 +127,10 @@ fun AlertBandList(items: List<Pair<String, String>>, onOpen: (index: Int) -> Uni
                 ) {
                     SignMark(AlertSign.CRITICAL, size = 28.dp)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(title, style = TypeScale.bandTitle)
-                        if (detail.isNotEmpty()) Text(detail, color = LocalTone.current.muted, style = TypeScale.detail)
+                        NameText(title, style = TypeScale.bandTitle)
+                        if (detail.isNotEmpty()) {
+                            NameText(detail, style = TypeScale.detail, color = LocalTone.current.muted)
+                        }
                     }
                 }
             }
@@ -177,19 +181,13 @@ private fun BarWords(title: String, detail: String?, modifier: Modifier) = Row(
 ) {
     SignMark(AlertSign.CRITICAL)
     Column {
-        Text(
-            title,
-            fontWeight = FontWeight.SemiBold,
-            overflow = TextOverflow.Ellipsis,
-            maxLines = 2,
-            style = TypeScale.label,
-        )
+        NameText(title, style = TypeScale.label.copy(fontWeight = FontWeight.SemiBold), maxLines = 2)
         detail?.let {
             Text(
                 it,
                 color = LocalTone.current.muted,
                 overflow = TextOverflow.Ellipsis,
-                maxLines = 1,
+                maxLines = 2,
                 style = TypeScale.caption,
             )
         }

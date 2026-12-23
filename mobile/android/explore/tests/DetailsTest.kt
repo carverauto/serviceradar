@@ -1,8 +1,8 @@
 package com.serviceradar.mobile.explore
 
 import com.serviceradar.mobile.dashboards.Severity
-import com.serviceradar.mobile.dashboards.TimeRange
 import com.serviceradar.mobile.dashboards.view.RowView
+import com.serviceradar.mobile.explore.device.Traffic
 import java.time.Instant
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -64,7 +64,7 @@ class DetailsTest {
             "healthy" to available,
             "unavailable" to ("Offline" to Severity.CRITICAL),
             "ONLINE" to ("ONLINE" to Severity.UNKNOWN),
-            "offline" to ("offline" to Severity.UNKNOWN),
+            "offline" to ("Offline" to Severity.CRITICAL),
         )
         assertEquals(expected, words)
     }
@@ -90,23 +90,32 @@ class DetailsTest {
     fun trafficTakesTheBestCountersInBitsAndInOrder() {
         fun point(series: String, minute: Int, value: String) =
             row("""{"timestamp":"2026-06-12T12:0$minute:00Z","series":"$series","value":$value}""")
-        val chart = checkNotNull(
-            MetricChart.traffic("sr:1", index = 3, TimeRange.LAST_HOUR).view(
-                listOf(
-                    point("ifHCInOctets", 2, "250000"),
-                    point("ifHCInOctets", 1, "null"),
-                    point("ifHCInOctets", 0, "125000"),
-                    point("ifInOctets", 0, "999999999"),
-                    point("network.bytes_sent", 0, "\"125000.0\""),
-                ),
-                FORMATS,
-            ),
+        val rows = listOf(
+            point("ifHCInOctets", 2, "250000"),
+            point("ifHCInOctets", 1, "null"),
+            point("ifHCInOctets", 0, "125000"),
+            point("ifInOctets", 0, "999999999"),
+            point("network.bytes_sent", 0, "\"125000.0\""),
         )
-        assertEquals(listOf("In", "Out"), chart.lines.map { it.name })
-        // The gap in the middle parts the line, from 1 to 2 Mbit/s.
-        assertEquals(listOf(1, 1), chart.lines.first().parts.map { it.size })
-        assertNull(MetricChart.traffic("sr:1", index = 3, TimeRange.LAST_HOUR).view(emptyList(), FORMATS))
+        assertEquals(
+            mapOf(Traffic.IN to listOf("1 Mbit/s", null, "2 Mbit/s"), Traffic.OUT to listOf("1 Mbit/s")),
+            Traffic.entries.associateWith { it.samples(rows).map { sample -> sample.value?.let(Traffic::text) } },
+        )
     }
+
+    @Test
+    fun aPortSaysItsStateItsSpeedAndItsKindInPlainWords() {
+        fun port(json: String) = row(json).let { InterfaceView.state(it) to InterfaceView.fields(it, FORMATS).kind() }
+        assertEquals(
+            "Up, 1 Gbit/s" to "Ethernet",
+            port("""{"if_oper_status":1,"speed_bps":1000000000,"if_type_name":"ethernetCsmacd"}"""),
+        )
+        // No speed is worth anything without a link.
+        assertEquals("Down" to "VLAN", port("""{"if_oper_status":2,"speed_bps":10,"if_type_name":"l2vlan"}"""))
+        assertEquals("Unknown" to "atmLane", port("""{"if_type_name":"atmLane"}"""))
+    }
+
+    private fun List<RowView.Field>.kind() = single { it.label == "Type" }.value
 
     @Test
     fun spansStandWhereTheyRan() {

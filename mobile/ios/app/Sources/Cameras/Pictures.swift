@@ -19,13 +19,15 @@ struct PicturePlace<Content: View>: View {
             content()
         }
         .frame(maxWidth: .infinity)
-        .background(Palette.subtle)
+        .background(Palette.subtle, ignoresSafeAreaEdges: [])
     }
 }
 
 /// A sentence in the place of a picture.
 struct PictureText: View {
     let text: String
+    @Environment(\.pageSide) private var side
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         Text(text)
@@ -34,7 +36,8 @@ struct PictureText: View {
             .multilineTextAlignment(.center)
             // Where the place has a fixed height, the largest text may need more.
             .minimumScaleFactor(0.5)
-            .padding(Spacing.small)
+            .padding(.vertical, Spacing.small)
+            .padding(.horizontal, textSize.isAccessibilitySize ? side : Spacing.small)
     }
 }
 
@@ -113,21 +116,4 @@ private func decode(_ file: Data, pixels: Int) async -> UIImage? {
         let picture = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
     else { return nil }
     return UIImage(cgImage: picture)
-}
-
-/// Says when stills were taken, in the time and the words of the user's place.
-struct StillCaptions: DynamicProperty {
-    @Environment(\.timeZone) private var timeZone
-    @Environment(\.locale) private var locale
-
-    /// Nil without a picture.
-    func caption(of still: CameraStill?) -> String? {
-        still?.caption(now: Date(), timeZone: timeZone, locale: locale)
-    }
-}
-
-struct StillCaption: View {
-    let text: String
-
-    var body: some View { Text(text).font(TypeScale.caption).foregroundStyle(Palette.muted) }
 }

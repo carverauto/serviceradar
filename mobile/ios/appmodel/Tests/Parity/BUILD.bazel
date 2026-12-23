@@ -15,6 +15,7 @@ swift_test(
     srcs = [
         "Scenario.swift",
         "ScenarioCameras.swift",
+        "ScenarioDevices.swift",
         "ScenarioMedia.swift",
         "ScenarioPhone.swift",
         "ScenarioScreens.swift",

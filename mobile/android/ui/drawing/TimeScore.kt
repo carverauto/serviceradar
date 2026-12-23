@@ -66,6 +66,9 @@ class TimeScore private constructor(
         /** There is room for no more. */
         const val MOST_LANES = 4
 
+        /** A bar of the full height stands for so many at least, because one single error is no big thing. */
+        private const val FULL_HEIGHT = 5
+
         /** Null when no lane has data. */
         fun of(
             lanes: List<ScoreLane>,
@@ -113,7 +116,7 @@ class TimeScore private constructor(
             val steps = values.steps.filter { it.at + values.every > window.start && it.at < window.now }
             // Nothing counted is an answer too: the lane is empty then.
             if (steps.isEmpty()) return null
-            val most = maxOf(1, steps.maxOf { it.count })
+            val most = maxOf(FULL_HEIGHT, steps.maxOf { it.count })
             return Shape.Bars(
                 steps.filter { it.count > 0 }.map {
                     val end = it.at + values.every
