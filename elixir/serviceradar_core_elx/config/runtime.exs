@@ -992,10 +992,8 @@ config :serviceradar_core,
 # on every address.
 config :serviceradar_core_elx,
        MediaPorts,
-       MediaPorts.load_config!(
-         port_range: System.get_env("SERVICERADAR_WEBRTC_MEDIA_PORT_RANGE"),
-         cidrs: System.get_env("SERVICERADAR_WEBRTC_MEDIA_CIDRS")
-       )
+       port_range: System.get_env("SERVICERADAR_WEBRTC_MEDIA_PORT_RANGE"),
+       cidrs: System.get_env("SERVICERADAR_WEBRTC_MEDIA_CIDRS")
 
 # Keep authenticated desktop viewers and ingress actors bounded. These are
 # deliberately runtime-tunable so operators can size the media plane without

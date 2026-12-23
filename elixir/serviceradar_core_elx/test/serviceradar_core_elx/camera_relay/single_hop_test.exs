@@ -43,7 +43,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.SingleHopTest do
   end
 
   test "a relay-only browser connects straight to a media port, and core-elx allocates nothing", context do
-    manager = start_manager(port_range: @media_ports, cidrs: [{context.address, 32}])
+    manager = start_manager(port_range: "21100-21199", cidrs: "#{:inet.ntoa(context.address)}/32")
     {session, viewer} = create_viewer(manager, context)
     browser = start_browser(context, session.offer_sdp)
     answer(manager, session, browser)
@@ -80,7 +80,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.SingleHopTest do
       static_secret: [secret: @secret]
     )
 
-    manager = start_manager(port_range: @media_ports, cidrs: [{context.address, 32}])
+    manager = start_manager(port_range: "21100-21199", cidrs: "#{:inet.ntoa(context.address)}/32")
     {_session, viewer} = create_viewer(manager, context)
 
     await_core_candidate(viewer, " typ relay")
@@ -91,10 +91,10 @@ defmodule ServiceRadarCoreElx.CameraRelay.SingleHopTest do
 
   test "a viewer that finds no free media port is refused and counted", context do
     # Below, the only port of the range is one this test holds.
-    {:ok, options} = MediaPorts.checkout(start_ports(port_range: @media_ports))
+    {:ok, options} = MediaPorts.checkout(start_ports(port_range: "21100-21199"))
     [port] = options[:ice_port_range]
     {:ok, _socket} = :gen_udp.open(port, ip: context.address)
-    manager = start_manager(port_range: port..port, cidrs: [{context.address, 32}])
+    manager = start_manager(port_range: "#{port}-#{port}", cidrs: "#{:inet.ntoa(context.address)}/32")
     handler = "single-hop-refused-#{port}"
     event = [:serviceradar, :camera_relay, :viewer, :refused]
     :ok = :telemetry.attach(handler, event, &__MODULE__.forward/4, self())

@@ -12,11 +12,12 @@ defmodule ServiceRadarCoreElx.CameraRelay.MediaPorts do
   and returns when that process ends, to the back of the queue, so the port of a
   viewer that just left is the last one reused.
 
-  Configuration (`config :serviceradar_core_elx, #{inspect(__MODULE__)}`), built
-  by `load_config!/1` from the release environment:
+  Configuration (`config :serviceradar_core_elx, #{inspect(__MODULE__)}`), as
+  text from the release environment and parsed when this process starts:
 
-    * `:port_range` - a range of ports, or `nil` (default) for no bound;
-    * `:cidrs` - `{address, prefix_length}` networks, default `[]`.
+    * `:port_range` - `"min-max"`, from `SERVICERADAR_WEBRTC_MEDIA_PORT_RANGE`;
+      unset for no bound;
+    * `:cidrs` - comma separated networks, from `SERVICERADAR_WEBRTC_MEDIA_CIDRS`.
   """
 
   use GenServer
@@ -28,7 +29,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.MediaPorts do
   def start_link(opts \\ []) do
     {name, opts} = Keyword.pop(opts, :name, __MODULE__)
     config = Keyword.merge(Application.get_env(:serviceradar_core_elx, __MODULE__, []), opts)
-    GenServer.start_link(__MODULE__, config, name: name)
+    GenServer.start_link(__MODULE__, parse_config!(config), name: name)
   end
 
   @doc """
@@ -39,25 +40,22 @@ defmodule ServiceRadarCoreElx.CameraRelay.MediaPorts do
   def checkout(server \\ __MODULE__), do: GenServer.call(server, :checkout)
 
   @doc """
-  Parses `SERVICERADAR_WEBRTC_MEDIA_PORT_RANGE` (`"min-max"`) and
-  `SERVICERADAR_WEBRTC_MEDIA_CIDRS` (comma separated). Raises on a malformed
-  value, so a bad setting stops the boot rather than unbounding the ports.
+  Parses the settings. Raises on a malformed value, so a bad setting stops the
+  boot rather than unbounding the ports.
   """
-  @spec load_config!(keyword()) :: keyword()
-  def load_config!(opts) do
-    [port_range: port_range!(opts[:port_range]), cidrs: cidrs!(opts[:cidrs])]
+  @spec parse_config!(keyword()) :: %{port_range: Range.t() | nil, cidrs: [{:inet.ip_address(), non_neg_integer()}]}
+  def parse_config!(config) do
+    %{port_range: port_range!(config[:port_range]), cidrs: cidrs!(config[:cidrs])}
   end
 
   @impl true
-  def init(config) do
-    range = Keyword.get(config, :port_range)
-
+  def init(%{port_range: range, cidrs: cidrs}) do
     {:ok,
      %{
        bounded?: range != nil,
        free: :queue.from_list(Enum.to_list(range || [])),
        in_use: %{},
-       cidrs: Keyword.get(config, :cidrs, [])
+       cidrs: cidrs
      }}
   end
 

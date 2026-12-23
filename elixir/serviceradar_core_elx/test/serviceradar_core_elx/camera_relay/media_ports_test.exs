@@ -14,7 +14,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.MediaPortsTest do
 
   test "each viewer gets its own port of the range, on the media networks only" do
     {a, b, c, d} = address = local_ipv4()
-    ports = start_ports(port_range: @range, cidrs: [{address, 32}])
+    ports = start_ports(port_range: "21000-21099", cidrs: "#{:inet.ntoa(address)}/32")
 
     assert {:ok, first} = MediaPorts.checkout(ports)
     assert {:ok, second} = MediaPorts.checkout(ports)
@@ -31,7 +31,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.MediaPortsTest do
 
   test "a full range refuses the next viewer until one leaves" do
     port = free_port()
-    ports = start_ports(port_range: port..port)
+    ports = start_ports(port_range: "#{port}-#{port}")
     viewer = start_supervised!({Agent, fn -> nil end})
 
     assert {:ok, options} = Agent.get(viewer, fn _ -> MediaPorts.checkout(ports) end)
@@ -49,7 +49,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.MediaPortsTest do
   # A viewer offered a port that is already bound would get no candidate at all.
   test "a port another socket holds is not handed out" do
     port = free_port()
-    ports = start_ports(port_range: port..port, cidrs: [{local_ipv4(), 32}])
+    ports = start_ports(port_range: "#{port}-#{port}", cidrs: "#{:inet.ntoa(local_ipv4())}/32")
     {:ok, socket} = :gen_udp.open(port, ip: local_ipv4())
 
     assert {:error, :webrtc_capacity} = MediaPorts.checkout(ports)
@@ -60,7 +60,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.MediaPortsTest do
   end
 
   test "a host without an address on the media networks is reported as such" do
-    ports = start_ports(port_range: @range, cidrs: [{{192, 0, 2, 0}, 24}])
+    ports = start_ports(port_range: "21000-21099", cidrs: "192.0.2.0/24")
 
     ExUnit.CaptureLog.capture_log(fn ->
       assert {:error, :no_webrtc_media_address} = MediaPorts.checkout(ports)
@@ -68,19 +68,19 @@ defmodule ServiceRadarCoreElx.CameraRelay.MediaPortsTest do
   end
 
   test "settings are parsed, and unset ones leave ports unbounded" do
-    assert MediaPorts.load_config!(port_range: nil, cidrs: "") == [port_range: nil, cidrs: []]
+    assert MediaPorts.parse_config!(port_range: nil, cidrs: "") == %{port_range: nil, cidrs: []}
 
-    assert MediaPorts.load_config!(port_range: "20000-20499", cidrs: "192.0.2.0/24, 2001:db8::/32") ==
-             [port_range: 20_000..20_499, cidrs: [{{192, 0, 2, 0}, 24}, {{0x2001, 0xDB8, 0, 0, 0, 0, 0, 0}, 32}]]
+    assert MediaPorts.parse_config!(port_range: "20000-20499", cidrs: "192.0.2.0/24, 2001:db8::/32") ==
+             %{port_range: 20_000..20_499, cidrs: [{{192, 0, 2, 0}, 24}, {{0x2001, 0xDB8, 0, 0, 0, 0, 0, 0}, 32}]}
   end
 
   test "a malformed setting stops the boot" do
     for range <- ["20000", "20499-20000", "0-100", "20000-70000", "a-b"] do
-      assert_raise ArgumentError, ~r/port range/, fn -> MediaPorts.load_config!(port_range: range) end
+      assert_raise ArgumentError, ~r/port range/, fn -> MediaPorts.parse_config!(port_range: range) end
     end
 
     for cidrs <- ["192.0.2.0", "192.0.2.0/33", "media.example.com/24", "192.0.2.0/24,"] do
-      assert_raise ArgumentError, ~r/CIDRs/, fn -> MediaPorts.load_config!(cidrs: cidrs) end
+      assert_raise ArgumentError, ~r/CIDRs/, fn -> MediaPorts.parse_config!(cidrs: cidrs) end
     end
   end
 
@@ -89,7 +89,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.MediaPortsTest do
   end
 
   defp free_port do
-    probe = start_supervised!({MediaPorts, name: :media_ports_probe, port_range: @range}, id: :probe)
+    probe = start_supervised!({MediaPorts, name: :media_ports_probe, port_range: "21000-21099"}, id: :probe)
     {:ok, options} = MediaPorts.checkout(probe)
     :ok = stop_supervised(:probe)
     hd(options[:ice_port_range])
