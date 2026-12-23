@@ -244,6 +244,12 @@ import XCTest
         return element
     }
 
+    /// It scrolls away with the list, at the top of which it is.
+    func scrollToSearchField() -> XCUIElement {
+        for _ in 0..<40 where !(searchField.exists && searchField.isHittable) { swipe(from: 0.3, to: 0.7) }
+        return searchField
+    }
+
     /// The bar lies over the page. A tap in the middle of something below it would open its alert.
     private func isBelowRedBar(_ element: XCUIElement) -> Bool {
         let bar = app.buttons["Red bar"]

@@ -5,7 +5,8 @@ final class DeviceTests: XCTestCase {
         let phone = try Phone(self)
         phone.signInFromStart()
         phone.openTab("Devices")
-        phone.see(text: "host01.example.com")
+        // Those that are offline come first.
+        phone.see(text: "host02.example.com")
 
         try StubServer.add(.init(path: StubServer.queries(of: "devices"), status: 503, times: 1))
         phone.tap("Availability")
@@ -13,19 +14,18 @@ final class DeviceTests: XCTestCase {
         phone.see(textWith: "localhost:8443 cannot answer right now. Try again in a moment.")
         phone.screenshot("devices-failed")
         phone.tap("Try again")
-        // It is on the third page of the whole list.
         phone.see(text: "host42.example.com")
-        XCTAssertFalse(phone.element("host01.example.com").exists)
+        XCTAssertFalse(phone.element("host03.example.com").exists)
         phone.tap("Availability: Offline")
         phone.tap("Any")
-        phone.see(text: "host01.example.com")
+        phone.see(text: "host03.example.com")
 
         phone.scroll(to: phone.element("host21.example.com"))
         phone.waitForRequest("the second page") { $0.body?.cursor == "20" }
         phone.scroll(to: phone.element("host45.example.com"))
         phone.waitForRequest("the third page") { $0.body?.cursor == "40" }
 
-        let field = phone.searchField
+        let field = phone.scrollToSearchField()
         phone.write("host21", in: field)
         phone.seeNoLonger(phone.element("host45.example.com"))
         phone.see(text: "host21.example.com")
@@ -41,7 +41,7 @@ final class DeviceTests: XCTestCase {
         try StubServer.add(.init(path: StubServer.queries(of: "interfaces"), status: 503, times: 1))
         phone.signInFromStart()
         phone.openTab("Devices")
-        phone.see(text: "host01.example.com").tap()
+        phone.scroll(to: phone.element("host01.example.com")).tap()
         phone.see(phone.labelled("Online for "))
         phone.scroll(to: phone.element("Offline to Online"))
         phone.scroll(to: phone.saying("CPU usage is high on host01.example.com"))

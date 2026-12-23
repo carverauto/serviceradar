@@ -50,6 +50,9 @@ struct SignedInView: View {
         let path = Binding(
             get: { camera == nil ? screens.path(of: tab) : [] },
             set: { if camera == nil { screens.setPath($0, of: tab) } })
+        // On a phone the answers to an alert have the place of the tab bar. Not set by the page: iOS 26 can leave the
+        // bar there when the red bar goes at the same time.
+        let isBarHidden = if !isTablet, case .alert? = screens.path(of: tab).last { true } else { false }
         return NavigationStack(path: path) {
             root(of: tab, camera)
                 .navigationDestination(for: Screen.self) { screen in
@@ -58,6 +61,7 @@ struct SignedInView: View {
                         openInstallations: openInstallations, select: { selection = $0 })
                 }
         }
+        .toolbar(isBarHidden ? .hidden : .automatic, for: .tabBar)
         .stateStrips(screens, on: tab)
     }
 
