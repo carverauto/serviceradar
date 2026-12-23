@@ -481,6 +481,7 @@ declare_multiarch_image_index(
 
 declare_service_container_amd64(
     name = "turn_relay_image_amd64",
+    empty_dirs = ["var/lib/serviceradar"],
     entrypoint = ["/usr/local/bin/serviceradar-turn-relay"],
     exposed_ports = [
         "3478/tcp",
