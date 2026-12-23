@@ -193,7 +193,10 @@ describe("dashboard camera API", () => {
 
     expect(viewers).toHaveLength(300)
     expect(handles.every((handle) => handle.relaySessionId)).toBe(true)
-    expect(api.publicApi().maxSessions).toBeGreaterThanOrEqual(300)
+    expect(api.publicApi().maxSessions).toBe(Infinity)
+    expect(api.publicApi().errors.SESSION_LIMIT).toBe("session_limit")
+    expect(api.publicApi().budget).toBeUndefined()
+    expect(fetchImpl.mock.calls.every(([url]) => url === "/api/camera-relay-sessions")).toBe(true)
   })
 
   test("a camera that fails says why and leaves the other tiles playing", async () => {

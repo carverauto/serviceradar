@@ -370,6 +370,20 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
 
       refute tabs_doc |> LazyHTML.query("#recording-settings-tabs") |> LazyHTML.text() =~ "Blocked"
 
+      {:noreply, removed_live_socket} =
+        RecordingLive.handle_params(%{"tab" => "live"}, "/settings/recording?tab=live", socket)
+
+      assert removed_live_socket.assigns.active_tab == "recorders"
+      removed_live_doc = removed_live_socket |> render_mounted() |> LazyHTML.from_fragment()
+      assert removed_live_doc |> LazyHTML.query("#recording-tab-panel-live") |> Enum.count() == 0
+
+      assert Phoenix.Router.route_info(
+               ServiceRadarWebNGWeb.Router,
+               "GET",
+               "/api/camera-live-budget",
+               "localhost"
+             ) == :error
+
       {:noreply, policy_socket} =
         RecordingLive.handle_params(%{"tab" => "policy"}, "/settings/recording?tab=policy", socket)
 

@@ -12,6 +12,13 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
       assert CameraMultiview.format_error({:agent_offline, "agent-sr-test-pve04"}) ==
                "Assigned agent agent-sr-test-pve04 is offline"
     end
+
+    test "formats forbidden and retired camera refusals" do
+      assert CameraMultiview.format_error(:forbidden) == "Not authorized for camera relay access"
+
+      assert CameraMultiview.format_error(:camera_retired) ==
+               "This camera was removed, so it has no live view. Its retained recordings stay available."
+    end
   end
 
   describe "refresh_tile_session/2" do
@@ -206,6 +213,57 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
                },
                %{camera_source_id: "offline-side", session: nil, error: "Assigned agent agent-sr-test-pve04 is offline"}
              ] = CameraMultiview.open_preview_tiles(nil, 2)
+    end
+
+    test "surfaces forbidden, retired camera, and offline agent refusals without spares and replaces retired tiles when a spare exists" do
+      put_candidates(["forbidden-camera", "retired-camera", "offline-camera"])
+
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_session_manager_open_result,
+        fn
+          "forbidden-camera", _stream_profile_id, _opts -> {:error, :forbidden}
+          "retired-camera", _stream_profile_id, _opts -> {:error, :camera_retired}
+          "offline-camera", _stream_profile_id, _opts -> {:error, {:agent_offline, "agent-sr-test-pve04"}}
+        end
+      )
+
+      assert [
+               %{
+                 camera_source_id: "forbidden-camera",
+                 session: nil,
+                 error: "Not authorized for camera relay access"
+               },
+               %{
+                 camera_source_id: "retired-camera",
+                 session: nil,
+                 error: "This camera was removed, so it has no live view. Its retained recordings stay available."
+               },
+               %{
+                 camera_source_id: "offline-camera",
+                 session: nil,
+                 error: "Assigned agent agent-sr-test-pve04 is offline"
+               }
+             ] = CameraMultiview.open_preview_tiles(nil, 3)
+
+      put_candidates(["retired-camera", "spare-camera"])
+
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_session_manager_open_result,
+        fn
+          "retired-camera", _stream_profile_id, _opts -> {:error, :camera_retired}
+          "spare-camera", _stream_profile_id, _opts -> {:ok, %{id: "session-spare-camera", status: :active}}
+        end
+      )
+
+      assert [
+               %{
+                 camera_source_id: "spare-camera",
+                 session: %{id: "session-spare-camera"},
+                 error: nil
+               }
+             ] = CameraMultiview.open_preview_tiles(nil, 1)
     end
 
     test "passes selected quality and layout_count to arity-3 candidate loaders" do

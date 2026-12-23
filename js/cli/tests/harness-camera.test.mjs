@@ -51,6 +51,9 @@ test("every camera opened plays; an open without a profile is rejected", () => {
 
   assert.ok(handles.every((handle) => handle.state === "playing"))
   assert.equal(camera.activeCount(), 100)
+  assert.equal(camera.maxSessions, Infinity)
+  assert.equal(camera.errors.SESSION_LIMIT, "session_limit")
+  assert.equal(camera.budget, undefined)
   assert.throws(
     () => camera.open({camera_source_id: "cam-1"}),
     (error) => error.code === CAMERA_API_ERRORS.INVALID_REQUEST
