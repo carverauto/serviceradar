@@ -22,6 +22,7 @@ defmodule ServiceRadar.Camera do
     resource ServiceRadar.Camera.Source
     resource ServiceRadar.Camera.SourceLifecycleEvent
     resource ServiceRadar.Camera.Snapshot
+    resource ServiceRadar.Camera.PtzAudit
     resource ServiceRadar.Camera.StreamProfile
     resource ServiceRadar.Camera.RelaySession
     resource ServiceRadar.Camera.IngestOwner
