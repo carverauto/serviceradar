@@ -24,12 +24,11 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Stat do
 
   defp value(rows, panel) do
     field = Fields.bound(panel, ["value_field"])
-    values = rows |> Enum.map(&Values.numeric(Map.get(&1, field))) |> Enum.reject(&is_nil/1)
+    values = Enum.map(rows, &Values.numeric(Map.get(&1, field)))
 
     cond do
       is_nil(field) -> first_number(rows)
       aggregate(panel) == "count" -> length(rows)
-      values == [] -> first_number(rows)
       true -> combine(values, aggregate(panel))
     end
   end
@@ -47,14 +46,25 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Stat do
   defp default_aggregate(%{visual_type: type}) when type in [:count, "count"], do: "count"
   defp default_aggregate(_panel), do: "sum"
 
-  @doc "Combines `values` with one of the aggregates a panel offers."
-  @spec combine([number()], String.t()) :: number()
-  def combine([], _aggregate), do: 0
+  @doc """
+  Combines `values` with one of the aggregates a panel offers. A count counts
+  every value, nil included. The other aggregates leave out nil, and are nil
+  when no value is left.
+  """
+  @spec combine([number() | nil], String.t()) :: number() | nil
   def combine(values, "count"), do: length(values)
-  def combine(values, "avg"), do: Enum.sum(values) / length(values)
-  def combine(values, "max"), do: Enum.max(values)
-  def combine(values, "min"), do: Enum.min(values)
-  def combine(values, _aggregate), do: Enum.sum(values)
+
+  def combine(values, aggregate) do
+    case Enum.reject(values, &is_nil/1) do
+      [] -> nil
+      present -> reduce(present, aggregate)
+    end
+  end
+
+  defp reduce(values, "avg"), do: Enum.sum(values) / length(values)
+  defp reduce(values, "max"), do: Enum.max(values)
+  defp reduce(values, "min"), do: Enum.min(values)
+  defp reduce(values, _sum), do: Enum.sum(values)
 
   @doc """
   Compares the first and last value of a trend query's answer. Nil when there is

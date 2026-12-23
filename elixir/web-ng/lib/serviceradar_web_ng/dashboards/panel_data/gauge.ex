@@ -2,8 +2,10 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Gauge do
   @moduledoc """
   The percentage of a gauge or availability panel.
 
-  `numerator` and `denominator` are nil when the answer has no such number.
-  Without a numerator, `percent` is nil and the texts show a dash, never a zero.
+  `numerator` and `denominator` are nil when the answer has no such number. A
+  panel without a total field shows its value as a percentage of 100. Without
+  a numerator, or with a total field whose value is missing, `percent` is nil
+  and the texts show a dash, never a zero.
   """
 
   alias ServiceRadarWebNG.Dashboards.PanelData.Chart
@@ -12,6 +14,7 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Gauge do
 
   @total_names ~w(total count denominator)
   @tones ~w(success warning error info primary)
+  @percent_total 100
 
   @spec build(map(), [map()], [map()]) :: map()
   def build(panel, rows, fields) do
@@ -22,9 +25,9 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Gauge do
       grouped_availability(rows, value_field, Chart.label_field(panel, fields)) ||
         first_row(rows, Fields.bound(panel, ["numerator_field"]) || value_field, total_field)
 
-    value = shown(numerator, nil)
-    total = shown(denominator, 100)
-    percent = value && percent(value, total || 0)
+    value = sampled(numerator)
+    total = if denominator == :none, do: @percent_total, else: sampled(denominator)
+    percent = if value && total, do: percent(value, total)
     labels = labels(panel, value_field, total_field)
 
     %{
@@ -34,16 +37,17 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Gauge do
       label: Fields.display(panel, "label", panel.title || "Gauge"),
       tone: tone(panel, percent),
       numerator: value,
-      denominator: shown(denominator, nil),
+      denominator: if(denominator != :none, do: total),
       numerator_text: "#{Values.label(value)} #{labels.numerator}",
       denominator_text: "#{Values.label(total)} #{labels.denominator}",
       context: context(panel, value, total, labels.denominator)
     }
   end
 
+  # Without a total field the value is already a percentage.
   defp first_row(rows, value_field, total_field) do
     row = List.first(rows) || %{}
-    {Values.sample(row, value_field), Values.sample(row, total_field)}
+    {Values.sample(row, value_field), if(total_field, do: Values.sample(row, total_field), else: :none)}
   end
 
   # Rows such as `is_available, count` add up to the available share.
@@ -54,20 +58,22 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Gauge do
             available <- [Chart.available(Map.get(row, label_field))],
             not is_nil(available),
             {:ok, value} <- [Values.sample(row, value_field)],
-            do: {available, value || 0.0}
+            do: {available, value}
       else
         []
       end
 
     if samples != [] do
       available = for {true, value} <- samples, do: value
-      {{:ok, Enum.sum(available)}, {:ok, samples |> Enum.map(&elem(&1, 1)) |> Enum.sum()}}
+      {{:ok, known_sum(available)}, {:ok, samples |> Enum.map(&elem(&1, 1)) |> known_sum()}}
     end
   end
 
-  # A null stays missing; a field that is absent or holds no number is the fallback.
-  defp shown({:ok, value}, _fallback), do: value
-  defp shown(:error, fallback), do: fallback
+  # A sum with a missing part is missing.
+  defp known_sum(values), do: if(nil in values, do: nil, else: Enum.sum(values))
+
+  defp sampled({:ok, value}), do: value
+  defp sampled(:error), do: nil
 
   defp percent(numerator, denominator) do
     share = if denominator > 0, do: numerator / denominator * 100, else: numerator * 1.0

@@ -268,9 +268,9 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComponents do
                 />
               </th>
               <td :for={column <- @pivot.columns}>
-                {row.values[column.key]}
+                {row.values[column.key] || Values.label(nil)}
               </td>
-              <td>{row.total}</td>
+              <td>{row.total || Values.label(nil)}</td>
             </tr>
           </tbody>
         </table>

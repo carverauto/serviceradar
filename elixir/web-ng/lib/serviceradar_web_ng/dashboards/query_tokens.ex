@@ -49,6 +49,10 @@ defmodule ServiceRadarWebNG.Dashboards.QueryTokens do
   @spec key(String.t()) :: String.t()
   def key(token), do: token |> String.split(":", parts: 2) |> hd() |> String.downcase()
 
+  @doc "The time ranges a client may put in place of a query's own."
+  @spec time_ranges() :: [String.t()]
+  def time_ranges, do: ~w(last_1h last_6h last_24h last_7d last_30d)
+
   @doc "Replaces the query's own time range with `range`, or adds it when there is none."
   @spec put_time(String.t(), String.t()) :: String.t()
   def put_time(query, range) do

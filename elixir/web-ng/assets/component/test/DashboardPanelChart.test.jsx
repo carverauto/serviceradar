@@ -145,6 +145,23 @@ describe("DashboardPanelChart", () => {
     expect(gauge(0, "0.0")).toContain("0.0<span")
   })
 
+  it("shows the trend text when a trend has no percentage, and 0.0% when it did not change", () => {
+    const gauge = trend =>
+      renderToStaticMarkup(
+        <Component
+          chart={{type: "gauge", percent: 50, text: "50.0", unit: "%", label: "Disk", tone: "primary"}}
+          trend={{label: "Compared to yesterday", ...trend}}
+        />,
+      )
+
+    const fromZero = gauge({direction: "up", percent_delta: null, text: "0.00 -> 5.00 (+5.00)"})
+    expect(fromZero).toContain("0.00 -&gt; 5.00 (+5.00)")
+    expect(fromZero).not.toContain("0.0%")
+
+    expect(gauge({direction: "flat", percent_delta: null, text: null})).toContain("Flat —")
+    expect(gauge({direction: "flat", percent_delta: 0, text: "5.00 -> 5.00 (+0.00)"})).toContain("Flat 0.0%")
+  })
+
   it("describes the time axis of a line chart in the saved zone", () => {
     const html = renderToStaticMarkup(
       <Component

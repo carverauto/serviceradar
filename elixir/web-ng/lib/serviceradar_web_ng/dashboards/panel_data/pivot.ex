@@ -7,7 +7,8 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Pivot do
 
   @doc """
   The table for `rows`. `:max_rows` and `:max_columns` leave out what does not
-  fit; the total of a row still counts every column.
+  fit; the total of a row still counts every column. A cell or total without a
+  value is nil, except under a count.
   """
   @spec build(map(), [map()], [map()], keyword()) :: map()
   def build(panel, rows, fields, limits \\ []) do
@@ -62,7 +63,7 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Pivot do
     row_value = Map.get(row, row_field)
     column_value = Map.get(row, column_field)
     column_key = Values.format(column_value)
-    value = Values.numeric(Map.get(row, value_field)) || 0
+    value = Values.numeric(Map.get(row, value_field))
 
     entry = Map.get(grouped, Values.format(row_value), %{value: row_value, columns: %{}})
     column = Map.get(entry.columns, column_key, %{value: column_value, values: []})

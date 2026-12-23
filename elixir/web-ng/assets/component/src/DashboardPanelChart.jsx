@@ -33,9 +33,8 @@ const STATUS_COLORS = {
 }
 
 function formatPercent(value) {
-  const number = value ?? 0
-  const prefix = number > 0 ? "+" : ""
-  return `${prefix}${number.toFixed(1)}%`
+  const prefix = value > 0 ? "+" : ""
+  return `${prefix}${value.toFixed(1)}%`
 }
 
 function displayTimeZone(timeZone) {
@@ -472,6 +471,10 @@ function trendArrow(trend) {
   return "Flat"
 }
 
+function trendChange(trend) {
+  return typeof trend.percent_delta === "number" ? formatPercent(trend.percent_delta) : trend.text || "—"
+}
+
 function TrendBadge({trend}) {
   if (!trend) return null
 
@@ -479,7 +482,7 @@ function TrendBadge({trend}) {
   return (
     <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-5">
       <span className={`font-semibold ${trendTone(trend)}`}>
-        {trendArrow(trend)} {formatPercent(trend.percent_delta)}
+        {`${trendArrow(trend)} ${trendChange(trend)}`}
       </span>
       {trend.label ? <span className="text-slate-500">{trend.label}</span> : null}
     </div>

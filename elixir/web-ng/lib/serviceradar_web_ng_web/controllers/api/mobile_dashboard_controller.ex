@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardController do
   alias Ash.Error.Forbidden
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Dashboards.Catalog
+  alias ServiceRadarWebNG.Dashboards.QueryTokens
   alias ServiceRadarWebNGWeb.Api.MobileDashboardJSON
   alias ServiceRadarWebNGWeb.Api.MobileErrors
   alias ServiceRadarWebNGWeb.Api.MobilePanelJSON
@@ -22,7 +23,6 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardController do
 
   require Logger
 
-  @time_ranges ~w(last_1h last_6h last_24h last_7d last_30d)
   @max_page 100_000
   @read_errors [
     Ash.Error.Unknown,
@@ -118,7 +118,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardController do
     end
   end
 
-  defp shows_trend?(panel, {:ok, _preview}), do: panel.visual_type in [:stat, :count]
+  defp shows_trend?(panel, {:ok, _preview}), do: panel.visual_type in [:stat, :count, :gauge, :availability]
   defp shows_trend?(_panel, {:error, _reason}), do: false
 
   defp favorite_target(scope, :authored, id) do
@@ -185,8 +185,8 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardController do
       not (is_map(variables) and Enum.all?(variables, fn {_name, value} -> is_binary(value) end)) ->
         {:error, {:invalid, "variables must map names to strings"}}
 
-      not (is_nil(time) or time in @time_ranges) ->
-        {:error, {:invalid, "time must be null or one of " <> Enum.join(@time_ranges, ", ")}}
+      not (is_nil(time) or time in QueryTokens.time_ranges()) ->
+        {:error, {:invalid, "time must be null or one of " <> Enum.join(QueryTokens.time_ranges(), ", ")}}
 
       true ->
         with {:ok, folder_id} <- folder(params), do: {:ok, folder_id, variables, time}

@@ -113,7 +113,13 @@ defmodule ServiceRadarWebNGWeb.MobileDashboardContract do
         "thresholds" => [%{"value" => 70, "tone" => "warning"}, %{"value" => 90, "tone" => "error"}]
       }
     )
-    |> show(answer([%{"used" => 760, "size" => 1000}]))
+    |> show(
+      answer([%{"used" => 760, "size" => 1000}]),
+      answer([
+        %{"timestamp" => "2026-06-11T12:00:00Z", "used" => 700},
+        %{"timestamp" => "2026-06-12T12:00:00Z", "used" => 760}
+      ])
+    )
   end
 
   def document("panel_availability.json") do

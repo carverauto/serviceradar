@@ -41,6 +41,45 @@ defmodule ServiceRadarWebNG.Dashboards.PanelDataTest do
       assert {zero.numerator_text, zero.context} == {"0 Used", "0 of 10 size"}
     end
 
+    test "a total field whose value is missing gives no percentage; no total field means a percentage" do
+      configured = panel(:gauge, %{"value_field" => "used", "denominator_field" => "size"})
+
+      assert {:gauge, %{percent: nil, text: "\u2014", denominator: nil}} =
+               build(configured, [%{"used" => 5, "size" => nil}])
+
+      assert {:gauge, %{percent: 5.0, denominator: 0.0}} = build(configured, [%{"used" => 5, "size" => 0}])
+
+      unconfigured = panel(:gauge, %{"value_field" => "used"})
+      assert {:gauge, %{percent: 50.0, denominator: nil, text: "50.0"}} = build(unconfigured, [%{"used" => 50}])
+    end
+
+    test "a grouped count that is missing leaves the share missing" do
+      panel = panel(:availability, %{"value_field" => "count", "label_field" => "is_available"})
+
+      assert {:availability, %{numerator: nil, denominator: nil, percent: nil}} =
+               build(panel, [%{"is_available" => true, "count" => nil}, %{"is_available" => false, "count" => 3}])
+
+      assert {:availability, %{numerator: 3.0, denominator: nil, percent: nil}} =
+               build(panel, [%{"is_available" => true, "count" => 3}, %{"is_available" => false, "count" => nil}])
+
+      assert {:availability, %{numerator: +0.0, denominator: 3.0, percent: +0.0}} =
+               build(panel, [%{"is_available" => true, "count" => 0}, %{"is_available" => false, "count" => 3}])
+    end
+
+    test "a gauge has the points of its trend query, and none without one" do
+      panel = panel(:gauge, %{"value_field" => "used", "denominator_field" => "size"})
+      rows = [
+        %{"timestamp" => "2026-06-12T12:00:00Z", "used" => 7},
+        %{"timestamp" => "2026-06-11T12:00:00Z", "used" => 5}
+      ]
+      trend = {:ok, %{rows: rows, fields: Visuals.infer_fields(rows)}}
+
+      assert {:gauge, %{trend: [{"2026-06-11T12:00:00Z", 5.0}, {"2026-06-12T12:00:00Z", 7.0}]}} =
+               build(panel, [%{"used" => 7, "size" => 10}], trend)
+
+      assert {:gauge, %{trend: nil}} = build(panel, [%{"used" => 7, "size" => 10}])
+    end
+
     test "availability adds up grouped rows and names what it counts" do
       panel = panel(:availability, %{"value_field" => "count", "label_field" => "is_available"})
 
@@ -173,8 +212,47 @@ defmodule ServiceRadarWebNG.Dashboards.PanelDataTest do
   test "a stat without a number shows a dash, and a real zero a zero" do
     panel = panel(:stat, %{"value_field" => "value"})
 
-    assert {:value, %{value: nil, text: "\u2014"}} = build(panel, [%{"value" => nil}])
-    assert {:value, %{value: +0.0, text: "0.00"}} = build(panel, [%{"value" => 0}])
+    assert {:value, %{value: nil, text: "\u2014"}} = build(panel, [%{"value" => nil, "other" => 7}])
+    assert {:value, %{value: +0.0, text: "0.00"}} = build(panel, [%{"value" => 0, "other" => 7}])
+    assert {:value, %{value: 7.0}} = build(panel(:stat, %{}), [%{"value" => nil, "other" => 7}])
+  end
+
+  test "a stat aggregate leaves out missing values; a count over no rows is zero" do
+    stat = fn aggregate, values ->
+      panel = panel(:stat, %{"value_field" => "value", "aggregate" => aggregate})
+      {:value, %{value: value}} = build(panel, Enum.map(values, &%{"value" => &1}))
+      value
+    end
+
+    assert stat.("avg", [10, nil]) == 10.0
+    assert stat.("avg", [10, 0]) == 5.0
+    assert stat.("min", [nil, 4]) == 4.0
+    assert stat.("min", [0, 4]) == 0.0
+    assert stat.("max", [nil]) == nil
+    assert stat.("sum", []) == nil
+    assert stat.("sum", [0]) == 0.0
+    assert stat.("count", []) == 0
+    assert stat.("count", [nil, 3]) == 2
+  end
+
+  test "a pivot leaves out missing values, and a cell without any stays missing" do
+    rows = [
+      %{"site" => "SITE01", "status" => "up", "value" => 10},
+      %{"site" => "SITE01", "status" => "up", "value" => nil},
+      %{"site" => "SITE01", "status" => "down", "value" => nil},
+      %{"site" => "SITE02", "status" => "up", "value" => 0}
+    ]
+
+    pivot = fn aggregate ->
+      binding = %{"row_field" => "site", "column_field" => "status", "value_field" => "value", "aggregate" => aggregate}
+      {:pivot, %{rows: rows}} = build(panel(:pivot, binding), rows)
+      Enum.map(rows, &{&1.values["down"], &1.values["up"], &1.total})
+    end
+
+    assert pivot.("avg") == [{nil, 10.0, 10.0}, {nil, 0.0, 0.0}]
+    assert pivot.("sum") == [{nil, 10.0, 10.0}, {nil, 0.0, 0.0}]
+    assert pivot.("min") == [{nil, 10.0, 10.0}, {nil, 0.0, 0.0}]
+    assert pivot.("count") == [{1, 2, 3}, {0, 1, 1}]
   end
 
   test "a type this version does not know is a table" do

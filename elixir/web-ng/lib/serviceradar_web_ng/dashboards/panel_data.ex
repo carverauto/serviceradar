@@ -30,10 +30,10 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData do
         {:value, panel |> Stat.build(rows, fields) |> Map.put(:trend, Stat.trend_points(trend))}
 
       "gauge" ->
-        {:gauge, Gauge.build(panel, rows, fields)}
+        {:gauge, panel |> Gauge.build(rows, fields) |> Map.put(:trend, Stat.trend_points(trend))}
 
       "availability" ->
-        {:availability, Gauge.build(panel, rows, fields)}
+        {:availability, panel |> Gauge.build(rows, fields) |> Map.put(:trend, Stat.trend_points(trend))}
 
       type when type in ["line", "area", "bar", "category"] ->
         chart(panel, rows, fields)

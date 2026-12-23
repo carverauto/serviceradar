@@ -76,6 +76,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileSpecTest do
     undocumented(value, Enum.find(schemas, &(&1.properties.kind.enum == [kind])))
   end
 
-  defp undocumented(values, %{type: :array, items: schema}), do: Enum.flat_map(values, &undocumented(&1, schema))
+  defp undocumented(values, %{type: :array, items: schema}) when is_list(values),
+    do: Enum.flat_map(values, &undocumented(&1, schema))
   defp undocumented(_value, _schema), do: []
 end

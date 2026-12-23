@@ -9,9 +9,9 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDashboardSpec do
   alias OpenApiSpex.PathItem
   alias OpenApiSpex.RequestBody
   alias OpenApiSpex.Schema
+  alias ServiceRadarWebNG.Dashboards.QueryTokens
 
   @severities ~w(ok warning critical unknown)
-  @time_ranges ~w(last_1h last_6h last_24h last_7d last_30d)
 
   @spec paths(String.t()) :: map()
   def paths(tag) do
@@ -188,7 +188,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDashboardSpec do
       object(%{
         folder: nullable(uuid(), "The folder a template is opened at"),
         variables: %Schema{type: :object, additionalProperties: string(), description: "Values by variable name"},
-        time: nullable(one_of(@time_ranges ++ [nil]), "Replaces the time range of the query")
+        time: nullable(one_of(QueryTokens.time_ranges() ++ [nil]), "Replaces the time range of the query")
       })
       | required: []
     }
@@ -227,7 +227,8 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDashboardSpec do
       text: string(),
       unit: nullable(string()),
       label: nullable(string()),
-      severity: severity()
+      severity: severity(),
+      trend: nullable(array(point()))
     })
   end
 
@@ -238,7 +239,8 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileDashboardSpec do
       total: nullable(number()),
       text: string(),
       label: nullable(string()),
-      severity: severity()
+      severity: severity(),
+      trend: nullable(array(point()))
     })
   end
 

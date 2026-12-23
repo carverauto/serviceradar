@@ -73,7 +73,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSON do
       unit: blank_to_nil(stat.unit),
       label: stat.label,
       severity: nil,
-      trend: stat.trend && Enum.map(stat.trend, &point/1)
+      trend: trend(stat.trend)
     }
   end
 
@@ -86,7 +86,8 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSON do
       text: gauge.text,
       unit: gauge.unit,
       label: gauge.label,
-      severity: severity(gauge.tone)
+      severity: severity(gauge.tone),
+      trend: trend(gauge.trend)
     }
   end
 
@@ -98,7 +99,8 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSON do
       total: Values.whole(gauge.denominator),
       text: if(gauge.percent, do: gauge.text <> gauge.unit, else: gauge.text),
       label: gauge.label,
-      severity: severity(gauge.tone)
+      severity: severity(gauge.tone),
+      trend: trend(gauge.trend)
     }
   end
 
@@ -177,6 +179,9 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSON do
   end
 
   defp point({at, value}), do: [at, Values.whole(value)]
+
+  defp trend(nil), do: nil
+  defp trend(points), do: Enum.map(points, &point/1)
 
   defp cell(value, :datetime), do: Values.instant(value) || Values.plain(value)
   defp cell(value, _type), do: Values.plain(value)
