@@ -1,0 +1,111 @@
+{
+  "about": "The app is locked while a request is under way. Its answer is kept, and nothing more is sent until the user unlocks the app. Only the browser gives a sign-in more time.",
+  "steps": [
+    {
+      "answers": {
+        "GET /.well-known/serviceradar/mobile": {
+          "file": "discovery.json"
+        },
+        "GET /api/mobile/v1/bootstrap": {
+          "file": "bootstrap.json"
+        },
+        "POST /oauth/token": {
+          "json": {
+            "access_token": "access-1",
+            "refresh_token": "refresh-1",
+            "token_type": "Bearer",
+            "expires_in": 3600
+          },
+          "leave": 60
+        }
+      }
+    },
+    {
+      "do": "start"
+    },
+    {
+      "do": "connect",
+      "address": "host01.example.com"
+    },
+    {
+      "do": "lock_after",
+      "seconds": 0
+    },
+    {
+      "do": "sign_in",
+      "browser": "approve"
+    },
+    {
+      "expect": {
+        "locked": true,
+        "signed_in": true,
+        "sent": [
+          {
+            "request": "GET /.well-known/serviceradar/mobile"
+          },
+          {
+            "request": "POST /oauth/token",
+            "form": {
+              "grant_type": "authorization_code",
+              "code": "code-1",
+              "redirect_uri": "com.serviceradar.mobile:/oauth/callback",
+              "client_id": "serviceradar-mobile"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "do": "unlock"
+    },
+    {
+      "expect": {
+        "locked": false,
+        "screen": "ready",
+        "sent": [
+          {
+            "request": "GET /api/mobile/v1/bootstrap"
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "GET /.well-known/serviceradar/mobile": {
+          "file": "discovery.json",
+          "leave": 0
+        }
+      }
+    },
+    {
+      "do": "restart"
+    },
+    {
+      "do": "unlock"
+    },
+    {
+      "expect": {
+        "locked": true,
+        "sent": [
+          {
+            "request": "GET /.well-known/serviceradar/mobile"
+          }
+        ]
+      }
+    },
+    {
+      "do": "unlock"
+    },
+    {
+      "expect": {
+        "locked": false,
+        "screen": "ready",
+        "sent": [
+          {
+            "request": "GET /api/mobile/v1/bootstrap"
+          }
+        ]
+      }
+    }
+  ]
+}

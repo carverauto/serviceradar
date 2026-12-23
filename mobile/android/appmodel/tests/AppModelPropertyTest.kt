@@ -1,0 +1,200 @@
+package com.serviceradar.mobile.appmodel
+
+import io.kotest.property.Arb
+import io.kotest.property.arbitrary.choice
+import io.kotest.property.arbitrary.int
+import io.kotest.property.arbitrary.list
+import io.kotest.property.arbitrary.map
+import io.kotest.property.arbitrary.of
+import io.kotest.property.checkAll
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** A user who taps anything at any time, on a bad network and with storage that fails. */
+@OptIn(ExperimentalCoroutinesApi::class)
+class AppModelPropertyTest {
+    private sealed interface Step {
+        data class Wait(val millis: Int) : Step
+
+        data class Connect(val host: Int) : Step
+
+        data class Open(val index: Int) : Step
+
+        data class Remove(val index: Int) : Step
+
+        data class Reach(val host: Int, val reachable: Boolean) : Step
+
+        data class EndSessions(val host: Int) : Step
+
+        data class Storage(val works: Boolean) : Step
+
+        data class Tap(val button: Button) : Step
+    }
+
+    private enum class Button { SIGN_IN, APPROVE, APPROVE_LATE, CANCEL, SIGN_OUT, RETRY, REFRESH, ADD, BACK, RESTART }
+
+    // Most waits end while something is still on its way.
+    private val steps =
+        Arb.list(
+            Arb.choice(
+                Arb.int(1..2_500).map { Step.Wait(it) },
+                Arb.int(1..2_500).map { Step.Wait(it) },
+                Arb.of(20_000).map { Step.Wait(it) },
+                Arb.int(0..2).map { Step.Connect(it) },
+                Arb.int(0..2).map { Step.Open(it) },
+                Arb.int(0..2).map { Step.Remove(it) },
+                Arb.of(listOf(true, true, false)).map { Step.Reach(0, it) },
+                Arb.int(0..2).map { Step.EndSessions(it) },
+                Arb.of(listOf(true, true, true, false)).map { Step.Storage(it) },
+                Arb.of(Button.entries + listOf(Button.SIGN_IN, Button.APPROVE, Button.APPROVE)).map { Step.Tap(it) },
+            ),
+            1..60,
+        )
+
+    /** How often the runs reached the cases this test is about. */
+    private val reached = mutableMapOf<String, Int>()
+
+    @Test
+    fun theScreenAlwaysBelongsToTheInstallationTheUserChose() {
+        runBlocking { checkAll(1_000, steps) { runTest { Life(this).live(it) } } }
+        val cases = listOf("Ready", "SignIn", "Failed", "Connect", "removed", "not removed")
+        assertEquals("$reached", emptyList<String>(), cases.filter { it !in reached })
+    }
+
+    private inner class Life(private val test: TestScope) {
+        private val hosts = List(3) { FakeInstallation("host0$it.example.com") }
+        private val phone = Phone(test, FakeInternet(*hosts.toTypedArray()))
+        private var page: String? = null
+        private val list get() = phone.app.registry.value?.installations.orEmpty()
+
+        suspend fun live(steps: List<Step>) {
+            // So slow that many steps are taken in the middle of a call.
+            phone.storage.callMillis = 300
+            phone.app.start()
+            phone.settle()
+            for (step in steps) {
+                take(step)
+                check()
+            }
+
+            // With a good network and storage, one retry leads somewhere.
+            hosts.forEach { it.isReachable = true }
+            phone.storage.isReadOnly = false
+            phone.settle()
+            phone.app.retry()
+            val last = phone.settle()
+            assertTrue(
+                "$last",
+                last is AppState.Ready || last is AppState.SignIn || last is AppState.SigningIn ||
+                    last is AppState.Connect,
+            )
+            check()
+            last.installation?.let { assertEquals(phone.app.registry.value?.activeId, it.id) }
+
+            val stored = Registry.decode(checkNotNull(phone.storage.registry.read() ?: Registry().encode()))
+            assertEquals(phone.app.registry.value, stored)
+            val saved = stored.installations.map { "tokens/${it.id}" }.toSet()
+            val tokens = phone.storage.texts.keys.filter { it.startsWith("tokens/") }.toSet()
+            assertEquals("tokens of removed installations", emptySet<String>(), tokens - saved)
+            assertEquals(emptyList<String>(), hosts.flatMap { it.violations })
+        }
+
+        private suspend fun take(step: Step) {
+            val app = phone.app
+            when (step) {
+                is Step.Wait -> test.advanceTimeBy(step.millis.toLong())
+
+                is Step.Connect -> app.connect(hosts[step.host].host)
+
+                is Step.Open -> list.getOrNull(step.index)?.let { chosen ->
+                    val isStarting =
+                        phone.state == AppState.Starting ||
+                            (phone.state as? AppState.Failed)?.during == AppState.Step.Start
+                    val isOnItsWayOut = chosen.id in app.removing.value
+                    app.open(chosen.id)
+                    if (!isStarting && !isOnItsWayOut) assertEquals(AppState.Loading(chosen), phone.state)
+                }
+
+                is Step.Remove -> list.getOrNull(step.index)?.let { app.remove(it.id) }
+
+                is Step.Reach -> hosts[step.host].isReachable = step.reachable
+
+                is Step.EndSessions -> hosts[step.host].endSessions()
+
+                is Step.Storage -> phone.storage.isReadOnly = !step.works
+
+                is Step.Tap -> tap(step.button)
+            }
+        }
+
+        private suspend fun tap(button: Button) {
+            val app = phone.app
+            when (button) {
+                Button.SIGN_IN -> {
+                    app.signIn()
+                    test.advanceTimeBy(phone.storage.callMillis * 2)
+                    if (app.browserPage.value != null) page = phone.openBrowser()
+                }
+
+                Button.APPROVE -> answer(page)
+
+                Button.APPROVE_LATE -> {
+                    val late = page
+                    app.browserClosed()
+                    test.advanceTimeBy(3_000)
+                    answer(late)
+                }
+
+                Button.CANCEL -> app.browserClosed()
+
+                Button.SIGN_OUT -> app.signOut()
+
+                Button.RETRY -> app.retry()
+
+                Button.REFRESH -> app.refresh()
+
+                Button.ADD -> app.addInstallation()
+
+                Button.BACK -> app.cancelAdding()
+
+                Button.RESTART -> {
+                    phone.restart()
+                    phone.app.start()
+                }
+            }
+        }
+
+        private fun answer(page: String?) {
+            val host = hosts.find { page?.startsWith("https://${it.host}/") == true } ?: return
+            val before = phone.state
+            phone.app.browserAnswered(host.approve(checkNotNull(page)))
+            // An answer never moves the user to another installation.
+            assertEquals(before.installation?.id, phone.state.installation?.id)
+        }
+
+        /** Holds at any moment. */
+        private fun check() {
+            val state = phone.state
+            count(state::class.simpleName ?: "")
+            if (phone.app.notRemoved.value != null) count("not removed")
+            if (phone.app.removing.value.isNotEmpty()) count("removed")
+            if (state is AppState.Ready) {
+                assertEquals("operator@${state.installation.displayName}", state.account.email)
+            }
+            if (state is AppState.SignIn) {
+                val id = state.installation.id
+                assertTrue("tokens behind the sign-in screen", "tokens/$id" !in phone.storage.texts)
+            }
+        }
+
+        private fun count(case: String) {
+            reached[case] = (reached[case] ?: 0) + 1
+        }
+    }
+}

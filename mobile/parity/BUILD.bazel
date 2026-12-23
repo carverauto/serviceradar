@@ -1,0 +1,74 @@
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
+
+# The checks that keep the two apps equal. mobile/AGENTS.md has the rule.
+
+py_library(
+    name = "feature_list",
+    srcs = ["feature_list.py"],
+    imports = ["."],
+)
+
+py_test(
+    name = "feature_list_test",
+    size = "small",
+    srcs = ["feature_list_test.py"],
+    deps = [":feature_list"],
+)
+
+py_test(
+    name = "features_test",
+    size = "small",
+    srcs = ["features_test.py"],
+    data = [
+        "//:features.json",
+        "//android/appmodel/tests/parity:feature_ids",
+        "//ios/appmodel/Tests/Parity:feature_ids",
+        "@mobile_contracts//:BUILD.bazel",
+        "@mobile_contracts//:files",
+        "@mobile_sources//:BUILD.bazel",
+        "@mobile_sources//:files",
+    ],
+    env = {
+        "ANDROID_FEATURES": "$(rootpath //android/appmodel/tests/parity:feature_ids)",
+        "CONTRACTS_BUILD_FILE": "$(rootpath @mobile_contracts//:BUILD.bazel)",
+        "FEATURES": "$(rootpath //:features.json)",
+        "IOS_FEATURES": "$(rootpath //ios/appmodel/Tests/Parity:feature_ids)",
+        "SOURCES_BUILD_FILE": "$(rootpath @mobile_sources//:BUILD.bazel)",
+    },
+    deps = [":feature_list"],
+)
+
+# Runs in the pull request action, after the tests:
+#   bazel run //parity:pull_request_check -- --base origin/staging
+py_binary(
+    name = "pull_request_check",
+    srcs = ["pull_request_check.py"],
+    imports = ["."],
+)
+
+py_test(
+    name = "pull_request_check_test",
+    size = "small",
+    srcs = ["pull_request_check_test.py"],
+    deps = [":pull_request_check"],
+)
+
+# For the release workflow, before anything is uploaded:
+#   bazel run //parity:release_check
+py_binary(
+    name = "release_check",
+    srcs = ["release_check.py"],
+    args = ["$(rootpath //:features.json)"],
+    data = ["//:features.json"],
+    imports = ["."],
+    deps = [":feature_list"],
+)
+
+py_test(
+    name = "release_check_test",
+    size = "small",
+    srcs = ["release_check_test.py"],
+    deps = [":release_check"],
+)

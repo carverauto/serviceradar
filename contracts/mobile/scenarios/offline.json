@@ -1,0 +1,55 @@
+{
+  "about": "The app starts while a saved installation cannot be reached, and recovers.",
+  "after": "sign_in.json",
+  "steps": [
+    {
+      "answers": {
+        "GET /.well-known/serviceradar/mobile": {
+          "failure": "offline"
+        }
+      }
+    },
+    {
+      "do": "restart"
+    },
+    {
+      "expect": {
+        "screen": "failed",
+        "problem": "offline",
+        "installations": [
+          "host01.example.com"
+        ],
+        "signed_in": true,
+        "sent": [
+          {
+            "request": "GET /.well-known/serviceradar/mobile"
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "GET /.well-known/serviceradar/mobile": {
+          "file": "discovery.json"
+        }
+      }
+    },
+    {
+      "do": "retry"
+    },
+    {
+      "expect": {
+        "screen": "ready",
+        "signed_in": true,
+        "sent": [
+          {
+            "request": "GET /.well-known/serviceradar/mobile"
+          },
+          {
+            "request": "GET /api/mobile/v1/bootstrap"
+          }
+        ]
+      }
+    }
+  ]
+}

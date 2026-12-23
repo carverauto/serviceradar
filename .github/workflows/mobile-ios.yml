@@ -1,0 +1,88 @@
+name: Mobile iOS
+
+# Apple targets need Xcode, so they build here. The Swift core and its tests run
+# on the Linux executors.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [staging]
+    paths:
+      - 'mobile/**'
+      - 'contracts/mobile/**'
+      - '.github/workflows/mobile-ios.yml'
+      # Docs-only changes skip this workflow: Markdown is docs unless a build reads it.
+      # Derived from build/ci/detect_docs_only.py (--print-github-paths <these paths>) and
+      # checked by //build/contracts:docs_only_ci_contract_test.
+      - '!**/*.md'
+      - 'docs/sigstore/**/*.md'
+      - 'docs/docs/**/*.md'
+      - 'openspec/changes/parallelize-core-integration-tests/benchmark.md'
+      - 'third_party/**/*.md'
+      - '**/vendor/**/*.md'
+      - 'swift/FieldSurvey/LocalPackages/**/*.md'
+      - '**/priv/**/*.md'
+      - '**/testdata/**/*.md'
+      - 'js/cli/templates/**/*.md'
+      - 'go/cmd/wasm-plugins/axis/EXTRACTION_MANIFEST.md'
+      - 'go/cmd/wasm-plugins/opentext-nom/docs/configuration.md'
+      - 'demo/README.md'
+      - 'k8s/starrocks/README.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # Device builds need a provisioning profile, which only the release workflow has.
+      - name: Build the app for the simulator
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          bazelisk build --config=ios_simulator //ios/app:ServiceRadar
+
+  # Each target drives its own simulator for up to half an hour, so each has its own runner.
+  ui_tests:
+    runs-on: macos-26
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [phone_ui_tests, looks_ui_tests, dark_ui_tests, tablet_ui_tests]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # A real browser signs in to the stub server. The tests bring its certificate authority.
+      - name: Test the app
+        working-directory: mobile
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          bazelisk test --config=ios_simulator --experimental_convenience_symlinks=normal \
+            --nozip_undeclared_test_outputs "//ios/app:$TARGET"
+
+      - name: Keep the screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ios-${{ matrix.target }}
+          path: |
+            mobile/bazel-testlogs/ios/app/*/test.outputs/
+            mobile/bazel-testlogs/ios/app/*/test.log
+          retention-days: 14
