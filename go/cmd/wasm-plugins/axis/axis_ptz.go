@@ -125,8 +125,7 @@ func (b *batchHTTPExecutor) collectPagePTZ(cameras []*fleetCameraState, hasMore 
 		b.collectPTZBatch(cameras, axisFleetBudget{deadline: time.Now().Add(time.Until(b.budget.deadline) / 4)})
 		return
 	}
-	pageSize, _ := effectiveFleetBatchSettings(b.baseCfg)
-	pagesLeft := max((fleetCamerasLeft+pageSize-1)/pageSize, 2)
+	pagesLeft := max((fleetCamerasLeft+b.pageSize-1)/b.pageSize, 2)
 	unspent := b.unspentPTZReserve()
 	started := time.Now()
 	cutoff := axisFleetBudget{deadline: started.Add(max(unspent/time.Duration(pagesLeft), min(axisPTZMinRequest, unspent)))}

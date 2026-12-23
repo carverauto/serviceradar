@@ -2652,7 +2652,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
   defp resolve_rule_binding_credential(config_schema, binding, grant, assignment, rule_id)
        when is_map(binding) do
-    binding_schema = maybe_add_policy_secret_fields_for_binding(config_schema, binding)
+    binding_schema = maybe_add_policy_secret_field_from_params(config_schema, binding)
 
     resolve_opts = [
       grant: grant,
@@ -2678,21 +2678,6 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
   defp resolve_rule_binding_credential(_config_schema, binding, _grant, _assignment, _rule_id),
     do: binding
-
-  defp maybe_add_policy_secret_fields_for_binding(config_schema, binding) do
-    binding = normalize_map(binding)
-    broker = fetch_map_value(binding, :credential_broker, %{})
-
-    if credential_broker_params?(binding, broker) do
-      config_schema
-      |> maybe_add_secret_ref_property(binding, "api_token_secret_ref")
-      |> maybe_add_secret_ref_property(binding, "credential_secret")
-      |> maybe_add_secret_ref_property(binding, "password_secret_ref")
-      |> maybe_add_secret_ref_property(binding, "api_key_secret_ref")
-    else
-      config_schema
-    end
-  end
 
   defp resolve_controller_credentials(params, [], _assignment), do: params
 

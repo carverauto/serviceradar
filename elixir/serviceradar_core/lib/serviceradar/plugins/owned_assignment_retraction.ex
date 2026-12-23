@@ -234,6 +234,25 @@ defmodule ServiceRadar.Plugins.OwnedAssignmentRetraction do
     end
   end
 
+  @doc """
+  Share-locks the credential rules that own assignments a caller is about to
+  disable and replace in one transaction, so the owner rows are locked before
+  the assignment rows as everywhere else.
+  """
+  @spec lock_credential_rules([String.t()]) :: :ok | {:error, term()}
+  def lock_credential_rules(rule_ids) when is_list(rule_ids) do
+    ids =
+      rule_ids
+      |> Enum.map(&to_string/1)
+      |> Enum.filter(&match?({:ok, _id}, Ecto.UUID.cast(&1)))
+      |> Enum.uniq()
+
+    case load_by_id(NetworkCredentialRule, ids, system_actor(), "FOR SHARE") do
+      {:ok, _rules} -> :ok
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
   defp retract_rows(rows, reason, disabled_by, actor) do
     Enum.reduce_while(rows, {:ok, []}, fn row, {:ok, acc} ->
       row

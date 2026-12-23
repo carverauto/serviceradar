@@ -649,7 +649,11 @@ In `serviceradar.plugin_inputs.v1`, use each inline or paginated target's
 `credential_rule_id` to look up its settings in `template.rule_bindings`.
 Only rules that [win targets](./credentials.md#priority) on that agent
 have entries. The assignment uses the shortest interval and longest timeout
-across the valid rules. If the combined targets exceed the payload limits,
+across the valid rules. Each rule binding that carries a brokered credential
+reserves 16,896 bytes of the 2 MiB Wasm config limit for the grant and secret
+added at delivery, so a replacement that could not be delivered is refused
+before the per-rule assignments are retracted.
+If the combined targets exceed the payload limits,
 narrow the queries or distribute targets across agents. The planner cannot
 split a consolidated assignment using `chunk_size`.
 

@@ -27,6 +27,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
   alias ServiceRadar.Plugins.IdentityUtils
   alias ServiceRadar.Plugins.IntegrationCatalog
   alias ServiceRadar.Plugins.LatestApprovedPluginPackage
+  alias ServiceRadar.Plugins.OwnedAssignmentRetraction
   alias ServiceRadar.Plugins.PluginInputs
   alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadar.Plugins.PluginTargetPolicyOps
@@ -651,8 +652,17 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
   defp reverse_consolidation(rows, entries, purpose, store, reconcile_each, acc, actor, opts) do
     with {:ok, resolved?} <- any_rule_resolves_targets?(entries, purpose, actor, opts) do
       if resolved? do
+        owner_rule_ids =
+          Enum.map(entries, fn {_consumer, rule} -> value_string(rule, [:id, "id"]) end) ++
+            Enum.flat_map(rows, fn row ->
+              AssignmentOwner.binding_rule_ids(
+                ValueUtils.raw_value(row, [:policy_id, "policy_id"]),
+                ValueUtils.raw_value(row, [:params, "params"])
+              )
+            end)
+
         store
-        |> in_assignment_transaction(fn ->
+        |> in_assignment_transaction(owner_rule_ids, fn ->
           with {:ok, retracted} <- disable_rows(rows, store, actor),
                {:ok, summary} <- reconcile_each.(empty_summary()) do
             {:ok, summary, retracted}
@@ -801,7 +811,9 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
        ) do
     case {resolved_any?, legacy_assignment_store(reconciler, opts)} do
       {true, store} when not is_nil(store) ->
-        in_assignment_transaction(store, fn ->
+        owner_rule_ids = Enum.map(legacy_rules, &value_string(&1, [:id, "id"]))
+
+        in_assignment_transaction(store, owner_rule_ids, fn ->
           with {:ok, retracted} <-
                  retract_legacy_rule_assignments(
                    legacy_rules,
@@ -831,10 +843,12 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
     end
   end
 
-  defp in_assignment_transaction(PolicyAssignmentReconciler.AshStore, fun) do
+  defp in_assignment_transaction(PolicyAssignmentReconciler.AshStore, owner_rule_ids, fun) do
     fn ->
-      case fun.() do
-        {:ok, result, retracted} -> {result, retracted}
+      with :ok <- OwnedAssignmentRetraction.lock_credential_rules(owner_rule_ids),
+           {:ok, result, retracted} <- fun.() do
+        {result, retracted}
+      else
         {:error, reason} -> Repo.rollback(reason)
       end
     end
@@ -845,7 +859,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
     end
   end
 
-  defp in_assignment_transaction(_store, fun), do: fun.()
+  defp in_assignment_transaction(_store, _owner_rule_ids, fun), do: fun.()
 
   defp validate_consolidated_rules(profile, entries) do
     entries
@@ -907,11 +921,9 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
     {winners, conflict_count} =
       resolved_by_rule
       |> Enum.flat_map(fn {rule_id, priority, rows} ->
-        Enum.flat_map(rows, fn row ->
-          case consolidated_row_identity(row) do
-            nil -> []
-            key -> [{key, priority, rule_id, row}]
-          end
+        Enum.flat_map(rows, fn
+          row when is_map(row) -> [{IdentityUtils.item_identity(row), priority, rule_id, row}]
+          _row -> []
         end)
       end)
       |> Enum.group_by(fn {key, _priority, _rule_id, _row} -> key end)
@@ -942,13 +954,6 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
 
     {merged_rows, winning_rule_ids, conflict_count}
   end
-
-  defp consolidated_row_identity(row) when is_map(row) do
-    IdentityUtils.item_identity(row) ||
-      value_string(row, [:uid, "uid", :device_uid, "device_uid", :id, "id", :ip, "ip"])
-  end
-
-  defp consolidated_row_identity(_row), do: nil
 
   defp build_consolidated_policy(
          entries,

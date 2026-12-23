@@ -183,6 +183,7 @@ type batchCallSpec struct {
 type batchHTTPExecutor struct {
 	baseCfg          Config
 	concurrency      int
+	pageSize         int
 	timeoutMS        int
 	respBuf          []byte
 	batchUnsupported bool
@@ -196,10 +197,11 @@ func newBatchHTTPExecutor(cfg Config) *batchHTTPExecutor {
 	if timeoutMS <= 0 {
 		timeoutMS = 10000
 	}
-	_, concurrency := effectiveFleetBatchSettings(cfg)
+	pageSize, concurrency := effectiveFleetBatchSettings(cfg)
 	return &batchHTTPExecutor{
 		baseCfg:     cfg,
 		concurrency: concurrency,
+		pageSize:    pageSize,
 		timeoutMS:   timeoutMS,
 		budget:      newAxisFleetBudget(),
 	}
