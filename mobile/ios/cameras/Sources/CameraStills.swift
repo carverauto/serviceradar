@@ -35,6 +35,15 @@ public enum CameraStill: Equatable, Sendable {
         self = .missing(sentence)
     }
 
+    /// When the picture was taken. For one of today only the time, because a tile has little room. Nil without a
+    /// picture.
+    public func caption(now: Date, timeZone: TimeZone, locale: Locale) -> String? {
+        guard case .picture(_, let time) = self else { return nil }
+        let formats = Formats(timeZone: timeZone, locale: locale)
+        let isOfToday = RecordingDay(containing: now, zone: timeZone).time.contains(time)
+        return "Picture from \(isOfToday ? formats.time(time) : formats.dateTime(time))"
+    }
+
     private struct Refusal: Decodable { let reason: String? }
 }
 

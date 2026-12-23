@@ -84,7 +84,13 @@ private struct RecordingControls: View {
     var body: some View {
         let time = finger ?? recordings.position
         VStack(spacing: Spacing.medium) {
-            if let time { Text(reading.second(time)).font(TypeScale.title.monospacedDigit()) }
+            // It has its place from the start. The buttons would move when the first time appears.
+            Text(reading.second(time ?? recordings.day.time.lowerBound))
+                .font(TypeScale.title.monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.5)
+                .opacity(time == nil ? 0 : 1)
+                .accessibilityHidden(time == nil)
             RecordingTimeline(day: recordings.day, recorded: recorded, time: time) {
                 finger = $0
                 if let time = $0 {
@@ -95,7 +101,10 @@ private struct RecordingControls: View {
             } jump: {
                 recordings.jump(to: $0)
             }
-            buttons
+            ViewThatFits(in: .horizontal) {
+                buttons
+                buttons.dynamicTypeSize(...DynamicTypeSize.accessibility1)
+            }
             if let next = recordings.nextStart {
                 Button("Go to \(reading.formats.time(next))") { recordings.jump(to: next) }.buttonStyle(.bordered)
             }
@@ -132,6 +141,16 @@ private struct RecordingControls: View {
                 .padding(Spacing.small)
                 .contentShape(Rectangle())
         }
+        .buttonStyle(StepStyle())
         .foregroundStyle(Palette.brand)
+    }
+}
+
+/// The style of the system fades after a tap, and the button then glides behind when its place changes meanwhile.
+private struct StepStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.5 : 1)
+            .transaction { $0.animation = nil }
     }
 }

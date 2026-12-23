@@ -115,16 +115,19 @@ private func decode(_ file: Data, pixels: Int) async -> UIImage? {
     return UIImage(cgImage: picture)
 }
 
-/// When a still was taken. Nothing without a picture.
-struct StillTime: View {
-    let still: CameraStill?
-    private var reading = Reading()
+/// Says when stills were taken, in the time and the words of the user's place.
+struct StillCaptions: DynamicProperty {
+    @Environment(\.timeZone) private var timeZone
+    @Environment(\.locale) private var locale
 
-    init(still: CameraStill?) { self.still = still }
-
-    var body: some View {
-        if let text = still?.time(reading.formats) {
-            Text(text).font(TypeScale.caption).foregroundStyle(Palette.muted)
-        }
+    /// Nil without a picture.
+    func caption(of still: CameraStill?) -> String? {
+        still?.caption(now: Date(), timeZone: timeZone, locale: locale)
     }
+}
+
+struct StillCaption: View {
+    let text: String
+
+    var body: some View { Text(text).font(TypeScale.caption).foregroundStyle(Palette.muted) }
 }

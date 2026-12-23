@@ -19,6 +19,8 @@ struct CameraView: View {
                     about
                 }
                 .padding(.bottom, Spacing.medium)
+                // One part that is too wide would otherwise make all of them wider than the screen.
+                .frame(width: width, alignment: .leading)
             }
         }
         .background(Palette.canvas)

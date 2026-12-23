@@ -22,6 +22,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.keepScreenOn
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -64,7 +65,12 @@ internal fun RecordingsPart(
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             val at = finger ?: playback?.at
-            if (at != null) Text(rememberTimes(day.zone).second(at), style = MaterialTheme.typography.titleLarge)
+            // It has its place from the start. The buttons would move when the first time appears.
+            Text(
+                rememberTimes(day.zone).second(at ?: day.start),
+                if (at == null) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier,
+                style = MaterialTheme.typography.titleLarge,
+            )
             Timeline(
                 day,
                 recorded,

@@ -4,19 +4,23 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyGridScope
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
@@ -27,6 +31,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
@@ -45,6 +50,7 @@ import com.serviceradar.mobile.cameras.Still
 import com.serviceradar.mobile.dashboards.view.RowView
 import com.serviceradar.mobile.design.Radius
 import com.serviceradar.mobile.design.Spacing
+import com.serviceradar.mobile.explore.ExploreRow
 import com.serviceradar.mobile.explore.RowPages
 import com.serviceradar.mobile.explore.RowsView
 import com.serviceradar.mobile.observe.GroupChip
@@ -72,11 +78,6 @@ fun CameraListContent(screen: CameraListScreen, place: Place, chosen: String?, m
     val view = remember(state) {
         RowsView.of(state, CameraQuery.EMPTY_TEXT, place.describe) { row, _ -> Camera.listed(row) }
     }
-    val grid = rememberLazyGridState()
-    LaunchedEffect(screen, grid) {
-        // Only the tiles have a text as their key.
-        snapshotFlow { grid.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? String } }.collect(screen::see)
-    }
 
     fun open(camera: Camera) {
         if (camera.id == chosen) return
@@ -85,8 +86,6 @@ fun CameraListContent(screen: CameraListScreen, place: Place, chosen: String?, m
         place.screens.openCamera(place.tab, camera)
     }
 
-    fun LazyGridScope.line(content: @Composable () -> Unit) = item(span = { GridItemSpan(maxLineSpan) }) { content() }
-
     val failure: @Composable () -> Unit = {
         view.failure?.let { Notice(it, screen.rows::retry, Modifier.padding(top = Spacing.small)) }
     }
@@ -94,32 +93,67 @@ fun CameraListContent(screen: CameraListScreen, place: Place, chosen: String?, m
         // It stays in sight, because the user is at the end of the tiles when the next page fails.
         if (view.rows.isNotEmpty()) failure()
         PullToRefreshBox(view.isRefreshing, screen.rows::refresh, Modifier.fillMaxSize()) {
-            LazyVerticalGrid(
-                GridCells.Adaptive(TILE_WIDTH * LocalDensity.current.fontScale),
-                Modifier.fillMaxSize(),
-                grid,
-                contentPadding = PaddingValues(bottom = Spacing.medium),
-            ) {
-                line { Filters(screen) }
-                RowPages.age(state.pages, refreshes = true, formats)?.let { line { Note(it) } }
-                if (view.rows.isEmpty()) line { failure() }
-                if (view.isLoading) line { CenteredProgress() }
-                view.empty?.let { line { TabText(it) } }
-                itemsIndexed(view.rows, key = { index, row -> row.key ?: index }) { _, row ->
+            TileList(
+                view.rows,
+                screen::see,
+                top = {
+                    item { Filters(screen) }
+                    RowPages.age(state.pages, refreshes = true, formats)?.let { item { Note(it) } }
+                    if (view.rows.isEmpty()) item { failure() }
+                    if (view.isLoading) item { CenteredProgress() }
+                    view.empty?.let { item { TabText(it) } }
+                },
+                tile = { row, tile ->
                     // Without the permission it is the same for every camera, also for one the list has not asked for.
                     val still =
                         stills[row.key] ?: stills.values.firstOrNull().takeIf { place.areas.cameras.live == null }
                     val camera = remember(row) { Camera.of(row.source) }
-                    Tile(row.row, still, isChosen = chosen != null && row.key == chosen) { camera?.let(::open) }
-                }
+                    Tile(row.row, still, captionOf(still), isChosen = chosen != null && row.key == chosen, tile) {
+                        camera?.let(::open)
+                    }
+                },
+            ) {
                 if (view.hasMore) {
-                    line {
+                    item {
                         LaunchedEffect(state.pages) { screen.rows.loadMore() }
                         CenteredProgress()
                     }
                 }
             }
         }
+    }
+}
+
+/**
+ * As many tiles in a line as there is room for, all of them as high as the highest one, which a lazy grid cannot do.
+ * [top] comes above them and [bottom] below. [onSee] gets the keys of the rows whose tiles are in sight.
+ */
+@Composable
+private fun TileList(
+    rows: List<ExploreRow>,
+    onSee: (List<String>) -> Unit,
+    top: LazyListScope.() -> Unit,
+    tile: @Composable (ExploreRow, Modifier) -> Unit,
+    bottom: LazyListScope.() -> Unit,
+) = BoxWithConstraints(Modifier.fillMaxSize()) {
+    val columns = maxOf(1, (maxWidth / (TILE_WIDTH * LocalDensity.current.fontScale)).toInt())
+    val lines = remember(rows, columns) { rows.chunked(columns) }
+    val list = rememberLazyListState()
+    LaunchedEffect(list, lines, onSee) {
+        snapshotFlow {
+            val seen = list.layoutInfo.visibleItemsInfo.mapTo(mutableSetOf<Any?>()) { it.key }
+            lines.filter { it.first().key in seen }.flatten().mapNotNull { it.key }
+        }.collect { onSee(it) }
+    }
+    LazyColumn(Modifier.fillMaxSize(), list, contentPadding = PaddingValues(bottom = Spacing.medium)) {
+        top()
+        itemsIndexed(lines, key = { index, line -> line.first().key ?: index }) { _, line ->
+            Row(Modifier.height(IntrinsicSize.Min)) {
+                for (row in line) key(row.key) { tile(row, Modifier.weight(1f).fillMaxHeight()) }
+                repeat(columns - line.size) { Spacer(Modifier.weight(1f)) }
+            }
+        }
+        bottom()
     }
 }
 
@@ -148,11 +182,18 @@ private fun Filters(screen: CameraListScreen) = Column(
 }
 
 @Composable
-private fun Tile(row: RowView, still: Still?, isChosen: Boolean, onOpen: () -> Unit) {
+private fun Tile(
+    row: RowView,
+    still: Still?,
+    caption: String?,
+    isChosen: Boolean,
+    modifier: Modifier,
+    onOpen: () -> Unit,
+) {
     val palette = LocalPalette.current
     val shape = RoundedCornerShape(Radius.surface)
     Surface(
-        Modifier
+        modifier
             .padding(Spacing.small)
             .clip(shape)
             .clickable(onClick = onOpen)
@@ -169,20 +210,8 @@ private fun Tile(row: RowView, still: Still?, isChosen: Boolean, onOpen: () -> U
                 Text(row.title, style = MaterialTheme.typography.labelLarge)
                 row.status?.let { StatusMark(it.status, row.value ?: it.status.word) }
                 row.detail?.let { Text(it, color = palette.muted, style = MaterialTheme.typography.bodySmall) }
-                StillTime(still)
+                caption?.let { StillCaption(it) }
             }
         }
     }
-}
-
-/** Nothing without a picture. */
-@Composable
-internal fun StillTime(still: Still?, modifier: Modifier = Modifier) {
-    if (still !is Still.Picture) return
-    Text(
-        stringResource(R.string.picture_from, rememberFormats().dateTime(still.capturedAt)),
-        modifier,
-        color = LocalPalette.current.muted,
-        style = MaterialTheme.typography.bodySmall,
-    )
 }

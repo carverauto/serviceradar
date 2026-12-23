@@ -163,7 +163,9 @@ private fun WaitingMark(word: String, modifier: Modifier) {
 @Composable
 private fun LiveNotes(live: LiveCamera, still: Still?) {
     val state by live.state.collectAsState()
-    if (state != LiveState.Live) StillTime(still, Modifier.padding(horizontal = Spacing.medium))
+    if (state != LiveState.Live) {
+        captionOf(still)?.let { StillCaption(it, Modifier.padding(horizontal = Spacing.medium)) }
+    }
     state.text?.let { text ->
         Text(
             text,

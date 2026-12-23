@@ -74,7 +74,8 @@ private struct StateMark: View {
     private var waiting: some View {
         HStack(spacing: Spacing.xsmall) {
             ProgressView().controlSize(.small).tint(Status.unknown.foreground).accessibilityHidden(true)
-            Text(state.title)
+            // One word, which cannot wrap.
+            Text(state.title).lineLimit(1).minimumScaleFactor(0.5)
         }
         .font(TypeScale.label)
         .foregroundStyle(Status.unknown.foreground)
@@ -88,10 +89,16 @@ private struct StateMark: View {
 struct LiveNotes: View {
     let live: LiveCamera
     let still: CameraStill?
+    private var captions = StillCaptions()
+
+    init(live: LiveCamera, still: CameraStill?) {
+        self.live = live
+        self.still = still
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
-            StillTime(still: still)
+            if let caption = captions.caption(of: still) { StillCaption(text: caption) }
             if let message = live.state.message {
                 Problem(text: message, retry: hasEnded ? { live.retry() } : nil)
             }

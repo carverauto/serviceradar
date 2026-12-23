@@ -54,6 +54,7 @@ private struct CameraGrid: View {
     @ScaledMetric(relativeTo: .subheadline) private var tileWidth: CGFloat = 160
     @Environment(\.dynamicTypeSize) private var textSize
     private var reading = Reading()
+    private var captions = StillCaptions()
 
     init(screen: CameraListScreen, opened: String?, place: Place) {
         self.screen = screen
@@ -103,9 +104,11 @@ private struct CameraGrid: View {
     }
 
     private func tile(_ row: ExploreRow) -> some View {
-        CameraTile(row: row.row, still: screen.still(of: row), isOpen: opened != nil && row.key == opened) {
-            open(row)
-        }
+        let still = screen.still(of: row)
+        return CameraTile(
+            row: row.row, still: still, caption: captions.caption(of: still),
+            isOpen: opened != nil && row.key == opened
+        ) { open(row) }
         .onAppear {
             if let camera = row.key { sight.cameras.append(camera) }
             screen.see(sight.cameras)

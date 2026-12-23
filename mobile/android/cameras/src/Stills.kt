@@ -2,9 +2,12 @@ package com.serviceradar.mobile.cameras
 
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.dashboards.attempt
+import com.serviceradar.mobile.dashboards.view.Formats
 import java.time.Clock
 import java.time.Duration
 import java.time.Instant
+import java.time.ZoneId
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,7 +19,14 @@ import kotlinx.coroutines.launch
 /** The last picture of a camera, or why there is none. */
 sealed interface Still {
     /** The user always sees the time with it. */
-    class Picture(val jpeg: ByteArray, val capturedAt: Instant) : Still
+    class Picture(val jpeg: ByteArray, val capturedAt: Instant) : Still {
+        /** When it was taken. For a picture of today only the time, because a tile has little room. */
+        fun caption(now: Instant, zone: ZoneId, locale: Locale): String {
+            val formats = Formats(zone, locale)
+            val isOfToday = capturedAt.atZone(zone).toLocalDate() == now.atZone(zone).toLocalDate()
+            return StillText.takenAt(if (isOfToday) formats.time(capturedAt) else formats.dateTime(capturedAt))
+        }
+    }
 
     data class Missing(val message: String) : Still
 }

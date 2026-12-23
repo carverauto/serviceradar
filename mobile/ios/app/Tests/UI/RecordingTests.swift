@@ -12,8 +12,13 @@ final class RecordingTests: XCTestCase {
         phone.tap("Previous day")
         phone.see(text: "Timeline")
 
+        let places = placesOfButtons(phone)
+        for place in places { XCTAssertEqual(places[0], place, accuracy: 1, "not in one line") }
         goToTime("12", "19", phone)
         phone.see(textWith: "12:19:00")
+        for (before, now) in zip(places, placesOfButtons(phone)) {
+            XCTAssertEqual(before, now, accuracy: 1, "the first time moved a button")
+        }
         phone.scroll(to: phone.app.buttons["Play"]).tap()
         // Only a player that plays gets from there to the gap. It takes a minute, so this waits in two steps.
         let goOn = phone.labelled("Go to 12:30")
@@ -32,6 +37,14 @@ final class RecordingTests: XCTestCase {
         phone.see(textWith: "1:30:00")
         goToTime("3", "05", phone)
         phone.see(textWith: "3:05:00")
+    }
+
+    /// How far each one is below the choice of the day, however far the user has scrolled.
+    @MainActor private func placesOfButtons(_ phone: Phone) -> [CGFloat] {
+        let day = phone.see(phone.app.buttons["Previous day"]).frame.midY
+        return ["Previous recording", "Play", "Next recording"].map {
+            phone.see(phone.app.buttons[$0]).frame.midY - day
+        }
     }
 
     /// In the afternoon.

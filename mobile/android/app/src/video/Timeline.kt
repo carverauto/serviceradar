@@ -28,6 +28,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.R
 import com.serviceradar.mobile.cameras.RecordedDay
@@ -82,9 +83,16 @@ internal fun Timeline(
         at?.let { drawMark(day.partOf(it) * size.width, palette) }
     }
     val formats = rememberFormats()
-    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-        for (part in listOf(0f, 0.5f, 1f)) {
-            Text(formats.time(day.timeAt(part)), color = palette.muted, style = MaterialTheme.typography.bodySmall)
+    Row(Modifier.fillMaxWidth()) {
+        // With the same room for each, large text wraps in all of them.
+        for ((part, align) in listOf(0f to TextAlign.Start, 0.5f to TextAlign.Center, 1f to TextAlign.End)) {
+            Text(
+                formats.time(day.timeAt(part)),
+                Modifier.weight(1f),
+                color = palette.muted,
+                textAlign = align,
+                style = MaterialTheme.typography.bodySmall,
+            )
         }
     }
 }

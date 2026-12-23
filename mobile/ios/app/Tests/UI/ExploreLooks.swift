@@ -97,6 +97,13 @@ extension LooksTests {
         phone.scroll(to: phone.element("Timeline"))
         phone.scroll(to: phone.app.buttons["Next recording"]).tap()
         phone.screenshot("recordings")
+        let width = phone.app.windows.firstMatch.frame.width
+        for name in [
+            "Live", "Recordings", "Previous day", "Next day", "Timeline", "Previous recording", "Next recording",
+        ] {
+            let frame = phone.element(name).frame
+            XCTAssertTrue(frame.minX >= 0 && frame.maxX <= width, "\(name) leaves the screen: \(frame)")
+        }
     }
 
     /// Last, so that all other pictures are there when the lock does not open.

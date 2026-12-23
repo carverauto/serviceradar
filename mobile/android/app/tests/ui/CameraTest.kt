@@ -1,5 +1,6 @@
 package com.serviceradar.mobile.uitests
 
+import android.graphics.Rect
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -11,8 +12,21 @@ private const val ENTRANCE = "SITE01 entrance"
 class CameraTest {
     @Test
     fun pagesFiltersAndSearchesTheCameras() {
-        val phone = Phone().openCameras()
-        phone.seePart("Picture from ")
+        val phone = Phone().reset()
+        phone.signInFromStart()
+        // Later, a refresh could send a query and take the failure.
+        StubServer.fail(StubServer.queriesOf("camera_sources"))
+        phone.openTab("Cameras")
+        phone.see("localhost:8443 cannot answer right now. Try again in a moment.")
+        phone.screenshot("cameras-failed")
+        phone.tap("Try again")
+        phone.waitUntil("the still of the entrance") {
+            val tile = phone.tileOf(ENTRANCE)
+            phone.screen.items().any { "Picture from " in it.label && tile.contains(it.bounds) }
+        }
+        // The other one has no line for the time of a picture.
+        val (tile, other) = phone.tileOf(ENTRANCE) to phone.tileOf("SITE01 gate 02")
+        assertEquals(tile.top to tile.bottom, other.top to other.bottom)
 
         // Not on the first page, so only the server can find it.
         phone.write("gate 21")
@@ -20,13 +34,6 @@ class CameraTest {
         assertNull(phone.find(ENTRANCE))
         phone.write("nothing like this")
         phone.see("No cameras match.")
-
-        StubServer.fail(StubServer.queriesOf("camera_sources"))
-        phone.write("gate 14")
-        phone.see("localhost:8443 cannot answer right now. Try again in a moment.")
-        phone.screenshot("cameras-failed")
-        phone.tap("Try again")
-        phone.see("SITE01 gate 14")
 
         phone.write("")
         phone.see(ENTRANCE)
@@ -44,6 +51,12 @@ class CameraTest {
         phone.see(ENTRANCE)
         phone.scrollTo("SITE01 gate 24")
         assertEquals(setOf(null, "20"), StubServer.pagesOf("camera_sources").toSet())
+    }
+
+    /** The name is a part of the tile, which is what the user taps. */
+    private fun Phone.tileOf(name: String): Rect {
+        val tile = generateSequence(see(name).node) { it.parent }.first { it.isClickable }
+        return Rect().also(tile::getBoundsInScreen)
     }
 
     @Test

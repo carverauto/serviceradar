@@ -8,18 +8,43 @@ struct DayChoice: View {
     let open: @MainActor (RecordingDay) -> Void
 
     var body: some View {
-        HStack(spacing: Spacing.medium) {
-            button("Previous day", "chevron.backward", to: day.previous)
-            DatePicker(
-                "Day",
-                selection: Binding(
-                    get: { day.time.lowerBound }, set: { open(RecordingDay(containing: $0, zone: .current)) }),
-                in: ...Date(), displayedComponents: .date
-            )
-            .labelsHidden()
-            button("Next day", "chevron.forward", to: day.next, isPossible: day.time.upperBound <= Date())
+        // The picker is always as wide as its text, and large text leaves no room next to it.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Spacing.medium) {
+                previous
+                picker
+                next
+            }
+            stack
+            stack.dynamicTypeSize(...DynamicTypeSize.xLarge)
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private var stack: some View {
+        VStack(spacing: Spacing.small) {
+            picker
+            HStack(spacing: Spacing.large) {
+                previous
+                next
+            }
+        }
+    }
+
+    private var picker: some View {
+        DatePicker(
+            "Day",
+            selection: Binding(
+                get: { day.time.lowerBound }, set: { open(RecordingDay(containing: $0, zone: .current)) }),
+            in: ...Date(), displayedComponents: .date
+        )
+        .labelsHidden()
+    }
+
+    private var previous: some View { button("Previous day", "chevron.backward", to: day.previous) }
+
+    private var next: some View {
+        button("Next day", "chevron.forward", to: day.next, isPossible: day.time.upperBound <= Date())
     }
 
     private func button(

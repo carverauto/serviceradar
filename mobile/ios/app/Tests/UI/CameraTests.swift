@@ -5,8 +5,20 @@ final class CameraTests: XCTestCase {
     private let entrance = "SITE01 entrance"
 
     @MainActor func testPagesFiltersAndSearchesTheCameras() throws {
-        let phone = try openCameras()
+        let phone = try Phone(self)
+        phone.signInFromStart()
+        // Later, each pause in the typing or a refresh could send a query and take the failure.
+        try StubServer.add(.init(path: StubServer.queries(of: "camera_sources"), status: 503, times: 1))
+        phone.openTab("Cameras")
+        phone.see(textWith: "localhost:8443 cannot answer right now. Try again in a moment.")
+        phone.screenshot("cameras-failed")
+        phone.tap("Try again")
+        phone.see(text: entrance)
         phone.waitUntil("the still of the entrance") { phone.element(entrance).label.contains("Picture from ") }
+        // The other one has no line for the time of a picture.
+        let (tile, other) = (phone.element(entrance).frame, phone.element("SITE01 gate 02").frame)
+        XCTAssertEqual(tile.minY, other.minY, accuracy: 1)
+        XCTAssertEqual(tile.height, other.height, accuracy: 1)
 
         phone.tap("Availability")
         phone.tap("Unavailable")
@@ -35,13 +47,6 @@ final class CameraTests: XCTestCase {
         phone.see(text: "SITE01 gate 21")
         phone.write("nothing like this", in: field)
         phone.see(text: "No cameras match.")
-
-        try StubServer.add(.init(path: StubServer.queries(of: "camera_sources"), status: 503, times: 1))
-        phone.write("gate 14", in: field)
-        phone.see(textWith: "localhost:8443 cannot answer right now. Try again in a moment.")
-        phone.screenshot("cameras-failed")
-        phone.tap("Try again")
-        phone.see(text: "SITE01 gate 14")
     }
 
     @MainActor func testClosesLiveViewWhenTheUserLeaves() throws {

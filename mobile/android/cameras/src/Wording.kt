@@ -16,6 +16,8 @@ internal object StillText {
     const val NO_PERMISSION = "No picture. Your account has no permission for live view."
     private const val NONE = "No picture. The camera did not give one."
 
+    fun takenAt(time: String) = "Picture from $time"
+
     /** The [reason] is a code of the server. */
     fun of(reason: String?): String = when (reason) {
         "pending" -> "No picture yet. The camera was asked for one."

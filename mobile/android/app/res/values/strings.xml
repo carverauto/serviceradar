@@ -110,7 +110,6 @@
 
     <string name="camera_search">Camera name</string>
     <string name="picture_of">Picture of %1$s</string>
-    <string name="picture_from">Picture from %1$s</string>
     <string name="live_picture_of">Live picture of %1$s</string>
     <string name="recording_of">Recording of %1$s</string>
     <string name="recording_hint">Choose a time, or play the day from its first recording.</string>

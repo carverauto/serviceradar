@@ -19,12 +19,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextAlign
 import com.serviceradar.mobile.R
 import com.serviceradar.mobile.cameras.Still
 import com.serviceradar.mobile.design.Spacing
 import com.serviceradar.mobile.ui.LocalPalette
+import java.time.Instant
+import java.time.ZoneId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -51,6 +54,17 @@ internal fun StillPicture(
         )
     }
 }
+
+/** When the [still] was taken. Null without a picture. */
+@Composable
+internal fun captionOf(still: Still?): String? {
+    val locale = LocalConfiguration.current.locales[0]
+    return (still as? Still.Picture)?.caption(Instant.now(), ZoneId.systemDefault(), locale)
+}
+
+@Composable
+internal fun StillCaption(text: String, modifier: Modifier = Modifier) =
+    Text(text, modifier, color = LocalPalette.current.muted, style = MaterialTheme.typography.bodySmall)
 
 /** Fills the place of a picture. */
 @Composable

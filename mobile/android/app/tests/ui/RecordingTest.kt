@@ -1,5 +1,7 @@
 package com.serviceradar.mobile.uitests
 
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RecordingTest {
@@ -15,8 +17,13 @@ class RecordingTest {
         phone.tap("Previous day")
         phone.scrollTo("Timeline")
 
+        val places = phone.placesOfButtons()
+        // The buttons are not equally large, so their middles can differ by a rounded pixel.
+        assertTrue("not in one line: $places", places.max() - places.min() <= 2)
         // Only a player that plays gets from there to the gap.
         phone.setProgress("Timeline", secondsOfDay(minute = 19, second = 55))
+        phone.seePart("12:19:5")
+        assertEquals("the first time moves no button", places, phone.placesOfButtons())
         phone.scrollAndTap("Play")
         phone.seePart("Go to 12:30")
         phone.screenshot("recordings-gap")
@@ -32,6 +39,12 @@ class RecordingTest {
         phone.write("3")
         phone.tap("OK")
         phone.seePart("3:00:00")
+    }
+
+    /** How far each one is below the choice of the day, however far the user has scrolled. */
+    private fun Phone.placesOfButtons(): List<Int> {
+        val day = see("Previous day").bounds.centerY()
+        return listOf("Previous recording", "Play", "Next recording").map { see(it).bounds.centerY() - day }
     }
 
     private fun secondsOfDay(minute: Int, second: Int): Float = (minute * 60 + second) / (24 * 60 * 60f)
