@@ -259,7 +259,7 @@ SRQL-queryable. No new table.
       rendering. NodePort is not used.
   - `externalHostname` (required when enabled) is the name browsers dial in
     the `turn:`/`turns:` URLs.
-  - A bounded relay port range (default 49160-49359, at most 1000 ports) that
+  - A bounded relay port range (default 49160-50159, at most 1000 ports) that
     is reachable only in-cluster. The far end of every relayed connection is
     core-elx's WebRTC peer, so eturnal advertises its pod address as the relay
     address and the range is never published.
