@@ -413,18 +413,24 @@ defmodule ServiceRadarCoreElx.CameraRelay.PipelineManagerTest do
 
     # A suspended tee cannot take the branch's link, so the branch cannot be attached yet.
     {:ok, tee} = Membrane.Testing.Pipeline.get_child_pid(pipeline, :camera_browser_tee)
+    on_exit(fn -> if Process.alive?(tee), do: :sys.resume(tee) end)
     :ok = :sys.suspend(tee)
-    test_pid = self()
+    :ok = :sys.suspend(pipeline)
 
-    attach =
-      Task.async(fn ->
-        PipelineManager.add_analysis_branch(relay_session_id, "analysis-branch-ack", subscriber: test_pid)
-      end)
+    # Both requests queue in this order ahead of anything the new branch can send,
+    # so the barrier's reply proves the add request was handled with the tee still
+    # suspended, and an early add reply from the same process would already be here.
+    add_request =
+      :gen_server.send_request(pipeline, {:add_analysis_branch, "analysis-branch-ack", [subscriber: self()]})
 
-    early_answer = Task.yield(attach, 200)
+    barrier = :gen_server.send_request(pipeline, {:webrtc_viewer_alive?, "nobody"})
+    :ok = :sys.resume(pipeline)
+
+    assert :gen_server.receive_response(barrier, 30_000) == {:reply, false}
+    assert :gen_server.wait_response(add_request, 0) == :timeout
+
     :ok = :sys.resume(tee)
-    assert early_answer == nil
-    assert Task.await(attach) == :ok
+    assert :gen_server.receive_response(add_request, 30_000) == {:reply, :ok}
 
     assert :ok = PipelineManager.record_chunk(relay_session_id, disconnect_test_chunk(1))
     assert_receive {:camera_analysis_input, %{relay_session_id: ^relay_session_id, sequence: 1}}
