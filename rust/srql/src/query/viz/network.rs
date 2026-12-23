@@ -227,6 +227,7 @@ pub(super) fn camera_sources() -> VizMeta {
             col("device_uid", ColumnType::Text, None),
             col("vendor", ColumnType::Text, None),
             col("vendor_camera_id", ColumnType::Text, None),
+            col("sensor_kind", ColumnType::Text, None),
             col(
                 "availability_status",
                 ColumnType::Text,
