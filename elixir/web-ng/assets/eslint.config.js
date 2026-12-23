@@ -19,6 +19,7 @@ export default [
         URL: "readonly",
         MutationObserver: "readonly",
         ResizeObserver: "readonly",
+        IntersectionObserver: "readonly",
         URLSearchParams: "readonly",
         Event: "readonly",
         EventTarget: "readonly",

@@ -10,8 +10,8 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Tiles do
   the page changed, is ignored.
 
   A tile whose relay failed or was refused keeps its camera, its still and the
-  reason (`:failed`). It is tried again when it comes back into view or when its
-  page is read again.
+  reason. The reason stays until the next open starts. It is tried again when
+  it comes back into view or when its page is read again.
   """
 
   alias ServiceRadarWebNGWeb.CameraMultiview

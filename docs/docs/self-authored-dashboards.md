@@ -182,10 +182,11 @@ after previewing the query, then set:
 
 - **Tiles per page**: 1, 2, 4, 8, 9, 16, 25, 32, 36, 49 or 64.
 - **Offline cameras**: whether they keep a tile or are left out.
-- **Tour interval**: from 10 to 3600 seconds. The grid shows the next page after
-  each interval and starts over after the last one.
-- **Pinned cameras**: shown first, in your order, even when the query does not
-  select them.
+- **Tour interval**: 10 to 3600 seconds, or empty for no tour. A tour shows the
+  next page after each interval and starts over after the last page. With no
+  tour, the same page is read again every 60 seconds.
+- **Pinned cameras**: up to 200, shown first in your order, even when the query
+  does not select them, and not repeated on a later page.
 
 Each viewer sees only the cameras they may view, pinned ones included. Every tile
 shows the camera's latest still. Only tiles in view play live video, and a tile

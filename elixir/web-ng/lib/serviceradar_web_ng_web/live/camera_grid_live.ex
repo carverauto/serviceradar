@@ -119,7 +119,7 @@ defmodule ServiceRadarWebNGWeb.CameraGridLive do
               id_prefix={@dom_id}
               tile={tile}
               timezone={@timezone}
-              fallback_error={nil}
+              show_fallback={false}
             />
             <%!-- The tile's name is the same link for keyboards and screen readers. --%>
             <.link
