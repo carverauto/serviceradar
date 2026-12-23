@@ -16,8 +16,8 @@
 - [ ] 3.2 `mobile` in `dashboard.config` (an object, a module or an exported JSON file), the JSON schema, and `--no-mobile-view`.
 - [ ] 3.3 Phone preview in `dashboard dev`: a deck.gl renderer for the map format and simple renderers for the other panels, sample frames, light and dark, reload when the view changes.
 - [ ] 3.4 A map template with a mobile view, and an author guide that says how to move JavaScript calculations to SRQL.
-- [ ] 3.6 Administrator documentation for the tile source: use a public key restricted at the provider, never a secret key, and every signed-in user can read it.
-- [ ] 3.5 Release the SDK and CLI after a server release that accepts the key.
+- [ ] 3.5 Administrator documentation for the tile source: use a public key restricted at the provider, never a secret key, and every signed-in user can read it.
+- [ ] 3.6 Release the SDK and CLI after a server release that accepts the key.
 
 ## 4. Apps (both platforms)
 - [ ] 4.1 Arrow reader in each core: shared synthetic files, property tests, fuzz targets.
