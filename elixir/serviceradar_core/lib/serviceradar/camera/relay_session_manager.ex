@@ -13,15 +13,12 @@ defmodule ServiceRadar.Camera.RelaySessionManager do
   epoch has an unexpired consumer.
 
   Opening a relay of a retired camera source is refused with
-  `{:error, :camera_retired}`. A user who already holds as many live sessions as
-  `ServiceRadar.Camera.LiveBudget` allows is refused with
-  `{:error, :live_budget_exhausted}`.
+  `{:error, :camera_retired}`.
   """
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Camera.Access
   alias ServiceRadar.Camera.IngestOwnership
-  alias ServiceRadar.Camera.LiveBudget
   alias ServiceRadar.Camera.RelayHealthEventRouter
   alias ServiceRadar.Camera.RelayOwnership
   alias ServiceRadar.Camera.RelaySession
@@ -54,7 +51,6 @@ defmodule ServiceRadar.Camera.RelaySessionManager do
                gateway_id: source.assigned_gateway_id,
                requested_by: requested_by_id(requester)
              },
-             requester,
              write_opts
            ) do
       case plan do
@@ -101,12 +97,8 @@ defmodule ServiceRadar.Camera.RelaySessionManager do
              write_opts
            ) do
       case plan do
-        # Others still watch, so the session stays live: end this user's claim.
-        {:retain, session} ->
-          with :ok <- LiveBudget.release_reservation(requester, session.id), do: {:ok, session}
-
-        {:close, session} ->
-          dispatch_reserved_close(session, reason, requester, opts, write_opts)
+        {:retain, session} -> {:ok, session}
+        {:close, session} -> dispatch_reserved_close(session, reason, requester, opts, write_opts)
       end
     else
       {:ok, nil} -> {:error, :not_found}

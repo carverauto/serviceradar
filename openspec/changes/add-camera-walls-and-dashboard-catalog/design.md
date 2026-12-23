@@ -136,15 +136,20 @@ or cursor), so a wall over 8,000 cameras loads one page.
   a camera browser. The `/dashboard` card stores a per-user choice of wall or
   camera query in `DashboardUserPreference`.
 
-### D6. Live budget issued by the server; posters for everything else
+### D6. Every tile on screen plays; posters for everything else
 
-- A camera setting holds the per-viewer live session limit (default 16).
-  `RelaySessionManager.request_open` enforces it and returns
-  `live_budget_exhausted` when full. Settings live in the
-  database, not Helm values, so control-plane tenants can set them.
+- There is no limit on live cameras per viewer, page or dashboard. Viewers of one
+  camera at one quality share one relay, so the camera is pulled once however
+  many people watch, and another viewer costs one more WebRTC sink on the core
+  pod that ingests that camera.
+- An earlier version of this design had a per-viewer limit (default 16, enforced
+  by the server). It was removed: no measurement supported the number, it counted
+  cameras that were already streaming to others, and a shared control-room login
+  hit it across its screens. Capacity comes from more core pods for more cameras
+  and more web-ng pods for more pages.
 - The browser holds live sessions only for tiles in the viewport
   (IntersectionObserver) and releases them after the existing hidden-tab grace.
-  Tiles beyond the budget, off screen or on later tour pages show posters.
+  Tiles off screen or on later tour pages show posters.
 - Tile size chooses the profile: the lowest relay-eligible profile above the
   tile's pixel size.
 - Posters (`GET /api/cameras/:id/snapshot`) come from, in order: the latest
@@ -186,12 +191,11 @@ are how dashboards are organised. They stay separate concepts.
 
 New capabilities in the manifest allowlist: `camera.recordings.view` and
 `camera.snapshot.view`. `camera.stream.view` keeps its meaning. The host adds
-`api.camera.resolveSet({query | wall_id, page})`, `api.camera.budget()`,
+`api.camera.resolveSet({query | wall_id, page})`,
 `api.camera.snapshot(el, id)`, `api.camera.playback(el, id, range)`, and
 `api.camera.wall(el, wall_id)`. Each reuses the web-ng player hooks and is
 authorized server-side with the viewer's permissions. SDK `CameraGrid` pages
-and virtualises, and reads the budget from the host; nine stays the fallback
-when a host predates this change.
+and virtualises, and has no cap of its own.
 
 ## Risks / Trade-offs
 
@@ -215,7 +219,7 @@ when a host predates this change.
 3. Device group grants with camera scope (phase 2).
 4. Dashboard catalog (phase 3).
 5. `camera_grid`, `/cameras` browser, card preference (phase 4).
-6. Live budget, posters, edge snapshot (phase 5).
+6. On-screen admission, posters, edge snapshot (phase 5).
 7. SDK and harness (phase 6, SDK repo plus `js/cli`).
 
 Rollback: reverting the lifecycle filter exposes retired cameras again. The

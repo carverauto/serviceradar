@@ -363,7 +363,6 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
                "recording-tab-archive",
                "recording-tab-storage",
                "recording-tab-cameras",
-               "recording-tab-live",
                "recording-tab-policy",
                "recording-tab-retention",
                "recording-tab-health"

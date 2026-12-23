@@ -26,8 +26,6 @@ defmodule ServiceRadar.Camera do
     resource ServiceRadar.Camera.RelaySession
     resource ServiceRadar.Camera.IngestOwner
     resource ServiceRadar.Camera.ConsumerLease
-    resource ServiceRadar.Camera.LiveBudgetSettings
-    resource ServiceRadar.Camera.LiveClaim
     resource ServiceRadar.Camera.RecorderClaim
     resource ServiceRadar.Camera.RecordingControlState
     resource ServiceRadar.Camera.RecordingArchiveSettings

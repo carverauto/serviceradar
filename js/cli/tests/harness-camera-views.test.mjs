@@ -87,8 +87,8 @@ test("recordings of a retired camera still play", async () => {
   assert.deepEqual(events.map((event) => event.state), ["loading", "playing"])
 })
 
-test("a wall plays its first page within the live budget, pages, and closes every session it opened", async () => {
-  const camera = cameraApi({budget: 4})
+test("a wall plays every active camera on its page, pages, and closes every session it opened", async () => {
+  const camera = cameraApi()
   const element = fakeElement()
   const handle = camera.wall(element, "all-cameras")
   const events = watch(handle)
@@ -96,15 +96,15 @@ test("a wall plays its first page within the live budget, pages, and closes ever
 
   assert.equal(events.at(-1).state, "playing")
   assert.equal(events.at(-1).page_index, 0)
-  assert.equal(camera.activeCount(), 4)
-  assert.equal(descendants(element, "canvas").length, 9, "every tile shows a picture: live, poster or missing card")
+  assert.equal(camera.activeCount(), 9)
+  assert.equal(descendants(element, "canvas").length, 9, "every tile shows a picture: live or missing card")
 
   const [prev, next] = descendants(element, "button")
   assert.equal(prev.disabled, true)
   next.click()
 
   assert.equal(events.at(-1).page_index, 1)
-  assert.equal(camera.activeCount(), 4)
+  assert.equal(camera.activeCount(), 8, "camera 11 is missing")
 
   handle.close()
   assert.equal(camera.activeCount(), 0)

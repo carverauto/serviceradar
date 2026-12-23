@@ -6,7 +6,6 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   alias ServiceRadar.Camera.RelaySourceFailure
   alias ServiceRadar.Camera.Source, as: CameraSource
   alias ServiceRadarWebNGWeb.CameraLifecycleView
-  alias ServiceRadarWebNGWeb.CameraLiveBudget
 
   @source_limit 96
   @quality_options ["auto", "low", "medium", "high"]
@@ -15,8 +14,6 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   # stale_pending_session?/1 times out after 45s. Tiles used to re-read their
   # session from the database every second, per tile, per viewer.
   @default_fallback_refresh_ms 15_000
-  @budget_settle_ms 2_000
-
   # Opening a relay reads the source, reserves the relay and dispatches an
   # agent command; that has no bound of its own.
   @open_timeout_ms 30_000
@@ -97,7 +94,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
 
           candidate ->
             on_source.(candidate)
-            open_tile_after_settling(candidate, scope)
+            open_tile(candidate, scope)
         end
 
       {:error, reason} ->
@@ -166,7 +163,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   end
 
   defp safe_open_tile(candidate, scope) do
-    open_tile_after_settling(candidate, scope)
+    open_tile(candidate, scope)
   rescue
     error -> failed_tile(candidate, Exception.message(error))
   catch
@@ -208,8 +205,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   end
 
   defp place(slot, tile, {running, rest, done}, ctx) do
-    # After a budget refusal every further candidate would be refused too.
-    if session_id(tile) || rest == [] || budget_refused?(tile) do
+    if session_id(tile) || rest == [] do
       ctx.on_tile.({slot, tile})
       {running, rest, Map.put(done, slot, tile)}
     else
@@ -221,28 +217,6 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   end
 
   defp failed_tile(candidate, error), do: candidate |> Map.put(:session, nil) |> Map.put(:error, error)
-
-  # A page that replaces another (navigation, a new quality) can ask before the
-  # old page's players have let go of their budget, so a refusal is asked again
-  # once. Only for use in a task: it waits.
-  defp open_tile_after_settling(candidate, scope) do
-    tile = open_tile(candidate, scope)
-
-    if budget_refused?(tile) do
-      :serviceradar_web_ng
-      |> Application.get_env(:camera_live_budget_settle_ms, @budget_settle_ms)
-      |> Process.sleep()
-
-      open_tile(candidate, scope)
-    else
-      tile
-    end
-  end
-
-  defp budget_refused?(tile), do: Map.get(tile, :refusal) == :live_budget_exhausted
-
-  defp refuse_tile(candidate, reason),
-    do: Map.merge(candidate, %{session: nil, refusal: reason, error: format_error(reason)})
 
   @doc """
   Subscribes the calling LiveView to relay state for the tile's session, once.
@@ -327,7 +301,6 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   def format_error({:agent_offline, _agent_id}), do: "Assigned agent is offline"
   def format_error(:forbidden), do: "Not authorized for camera relay access"
   def format_error(:camera_retired), do: CameraLifecycleView.relay_refused_message()
-  def format_error(:live_budget_exhausted), do: CameraLiveBudget.refused_message()
   def format_error(:invalid_uuid), do: "Invalid camera relay request"
   def format_error(reason) when is_binary(reason), do: RelaySourceFailure.describe(reason) || reason
   def format_error(reason), do: inspect(reason)
@@ -346,7 +319,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
         Map.put(candidate, :session, session)
 
       {:error, reason} ->
-        refuse_tile(candidate, reason)
+        failed_tile(candidate, format_error(reason))
     end
   end
 
