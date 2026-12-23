@@ -237,11 +237,17 @@ import XCTest
     @discardableResult
     func scroll(to element: XCUIElement) -> XCUIElement {
         for _ in 0..<40 {
-            if element.exists, element.isHittable { return element }
+            if element.exists, element.isHittable, !isBelowRedBar(element) { return element }
             swipe(from: 0.7, to: 0.4)
         }
         XCTFail("not found by scrolling: \(element)")
         return element
+    }
+
+    /// The bar lies over the page. A tap in the middle of something below it would open its alert.
+    private func isBelowRedBar(_ element: XCUIElement) -> Bool {
+        let bar = app.buttons["Red bar"]
+        return bar.exists && element.frame.midY > bar.frame.minY - 8
     }
 
     /// Without the speed at the end that would carry the list on.

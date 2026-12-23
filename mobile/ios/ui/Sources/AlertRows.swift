@@ -148,6 +148,7 @@ public struct AlertBar: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("\(AlertSign.critical.word), \(title), \(detail)")
+            .accessibilityIdentifier("Red bar")
             if let onAcknowledge {
                 Button(AlertAnswer.acknowledge.title, action: onAcknowledge).buttonStyle(SmallPill(isBusy: isBusy))
             }
