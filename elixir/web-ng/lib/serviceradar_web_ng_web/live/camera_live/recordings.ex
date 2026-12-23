@@ -27,6 +27,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   alias ServiceRadarWebNGWeb.CameraAccessRecheck
   alias ServiceRadarWebNGWeb.CameraArchiveAccess
   alias ServiceRadarWebNGWeb.CameraLifecycleView
+  alias ServiceRadarWebNGWeb.CameraLive.PtzControl
   alias ServiceRadarWebNGWeb.CameraLive.RecordingsComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.CameraSemanticSearch
@@ -171,6 +172,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         error: nil,
         loading: true
       )
+      |> assign(PtzControl.assigns())
       |> assign_new(:recording_refresh_interval_ms, fn -> @default_refresh_interval_ms end)
       |> assign_new(:recording_debounce_ms, fn -> @default_debounce_ms end)
       |> assign_new(:deferred_timeline_fallback_ms, fn -> @default_deferred_timeline_fallback_ms end)
@@ -305,6 +307,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
     socket = assign(socket, base_assigns ++ search_reset_assigns ++ switcher_reset_assigns)
 
     if connected?(socket) do
+      socket = if camera_changed?, do: PtzControl.leave(socket), else: socket
       socket = assign(socket, can_view_live?: CameraAccess.can_view?(socket.assigns.current_scope, source_id))
 
       socket =
@@ -314,7 +317,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
           load_initial_or_switched_mode(socket)
         end
 
-      {:noreply, socket}
+      {:noreply, PtzControl.sync(socket)}
     else
       {:noreply, socket}
     end
@@ -341,6 +344,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         stream_profiles={@stream_profiles}
         live_mode?={@live_mode?}
         live_tile={@live_tile}
+        ptz={@ptz}
         roi_drawer_open?={@roi_drawer_open?}
         roi_paint_mode={@roi_paint_mode}
         roi_focus_cells={@roi_focus_cells}
@@ -419,7 +423,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
           )
           |> start_live_stream()
 
-        {:noreply, socket}
+        {:noreply, PtzControl.sync(socket)}
 
       :timeline ->
         socket =
@@ -432,7 +436,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
             error: nil
           )
 
-        {:noreply, load_timeline(socket)}
+        {:noreply, socket |> PtzControl.leave() |> load_timeline()}
 
       :published ->
         socket =
@@ -445,7 +449,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
             error: nil
           )
 
-        {:noreply, load_inventory(socket, nil)}
+        {:noreply, socket |> PtzControl.leave() |> load_inventory(nil)}
 
       nil ->
         {:noreply, authorize_only_or_unavailable(socket)}
@@ -472,12 +476,14 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       |> load_timeline()
       |> start_live_stream()
 
-    {:noreply, socket}
+    {:noreply, PtzControl.sync(socket)}
   end
 
   def handle_event("exit_live_mode", _params, socket) do
-    {:noreply, assign(socket, live_mode?: false, live_tile: nil)}
+    {:noreply, exit_live_mode_assigns(socket)}
   end
+
+  def handle_event("ptz_" <> _ = event, params, socket), do: {:noreply, PtzControl.handle_event(event, params, socket)}
 
   def handle_event("camera_live_viewer_ready", _params, socket) do
     {:noreply, maybe_start_pending_timeline_load(socket)}
@@ -1571,8 +1577,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
 
   def handle_info(:recheck_camera_access, socket) do
     CameraAccessRecheck.schedule()
-    {:noreply, recheck_live_access(socket)}
+    {:noreply, socket |> recheck_live_access() |> PtzControl.sync()}
   end
+
+  def handle_info(message, socket) when elem(message, 0) in [:camera_ptz, :camera_ptz_control],
+    do: {:noreply, PtzControl.handle_info(message, socket)}
 
   def handle_info({:camera_relay_webrtc_candidate, _payload}, socket), do: {:noreply, socket}
   def handle_info({:camera_relay_webrtc_closed, _payload}, socket), do: {:noreply, socket}
@@ -2587,6 +2596,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   defp perform_live_refresh(socket) do
     socket = cancel_debounced_refresh(socket)
 
+    # A press is confirmed four times a second and the camera stops without that,
+    # so these reads wait for the next refresh.
+    if PtzControl.moving?(socket), do: socket, else: refresh_shown_mode(socket)
+  end
+
+  defp refresh_shown_mode(socket) do
     case socket.assigns.mode do
       :timeline ->
         case authorize_timeline_view(socket) do
@@ -4183,7 +4198,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
 
   defp exit_live_mode_assigns(socket) do
     if socket.assigns[:live_mode?] do
-      assign(socket, live_mode?: false, live_tile: nil)
+      socket |> assign(live_mode?: false, live_tile: nil) |> PtzControl.leave()
     else
       socket
     end
