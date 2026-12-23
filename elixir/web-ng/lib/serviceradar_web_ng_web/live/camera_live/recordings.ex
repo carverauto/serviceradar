@@ -13,6 +13,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   alias ServiceRadar.Camera.RecordingPubSub
   alias ServiceRadar.Camera.RecordingTimeline
   alias ServiceRadar.Camera.Source
+  alias ServiceRadar.Camera.TimelineEventLoader
+  alias ServiceRadar.Camera.TimelineVisibility
   alias ServiceRadar.Repo
   alias ServiceRadar.TimeZone
   alias ServiceRadarWebNG.CameraArchiveWindow
@@ -63,8 +65,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   @roi_grid_cell_count @roi_grid_cols * @roi_grid_rows
 
   @span_order ["15m", "1h", "6h", "24h", "7d"]
-  @smart_clip_categories ~w(person vehicle animal package object)
-  @basic_clip_categories ~w(motion recording)
+  @smart_clip_categories ~w(person vehicle animal package object custom_detection)
+  @basic_clip_categories ~w(motion camera_event recording)
 
   @span_durations_us %{
     "15m" => 15 * 60_000_000,
@@ -135,6 +137,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         timeline_clips_total_count: 0,
         timeline_clips_total_pages: 1,
         timeline_clips_counts: default_clip_counts(),
+        timeline_label_counts: [],
+        timeline_source_counts: %{},
+        timeline_muted_labels: [],
+        timeline_muted_sources: [],
+        timeline_min_severity: 0,
+        timeline_visibility_user_set?: false,
+        timeline_visibility_feedback: nil,
         timeline_selected_clip_id: nil,
         clip_modal: nil,
         live_mode?: false,
@@ -202,6 +211,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
     camera_changed? = source_id != socket.assigns.camera_source_id
     query_param_present? = Map.has_key?(params, "q")
     object_class_param_present? = Map.has_key?(params, "object_class")
+    muted_labels_param_present? = Map.has_key?(params, "muted_labels")
+    muted_sources_param_present? = Map.has_key?(params, "muted_sources") or Map.has_key?(params, "sources")
+    min_severity_param_present? = Map.has_key?(params, "min_severity")
+
+    visibility_param_present? =
+      muted_labels_param_present? or muted_sources_param_present? or min_severity_param_present?
 
     next_search_query =
       cond do
@@ -302,7 +317,52 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         end
       end
 
-    socket = assign(socket, base_assigns ++ search_reset_assigns ++ switcher_reset_assigns)
+    visibility_assigns =
+      cond do
+        visibility_param_present? ->
+          muted_sources =
+            cond do
+              Map.has_key?(params, "muted_sources") ->
+                TimelineVisibility.normalize_source_list(params["muted_sources"])
+
+              Map.has_key?(params, "sources") ->
+                allowed = TimelineVisibility.normalize_source_list(params["sources"])
+                TimelineVisibility.allowed_sources() -- allowed
+
+              true ->
+                socket.assigns.timeline_muted_sources
+            end
+
+          [
+            timeline_muted_labels:
+              if(muted_labels_param_present?,
+                do: TimelineVisibility.normalize_label_list(params["muted_labels"]),
+                else: socket.assigns.timeline_muted_labels
+              ),
+            timeline_muted_sources: muted_sources,
+            timeline_min_severity:
+              if(min_severity_param_present?,
+                do: TimelineVisibility.normalize_min_severity(params["min_severity"]),
+                else: socket.assigns.timeline_min_severity
+              ),
+            timeline_visibility_user_set?: true,
+            timeline_visibility_feedback: nil
+          ]
+
+        camera_changed? ->
+          [
+            timeline_muted_labels: [],
+            timeline_muted_sources: [],
+            timeline_min_severity: 0,
+            timeline_visibility_user_set?: false,
+            timeline_visibility_feedback: nil
+          ]
+
+        true ->
+          []
+      end
+
+    socket = assign(socket, base_assigns ++ search_reset_assigns ++ switcher_reset_assigns ++ visibility_assigns)
 
     if connected?(socket) do
       socket = assign(socket, can_view_live?: CameraAccess.can_view?(socket.assigns.current_scope, source_id))
@@ -387,6 +447,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         timeline_clips_total_count={@timeline_clips_total_count}
         timeline_clips_total_pages={@timeline_clips_total_pages}
         timeline_clips_counts={@timeline_clips_counts}
+        timeline_label_counts={@timeline_label_counts}
+        timeline_source_counts={@timeline_source_counts}
+        timeline_muted_labels={@timeline_muted_labels}
+        timeline_muted_sources={@timeline_muted_sources}
+        timeline_min_severity={@timeline_min_severity}
+        timeline_visibility_feedback={@timeline_visibility_feedback}
         timeline_selected_clip_id={@timeline_selected_clip_id}
         clip_modal={@clip_modal}
         gaps_page={@gaps_page}
@@ -1136,12 +1202,169 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         timeline_clips_mode_user_set?: true,
         timeline_clips_category: "all",
         timeline_min_confidence: @default_min_confidence,
+        timeline_muted_labels: [],
+        timeline_muted_sources: [],
+        timeline_min_severity: 0,
+        timeline_visibility_user_set?: true,
+        timeline_visibility_feedback: nil,
         timeline_clips_page: 1
       )
       |> reload_event_clips_page()
       |> refresh_overlay_detections_for_current_window()
 
     {:noreply, socket}
+  end
+
+  def handle_event("toggle_timeline_muted_label", %{"label_key" => raw_key}, socket) do
+    key = TimelineVisibility.label_key(raw_key)
+
+    if key == "" do
+      {:noreply, socket}
+    else
+      current = socket.assigns.timeline_muted_labels || []
+
+      next_muted =
+        if key in current do
+          List.delete(current, key)
+        else
+          TimelineVisibility.normalize_label_list([key | current])
+        end
+
+      socket =
+        socket
+        |> assign(
+          timeline_muted_labels: next_muted,
+          timeline_visibility_user_set?: true,
+          timeline_visibility_feedback: nil,
+          timeline_clips_page: 1
+        )
+        |> reload_event_clips_page()
+
+      {:noreply, socket}
+    end
+  end
+
+  def handle_event("toggle_timeline_muted_source", %{"source_kind" => raw_source}, socket) do
+    case TimelineVisibility.normalize_source_list([raw_source]) do
+      [source_str] ->
+        current = socket.assigns.timeline_muted_sources || []
+
+        next_muted =
+          if source_str in current do
+            List.delete(current, source_str)
+          else
+            TimelineVisibility.normalize_source_list([source_str | current])
+          end
+
+        socket =
+          socket
+          |> assign(
+            timeline_muted_sources: next_muted,
+            timeline_visibility_user_set?: true,
+            timeline_visibility_feedback: nil,
+            timeline_clips_page: 1
+          )
+          |> reload_event_clips_page()
+
+        {:noreply, socket}
+
+      _ ->
+        {:noreply, socket}
+    end
+  end
+
+  def handle_event("set_timeline_min_severity", params, socket) do
+    raw = Map.get(params, "min_severity", Map.get(params, "value", "0"))
+    min_severity = TimelineVisibility.normalize_min_severity(raw)
+
+    socket =
+      socket
+      |> assign(
+        timeline_min_severity: min_severity,
+        timeline_visibility_user_set?: true,
+        timeline_visibility_feedback: nil,
+        timeline_clips_page: 1
+      )
+      |> reload_event_clips_page()
+
+    {:noreply, socket}
+  end
+
+  def handle_event("save_timeline_visibility_defaults", _params, socket) do
+    with {:ok, scope, source} <- authorize_timeline_view(socket),
+         true <- can_edit_detection_zones?(scope) do
+      payload =
+        TimelineVisibility.to_metadata_value(%{
+          muted_labels: socket.assigns.timeline_muted_labels,
+          muted_sources: socket.assigns.timeline_muted_sources,
+          min_severity: socket.assigns.timeline_min_severity
+        })
+
+      case deps(socket).save_timeline_visibility.(source, payload, scope) do
+        {:ok, updated_source} ->
+          {:noreply,
+           assign(socket,
+             current_scope: scope,
+             source: updated_source,
+             timeline_visibility_feedback: "Timeline visibility defaults saved for this camera."
+           )}
+
+        {:error, reason} ->
+          Logger.warning("Failed to save timeline visibility defaults for #{source.id}: #{inspect(reason)}")
+          {:noreply, assign(socket, timeline_visibility_feedback: "Could not save timeline defaults.")}
+      end
+    else
+      false ->
+        {:noreply, assign(socket, timeline_visibility_feedback: "Not authorized to save camera timeline defaults.")}
+
+      {:error, reason} ->
+        {:noreply, unavailable(socket, reason)}
+    end
+  end
+
+  def handle_event("select_event_cluster", params, socket) do
+    with {:ok, scope, source} <- authorize_timeline_view(socket),
+         {:ok, start_us} <- parse_required_int(params["start_us"]),
+         {:ok, end_us} <- parse_required_int(params["end_us"]) do
+      lo = min(start_us, end_us)
+      hi = max(start_us, end_us)
+      pad = max(div(hi - lo, 4), 15_000_000)
+
+      {next_from_us, next_to_us} =
+        case socket.assigns.timeline_coverage do
+          %{from_us: cov_from, to_us: cov_to} when is_integer(cov_from) and is_integer(cov_to) ->
+            clamped_from = max(lo - pad, cov_from)
+            clamped_to = min(hi + pad, cov_to)
+            {clamped_from, max(clamped_to, clamped_from + 10_000_000)}
+
+          _ ->
+            {max(lo - pad, 0), hi + pad}
+        end
+
+      socket =
+        socket
+        |> exit_live_mode_assigns()
+        |> assign(
+          current_scope: scope,
+          source: source,
+          timeline_custom_from_us: next_from_us,
+          timeline_anchor_to_us: next_to_us,
+          timeline_clips_page: 1,
+          gaps_page: 1,
+          clip_modal: nil,
+          error: nil
+        )
+        |> load_timeline_for_authorized(scope, source)
+
+      {:noreply, socket}
+    else
+      {:error, reason}
+      when reason in [:unauthorized, :permission_revoked, :recording_block_not_found, :invalid_id] ->
+        {:noreply, unavailable(socket, reason)}
+
+      _ ->
+        {:noreply, socket}
+    end
   end
 
   def handle_event("toggle_roi_drawer", _params, socket) do
@@ -1632,6 +1855,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
           socket
           |> ensure_live_refresh(source.id)
           |> hydrate_roi_from_source(source, reset_draft?: not socket.assigns.roi_drawer_open?)
+          |> hydrate_timeline_visibility_from_source(source)
           |> assign(
             current_scope: scope,
             source: source,
@@ -1682,6 +1906,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         :timeline_clips_mode_user_set?,
         :timeline_clips_category,
         :timeline_min_confidence,
+        :timeline_muted_labels,
+        :timeline_muted_sources,
+        :timeline_min_severity,
+        :timeline_visibility_user_set?,
         :timeline_clips_page,
         :timeline_clips_per_page,
         :timeline_selected_clip_id
@@ -1793,6 +2021,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
 
   defp load_timeline_for_authorized(socket, scope, source) do
     profiles = deps(socket).list_relay_profiles.(scope, source.id)
+    socket = hydrate_timeline_visibility_from_source(socket, source)
 
     case fetch_timeline_assigns(socket, scope, source, profiles) do
       {:ok, timeline_assigns} ->
@@ -1888,7 +2117,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
           cov_to_us,
           profile_id,
           coverage.blocks,
-          scope
+          scope,
+          device_uid: Map.get(source, :device_uid)
         )
 
       selected_clip_id =
@@ -1925,6 +2155,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
          timeline_clips_total_count: clips_page.total_count,
          timeline_clips_total_pages: clips_page.total_pages,
          timeline_clips_counts: clips_page.counts,
+         timeline_label_counts: clips_page.label_counts,
+         timeline_source_counts: clips_page.source_counts,
          timeline_selected_clip_id: selected_clip_id,
          timeline_user_selected_window?: false,
          hold_form: to_form(default_hold_form_params(play_from_us, play_to_us, tz, true), as: :hold)
@@ -2640,7 +2872,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
           cov_to_us,
           profile_id,
           coverage.blocks,
-          scope
+          scope,
+          device_uid: Map.get(source, :device_uid)
         )
 
       refreshed =
@@ -2749,6 +2982,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       timeline_clips_total_count: clips_page.total_count,
       timeline_clips_total_pages: clips_page.total_pages,
       timeline_clips_counts: clips_page.counts,
+      timeline_label_counts: clips_page.label_counts,
+      timeline_source_counts: clips_page.source_counts,
       error: nil,
       loading: false
     ]
@@ -2849,6 +3084,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       timeline_clips_total_count: clips_page.total_count,
       timeline_clips_total_pages: clips_page.total_pages,
       timeline_clips_counts: clips_page.counts,
+      timeline_label_counts: clips_page.label_counts,
+      timeline_source_counts: clips_page.source_counts,
       error: nil,
       loading: false
     ]
@@ -2891,15 +3128,22 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       end,
       list_event_clips: fn source_id, params, scope ->
         {:ok, actor} = Ash.Scope.ToOpts.get_actor(scope)
+        device_uid = params[:device_uid]
 
-        opts =
+        base_loaders = %{
+          camera_events_loader: fn cam_id, from_us, to_us ->
+            TimelineEventLoader.load_window(cam_id, from_us, to_us, device_uid: device_uid)
+          end
+        }
+
+        loaders =
           if VantageClient.enabled?() do
-            [actor: actor, loaders: %{visual_frames_loader: &default_load_visual_frames/4}]
+            Map.put(base_loaders, :visual_frames_loader, &default_load_visual_frames/4)
           else
-            [actor: actor]
+            base_loaders
           end
 
-        RecordingEventClips.list_page(source_id, params, opts)
+        RecordingEventClips.list_page(source_id, params, actor: actor, loaders: loaders)
       end,
       list_cameras: &default_list_cameras/2,
       list_window_overlays: &default_list_window_overlays/5,
@@ -2909,6 +3153,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       submit_webrtc_answer: &default_submit_webrtc_answer/4,
       add_webrtc_ice_candidate: &default_add_webrtc_ice_candidate/4,
       save_roi_grid: &default_save_roi_grid/3,
+      save_timeline_visibility: &default_save_timeline_visibility/3,
       subscribe: &RecordingPubSub.subscribe/1,
       unsubscribe: &RecordingPubSub.unsubscribe/1,
       now_us: fn -> System.system_time(:microsecond) end
@@ -3286,8 +3531,20 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
     x2 = map[:x2] || map["x2"] || map[:bbox_x2] || map["bbox_x2"]
     y2 = map[:y2] || map["y2"] || map[:bbox_y2] || map["bbox_y2"]
 
-    if is_number(x1) and is_number(y1) and is_number(x2) and is_number(y2) do
-      [x1 * 1.0, y1 * 1.0, x2 * 1.0, y2 * 1.0]
+    cond do
+      is_number(x1) and is_number(y1) and is_number(x2) and is_number(y2) ->
+        [x1 * 1.0, y1 * 1.0, x2 * 1.0, y2 * 1.0]
+
+      is_number(map[:x] || map["x"]) and is_number(map[:y] || map["y"]) and
+        is_number(map[:w] || map["w"]) and is_number(map[:h] || map["h"]) ->
+        x = (map[:x] || map["x"]) * 1.0
+        y = (map[:y] || map["y"]) * 1.0
+        w = (map[:w] || map["w"]) * 1.0
+        h = (map[:h] || map["h"]) * 1.0
+        [x, y, x + w, y + h]
+
+      true ->
+        nil
     end
   end
 
@@ -3299,7 +3556,16 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
     end)
   end
 
-  defp load_event_clips_with_smart_default(socket, source_id, from_us, to_us, profile_id, catalog_blocks, scope) do
+  defp load_event_clips_with_smart_default(
+         socket,
+         source_id,
+         from_us,
+         to_us,
+         profile_id,
+         catalog_blocks,
+         scope,
+         extra_overrides
+       ) do
     if socket.assigns[:timeline_clips_mode_user_set?] do
       mode = socket.assigns.timeline_clips_mode
       category = reconcile_category_for_mode(mode, socket.assigns.timeline_clips_category)
@@ -3313,8 +3579,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
           profile_id,
           catalog_blocks,
           scope,
-          mode: mode,
-          category: category
+          Keyword.merge(extra_overrides, mode: mode, category: category)
         )
 
       {mode, category, page}
@@ -3328,8 +3593,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
           profile_id,
           catalog_blocks,
           scope,
-          mode: "smart",
-          category: "all"
+          Keyword.merge(extra_overrides, mode: "smart", category: "all")
         )
 
       counts = smart_page.counts || %{}
@@ -3337,6 +3601,21 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       cond do
         Map.get(counts, :smart, 0) > 0 ->
           {"smart", "all", smart_page}
+
+        Map.get(counts, :camera_event, 0) > 0 ->
+          event_page =
+            load_event_clips_page(
+              socket,
+              source_id,
+              from_us,
+              to_us,
+              profile_id,
+              catalog_blocks,
+              scope,
+              Keyword.merge(extra_overrides, mode: "basic", category: "camera_event")
+            )
+
+          {"basic", "camera_event", event_page}
 
         Map.get(counts, :motion, 0) > 0 ->
           motion_page =
@@ -3348,8 +3627,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
               profile_id,
               catalog_blocks,
               scope,
-              mode: "basic",
-              category: "motion"
+              Keyword.merge(extra_overrides, mode: "basic", category: "motion")
             )
 
           {"basic", "motion", motion_page}
@@ -3364,8 +3642,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
               profile_id,
               catalog_blocks,
               scope,
-              mode: "all",
-              category: "all"
+              Keyword.merge(extra_overrides, mode: "all", category: "all")
             )
 
           {"all", "all", all_page}
@@ -3377,15 +3654,20 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
     mode = Keyword.get(overrides, :mode, socket.assigns.timeline_clips_mode)
     category = Keyword.get(overrides, :category, socket.assigns.timeline_clips_category)
     min_confidence = (socket.assigns[:timeline_min_confidence] || @default_min_confidence) / 100.0
+    device_uid = Keyword.get(overrides, :device_uid, current_device_uid(socket))
 
     params = %{
       from_us: from_us,
       to_us: to_us,
       stream_profile_id: profile_id,
+      device_uid: device_uid,
       catalog_blocks: catalog_blocks,
       mode: mode,
       category: category,
       min_confidence: min_confidence,
+      muted_labels: socket.assigns[:timeline_muted_labels] || [],
+      muted_sources: socket.assigns[:timeline_muted_sources] || [],
+      min_severity: socket.assigns[:timeline_min_severity] || 0,
       page: socket.assigns.timeline_clips_page,
       per_page: socket.assigns.timeline_clips_per_page
     }
@@ -3396,6 +3678,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
 
       _ ->
         empty_event_clips_page(params.per_page)
+    end
+  end
+
+  defp current_device_uid(socket) do
+    case socket.assigns[:source] do
+      %{device_uid: uid} when is_binary(uid) and uid != "" -> uid
+      _ -> nil
     end
   end
 
@@ -3449,7 +3738,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         timeline_clips_page: clips_page.page,
         timeline_clips_total_count: clips_page.total_count,
         timeline_clips_total_pages: clips_page.total_pages,
-        timeline_clips_counts: clips_page.counts
+        timeline_clips_counts: clips_page.counts,
+        timeline_label_counts: clips_page.label_counts,
+        timeline_source_counts: clips_page.source_counts
       )
     else
       socket
@@ -3472,6 +3763,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       per_page: per_page,
       total_pages: total_pages,
       counts: Map.merge(default_clip_counts(), counts),
+      label_counts: List.wrap(result[:label_counts]),
+      source_counts: Map.get(result, :source_counts, %{}),
       markers: markers
     }
   end
@@ -3488,6 +3781,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       per_page: per_page,
       total_pages: 1,
       counts: default_clip_counts(),
+      label_counts: [],
+      source_counts: %{},
       markers: []
     }
   end
@@ -3501,7 +3796,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       vehicle: 0,
       animal: 0,
       package: 0,
+      custom_detection: 0,
       motion: 0,
+      camera_event: 0,
       recording: 0
     }
   end
@@ -3773,8 +4070,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       compute_seek_offset_seconds(seek_us, playlist_origin_us, play_to_us)
 
     overlay_detections =
-      resolve_overlay_detections(
-        socket,
+      socket
+      |> resolve_overlay_detections(
         scope,
         source.id,
         play_from_us,
@@ -3782,6 +4079,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         visual_frame_id,
         socket.assigns.timeline_search_results
       )
+      |> maybe_append_clip_bbox_overlay(clip)
 
     category = normalize_modal_category(Map.get(clip, :category))
     timestamp_us = Map.get(clip, :start_us) || seek_us
@@ -3791,6 +4089,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       clip_id: to_string(clip.id),
       camera_name: source.display_name || "Camera",
       category: category,
+      source_kind: Map.get(clip, :source_kind, :visual_ai),
+      severity_id: Map.get(clip, :severity_id, 1),
+      occurrence_count: Map.get(clip, :occurrence_count, 1),
+      event_id: Map.get(clip, :event_id),
       label: Map.get(clip, :label) || modal_category_label(category),
       confidence: Map.get(clip, :confidence),
       timestamp_us: timestamp_us,
@@ -3966,7 +4268,18 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
 
   defp find_matching_semantic_hit(_, _, _), do: nil
 
-  defp normalize_modal_category(cat) when cat in [:person, :animal, :vehicle, :package, :motion, :recording], do: cat
+  @modal_categories [
+    :person,
+    :animal,
+    :vehicle,
+    :package,
+    :custom_detection,
+    :camera_event,
+    :motion,
+    :recording
+  ]
+
+  defp normalize_modal_category(cat) when cat in @modal_categories, do: cat
 
   defp normalize_modal_category(raw) when is_binary(raw) do
     case String.downcase(String.trim(raw)) do
@@ -3981,6 +4294,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       "truck" -> :vehicle
       "bicycle" -> :vehicle
       "package" -> :package
+      "custom_detection" -> :custom_detection
+      "camera_event" -> :camera_event
       "motion" -> :motion
       "recording" -> :recording
       _ -> :motion
@@ -3993,6 +4308,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   defp modal_category_label(:animal), do: "Animal"
   defp modal_category_label(:vehicle), do: "Vehicle"
   defp modal_category_label(:package), do: "Package"
+  defp modal_category_label(:custom_detection), do: "Custom Detection"
+  defp modal_category_label(:camera_event), do: "Camera Event"
   defp modal_category_label(:motion), do: "Motion"
   defp modal_category_label(:recording), do: "Recording"
 
@@ -4046,8 +4363,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       compute_seek_offset_seconds(seek_us, playlist_origin_us, play_to_us)
 
     overlay_detections =
-      resolve_overlay_detections(
-        socket,
+      socket
+      |> resolve_overlay_detections(
         scope,
         source.id,
         play_from_us,
@@ -4055,6 +4372,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         visual_frame_id,
         socket.assigns.timeline_search_results
       )
+      |> maybe_append_clip_bbox_overlay(clip)
 
     assign(socket,
       current_scope: scope,
@@ -4079,8 +4397,18 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   defp parse_clips_mode(mode) when mode in ["all", "smart", "basic"], do: mode
   defp parse_clips_mode(_), do: "all"
 
-  defp parse_clips_category(cat) when cat in ["all", "person", "vehicle", "animal", "package", "motion", "recording"],
-    do: cat
+  defp parse_clips_category(cat)
+       when cat in [
+              "all",
+              "person",
+              "vehicle",
+              "animal",
+              "package",
+              "custom_detection",
+              "camera_event",
+              "motion",
+              "recording"
+            ], do: cat
 
   defp parse_clips_category(_), do: "all"
 
@@ -4585,4 +4913,62 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   defp default_save_roi_grid(source, roi_payload, _scope) when is_map(source) do
     {:ok, Map.put(source, :metadata, %{"detection_roi_grid" => roi_payload})}
   end
+
+  defp hydrate_timeline_visibility_from_source(socket, source) do
+    if socket.assigns[:timeline_visibility_user_set?] do
+      socket
+    else
+      prefs = TimelineVisibility.from_source(source)
+
+      assign(socket,
+        timeline_muted_labels: prefs.muted_labels,
+        timeline_muted_sources: prefs.muted_sources,
+        timeline_min_severity: prefs.min_severity
+      )
+    end
+  end
+
+  defp default_save_timeline_visibility(%Source{} = source, visibility_payload, _scope) do
+    updated_metadata =
+      Map.put(source.metadata || %{}, TimelineVisibility.metadata_key(), visibility_payload)
+
+    Source.update_source(
+      source,
+      %{metadata: updated_metadata},
+      actor: SystemActor.system(:camera_timeline_visibility)
+    )
+  end
+
+  defp default_save_timeline_visibility(%{metadata: metadata} = source, visibility_payload, _scope)
+       when is_map(metadata) do
+    {:ok, %{source | metadata: Map.put(metadata, TimelineVisibility.metadata_key(), visibility_payload)}}
+  end
+
+  defp default_save_timeline_visibility(source, visibility_payload, _scope) when is_map(source) do
+    {:ok, Map.put(source, :metadata, %{TimelineVisibility.metadata_key() => visibility_payload})}
+  end
+
+  defp maybe_append_clip_bbox_overlay(detections, clip) when is_list(detections) and is_map(clip) do
+    case normalize_detection_bbox(Map.get(clip, :bbox)) do
+      [_, _, _, _] = bbox ->
+        synthetic = %{
+          visual_frame_id: Map.get(clip, :visual_frame_id) || to_string(Map.get(clip, :id)),
+          timeline_ts_us: Map.get(clip, :peak_ts_us) || Map.get(clip, :start_us),
+          start_us: Map.get(clip, :start_us),
+          end_us: Map.get(clip, :end_us),
+          bbox: bbox,
+          object_class: to_string(Map.get(clip, :label) || Map.get(clip, :category) || "detection"),
+          score: Map.get(clip, :confidence) || 1.0,
+          dominant_colors: [],
+          time_basis: "received"
+        }
+
+        deduplicate_overlay_detections([synthetic | detections])
+
+      _ ->
+        detections
+    end
+  end
+
+  defp maybe_append_clip_bbox_overlay(detections, _clip), do: detections
 end
