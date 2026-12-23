@@ -40,6 +40,7 @@ logDestinations: [stdout]
 rtsp: true
 rtspAddress: :8554
 rtspTransports: [tcp]
+writeQueueSize: 4096
 authMethod: internal
 authInternalUsers:
   - user: any
