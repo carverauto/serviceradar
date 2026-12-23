@@ -89,6 +89,7 @@ type CameraDescriptor struct {
 	Metadata           map[string]interface{} `json:"metadata,omitempty"`
 	AvailabilityStatus string                 `json:"availability_status,omitempty"`
 	PTZ                *CameraPTZ             `json:"ptz,omitempty"`
+	SensorKind         string                 `json:"sensor_kind,omitempty"`
 }
 
 type CameraStreamProfile struct {
@@ -983,7 +984,8 @@ func buildCameraDescriptors(details ResultDetails) []CameraDescriptor {
 			"camera_host": details.CameraHost,
 			"plugin_id":   "axis-camera",
 		},
-		PTZ: details.PTZ,
+		PTZ:        details.PTZ,
+		SensorKind: axisSensorKind(details.DeviceInfo),
 	}
 
 	if descriptor.DisplayName == "" {
