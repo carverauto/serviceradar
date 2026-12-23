@@ -64,6 +64,14 @@ defmodule ServiceRadarWebNGWeb.Endpoint do
     gzip: not code_reloading?,
     headers: @rum_static_headers
 
+  # app.js imports these by a name that already carries a content hash, not
+  # through a digested ~p URL, so they need their own long-lived cache header.
+  plug Plug.Static,
+    at: "/assets/js/chunks",
+    from: {:serviceradar_web_ng, "priv/static/assets/js/chunks"},
+    gzip: not code_reloading?,
+    cache_control_for_etags: "public, max-age=31536000, immutable"
+
   # Serve at "/" the static files from "priv/static" directory.
   #
   # When code reloading is disabled (e.g., in production),

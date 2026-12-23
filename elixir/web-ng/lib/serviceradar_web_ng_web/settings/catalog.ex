@@ -1427,6 +1427,46 @@ defmodule ServiceRadarWebNGWeb.Settings.Catalog do
       badge: nil,
       hidden_from_nav: false
     },
+    %{
+      id: :camera_metadata,
+      category: :system,
+      parent_group: :sys_recording,
+      subgroup: nil,
+      title: "Stream Metadata & POS",
+      description:
+        "Configure inbound POS and stream-metadata webhooks, map terminals to camera streams, and inspect event-to-video linking.",
+      icon: "hero-tag",
+      route: "/settings/cameras/metadata",
+      live_view: ServiceRadarWebNGWeb.Settings.CameraMetadataLive.Index,
+      permission: [
+        "settings.recording.view",
+        "settings.recording.manage",
+        "settings.recording.operate"
+      ],
+      order: 360,
+      has_own_stats: true,
+      feature_flag: nil,
+      capability: nil,
+      match_prefixes: nil,
+      keywords: [
+        "camera",
+        "cameras",
+        "metadata",
+        "stream metadata",
+        "pos",
+        "point of sale",
+        "shopify",
+        "webhook",
+        "webhooks",
+        "terminal",
+        "register",
+        "checkout",
+        "timed labels",
+        "vantage"
+      ],
+      badge: nil,
+      hidden_from_nav: false
+    },
 
     # === System · Dashboards =================================================
     %{

@@ -162,6 +162,9 @@ custom classes must fully style the input
 - Out of the box **only the app.js and app.css bundles are supported**
   - You cannot reference an external vendor'd script `src` or link `href` in the layouts
   - You must import the vendor deps into app.js and app.css to use them
+  - A hook that needs a large library is registered with `lazyHook` in `assets/js/hooks/index.js`, with every
+    event it passes to `handleEvent` named in `events`. `//elixir/web-ng/assets:app_js_budget_test` fails when the
+    script every page loads grows past its budget
   - **Never write inline <script>custom js</script> tags within templates**
 
 ### UI/UX & design guidelines
