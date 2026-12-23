@@ -1,0 +1,46 @@
+load("@rules_swift//swift:swift.bzl", "swift_library", "swift_test")
+
+COPTS = [
+    "-swift-version",
+    "6",
+    "-warnings-as-errors",
+]
+
+filegroup(
+    name = "sources",
+    srcs = glob(["Sources/**/*.swift"]),
+    visibility = ["//ios/dashboards/fuzz:__pkg__"],
+)
+
+# Lists, details and queries of devices, logs, events, traces, metrics, flows and alerts. Platform-free,
+# as the core is.
+swift_library(
+    name = "ServiceRadarExplore",
+    srcs = [":sources"],
+    copts = COPTS,
+    module_name = "ServiceRadarExplore",
+    visibility = ["//ios:__subpackages__"],
+    deps = [
+        "//ios/core:ServiceRadarCore",
+        "//ios/dashboards:ServiceRadarDashboards",
+    ],
+)
+
+swift_test(
+    name = "explore_test",
+    size = "small",
+    srcs = glob(["Tests/**/*.swift"]) + ["//ios/testing:SwiftTestingMain.swift"],
+    copts = COPTS,
+    data = [
+        "@mobile_contracts//:BUILD.bazel",
+        "@mobile_contracts//:files",
+    ],
+    discover_tests = False,
+    env = {"CONTRACTS_BUILD_FILE": "$(rootpath @mobile_contracts//:BUILD.bazel)"},
+    deps = [
+        ":ServiceRadarExplore",
+        "//ios/core:ServiceRadarCore",
+        "//ios/dashboards:ServiceRadarDashboards",
+        "@swift_property_based//:PropertyBased",
+    ],
+)

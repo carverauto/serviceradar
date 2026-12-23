@@ -17,6 +17,7 @@ swift_library(
     deps = [
         "//ios/core:ServiceRadarCore",
         "//ios/dashboards:ServiceRadarDashboards",
+        "//ios/explore:ServiceRadarExplore",
     ],
 )
 
@@ -30,6 +31,7 @@ swift_test(
         ":ServiceRadarAppModel",
         "//ios/core:ServiceRadarCore",
         "//ios/dashboards:ServiceRadarDashboards",
+        "//ios/explore:ServiceRadarExplore",
         "@swift_property_based//:PropertyBased",
     ],
 )

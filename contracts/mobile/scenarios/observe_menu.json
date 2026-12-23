@@ -1,0 +1,109 @@
+{
+  "about": "The menu of Observe has what the user may see. More permissions add to it, without a new sign-in.",
+  "after": "sign_in.json",
+  "steps": [
+    {
+      "do": "open_tab",
+      "tab": "observe"
+    },
+    {
+      "expect": {
+        "menu": [
+          "Logs",
+          "Flows: Flows need StarRocks on this installation.",
+          "SRQL query",
+          "Saved queries"
+        ],
+        "sent": []
+      }
+    },
+    {
+      "answers": {
+        "GET /api/mobile/v1/bootstrap": {
+          "json": {
+            "api_level": 1,
+            "features": [
+              {
+                "available": true,
+                "id": "dashboards",
+                "reason": null
+              },
+              {
+                "available": true,
+                "id": "devices",
+                "reason": null
+              },
+              {
+                "available": true,
+                "id": "observability",
+                "reason": null
+              },
+              {
+                "available": true,
+                "id": "flows",
+                "reason": null
+              },
+              {
+                "available": true,
+                "id": "cameras",
+                "reason": null
+              },
+              {
+                "available": false,
+                "id": "camera_live_view",
+                "reason": "permission_required"
+              }
+            ],
+            "home_dashboard": {
+              "id": "00000000-0000-4000-8000-000000000002",
+              "path": "/dashboard/site01-overview",
+              "title": "SITE01 overview",
+              "type": "authored"
+            },
+            "permissions": [
+              "analytics.view",
+              "devices.cameras.recordings.view",
+              "devices.view",
+              "observability.alerts.manage",
+              "observability.alerts.view",
+              "observability.events.view",
+              "observability.logs.view",
+              "observability.metrics.view",
+              "observability.netflow.view",
+              "observability.traces.view"
+            ],
+            "user": {
+              "display_name": "Example Operator",
+              "email": "operator@example.com",
+              "id": "00000000-0000-4000-8000-000000000001",
+              "role": "operator",
+              "timezone": "America/Chicago"
+            }
+          }
+        }
+      }
+    },
+    {
+      "do": "refresh"
+    },
+    {
+      "expect": {
+        "menu": [
+          "Alerts",
+          "Logs",
+          "Events",
+          "Traces",
+          "Metrics",
+          "Flows",
+          "SRQL query",
+          "Saved queries"
+        ],
+        "sent": [
+          {
+            "request": "GET /api/mobile/v1/bootstrap"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,14 +1,23 @@
 package com.serviceradar.mobile.appmodel.screens
 
 import com.serviceradar.mobile.appmodel.Feature
+import com.serviceradar.mobile.appmodel.SavedQueryList
 import com.serviceradar.mobile.appmodel.Tab
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.dashboards.DashboardEntry
 import com.serviceradar.mobile.dashboards.DashboardType
+import com.serviceradar.mobile.dashboards.SrqlRow
+import com.serviceradar.mobile.dashboards.attempt
 import com.serviceradar.mobile.dashboards.view.MapLink
+import com.serviceradar.mobile.explore.AlertAction
+import com.serviceradar.mobile.explore.ExploreList
+import com.serviceradar.mobile.explore.ExploreQuery
+import com.serviceradar.mobile.explore.ExploreRow
+import com.serviceradar.mobile.explore.SrqlText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -32,16 +41,28 @@ class Screens internal constructor(
         mapOf(
             Tab.HOME to listOf(first(home)),
             Tab.DASHBOARDS to listOf<Screen>(folder(null, "")),
+            Tab.DEVICES to listOf<Screen>(list(ExploreList.DEVICES, ExploreQuery(ExploreList.DEVICES).text)),
+            Tab.OBSERVE to listOf<Screen>(ObserveScreen()),
         ),
     )
     private val notSaved = MutableStateFlow<ApiException?>(null)
     private val changing = mutableSetOf<Pair<DashboardType, String>>()
+    private val acting = MutableStateFlow(emptySet<String>())
+    private val unseen = MutableStateFlow<AlertResult?>(null)
 
     /** The tabs that are built. The last screen of a path is the one to show. */
     val paths: StateFlow<Map<Tab, List<Screen>>> = current.asStateFlow()
 
     /** Why the last change of a favorite was not saved. */
     val favoriteNotSaved: StateFlow<ApiException?> = notSaved.asStateFlow()
+
+    val savedQueries: SavedQueryList = services.savedQueries
+
+    /** The IDs of the alerts that an action is changing. */
+    val changingAlerts: StateFlow<Set<String>> = acting.asStateFlow()
+
+    /** How an action ended whose alert is no longer on any screen. */
+    val alertResult: StateFlow<AlertResult?> = unseen.asStateFlow()
 
     /** Opens a dashboard. One that runs only in the browser has no screen. */
     fun open(tab: Tab, entry: DashboardEntry) {
@@ -58,10 +79,126 @@ class Screens internal constructor(
         push(tab, dashboard(type, id, title, folderId, Feature.DASHBOARD_VIEW))
     }
 
-    /** Opens what a row of a map leads to. The [title] is what to show until it is here. */
-    fun open(tab: Tab, link: MapLink, title: String) {
-        if (link is MapLink.OfDashboard) openDashboard(tab, link.type, link.id, title)
+    // Devices, observability and alerts
+
+    fun openDevice(tab: Tab, uid: String, title: String) {
+        if ((path(tab).last() as? DeviceScreen)?.uid !=
+            uid
+        ) {
+            push(tab, DeviceScreen(uid, title, services, scope.child()))
+        }
     }
+
+    fun openInterfaces(tab: Tab, uid: String) {
+        if (path(tab).last() !is InterfacesScreen) push(tab, InterfacesScreen(uid, services, scope.child()))
+    }
+
+    fun openInterface(tab: Tab, uid: String, row: SrqlRow) {
+        if (path(tab).last() !is InterfaceScreen) push(tab, InterfaceScreen(uid, row, services, scope.child()))
+    }
+
+    fun openAlert(tab: Tab, id: String, title: String) {
+        if ((path(tab).last() as? AlertScreen)?.id != id) push(tab, AlertScreen(id, title, services, scope.child()))
+    }
+
+    /** [summary] is the row of the trace, when the user came from one. */
+    fun openTrace(tab: Tab, id: String, summary: SrqlRow? = null) {
+        if ((path(tab).last() as? TraceScreen)?.id != id) push(tab, TraceScreen(id, summary, services, scope.child()))
+    }
+
+    /** Shows the rows of the query [text], or of the list as it is without a filter. */
+    fun openList(tab: Tab, list: ExploreList, text: String = ExploreQuery(list).text) {
+        val shown = path(tab).last() as? ListScreen
+        if (shown?.list != list || shown.state.value.text != text) push(tab, list(list, text))
+    }
+
+    /** Opens what [row] is about. */
+    fun openRow(tab: Tab, list: ExploreList, row: ExploreRow) {
+        val key = row.key
+        when (list) {
+            ExploreList.DEVICES -> if (key != null) openDevice(tab, key, row.row.title)
+
+            ExploreList.ALERTS -> if (key != null) openAlert(tab, key, row.row.title)
+
+            ExploreList.TRACES -> if (key != null) openTrace(tab, key, row.source)
+
+            ExploreList.LOGS, ExploreList.EVENTS, ExploreList.METRICS, ExploreList.FLOWS ->
+                if (path(tab).last() !is RecordScreen) push(tab, RecordScreen(list, row.source))
+        }
+    }
+
+    /** Goes back to the editor that the shown screen came from, when it still has the same [text]. */
+    fun openEditor(tab: Tab, text: String = EditorScreen.START) {
+        val path = path(tab)
+        when {
+            (path.last() as? EditorScreen)?.state?.value?.text == text -> Unit
+            (path.getOrNull(path.size - 2) as? EditorScreen)?.state?.value?.text == text -> back(tab)
+            else -> push(tab, EditorScreen(text, services))
+        }
+    }
+
+    fun openSavedQueries(tab: Tab) {
+        if (path(tab).last() !is SavedQueriesScreen) push(tab, SavedQueriesScreen(services.savedQueries))
+    }
+
+    /** Shows the rows of the query [text], or the editor when that is not a query yet. */
+    fun openQuery(tab: Tab, text: String) {
+        val list = ExploreList.of(text)
+        when {
+            list != null -> openList(tab, list, text)
+            SrqlText.entity(text) == null -> openEditor(tab, text)
+            (path(tab).last() as? ResultScreen)?.text != text -> push(tab, ResultScreen(text, services, scope.child()))
+        }
+    }
+
+    /** Opens what a row of a map leads to. The [title] is what to show until it is here. */
+    fun open(tab: Tab, link: MapLink, title: String) = when (link) {
+        is MapLink.OfDashboard -> openDashboard(tab, link.type, link.id, title)
+        is MapLink.Device -> openDevice(tab, link.uid, title)
+        is MapLink.Alert -> openAlert(tab, link.id, title)
+    }
+
+    /** Runs the text of the editor that [tab] shows. The answer takes the place of the list it was opened from. */
+    fun run(tab: Tab) {
+        val path = path(tab)
+        val editor = path.last() as? EditorScreen ?: return
+        if (!editor.canRun()) return
+        val text = editor.state.value.text
+        val list = ExploreList.of(text)
+        val before = path.getOrNull(path.size - 2) as? ListScreen
+        // A tab always starts with its own list.
+        val replaces = list != null && before != null && (path.size > 2 || before.list == list)
+        val answer = if (list != null) list(list, text) else ResultScreen(text, services, scope.child())
+        if (replaces) keep(tab, path.size - 2, answer) else push(tab, answer)
+    }
+
+    /**
+     * Sends [action] once. It goes on when the user leaves the screen. How it ended is on every screen of
+     * the alert, or in [alertResult] when there is none any more.
+     */
+    fun changeAlert(id: String, title: String, action: AlertAction) {
+        if (id in acting.value) return
+        acting.update { it + id }
+        alertScreens(id).forEach { it.show(null) }
+        scope.launch {
+            val answer = attempt { services.alerts.change(id, action) }
+            // The answer can arrive although the user has signed out.
+            ensureActive()
+            answer.onSuccess { change -> current.value.values.flatten().forEach { it.alertChanged(change.alert) } }
+            val result = AlertResult(title, action, answer, services.clock.instant())
+            val shown = alertScreens(id)
+            shown.forEach { it.show(result) }
+            if (shown.isEmpty()) unseen.value = result
+            acting.update { it - id }
+        }
+    }
+
+    fun dismissAlertResult() {
+        unseen.value = null
+    }
+
+    private fun alertScreens(id: String) =
+        current.value.values.flatten().filterIsInstance<AlertScreen>().filter { it.id == id }
 
     // Folders and favorites
 
@@ -140,15 +277,17 @@ class Screens internal constructor(
         onMissing: () -> Unit = {},
     ) = DashboardScreen(type, id, title, folderId, feature, api, scope.child(), services.clock, onMissing)
 
+    private fun list(list: ExploreList, text: String) = ListScreen(list, text, services, scope.child())
+
     private fun path(tab: Tab): List<Screen> = current.value.getValue(tab)
 
     private fun push(tab: Tab, screen: Screen) = current.update { it + (tab to it.getValue(tab) + screen) }
 
-    /** Leaves the first [count] screens of the path. */
-    private fun keep(tab: Tab, count: Int) {
+    /** Leaves the first [count] screens of the path, with [next] after them. */
+    private fun keep(tab: Tab, count: Int, vararg next: Screen) {
         val path = path(tab)
         path.drop(count).forEach { it.close() }
-        current.update { it + (tab to path.take(count)) }
+        current.update { it + (tab to path.take(count) + next) }
     }
 }
 

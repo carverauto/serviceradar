@@ -1,0 +1,34 @@
+{
+  "about": "A row of a map leads to an alert, which opens in the app.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:alerts": {
+          "file": "query_alerts.json"
+        }
+      }
+    },
+    {
+      "do": "open_tab",
+      "tab": "dashboards"
+    },
+    {
+      "do": "open_link",
+      "type": "alert",
+      "id": "00000000-0000-4000-8000-0000000000e1",
+      "title": "Terminal A"
+    },
+    {
+      "expect": {
+        "title": "CPU usage is high on host01.example.com",
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:alerts id:\"00000000-0000-4000-8000-0000000000e1\""
+          }
+        ]
+      }
+    }
+  ]
+}

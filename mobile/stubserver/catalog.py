@@ -26,12 +26,17 @@ class Catalog:
     def __init__(self, data: Path):
         self._data = data
         self._favorites: dict[tuple[str, str], bool] = {}
+        self.has_starrocks = False
 
     def discovery(self) -> dict:
         return self._read("discovery")
 
     def bootstrap(self) -> dict:
-        return self._read("bootstrap")
+        answer = self._read("bootstrap")
+        if self.has_starrocks:
+            [flows] = [feature for feature in answer["features"] if feature["id"] == "flows"]
+            flows.update(available=True, reason=None)
+        return answer
 
     def folder(self, folder: str | None, page: str) -> dict:
         name = folder or "root"

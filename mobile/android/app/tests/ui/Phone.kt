@@ -10,6 +10,9 @@ import android.view.accessibility.AccessibilityNodeInfo
 private const val PATIENCE_MS = 20_000L
 private const val PAUSE_MS = 150L
 
+/** Below the field for the name of a query. */
+const val NAME_HINT = "Enter a name of 1 to 80 characters."
+
 enum class Look(val nightMode: String = "no", val fontScale: String = "1.0", val isTablet: Boolean = false) {
     LIGHT,
     DARK(nightMode = "yes"),
@@ -113,6 +116,14 @@ class Phone(private val look: Look = Look.LIGHT) {
         tap(item)
     }
 
+    /** In the editor. */
+    fun saveQueryAs(name: String) {
+        tap("Save")
+        see(NAME_HINT)
+        write(name)
+        tap("Save")
+    }
+
     /** In the list of installations. */
     fun removeInstallation(name: String) {
         tap("Remove $name")
@@ -163,7 +174,7 @@ class Phone(private val look: Look = Look.LIGHT) {
     fun tap(label: String) = tap(see(label))
 
     /** Takes a [choice] from the menu of a button. [first] is only in the menu, and says that it is open. */
-    fun choose(button: String, choice: String, first: String) {
+    fun choose(button: String, choice: String, first: String = "Any") {
         tap(button)
         see(first)
         tap(choice)

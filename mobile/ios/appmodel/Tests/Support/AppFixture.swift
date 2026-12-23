@@ -1,6 +1,7 @@
 import Foundation
 import ServiceRadarAppModel
 import ServiceRadarCore
+import ServiceRadarDashboards
 import Synchronization
 import Testing
 
@@ -57,6 +58,13 @@ import Testing
         private let time = Mutex(Date(timeIntervalSince1970: 1_800_000_000))
         var now: Date { time.withLock { $0 } }
         func advance(by seconds: TimeInterval) { time.withLock { $0 += seconds } }
+        /// The same time for work that repeats, which looks at it all the time.
+        var screenTime: ScreenTime {
+            let start = (ContinuousClock.now, now)
+            return ScreenTime(
+                now: { start.0 + .seconds(self.now.timeIntervalSince(start.1)) },
+                sleep: { _ in try await Task.sleep(for: .microseconds(100)) })
+        }
     }
 
     let clock = Clock()
@@ -84,7 +92,7 @@ import Testing
     ) -> AppModel {
         AppModel(
             storage: storage, transport: network, browser: browser, digest: PlainDigest(), deviceName: "Test phone",
-            lock: user.lock(storage), now: { clock.now })
+            lock: user.lock(storage), now: { clock.now }, time: clock.screenTime)
     }
 
     /// Adds an installation and signs in to it.

@@ -36,18 +36,45 @@ import com.serviceradar.mobile.R
 import com.serviceradar.mobile.appmodel.AppState
 import com.serviceradar.mobile.appmodel.Availability
 import com.serviceradar.mobile.appmodel.Feature
+import com.serviceradar.mobile.appmodel.ObserveItem
 import com.serviceradar.mobile.appmodel.Tab
 import com.serviceradar.mobile.appmodel.displayName
 import com.serviceradar.mobile.appmodel.message
+import com.serviceradar.mobile.appmodel.screens.AlertScreen
 import com.serviceradar.mobile.appmodel.screens.DashboardScreen
+import com.serviceradar.mobile.appmodel.screens.DeviceScreen
+import com.serviceradar.mobile.appmodel.screens.EditorScreen
 import com.serviceradar.mobile.appmodel.screens.FavoritesScreen
 import com.serviceradar.mobile.appmodel.screens.FolderScreen
+import com.serviceradar.mobile.appmodel.screens.InterfaceScreen
+import com.serviceradar.mobile.appmodel.screens.InterfacesScreen
+import com.serviceradar.mobile.appmodel.screens.ListScreen
 import com.serviceradar.mobile.appmodel.screens.NoDashboardsScreen
+import com.serviceradar.mobile.appmodel.screens.ObserveScreen
+import com.serviceradar.mobile.appmodel.screens.RecordScreen
+import com.serviceradar.mobile.appmodel.screens.ResultScreen
+import com.serviceradar.mobile.appmodel.screens.SavedQueriesScreen
 import com.serviceradar.mobile.appmodel.screens.Screen
 import com.serviceradar.mobile.appmodel.screens.Screens
 import com.serviceradar.mobile.appmodel.screens.SearchScreen
+import com.serviceradar.mobile.appmodel.screens.TraceScreen
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.dashboards.WebPath
+import com.serviceradar.mobile.explore.DeviceView
+import com.serviceradar.mobile.explore.ExploreList
+import com.serviceradar.mobile.explore.PartState
+import com.serviceradar.mobile.observe.AlertContent
+import com.serviceradar.mobile.observe.DeviceContent
+import com.serviceradar.mobile.observe.EditorContent
+import com.serviceradar.mobile.observe.InterfaceContent
+import com.serviceradar.mobile.observe.InterfacesContent
+import com.serviceradar.mobile.observe.ListContent
+import com.serviceradar.mobile.observe.ObserveContent
+import com.serviceradar.mobile.observe.Place
+import com.serviceradar.mobile.observe.RecordContent
+import com.serviceradar.mobile.observe.ResultContent
+import com.serviceradar.mobile.observe.SavedQueriesContent
+import com.serviceradar.mobile.observe.TraceContent
 import com.serviceradar.mobile.panels.DashboardContent
 import com.serviceradar.mobile.panels.MapLinks
 import com.serviceradar.mobile.platform.openInBrowser
@@ -76,6 +103,7 @@ fun ShellScreen(state: AppState.Ready, isCovered: Boolean, onOpen: (Feature) -> 
 
     BackHandler(enabled = back != null) { back?.invoke() }
     FavoriteNotSaved(screens, state.installation.displayName)
+    AlertResult(screens, state.installation.displayName)
     Scaffold(
         topBar = {
             TopAppBar(
@@ -115,7 +143,7 @@ fun ShellScreen(state: AppState.Ready, isCovered: Boolean, onOpen: (Feature) -> 
     }
 }
 
-/** The names fit side by side only in their usual size. iOS does not enlarge them either. */
+/** Five names fit side by side only in their usual size. iOS does not enlarge them either. */
 @Composable
 private fun TabLabel(name: String) {
     val density = LocalDensity.current
@@ -127,7 +155,8 @@ private fun TabLabel(name: String) {
 /** A tab without screens says why. */
 @Composable
 private fun TabContent(tab: Tab, state: AppState.Ready, modifier: Modifier) {
-    state.areas[tab]?.message(stringResource(tab.title))?.let { TabText(it, modifier) }
+    val reason = state.areas[tab]?.message(stringResource(tab.title))
+    TabText(reason ?: stringResource(R.string.not_built_yet), modifier)
 }
 
 @Composable
@@ -162,6 +191,7 @@ private fun ScreenContent(screen: Screen, tab: Tab, state: AppState.Ready, isCov
 
     val screens = state.screens
     val describe = remember(address) { { e: ApiException -> e.message(address.displayName) } }
+    val place = Place(tab, screens, state.areas, address.displayName, describe, ::openPage)
     val actions =
         CatalogActions(
             openFolder = { id, title -> screens.openFolder(tab, id, title) },
@@ -192,12 +222,40 @@ private fun ScreenContent(screen: Screen, tab: Tab, state: AppState.Ready, isCov
             val reason = screen.availability?.message(stringResource(R.string.dashboards))
             TabText(reason ?: stringResource(R.string.no_dashboards), modifier)
         }
+
+        is ObserveScreen -> ObserveContent(place, modifier)
+
+        is ListScreen -> ListContent(screen, place, modifier)
+
+        is ResultScreen -> ResultContent(screen, place, modifier)
+
+        is DeviceScreen -> DeviceContent(screen, place, modifier)
+
+        is InterfacesScreen -> InterfacesContent(screen, place, modifier)
+
+        is InterfaceScreen -> InterfaceContent(screen, place, modifier)
+
+        is RecordScreen -> RecordContent(screen, place, modifier)
+
+        is TraceScreen -> TraceContent(screen, place, modifier)
+
+        is AlertScreen -> AlertContent(screen, place, modifier)
+
+        is EditorScreen -> EditorContent(screen, place, modifier)
+
+        is SavedQueriesScreen -> SavedQueriesContent(screen, place, modifier)
     }
 }
 
 @Composable
 private fun RowScope.ScreenActions(tab: Tab, screen: Screen?, state: AppState.Ready) {
     val screens = state.screens
+    // The first screen of Home, whichever that is.
+    if (tab == Tab.HOME && screen == screens.paths.value[tab]?.first() && state.areas.canOpen(ExploreList.ALERTS)) {
+        IconButton({ screens.openList(tab, ExploreList.ALERTS) }) {
+            Icon(painterResource(R.drawable.ic_alerts), stringResource(R.string.alerts))
+        }
+    }
     when (screen) {
         is FolderScreen -> IconButton({ screens.openSearch(tab) }) {
             Icon(painterResource(R.drawable.ic_search), stringResource(R.string.search))
@@ -225,6 +283,14 @@ private fun FavoriteNotSaved(screens: Screens, installation: String) {
     }
 }
 
+/** How an action on an alert ended that the user no longer looks at. */
+@Composable
+private fun AlertResult(screens: Screens, installation: String) {
+    val result by screens.alertResult.collectAsState()
+    val formats = rememberFormats()
+    result?.let { MessageDialog(it.title, it.message(installation, formats), screens::dismissAlertResult) }
+}
+
 @Composable
 private fun title(tab: Tab, screen: Screen?): String {
     val own =
@@ -232,19 +298,52 @@ private fun title(tab: Tab, screen: Screen?): String {
             is DashboardScreen -> screen.state.collectAsState().value.title
             is FolderScreen -> screen.title
             is SearchScreen -> stringResource(R.string.search)
-            is FavoritesScreen, is NoDashboardsScreen, null -> ""
+            is ListScreen -> screen.list.title
+            is ResultScreen -> stringResource(R.string.query_result)
+            is DeviceScreen -> deviceTitle(screen)
+            is InterfacesScreen -> stringResource(R.string.interfaces)
+            is InterfaceScreen -> screen.title
+            is RecordScreen -> recordTitle(screen.list)
+            is TraceScreen -> stringResource(R.string.trace)
+            is AlertScreen -> stringResource(R.string.alert)
+            is EditorScreen -> ObserveItem.Query.title
+            is SavedQueriesScreen -> ObserveItem.SavedQueries.title
+            is ObserveScreen, is FavoritesScreen, is NoDashboardsScreen, null -> ""
         }
     return own.ifEmpty { stringResource(tab.title) }
+}
+
+@Composable
+private fun deviceTitle(screen: DeviceScreen): String {
+    val identity by screen.identity.state.collectAsState()
+    val row = (identity as? PartState.Shown)?.value
+    val name = row?.let { DeviceView.of(it, rememberFormats()).title } ?: screen.title
+    return name.ifEmpty { stringResource(R.string.device) }
+}
+
+@Composable
+private fun recordTitle(list: ExploreList): String = when (list) {
+    ExploreList.LOGS -> stringResource(R.string.log)
+    ExploreList.EVENTS -> stringResource(R.string.event)
+    ExploreList.METRICS -> stringResource(R.string.metric)
+    ExploreList.FLOWS -> stringResource(R.string.flow)
+    ExploreList.DEVICES, ExploreList.ALERTS, ExploreList.TRACES -> list.title
 }
 
 private val Tab.title: Int
     get() = when (this) {
         Tab.HOME -> R.string.home
         Tab.DASHBOARDS -> R.string.dashboards
+        Tab.DEVICES -> R.string.devices
+        Tab.OBSERVE -> R.string.observe
+        Tab.CAMERAS -> R.string.cameras
     }
 
 private val Tab.icon: Int
     get() = when (this) {
         Tab.HOME -> R.drawable.ic_home
         Tab.DASHBOARDS -> R.drawable.ic_dashboards
+        Tab.DEVICES -> R.drawable.ic_devices
+        Tab.OBSERVE -> R.drawable.ic_observe
+        Tab.CAMERAS -> R.drawable.ic_cameras
     }

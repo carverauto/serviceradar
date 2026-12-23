@@ -3,10 +3,16 @@ import ServiceRadarCore
 /// An area of the installation that a permission or a missing part can close.
 public enum Area: String, Sendable {
     case dashboards
+    case devices
+    case flows
+    case cameras
 
     fileprivate var name: String {
         switch self {
         case .dashboards: "Dashboards"
+        case .devices: "Devices"
+        case .flows: "Flows"
+        case .cameras: "Cameras"
         }
     }
 }
@@ -34,6 +40,9 @@ extension Bootstrap {
 public enum AppTab: CaseIterable, Identifiable, Sendable {
     case home
     case dashboards
+    case devices
+    case observe
+    case cameras
 
     public var id: Self { self }
 
@@ -41,14 +50,20 @@ public enum AppTab: CaseIterable, Identifiable, Sendable {
         switch self {
         case .home: "Home"
         case .dashboards: "Dashboards"
+        case .devices: "Devices"
+        case .observe: "Observe"
+        case .cameras: "Cameras"
         }
     }
 
-    /// What the tab starts with.
-    public var feature: Feature {
+    /// What the tab starts with. Nil while the app has nothing to show there.
+    public var feature: Feature? {
         switch self {
         case .home: .homeDashboard
         case .dashboards: .dashboardCatalog
+        case .devices: .deviceList
+        case .observe: .queryEditor
+        case .cameras: nil
         }
     }
 
@@ -58,6 +73,10 @@ public enum AppTab: CaseIterable, Identifiable, Sendable {
             switch tab {
             case .home: true
             case .dashboards: bootstrap.access(to: .dashboards) != .hidden
+            case .devices: bootstrap.access(to: .devices) != .hidden
+            // The menu says itself why it cannot open a part.
+            case .observe: !ObserveItem.lists(for: ExploreAccess(bootstrap)).isEmpty
+            case .cameras: bootstrap.access(to: .cameras) != .hidden
             }
         }
     }

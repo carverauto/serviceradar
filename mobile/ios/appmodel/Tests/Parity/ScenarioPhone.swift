@@ -16,6 +16,8 @@ import ServiceRadarDashboards
     private var app: AppModel
     private var folder: PagedList<FolderPage>?
     private var dashboard: OpenDashboard?
+    /// Of the installation that is open.
+    private var explore: (screens: Screens, scenario: ScenarioScreens)?
 
     init() {
         app = Self.launch(storage, server, browser, user)
@@ -59,7 +61,8 @@ import ServiceRadarDashboards
             let list = PagedList<FolderPage>()
             folder = list
             await list.open { page async throws(APIError) in try await api.folder(id, page: page ?? 0) }
-        case "load_more": await (try shown(folder)).loadMore()
+        case "load_more":
+            if let folder { await folder.loadMore() } else { try await screens().loadMore() }
         case "open_dashboard":
             let api = try dashboards()
             let found = try await api.dashboard(
@@ -69,7 +72,7 @@ import ServiceRadarDashboards
             await opened.reload()
         case "set_variable":
             try shown(dashboard).setVariable(try text(parameters["name"]), to: try text(parameters["value"]))
-        default: throw ScenarioError("unknown action \(action)")
+        default: try await screens().perform(action, parameters)
         }
         try await settle()
     }
@@ -87,10 +90,10 @@ import ServiceRadarDashboards
         case "sent": .array(server.takeSent())
         case "pages":
             .array(try shown(folder).pages.map { page in .array(page.dashboards.map { .string($0.title) }) })
-        case "more": .bool(try shown(folder).hasMore)
+        case "more" where folder != nil: .bool(try shown(folder).hasMore)
         case "variables": .object(try shown(dashboard).inputs.variables.mapValues(JSONValue.string))
         case "panels": .object(try shown(dashboard).states.mapValues(describe))
-        default: throw ScenarioError("unknown expectation \(key)")
+        default: try shown(screens().value(of: key))
         }
     }
 
@@ -108,8 +111,19 @@ import ServiceRadarDashboards
         return value
     }
 
+    private func screens() throws -> ScenarioScreens {
+        guard case .ready(let installation, _) = app.state, let screens = app.screens else {
+            throw ScenarioError("not signed in")
+        }
+        if let explore, explore.screens === screens { return explore.scenario }
+        explore?.scenario.leave()
+        let scenario = ScenarioScreens(screens, installation: installation.name)
+        explore = (screens, scenario)
+        return scenario
+    }
+
     private func shown<Model>(_ model: Model?) throws -> Model {
-        guard let model else { throw ScenarioError("nothing of this kind is open") }
+        guard let model else { throw ScenarioError("unknown word, or nothing of this kind is open") }
         return model
     }
 
@@ -137,6 +151,7 @@ import ServiceRadarDashboards
         // The app waits for the user.
         if app.lock.isLocked { return true }
         guard folder?.phase != .loadingFirst, folder?.phase != .loadingMore else { return false }
+        guard app.screens == nil || explore?.scenario.isAtRest != false else { return false }
         guard dashboard?.states.values.contains(where: \.isLoading) != true else { return false }
         return switch app.state {
         case .connect, .signIn, .ready, .failed: true

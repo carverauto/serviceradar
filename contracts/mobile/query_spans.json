@@ -1,0 +1,163 @@
+{
+  "error": null,
+  "pagination": {
+    "limit": 200,
+    "next_cursor": null,
+    "prev_cursor": null
+  },
+  "results": [
+    {
+      "attributes": "{\"http.method\":\"POST\"}",
+      "created_at": "2026-06-12T11:59:02.000000Z",
+      "deployment_environment": "test",
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "end_time_unix_nano": 1781265541250500000,
+      "events": "[]",
+      "ingest_agent_id": "",
+      "ingest_identity": "",
+      "ingest_partition": "",
+      "kind": 2,
+      "links": "[]",
+      "name": "POST /checkout",
+      "parent_span_id": null,
+      "resource_attributes": "{\"host.name\":\"host01.example.com\"}",
+      "scope_attributes": null,
+      "scope_name": "http.server",
+      "scope_version": null,
+      "service_instance": "checkout-api-1",
+      "service_name": "checkout-api",
+      "service_namespace": "shop",
+      "service_version": "1.4.0",
+      "span_id": "0123456789abcdef",
+      "start_time_unix_nano": 1781265540000000000,
+      "status_code": 2,
+      "status_message": "payment failed",
+      "timestamp": "2026-06-12T11:59:00.000000Z",
+      "trace_id": "0123456789abcdef0123456789abcdef",
+      "trace_state": null
+    },
+    {
+      "attributes": null,
+      "created_at": "2026-06-12T11:59:02.000000Z",
+      "deployment_environment": "",
+      "dropped_attributes_count": 0,
+      "dropped_events_count": 0,
+      "dropped_links_count": 0,
+      "end_time_unix_nano": null,
+      "events": null,
+      "ingest_agent_id": "",
+      "ingest_identity": "",
+      "ingest_partition": "",
+      "kind": null,
+      "links": null,
+      "name": null,
+      "parent_span_id": "0123456789abcdef",
+      "resource_attributes": null,
+      "scope_attributes": null,
+      "scope_name": null,
+      "scope_version": null,
+      "service_instance": null,
+      "service_name": null,
+      "service_namespace": "",
+      "service_version": null,
+      "span_id": "1123456789abcdef",
+      "start_time_unix_nano": null,
+      "status_code": null,
+      "status_message": null,
+      "timestamp": "2026-06-12T11:59:00.200000Z",
+      "trace_id": "0123456789abcdef0123456789abcdef",
+      "trace_state": null
+    }
+  ],
+  "schema": {
+    "columns": [
+      "timestamp",
+      "trace_id",
+      "span_id",
+      "parent_span_id",
+      "trace_state",
+      "name",
+      "kind",
+      "start_time_unix_nano",
+      "end_time_unix_nano",
+      "service_name",
+      "service_version",
+      "service_instance",
+      "service_namespace",
+      "deployment_environment",
+      "scope_name",
+      "scope_version",
+      "scope_attributes",
+      "status_code",
+      "status_message",
+      "attributes",
+      "resource_attributes",
+      "events",
+      "links",
+      "dropped_attributes_count",
+      "dropped_events_count",
+      "dropped_links_count",
+      "created_at",
+      "ingest_identity",
+      "ingest_agent_id",
+      "ingest_partition"
+    ]
+  },
+  "viz": {
+    "columns": [
+      {
+        "name": "timestamp",
+        "semantic": "time",
+        "type": "timestamptz"
+      },
+      {
+        "name": "trace_id",
+        "semantic": "id",
+        "type": "text"
+      },
+      {
+        "name": "span_id",
+        "semantic": "id",
+        "type": "text"
+      },
+      {
+        "name": "parent_span_id",
+        "semantic": "id",
+        "type": "text"
+      },
+      {
+        "name": "name",
+        "semantic": "label",
+        "type": "text"
+      },
+      {
+        "name": "start_time_unix_nano",
+        "type": "int"
+      },
+      {
+        "name": "end_time_unix_nano",
+        "type": "int"
+      },
+      {
+        "name": "service_name",
+        "type": "text"
+      },
+      {
+        "name": "status_code",
+        "type": "int"
+      },
+      {
+        "name": "created_at",
+        "semantic": "time",
+        "type": "timestamptz"
+      }
+    ],
+    "suggestions": [
+      {
+        "kind": "table"
+      }
+    ]
+  }
+}

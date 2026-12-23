@@ -11,7 +11,12 @@ public protocol InstallationStorage: Sendable {
     func tokens(for id: UUID) -> any TokenStore
     /// Deletes what the app cached for one installation. Succeeds when there is nothing.
     func deleteData(for id: UUID) throws
-    /// Deletes the list, and the tokens and cached data of every installation.
+    /// Nil when there are none. They outlive a session that ends by itself.
+    func loadSavedQueries(for id: UUID) throws -> Data?
+    func saveSavedQueries(_ document: Data, for id: UUID) throws
+    /// Succeeds when there is nothing.
+    func deleteSavedQueries(for id: UUID) throws
+    /// Deletes the list, and the tokens, saved queries and cached data of every installation.
     func deleteAll() throws
 }
 

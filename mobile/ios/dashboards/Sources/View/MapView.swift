@@ -111,6 +111,9 @@ public enum MapLink: Equatable, Sendable {
 
 private func isID(_ text: String) -> Bool { text.wholeMatch(of: /[A-Za-z0-9_-][A-Za-z0-9._:@+,=-]*/) != nil }
 
+/// The page of one thing in the web interface, such as "/devices/d1". Nil when `id` is not an ID.
+public func webPagePath(_ directory: String, _ id: String) -> String? { isID(id) ? "\(directory)/\(id)" : nil }
+
 extension MapData {
     func body(_ state: OpenDashboard.PanelState, _ formats: Formats) -> PanelView.Body {
         guard drawable.isEmpty else {

@@ -9,9 +9,18 @@ enum StubServer {
         var times: Int?
     }
 
-    /// What the app has asked.
+    /// What the app has asked. Only a request to /api/ has a body here.
     struct Request: Decodable {
+        /// The names that the tests look for.
+        struct Body: Decodable {
+            let query: String?
+            let cursor: String?
+            let duration: String?
+        }
+
+        let method: String
         let path: String
+        let body: Body?
     }
 
     private struct Requests: Decodable {
@@ -32,8 +41,21 @@ enum StubServer {
     static let dashboards = "/api/mobile/v1/dashboards"
     static let home = dashboards + "/authored/00000000-0000-4000-8000-000000000002"
 
-    /// Ends every session, and forgets the faults, the favorites and the requests.
+    /// The path of a fault for all queries of one entity, or only for the page at this cursor.
+    static func queries(of entity: String, cursor: String? = nil) -> String {
+        "/api/query in:\(entity)" + (cursor.map { " cursor:\($0)" } ?? "")
+    }
+
+    /// The path of an action on an alert.
+    static func action(_ name: String, onAlert number: Int) -> String {
+        "/api/mobile/v1/alerts/00000000-0000-4000-8000-3" + String(format: "%011d", number) + "/" + name
+    }
+
+    /// Ends every session, and forgets the faults, the favorites, the requests and what was done to alerts.
     static func reset() throws { try send("POST", "reset", Data("{}".utf8)) }
+
+    /// Gives the installation StarRocks, and with it flows, until a reset.
+    static func addStarRocks() throws { try send("POST", "starrocks", Data("{}".utf8)) }
 
     /// From the oldest to the newest since the last reset.
     static func requests() throws -> [Request] {

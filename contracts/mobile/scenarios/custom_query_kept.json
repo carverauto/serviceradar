@@ -1,0 +1,60 @@
+{
+  "about": "A query that the chips cannot say is sent and shown exactly as the user wrote it, also when the server refuses it.",
+  "after": "sign_in.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:logs": {
+          "file": "query_logs.json"
+        }
+      }
+    },
+    {
+      "do": "open_tab",
+      "tab": "observe"
+    },
+    {
+      "do": "open_list",
+      "list": "logs"
+    },
+    {
+      "do": "edit_query",
+      "text": "in:logs  service_name:\"checkout api\"   time:last_2h"
+    },
+    {
+      "expect": {
+        "query": "in:logs  service_name:\"checkout api\"   time:last_2h",
+        "custom": true,
+        "message": null
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:logs": {
+          "status": 400,
+          "json": {
+            "error": "unknown field colour"
+          }
+        }
+      }
+    },
+    {
+      "do": "edit_query",
+      "text": "in:logs  service_name:\"checkout api\"   time:last_2h colour:red"
+    },
+    {
+      "expect": {
+        "query": "in:logs  service_name:\"checkout api\"   time:last_2h colour:red",
+        "custom": true,
+        "rows": [],
+        "message": "unknown field colour",
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:logs  service_name:\"checkout api\"   time:last_2h colour:red"
+          }
+        ]
+      }
+    }
+  ]
+}

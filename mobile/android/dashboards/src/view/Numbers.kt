@@ -24,6 +24,19 @@ fun numberText(value: Double): String {
     return rounded.divide(BigDecimal(scale), DIGITS).stripTrailingZeros().toPlainString() + suffix
 }
 
+private val SIZES = listOf("bytes", "kB", "MB", "GB", "TB")
+
+/** A number of bytes, such as "12.5 kB". */
+fun sizeText(bytes: Double): String {
+    var value = bytes
+    var unit = 0
+    while (abs(value) >= 1000 && unit < SIZES.lastIndex) {
+        value /= 1000
+        unit++
+    }
+    return "${numberText(value)} ${SIZES[unit]}"
+}
+
 /** [text] with its [unit], as in "12 Mbps" and "75%". Some servers send the unit in the text too. */
 fun withUnit(text: String, unit: String?): String {
     if (unit.isNullOrEmpty()) return text

@@ -1,0 +1,89 @@
+{
+  "about": "A user looks for an IP address and opens the device.",
+  "after": "sign_in.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query": {
+          "json": {
+            "results": [],
+            "pagination": {
+              "next_cursor": null
+            }
+          }
+        },
+        "POST /api/query in:devices": {
+          "file": "query_devices.json"
+        }
+      }
+    },
+    {
+      "do": "open_tab",
+      "tab": "devices"
+    },
+    {
+      "expect": {
+        "query": "in:devices sort:hostname:asc",
+        "custom": false,
+        "rows": [
+          "host01.example.com",
+          "192.0.2.11"
+        ],
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:devices sort:hostname:asc"
+          }
+        ]
+      }
+    },
+    {
+      "do": "search",
+      "text": "192.0.2.10"
+    },
+    {
+      "expect": {
+        "query": "in:devices ip:\"192.0.2.10\" sort:hostname:asc",
+        "custom": false,
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:devices ip:\"192.0.2.10\" sort:hostname:asc"
+          }
+        ]
+      }
+    },
+    {
+      "do": "open_row",
+      "index": 0
+    },
+    {
+      "expect": {
+        "title": "host01.example.com",
+        "sections": {
+          "Availability": "empty",
+          "Interfaces": "empty",
+          "Cameras": "empty"
+        },
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:devices uid:\"sr:00000000-0000-4000-8000-0000000000d1\" include_deleted:true include_inactive:true include_retired:true"
+          },
+          {
+            "request": "POST /api/query",
+            "text": "in:device_availability_history device_uid:\"sr:00000000-0000-4000-8000-0000000000d1\" time:last_7d sort:changed_at:desc"
+          },
+          {
+            "request": "POST /api/query",
+            "text": "in:interfaces device_id:\"sr:00000000-0000-4000-8000-0000000000d1\" latest:true sort:if_name:asc"
+          },
+          {
+            "request": "POST /api/query",
+            "text": "in:camera_sources device_uid:\"sr:00000000-0000-4000-8000-0000000000d1\" sort:display_name:asc"
+          }
+        ]
+      }
+    }
+  ]
+}

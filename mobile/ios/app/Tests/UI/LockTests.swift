@@ -12,6 +12,16 @@ final class LockTests: XCTestCase {
         phone.see(text: "Current")
         phone.tap("Done")
 
+        // With a question over a screen.
+        phone.tap("Alerts")
+        phone.see(text: "CPU usage is high on host01.example.com").tap()
+        phone.tap("Resolve")
+        phone.see(text: "Resolve this alert?")
+        try lockAndUnlock(phone) { phone.app.activate() }
+        phone.see(text: "Resolve this alert?")
+        phone.answer("Cancel")
+        phone.see(phone.app.buttons["Acknowledge"])
+
         // An app that starts anew.
         try lockAndUnlock(phone) { phone.app.launch() }
         phone.see(text: "SITE01 overview")

@@ -1,47 +1,73 @@
 package com.serviceradar.mobile.appmodel
 
 import com.serviceradar.mobile.core.Bootstrap
-import com.serviceradar.mobile.dashboards.DashboardType
 import com.serviceradar.mobile.dashboards.view.MapLink
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class AreasTest {
-    private fun bootstrap(features: Map<String, String?>, user: String = "{}"): Bootstrap {
+    private fun bootstrap(
+        features: Map<String, String?>,
+        user: String = "{}",
+        permissions: List<String> = emptyList(),
+    ): Bootstrap {
         val entries = features.map { (id, reason) ->
             """{"id":"$id","available":${reason == null},"reason":${reason?.let { "\"$it\"" }}}"""
         }
+        val granted = permissions.map { "\"$it\"" }
         val document =
-            """{"api_level":1,"user":$user,"permissions":[],"features":$entries,"home_dashboard":null}"""
+            """{"api_level":1,"user":$user,"permissions":$granted,"features":$entries,"home_dashboard":null}"""
         return Bootstrap.decode(document.toByteArray())
     }
 
-    private fun areas(reason: String?) = Areas(bootstrap(mapOf("dashboards" to reason)))
+    /** Everything is available except [reasons]. */
+    private fun areas(vararg reasons: Pair<String, String>): Areas {
+        val all = listOf("dashboards", "devices", "flows", "cameras").associateWith { null }
+        return Areas(bootstrap(all + reasons, permissions = permissions))
+    }
+
+    private var permissions = emptyList<String>()
 
     @Test
     fun aTabWithoutPermissionIsAbsent() {
-        assertEquals(Tab.entries, areas(null).tabs)
-        assertEquals(listOf(Tab.HOME), areas("permission_required").tabs)
+        assertEquals(Tab.entries, areas().tabs)
+        val tabs = areas("devices" to "permission_required", "cameras" to "permission_required").tabs
+        assertEquals(listOf(Tab.HOME, Tab.DASHBOARDS, Tab.OBSERVE), tabs)
     }
 
     @Test
     fun aTabThatTheInstallationLacksSaysWhy() {
-        assertEquals(Tab.entries, areas("starrocks_required").tabs)
-        assertEquals(Availability.STARROCKS_REQUIRED, areas("starrocks_required")[Tab.DASHBOARDS])
-        assertEquals(Availability.UNAVAILABLE, areas("reason_of_next_year")[Tab.DASHBOARDS])
-        assertEquals(Availability.AVAILABLE, areas(null)[Tab.DASHBOARDS])
+        val areas = areas("dashboards" to "starrocks_required", "cameras" to "reason_of_next_year")
+        assertEquals(Tab.entries, areas.tabs)
+        assertEquals(Availability.STARROCKS_REQUIRED, areas[Tab.DASHBOARDS])
+        assertEquals(Availability.UNAVAILABLE, areas[Tab.CAMERAS])
+        assertEquals(Availability.AVAILABLE, areas[Tab.DEVICES])
     }
 
     @Test
-    fun aMapLinksOnlyToWhatTheAppCanShow() {
-        val links =
-            listOf(MapLink.OfDashboard(DashboardType.AUTHORED, "d-1"), MapLink.Device("sr:1"), MapLink.Alert("a-1"))
-        assertEquals(listOf(true, false, false), links.map(areas(null)::canOpen))
+    fun observeIsThereWhenThereIsSomethingToRead() {
+        val noFlows = "flows" to "permission_required"
+        permissions = listOf("observability.logs.view", "observability.alerts.manage")
+        assertEquals(listOf("Logs", "SRQL query", "Saved queries"), areas(noFlows).observe.map { it.title })
+        // Queries alone would lead to nothing the user may see.
+        permissions = emptyList()
+        assertEquals(null, areas(noFlows)[Tab.OBSERVE])
+        assertEquals(Availability.AVAILABLE, areas("flows" to "starrocks_required")[Tab.OBSERVE])
+    }
+
+    @Test
+    fun aMapLinksOnlyToWhatTheUserMayRead() {
+        val device = MapLink.Device("sr:1")
+        val alert = MapLink.Alert("a-1")
+        assertEquals(listOf(true, false), listOf(device, alert).map(areas()::canOpen))
+        permissions = listOf("observability.alerts.view")
+        val areas = areas("devices" to "permission_required")
+        assertEquals(listOf(false, true), listOf(device, alert).map(areas::canOpen))
     }
 
     @Test
     fun aFeatureTheServerDoesNotMentionIsNotOffered() {
-        assertEquals(Availability.UNAVAILABLE, Areas(bootstrap(emptyMap()))[Tab.DASHBOARDS])
+        assertEquals(Availability.UNAVAILABLE, Areas(bootstrap(emptyMap()))[Tab.DEVICES])
     }
 
     @Test

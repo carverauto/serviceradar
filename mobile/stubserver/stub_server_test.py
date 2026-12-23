@@ -18,6 +18,8 @@ HOME = "00000000-0000-4000-8000-000000000002"
 SITE01 = "00000000-0000-4000-8000-000000000010"
 BOOTSTRAP = "/api/mobile/v1/bootstrap"
 DASHBOARDS = "/api/mobile/v1/dashboards"
+ALERT = "/api/mobile/v1/alerts/00000000-0000-4000-8000-300000000001"
+OPEN_ALERTS = "in:alerts status:(pending,escalated)"
 
 
 def challenge(verifier: str) -> str:
@@ -135,7 +137,9 @@ class StubServerTest(unittest.TestCase):
         for method, path in (
             ("GET", BOOTSTRAP),
             ("GET", DASHBOARDS),
-            ("GET", "/api/added/later"),
+            ("POST", "/api/query"),
+            ("GET", "/api/srql/catalog"),
+            ("POST", f"{ALERT}/resolve"),
         ):
             with self.subTest(path=path):
                 self.call(method, path, status=401)
@@ -203,17 +207,84 @@ class StubServerTest(unittest.TestCase):
         self.call("POST", "/_stub/reset")
         self.assertEqual(before, favourites())
 
+    def query(self, text, token, **options):
+        return self.call("POST", "/api/query", {"query": text, "limit": 100} | options, token)
+
+    def test_query_pages(self):
+        token = self.sign_in()["access_token"]
+        first = self.query("in:devices sort:hostname:asc", token)
+        second = self.query("in:devices sort:hostname:asc", token, cursor=first["pagination"]["next_cursor"])
+        self.assertEqual("host20.example.com", first["results"][-1]["hostname"])
+        self.assertEqual("host21.example.com", second["results"][0]["hostname"])
+
+    def test_flows_come_with_starrocks_until_a_reset(self):
+        def flows(status):
+            token = self.sign_in()["access_token"]
+            answer = self.call("POST", "/api/query", {"query": "in:flows time:last_1h"}, token, status)
+            [feature] = [f for f in self.call("GET", BOOTSTRAP, token=token)["features"] if f["id"] == "flows"]
+            return feature["available"], bool(answer.get("results"))
+
+        self.assertEqual((False, False), flows(status=400))
+        self.call("POST", "/_stub/starrocks")
+        self.assertEqual((True, True), flows(status=200))
+        self.call("POST", "/_stub/reset")
+        self.assertEqual((False, False), flows(status=400))
+
+    def test_a_changed_alert_stays_so_until_a_reset(self):
+        def first_open():
+            return self.query(OPEN_ALERTS, self.sign_in()["access_token"])["results"][0]["id"]
+
+        self.assertEqual(ALERT.split("/")[-1], first_open())
+        answer = self.call("POST", f"{ALERT}/acknowledge", {}, self.sign_in()["access_token"])
+        self.assertEqual((True, "acknowledged"), (answer["applied"], answer["alert"]["status"]))
+        self.assertNotEqual(ALERT.split("/")[-1], first_open())
+        self.call("POST", "/_stub/reset")
+        self.assertEqual(ALERT.split("/")[-1], first_open())
+
+    def test_the_editor_gets_words_that_the_queries_know(self):
+        self.call("POST", "/_stub/starrocks")
+        token = self.sign_in()["access_token"]
+        catalog = self.call("GET", "/api/srql/catalog", token=token)
+        for entity, words in catalog["entities"].items():
+            if entity == "timeseries_metrics":
+                continue
+            for field in words["fields"]["filter"]:
+                with self.subTest(entity=entity, field=field):
+                    self.query(f"in:{entity} {field}:x", token)
+
+    def test_a_fault_can_be_for_the_queries_of_one_entity(self):
+        token = self.sign_in()["access_token"]
+        self.add_fault("/api/query in:logs", status=503, times=1)
+        self.query("in:devices", token)
+        self.call("POST", "/api/query", {"query": "time:last_1h in:logs"}, token, status=503)
+        self.query("in:logs", token)
+
+    def test_a_fault_can_be_for_one_page(self):
+        token = self.sign_in()["access_token"]
+        self.add_fault("/api/query in:logs cursor:20", status=503, times=1)
+        self.query("in:logs", token)
+        self.query("in:devices", token, cursor="20")
+        self.call("POST", "/api/query", {"query": "in:logs", "cursor": "20"}, token, status=503)
+        self.query("in:logs", token, cursor="20")
+
+    def test_a_dropped_action_was_done(self):
+        token = self.sign_in()["access_token"]
+        self.add_fault(f"{ALERT}/resolve", drop=True, times=1)
+        with self.assertRaises(http.client.RemoteDisconnected):
+            self.call("POST", f"{ALERT}/resolve", {}, token)
+        self.assertFalse(self.call("POST", f"{ALERT}/resolve", {}, token)["applied"])
+
     def test_a_test_can_see_what_was_asked(self):
         token = self.sign_in()["access_token"]
-        self.add_fault(f"{DASHBOARDS}/favorite", status=503)
-        self.call("POST", f"{DASHBOARDS}/favorite", {"id": HOME}, token, status=503)
+        self.add_fault("/api/query", status=503)
+        self.call("POST", "/api/query", {"query": "in:logs"}, token, status=503)
         self.call("GET", f"{DASHBOARDS}?page=0", token=token)
         requests = self.call("GET", "/_stub/requests")["requests"]
         self.assertEqual(
             [
                 {"method": "GET", "path": "/oauth/authorize"},
                 {"method": "POST", "path": "/oauth/token"},
-                {"method": "POST", "path": f"{DASHBOARDS}/favorite", "query": {}, "body": {"id": HOME}},
+                {"method": "POST", "path": "/api/query", "query": {}, "body": {"query": "in:logs"}},
                 {"method": "GET", "path": DASHBOARDS, "query": {"page": "0"}, "body": None},
             ],
             requests,
@@ -226,6 +297,7 @@ class StubServerTest(unittest.TestCase):
         panel = f"{DASHBOARDS}/authored/{HOME}/panels/cpu/data"
         self.call("POST", panel, {"time": "yesterday"}, token, status=400)
         self.call("POST", panel, {"variables": {"limit": 10}}, token, status=400)
+        self.call("POST", "/api/query", {"query": "devices"}, token, status=400)
         self.call("GET", f"{DASHBOARDS}?folder=..%2Fbootstrap", token=token, status=404)
         self.call("GET", f"{DASHBOARDS}/authored/missing", token=token, status=404)
         self.call("GET", "/api/admin/users", token=token, status=404)

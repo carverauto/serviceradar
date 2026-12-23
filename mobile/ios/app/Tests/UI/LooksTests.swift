@@ -56,10 +56,13 @@ final class LooksTests: XCTestCase {
         phone.see(textWith: "localhost:8443 cannot answer right now.")
         phone.screenshot("dashboards-failed")
 
-        phone.openTab("Home")
-        phone.openAccountMenu("Switch installation")
-        phone.scroll(to: phone.app.buttons["App lock, Off"])
-        phone.screenshot("app-lock")
+        phone.openTab("Observe")
+        phone.see(text: "Flows")
+        phone.screenshot("observe")
+        observability(phone)
+        queries(phone)
+        devices(phone)
+        lock(phone)
     }
 
     /// Starts and ends in the catalog.

@@ -17,9 +17,13 @@ class FakeInstallation(val host: String) {
     var retryAfterSeconds: Int? = null
     var features = """{"id":"dashboards","available":true,"reason":null}"""
     var homeDashboard = "null"
+    var permissions = emptyList<String>()
 
     /** Answers the requests below "/api/mobile/v1/dashboards". */
     var dashboards: (path: String, request: HttpRequest) -> HttpResponse = { _, _ -> json(404, "{}") }
+
+    /** Answers queries, and requests below "/api/mobile/v1/alerts". */
+    var explore: (path: String, request: HttpRequest) -> HttpResponse = { _, _ -> json(404, "{}") }
 
     /** Requests that this host should never get, such as a token of another one. */
     val violations = mutableListOf<String>()
@@ -49,10 +53,18 @@ class FakeInstallation(val host: String) {
         paths += path
         return when (path) {
             "/.well-known/serviceradar/mobile" -> json(200, discovery)
+
             "/oauth/token" -> exchange(fields(checkNotNull(request.body).decodeToString()))
+
             "/oauth/revoke" -> revoke(fields(checkNotNull(request.body).decodeToString()))
+
             "/api/mobile/v1/bootstrap" -> bootstrap(request)
-            else -> if (path.startsWith(DASHBOARDS)) dashboard(request, path) else json(404, "{}")
+
+            else -> when {
+                path.startsWith(DASHBOARDS) -> dashboard(request, path)
+                path == "/api/query" || path.startsWith(ALERTS) -> refusal(request) ?: explore(path, request)
+                else -> json(404, "{}")
+            }
         }
     }
 
@@ -84,7 +96,8 @@ class FakeInstallation(val host: String) {
         return json(
             apiStatus,
             """{"api_level":1,"user":{"email":"operator@$host","display_name":null},
-               "permissions":[],"features":[$features],"home_dashboard":$homeDashboard}""",
+               "permissions":[${permissions.joinToString { "\"$it\"" }}],
+               "features":[$features],"home_dashboard":$homeDashboard}""",
         )
     }
 
@@ -98,6 +111,7 @@ class FakeInstallation(val host: String) {
     }
 
     companion object {
+        private const val ALERTS = "/api/mobile/v1/alerts/"
         private const val DASHBOARDS = "/api/mobile/v1/dashboards"
 
         fun discovery(apiLevel: Int = 1, available: Boolean = true, reason: String? = null): String {

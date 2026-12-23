@@ -11,6 +11,7 @@ import com.serviceradar.mobile.dashboards.OpenDashboard
 import com.serviceradar.mobile.dashboards.PagedList
 import com.serviceradar.mobile.dashboards.SearchPage
 import com.serviceradar.mobile.dashboards.WebPath
+import com.serviceradar.mobile.explore.Alert
 import java.time.Clock
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +40,9 @@ sealed class Screen(val feature: Feature) {
 
     /** The user changed a favorite, here or on another screen. */
     internal open fun favoriteChanged(type: DashboardType, id: String, isFavorite: Boolean) = Unit
+
+    /** The user changed an alert, here or on another screen. */
+    internal open fun alertChanged(alert: Alert) = Unit
 
     internal open fun close() = Unit
 }

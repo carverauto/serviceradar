@@ -58,6 +58,9 @@ class Screen(private val automation: UiAutomation) {
     fun hasSystemField(): Boolean =
         nodes { it.type == AccessibilityWindowInfo.TYPE_SYSTEM }.any { it.isEditable && it.isFocused }
 
+    /** Also while it still slides in. */
+    fun hasKeyboard(): Boolean = nodes { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD }.isNotEmpty()
+
     private fun below(node: AccessibilityNodeInfo): List<AccessibilityNodeInfo> =
         listOf(node) + (0 until node.childCount).mapNotNull(node::getChild).flatMap(::below)
 

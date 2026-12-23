@@ -31,6 +31,8 @@ class MemoryStorage : AppStorage {
 
     override fun tokens(id: UUID): Document = MemoryDocument("tokens/$id")
 
+    override fun savedQueries(id: UUID): Document = MemoryDocument("queries/$id")
+
     override suspend fun deleteCache(id: UUID) {
         change { cached -= id }
     }

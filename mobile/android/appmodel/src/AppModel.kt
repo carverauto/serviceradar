@@ -12,6 +12,7 @@ import com.serviceradar.mobile.core.Session
 import com.serviceradar.mobile.core.SignInAttempt
 import com.serviceradar.mobile.core.SignInException
 import com.serviceradar.mobile.core.bootstrap
+import com.serviceradar.mobile.core.string
 import java.time.Clock
 import java.util.UUID
 import kotlinx.coroutines.CoroutineDispatcher
@@ -164,7 +165,7 @@ class AppModel(
         // Not part of the work: it goes on when the user opens another installation.
         scope.launch {
             try {
-                connections.signOut(installation)
+                leave(installation)
                 if (pending?.installationId == id) usePending()
                 val left = saved.update { it.remove(id) }
                 connections.forget(id)
@@ -227,8 +228,12 @@ class AppModel(
     }
 
     private fun ready(installation: Installation, bootstrap: Bootstrap, session: Session): AppState.Ready {
-        val services = Services(session, decoding, clock, onSessionEnded = ::refresh)
-        return AppState.Ready(installation, bootstrap, session, Screens(services, Home.of(bootstrap), scope.child()))
+        val user = bootstrap.user.string("id") ?: bootstrap.user.string("email").orEmpty()
+        // Nothing is saved any more after the user has signed out.
+        val own = scope.child()
+        val queries = SavedQueryList(storage.savedQueries(installation.id), user, own, clock)
+        val services = Services(session, decoding, queries, clock, onSessionEnded = ::refresh)
+        return AppState.Ready(installation, bootstrap, session, Screens(services, Home.of(bootstrap), own))
     }
 
     // Session
@@ -268,11 +273,19 @@ class AppModel(
 
     private fun signOut(installation: Installation) {
         // Not part of the work: it goes on when the user opens another installation.
-        val ending = scope.async { runCatching { connections.signOut(installation) } }
+        val ending = scope.async { runCatching { leave(installation) } }
         begin(AppState.SigningOut(installation)) {
             ending.await().getOrThrow()
             replace(AppState.SignIn(installation))
         }
+    }
+
+    /** The user is done with the installation. A session that ends by itself leaves the saved queries. */
+    private suspend fun leave(installation: Installation) {
+        // First, because the server may take long to answer, and the system can end the app before.
+        val queries = runCatching { stored { storage.savedQueries(installation.id).delete() } }
+        connections.signOut(installation)
+        queries.getOrThrow()
     }
 
     /**

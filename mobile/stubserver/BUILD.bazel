@@ -17,6 +17,18 @@ py_library(
     imports = ["."],
 )
 
+# The answers to queries, and the alerts that a user can change.
+py_library(
+    name = "explore",
+    srcs = [
+        "explore.py",
+        "explore_rows.py",
+        "srql.py",
+    ],
+    imports = ["."],
+    deps = [":errors"],
+)
+
 py_library(
     name = "server",
     srcs = [
@@ -29,6 +41,7 @@ py_library(
     imports = ["."],
     deps = [
         ":errors",
+        ":explore",
         ":sign_in",
     ],
 )
@@ -50,6 +63,18 @@ py_library(
         "//ios/app:__pkg__",
     ],
     deps = [":server"],
+)
+
+py_test(
+    name = "explore_test",
+    size = "small",
+    srcs = ["explore_test.py"],
+    data = [
+        "@mobile_contracts//:BUILD.bazel",
+        "@mobile_contracts//:files",
+    ],
+    env = {"CONTRACTS_BUILD_FILE": "$(rootpath @mobile_contracts//:BUILD.bazel)"},
+    deps = [":explore"],
 )
 
 py_test(

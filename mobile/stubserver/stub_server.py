@@ -5,10 +5,11 @@ user: /oauth/authorize goes straight back to the app with a code. With --sign-in
 page with a link "Allow" first, because browsers open an app only after a tap. With --certificate
 and --key it answers https, which is all the apps accept.
 
-Three endpoints are for the test itself:
+Four endpoints are for the test itself:
 
   POST /_stub/faults    makes requests to one path fail:
-      {"path": "/oauth/token",
+      {"path": "/oauth/token",  all queries have one path, so "/api/query in:logs" is that of the logs
+                                and "/api/query in:logs cursor:20" that of their page at this cursor
        "delay_ms": 500,          wait before answering
        "status": 503,            answer this instead of doing the work
        "error": "invalid_grant", the error code in that answer
@@ -16,9 +17,10 @@ Three endpoints are for the test itself:
        "drop": true,             do the work, then close the connection without an answer
        "times": 1}               how many requests; without it, every one until a reset
   GET  /_stub/requests  the requests since the reset, from the first one, also those that failed:
-      {"requests": [{"method": "GET", "path": "/api/mobile/v1/dashboards", "query": {"page": "0"}, "body": null}]}
+      {"requests": [{"method": "POST", "path": "/api/query", "query": {}, "body": {"query": "in:logs"}}]}
       Those that are not to /api/ hold secrets, and have only a method and a path.
-  POST /_stub/reset     forgets the faults, sessions, favourites and requests
+  POST /_stub/starrocks gives the installation StarRocks, and with it flows, until a reset
+  POST /_stub/reset     forgets the faults, sessions, favourites, requests and what was done to alerts
 """
 
 import argparse
@@ -36,12 +38,18 @@ from urllib.parse import parse_qsl, urlsplit
 
 from catalog import Catalog
 from errors import BadRequest, NotFound
+from explore import Explore
 from sign_in import Refused, SignIn
+import srql
 from tiles import tile
 
 DASHBOARDS = "/api/mobile/v1/dashboards"
+QUERY = "/api/query"
 # What the apps open in the browser.
-WEB_PAGES = ("/dashboard/", "/dashboards/")
+WEB_PAGES = (
+    *("/alerts/", "/cameras/", "/dashboard/", "/dashboards/", "/devices/", "/events/", "/logs/"),
+    "/observability/traces/",
+)
 
 
 @dataclass
@@ -80,8 +88,13 @@ class Installation:
         with self._lock:
             self._sign_in = SignIn()
             self._catalog = Catalog(self._data)
+            self._explore = Explore()
             self._faults: list[Fault] = []
             self._requests: list[dict] = []
+
+    def add_starrocks(self):
+        with self._lock:
+            self._catalog.has_starrocks = self._explore.has_starrocks = True
 
     def add_fault(self, fault: Fault):
         with self._lock:
@@ -96,9 +109,9 @@ class Installation:
         with self._lock:
             self._requests.append(request)
 
-    def take_fault(self, path: str) -> Fault | None:
+    def take_fault(self, paths: set[str]) -> Fault | None:
         with self._lock:
-            fault = next((fault for fault in self._faults if fault.path == path), None)
+            fault = next((fault for fault in self._faults if fault.path in paths), None)
             if fault and fault.times is not None:
                 fault.times -= 1
                 if fault.times <= 0:
@@ -143,9 +156,16 @@ class Installation:
                 return Reply(200, catalog.search(query.get("q", "")))
             case "POST", "/api/mobile/v1/dashboards/favorite":
                 return Reply(200, catalog.set_favorite(parse_json(body)))
+            case "POST", "/api/query":
+                return Reply(200, self._explore.query(parse_json(body)))
+            case "GET", "/api/srql/catalog":
+                return Reply(200, self._explore.catalog())
         if method == "GET" and path.startswith(WEB_PAGES):
             # The path is the title, because Android sometimes gets no more than that of a page.
             return Reply(200, page(escape(path), "ServiceRadar in the browser"))
+        match method, path.split("/"):
+            case "POST", ["", "api", "mobile", "v1", "alerts", alert, action]:
+                return Reply(200, self._explore.change_alert(alert, action, parse_json(body)))
         match method, path.removeprefix(DASHBOARDS + "/").split("/"):
             case "GET", [("authored" | "package") as kind, dashboard]:
                 return Reply(200, catalog.definition(kind, dashboard))
@@ -204,10 +224,15 @@ class Handler(BaseHTTPRequestHandler):
 
         installation = self.server.installation
         request = {"method": self.command, "path": url.path}
+        paths = {url.path}
         if url.path.startswith("/api/"):
-            request |= {"query": dict(parse_qsl(url.query)), "body": read_json(body)}
+            content = read_json(body)
+            request |= {"query": dict(parse_qsl(url.query)), "body": content}
+            if url.path == QUERY and content:
+                queries = f"{QUERY} in:{srql.entity(str(content.get('query')))}"
+                paths |= {queries, f"{queries} cursor:{content.get('cursor')}"}
         installation.record(request)
-        fault = installation.take_fault(url.path) or Fault(url.path)
+        fault = installation.take_fault(paths) or Fault(url.path)
         time.sleep(fault.delay_ms / 1000)
         if fault.status:
             reply = fault.reply()
@@ -226,6 +251,8 @@ class Handler(BaseHTTPRequestHandler):
                     self.server.installation.add_fault(Fault(**parse_json(body)))
                 case "GET", "/_stub/requests":
                     return Reply(200, {"requests": self.server.installation.requests})
+                case "POST", "/_stub/starrocks":
+                    self.server.installation.add_starrocks()
                 case "POST", "/_stub/reset":
                     self.server.installation.reset()
                 case _:

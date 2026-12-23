@@ -15,6 +15,17 @@ enum class Feature(val id: String) {
     PACKAGE_DASHBOARD_LINK("dashboards.package_link"),
     DASHBOARD_MAP("dashboards.map"),
     APP_LOCK("app.lock"),
+    DEVICE_LIST("devices.list"),
+    DEVICE_DETAIL("devices.detail"),
+    LOGS("observe.logs"),
+    EVENTS("observe.events"),
+    TRACES("observe.traces"),
+    METRICS("observe.metrics"),
+    FLOWS("observe.flows"),
+    QUERY_EDITOR("observe.query"),
+    SAVED_QUERIES("observe.saved_queries"),
+    ALERT_LIST("alerts.list"),
+    ALERT_ACTIONS("alerts.actions"),
     ;
 
     companion object {

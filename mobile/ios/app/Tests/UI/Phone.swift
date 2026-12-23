@@ -100,6 +100,19 @@ import XCTest
         tap(item)
     }
 
+    /// From the menu that the Observe tab starts with. Also right after a step back to it.
+    func openFromObserve(_ entry: String) {
+        // On the screen at every place of the menu, also with the largest text.
+        see(app.buttons["Metrics"])
+        scroll(to: app.buttons[entry]).tap()
+    }
+
+    /// Answers the question with this button. The screen below can have one with the same name.
+    func answer(_ button: String) {
+        see(app.alerts.buttons[button]).tap()
+        waitUntil("the question is closed") { !app.alerts.firstMatch.exists }
+    }
+
     /// In the list of installations.
     func removeInstallation(_ name: String) {
         see(text: name).swipeLeft()
@@ -157,6 +170,13 @@ import XCTest
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: count) + text)
     }
 
+    /// Replaces the query in the editor.
+    func writeQuery(_ text: String) {
+        let editor = app.textViews["Query"]
+        write(text, in: editor)
+        waitUntil("the editor has only the query \(text)") { editor.value as? String == text }
+    }
+
     /// Anything a screen reader says, such as the description of a chart.
     func labelled(_ start: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch
@@ -189,6 +209,8 @@ import XCTest
             RunLoop.current.run(until: .now + 0.2)
         }
     }
+
+    func seeNoLonger(_ element: XCUIElement) { waitUntil("\(element) is gone") { !element.exists } }
 
     /// Waits until the stub server has got such a request. The first `count` ones do not matter.
     func waitForRequest(_ what: String, after count: Int = 0, _ isRight: (StubServer.Request) -> Bool) {

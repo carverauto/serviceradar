@@ -19,6 +19,7 @@ swift_library(
         "//ios/appmodel:ServiceRadarAppModel",
         "//ios/core:ServiceRadarCore",
         "//ios/dashboards:ServiceRadarDashboards",
+        "//ios/explore:ServiceRadarExplore",
         "//ios/map:ServiceRadarMap",
     ],
 )
@@ -98,6 +99,15 @@ py_binary(
     ]
 ]
 
+# In a target of their own, because one target may take an hour at most.
+EXPLORE_TESTS = [
+    "AlertTests",
+    "DeviceTests",
+    "LockTests",
+    "ObserveTests",
+    "QueryTests",
+]
+
 # These need Xcode, and port 8443 for the stub server, so locally they run one after the other.
 # The macOS workflow runs each target on its own runner. The screenshots are in the outputs of
 # the test.
@@ -118,7 +128,8 @@ py_binary(
     )
     for name, runner, test_filter in [
         # Every class that no other target has.
-        ("phone_ui_tests", ":phone_simulator", "-LooksTests"),
+        ("phone_ui_tests", ":phone_simulator", ",".join(["-" + tests for tests in EXPLORE_TESTS + ["LooksTests"]])),
+        ("explore_ui_tests", ":phone_simulator", ",".join(EXPLORE_TESTS)),
         ("looks_ui_tests", ":phone_simulator", "LooksTests/testLight,LooksTests/testLargestText"),
         # open_installation.py makes the simulator dark for the target with this name.
         ("dark_ui_tests", ":phone_simulator", "LooksTests/testDark"),

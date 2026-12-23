@@ -76,6 +76,10 @@ class UiTests : Instrumentation() {
                 DashboardTest::class.java,
                 MapTest::class.java,
                 LateMapTest::class.java,
+                DeviceTest::class.java,
+                ObserveTest::class.java,
+                QueryTest::class.java,
+                AlertTest::class.java,
             )
 
         private var chosen: String? = null

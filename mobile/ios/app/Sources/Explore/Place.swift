@@ -1,0 +1,49 @@
+import Foundation
+import ServiceRadarAppModel
+import ServiceRadarCore
+import ServiceRadarDashboards
+import ServiceRadarExplore
+import SwiftUI
+
+/// Where a screen of devices, observability data or alerts is shown, and what it can open there.
+@MainActor
+struct Place {
+    let tab: AppTab
+    let screens: Screens
+    let installation: Installation
+    let openPage: (_ webPath: String) -> Void
+
+    var access: ExploreAccess { screens.access }
+    var name: String { installation.name }
+
+    func hasPage(_ webPath: String) -> Bool { installation.address.pageURL(webPath) != nil }
+
+    func open(_ row: ExploreRow, of list: ExploreList) { screens.open(row, of: list, in: tab) }
+}
+
+/// How times are written here, and how late it is.
+struct Reading: DynamicProperty {
+    @Environment(\.timeZone) private var timeZone
+    @Environment(\.locale) private var locale
+
+    var formats: Formats { Formats(timeZone: timeZone, locale: locale) }
+    var context: RowContext { RowContext(formats: formats, now: Date()) }
+}
+
+/// Runs something while the view is on the screen and the app is not in the background.
+private struct WhileVisible: ViewModifier {
+    let action: @MainActor () async -> Void
+    @Environment(\.scenePhase) private var scenePhase
+
+    func body(content: Content) -> some View {
+        content.task(id: scenePhase == .background) {
+            if scenePhase != .background { await action() }
+        }
+    }
+}
+
+extension View {
+    func whileVisible(_ action: @escaping @MainActor () async -> Void) -> some View {
+        modifier(WhileVisible(action: action))
+    }
+}
