@@ -57,8 +57,7 @@ import XCTest
         guard installations.exists else { return }
         installations.tap()
         if wasLocked { chooseLock("Off") }
-        // The name of a row, and what the app says about it.
-        let row = app.buttons.matching(NSPredicate(format: "label MATCHES %@", "[^ ,]+:8443(, .+)?")).firstMatch
+        let row = savedInstallation("[^ ,]+:8443")
         see(row)
         while row.exists { removeInstallation(String(row.label.prefix { $0 != "," })) }
         see(connect)
@@ -146,14 +145,21 @@ import XCTest
         waitUntil("the question is closed") { !app.alerts.firstMatch.exists }
     }
 
+    /// A row of the list: the name, and what the app says about it. The page below has the name in its header.
+    private func savedInstallation(_ pattern: String) -> XCUIElement {
+        app.collectionViews.buttons
+            .matching(NSPredicate(format: "label MATCHES %@", pattern + "(, .+)?")).firstMatch
+    }
+
     /// In the list of installations.
     func removeInstallation(_ name: String) {
-        see(text: name).swipeLeft()
+        let row = savedInstallation(NSRegularExpression.escapedPattern(for: name))
+        see(row).swipeLeft()
         tap("Remove")
         // The question has a button with the same name.
         see(text: "Remove this installation?")
         app.buttons.matching(identifier: "Remove").allElementsBoundByIndex.last(where: \.isHittable)?.tap()
-        waitUntil("\(name) is gone") { !element(name).exists }
+        waitUntil("\(name) is gone") { !row.exists }
     }
 
     func goBack() { see(app.navigationBars.buttons.firstMatch).tap() }
