@@ -19,15 +19,18 @@ public struct MapView: Equatable, Sendable {
         return layers.filter { $0.drawn.layer.sheet != nil } + layers.filter { $0.drawn.layer.sheet == nil }
     }
 
-    /// The layer that `rows` belong to, or nil when it is gone meanwhile.
-    public func layer(_ rows: MapLayerRows) -> Layer? { layers.first { $0.drawn === rows } }
+    /// The layer with the `rows` that the user tapped, also when newer ones have arrived since. Nil when the layer is
+    /// gone.
+    public func layer(_ rows: MapLayerRows) -> Layer? {
+        layers.first { $0.id == rows.layer.id }.map { Layer(drawn: rows, formats: $0.formats) }
+    }
 }
 
 extension MapView {
     /// The rows of one layer in words. They are made one by one, because there can be many.
     public struct Layer: Equatable, Identifiable, Sendable {
         public let drawn: MapLayerRows
-        private let formats: Formats
+        fileprivate let formats: Formats
 
         public init(drawn: MapLayerRows, formats: Formats) {
             self.drawn = drawn

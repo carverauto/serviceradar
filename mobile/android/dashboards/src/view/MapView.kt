@@ -29,8 +29,8 @@ data class MapView(
     val listed: List<Layer>
         get() = layers.asReversed().sortedBy { it.drawn.layer.sheet == null }
 
-    /** The layer that [rows] belong to, or null when it is gone meanwhile. */
-    fun layer(rows: MapLayerRows): Layer? = layers.find { it.drawn === rows }
+    /** The layer with the [rows] that the user tapped, also when newer ones have arrived since. Null when it is gone. */
+    fun layer(rows: MapLayerRows): Layer? = layers.find { it.drawn.layer.id == rows.layer.id }?.copy(drawn = rows)
 
     /** The rows of one layer in words. They are made one by one, because there can be many. */
     data class Layer(val drawn: MapLayerRows, private val formats: Formats) {

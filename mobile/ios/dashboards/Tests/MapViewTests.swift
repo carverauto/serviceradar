@@ -56,6 +56,17 @@ import Testing
         #expect(map.layers.map(\.count) == [1])
     }
 
+    @Test func aTapOnRowsThatWereJustRenewedOpensTheTappedOnes() throws {
+        let item = try #require(try Self.cases.get().panels.first)
+        var state = try state(item.data, item.answers)
+        guard case .map(let before) = try panelView(state).body else { return #expect(Bool(false)) }
+        let tapped = try #require(before.layers.first).drawn
+        state.layers["sites"]?.finish(try #require(item.answers["sites"]).result(), at: .distantFuture)
+        guard case .map(let map) = try panelView(state).body else { return #expect(Bool(false)) }
+        #expect(map.layers.first?.drawn !== tapped)
+        #expect(map.layer(tapped)?.drawn === tapped)
+    }
+
     private func state(
         _ data: JSONValue, _ answers: [String: SharedCases.Answer]
     ) throws -> OpenDashboard.PanelState {

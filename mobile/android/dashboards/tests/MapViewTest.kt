@@ -28,6 +28,8 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -96,6 +98,16 @@ class MapViewTest {
         assertEquals(listOf("Data from 12:20. Not reachable."), view.notes)
         assertTrue(view.canRetry)
         assertEquals(listOf(1), (view.body as PanelView.Body.Map).map.layers.map { it.count })
+    }
+
+    @Test
+    fun aTapOnRowsThatWereJustRenewedOpensTheTappedOnes() {
+        val definition =
+            Json.parseToJsonElement("""{"id":"sites","type":"scatterplot","position":["x","y"]}""").jsonObject
+        val before = layer(definition, JsonObject(emptyMap()))
+        val map = MapView(camera = null, layers = listOf(layer(definition, JsonObject(emptyMap()))))
+        assertSame(before.drawn, map.layer(before.drawn)?.drawn)
+        assertNull(map.copy(layers = emptyList()).layer(before.drawn))
     }
 
     private fun json(link: MapLink) = JsonObject(
