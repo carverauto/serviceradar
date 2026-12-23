@@ -65,7 +65,7 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Tiles do
           do: tile
 
     ids = MapSet.new(needed, & &1.camera_source_id)
-    {needed, update_where(tiles, &(&1.camera_source_id in ids), &Map.put(&1, :opening, batch))}
+    {needed, update_where(tiles, &(&1.camera_source_id in ids), &Map.merge(&1, %{opening: batch, error: @opening}))}
   end
 
   @doc "Shows the answer to an open requested in `batch`, when the tile still waits for it."
@@ -109,9 +109,12 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Tiles do
   def session_ids(tiles), do: for(tile <- tiles, id = CameraMultiview.session_id(tile), into: MapSet.new(), do: id)
 
   defp idle(tile) do
-    if streamable?(tile),
-      do: Map.merge(tile, %{session: nil, opening: nil, failed: false, error: @opening}),
-      else: tile
+    if streamable?(tile) do
+      error = if tile[:opening], do: nil, else: tile.error
+      Map.merge(tile, %{session: nil, opening: nil, failed: false, error: error})
+    else
+      tile
+    end
   end
 
   defp streamable?(tile), do: is_binary(Map.get(tile, :stream_profile_id))

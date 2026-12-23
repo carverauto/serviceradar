@@ -45,6 +45,7 @@ defmodule ServiceRadar.Dashboards.CameraGridTest do
           ~s|name:"in:cameras"|,
           "in:cameras in:devices",
           ~s|in:cameras stats:"count() as total by vendor"|,
+          ~s|IN:cameras STATS:"count() as total by vendor"|,
           "",
           nil
         ] do

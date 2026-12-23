@@ -33,6 +33,23 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.TilesTest do
     assert Tiles.camera_ids(needed) == ~w(ended failed new)
   end
 
+  test "only an open says the relay is opening; a failed tile keeps its reason out of view until its retry starts" do
+    assert [%{error: nil}] = Tiles.release_hidden([tile("idle")], MapSet.new())
+
+    {_needed, tiles, batch} = open([tile("live"), tile("failed")])
+    assert Enum.all?(tiles, &(&1.error == "Opening camera relay"))
+
+    tiles = tiles |> Tiles.opened(batch, answer("live")) |> Tiles.opened(batch, refusal("failed", "Live limit reached"))
+    hidden = tiles |> Tiles.release_hidden(MapSet.new()) |> Tiles.release_hidden(MapSet.new())
+
+    assert %{error: nil, session: nil} = find(hidden, "live")
+    assert %{error: "Live limit reached"} = find(hidden, "failed")
+
+    {needed, back, _batch} = open(hidden)
+    assert Tiles.camera_ids(needed) == ~w(live failed)
+    assert %{error: "Opening camera relay"} = find(back, "failed")
+  end
+
   test "a tile without a relay is never opened and keeps its reason" do
     offline = %{camera_source_id: "offline", label: "Camera", session: nil, error: "Camera is offline"}
 
