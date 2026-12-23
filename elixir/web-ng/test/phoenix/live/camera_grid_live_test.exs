@@ -87,6 +87,7 @@ defmodule ServiceRadarWebNGWeb.CameraGridLiveTest do
 
     assert tiles(grid) == Enum.map(1..4, &camera_id/1)
     assert has_element?(grid, "figure[data-src='/api/cameras/#{camera_id(4)}/snapshot']")
+    refute has_element?(grid, ".sr-camera-cell-empty")
     refute_received {:opened, _id}
 
     show(grid, [1, 2])
@@ -94,6 +95,8 @@ defmodule ServiceRadarWebNGWeb.CameraGridLiveTest do
 
     show(grid, [2, 3])
     assert live_tiles(grid) == Enum.map(2..3, &camera_id/1)
+    # A tile out of view shows its still, without a caption.
+    refute has_element?(grid, "[data-camera-id='#{camera_id(1)}'] .sr-camera-cell-empty")
   end
 
   test "changing page releases the sessions of the page before" do
@@ -156,6 +159,11 @@ defmodule ServiceRadarWebNGWeb.CameraGridLiveTest do
     assert tiles(grid) == Enum.map(1..2, &camera_id/1)
     assert live_tiles(grid) == [camera_id(2)]
     assert has_element?(grid, "[data-camera-id='#{camera_id(1)}'] figure")
+    assert has_element?(grid, "[data-camera-id='#{camera_id(1)}']", "Assigned agent agent-invented is offline")
+
+    # Out of view and read again, it still gives its reason until it is tried again.
+    show(grid, [2])
+    page_due(grid)
     assert has_element?(grid, "[data-camera-id='#{camera_id(1)}']", "Assigned agent agent-invented is offline")
   end
 

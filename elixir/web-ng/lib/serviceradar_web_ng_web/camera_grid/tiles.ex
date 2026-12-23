@@ -35,8 +35,8 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Tiles do
         before && streamable?(tile) && (before[:opening] || CameraMultiview.live_session?(before.session)) ->
           Map.merge(before, Map.take(tile, [:label, :detail]))
 
-        before && before[:failed] && streamable?(tile) ->
-          %{tile | error: before.error}
+        before && streamable?(before) && streamable?(tile) ->
+          %{idle(tile) | error: before.error}
 
         true ->
           idle(tile)

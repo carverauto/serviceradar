@@ -44,6 +44,9 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.TilesTest do
 
     assert %{error: nil, session: nil} = find(hidden, "live")
     assert %{error: "Live limit reached"} = find(hidden, "failed")
+    read_again = Tiles.show(hidden, [tile("live"), tile("failed")])
+    assert %{error: nil} = find(read_again, "live")
+    assert %{error: "Live limit reached"} = find(read_again, "failed")
 
     {needed, back, _batch} = open(hidden)
     assert Tiles.camera_ids(needed) == ~w(live failed)
