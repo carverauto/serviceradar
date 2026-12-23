@@ -100,6 +100,7 @@ asset_watchers =
     _ ->
       [
         esbuild: {Esbuild, :install_and_run, [:serviceradar_web_ng, ~w(--sourcemap=inline --watch)]},
+        esbuild_theme_init: {Esbuild, :install_and_run, [:theme_init, ~w(--watch)]},
         tailwind: {Tailwind, :install_and_run, [:serviceradar_web_ng, ~w(--watch)]}
       ]
   end

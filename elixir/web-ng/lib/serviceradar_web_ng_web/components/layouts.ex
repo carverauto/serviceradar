@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.Layouts do
   """
   use ServiceRadarWebNGWeb, :html
 
+  alias ServiceRadarWebNGWeb.AppScript
   alias ServiceRadarWebNGWeb.FeatureFlags
   alias ServiceRadarWebNGWeb.SRQL.Catalog
 
