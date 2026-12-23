@@ -407,3 +407,104 @@ test("recorded gaps popover renders reason summary, 10 newest-first items per pa
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   await page.screenshot({path: testInfo.outputPath("timeline-workspace-gaps-mobile.png"), fullPage: true})
 })
+
+test("unified timeline events render visibility filter bar (including Plugin), custom SDK PPE scrubber segment, isolated burst vs rail cluster clicks, and /events links", async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({width: 1440, height: 900})
+  await page.goto(origin)
+
+  // Wait for HLS video duration so CameraTimelinePlayer renders horizontal scrubber segments
+  await expect
+    .poll(() => page.locator("video[data-role='timeline-video']").evaluate(v => v.readyState))
+    .toBeGreaterThanOrEqual(2)
+
+  // Visibility filter bar renders all 5 source toggles (including Plugin), severity pills, label mute chips, and dirty-tracked Save button
+  const filterBar = page.locator("#camera-timeline-visibility-filters")
+  await expect(filterBar).toBeVisible()
+  for (const src of ["visual_ai", "vantage_sdk", "mqtt", "vapix", "plugin"]) {
+    await expect(page.locator(`#camera-timeline-source-toggle-${src}`)).toBeVisible()
+  }
+  await expect(page.locator("#camera-timeline-label-chip-ppe_missing_hard_hat")).toBeVisible()
+  await expect(page.locator("#camera-timeline-label-chip-motion")).toHaveAttribute("data-muted", "true")
+  await expect(page.locator("#camera-timeline-visibility-save")).toBeVisible()
+
+  // Clicking visibility controls dispatches the expected LiveView events
+  await page.locator("#camera-timeline-source-toggle-plugin").click()
+  await page.locator("#camera-timeline-label-chip-ppe_missing_hard_hat").click()
+  await page.locator("#camera-timeline-severity-4").click()
+  await page.locator("#camera-timeline-visibility-save").click()
+
+  const filterClicks = await page.evaluate(() => window.__timelinePhxClicks)
+  expect(filterClicks).toContainEqual(
+    expect.objectContaining({action: "toggle_timeline_muted_source", values: {source_kind: "plugin"}})
+  )
+  expect(filterClicks).toContainEqual(
+    expect.objectContaining({action: "toggle_timeline_muted_label", values: {label_key: "ppe_missing_hard_hat"}})
+  )
+  expect(filterClicks).toContainEqual(
+    expect.objectContaining({action: "set_timeline_min_severity", values: {min_severity: "4"}})
+  )
+  expect(filterClicks).toContainEqual(expect.objectContaining({action: "save_timeline_visibility_defaults"}))
+
+  // Custom Vantage SDK PPE card and MQTT burst card show occurrence counts and /events links
+  const ppeCard = page.locator("#camera-clip-card-evt-sdk-ppe-1")
+  await expect(ppeCard).toBeVisible()
+  await expect(ppeCard).toHaveAttribute("data-clip-category", "custom_detection")
+  await expect(ppeCard).toContainText("PPE Missing: Hard Hat")
+  await expect(page.locator("#camera-clip-event-link-evt-sdk-ppe-1")).toHaveAttribute(
+    "href",
+    "/events/99999999-9999-4999-8999-999999999901"
+  )
+
+  const mqttCard = page.locator("#camera-clip-card-evt-mqtt-1")
+  await expect(mqttCard).toBeVisible()
+  await expect(mqttCard).toHaveAttribute("data-clip-category", "camera_event")
+  await expect(mqttCard.locator("[data-role='clip-occurrence-count']")).toContainText("4")
+  await expect(page.locator("#camera-clip-event-link-evt-mqtt-1")).toHaveAttribute(
+    "href",
+    "/events/99999999-9999-4999-8999-999999999902"
+  )
+
+  // Vertical rail distinguishes isolated coalesced MQTT burst (merged_count=1, cluster_count=4 -> select_event_clip)
+  // from true proximity-merged multi-clip cluster (merged_count=2 -> select_event_cluster)
+  const isolatedBurstMarker = page.locator(
+    "#camera-timeline-coverage-bar [data-role='event-clip-marker'][data-clip-category='camera_event']"
+  )
+  await expect(isolatedBurstMarker).toHaveCount(1)
+  await expect(isolatedBurstMarker).toHaveAttribute("data-merged-count", "1")
+  await expect(isolatedBurstMarker).toHaveAttribute("data-cluster-count", "4")
+  await isolatedBurstMarker.click()
+
+  const mergedClusterMarker = page.locator(
+    "#camera-timeline-coverage-bar [data-role='event-clip-marker'][phx-click='select_event_cluster']"
+  )
+  await expect(mergedClusterMarker).toHaveCount(1)
+  await expect(mergedClusterMarker).toHaveAttribute("data-merged-count", "2")
+  await mergedClusterMarker.click()
+
+  const railClicks = await page.evaluate(() => window.__timelinePhxClicks)
+  expect(railClicks).toContainEqual(
+    expect.objectContaining({
+      action: "select_event_clip",
+      values: expect.objectContaining({clip_id: "evt-mqtt-1"}),
+    })
+  )
+  expect(railClicks).toContainEqual(expect.objectContaining({action: "select_event_cluster"}))
+
+  // Horizontal CameraTimelinePlayer scrubber renders high-severity custom_detection segment with label & count
+  const ppeSegment = page.locator(
+    "#camera-timeline-scrubber [data-role='scrubber-event-segment'][data-event-category='custom_detection']"
+  )
+  await expect(ppeSegment).toHaveCount(1)
+  await expect(ppeSegment).toHaveAttribute("data-severity-id", "4")
+  await expect(ppeSegment).toHaveAttribute("data-occurrence-count", "3")
+  await expect(ppeSegment).toHaveAttribute("title", /PPE Missing: Hard Hat \(3x\)/)
+
+  // Capture reviewer-visible screenshots of the unified timeline workspace, filter bar, and scrubber
+  await filterBar.screenshot({path: testInfo.outputPath("timeline-workspace-visibility-filters.png")})
+  await page.locator("#camera-timeline-scrubber").screenshot({
+    path: testInfo.outputPath("timeline-workspace-scrubber-events.png"),
+  })
+  await page.screenshot({path: testInfo.outputPath("timeline-workspace-unified-events.png"), fullPage: true})
+})
