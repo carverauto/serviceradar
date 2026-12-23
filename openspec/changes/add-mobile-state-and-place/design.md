@@ -75,19 +75,30 @@ What is known for it:
 ### D5. Neighbours come from Postgres
 
 Atlas writes its map to `topology_world_relations`, indexed by both ends of a link. The
-route reads the active layout from there and joins `ocsf_devices` for name and state. It
-needs no graph database read and none of the web's map tiles.
+route reads the rows of the active layout version with `active = true` from there and
+joins `ocsf_devices` for name and state. A link that disappears from the map is set
+`active = false`, not deleted, so a read without that filter returns it as a neighbour
+and cannot use the two endpoint indexes, which cover only active rows. It needs no graph
+database read and none of the web's map tiles.
 
 - **Links that count.** The table also holds links to external networks and tunnels, and
-  the name of a link alone does not say how sure it is.
+  the name of a link alone does not say how sure it is. The rows are checked in this
+  order, the same as `RelationRow::topology_class/1` of Atlas, and the first that matches
+  decides:
 
-  | Shown as | Rows |
-  | --- | --- |
-  | cable | `CANONICAL_TOPOLOGY` with evidence `direct` or `direct-physical` |
-  | attached | `ATTACHED_TO`, unless the evidence is inferred |
-  | hosted | `HOSTED_ON` |
-  | probable | evidence `inferred` or `inferred-segment`, or `INFERRED_TO` |
-  | left out | external networks (`EGRESSES_TO` and other external kinds), logical links such as tunnels, anything unknown |
+  | Order | Rows | Shown as |
+  | --- | --- | --- |
+  | 1 | evidence `external` or `external-egress`, any kind | left out |
+  | 2 | `EGRESSES_TO`, `BORDER_HANDOFF` or `EXTERNAL_EGRESS` | left out |
+  | 3 | evidence `inferred` or `inferred-segment`, any kind | probable |
+  | 4 | `ATTACHED_TO` | attached |
+  | 5 | `HOSTED_ON` | hosted |
+  | 6 | `INFERRED_TO` | probable |
+  | 7 | evidence `direct` or `direct-physical` | cable |
+  | 8 | evidence `logical` or `direct-logical`, such as tunnels | left out |
+  | 9 | evidence `endpoint-attachment` | attached |
+  | 10 | evidence `hosted` or `hosted-virtual` | hosted |
+  | 11 | anything else | left out |
 
   Probable links stay in, because ports learned from the address table of a switch are
   among them. The app marks them.
@@ -188,7 +199,6 @@ Mobile server branch:
 - Speed of any query, and the size of an outage in which Home becomes slow.
 - How many installations tag their devices with a site, or fill the switch port.
 - Saved dashboards and queries in databases that sort alerts by severity.
-- Whether the server can answer every query of section 5 of the tasks.
 - `in:device_graph` with the token of a phone. The allowlist opens `POST /api/query`; no
   request was sent.
 - The JSON:API route for alerts, which may have the same text order. The apps do not use it.

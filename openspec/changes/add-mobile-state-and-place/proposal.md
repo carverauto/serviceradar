@@ -80,11 +80,8 @@ part waits for the app branches.
   warnings. `asc` starts with info; today it starts with critical.
 - No migration, Helm value or permission. No step writes or moves metrics.
 
-## Possible without server work, but in no change until now
-
-90 days of availability, the busiest hour of a port, busy hours, alerts by hour, newest
-value and line in a device row, 24 hour lines on Home. Section 5 of the tasks lists them.
-What other changes cover already is listed in the design.
+The screens that need no server work, such as history lines and busy hours, come in a
+separate change. What other changes cover already is listed in the design.
 
 ## Not now
 

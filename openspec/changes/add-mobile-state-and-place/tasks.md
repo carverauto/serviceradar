@@ -39,7 +39,7 @@ Goes in now; the query texts are copied from the app branch.
 Server. Waits for the mobile server.
 - [ ] 4.1 `GET /api/mobile/v1/topology/devices/:uid/neighbors` from the Postgres tables of Atlas, with the link kinds of design D5; entry in the `mobile` allowlist.
 - [ ] 4.2 Feature `atlas` in bootstrap.
-- [ ] 4.3 Tests: limit and total count devices and not links; offline first; two links to one neighbour; a stale link with its time; a probable link is marked; external networks and tunnels are left out; a neighbour without a live device row is left out and not counted; unknown device; missing right; Atlas off; no map yet.
+- [ ] 4.3 Tests: limit and total count devices and not links; offline first; two links to one neighbour; a stale link with its time; a link set inactive in the active layout is left out; a probable link, also an `ATTACHED_TO` or `HOSTED_ON` link with inferred evidence, is marked; external networks and tunnels are left out; a neighbour without a live device row is left out and not counted; unknown device; missing right; Atlas off; no map yet.
 - [ ] 4.4 API description and contract fixture.
 
 Apps. Waits for the app branch and 4.1.
@@ -49,8 +49,3 @@ Apps. Waits for the app branch and 4.1.
 Waits for the app branch.
 - [ ] 5.1 Docs page: the device tags `site` and `room`, how to set them on many devices at once, that a camera takes both from its own device, and that this is not the `site` of Prefix Tags. This page can go in now.
 - [ ] 5.2 On an alert, the camera with the same `site` and `room`; left out when a tag is missing.
-- [ ] 5.3 Device: 90 days of availability, and the busiest hour of a port in 24 hours.
-- [ ] 5.4 Device list: newest value and line in a row.
-- [ ] 5.5 Home: 24 hour lines from `in:device_availability_history`; say so when the list is cut.
-- [ ] 5.6 Dashboards: busy hours, and alerts by hour counted on the phone.
-- [ ] 5.7 Before each of 5.3 to 5.6: check that the query exists and time it with the data of 3.1. When it is too slow or the server cannot answer it, leave the part out and record the gap.
