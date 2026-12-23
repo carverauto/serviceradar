@@ -193,6 +193,20 @@ defmodule ServiceRadar.Camera.PtzSessionTest do
       assert_receive {:audit, %{event_kind: :refused, reason: "forbidden"}}
       assert_receive {:audit, %{event_kind: :movement, pan: -40, reason: "forbidden"}}
     end
+
+    test "stopping is never refused or rate-limited, even after permission is withdrawn", ctx do
+      session = opened!(ctx, timing: [move_interval_ms: 60_000])
+      :ok = PtzSession.move(session, move("press-1", pan: -40))
+      :ok = PtzSession.move(session, move("press-1", pan: 40))
+      assert {:move, %{pan: -40}} = next_action()
+
+      operator!("user-a", "Operator A", [view()])
+
+      assert :ok = PtzSession.stop(session)
+      assert {:stop, %Monitoring.CameraPtzStop{}} = next_action()
+      assert_receive {:audit, %{event_kind: :movement, pan: -40, reason: "released"}}
+      refute_received {:camera_ptz, _id, {:closed, :forbidden}}
+    end
   end
 
   describe "moving" do

@@ -6,13 +6,25 @@ defmodule ServiceRadarAgentGateway.ControlStreamCameraPtzTest do
 
   use ExUnit.Case, async: false
 
+  alias Monitoring.CameraPtzClose
   alias Monitoring.CameraPtzEvent
+  alias Monitoring.CameraPtzGotoPreset
+  alias Monitoring.CameraPtzHold
+  alias Monitoring.CameraPtzMove
+  alias Monitoring.CameraPtzOpen
+  alias Monitoring.CameraPtzOpened
+  alias Monitoring.CameraPtzPreset
   alias Monitoring.CameraPtzRequest
   alias Monitoring.CameraPtzStop
   alias Monitoring.CameraPtzStopped
   alias Monitoring.ControlStreamRequest
   alias Monitoring.ControlStreamResponse
+  alias ServiceRadar.Camera.Access
   alias ServiceRadar.Camera.PtzPubSub
+  alias ServiceRadar.Camera.PtzSession
+  alias ServiceRadar.Camera.PtzTarget
+  alias ServiceRadar.Identity.RBAC.AuthorizationContext
+  alias ServiceRadar.Identity.RBAC.Cache, as: RBACCache
   alias ServiceRadar.ProcessRegistry
   alias ServiceRadarAgentGateway.ConfigTestHelpers
   alias ServiceRadarAgentGateway.ControlStreamSession
@@ -84,6 +96,189 @@ defmodule ServiceRadarAgentGateway.ControlStreamCameraPtzTest do
     # The stream has handled the event once it answers this.
     _ = :sys.get_state(pid)
     refute_received {:camera_ptz_event, _pid, _event}
+  end
+
+  describe "end-to-end PTZ session through AgentCommandBus and ControlStreamSession" do
+    setup do
+      if !Process.whereis(PtzSession.Supervisor), do: start_supervised!(PtzSession.Supervisor)
+      if !Process.whereis(RBACCache), do: start_supervised!(RBACCache)
+
+      actor_id = "user-ptz-e2e-#{System.unique_integer([:positive])}"
+
+      RBACCache.put(actor_id, %AuthorizationContext{
+        permissions: MapSet.new([Access.view_permission(), Access.ptz_permission()]),
+        device_group_ids: %{}
+      })
+
+      on_exit(fn -> RBACCache.invalidate(actor_id) end)
+
+      %{
+        actor: %{
+          id: actor_id,
+          role: :operator,
+          display_name: "Gateway E2E Operator",
+          permissions: [Access.view_permission(), Access.ptz_permission()]
+        }
+      }
+    end
+
+    test "opens, moves, holds, presets, stops and releases over the real control stream", %{
+      pid: pid,
+      actor: actor
+    } do
+      identity = register!(pid, ["camera_ptz"])
+      _ = :sys.get_state(ProcessRegistry.registry_name())
+
+      target = %PtzTarget{
+        camera_source_id: Ecto.UUID.generate(),
+        agent_id: identity.component_id,
+        plugin_assignment_id: "assignment-e2e",
+        vendor_camera_id: "camera-e2e",
+        ptz_capabilities: %{"pan_tilt" => true, "zoom" => true, "presets" => true},
+        device_group_ids: ["group-e2e"]
+      }
+
+      test_pid = self()
+
+      assert {:ok, session} =
+               PtzSession.open(%{actor: actor}, target.camera_source_id,
+                 load_target: fn _id -> {:ok, target} end,
+                 record_audit: fn row ->
+                   send(test_pid, {:audit, row})
+                   {:ok, row}
+                 end
+               )
+
+      assert_receive {:stream_reply,
+                      %ControlStreamResponse{
+                        payload:
+                          {:camera_ptz_request,
+                           %CameraPtzRequest{
+                             session_id: ptz_session_id,
+                             seq: 1,
+                             action:
+                               {:open,
+                                %CameraPtzOpen{
+                                  plugin_assignment_id: "assignment-e2e",
+                                  vendor_camera_id: "camera-e2e"
+                                }}
+                           }}
+                      }}
+
+      opened_event = %CameraPtzEvent{
+        session_id: ptz_session_id,
+        seq: 1,
+        event: {:opened, %CameraPtzOpened{presets: [%CameraPtzPreset{id: "1", name: "Entrance"}]}}
+      }
+
+      receive_event(pid, opened_event, identity)
+
+      camera_source_id = target.camera_source_id
+
+      assert_receive {:camera_ptz, ^camera_source_id, {:opened, %{presets: [%{id: "1", name: "Entrance"}]}}}
+
+      assert :ok = PtzSession.move(session, %{hold_id: "hold-1", pan: 35, tilt: -15, zoom: 0})
+
+      assert_receive {:stream_reply,
+                      %ControlStreamResponse{
+                        payload:
+                          {:camera_ptz_request,
+                           %CameraPtzRequest{
+                             session_id: ^ptz_session_id,
+                             seq: 2,
+                             action: {:move, %CameraPtzMove{hold_id: "hold-1", pan: 35, tilt: -15, zoom: 0}}
+                           }}
+                      }}
+
+      assert :ok = PtzSession.hold(session, "hold-1")
+
+      assert_receive {:stream_reply,
+                      %ControlStreamResponse{
+                        payload:
+                          {:camera_ptz_request,
+                           %CameraPtzRequest{
+                             session_id: ^ptz_session_id,
+                             seq: 3,
+                             action: {:hold, %CameraPtzHold{hold_id: "hold-1"}}
+                           }}
+                      }}
+
+      assert :ok = PtzSession.stop(session)
+
+      assert_receive {:stream_reply,
+                      %ControlStreamResponse{
+                        payload:
+                          {:camera_ptz_request,
+                           %CameraPtzRequest{
+                             session_id: ^ptz_session_id,
+                             seq: 4,
+                             action: {:stop, %CameraPtzStop{}}
+                           }}
+                      }}
+
+      assert :ok = PtzSession.preset(session, "1")
+
+      assert_receive {:stream_reply,
+                      %ControlStreamResponse{
+                        payload:
+                          {:camera_ptz_request,
+                           %CameraPtzRequest{
+                             session_id: ^ptz_session_id,
+                             seq: 5,
+                             action: {:preset, %CameraPtzGotoPreset{preset_id: "1"}}
+                           }}
+                      }}
+
+      assert :ok = PtzSession.release(session)
+
+      assert_receive {:stream_reply,
+                      %ControlStreamResponse{
+                        payload:
+                          {:camera_ptz_request,
+                           %CameraPtzRequest{
+                             session_id: ^ptz_session_id,
+                             seq: 6,
+                             action: {:close, %CameraPtzClose{}}
+                           }}
+                      }}
+
+      assert PtzSession.controller(camera_source_id) == nil
+      assert_receive {:audit, %{event_kind: :control_taken}}
+      assert_receive {:audit, %{event_kind: :movement, pan: 35, tilt: -15, reason: "released"}}
+      assert_receive {:audit, %{event_kind: :preset, preset_id: "1", preset_name: "Entrance"}}
+      assert_receive {:audit, %{event_kind: :control_released, reason: "released"}}
+    end
+
+    test "refuses with agent_upgrade_required when the registered agent lacks camera_ptz", %{
+      pid: pid,
+      actor: actor
+    } do
+      identity = register!(pid, ["camera_snapshot"])
+      _ = :sys.get_state(ProcessRegistry.registry_name())
+
+      target = %PtzTarget{
+        camera_source_id: Ecto.UUID.generate(),
+        agent_id: identity.component_id,
+        plugin_assignment_id: "assignment-old",
+        vendor_camera_id: "camera-old",
+        ptz_capabilities: %{"pan_tilt" => true, "zoom" => true, "presets" => true},
+        device_group_ids: ["group-old"]
+      }
+
+      test_pid = self()
+
+      assert {:error, :agent_upgrade_required} =
+               PtzSession.open(%{actor: actor}, target.camera_source_id,
+                 load_target: fn _id -> {:ok, target} end,
+                 record_audit: fn row ->
+                   send(test_pid, {:audit, row})
+                   {:ok, row}
+                 end
+               )
+
+      refute_received {:stream_reply, %ControlStreamResponse{payload: {:camera_ptz_request, _}}}
+      assert_receive {:audit, %{event_kind: :refused, reason: "agent_upgrade_required"}}
+    end
   end
 
   defp receive_event(pid, event, identity) do

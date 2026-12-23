@@ -49,10 +49,12 @@ defmodule ServiceRadar.Camera.PtzSession do
   `:agent_upgrade_required`, `{:in_use, controller | nil}`, or `:unavailable`
   when the camera could not be read or the audit row could not be written.
 
-  The other calls return `{:error, :session_closed}` once the session is gone,
-  and `{:error, :forbidden}` when the operator lost permission, which also stops
-  the camera and closes the session. `preset/2` can also return `:not_ready`
-  (before `opened`), `:preset_not_found` and `:rate_limited`.
+  `move/2`, `hold/2` and `preset/2` return `{:error, :session_closed}` once the
+  session is gone, and `{:error, :forbidden}` when the operator lost permission,
+  which also stops the camera and closes the session. `move/2` can also return
+  `:invalid_move`, and `preset/2` can also return `:not_ready` (before
+  `opened`), `:preset_not_found` and `:rate_limited`. `stop/1` is never refused
+  for permission loss or rate-limited, and `release/1` always returns `:ok`.
   """
 
   alias Ash.Scope.ToOpts

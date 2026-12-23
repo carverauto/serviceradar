@@ -25,12 +25,12 @@ no-mistakes gate. Load `test-audit` before writing tests. Fixtures are invented.
 - [ ] 3.5 Tests with a controlled clock: lost holds, late holds, stop during a slow move, failed stop retried, restart with a marker, full plugin limit does not block a stop.
 
 ## 4. Core session, permission and audit
-- [ ] 4.1 `devices.cameras.ptz.control` in the catalog; add it to the scopable keys and widen the `device_group_grants` check constraint; amend the key list in `add-device-group-grants` in the same PR.
+- [x] 4.1 `devices.cameras.ptz.control` in the catalog; add it to the scopable keys and widen the `device_group_grants` check constraint; amend the key list in `add-device-group-grants` in the same PR.
 - [x] 4.2 Gateway: forward PTZ frames both ways, bound to the authenticated agent.
 - [x] 4.3 `Camera.PtzSession`: one per camera cluster-wide, first come, 15 second release, owner monitor, limits, refusals, permission check on every move and hold.
-- [ ] 4.4 `platform.camera_ptz_audits`, append-only, with retention.
+- [x] 4.4 `platform.camera_ptz_audits`, append-only, with retention.
 - [x] 4.5 Close sessions when a camera is retired or marked missing.
-- [ ] 4.6 Tests: scoped and unscoped operators, revoked mid-hold, two operators, owner crash, refusal per class, audit row before the first move. Unboxed tests delete what they create.
+- [x] 4.6 Tests: scoped and unscoped operators, revoked mid-hold, two operators, owner crash, refusal per class, audit row before the first move. Unboxed tests delete what they create.
 
 If phase 4 exceeds the size limit, split 4.1 and 4.4 into their own PR.
 
