@@ -17,7 +17,7 @@ const (
 
 	wantAxisPTZProbe   = "GET " + axisParamPTZPath
 	wantAxisPTZPresets = "GET /axis-cgi/com/ptz.cgi?query=presetposall"
-	wantAxisPTZStop    = "GET /axis-cgi/com/ptz.cgi?continuouspantiltmove=0,0&continuouszoommove=0"
+	wantAxisPTZStop    = "GET /axis-cgi/com/ptz.cgi?move=stop&continuouszoommove=0"
 	wantAxisPTZLeft    = "GET /axis-cgi/com/ptz.cgi?continuouspantiltmove=-40,0&continuouszoommove=0"
 	wantAxisPTZDock    = "GET /axis-cgi/com/ptz.cgi?gotoserverpresetname=Loading+dock"
 	wantAxisPTZHome    = "GET /axis-cgi/com/ptz.cgi?move=home"
@@ -92,6 +92,15 @@ func TestAxisPTZOpenDescribesTheCamera(t *testing.T) {
 			wantRequests: []string{wantAxisPTZProbe},
 		},
 		{
+			name: "a first channel without presets does not borrow those of the second",
+			routes: map[string]fakeAxisRoute{wantAxisPTZProbe: full, wantAxisPTZPresets: {
+				status: http.StatusOK,
+				body:   "Preset Positions for camera 1\r\n Preset Positions for camera 2\r\npresetposno1=Back door\r\n",
+			}},
+			wantPTZ:      &CameraPTZ{PanTilt: true, Zoom: true, Presets: true},
+			wantRequests: []string{wantAxisPTZProbe, wantAxisPTZPresets},
+		},
+		{
 			name:         "digital-only PTZ",
 			routes:       map[string]fakeAxisRoute{wantAxisPTZProbe: {status: http.StatusOK, body: axisDigitalPTZ}},
 			wantClass:    "ptz_unsupported",
@@ -149,8 +158,10 @@ func TestAxisPTZOpenDescribesTheCamera(t *testing.T) {
 
 func TestAxisPTZCommands(t *testing.T) {
 	const (
-		fullLocator     = `{"host":"192.0.2.20","ptz":{"pan_tilt":true,"zoom":true,"presets":true}}`
-		zoomOnlyLocator = `{"host":"192.0.2.20","ptz":{"zoom":true}}`
+		fullLocator        = `{"host":"192.0.2.20","ptz":{"pan_tilt":true,"zoom":true,"presets":true}}`
+		zoomOnlyLocator    = `{"host":"192.0.2.20","ptz":{"zoom":true}}`
+		presetsOnlyLocator = `{"host":"192.0.2.20","ptz":{"presets":true}}`
+		wantStopTravel     = "GET /axis-cgi/com/ptz.cgi?move=stop"
 	)
 	accepted := fakeAxisRoute{status: http.StatusNoContent}
 	refused := func(text string) fakeAxisRoute { return fakeAxisRoute{status: http.StatusOK, body: "Error: " + text} }
@@ -170,10 +181,36 @@ func TestAxisPTZCommands(t *testing.T) {
 			wantRequests: []string{wantAxisPTZLeft},
 		},
 		{
-			name:         "stop sets every speed to zero",
+			name:         "stop ends pan, tilt and zoom",
 			request:      map[string]any{"action": "stop"},
 			routes:       map[string]fakeAxisRoute{wantAxisPTZStop: accepted},
 			wantRequests: []string{wantAxisPTZStop},
+		},
+		{
+			name:         "stop interrupts the preset travel of a presets-only camera",
+			locator:      presetsOnlyLocator,
+			request:      map[string]any{"action": "stop"},
+			routes:       map[string]fakeAxisRoute{wantStopTravel: accepted},
+			wantRequests: []string{wantStopTravel},
+		},
+		{
+			name:         "a presets-only camera that refuses stop",
+			locator:      presetsOnlyLocator,
+			request:      map[string]any{"action": "stop"},
+			routes:       map[string]fakeAxisRoute{wantStopTravel: refused("invented text")},
+			wantClass:    "ptz_unsupported",
+			wantRequests: []string{wantStopTravel},
+		},
+		{
+			name:      "a preset on a camera without presets",
+			locator:   zoomOnlyLocator,
+			request:   map[string]any{"action": "preset", "preset_id": "Loading dock"},
+			wantClass: "ptz_unsupported",
+		},
+		{
+			name:      "a blank preset",
+			request:   map[string]any{"action": "preset", "preset_id": " "},
+			wantClass: "ptz_unsupported",
 		},
 		{
 			name:         "a zoom-only camera is not told to pan, and speeds stay in range",
@@ -209,10 +246,11 @@ func TestAxisPTZCommands(t *testing.T) {
 			wantRequests: []string{wantAxisPTZLeft},
 		},
 		{
-			name:         "refused stop",
+			// The agent retries every class but ptz_unsupported.
+			name:         "refused stop on a camera that may be moving",
 			request:      map[string]any{"action": "stop"},
 			routes:       map[string]fakeAxisRoute{wantAxisPTZStop: refused("invented text")},
-			wantClass:    "ptz_unsupported",
+			wantClass:    "invalid_response",
 			wantRequests: []string{wantAxisPTZStop},
 		},
 		{
@@ -255,8 +293,9 @@ func TestAxisPTZCommands(t *testing.T) {
 			switch tc.locator {
 			case "":
 				tc.request["locator"] = fullLocator
-			case zoomOnlyLocator:
-				tc.request["locator"] = zoomOnlyLocator
+			case "none":
+			default:
+				tc.request["locator"] = tc.locator
 			}
 			got := runAxisPTZRequest(t, axisConfig(true), tc.request, camera.handle)
 			if got.FailureClass != tc.wantClass {

@@ -127,6 +127,6 @@ func TestAxisCameraWasmPTZRunsOutsideTheSharedPluginLimit(t *testing.T) {
 	}
 	require.Equal(t, []string{
 		"continuouspantiltmove=-40,25&continuouszoommove=0",
-		"continuouspantiltmove=0,0&continuouszoommove=0",
+		"move=stop&continuouszoommove=0",
 	}, commands)
 }

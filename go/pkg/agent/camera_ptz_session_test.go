@@ -114,7 +114,7 @@ func TestCameraPTZRetriesAFailedStop(t *testing.T) {
 		var locators []string
 		rig.answerWith(func(request cameraPTZRequest) string {
 			locators = append(locators, request.Locator)
-			return "timeout"
+			return cameraPTZFailureTimeout
 		})
 		rig.stop("s1")
 		rig.sleep(41 * time.Second)
@@ -132,6 +132,78 @@ func TestCameraPTZRetriesAFailedStop(t *testing.T) {
 		rig.sleep(5 * time.Second)
 		requirePTZ(t, rig, []string{"45000 stop"}, []string{"s1 stopped released true"})
 		requirePTZMarkers(t, dir)
+	})
+}
+
+// Asking again cannot help when the plugin says the camera has no such stop.
+func TestCameraPTZGivesUpOnAnUnsupportedStop(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		rig := newPTZRig(dir)
+		rig.answerWith(func(request cameraPTZRequest) string {
+			if request.Action == cameraPTZActionStop {
+				return cameraPTZFailureUnsupported
+			}
+			return ""
+		})
+		rig.open("s1", ptzCam)
+		rig.preset("s1", "Loading dock")
+		rig.stop("s1")
+		rig.sleep(10 * time.Second)
+		requirePTZ(t, rig,
+			[]string{"0 open", "0 preset Loading dock", "0 stop"},
+			[]string{"s1 opened", "s1 applied", "s1 stopped released false"})
+
+		// After a move the camera still counts as moving: closing asks once
+		// more, and the marker stays for the next start.
+		rig.move("s1", "press-1", 40, 0)
+		rig.stop("s1")
+		rig.sleep(10 * time.Second)
+		rig.closeSession("s1")
+		rig.sleep(10 * time.Second)
+		requirePTZ(t, rig,
+			[]string{"10000 move 40,0,0", "10000 stop", "20000 stop"},
+			[]string{"s1 applied", "s1 stopped released false", "s1 stopped closed false"})
+		requirePTZMarkers(t, dir, ptzCam)
+		require.Empty(t, rig.manager.cameras)
+	})
+}
+
+// A retry that comes due while its camera is being let go must not touch the
+// session that has the camera next.
+func TestCameraPTZLateStopRetryLeavesTheNextSession(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		rig := newPTZRig(dir)
+		rig.lockWithStopRetryDue(ptzCam)
+		rig.manager.endAll(cameraPTZStopStreamLost)
+		rig.manager.open(&ptzSession{id: "s2"}, ptzRigKey(ptzCam))
+		rig.manager.mu.Unlock()
+		synctest.Wait()
+
+		rig.took()
+		rig.preset("s2", "Back door")
+		_, events := rig.took()
+		require.Equal(t, []string{"s2 applied"}, events)
+	})
+}
+
+func TestCameraPTZLateStopRetryAfterShutdown(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		rig := newPTZRig(dir)
+		rig.lockWithStopRetryDue(ptzCam)
+		drained := make(chan struct{})
+		rig.manager.drained = drained
+		rig.manager.endAll(cameraPTZStopShutdown)
+		rig.manager.mu.Unlock()
+		// The late retry runs now. Closing drained again would panic.
+		synctest.Wait()
+		<-drained
+		require.Empty(t, rig.manager.cameras)
 	})
 }
 
@@ -154,7 +226,7 @@ func TestCameraPTZRefusedMoveOwesNoStop(t *testing.T) {
 		// After a timeout it may be moving.
 		rig.answerWith(func(request cameraPTZRequest) string {
 			if request.Action == cameraPTZActionMove {
-				return "timeout"
+				return cameraPTZFailureTimeout
 			}
 			return ""
 		})
@@ -237,7 +309,7 @@ func TestCameraPTZOpenFailsWhileTheOwedStopFails(t *testing.T) {
 		rig := newPTZRig(dir)
 		rig.answerWith(func(cameraPTZRequest) string {
 			time.Sleep(100 * time.Millisecond)
-			return "timeout"
+			return cameraPTZFailureTimeout
 		})
 		rig.manager.Recover()
 		rig.open("s1", ptzCam)
@@ -260,6 +332,13 @@ func TestCameraPTZNewestSessionWins(t *testing.T) {
 		requirePTZ(t, rig,
 			[]string{"0 stop", "0 open"},
 			[]string{"s1 stopped superseded false", "s2 opened", "s1 failed session_unknown"})
+
+		rig.move("s2", "press-2", 0, 40)
+		rig.hold("s2", "press-2")
+		rig.stop("s2")
+		requirePTZ(t, rig,
+			[]string{"0 move 0,40,0", "0 stop"},
+			[]string{"s2 applied", "s2 stopped released true"})
 	})
 }
 

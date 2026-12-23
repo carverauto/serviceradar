@@ -174,16 +174,20 @@ All commands go to `/axis-cgi/com/ptz.cgi`:
 | Request | Arguments |
 | --- | --- |
 | move | `continuouspantiltmove=<pan>,<tilt>&continuouszoommove=<zoom>` |
-| stop | the same with every speed `0` |
+| stop | `move=stop`, with `&continuouszoommove=0` when the camera has zoom |
 | home | `move=home` |
 | preset | `gotoserverpresetname=<name>` |
 | list presets | `query=presetposall` |
 
-Only axes the camera reports are sent. The camera account needs "Viewer with
+A move names only axes the camera reports. VAPIX documents `move=stop` for
+pan/tilt only, so zoom is stopped by its speed. A named preset on a camera
+without presets, or a blank one, is `ptz_unsupported` and is not sent. The camera account needs "Viewer with
 access to PTZ controls"; otherwise the answer is `ptz_not_permitted`. VAPIX
 reports a refusal as HTTP 200 with a body starting `Error:`, which becomes
 `camera_control_queue_enabled` when it mentions the queue, `preset_not_found`
-for a preset, and `ptz_unsupported` otherwise.
+for a preset, and `ptz_unsupported` otherwise. A refused stop on a camera with
+pan/tilt or zoom is `invalid_response` instead: the camera may still be moving,
+and the agent does not retry a stop that is `ptz_unsupported`.
 
 ## Required Capabilities
 

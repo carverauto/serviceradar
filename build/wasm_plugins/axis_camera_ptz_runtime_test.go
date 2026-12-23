@@ -58,7 +58,7 @@ func TestAXISCameraPTZUnderWasm(t *testing.T) {
 	run(map[string]any{"action": "stop", "locator": opened["locator"]})
 	want := []string{
 		"com/ptz.cgi?continuouspantiltmove=-40,20&continuouszoommove=0",
-		"com/ptz.cgi?continuouspantiltmove=0,0&continuouszoommove=0",
+		"com/ptz.cgi?move=stop&continuouszoommove=0",
 	}
 	if !slices.Equal(requests, want) {
 		t.Fatalf("requests = %q, want %q", requests, want)

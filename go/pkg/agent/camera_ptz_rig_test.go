@@ -99,7 +99,7 @@ func (r *ptzRig) send(session string, frame *proto.CameraPtzRequest) {
 
 func (r *ptzRig) open(session, camera string) {
 	r.send(session, &proto.CameraPtzRequest{Action: &proto.CameraPtzRequest_Open{
-		Open: &proto.CameraPtzOpen{PluginAssignmentId: "assignment-example", VendorCameraId: camera},
+		Open: &proto.CameraPtzOpen{PluginAssignmentId: ptzRigKey(camera).AssignmentID, VendorCameraId: camera},
 	}})
 }
 
@@ -123,6 +123,34 @@ func (r *ptzRig) preset(session, id string) {
 
 func (r *ptzRig) closeSession(session string) {
 	r.send(session, &proto.CameraPtzRequest{Action: &proto.CameraPtzRequest_Close{Close: &proto.CameraPtzClose{}}})
+}
+
+func ptzRigKey(camera string) cameraPTZKey {
+	return cameraPTZKey{AssignmentID: "assignment-example", VendorCameraID: camera}
+}
+
+// lockWithStopRetryDue returns with the manager's lock held and the retry of a
+// failed stop already fired, so that its callback waits for the lock.
+func (r *ptzRig) lockWithStopRetryDue(camera string) {
+	r.answerWith(func(request cameraPTZRequest) string {
+		if request.Action == cameraPTZActionStop {
+			return cameraPTZFailureTimeout
+		}
+		return ""
+	})
+	r.open("s1", camera)
+	r.preset("s1", "Loading dock")
+	r.stop("s1")
+
+	r.manager.mu.Lock()
+	retry := r.manager.cameras[ptzRigKey(camera)].retry
+	time.Sleep(cameraPTZStopRetry)
+	// Both timers are due at the same instant, in no fixed order. Stop reports
+	// whether the retry has yet to fire; if so, let it come due again.
+	for retry.Stop() {
+		retry.Reset(cameraPTZStopRetry)
+		time.Sleep(cameraPTZStopRetry)
+	}
 }
 
 // sleep advances the clock and lets everything due by then happen.

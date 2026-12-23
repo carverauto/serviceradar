@@ -52,7 +52,7 @@ func (m *cameraPTZManager) pump(c *ptzCamera) {
 		m.start(c, command.request, command.received, func(document cameraPTZDocument) {
 			m.finishCommand(c, command, wasMoving, document.FailureClass)
 		})
-	case c.session == nil:
+	case c.session == nil && m.cameras[c.key] == c:
 		delete(m.cameras, c.key)
 		if m.drained != nil && len(m.cameras) == 0 {
 			close(m.drained)
@@ -206,6 +206,12 @@ func (m *cameraPTZManager) finishStop(c *ptzCamera, failureClass string) {
 		m.failOpen(c, c.open.seq, failureClass)
 	}
 
+	// The plugin has no stop for this camera, so asking again changes nothing.
+	if failureClass == cameraPTZFailureUnsupported {
+		c.stop, c.failingSince = nil, time.Time{}
+		return
+	}
+
 	if c.failingSince.IsZero() {
 		c.failingSince = time.Now()
 	}
@@ -215,12 +221,19 @@ func (m *cameraPTZManager) finishStop(c *ptzCamera, failureClass string) {
 		// The camera may have moved to another address: look it up again.
 		c.locator = ""
 	}
-	c.retry = time.AfterFunc(delay, func() {
+	var retry *time.Timer
+	retry = time.AfterFunc(delay, func() {
 		m.mu.Lock()
 		defer m.mu.Unlock()
+		// Stopping a timer does not recall a callback that already waits for
+		// the lock.
+		if c.retry != retry {
+			return
+		}
 		c.retry = nil
 		m.pump(c)
 	})
+	c.retry = retry
 }
 
 func (m *cameraPTZManager) stopped(session *ptzSession, seq uint64, reason string, confirmed bool) {

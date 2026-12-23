@@ -45,6 +45,9 @@ const (
 	axisPTZPath        = "/axis-cgi/com/ptz.cgi?"
 	axisPTZPresetsPath = axisPTZPath + "query=presetposall"
 	axisPTZHomePath    = axisPTZPath + "move=home"
+	axisPTZStopPath    = axisPTZPath + "move=stop"
+
+	axisPresetsHeader = "Preset Positions for camera"
 )
 
 type cameraPTZRequest struct {
@@ -125,6 +128,11 @@ func runAxisPTZ(ctx context.Context, raw []byte, request cameraPTZRequest) camer
 		return cameraPTZDocument{FailureClass: cameraPTZFailureUnsupported}
 	}
 	_, failureClass = getAxisPTZ(ctx, client, path, request.Action)
+	if request.Action == cameraPTZActionStop && failureClass == cameraPTZFailureUnsupported &&
+		(locator.PTZ.PanTilt || locator.PTZ.Zoom) {
+		// This camera may be moving, and the agent gives up on ptz_unsupported.
+		failureClass = cameraPTZFailureInvalidResponse
+	}
 	return cameraPTZDocument{FailureClass: failureClass}
 }
 
@@ -202,21 +210,26 @@ func describeAxisPTZ(ctx context.Context, client cameraHTTPGetter, locator axisP
 	return document
 }
 
-// axisPTZCommandPath names only the axes the camera has, and always all of
-// them, so a new direction also ends the movement of the previous one.
+// axisPTZCommandPath returns "" for what the camera cannot do. A move names only
+// the axes the camera has, and always all of them, so a new direction also ends
+// the movement of the previous one.
 func axisPTZCommandPath(request cameraPTZRequest, ptz CameraPTZ) string {
 	switch request.Action {
-	case cameraPTZActionMove, cameraPTZActionStop:
-		pan, tilt, zoom := 0, 0, 0
-		if request.Action == cameraPTZActionMove {
-			pan, tilt, zoom = axisPTZSpeed(request.Pan), axisPTZSpeed(request.Tilt), axisPTZSpeed(request.Zoom)
+	case cameraPTZActionStop:
+		// Every camera is asked, because a preset travel can be stopped too.
+		// VAPIX documents move=stop for pan and tilt only.
+		if ptz.Zoom {
+			return axisPTZStopPath + "&continuouszoommove=0"
 		}
+		return axisPTZStopPath
+	case cameraPTZActionMove:
 		var speeds []string
 		if ptz.PanTilt {
-			speeds = append(speeds, fmt.Sprintf("continuouspantiltmove=%d,%d", pan, tilt))
+			speeds = append(speeds, fmt.Sprintf("continuouspantiltmove=%d,%d",
+				axisPTZSpeed(request.Pan), axisPTZSpeed(request.Tilt)))
 		}
 		if ptz.Zoom {
-			speeds = append(speeds, fmt.Sprintf("continuouszoommove=%d", zoom))
+			speeds = append(speeds, fmt.Sprintf("continuouszoommove=%d", axisPTZSpeed(request.Zoom)))
 		}
 		if len(speeds) == 0 {
 			return ""
@@ -225,6 +238,9 @@ func axisPTZCommandPath(request cameraPTZRequest, ptz CameraPTZ) string {
 	case cameraPTZActionPreset:
 		if request.PresetID == cameraPTZHomePreset {
 			return axisPTZHomePath
+		}
+		if !ptz.Presets || strings.TrimSpace(request.PresetID) == "" {
+			return ""
 		}
 		return axisPTZPath + "gotoserverpresetname=" + url.QueryEscape(request.PresetID)
 	default:
@@ -284,19 +300,17 @@ func axisPTZFailureClass(failure *axisSourceFailure) string {
 	}
 }
 
-// parseAxisPresets reads "presetposno<n>=<name>" lines, up to the presets of a
-// second video channel: the reported streams show the first.
+// parseAxisPresets reads the "presetposno<n>=<name>" lines of the first video
+// channel, which is the one commands move and the reported streams show.
 func parseAxisPresets(body string) []cameraPTZPreset {
 	var presets []cameraPTZPreset
 	for _, line := range strings.Split(body, "\n") {
-		key, name, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if !ok {
-			if len(presets) > 0 && strings.HasPrefix(line, "Preset Positions for camera") {
-				break
-			}
-			continue
+		line = strings.TrimSpace(line)
+		if channel, ok := strings.CutPrefix(line, axisPresetsHeader); ok && strings.TrimSpace(channel) != "1" {
+			break
 		}
-		if strings.HasPrefix(key, "presetposno") && name != "" {
+		key, name, ok := strings.Cut(line, "=")
+		if ok && strings.HasPrefix(key, "presetposno") && name != "" {
 			presets = append(presets, cameraPTZPreset{ID: name, Name: name})
 		}
 	}
