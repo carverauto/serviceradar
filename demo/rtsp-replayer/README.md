@@ -91,17 +91,21 @@ ffmpeg -i <original> -c:v libx264 -preset slow -crf 20 -bf 0 -g 60 \
 # quarry only: scale the 4K original down with -vf scale=1920:1080
 ```
 
-## Build
+## Build and publish
 
 ```sh
 bazel test --config=remote //demo/rtsp-replayer:replayer_test
 bazel test --config=remote //demo/rtsp-replayer:encode_test  # real encode, image's ffmpeg
 bazel build --config=remote //demo/rtsp-replayer:image   # multiarch index
-bazel run //demo/rtsp-replayer:image_push                # :latest, note digest
 ```
 
-(`image_push` must run without `--config=remote`: the push runner needs a
-host jq, and the remote config resolves the Linux one.)
+Do not push from a workstation. Publish a signed, promoted image through
+[`.github/workflows/publish-onvif-replayer.yml`](../../.github/workflows/publish-onvif-replayer.yml)
+from `staging` (or a `test/demo-test-*` branch):
+
+```sh
+gh workflow run publish-onvif-replayer.yml --ref staging -f image=rtsp-replayer
+```
 
 Pinned third-party artifacts (MODULE.bazel `http_file`):
 
@@ -150,7 +154,7 @@ Port: 8554/tcp (RTSP over TCP only). Use TCP probes on 8554. Mount an
 re-download and the encode, and the supervisor can write its config beside
 `clips/`. Sources take about 135 MB and renditions about 95 MB. The probes only
 cover MediaMTX: on a new pod the port opens before the clips are encoded.
-Deploy the image **by digest** from the push output, not
+Deploy the image **by digest** from the workflow summary, not
 `:latest`.
 
 ### Synthetic Axis MQTT Event Emission (Opt-In)

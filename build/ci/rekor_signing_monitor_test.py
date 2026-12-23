@@ -470,7 +470,8 @@ class MonitorTest(unittest.TestCase):
                 (7, "release.yml", "refs/tags/v1", (True,)),
                 (8, "publish-media-worker-cuda.yml", "refs/heads/staging", (False, True)),
                 (9, "publish-media-worker-cuda.yml", "refs/heads/test/demo-test-12", (True, False)),
-                (10, "publish-camera-vlm-cuda.yml", "refs/heads/staging", (True,))]:
+                (10, "publish-camera-vlm-cuda.yml", "refs/heads/staging", (True,)),
+                (11, "publish-onvif-replayer.yml", "refs/heads/staging", (True,))]:
             entry = self.world.add_entry(f"synthetic payload {run_id}".encode())
             entries[entry["uuid"]] = run_id
             self.world.add_run(workflow, run_id, NOW - timedelta(hours=4), NOW - timedelta(hours=2),

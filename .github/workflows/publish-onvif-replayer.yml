@@ -1,8 +1,16 @@
-name: Publish ONVIF Replayer OCI Image
+name: Publish Demo Replayer OCI Image
 
 on:
   workflow_dispatch:
     inputs:
+      image:
+        description: "Demo replayer to publish"
+        required: true
+        default: onvif-replayer
+        type: choice
+        options:
+          - onvif-replayer
+          - rtsp-replayer
       extra_tag:
         description: "Optional extra tag to apply (e.g. demo-v1)"
         required: false
@@ -111,8 +119,9 @@ jobs:
           HARBOR_PROMOTION_ROBOT_SECRET: ${{ secrets.HARBOR_PROMOTION_ROBOT_SECRET }}
         run: python3 ./scripts/ci/harbor-publish.py setup
 
-      - name: Build, push, sign, and promote serviceradar-onvif-replayer
+      - name: Build, push, sign, and promote the replayer
         env:
+          REPLAYER: ${{ inputs.image }}
           EXTRA_TAG: ${{ github.event.inputs.extra_tag }}
           OPENBAO_ADDR: https://openbao-active.openbao-system.svc.cluster.local:8200
           OPENBAO_K8S_ROLE: github-signing-runner
@@ -120,7 +129,14 @@ jobs:
           COSIGN_KEY_REF: hashivault://cosign-release
         run: |
           set -euo pipefail
-          repo="serviceradar-onvif-replayer"
+          case "${REPLAYER}" in
+            onvif-replayer | rtsp-replayer) ;;
+            *)
+              echo "Unknown replayer: ${REPLAYER}" >&2
+              exit 1
+              ;;
+          esac
+          repo="serviceradar-${REPLAYER}"
           sha_tag="sha-${GITHUB_SHA}"
           tags=("${sha_tag}" "latest")
           if [[ -n "${EXTRA_TAG}" ]]; then
@@ -137,7 +153,7 @@ jobs:
           done
 
           python3 "${HARBOR_PUBLISH_TOOL}" build \
-            bazel run -c opt --config=remote --stamp //demo/onvif-replayer:image_push -- "${push_args[@]}"
+            bazel run -c opt --config=remote --stamp "//demo/${REPLAYER}:image_push" -- "${push_args[@]}"
 
           build_ref="${OCI_REGISTRY}/serviceradar-builds/${repo}:${sha_tag}"
           digest="$(python3 "${HARBOR_PUBLISH_TOOL}" build oras resolve "${build_ref}")"
@@ -162,7 +178,7 @@ jobs:
           protected_ref="${OCI_REGISTRY}/${OCI_PROJECT}/${repo}@${digest}"
           echo "Published signed image: ${protected_ref}"
           {
-            printf '### serviceradar-onvif-replayer\n\n'
+            printf '### %s\n\n' "${repo}"
             printf -- '- Image: `%s`\n' "${protected_ref}"
             printf -- '- Tags: %s\n' "${tags[*]}"
           } >> "${GITHUB_STEP_SUMMARY}"
