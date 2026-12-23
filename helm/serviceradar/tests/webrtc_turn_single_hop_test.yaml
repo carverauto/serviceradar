@@ -225,6 +225,82 @@ tests:
       - failedTemplate:
           errorPattern: "webrtc.media.portRange must satisfy"
 
+  - it: fails rendering the malformed media network 999.0.0.1/24
+    set:
+      webrtc.turnServer.mediaPeerCIDRs: ["999.0.0.1/24"]
+    template: templates/webrtc-turn-single-hop-policies.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "mediaPeerCIDRs entries must be CIDRs and not a catch-all"
+
+  - it: fails rendering the malformed media network 010.0.0.0/8
+    set:
+      webrtc.turnServer.mediaPeerCIDRs: ["010.0.0.0/8"]
+    template: templates/webrtc-turn-single-hop-policies.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "mediaPeerCIDRs entries must be CIDRs and not a catch-all"
+
+  - it: fails rendering the malformed media network 2001:db8:::1/64
+    set:
+      webrtc.turnServer.mediaPeerCIDRs: ["2001:db8:::1/64"]
+    template: templates/webrtc-turn-single-hop-policies.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "mediaPeerCIDRs entries must be CIDRs and not a catch-all"
+
+  - it: fails rendering the malformed media network :/64
+    set:
+      webrtc.turnServer.mediaPeerCIDRs: [":/64"]
+    template: templates/webrtc-turn-single-hop-policies.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "mediaPeerCIDRs entries must be CIDRs and not a catch-all"
+
+  - it: fails rendering an explicit media port min of 0
+    set:
+      webrtc.media.portRange.min: 0
+    template: templates/webrtc-turn-single-hop-policies.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "webrtc.media.portRange must satisfy"
+
+  - it: fails rendering an explicit media port max of 0
+    set:
+      webrtc.media.portRange.max: 0
+    template: templates/webrtc-turn-single-hop-policies.yaml
+    asserts:
+      - failedTemplate:
+          errorPattern: "webrtc.media.portRange must satisfy"
+
+  - it: renders the well-formed media network 198.51.100.0/24
+    set:
+      webrtc.turnServer.mediaPeerCIDRs: ["198.51.100.0/24"]
+    template: templates/core.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_MEDIA_CIDRS
+            value: "198.51.100.0/24"
+
+  - it: renders the well-formed media network 2001:db8:100::/56
+    set:
+      webrtc.turnServer.mediaPeerCIDRs: ["2001:db8:100::/56"]
+    template: templates/core.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_MEDIA_CIDRS
+            value: "2001:db8:100::/56"
+
   - it: fails rendering a deny list that single hop would ignore
     set:
       webrtc.turnServer.deniedPeerCIDRs: ["198.51.100.0/24"]

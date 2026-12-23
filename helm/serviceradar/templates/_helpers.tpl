@@ -1417,6 +1417,46 @@ port are rejected so PHX_HOST and Endpoint.url cannot disagree.
 {{- end -}}
 
 {{/*
+Renders "true" when the string context is an IPv4 or IPv6 CIDR in canonical
+text form with a non-zero prefix (no catch-all), and nothing otherwise.
+*/}}
+{{- define "serviceradar.strictCIDR" -}}
+{{- $cidr := . -}}
+{{- $ipv4Pattern := `^((0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])/([1-9]|[12][0-9]|3[0-2])$` -}}
+{{- $validCIDR := regexMatch $ipv4Pattern $cidr -}}
+{{- if and (not $validCIDR) (contains ":" $cidr) -}}
+  {{- $cidrParts := splitList "/" $cidr -}}
+  {{- if eq (len $cidrParts) 2 -}}
+    {{- $address := index $cidrParts 0 -}}
+    {{- $prefix := index $cidrParts 1 -}}
+    {{- $prefixValid := regexMatch `^([1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$` $prefix -}}
+    {{- $addressValid := and (regexMatch `^[0-9A-Fa-f:]+$` $address) (not (contains ":::" $address)) -}}
+    {{- $compressed := splitList "::" $address -}}
+    {{- if and $prefixValid $addressValid (le (len $compressed) 2) -}}
+      {{- $groups := list -}}
+      {{- range $side := $compressed -}}
+        {{- if ne $side "" -}}
+          {{- $groups = concat $groups (splitList ":" $side) -}}
+        {{- end -}}
+      {{- end -}}
+      {{- $groupsValid := true -}}
+      {{- range $group := $groups -}}
+        {{- if not (regexMatch `^[0-9A-Fa-f]{1,4}$` $group) -}}
+          {{- $groupsValid = false -}}
+        {{- end -}}
+      {{- end -}}
+      {{- if eq (len $compressed) 2 -}}
+        {{- $validCIDR = and $groupsValid (lt (len $groups) 8) -}}
+      {{- else -}}
+        {{- $validCIDR = and $groupsValid (eq (len $groups) 8) -}}
+      {{- end -}}
+    {{- end -}}
+  {{- end -}}
+{{- end -}}
+{{- if $validCIDR -}}true{{- end -}}
+{{- end -}}
+
+{{/*
 Resolved WebRTC ICE credential configuration (add-webrtc-turn-relay), returned
 as YAML for `fromYaml`:
 
@@ -1465,14 +1505,20 @@ values, an environment value, or the unified credential store.
 {{- $singleHop := and $turnEnabled (default false $turn.singleHop) -}}
 {{- $mediaCIDRs := default (list) $turn.mediaPeerCIDRs -}}
 {{- $mediaPorts := default (dict) (default (dict) $webrtc.media).portRange -}}
-{{- $mediaPortMin := int (default 20000 $mediaPorts.min) -}}
-{{- $mediaPortMax := int (default 20499 $mediaPorts.max) -}}
+{{- $mediaPortMin := 20000 -}}
+{{- if not (kindIs "invalid" $mediaPorts.min) -}}
+  {{- $mediaPortMin = int $mediaPorts.min -}}
+{{- end -}}
+{{- $mediaPortMax := 20499 -}}
+{{- if not (kindIs "invalid" $mediaPorts.max) -}}
+  {{- $mediaPortMax = int $mediaPorts.max -}}
+{{- end -}}
 {{- if $singleHop -}}
   {{- if or (not (kindIs "slice" $mediaCIDRs)) (eq (len $mediaCIDRs) 0) -}}
     {{- fail "webrtc.turnServer.singleHop needs webrtc.turnServer.mediaPeerCIDRs: the pod network(s) core-elx runs in, the only peers the TURN server may relay to" -}}
   {{- end -}}
   {{- range $cidr := $mediaCIDRs -}}
-    {{- if not (and (kindIs "string" $cidr) (regexMatch `^([0-9]{1,3}(\.[0-9]{1,3}){3}/([1-9]|[12][0-9]|3[0-2])|[0-9A-Fa-f:]*:[0-9A-Fa-f:]*/([1-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))$` $cidr)) -}}
+    {{- if not (and (kindIs "string" $cidr) (eq (include "serviceradar.strictCIDR" $cidr) "true")) -}}
       {{- fail (printf "webrtc.turnServer.mediaPeerCIDRs entries must be CIDRs and not a catch-all, got %v" $cidr) -}}
     {{- end -}}
   {{- end -}}
