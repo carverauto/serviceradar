@@ -119,13 +119,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.Pipeline do
         |> get_child()
         |> via_out(output_pad)
         |> via_in(input_pad, options: [kind: :video])
-        |> child(sink_name, %WebRTCViewerBin{
-          signaling: signaling,
-          tracks: [:video],
-          video_codec: :h264,
-          ice_servers: Keyword.get(opts, :ice_servers, []),
-          payload_rtp: true
-        })
+        |> child(sink_name, viewer_bin(signaling, opts))
 
       actions = [spec: crash_group(spec, {:webrtc_viewer, viewer_session_id}), reply: :ok]
 
@@ -323,6 +317,21 @@ defmodule ServiceRadarCoreElx.CameraRelay.Pipeline do
   end
 
   def handle_crash_group_down(_group_name, _ctx, state), do: {[], state}
+
+  # Without a configured media port range `opts` carries no ICE port options and
+  # the bin keeps its defaults.
+  defp viewer_bin(signaling, opts) do
+    struct!(
+      %WebRTCViewerBin{
+        signaling: signaling,
+        tracks: [:video],
+        video_codec: :h264,
+        ice_servers: Keyword.get(opts, :ice_servers, []),
+        payload_rtp: true
+      },
+      Keyword.take(opts, [:ice_port_range, :ice_ip_filter])
+    )
+  end
 
   # The crashed children are already gone and Membrane unlinks their tee pads;
   # only the bookkeeping and the owner notification are left to do.
