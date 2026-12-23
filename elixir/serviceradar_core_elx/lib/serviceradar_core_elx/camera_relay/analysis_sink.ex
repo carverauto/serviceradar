@@ -59,6 +59,9 @@ defmodule ServiceRadarCoreElx.CameraRelay.AnalysisSink do
   end
 
   @impl true
+  def handle_playing(_ctx, state), do: {[notify_parent: :playing], state}
+
+  @impl true
   def handle_buffer(_pad, buffer, _ctx, state) do
     metadata = Map.get(buffer, :metadata, %{})
     pts = normalize_timestamp(buffer.pts)

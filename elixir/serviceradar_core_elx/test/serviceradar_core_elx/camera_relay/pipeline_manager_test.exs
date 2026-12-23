@@ -13,6 +13,8 @@ defmodule ServiceRadarCoreElx.CameraRelay.PipelineManagerTest do
   alias ServiceRadarCoreElx.CameraRelay.ViewerRegistry
   alias ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManager
 
+  require Membrane.Core.Message
+
   defmodule RelaySessionLookup do
     @moduledoc false
     def fetch_session(relay_session_id), do: {:ok, %{relay_session_id: relay_session_id}}
@@ -407,15 +409,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.PipelineManagerTest do
   # The attach used to be acknowledged while the tee was still being linked, so
   # chunks recorded right after it could pass the tee and never reach the branch.
   test "acknowledges an analysis branch only once it receives the relay's chunks" do
-    relay_session_id = "relay-analysis-ack-#{System.unique_integer([:positive])}"
-    assert {:ok, %{pipeline_pid: pipeline}} = PipelineManager.open_session(%{relay_session_id: relay_session_id})
-    on_exit(fn -> PipelineManager.close_session(relay_session_id) end)
-
-    # A suspended tee cannot take the branch's link, so the branch cannot be attached yet.
-    {:ok, tee} = Membrane.Testing.Pipeline.get_child_pid(pipeline, :camera_browser_tee)
-    on_exit(fn -> if Process.alive?(tee), do: :sys.resume(tee) end)
-    :ok = :sys.suspend(tee)
-    :ok = :sys.suspend(pipeline)
+    {relay_session_id, pipeline, tee} = suspend_analysis_relay()
 
     # Both requests queue in this order ahead of anything the new branch can send,
     # so the barrier's reply proves the add request was handled with the tee still
@@ -434,6 +428,43 @@ defmodule ServiceRadarCoreElx.CameraRelay.PipelineManagerTest do
 
     assert :ok = PipelineManager.record_chunk(relay_session_id, disconnect_test_chunk(1))
     assert_receive {:camera_analysis_input, %{relay_session_id: ^relay_session_id, sequence: 1}}
+  end
+
+  test "a failed analysis attach reports the sink crash and allows a retry on the same relay" do
+    {relay_session_id, pipeline, tee} = suspend_analysis_relay()
+    branch_id = "analysis-branch-crash"
+
+    # Queue the lookup before the pipeline can block linking the sink to the suspended tee.
+    add_request = :gen_server.send_request(pipeline, {:add_analysis_branch, branch_id, [subscriber: self()]})
+    lookup = Membrane.Core.Message.new(:get_child_pid, {:analysis_sink, branch_id})
+    sink_request = :gen_server.send_request(pipeline, lookup)
+    :ok = :sys.resume(pipeline)
+
+    assert {:reply, {:ok, sink}} = :gen_server.receive_response(sink_request, 30_000)
+    monitor = Process.monitor(sink)
+    Process.exit(sink, :kill)
+    assert_receive {:DOWN, ^monitor, :process, ^sink, :killed}
+    :ok = :sys.resume(tee)
+
+    assert :gen_server.receive_response(add_request, 30_000) == {:reply, {:error, :branch_crashed}}
+    assert Process.alive?(pipeline)
+    assert :ok = PipelineManager.add_analysis_branch(relay_session_id, branch_id, subscriber: self())
+    assert :ok = PipelineManager.record_chunk(relay_session_id, disconnect_test_chunk(1))
+    assert_receive {:camera_analysis_input, %{relay_session_id: ^relay_session_id, sequence: 1}}
+  end
+
+  defp suspend_analysis_relay do
+    relay_session_id = "relay-analysis-#{System.unique_integer([:positive])}"
+    assert {:ok, %{pipeline_pid: pipeline}} = PipelineManager.open_session(%{relay_session_id: relay_session_id})
+    on_exit(fn -> PipelineManager.close_session(relay_session_id) end)
+
+    # A suspended tee cannot take the branch's link, so the branch cannot be attached yet.
+    {:ok, tee} = Membrane.Testing.Pipeline.get_child_pid(pipeline, :camera_browser_tee)
+    on_exit(fn -> if Process.alive?(tee), do: :sys.resume(tee) end)
+    :ok = :sys.suspend(tee)
+    :ok = :sys.suspend(pipeline)
+
+    {relay_session_id, pipeline, tee}
   end
 
   test "attaches a bounded analysis branch without creating another relay session" do

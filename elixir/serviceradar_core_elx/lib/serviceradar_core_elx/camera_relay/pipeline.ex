@@ -271,14 +271,13 @@ defmodule ServiceRadarCoreElx.CameraRelay.Pipeline do
     end
   end
 
-  def handle_child_notification(_notification, _child, _ctx, state), do: {[], state}
-
-  @impl true
-  def handle_child_playing({:analysis_sink, branch_id}, _ctx, state) do
+  # Membrane can invoke handle_child_playing after a failed link, before
+  # reporting the crash. Only the sink itself can confirm it started playing.
+  def handle_child_notification(:playing, {:analysis_sink, branch_id}, _ctx, state) do
     answer_analysis_addition(state, branch_id, :ok)
   end
 
-  def handle_child_playing(_child, _ctx, state), do: {[], state}
+  def handle_child_notification(_notification, _child, _ctx, state), do: {[], state}
 
   # A connected WebRTC bin loses its linked input as its internal crash group
   # shuts down, before the viewer crash-group notification reaches us. Membrane
