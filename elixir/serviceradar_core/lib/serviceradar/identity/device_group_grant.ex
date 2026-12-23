@@ -6,8 +6,8 @@ defmodule ServiceRadar.Identity.DeviceGroupGrant do
   Members of `user_group` may use each listed permission on the devices that
   are members of `device_group` or of a group below it. Only scopable keys are
   allowed (`devices.update`, `devices.cameras.view`,
-  `devices.cameras.recordings.view`), so a grant can never confer delete,
-  restore, group assignment or any other device action.
+  `devices.cameras.recordings.view`, `devices.cameras.ptz.control`), so a grant
+  can never confer delete, restore, group assignment or any other device action.
 
   Grants only widen access: an actor holding the fleet-wide key is unaffected.
   Writes go through `ServiceRadar.Identity.DeviceGroupGrantPolicy`, which needs

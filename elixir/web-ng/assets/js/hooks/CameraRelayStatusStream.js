@@ -96,9 +96,11 @@ export default {
     }
 
     const fullscreenButton = this.el.querySelector("[data-role='live-fullscreen']")
-    fullscreenButton?.addEventListener("click", () =>
-      toggleFullscreen(fullscreenButton.parentElement, this.el.querySelector("[data-role='video-element']"))
-    )
+    fullscreenButton?.addEventListener("click", () => {
+      // A page with controls beside the video marks the element that holds both.
+      const stage = this.el.closest("[data-fullscreen-stage]") || fullscreenButton.parentElement
+      toggleFullscreen(stage, this.el.querySelector("[data-role='video-element']"))
+    })
 
     this.viewer.start()
   },

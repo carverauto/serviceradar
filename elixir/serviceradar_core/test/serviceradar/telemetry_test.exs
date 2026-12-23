@@ -625,6 +625,7 @@ defmodule ServiceRadar.TelemetryTest do
       assert [:serviceradar, :camera_relay, :session, :closed, :count] in metric_names
       assert [:serviceradar, :camera_relay, :session, :failed, :count] in metric_names
       assert [:serviceradar, :camera_relay, :session, :viewer_count] in metric_names
+      assert [:serviceradar, :camera_relay, :viewer, :refused, :count] in metric_names
       assert [:serviceradar, :camera_relay, :analysis, :branch_opened, :count] in metric_names
       assert [:serviceradar, :camera_relay, :analysis, :branch_closed, :count] in metric_names
       assert [:serviceradar, :camera_relay, :analysis, :sample_emitted, :count] in metric_names

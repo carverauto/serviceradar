@@ -15,7 +15,8 @@ defmodule ServiceRadar.Identity.RBAC.AuthorizationContext do
   @scopable_permissions [
     "devices.update",
     "devices.cameras.view",
-    "devices.cameras.recordings.view"
+    "devices.cameras.recordings.view",
+    "devices.cameras.ptz.control"
   ]
 
   defstruct permissions: MapSet.new(), device_group_ids: %{}

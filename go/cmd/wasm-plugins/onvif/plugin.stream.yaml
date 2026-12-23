@@ -1,6 +1,6 @@
 id: onvif-camera-stream
 name: ONVIF Camera Stream
-version: 0.1.0
+version: 0.1.1
 description: ONVIF Profile S/T camera streaming plugin using the ServiceRadar media host bridge
 entrypoint: stream_camera
 runtime: wasi-preview1

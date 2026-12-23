@@ -8,6 +8,8 @@ defmodule ServiceRadarCoreElx.RemoteDesktop.WebRTCSignalPolicy do
 
   import Bitwise, only: [&&&: 2, >>>: 2]
 
+  alias ServiceRadarCoreElx.CameraRelay.MediaPorts
+
   @allowed_media_types MapSet.new(["application", "video"])
   @allowed_video_codecs MapSet.new([
                           "h264",
@@ -55,6 +57,31 @@ defmodule ServiceRadarCoreElx.RemoteDesktop.WebRTCSignalPolicy do
     with {:ok, candidate_line} <- extract_candidate_line(candidate),
          {:ok, address} <- candidate_address(candidate_line) do
       validate_candidate_address(address)
+    end
+  end
+
+  @doc """
+  Validates a candidate of core-elx's own peer before the browser gets it.
+
+  The same rules apply, except that a host candidate on a media socket passes:
+  a TURN server that runs single hop relays to exactly that private address, and
+  the browser can only ask it to for a candidate it was given.
+  """
+  @spec validate_local_candidate(term(), GenServer.server()) :: :ok | {:error, reason()}
+  def validate_local_candidate(candidate, media_ports) do
+    with {:error, :blocked_ice_candidate} = blocked <- validate_ice_candidate(candidate) do
+      if media_host_candidate?(candidate, media_ports), do: :ok, else: blocked
+    end
+  end
+
+  defp media_host_candidate?(candidate, media_ports) do
+    with {:ok, line} <- extract_candidate_line(candidate),
+         [_foundation, _component, _transport, _priority, address, port, "typ", "host" | _rest] <- String.split(line),
+         {:ok, address} <- address |> String.to_charlist() |> :inet.parse_address(),
+         {port, ""} <- Integer.parse(port) do
+      MediaPorts.media_socket?(media_ports, address, port)
+    else
+      _other -> false
     end
   end
 

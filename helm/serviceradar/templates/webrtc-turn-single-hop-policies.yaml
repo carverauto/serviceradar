@@ -1,0 +1,92 @@
+{{- /*
+Network policies of the single-hop TURN server (scale-webrtc-media-relay).
+
+The egress policy renders even when the chart-wide networkPolicy is off: the
+server's allow list knows addresses, not ports, so this policy is what keeps a
+viewer's TURN credential to the media ports of the media-serving pods. DNS is
+left out because the server resolves nothing.
+
+The core-elx ingress rule renders only with the chart-wide policy. Without it
+nothing restricts core-elx ingress, and a first ingress policy would close every
+other port.
+*/ -}}
+{{- $turn := default (dict) (default (dict) .Values.webrtc).turnServer -}}
+{{- if and $turn.enabled $turn.singleHop }}
+{{- $ice := include "serviceradar.webrtcIce" . | fromYaml -}}
+{{- $name := include "serviceradar.webrtcTurnServerName" . -}}
+{{- $np := default (dict) .Values.networkPolicy -}}
+{{- $calico := default (dict) $np.calicoLogDenied -}}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-media-egress
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/component: turn-server
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $name }}
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              serviceradar.io/webrtc-media: "true"
+      ports:
+        - protocol: UDP
+          port: {{ $ice.mediaPortMin }}
+          endPort: {{ $ice.mediaPortMax }}
+{{- if default false $calico.enabled }}
+---
+# The TURN pod is exempt from the chart's Calico deny policy, whose allows are
+# wider than this. Same rule here, with the same logging of what it refuses.
+apiVersion: projectcalico.org/v3
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-media-egress-calico
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/component: turn-server
+spec:
+  order: {{ subf (default 1000 $calico.order) 1 }}
+  selector: {{ printf "app == '%s'" $name | quote }}
+  types:
+    - Egress
+  egress:
+    - action: Allow
+      protocol: UDP
+      destination:
+        selector: "serviceradar.io/webrtc-media == 'true'"
+        ports:
+          - {{ printf "%d:%d" (int $ice.mediaPortMin) (int $ice.mediaPortMax) | quote }}
+    - action: Log
+    - action: Deny
+{{- end }}
+{{- if default false $np.enabled }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-media-ingress
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/component: core
+spec:
+  podSelector:
+    matchLabels:
+      serviceradar.io/webrtc-media: "true"
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: {{ $name }}
+      ports:
+        - protocol: UDP
+          port: {{ $ice.mediaPortMin }}
+          endPort: {{ $ice.mediaPortMax }}
+{{- end }}
+{{- end }}

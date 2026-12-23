@@ -52,6 +52,7 @@ defmodule ServiceRadarWebNG.OAuth.Audit do
         %{
           "client_id" => client_id,
           "grant_id" => Keyword.get(opts, :grant_id),
+          "user_id" => stringify(Keyword.get(opts, :user_id)),
           "scope" => Keyword.get(opts, :scope),
           "idp_sid" => Keyword.get(opts, :idp_sid),
           "error" => Keyword.get(opts, :error)

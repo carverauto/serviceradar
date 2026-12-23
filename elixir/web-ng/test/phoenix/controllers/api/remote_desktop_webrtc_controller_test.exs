@@ -134,6 +134,16 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteDesktopWebRTCControllerTest do
            }
   end
 
+  test "returns a capacity error when core-elx has no media port left", %{conn: conn, session_id: session_id} do
+    Application.put_env(:serviceradar_web_ng, :remote_access_desktop_webrtc_create_result, {:error, :webrtc_capacity})
+
+    conn = post(conn, ~p"/api/remote-access/sessions/#{session_id}/webrtc/session", %{})
+    body = json_response(conn, 503)
+
+    assert body["error"] == "webrtc_capacity"
+    assert body["message"] =~ "no free WebRTC port"
+  end
+
   test "submits a desktop webrtc answer", %{conn: conn, session_id: session_id, user: user} do
     viewer_session_id = Ecto.UUID.generate()
 
