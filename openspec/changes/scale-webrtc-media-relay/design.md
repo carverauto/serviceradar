@@ -343,14 +343,20 @@ What limits next, in expected order (estimates unless marked):
 - Port exhaustion on core-elx becomes visible as refusals. The metric must exist before
   the range is enforced.
 
-## Open decisions
+## Decisions by the owner
+Approved on 2026-12-23: slices 1 to 3, in this order.
+
+| Decision | Outcome |
+| --- | --- |
+| Slice 1 | Media crosses the relay once. Opt-in on the stock server, for clusters that enforce NetworkPolicy; default from slice 2. |
+| Slice 2 | Own Go service on `pion/turn` replaces the stock server. |
+| Slice 3 | Three replicas by default, with automatic ICE restart. 90 s drain, small requests, limit 2 CPUs. |
+
+Not approved yet. Each needs its own approval before code is written:
+
 | Decision | Recommendation |
 | --- | --- |
-| Which relay | Own Go service on `pion/turn`. Fallback if we do not want to own one: coturn behind the NetworkPolicy, with fast updates. |
-| Media through the shared gateway or a dedicated UDP LoadBalancer | Dedicated where an address is available; keep the shared gateway working with pacing. Costs one more load balancer address. |
-| Does slice 1 ship on the stock server | Yes, opt-in for clusters that enforce NetworkPolicy; default from slice 2. |
-| Resources per replica | Request small, limit 2 CPUs. Three idle replicas cost little. |
-| Drain time | 90 s. Restarting ICE for all viewers of a pod needs seconds; longer only slows rollouts. |
-| Direct path | Opt-in per installation, after a security review of public media ports. |
+| Slice 4, direct path | Opt-in per installation, after a security review of public media ports. |
+| Slice 5, media pool | Start only when the send-path measurement shows core-elx is the limit. |
+| A dedicated UDP address for an installation we run | The chart offers the option (task 3.7). Using it on a cluster is a separate decision, because it takes a public address. |
 | SaaS relay | Cloudflare TURN per instance to start; own relay pods where traffic cost exceeds them. A relay shared by instances needs a separate design. |
-| Media pool | Start only when the send-path measurement shows core-elx is the limit. |

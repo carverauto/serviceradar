@@ -5,7 +5,7 @@ video.
 
 ## 0. Before starting
 - [ ] 0.1 Archive `add-webrtc-turn-relay` so `webrtc-ice-relay` exists as a spec
-- [ ] 0.2 Owner decisions in design.md, "Open decisions"
+- [x] 0.2 Owner decisions in design.md, "Decisions by the owner"
 - [ ] 0.3 Land sender pacing; it is required for media through the shared gateway
 
 ## 1. Single hop
@@ -61,14 +61,14 @@ video.
 - [ ] 3.8 Watch the gateway's UDP receive-buffer errors and alert on them; measure the
       shared gateway with paced senders and a raised `net.core.rmem_default`
 
-## 4. Direct path
+## 4. Direct path (needs approval)
 - [ ] 4.1 Public address advertisement (`host_to_srflx_ip_mapper`) through an upgraded
       or patched `membrane_webrtc_plugin`
 - [ ] 4.2 Chart and Compose options to publish the media port range; off by default
 - [ ] 4.3 Metric for the share of direct, relayed and websocket viewers
 - [ ] 4.4 Security review of a public media port range
 
-## 5. Media pool
+## 5. Media pool (needs approval)
 - [ ] 5.1 Agree the subscriber contract with `add-scalable-camera-recording-plane`
 - [ ] 5.2 Media role without migrations, Oban queues or EventWriter
 - [ ] 5.3 Cross-pod subscription stream with bounded queues and its own keyframe cache
