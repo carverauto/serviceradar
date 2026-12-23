@@ -8,7 +8,6 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
   alias ServiceRadar.Identity.RBAC.AuthorizationContext
   alias ServiceRadar.Identity.RBAC.Cache
   alias ServiceRadarWebNG.Accounts.Scope
-  alias ServiceRadarWebNGWeb.CameraLifecycleView
   alias ServiceRadarWebNGWeb.CameraLive.Index, as: CameraIndex
   alias ServiceRadarWebNGWeb.CameraLive.Show, as: CameraShow
   alias ServiceRadarWebNGWeb.CameraMultiview
@@ -255,23 +254,26 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
       error: nil
     }
 
-    retired_source = %{
-      id: source_id,
-      device_uid: "sr:cam-retired-02",
-      vendor: "axis",
-      display_name: "Old Dock",
-      retired_at: ~U[2026-06-01 12:00:00Z],
-      retired_reason: "vendor_removed",
-      metadata: %{"event_mode" => "mqtt_push", "mqtt_connection_status" => "disconnected"}
-    }
-
     retired_tile =
-      retired_source
-      |> CameraLifecycleView.retired_tile()
-      |> Map.merge(%{
-        device_uid: retired_source.device_uid,
-        vendor: retired_source.vendor,
-        event_ingestion: CameraMultiview.event_ingestion_summary(retired_source)
+      CameraMultiview.lifecycle_tile(%{
+        id: source_id,
+        device_uid: "sr:cam-retired-02",
+        vendor: "axis",
+        display_name: "Old Dock",
+        retired_at: ~U[2026-06-01 12:00:00Z],
+        retired_reason: "vendor_removed",
+        metadata: %{"event_mode" => "mqtt_push", "mqtt_connection_status" => "disconnected"}
+      })
+
+    missing_tile =
+      CameraMultiview.lifecycle_tile(%{
+        id: source_id,
+        device_uid: "sr:cam-missing-03",
+        vendor: "axis",
+        display_name: "Side Yard",
+        retired_at: nil,
+        missing_since: ~U[2026-06-02 08:00:00Z],
+        metadata: %{"event_mode" => "pull_websocket"}
       })
 
     blank_uid_tile = %{camera_source_id: source_id, label: "Unlinked Camera", detail: "Primary", session: nil, error: nil}
@@ -279,6 +281,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
     for {tile, expected_badge, expected_query} <- [
           {active_tile, "MQTT Connected", "in:events device_uid:sr:cam-active-01 time:last_24h sort:time:desc"},
           {retired_tile, "MQTT Disconnected", "in:events device_uid:sr:cam-retired-02 time:last_24h sort:time:desc"},
+          {missing_tile, "VAPIX WebSocket", "in:events device_uid:sr:cam-missing-03 time:last_24h sort:time:desc"},
           {blank_uid_tile, nil, "in:events log_provider:axis-camera time:last_24h sort:time:desc"}
         ] do
       {:ok, mounted} = CameraShow.mount(%{"camera_source_id" => source_id}, %{}, render_socket(scope, :show))

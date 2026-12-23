@@ -647,9 +647,12 @@ func boolMetricValue(v bool) float64 {
 	return 0
 }
 
-func attachMQTTDescriptorMetadata(descriptors []CameraDescriptor, eventMode string, mqttStatus axisMQTTStatus) {
+func attachMQTTDescriptorMetadata(descriptors []CameraDescriptor, eventMode string, collectEvents bool, mqttStatus axisMQTTStatus) {
 	if eventMode == "" {
 		return
+	}
+	if eventMode == axisEventModePullWebSocket && !collectEvents {
+		eventMode = axisEventModeDisabled
 	}
 	for i := range descriptors {
 		if descriptors[i].Metadata == nil {

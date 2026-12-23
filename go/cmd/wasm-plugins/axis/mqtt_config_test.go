@@ -876,7 +876,7 @@ func TestAxisMQTTFleetCountsDisconnectedActiveClients(t *testing.T) {
 
 func TestAxisEventModeDescriptorMetadataAcrossModes(t *testing.T) {
 	wsDescriptors := []CameraDescriptor{{CameraID: "02005E100070"}}
-	attachMQTTDescriptorMetadata(wsDescriptors, axisEventModePullWebSocket, axisMQTTStatus{State: "active", ConnectionStatus: "connected"})
+	attachMQTTDescriptorMetadata(wsDescriptors, axisEventModePullWebSocket, true, axisMQTTStatus{State: "active", ConnectionStatus: "connected"})
 	if wsDescriptors[0].Metadata["event_mode"] != axisEventModePullWebSocket {
 		t.Fatalf("event_mode = %v, want %q", wsDescriptors[0].Metadata["event_mode"], axisEventModePullWebSocket)
 	}
@@ -885,8 +885,14 @@ func TestAxisEventModeDescriptorMetadataAcrossModes(t *testing.T) {
 	}
 
 	disabledDescriptors := []CameraDescriptor{{CameraID: "02005E100071"}}
-	attachMQTTDescriptorMetadata(disabledDescriptors, axisEventModeDisabled, axisMQTTStatus{})
+	attachMQTTDescriptorMetadata(disabledDescriptors, axisEventModeDisabled, true, axisMQTTStatus{})
 	if disabledDescriptors[0].Metadata["event_mode"] != axisEventModeDisabled {
 		t.Fatalf("event_mode = %v, want %q", disabledDescriptors[0].Metadata["event_mode"], axisEventModeDisabled)
+	}
+
+	wsOffDescriptors := []CameraDescriptor{{CameraID: "02005E100072"}}
+	attachMQTTDescriptorMetadata(wsOffDescriptors, axisEventModePullWebSocket, false, axisMQTTStatus{})
+	if wsOffDescriptors[0].Metadata["event_mode"] != axisEventModeDisabled {
+		t.Fatalf("pull_websocket with collect_events=false: event_mode = %v, want %q", wsOffDescriptors[0].Metadata["event_mode"], axisEventModeDisabled)
 	}
 }

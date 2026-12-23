@@ -706,7 +706,8 @@ In the batch summary, compare `details.metadata.mqtt_active` with
 `mqtt_connected`. An active client can still be disconnected from its broker.
 Each camera descriptor also carries `metadata.event_mode` (and MQTT status when
 in `mqtt_push` mode) so `/cameras/:camera_source_id` displays the camera's
-event-ingestion badge. View incoming VAPIX and MQTT events from **Camera Events**
+event-ingestion badge. A `pull_websocket` camera with `collect_events: false`
+reports `disabled`, since no events are collected for it. View incoming VAPIX and MQTT events from **Camera Events**
 on `/cameras`, **Events** on `/cameras/:camera_source_id`, or the **Camera Events**,
 **Axis VAPIX**, and **Axis MQTT** quick filters on `/observability/events` (see
 [SRQL Cookbook: Camera inventory and camera events](./srql-cookbook.md#camera-inventory-and-camera-events)).

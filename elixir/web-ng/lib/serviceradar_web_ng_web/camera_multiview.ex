@@ -80,7 +80,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
     case CameraSource.get_by_id(camera_source_id, load: [:stream_profiles], scope: scope) do
       # A retired camera is never streamed; its page shows the removed state.
       {:ok, %{retired_at: %DateTime{}} = source} ->
-        source |> CameraLifecycleView.retired_tile() |> put_event_metadata(source)
+        lifecycle_tile(source)
 
       {:ok, source} ->
         source
@@ -379,7 +379,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
 
     cond do
       CameraLifecycleView.missing?(source) ->
-        source |> CameraLifecycleView.missing_tile() |> put_event_metadata(source)
+        lifecycle_tile(source)
 
       is_nil(profile) ->
         nil
@@ -408,6 +408,24 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   end
 
   defp candidate_from_source(_source, _opts), do: nil
+
+  @doc """
+  The tile for a retired or missing camera source, carrying its `device_uid`,
+  `vendor` and `event_ingestion` summary, or `nil` for a camera that is neither.
+  """
+  @spec lifecycle_tile(map()) :: map() | nil
+  def lifecycle_tile(source) do
+    cond do
+      CameraLifecycleView.retired?(source) ->
+        source |> CameraLifecycleView.retired_tile() |> put_event_metadata(source)
+
+      CameraLifecycleView.missing?(source) ->
+        source |> CameraLifecycleView.missing_tile() |> put_event_metadata(source)
+
+      true ->
+        nil
+    end
+  end
 
   defp put_event_metadata(tile, source) do
     Map.merge(tile, %{
