@@ -17,20 +17,14 @@ public final class DashboardScreen: ScreenModel {
     public private(set) var failure: APIError?
 
     @ObservationIgnored private let api: DashboardsAPI
-    @ObservationIgnored private let onMissing: @MainActor () -> Void
     @ObservationIgnored private var request: Task<Void, Never>?
 
-    /// Calls `onMissing` when the server has no such dashboard for the app.
-    init(
-        _ type: DashboardType, id: String, title: String, folderID: String?, api: DashboardsAPI,
-        onMissing: @escaping @MainActor () -> Void = {}
-    ) {
+    init(_ type: DashboardType, id: String, title: String, folderID: String?, api: DashboardsAPI) {
         self.type = type
         self.id = id
         self.title = title
         self.folderID = folderID
         self.api = api
-        self.onMissing = onMissing
     }
 
     /// Where the browser shows all of a package. Nil for a dashboard that the app shows completely.
@@ -56,7 +50,6 @@ public final class DashboardScreen: ScreenModel {
                     open = nil
                     failure = error
                 }
-                if error == .notFound { onMissing() }
             }
             request = nil
         }

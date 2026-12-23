@@ -1,0 +1,55 @@
+{
+  "about": "A close that fails is tried once more, then left to the server.",
+  "after": "camera_live.json",
+  "steps": [
+    {
+      "answers": {
+        "DELETE /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2": {
+          "status": 503,
+          "json": {
+            "error": "service_unavailable"
+          }
+        },
+        "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/close": {
+          "failure": "offline"
+        }
+      }
+    },
+    {
+      "do": "go_back"
+    },
+    {
+      "expect": {
+        "rows": [
+          "SITE01 entrance",
+          "Example Corp"
+        ],
+        "sent": [
+          {
+            "request": "DELETE /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2"
+          },
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/close",
+            "json": {}
+          },
+          {
+            "request": "DELETE /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session/00000000-0000-4000-8000-0000000000f2"
+          },
+          {
+            "request": "POST /api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/close",
+            "json": {}
+          }
+        ]
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 10
+    },
+    {
+      "expect": {
+        "sent": []
+      }
+    }
+  ]
+}

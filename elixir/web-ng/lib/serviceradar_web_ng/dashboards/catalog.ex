@@ -45,8 +45,6 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog do
     page = Keyword.get(opts, :page, 0)
 
     with {:ok, folder} <- fetch_folder(scope, folder_id) do
-      folder_id = folder && folder.id
-
       {:ok,
        %{
          folder: folder,

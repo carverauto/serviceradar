@@ -1,15 +1,23 @@
 package com.serviceradar.mobile.panels
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -20,11 +28,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
 import com.serviceradar.mobile.R
 import com.serviceradar.mobile.dashboards.DashboardVariable
 import com.serviceradar.mobile.dashboards.OpenDashboard
@@ -35,6 +45,8 @@ import com.serviceradar.mobile.dashboards.view.choiceLabel
 import com.serviceradar.mobile.dashboards.view.choices
 import com.serviceradar.mobile.dashboards.view.label
 import com.serviceradar.mobile.design.Spacing
+import com.serviceradar.mobile.design.TypeScale
+import com.serviceradar.mobile.ui.LocalPalette
 
 /** The time range and the variables of a dashboard. */
 @Composable
@@ -54,6 +66,32 @@ fun DashboardInputs(open: OpenDashboard, inputs: PanelInputs, modifier: Modifier
     }
 }
 
+/** A filled button for a filter. [onClick] opens its choices. */
+@Composable
+internal fun ChipButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    @DrawableRes icon: Int = R.drawable.ic_down,
+) {
+    val palette = LocalPalette.current
+    Button(
+        onClick,
+        modifier.heightIn(min = 40.dp),
+        shape = CircleShape,
+        colors = ButtonDefaults.buttonColors(palette.selected, palette.ink),
+        contentPadding = PaddingValues(
+            start = Spacing.medium,
+            end = 12.dp,
+            top = Spacing.small,
+            bottom = Spacing.small,
+        ),
+    ) {
+        Text(text, Modifier.weight(1f, fill = false), style = TypeScale.label)
+        Icon(painterResource(icon), contentDescription = null, Modifier.padding(start = Spacing.xsmall).size(18.dp))
+    }
+}
+
 @Composable
 internal fun <T> Choice(
     name: String,
@@ -65,7 +103,7 @@ internal fun <T> Choice(
 ) {
     var isOpen by remember { mutableStateOf(false) }
     Box {
-        OutlinedButton({ isOpen = true }) { Text(label) }
+        ChipButton(label, { isOpen = true })
         DropdownMenu(isOpen, onDismissRequest = { isOpen = false }) {
             for (choice in choices) {
                 DropdownMenuItem(
@@ -84,7 +122,7 @@ internal fun <T> Choice(
 @Composable
 private fun TextValue(variable: DashboardVariable, value: String, onChange: (String) -> Unit) {
     var isOpen by rememberSaveable { mutableStateOf(false) }
-    OutlinedButton({ isOpen = true }) { Text(stringResource(R.string.choice, variable.label, value)) }
+    ChipButton(stringResource(R.string.choice, variable.label, value), { isOpen = true })
     if (!isOpen) return
 
     var text by rememberSaveable { mutableStateOf(value) }

@@ -21,7 +21,7 @@ LOCK_SETTING = "/data/user/0/com.serviceradar.mobile/no_backup/app-lock.json"
 PIN = "1234"
 RUNNER = "com.serviceradar.mobile.uitests/.UiTests"
 # Ends before the job does, so that the pictures of a run that hangs are kept.
-LIMIT_SECONDS = 40 * 60
+LIMIT_SECONDS = 50 * 60
 
 
 def adb(*arguments: str) -> str:

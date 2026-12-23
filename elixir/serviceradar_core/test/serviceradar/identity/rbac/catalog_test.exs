@@ -113,16 +113,6 @@ defmodule ServiceRadar.Identity.RBAC.CatalogTest do
     end
   end
 
-  # Watching a camera does not include moving it.
-  test "only operators and admins can move cameras by default" do
-    holders =
-      for role <- [:viewer, :helpdesk, :operator, :admin],
-          MapSet.member?(Catalog.permissions_for_role(role), "devices.cameras.ptz.control"),
-          do: role
-
-    assert holders == [:operator, :admin]
-  end
-
   test "remote-access file-transfer permissions are admin-only catalog keys" do
     keys = Catalog.permission_keys()
     admin_permissions = Catalog.permissions_for_role(:admin)

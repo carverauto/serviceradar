@@ -267,6 +267,8 @@ defmodule ServiceRadarWebNGWeb.MobileOAuthTest do
 
   defp token_post(path, params), do: post(build_conn(), path, params)
 
+  defp sso(attrs), do: Map.merge(%{auth_method: :oidc, idp_iss: "https://idp.example.com"}, Map.new(attrs))
+
   defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)
   defp restore_env(key, value), do: Application.put_env(:serviceradar_web_ng, key, value)
 end

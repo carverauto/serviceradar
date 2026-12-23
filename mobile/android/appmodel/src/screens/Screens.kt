@@ -1,11 +1,20 @@
 package com.serviceradar.mobile.appmodel.screens
 
+import com.serviceradar.mobile.appmodel.Areas
+import com.serviceradar.mobile.appmodel.Availability
 import com.serviceradar.mobile.appmodel.Feature
+import com.serviceradar.mobile.appmodel.SavedQueryList
 import com.serviceradar.mobile.appmodel.Tab
+import com.serviceradar.mobile.cameras.Camera
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.dashboards.DashboardEntry
 import com.serviceradar.mobile.dashboards.DashboardType
+import com.serviceradar.mobile.dashboards.SrqlRow
 import com.serviceradar.mobile.dashboards.view.MapLink
+import com.serviceradar.mobile.explore.ExploreList
+import com.serviceradar.mobile.explore.ExploreQuery
+import com.serviceradar.mobile.explore.ExploreRow
+import com.serviceradar.mobile.explore.SrqlText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -24,24 +33,43 @@ import kotlinx.coroutines.launch
  */
 class Screens internal constructor(
     private val services: Services,
-    private var home: Home,
+    private var home: HomeDashboard?,
+    areas: Areas,
     private val scope: CoroutineScope,
+    /** For what goes on after the screens. */
+    sending: CoroutineScope,
 ) {
     private val api = services.dashboards
     private val current = MutableStateFlow(
         mapOf(
-            Tab.HOME to listOf(first(home)),
-            Tab.DASHBOARDS to listOf<Screen>(folder(null, "")),
+            Tab.HOME to listOf<Screen>(home(areas)),
+            Tab.ALERTS to listOf<Screen>(AlertsScreen(services, scope.child())),
+            Tab.DEVICES to listOf<Screen>(list(ExploreList.DEVICES, ExploreQuery(ExploreList.DEVICES).text)),
+            Tab.CAMERAS to listOf<Screen>(CameraListScreen(services, scope.child())),
+            Tab.EXPLORE to listOf<Screen>(explore(home, areas)),
         ),
     )
     private val notSaved = MutableStateFlow<ApiException?>(null)
     private val changing = mutableSetOf<Pair<DashboardType, String>>()
+    private var showsCameras = showsCameras(areas)
+    private var hasDashboards = areas.hasDashboards
 
     /** The tabs that are built. The last screen of a path is the one to show. */
     val paths: StateFlow<Map<Tab, List<Screen>>> = current.asStateFlow()
 
     /** Why the last change of a favorite was not saved. */
     val favoriteNotSaved: StateFlow<ApiException?> = notSaved.asStateFlow()
+
+    val savedQueries: SavedQueryList = services.savedQueries
+
+    /** The state of the installation, which more than one tab shows. */
+    val monitor = StateMonitor(services, scope, areas.state)
+
+    val alerts = AlertChanges(services, monitor, scope, sending) { current.value.values.flatten() }
+
+    init {
+        services.cameras.access = areas.cameras
+    }
 
     /** Opens a dashboard. One that runs only in the browser has no screen. */
     fun open(tab: Tab, entry: DashboardEntry) {
@@ -58,12 +86,117 @@ class Screens internal constructor(
         push(tab, dashboard(type, id, title, folderId, Feature.DASHBOARD_VIEW))
     }
 
+    // Devices, observability and alerts
+
+    fun openDevice(tab: Tab, uid: String, title: String) {
+        if ((path(tab).last() as? DeviceScreen)?.uid !=
+            uid
+        ) {
+            push(tab, DeviceScreen(uid, title, services, scope.child()))
+        }
+    }
+
+    fun openInterfaces(tab: Tab, uid: String) {
+        if (path(tab).last() !is InterfacesScreen) push(tab, InterfacesScreen(uid, services, scope.child()))
+    }
+
+    fun openInterface(tab: Tab, uid: String, row: SrqlRow) {
+        if (path(tab).last() !is InterfaceScreen) push(tab, InterfaceScreen(uid, row, services, scope.child()))
+    }
+
+    fun openAlert(tab: Tab, id: String, title: String) {
+        if ((path(tab).last() as? AlertScreen)?.id == id) return
+        val state = monitor.state.value
+        val known = (state.open?.alerts.orEmpty() + state.home?.lastAlerts.orEmpty()).find { it.id == id }
+        push(tab, AlertScreen(id, title, known, services, scope.child()))
+    }
+
+    /** [summary] is the row of the trace, when the user came from one. */
+    fun openTrace(tab: Tab, id: String, summary: SrqlRow? = null) {
+        if ((path(tab).last() as? TraceScreen)?.id != id) push(tab, TraceScreen(id, summary, services, scope.child()))
+    }
+
+    /** Opens a camera of the list, or of a device. */
+    fun openCamera(tab: Tab, camera: Camera) {
+        if ((path(tab).last() as? CameraScreen)?.camera?.id != camera.id) {
+            push(tab, CameraScreen(camera, services.cameras, scope.child()))
+        }
+    }
+
+    /** Shows the rows of the query [text], or of the list as it is without a filter. */
+    fun openList(tab: Tab, list: ExploreList, text: String = ExploreQuery(list).text) {
+        val shown = path(tab).last() as? ListScreen
+        if (shown?.list != list || shown.state.value.text != text) push(tab, list(list, text))
+    }
+
+    /** Opens what [row] is about. */
+    fun openRow(tab: Tab, list: ExploreList, row: ExploreRow) {
+        val key = row.key
+        when (list) {
+            ExploreList.DEVICES -> if (key != null) openDevice(tab, key, row.row.title)
+
+            ExploreList.ALERTS -> if (key != null) openAlert(tab, key, row.row.title)
+
+            ExploreList.TRACES -> if (key != null) openTrace(tab, key, row.source)
+
+            ExploreList.LOGS, ExploreList.EVENTS, ExploreList.METRICS, ExploreList.FLOWS ->
+                if (path(tab).last() !is RecordScreen) push(tab, RecordScreen(list, row.source))
+        }
+    }
+
+    /** Goes back to the editor that the shown screen came from, when it still has the same [text]. */
+    fun openEditor(tab: Tab, text: String = EditorScreen.START) {
+        val path = path(tab)
+        when {
+            (path.last() as? EditorScreen)?.state?.value?.text == text -> Unit
+            (path.getOrNull(path.size - 2) as? EditorScreen)?.state?.value?.text == text -> back(tab)
+            else -> push(tab, EditorScreen(text, services))
+        }
+    }
+
+    fun openSavedQueries(tab: Tab) {
+        if (path(tab).last() !is SavedQueriesScreen) push(tab, SavedQueriesScreen(services.savedQueries))
+    }
+
+    /** Shows the rows of the query [text], or the editor when that is not a query yet. */
+    fun openQuery(tab: Tab, text: String) {
+        val list = ExploreList.of(text)
+        when {
+            list != null -> openList(tab, list, text)
+            SrqlText.entity(text) == null -> openEditor(tab, text)
+            (path(tab).last() as? ResultScreen)?.text != text -> push(tab, ResultScreen(text, services, scope.child()))
+        }
+    }
+
     /** Opens what a row of a map leads to. The [title] is what to show until it is here. */
-    fun open(tab: Tab, link: MapLink, title: String) {
-        if (link is MapLink.OfDashboard) openDashboard(tab, link.type, link.id, title)
+    fun open(tab: Tab, link: MapLink, title: String) = when (link) {
+        is MapLink.OfDashboard -> openDashboard(tab, link.type, link.id, title)
+        is MapLink.Device -> openDevice(tab, link.uid, title)
+        is MapLink.Alert -> openAlert(tab, link.id, title)
+    }
+
+    /** Runs the text of the editor that [tab] shows. The answer takes the place of the list it was opened from. */
+    fun run(tab: Tab) {
+        val path = path(tab)
+        val editor = path.last() as? EditorScreen ?: return
+        if (!editor.canRun()) return
+        val text = editor.state.value.text
+        val list = ExploreList.of(text)
+        val before = path.getOrNull(path.size - 2) as? ListScreen
+        // A tab always starts with its own list.
+        val replaces = list != null && before != null && (path.size > 2 || before.list == list)
+        val answer = if (list != null) list(list, text) else ResultScreen(text, services, scope.child())
+        if (replaces) keep(tab, path.size - 2, answer) else push(tab, answer)
     }
 
     // Folders and favorites
+
+    /** Opens the dashboard that the user chose as home. */
+    fun openHomeDashboard(tab: Tab, chosen: HomeDashboard) {
+        val shown = path(tab).last() as? DashboardScreen
+        if (shown?.type == chosen.type && shown.id == chosen.id) return
+        push(tab, dashboard(chosen.type, chosen.id, chosen.title, null, Feature.HOME_DASHBOARD))
+    }
 
     /** Goes to a folder, back to it when the user came from there. A null [id] is the root. */
     fun openFolder(tab: Tab, id: String?, title: String) {
@@ -98,57 +231,60 @@ class Screens internal constructor(
         notSaved.value = null
     }
 
-    /** The user's home may have changed since the app asked last. */
-    internal fun show(next: Home) {
-        if (next == home) return
-        home = next
-        path(Tab.HOME).forEach { it.close() }
-        current.update { it + (Tab.HOME to listOf(first(next))) }
+    /** The user's home and permissions may have changed since the app asked last. */
+    internal fun show(next: HomeDashboard?, areas: Areas) {
+        services.cameras.access = areas.cameras
+        monitor.allow(areas.state)
+        if (showsCameras(areas) != showsCameras) {
+            showsCameras = !showsCameras
+            startWith(Tab.HOME, home(areas))
+        }
+        if (next != home || areas.hasDashboards != hasDashboards) {
+            home = next
+            hasDashboards = areas.hasDashboards
+            startWith(Tab.EXPLORE, explore(next, areas))
+        }
     }
 
-    internal fun close() = scope.cancel()
-
-    private fun first(home: Home): Screen = when (home) {
-        is Home.Dashboard -> dashboard(DashboardType.AUTHORED, home.id, home.title, null, Feature.HOME_DASHBOARD)
-
-        // Only the server knows whether the app can show it.
-        is Home.Package ->
-            dashboard(DashboardType.PACKAGE, home.id, home.link.title, null, Feature.HOME_DASHBOARD) {
-                replaceHome(favorites(home.link))
-            }
-
-        is Home.Favorites -> favorites(home.link)
-
-        is Home.NoDashboards -> NoDashboardsScreen(home.availability)
+    /** What the user opened from the first screen stays. */
+    private fun startWith(tab: Tab, first: Screen) {
+        path(tab).first().close()
+        current.update { it + (tab to listOf(first) + path(tab).drop(1)) }
     }
 
-    private fun replaceHome(first: Screen) {
-        path(Tab.HOME).first().close()
-        current.update { it + (Tab.HOME to listOf(first) + it.getValue(Tab.HOME).drop(1)) }
+    internal fun close() {
+        current.value.values.flatten().forEach { it.close() }
+        scope.cancel()
     }
 
-    private fun favorites(link: Home.Link?) = FavoritesScreen(link, folder(null, ""))
+    private fun home(areas: Areas) =
+        HomeScreen(if (showsCameras(areas)) CameraListScreen(services, scope.child()) else null)
+
+    private fun explore(home: HomeDashboard?, areas: Areas) =
+        if (areas.hasDashboards) ExploreScreen(home, folder(null, "")) else ExploreScreen(null, null)
+
+    private val Areas.hasDashboards: Boolean
+        get() = dashboards == Availability.AVAILABLE
+
+    /** Then Home has nothing to say about the state. */
+    private fun showsCameras(areas: Areas) = !areas.state.hasDevices && !areas.state.hasAlerts && areas.canOpenCameras
 
     private fun folder(id: String?, title: String) = FolderScreen(id, title, api, scope.child())
 
-    private fun dashboard(
-        type: DashboardType,
-        id: String,
-        title: String,
-        folderId: String?,
-        feature: Feature,
-        onMissing: () -> Unit = {},
-    ) = DashboardScreen(type, id, title, folderId, feature, api, scope.child(), services.clock, onMissing)
+    private fun dashboard(type: DashboardType, id: String, title: String, folderId: String?, feature: Feature) =
+        DashboardScreen(type, id, title, folderId, feature, api, scope.child(), services.clock)
+
+    private fun list(list: ExploreList, text: String) = ListScreen(list, text, services, scope.child())
 
     private fun path(tab: Tab): List<Screen> = current.value.getValue(tab)
 
     private fun push(tab: Tab, screen: Screen) = current.update { it + (tab to it.getValue(tab) + screen) }
 
-    /** Leaves the first [count] screens of the path. */
-    private fun keep(tab: Tab, count: Int) {
+    /** Leaves the first [count] screens of the path, with [next] after them. */
+    private fun keep(tab: Tab, count: Int, vararg next: Screen) {
         val path = path(tab)
         path.drop(count).forEach { it.close() }
-        current.update { it + (tab to path.take(count)) }
+        current.update { it + (tab to path.take(count) + next) }
     }
 }
 

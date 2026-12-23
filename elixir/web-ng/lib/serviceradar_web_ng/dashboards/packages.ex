@@ -310,21 +310,6 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
 
   def package_has_viewable_instance?(_package_id, _opts), do: false
 
-  @doc """
-  Whether the caller can read at least one enabled package dashboard.
-
-  Raises when the read fails, so an outage is not reported as missing access.
-  """
-  @spec any_viewable_instance?(keyword()) :: boolean()
-  def any_viewable_instance?(opts \\ []) do
-    DashboardInstance
-    |> Ash.Query.for_read(:enabled)
-    |> Ash.Query.select([:id])
-    |> Ash.Query.limit(1)
-    |> read(Keyword.get(opts, :scope))
-    |> Enum.any?()
-  end
-
   @spec list_instance_access_grants(term(), String.t()) :: [DashboardInstanceAccessGrant.t()]
   def list_instance_access_grants(scope, instance_id) when is_binary(instance_id) do
     DashboardInstanceAccessGrant

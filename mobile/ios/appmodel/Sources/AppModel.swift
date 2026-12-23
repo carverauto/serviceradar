@@ -1,17 +1,21 @@
 import Foundation
 import Observation
+import ServiceRadarCameras
 import ServiceRadarCore
 import ServiceRadarDashboards
 
 /// Decides what the app shows. Views read the properties and call the methods.
 ///
 /// No work starts and no request is sent while the app is locked: they wait, also with an answer of the browser.
+/// Only what belongs to a live camera is sent all the same, so that it is closed when the user leaves the app, and
+/// an acknowledgement that the user has made before.
 @MainActor @Observable
 public final class AppModel {
     private struct Connection {
         let endpoints: OAuthEndpoints
         let session: Session
         let client: APIClient
+        let live: LiveSessions
     }
 
     public private(set) var state = AppState.starting { didSet { updateScreens() } }
@@ -41,7 +45,10 @@ public final class AppModel {
     @ObservationIgnored private let browser: any SignInBrowser
     @ObservationIgnored private let digest: any SHA256Digest
     @ObservationIgnored private let deviceName: String
+    @ObservationIgnored private let media: CameraMedia
     @ObservationIgnored private let now: @Sendable () -> Date
+    @ObservationIgnored private let time: ScreenTime
+    @ObservationIgnored private let random: @Sendable () -> Double
 
     /// The work that decides the next screen. Cancelled when the user goes elsewhere.
     @ObservationIgnored private var work: Task<Void, Never>?
@@ -49,18 +56,27 @@ public final class AppModel {
     @ObservationIgnored private var connections: [UUID: Connection] = [:]
     /// The last sign-in of each installation, whose tokens may still be on the way.
     @ObservationIgnored private var exchanges: [UUID: Task<Void, any Error>] = [:]
+    /// The last acknowledgements of an installation that the user has left.
+    @ObservationIgnored private var acknowledging: Task<Void, Never>?
 
+    /// `random` gives numbers between -1 and 1.
     public init(
         storage: any InstallationStorage, transport: any HTTPTransport, browser: any SignInBrowser,
-        digest: any SHA256Digest, deviceName: String, lock: AppLock, now: @escaping @Sendable () -> Date = { Date() }
+        digest: any SHA256Digest, deviceName: String, media: CameraMedia, lock: AppLock,
+        now: @escaping @Sendable () -> Date = { Date() }, time: ScreenTime = .system,
+        random: @escaping @Sendable () -> Double = { .random(in: -1...1) }
     ) {
         self.storage = storage
         self.transport = LockedTransport(lock: lock, transport: transport)
         self.browser = browser
         self.digest = digest
         self.deviceName = deviceName
+        self.media = media
         self.lock = lock
         self.now = now
+        self.time = time
+        self.random = random
+        lock.onReturn = { [weak self] in self?.returned() }
     }
 
     /// Opens the installation used last. Only the first call after launch does something.
@@ -98,10 +114,53 @@ public final class AppModel {
     }
 
     /// The app is no longer on the screen.
-    public func leftScreen() { lock.left(isSigningIn: isBrowserOpen) }
+    public func leftScreen() {
+        isAway = true
+        screens?.sendAcknowledgements()
+        if !isPictureInPictureActive { screens?.cameras.suspend() }
+        lock.left(isSigningIn: isBrowserOpen)
+    }
+
+    private func returned() {
+        isAway = false
+        // The app itself shows nothing, so the picture over the other apps ends too. It is back after the lock.
+        if lock.isLocked, isPictureInPictureActive { screens?.cameras.suspend() }
+        screens?.cameras.resume()
+    }
 
     /// The page of a sign-in is over the app.
     @ObservationIgnored public private(set) var isBrowserOpen = false
+
+    // MARK: Live cameras
+
+    @ObservationIgnored private var isAway = false
+    @ObservationIgnored private var isPictureInPictureActive = false
+    @ObservationIgnored private var isNetworkMetered = false
+
+    /// A live camera stays open in the background while its picture is over the other apps. To be called before
+    /// `leftScreen` when it starts with the user leaving.
+    public func pictureInPictureChanged(isActive: Bool) {
+        isPictureInPictureActive = isActive
+        if isAway, !isActive { screens?.cameras.suspend() }
+    }
+
+    /// The phone is on another network than before. Also to be called once at the start.
+    public func networkChanged(isMetered: Bool) {
+        isNetworkMetered = isMetered
+        for connection in connections.values { connection.live.isMetered = isMetered }
+        screens?.cameras.networkChanged()
+    }
+
+    /// Waits until the acknowledgements of the user are sent. The system must let the app run so long after
+    /// `leftScreen`.
+    public func acknowledgementsSent() async { await screens?.sending?.value }
+
+    /// The same until the installations know that the user no longer watches.
+    public func liveCamerasClosed() async {
+        // One is still watched.
+        if isPictureInPictureActive { return }
+        for connection in connections.values { await connection.live.ended() }
+    }
 
     // MARK: Installations
 
@@ -219,16 +278,34 @@ public final class AppModel {
     private func updateScreens() {
         guard case .ready(let installation, let bootstrap) = state, let connection = connections[installation.id]
         else {
+            if let screens {
+                screens.sendAcknowledgements()
+                let (before, sending) = (acknowledging, screens.sending)
+                acknowledging = Task {
+                    await before?.value
+                    await sending?.value
+                }
+                screens.cameras.close()
+            }
             screens = nil
             return
         }
-        let home = Home(bootstrap)
-        if let screens { return screens.show(home) }
-        let onSessionEnded: @Sendable () -> Void = { [weak self] in
-            Task { @MainActor in self?.refresh() }
-        }
+        if let screens { return screens.show(bootstrap) }
+        let saved = SavedQueryStore(
+            storage: storage, installation: installation.id, user: bootstrap.userID, now: now)
         screens = Screens(
-            api: DashboardsAPI(client: connection.client, onSessionEnded: onSessionEnded), home: home)
+            api: DashboardsAPI(client: connection.client, onSessionEnded: onSessionEnded),
+            source: ExploreSource(
+                client: connection.client, saved: saved, time: time, now: now, onSessionEnded: onSessionEnded),
+            cameras: CameraSource(
+                api: CamerasAPI(
+                    client: connection.client, address: installation.address, onSessionEnded: onSessionEnded),
+                media: media, live: connection.live, time: time, now: now),
+            bootstrap: bootstrap)
+    }
+
+    private var onSessionEnded: @Sendable () -> Void {
+        { [weak self] in Task { @MainActor in self?.refresh() } }
     }
 
     private func showConnect() {
@@ -276,6 +353,8 @@ public final class AppModel {
                 let installation = changed.add(address, at: self.now())
                 guard self.save(changed) else { throw AppFailure.storageUnavailable }
                 self.connect(installation, endpoints)
+                // From now on the user can remove it.
+                self.state = .loading(installation)
                 return await self.load(installation)
             } catch {
                 return .failed(AppFailure(error), during: .check(address))
@@ -358,7 +437,9 @@ public final class AppModel {
     /// Ends the session on the server when that can be reached, and deletes the tokens and
     /// data either way. Returns whether they are gone.
     private func endSession(of installation: Installation) async -> Bool {
-        let isDataDeleted = (try? storage.deleteData(for: installation.id)) != nil
+        // Also the queries, which a session that ends by itself leaves for the next one.
+        let areQueriesDeleted = (try? storage.deleteSavedQueries(for: installation.id)) != nil
+        let isDataDeleted = (try? storage.deleteData(for: installation.id)) != nil && areQueriesDeleted
         let tokens = storage.tokens(for: installation.id)
         do {
             // Without tokens there is no session to end, and no need to wait for an answer. Tokens
@@ -367,6 +448,9 @@ public final class AppModel {
                 _ = try? await connection(to: installation)
             }
             if let known = connections[installation.id] {
+                // The answers of the user and the end of the live cameras need the session.
+                if let acknowledging { await time.wait(atMost: .seconds(5)) { await acknowledging.value } }
+                await known.live.endedSoon()
                 try await known.session.signOut()
             } else {
                 try tokens.clear()
@@ -397,9 +481,13 @@ public final class AppModel {
         if let known = connections[installation.id] { return known }
         let session = Session(
             endpoints: endpoints, transport: transport, store: storage.tokens(for: installation.id), now: now)
-        let connection = Connection(
-            endpoints: endpoints, session: session,
-            client: APIClient(address: installation.address, transport: transport, session: session))
+        let address = installation.address
+        let client = APIClient(address: address, transport: transport, session: session)
+        let live = LiveSessions(
+            api: CamerasAPI(client: client, address: address, onSessionEnded: onSessionEnded),
+            media: media, time: time, allowed: { [lock] in await lock.opened() }, random: random)
+        live.isMetered = isNetworkMetered
+        let connection = Connection(endpoints: endpoints, session: session, client: client, live: live)
         connections[installation.id] = connection
         return connection
     }

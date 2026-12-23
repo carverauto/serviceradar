@@ -1,7 +1,5 @@
 import AllMetadataCard from "./AllMetadataCard"
 import BulkEditTagsToggle from "./BulkEditTagsToggle"
-import CameraGridViewport from "./CameraGridViewport"
-import CameraPtzPad from "./CameraPtzPad"
 import CameraRelayStatusStream from "./CameraRelayStatusStream"
 import CameraStill from "./CameraStill"
 import CameraVerticalTimeline from "./CameraVerticalTimeline"
@@ -99,8 +97,6 @@ export default {
   AllMetadataCard,
   BulkEditTagsToggle,
   CameraArchivePlayer,
-  CameraGridViewport,
-  CameraPtzPad,
   CameraRelayStatusStream,
   CameraStill,
   CameraTimelinePlayer,

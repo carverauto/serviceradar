@@ -2069,12 +2069,9 @@ defmodule ServiceRadarWebNGWeb.Plugins.CatalogLive do
   defp parse_manifest(yaml) when is_binary(yaml) do
     trimmed = String.trim(yaml)
 
-    # The package stores the manifest as written and validates it again. The
-    # validated struct is not a manifest: its empty defaults fail validation.
     with true <- trimmed != "" || {:error, :invalid_manifest_yaml},
-         {:ok, manifest} <- Manifest.parse_yaml_map(trimmed),
-         {:ok, _validated} <- Manifest.from_map(manifest) do
-      {:ok, manifest}
+         {:ok, manifest} <- Manifest.from_yaml(trimmed) do
+      {:ok, Map.from_struct(manifest)}
     else
       {:error, errors} when is_list(errors) -> {:error, {:invalid_manifest, errors}}
       _ -> {:error, :invalid_manifest_yaml}

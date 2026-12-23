@@ -5483,7 +5483,6 @@ type ControlStreamRequest struct {
 	//	*ControlStreamRequest_ConsoleFrame
 	//	*ControlStreamRequest_SweepLeaseAck
 	//	*ControlStreamRequest_SweepLeaseSlotRefusal
-	//	*ControlStreamRequest_CameraPtzEvent
 	Payload       isControlStreamRequest_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -5598,15 +5597,6 @@ func (x *ControlStreamRequest) GetSweepLeaseSlotRefusal() *SweepLeaseSlotRefusal
 	return nil
 }
 
-func (x *ControlStreamRequest) GetCameraPtzEvent() *CameraPtzEvent {
-	if x != nil {
-		if x, ok := x.Payload.(*ControlStreamRequest_CameraPtzEvent); ok {
-			return x.CameraPtzEvent
-		}
-	}
-	return nil
-}
-
 type isControlStreamRequest_Payload interface {
 	isControlStreamRequest_Payload()
 }
@@ -5645,10 +5635,6 @@ type ControlStreamRequest_SweepLeaseSlotRefusal struct {
 	SweepLeaseSlotRefusal *SweepLeaseSlotRefusal `protobuf:"bytes,8,opt,name=sweep_lease_slot_refusal,json=sweepLeaseSlotRefusal,proto3,oneof"`
 }
 
-type ControlStreamRequest_CameraPtzEvent struct {
-	CameraPtzEvent *CameraPtzEvent `protobuf:"bytes,9,opt,name=camera_ptz_event,json=cameraPtzEvent,proto3,oneof"`
-}
-
 func (*ControlStreamRequest_Hello) isControlStreamRequest_Payload() {}
 
 func (*ControlStreamRequest_CommandAck) isControlStreamRequest_Payload() {}
@@ -5665,8 +5651,6 @@ func (*ControlStreamRequest_SweepLeaseAck) isControlStreamRequest_Payload() {}
 
 func (*ControlStreamRequest_SweepLeaseSlotRefusal) isControlStreamRequest_Payload() {}
 
-func (*ControlStreamRequest_CameraPtzEvent) isControlStreamRequest_Payload() {}
-
 // ControlStreamResponse carries gateway → agent control messages.
 type ControlStreamResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -5677,7 +5661,6 @@ type ControlStreamResponse struct {
 	//	*ControlStreamResponse_ConsoleFrame
 	//	*ControlStreamResponse_ConfigChunk
 	//	*ControlStreamResponse_SweepLeaseChunk
-	//	*ControlStreamResponse_CameraPtzRequest
 	Payload       isControlStreamResponse_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -5765,15 +5748,6 @@ func (x *ControlStreamResponse) GetSweepLeaseChunk() *SweepLeaseChunk {
 	return nil
 }
 
-func (x *ControlStreamResponse) GetCameraPtzRequest() *CameraPtzRequest {
-	if x != nil {
-		if x, ok := x.Payload.(*ControlStreamResponse_CameraPtzRequest); ok {
-			return x.CameraPtzRequest
-		}
-	}
-	return nil
-}
-
 type isControlStreamResponse_Payload interface {
 	isControlStreamResponse_Payload()
 }
@@ -5803,10 +5777,6 @@ type ControlStreamResponse_SweepLeaseChunk struct {
 	SweepLeaseChunk *SweepLeaseChunk `protobuf:"bytes,5,opt,name=sweep_lease_chunk,json=sweepLeaseChunk,proto3,oneof"`
 }
 
-type ControlStreamResponse_CameraPtzRequest struct {
-	CameraPtzRequest *CameraPtzRequest `protobuf:"bytes,6,opt,name=camera_ptz_request,json=cameraPtzRequest,proto3,oneof"`
-}
-
 func (*ControlStreamResponse_Command) isControlStreamResponse_Payload() {}
 
 func (*ControlStreamResponse_Config) isControlStreamResponse_Payload() {}
@@ -5816,822 +5786,6 @@ func (*ControlStreamResponse_ConsoleFrame) isControlStreamResponse_Payload() {}
 func (*ControlStreamResponse_ConfigChunk) isControlStreamResponse_Payload() {}
 
 func (*ControlStreamResponse_SweepLeaseChunk) isControlStreamResponse_Payload() {}
-
-func (*ControlStreamResponse_CameraPtzRequest) isControlStreamResponse_Payload() {}
-
-// CameraPtzRequest is one frame of a camera control session. Sent only to
-// agents advertising the camera_ptz capability.
-type CameraPtzRequest struct {
-	state     protoimpl.MessageState `protogen:"open.v1"`
-	SessionId string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	Seq       uint64                 `protobuf:"varint,2,opt,name=seq,proto3" json:"seq,omitempty"` // Increases within a session
-	// Types that are valid to be assigned to Action:
-	//
-	//	*CameraPtzRequest_Open
-	//	*CameraPtzRequest_Move
-	//	*CameraPtzRequest_Hold
-	//	*CameraPtzRequest_Stop
-	//	*CameraPtzRequest_Preset
-	//	*CameraPtzRequest_Close
-	Action        isCameraPtzRequest_Action `protobuf_oneof:"action"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CameraPtzRequest) Reset() {
-	*x = CameraPtzRequest{}
-	mi := &file_monitoring_proto_msgTypes[50]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CameraPtzRequest) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CameraPtzRequest) ProtoMessage() {}
-
-func (x *CameraPtzRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[50]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CameraPtzRequest.ProtoReflect.Descriptor instead.
-func (*CameraPtzRequest) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{50}
-}
-
-func (x *CameraPtzRequest) GetSessionId() string {
-	if x != nil {
-		return x.SessionId
-	}
-	return ""
-}
-
-func (x *CameraPtzRequest) GetSeq() uint64 {
-	if x != nil {
-		return x.Seq
-	}
-	return 0
-}
-
-func (x *CameraPtzRequest) GetAction() isCameraPtzRequest_Action {
-	if x != nil {
-		return x.Action
-	}
-	return nil
-}
-
-func (x *CameraPtzRequest) GetOpen() *CameraPtzOpen {
-	if x != nil {
-		if x, ok := x.Action.(*CameraPtzRequest_Open); ok {
-			return x.Open
-		}
-	}
-	return nil
-}
-
-func (x *CameraPtzRequest) GetMove() *CameraPtzMove {
-	if x != nil {
-		if x, ok := x.Action.(*CameraPtzRequest_Move); ok {
-			return x.Move
-		}
-	}
-	return nil
-}
-
-func (x *CameraPtzRequest) GetHold() *CameraPtzHold {
-	if x != nil {
-		if x, ok := x.Action.(*CameraPtzRequest_Hold); ok {
-			return x.Hold
-		}
-	}
-	return nil
-}
-
-func (x *CameraPtzRequest) GetStop() *CameraPtzStop {
-	if x != nil {
-		if x, ok := x.Action.(*CameraPtzRequest_Stop); ok {
-			return x.Stop
-		}
-	}
-	return nil
-}
-
-func (x *CameraPtzRequest) GetPreset() *CameraPtzGotoPreset {
-	if x != nil {
-		if x, ok := x.Action.(*CameraPtzRequest_Preset); ok {
-			return x.Preset
-		}
-	}
-	return nil
-}
-
-func (x *CameraPtzRequest) GetClose() *CameraPtzClose {
-	if x != nil {
-		if x, ok := x.Action.(*CameraPtzRequest_Close); ok {
-			return x.Close
-		}
-	}
-	return nil
-}
-
-type isCameraPtzRequest_Action interface {
-	isCameraPtzRequest_Action()
-}
-
-type CameraPtzRequest_Open struct {
-	Open *CameraPtzOpen `protobuf:"bytes,3,opt,name=open,proto3,oneof"`
-}
-
-type CameraPtzRequest_Move struct {
-	Move *CameraPtzMove `protobuf:"bytes,4,opt,name=move,proto3,oneof"`
-}
-
-type CameraPtzRequest_Hold struct {
-	Hold *CameraPtzHold `protobuf:"bytes,5,opt,name=hold,proto3,oneof"`
-}
-
-type CameraPtzRequest_Stop struct {
-	Stop *CameraPtzStop `protobuf:"bytes,6,opt,name=stop,proto3,oneof"`
-}
-
-type CameraPtzRequest_Preset struct {
-	Preset *CameraPtzGotoPreset `protobuf:"bytes,7,opt,name=preset,proto3,oneof"`
-}
-
-type CameraPtzRequest_Close struct {
-	Close *CameraPtzClose `protobuf:"bytes,8,opt,name=close,proto3,oneof"`
-}
-
-func (*CameraPtzRequest_Open) isCameraPtzRequest_Action() {}
-
-func (*CameraPtzRequest_Move) isCameraPtzRequest_Action() {}
-
-func (*CameraPtzRequest_Hold) isCameraPtzRequest_Action() {}
-
-func (*CameraPtzRequest_Stop) isCameraPtzRequest_Action() {}
-
-func (*CameraPtzRequest_Preset) isCameraPtzRequest_Action() {}
-
-func (*CameraPtzRequest_Close) isCameraPtzRequest_Action() {}
-
-type CameraPtzOpen struct {
-	state              protoimpl.MessageState `protogen:"open.v1"`
-	PluginAssignmentId string                 `protobuf:"bytes,1,opt,name=plugin_assignment_id,json=pluginAssignmentId,proto3" json:"plugin_assignment_id,omitempty"`
-	VendorCameraId     string                 `protobuf:"bytes,2,opt,name=vendor_camera_id,json=vendorCameraId,proto3" json:"vendor_camera_id,omitempty"`
-	unknownFields      protoimpl.UnknownFields
-	sizeCache          protoimpl.SizeCache
-}
-
-func (x *CameraPtzOpen) Reset() {
-	*x = CameraPtzOpen{}
-	mi := &file_monitoring_proto_msgTypes[51]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CameraPtzOpen) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CameraPtzOpen) ProtoMessage() {}
-
-func (x *CameraPtzOpen) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[51]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CameraPtzOpen.ProtoReflect.Descriptor instead.
-func (*CameraPtzOpen) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{51}
-}
-
-func (x *CameraPtzOpen) GetPluginAssignmentId() string {
-	if x != nil {
-		return x.PluginAssignmentId
-	}
-	return ""
-}
-
-func (x *CameraPtzOpen) GetVendorCameraId() string {
-	if x != nil {
-		return x.VendorCameraId
-	}
-	return ""
-}
-
-// Speeds are -100..100 of the camera's maximum; positive is right, up and in.
-type CameraPtzMove struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	HoldId        string                 `protobuf:"bytes,1,opt,name=hold_id,json=holdId,proto3" json:"hold_id,omitempty"` // One press of a control
-	Pan           int32                  `protobuf:"zigzag32,2,opt,name=pan,proto3" json:"pan,omitempty"`
-	Tilt          int32                  `protobuf:"zigzag32,3,opt,name=tilt,proto3" json:"tilt,omitempty"`
-	Zoom          int32                  `protobuf:"zigzag32,4,opt,name=zoom,proto3" json:"zoom,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CameraPtzMove) Reset() {
-	*x = CameraPtzMove{}
-	mi := &file_monitoring_proto_msgTypes[52]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CameraPtzMove) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CameraPtzMove) ProtoMessage() {}
-
-func (x *CameraPtzMove) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[52]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CameraPtzMove.ProtoReflect.Descriptor instead.
-func (*CameraPtzMove) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{52}
-}
-
-func (x *CameraPtzMove) GetHoldId() string {
-	if x != nil {
-		return x.HoldId
-	}
-	return ""
-}
-
-func (x *CameraPtzMove) GetPan() int32 {
-	if x != nil {
-		return x.Pan
-	}
-	return 0
-}
-
-func (x *CameraPtzMove) GetTilt() int32 {
-	if x != nil {
-		return x.Tilt
-	}
-	return 0
-}
-
-func (x *CameraPtzMove) GetZoom() int32 {
-	if x != nil {
-		return x.Zoom
-	}
-	return 0
-}
-
-// CameraPtzHold confirms the current move; it never starts one.
-type CameraPtzHold struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	HoldId        string                 `protobuf:"bytes,1,opt,name=hold_id,json=holdId,proto3" json:"hold_id,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CameraPtzHold) Reset() {
-	*x = CameraPtzHold{}
-	mi := &file_monitoring_proto_msgTypes[53]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CameraPtzHold) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CameraPtzHold) ProtoMessage() {}
-
-func (x *CameraPtzHold) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[53]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CameraPtzHold.ProtoReflect.Descriptor instead.
-func (*CameraPtzHold) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{53}
-}
-
-func (x *CameraPtzHold) GetHoldId() string {
-	if x != nil {
-		return x.HoldId
-	}
-	return ""
-}
-
-type CameraPtzStop struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CameraPtzStop) Reset() {
-	*x = CameraPtzStop{}
-	mi := &file_monitoring_proto_msgTypes[54]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CameraPtzStop) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CameraPtzStop) ProtoMessage() {}
-
-func (x *CameraPtzStop) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[54]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CameraPtzStop.ProtoReflect.Descriptor instead.
-func (*CameraPtzStop) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{54}
-}
-
-type CameraPtzGotoPreset struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	PresetId      string                 `protobuf:"bytes,1,opt,name=preset_id,json=presetId,proto3" json:"preset_id,omitempty"` // "home" or an id from opened
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CameraPtzGotoPreset) Reset() {
-	*x = CameraPtzGotoPreset{}
-	mi := &file_monitoring_proto_msgTypes[55]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CameraPtzGotoPreset) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CameraPtzGotoPreset) ProtoMessage() {}
-
-func (x *CameraPtzGotoPreset) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[55]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CameraPtzGotoPreset.ProtoReflect.Descriptor instead.
-func (*CameraPtzGotoPreset) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{55}
-}
-
-func (x *CameraPtzGotoPreset) GetPresetId() string {
-	if x != nil {
-		return x.PresetId
-	}
-	return ""
-}
-
-type CameraPtzClose struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CameraPtzClose) Reset() {
-	*x = CameraPtzClose{}
-	mi := &file_monitoring_proto_msgTypes[56]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CameraPtzClose) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CameraPtzClose) ProtoMessage() {}
-
-func (x *CameraPtzClose) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[56]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CameraPtzClose.ProtoReflect.Descriptor instead.
-func (*CameraPtzClose) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{56}
-}
-
-// CameraPtzEvent answers a session. seq is that of the frame it answers, or of
-// the last accepted frame when the agent acts by itself.
-type CameraPtzEvent struct {
-	state     protoimpl.MessageState `protogen:"open.v1"`
-	SessionId string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	Seq       uint64                 `protobuf:"varint,2,opt,name=seq,proto3" json:"seq,omitempty"`
-	// Types that are valid to be assigned to Event:
-	//
-	//	*CameraPtzEvent_Opened
-	//	*CameraPtzEvent_Applied
-	//	*CameraPtzEvent_Stopped
-	//	*CameraPtzEvent_Failed
-	Event         isCameraPtzEvent_Event `protobuf_oneof:"event"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CameraPtzEvent) Reset() {
-	*x = CameraPtzEvent{}
-	mi := &file_monitoring_proto_msgTypes[57]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CameraPtzEvent) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CameraPtzEvent) ProtoMessage() {}
-
-func (x *CameraPtzEvent) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[57]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CameraPtzEvent.ProtoReflect.Descriptor instead.
-func (*CameraPtzEvent) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{57}
-}
-
-func (x *CameraPtzEvent) GetSessionId() string {
-	if x != nil {
-		return x.SessionId
-	}
-	return ""
-}
-
-func (x *CameraPtzEvent) GetSeq() uint64 {
-	if x != nil {
-		return x.Seq
-	}
-	return 0
-}
-
-func (x *CameraPtzEvent) GetEvent() isCameraPtzEvent_Event {
-	if x != nil {
-		return x.Event
-	}
-	return nil
-}
-
-func (x *CameraPtzEvent) GetOpened() *CameraPtzOpened {
-	if x != nil {
-		if x, ok := x.Event.(*CameraPtzEvent_Opened); ok {
-			return x.Opened
-		}
-	}
-	return nil
-}
-
-func (x *CameraPtzEvent) GetApplied() *CameraPtzApplied {
-	if x != nil {
-		if x, ok := x.Event.(*CameraPtzEvent_Applied); ok {
-			return x.Applied
-		}
-	}
-	return nil
-}
-
-func (x *CameraPtzEvent) GetStopped() *CameraPtzStopped {
-	if x != nil {
-		if x, ok := x.Event.(*CameraPtzEvent_Stopped); ok {
-			return x.Stopped
-		}
-	}
-	return nil
-}
-
-func (x *CameraPtzEvent) GetFailed() *CameraPtzFailed {
-	if x != nil {
-		if x, ok := x.Event.(*CameraPtzEvent_Failed); ok {
-			return x.Failed
-		}
-	}
-	return nil
-}
-
-type isCameraPtzEvent_Event interface {
-	isCameraPtzEvent_Event()
-}
-
-type CameraPtzEvent_Opened struct {
-	Opened *CameraPtzOpened `protobuf:"bytes,3,opt,name=opened,proto3,oneof"`
-}
-
-type CameraPtzEvent_Applied struct {
-	Applied *CameraPtzApplied `protobuf:"bytes,4,opt,name=applied,proto3,oneof"`
-}
-
-type CameraPtzEvent_Stopped struct {
-	Stopped *CameraPtzStopped `protobuf:"bytes,5,opt,name=stopped,proto3,oneof"`
-}
-
-type CameraPtzEvent_Failed struct {
-	Failed *CameraPtzFailed `protobuf:"bytes,6,opt,name=failed,proto3,oneof"`
-}
-
-func (*CameraPtzEvent_Opened) isCameraPtzEvent_Event() {}
-
-func (*CameraPtzEvent_Applied) isCameraPtzEvent_Event() {}
-
-func (*CameraPtzEvent_Stopped) isCameraPtzEvent_Event() {}
-
-func (*CameraPtzEvent_Failed) isCameraPtzEvent_Event() {}
-
-type CameraPtzPreset struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Id            string                 `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
-	Name          string                 `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CameraPtzPreset) Reset() {
-	*x = CameraPtzPreset{}
-	mi := &file_monitoring_proto_msgTypes[58]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CameraPtzPreset) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CameraPtzPreset) ProtoMessage() {}
-
-func (x *CameraPtzPreset) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[58]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CameraPtzPreset.ProtoReflect.Descriptor instead.
-func (*CameraPtzPreset) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{58}
-}
-
-func (x *CameraPtzPreset) GetId() string {
-	if x != nil {
-		return x.Id
-	}
-	return ""
-}
-
-func (x *CameraPtzPreset) GetName() string {
-	if x != nil {
-		return x.Name
-	}
-	return ""
-}
-
-type CameraPtzOpened struct {
-	state            protoimpl.MessageState `protogen:"open.v1"`
-	Presets          []*CameraPtzPreset     `protobuf:"bytes,1,rep,name=presets,proto3" json:"presets,omitempty"`
-	CapabilitiesJson string                 `protobuf:"bytes,2,opt,name=capabilities_json,json=capabilitiesJson,proto3" json:"capabilities_json,omitempty"` // The plugin's ptz report, as in the camera descriptor
-	unknownFields    protoimpl.UnknownFields
-	sizeCache        protoimpl.SizeCache
-}
-
-func (x *CameraPtzOpened) Reset() {
-	*x = CameraPtzOpened{}
-	mi := &file_monitoring_proto_msgTypes[59]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CameraPtzOpened) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CameraPtzOpened) ProtoMessage() {}
-
-func (x *CameraPtzOpened) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[59]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CameraPtzOpened.ProtoReflect.Descriptor instead.
-func (*CameraPtzOpened) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{59}
-}
-
-func (x *CameraPtzOpened) GetPresets() []*CameraPtzPreset {
-	if x != nil {
-		return x.Presets
-	}
-	return nil
-}
-
-func (x *CameraPtzOpened) GetCapabilitiesJson() string {
-	if x != nil {
-		return x.CapabilitiesJson
-	}
-	return ""
-}
-
-type CameraPtzApplied struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CameraPtzApplied) Reset() {
-	*x = CameraPtzApplied{}
-	mi := &file_monitoring_proto_msgTypes[60]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CameraPtzApplied) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CameraPtzApplied) ProtoMessage() {}
-
-func (x *CameraPtzApplied) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[60]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CameraPtzApplied.ProtoReflect.Descriptor instead.
-func (*CameraPtzApplied) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{60}
-}
-
-type CameraPtzStopped struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Reason        string                 `protobuf:"bytes,1,opt,name=reason,proto3" json:"reason,omitempty"`        // released, dead_man, closed, superseded, stream_lost, shutdown
-	Confirmed     bool                   `protobuf:"varint,2,opt,name=confirmed,proto3" json:"confirmed,omitempty"` // false: the camera has not accepted the stop yet; it is retried
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CameraPtzStopped) Reset() {
-	*x = CameraPtzStopped{}
-	mi := &file_monitoring_proto_msgTypes[61]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CameraPtzStopped) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CameraPtzStopped) ProtoMessage() {}
-
-func (x *CameraPtzStopped) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[61]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CameraPtzStopped.ProtoReflect.Descriptor instead.
-func (*CameraPtzStopped) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{61}
-}
-
-func (x *CameraPtzStopped) GetReason() string {
-	if x != nil {
-		return x.Reason
-	}
-	return ""
-}
-
-func (x *CameraPtzStopped) GetConfirmed() bool {
-	if x != nil {
-		return x.Confirmed
-	}
-	return false
-}
-
-type CameraPtzFailed struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	FailureClass  string                 `protobuf:"bytes,1,opt,name=failure_class,json=failureClass,proto3" json:"failure_class,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *CameraPtzFailed) Reset() {
-	*x = CameraPtzFailed{}
-	mi := &file_monitoring_proto_msgTypes[62]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *CameraPtzFailed) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*CameraPtzFailed) ProtoMessage() {}
-
-func (x *CameraPtzFailed) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[62]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use CameraPtzFailed.ProtoReflect.Descriptor instead.
-func (*CameraPtzFailed) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{62}
-}
-
-func (x *CameraPtzFailed) GetFailureClass() string {
-	if x != nil {
-		return x.FailureClass
-	}
-	return ""
-}
 
 // SweepLeaseChunk carries one slice of an encoded serviceradar.edge.v1.SweepLeaseV1.
 // Chunks of one push are contiguous and reassemble like AgentConfigChunk: index 0
@@ -6651,7 +5805,7 @@ type SweepLeaseChunk struct {
 
 func (x *SweepLeaseChunk) Reset() {
 	*x = SweepLeaseChunk{}
-	mi := &file_monitoring_proto_msgTypes[63]
+	mi := &file_monitoring_proto_msgTypes[50]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6663,7 +5817,7 @@ func (x *SweepLeaseChunk) String() string {
 func (*SweepLeaseChunk) ProtoMessage() {}
 
 func (x *SweepLeaseChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[63]
+	mi := &file_monitoring_proto_msgTypes[50]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6676,7 +5830,7 @@ func (x *SweepLeaseChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SweepLeaseChunk.ProtoReflect.Descriptor instead.
 func (*SweepLeaseChunk) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{63}
+	return file_monitoring_proto_rawDescGZIP(), []int{50}
 }
 
 func (x *SweepLeaseChunk) GetSweepGroupId() string {
@@ -6741,7 +5895,7 @@ type SweepLeaseAck struct {
 
 func (x *SweepLeaseAck) Reset() {
 	*x = SweepLeaseAck{}
-	mi := &file_monitoring_proto_msgTypes[64]
+	mi := &file_monitoring_proto_msgTypes[51]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6753,7 +5907,7 @@ func (x *SweepLeaseAck) String() string {
 func (*SweepLeaseAck) ProtoMessage() {}
 
 func (x *SweepLeaseAck) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[64]
+	mi := &file_monitoring_proto_msgTypes[51]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6766,7 +5920,7 @@ func (x *SweepLeaseAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SweepLeaseAck.ProtoReflect.Descriptor instead.
 func (*SweepLeaseAck) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{64}
+	return file_monitoring_proto_rawDescGZIP(), []int{51}
 }
 
 func (x *SweepLeaseAck) GetSweepGroupId() string {
@@ -6838,7 +5992,7 @@ type SweepLeaseSlotRefusal struct {
 
 func (x *SweepLeaseSlotRefusal) Reset() {
 	*x = SweepLeaseSlotRefusal{}
-	mi := &file_monitoring_proto_msgTypes[65]
+	mi := &file_monitoring_proto_msgTypes[52]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6850,7 +6004,7 @@ func (x *SweepLeaseSlotRefusal) String() string {
 func (*SweepLeaseSlotRefusal) ProtoMessage() {}
 
 func (x *SweepLeaseSlotRefusal) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[65]
+	mi := &file_monitoring_proto_msgTypes[52]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6863,7 +6017,7 @@ func (x *SweepLeaseSlotRefusal) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SweepLeaseSlotRefusal.ProtoReflect.Descriptor instead.
 func (*SweepLeaseSlotRefusal) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{65}
+	return file_monitoring_proto_rawDescGZIP(), []int{52}
 }
 
 func (x *SweepLeaseSlotRefusal) GetSweepGroupId() string {
@@ -6937,7 +6091,7 @@ type CredentialBrokerResolveRequest struct {
 
 func (x *CredentialBrokerResolveRequest) Reset() {
 	*x = CredentialBrokerResolveRequest{}
-	mi := &file_monitoring_proto_msgTypes[66]
+	mi := &file_monitoring_proto_msgTypes[53]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -6949,7 +6103,7 @@ func (x *CredentialBrokerResolveRequest) String() string {
 func (*CredentialBrokerResolveRequest) ProtoMessage() {}
 
 func (x *CredentialBrokerResolveRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[66]
+	mi := &file_monitoring_proto_msgTypes[53]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -6962,7 +6116,7 @@ func (x *CredentialBrokerResolveRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CredentialBrokerResolveRequest.ProtoReflect.Descriptor instead.
 func (*CredentialBrokerResolveRequest) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{66}
+	return file_monitoring_proto_rawDescGZIP(), []int{53}
 }
 
 func (x *CredentialBrokerResolveRequest) GetAgentId() string {
@@ -7045,7 +6199,7 @@ type CredentialBrokerResolveResponse struct {
 
 func (x *CredentialBrokerResolveResponse) Reset() {
 	*x = CredentialBrokerResolveResponse{}
-	mi := &file_monitoring_proto_msgTypes[67]
+	mi := &file_monitoring_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7057,7 +6211,7 @@ func (x *CredentialBrokerResolveResponse) String() string {
 func (*CredentialBrokerResolveResponse) ProtoMessage() {}
 
 func (x *CredentialBrokerResolveResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[67]
+	mi := &file_monitoring_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7070,7 +6224,7 @@ func (x *CredentialBrokerResolveResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CredentialBrokerResolveResponse.ProtoReflect.Descriptor instead.
 func (*CredentialBrokerResolveResponse) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{67}
+	return file_monitoring_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *CredentialBrokerResolveResponse) GetSuccess() bool {
@@ -7133,7 +6287,7 @@ type PluginConfig struct {
 
 func (x *PluginConfig) Reset() {
 	*x = PluginConfig{}
-	mi := &file_monitoring_proto_msgTypes[68]
+	mi := &file_monitoring_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7145,7 +6299,7 @@ func (x *PluginConfig) String() string {
 func (*PluginConfig) ProtoMessage() {}
 
 func (x *PluginConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[68]
+	mi := &file_monitoring_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7158,7 +6312,7 @@ func (x *PluginConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginConfig.ProtoReflect.Descriptor instead.
 func (*PluginConfig) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{68}
+	return file_monitoring_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *PluginConfig) GetAssignments() []*PluginAssignmentConfig {
@@ -7188,7 +6342,7 @@ type PluginEngineLimits struct {
 
 func (x *PluginEngineLimits) Reset() {
 	*x = PluginEngineLimits{}
-	mi := &file_monitoring_proto_msgTypes[69]
+	mi := &file_monitoring_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7200,7 +6354,7 @@ func (x *PluginEngineLimits) String() string {
 func (*PluginEngineLimits) ProtoMessage() {}
 
 func (x *PluginEngineLimits) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[69]
+	mi := &file_monitoring_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7213,7 +6367,7 @@ func (x *PluginEngineLimits) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginEngineLimits.ProtoReflect.Descriptor instead.
 func (*PluginEngineLimits) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{69}
+	return file_monitoring_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *PluginEngineLimits) GetMaxMemoryMb() int32 {
@@ -7284,7 +6438,7 @@ type PluginAssignmentConfig struct {
 
 func (x *PluginAssignmentConfig) Reset() {
 	*x = PluginAssignmentConfig{}
-	mi := &file_monitoring_proto_msgTypes[70]
+	mi := &file_monitoring_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7296,7 +6450,7 @@ func (x *PluginAssignmentConfig) String() string {
 func (*PluginAssignmentConfig) ProtoMessage() {}
 
 func (x *PluginAssignmentConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[70]
+	mi := &file_monitoring_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7309,7 +6463,7 @@ func (x *PluginAssignmentConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PluginAssignmentConfig.ProtoReflect.Descriptor instead.
 func (*PluginAssignmentConfig) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{70}
+	return file_monitoring_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *PluginAssignmentConfig) GetAssignmentId() string {
@@ -7502,7 +6656,7 @@ type BumblebeeConfig struct {
 
 func (x *BumblebeeConfig) Reset() {
 	*x = BumblebeeConfig{}
-	mi := &file_monitoring_proto_msgTypes[71]
+	mi := &file_monitoring_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7514,7 +6668,7 @@ func (x *BumblebeeConfig) String() string {
 func (*BumblebeeConfig) ProtoMessage() {}
 
 func (x *BumblebeeConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[71]
+	mi := &file_monitoring_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7527,7 +6681,7 @@ func (x *BumblebeeConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BumblebeeConfig.ProtoReflect.Descriptor instead.
 func (*BumblebeeConfig) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{71}
+	return file_monitoring_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *BumblebeeConfig) GetEnabled() bool {
@@ -7638,7 +6792,7 @@ type BumblebeeCatalogAssignment struct {
 
 func (x *BumblebeeCatalogAssignment) Reset() {
 	*x = BumblebeeCatalogAssignment{}
-	mi := &file_monitoring_proto_msgTypes[72]
+	mi := &file_monitoring_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7650,7 +6804,7 @@ func (x *BumblebeeCatalogAssignment) String() string {
 func (*BumblebeeCatalogAssignment) ProtoMessage() {}
 
 func (x *BumblebeeCatalogAssignment) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[72]
+	mi := &file_monitoring_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7663,7 +6817,7 @@ func (x *BumblebeeCatalogAssignment) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use BumblebeeCatalogAssignment.ProtoReflect.Descriptor instead.
 func (*BumblebeeCatalogAssignment) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{72}
+	return file_monitoring_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *BumblebeeCatalogAssignment) GetSchemaVersion() string {
@@ -7747,7 +6901,7 @@ type EndpointInventoryConfig struct {
 
 func (x *EndpointInventoryConfig) Reset() {
 	*x = EndpointInventoryConfig{}
-	mi := &file_monitoring_proto_msgTypes[73]
+	mi := &file_monitoring_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7759,7 +6913,7 @@ func (x *EndpointInventoryConfig) String() string {
 func (*EndpointInventoryConfig) ProtoMessage() {}
 
 func (x *EndpointInventoryConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[73]
+	mi := &file_monitoring_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7772,7 +6926,7 @@ func (x *EndpointInventoryConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndpointInventoryConfig.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryConfig) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{73}
+	return file_monitoring_proto_rawDescGZIP(), []int{60}
 }
 
 func (x *EndpointInventoryConfig) GetEnabled() bool {
@@ -7902,7 +7056,7 @@ type EndpointInventoryReport struct {
 
 func (x *EndpointInventoryReport) Reset() {
 	*x = EndpointInventoryReport{}
-	mi := &file_monitoring_proto_msgTypes[74]
+	mi := &file_monitoring_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -7914,7 +7068,7 @@ func (x *EndpointInventoryReport) String() string {
 func (*EndpointInventoryReport) ProtoMessage() {}
 
 func (x *EndpointInventoryReport) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[74]
+	mi := &file_monitoring_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -7927,7 +7081,7 @@ func (x *EndpointInventoryReport) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndpointInventoryReport.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryReport) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{74}
+	return file_monitoring_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *EndpointInventoryReport) GetMetadata() *EndpointInventoryScanMetadata {
@@ -7990,7 +7144,7 @@ type EndpointInventoryScanMetadata struct {
 
 func (x *EndpointInventoryScanMetadata) Reset() {
 	*x = EndpointInventoryScanMetadata{}
-	mi := &file_monitoring_proto_msgTypes[75]
+	mi := &file_monitoring_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8002,7 +7156,7 @@ func (x *EndpointInventoryScanMetadata) String() string {
 func (*EndpointInventoryScanMetadata) ProtoMessage() {}
 
 func (x *EndpointInventoryScanMetadata) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[75]
+	mi := &file_monitoring_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8015,7 +7169,7 @@ func (x *EndpointInventoryScanMetadata) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndpointInventoryScanMetadata.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryScanMetadata) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{75}
+	return file_monitoring_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *EndpointInventoryScanMetadata) GetSchemaVersion() string {
@@ -8193,7 +7347,7 @@ type EndpointInventoryFreshness struct {
 
 func (x *EndpointInventoryFreshness) Reset() {
 	*x = EndpointInventoryFreshness{}
-	mi := &file_monitoring_proto_msgTypes[76]
+	mi := &file_monitoring_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8205,7 +7359,7 @@ func (x *EndpointInventoryFreshness) String() string {
 func (*EndpointInventoryFreshness) ProtoMessage() {}
 
 func (x *EndpointInventoryFreshness) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[76]
+	mi := &file_monitoring_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8218,7 +7372,7 @@ func (x *EndpointInventoryFreshness) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndpointInventoryFreshness.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryFreshness) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{76}
+	return file_monitoring_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *EndpointInventoryFreshness) GetVerdict() string {
@@ -8265,7 +7419,7 @@ type EndpointInventoryCohortCoverage struct {
 
 func (x *EndpointInventoryCohortCoverage) Reset() {
 	*x = EndpointInventoryCohortCoverage{}
-	mi := &file_monitoring_proto_msgTypes[77]
+	mi := &file_monitoring_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8277,7 +7431,7 @@ func (x *EndpointInventoryCohortCoverage) String() string {
 func (*EndpointInventoryCohortCoverage) ProtoMessage() {}
 
 func (x *EndpointInventoryCohortCoverage) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[77]
+	mi := &file_monitoring_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8290,7 +7444,7 @@ func (x *EndpointInventoryCohortCoverage) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndpointInventoryCohortCoverage.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryCohortCoverage) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{77}
+	return file_monitoring_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *EndpointInventoryCohortCoverage) GetTargeted() int32 {
@@ -8355,7 +7509,7 @@ type EndpointInventorySourceSummary struct {
 
 func (x *EndpointInventorySourceSummary) Reset() {
 	*x = EndpointInventorySourceSummary{}
-	mi := &file_monitoring_proto_msgTypes[78]
+	mi := &file_monitoring_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8367,7 +7521,7 @@ func (x *EndpointInventorySourceSummary) String() string {
 func (*EndpointInventorySourceSummary) ProtoMessage() {}
 
 func (x *EndpointInventorySourceSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[78]
+	mi := &file_monitoring_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8380,7 +7534,7 @@ func (x *EndpointInventorySourceSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndpointInventorySourceSummary.ProtoReflect.Descriptor instead.
 func (*EndpointInventorySourceSummary) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{78}
+	return file_monitoring_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *EndpointInventorySourceSummary) GetSource() string {
@@ -8430,7 +7584,7 @@ type EndpointInventoryArtifactRef struct {
 
 func (x *EndpointInventoryArtifactRef) Reset() {
 	*x = EndpointInventoryArtifactRef{}
-	mi := &file_monitoring_proto_msgTypes[79]
+	mi := &file_monitoring_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8442,7 +7596,7 @@ func (x *EndpointInventoryArtifactRef) String() string {
 func (*EndpointInventoryArtifactRef) ProtoMessage() {}
 
 func (x *EndpointInventoryArtifactRef) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[79]
+	mi := &file_monitoring_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8455,7 +7609,7 @@ func (x *EndpointInventoryArtifactRef) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndpointInventoryArtifactRef.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryArtifactRef) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{79}
+	return file_monitoring_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *EndpointInventoryArtifactRef) GetObjectKey() string {
@@ -8550,7 +7704,7 @@ type EndpointInventoryPackageSummary struct {
 
 func (x *EndpointInventoryPackageSummary) Reset() {
 	*x = EndpointInventoryPackageSummary{}
-	mi := &file_monitoring_proto_msgTypes[80]
+	mi := &file_monitoring_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8562,7 +7716,7 @@ func (x *EndpointInventoryPackageSummary) String() string {
 func (*EndpointInventoryPackageSummary) ProtoMessage() {}
 
 func (x *EndpointInventoryPackageSummary) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[80]
+	mi := &file_monitoring_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8575,7 +7729,7 @@ func (x *EndpointInventoryPackageSummary) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndpointInventoryPackageSummary.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryPackageSummary) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{80}
+	return file_monitoring_proto_rawDescGZIP(), []int{67}
 }
 
 func (x *EndpointInventoryPackageSummary) GetName() string {
@@ -8678,7 +7832,7 @@ type EndpointInventoryQueryRequest struct {
 
 func (x *EndpointInventoryQueryRequest) Reset() {
 	*x = EndpointInventoryQueryRequest{}
-	mi := &file_monitoring_proto_msgTypes[81]
+	mi := &file_monitoring_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8690,7 +7844,7 @@ func (x *EndpointInventoryQueryRequest) String() string {
 func (*EndpointInventoryQueryRequest) ProtoMessage() {}
 
 func (x *EndpointInventoryQueryRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[81]
+	mi := &file_monitoring_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8703,7 +7857,7 @@ func (x *EndpointInventoryQueryRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndpointInventoryQueryRequest.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryQueryRequest) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{81}
+	return file_monitoring_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *EndpointInventoryQueryRequest) GetSchema() string {
@@ -8763,7 +7917,7 @@ type EndpointInventoryForceFreshScanRequest struct {
 
 func (x *EndpointInventoryForceFreshScanRequest) Reset() {
 	*x = EndpointInventoryForceFreshScanRequest{}
-	mi := &file_monitoring_proto_msgTypes[82]
+	mi := &file_monitoring_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8775,7 +7929,7 @@ func (x *EndpointInventoryForceFreshScanRequest) String() string {
 func (*EndpointInventoryForceFreshScanRequest) ProtoMessage() {}
 
 func (x *EndpointInventoryForceFreshScanRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[82]
+	mi := &file_monitoring_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8788,7 +7942,7 @@ func (x *EndpointInventoryForceFreshScanRequest) ProtoReflect() protoreflect.Mes
 
 // Deprecated: Use EndpointInventoryForceFreshScanRequest.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryForceFreshScanRequest) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{82}
+	return file_monitoring_proto_rawDescGZIP(), []int{69}
 }
 
 func (x *EndpointInventoryForceFreshScanRequest) GetSchema() string {
@@ -8842,7 +7996,7 @@ type EndpointInventoryPackagePredicate struct {
 
 func (x *EndpointInventoryPackagePredicate) Reset() {
 	*x = EndpointInventoryPackagePredicate{}
-	mi := &file_monitoring_proto_msgTypes[83]
+	mi := &file_monitoring_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8854,7 +8008,7 @@ func (x *EndpointInventoryPackagePredicate) String() string {
 func (*EndpointInventoryPackagePredicate) ProtoMessage() {}
 
 func (x *EndpointInventoryPackagePredicate) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[83]
+	mi := &file_monitoring_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8867,7 +8021,7 @@ func (x *EndpointInventoryPackagePredicate) ProtoReflect() protoreflect.Message 
 
 // Deprecated: Use EndpointInventoryPackagePredicate.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryPackagePredicate) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{83}
+	return file_monitoring_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *EndpointInventoryPackagePredicate) GetPackageManager() string {
@@ -8949,7 +8103,7 @@ type EndpointInventoryStandingQuestionResultCount struct {
 
 func (x *EndpointInventoryStandingQuestionResultCount) Reset() {
 	*x = EndpointInventoryStandingQuestionResultCount{}
-	mi := &file_monitoring_proto_msgTypes[84]
+	mi := &file_monitoring_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -8961,7 +8115,7 @@ func (x *EndpointInventoryStandingQuestionResultCount) String() string {
 func (*EndpointInventoryStandingQuestionResultCount) ProtoMessage() {}
 
 func (x *EndpointInventoryStandingQuestionResultCount) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[84]
+	mi := &file_monitoring_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -8974,7 +8128,7 @@ func (x *EndpointInventoryStandingQuestionResultCount) ProtoReflect() protorefle
 
 // Deprecated: Use EndpointInventoryStandingQuestionResultCount.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryStandingQuestionResultCount) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{84}
+	return file_monitoring_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *EndpointInventoryStandingQuestionResultCount) GetSchema() string {
@@ -9098,7 +8252,7 @@ type EndpointInventoryQueryResult struct {
 
 func (x *EndpointInventoryQueryResult) Reset() {
 	*x = EndpointInventoryQueryResult{}
-	mi := &file_monitoring_proto_msgTypes[85]
+	mi := &file_monitoring_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9110,7 +8264,7 @@ func (x *EndpointInventoryQueryResult) String() string {
 func (*EndpointInventoryQueryResult) ProtoMessage() {}
 
 func (x *EndpointInventoryQueryResult) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[85]
+	mi := &file_monitoring_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9123,7 +8277,7 @@ func (x *EndpointInventoryQueryResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EndpointInventoryQueryResult.ProtoReflect.Descriptor instead.
 func (*EndpointInventoryQueryResult) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{85}
+	return file_monitoring_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *EndpointInventoryQueryResult) GetSchema() string {
@@ -9301,7 +8455,7 @@ type SysmonConfig struct {
 
 func (x *SysmonConfig) Reset() {
 	*x = SysmonConfig{}
-	mi := &file_monitoring_proto_msgTypes[86]
+	mi := &file_monitoring_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9313,7 +8467,7 @@ func (x *SysmonConfig) String() string {
 func (*SysmonConfig) ProtoMessage() {}
 
 func (x *SysmonConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[86]
+	mi := &file_monitoring_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9326,7 +8480,7 @@ func (x *SysmonConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SysmonConfig.ProtoReflect.Descriptor instead.
 func (*SysmonConfig) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{86}
+	return file_monitoring_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *SysmonConfig) GetEnabled() bool {
@@ -9449,7 +8603,7 @@ type AgentCheckConfig struct {
 
 func (x *AgentCheckConfig) Reset() {
 	*x = AgentCheckConfig{}
-	mi := &file_monitoring_proto_msgTypes[87]
+	mi := &file_monitoring_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9461,7 +8615,7 @@ func (x *AgentCheckConfig) String() string {
 func (*AgentCheckConfig) ProtoMessage() {}
 
 func (x *AgentCheckConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[87]
+	mi := &file_monitoring_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9474,7 +8628,7 @@ func (x *AgentCheckConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentCheckConfig.ProtoReflect.Descriptor instead.
 func (*AgentCheckConfig) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{87}
+	return file_monitoring_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *AgentCheckConfig) GetCheckId() string {
@@ -9574,7 +8728,7 @@ type SNMPConfig struct {
 
 func (x *SNMPConfig) Reset() {
 	*x = SNMPConfig{}
-	mi := &file_monitoring_proto_msgTypes[88]
+	mi := &file_monitoring_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9586,7 +8740,7 @@ func (x *SNMPConfig) String() string {
 func (*SNMPConfig) ProtoMessage() {}
 
 func (x *SNMPConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[88]
+	mi := &file_monitoring_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9599,7 +8753,7 @@ func (x *SNMPConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SNMPConfig.ProtoReflect.Descriptor instead.
 func (*SNMPConfig) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{88}
+	return file_monitoring_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *SNMPConfig) GetEnabled() bool {
@@ -9655,7 +8809,7 @@ type SNMPOIDSet struct {
 
 func (x *SNMPOIDSet) Reset() {
 	*x = SNMPOIDSet{}
-	mi := &file_monitoring_proto_msgTypes[89]
+	mi := &file_monitoring_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9667,7 +8821,7 @@ func (x *SNMPOIDSet) String() string {
 func (*SNMPOIDSet) ProtoMessage() {}
 
 func (x *SNMPOIDSet) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[89]
+	mi := &file_monitoring_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9680,7 +8834,7 @@ func (x *SNMPOIDSet) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SNMPOIDSet.ProtoReflect.Descriptor instead.
 func (*SNMPOIDSet) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{89}
+	return file_monitoring_proto_rawDescGZIP(), []int{76}
 }
 
 func (x *SNMPOIDSet) GetKey() string {
@@ -9713,7 +8867,7 @@ type VisibilityConfig struct {
 
 func (x *VisibilityConfig) Reset() {
 	*x = VisibilityConfig{}
-	mi := &file_monitoring_proto_msgTypes[90]
+	mi := &file_monitoring_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9725,7 +8879,7 @@ func (x *VisibilityConfig) String() string {
 func (*VisibilityConfig) ProtoMessage() {}
 
 func (x *VisibilityConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[90]
+	mi := &file_monitoring_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9738,7 +8892,7 @@ func (x *VisibilityConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VisibilityConfig.ProtoReflect.Descriptor instead.
 func (*VisibilityConfig) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{90}
+	return file_monitoring_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *VisibilityConfig) GetEnabled() bool {
@@ -9799,7 +8953,7 @@ type VisibilityBinaryOverrides struct {
 
 func (x *VisibilityBinaryOverrides) Reset() {
 	*x = VisibilityBinaryOverrides{}
-	mi := &file_monitoring_proto_msgTypes[91]
+	mi := &file_monitoring_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9811,7 +8965,7 @@ func (x *VisibilityBinaryOverrides) String() string {
 func (*VisibilityBinaryOverrides) ProtoMessage() {}
 
 func (x *VisibilityBinaryOverrides) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[91]
+	mi := &file_monitoring_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9824,7 +8978,7 @@ func (x *VisibilityBinaryOverrides) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VisibilityBinaryOverrides.ProtoReflect.Descriptor instead.
 func (*VisibilityBinaryOverrides) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{91}
+	return file_monitoring_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *VisibilityBinaryOverrides) GetPath() string {
@@ -9848,7 +9002,7 @@ type VisibilityDeviceBinding struct {
 
 func (x *VisibilityDeviceBinding) Reset() {
 	*x = VisibilityDeviceBinding{}
-	mi := &file_monitoring_proto_msgTypes[92]
+	mi := &file_monitoring_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9860,7 +9014,7 @@ func (x *VisibilityDeviceBinding) String() string {
 func (*VisibilityDeviceBinding) ProtoMessage() {}
 
 func (x *VisibilityDeviceBinding) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[92]
+	mi := &file_monitoring_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9873,7 +9027,7 @@ func (x *VisibilityDeviceBinding) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VisibilityDeviceBinding.ProtoReflect.Descriptor instead.
 func (*VisibilityDeviceBinding) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{92}
+	return file_monitoring_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *VisibilityDeviceBinding) GetIp() string {
@@ -9929,7 +9083,7 @@ type VisibilityFingerprintConfig struct {
 
 func (x *VisibilityFingerprintConfig) Reset() {
 	*x = VisibilityFingerprintConfig{}
-	mi := &file_monitoring_proto_msgTypes[93]
+	mi := &file_monitoring_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -9941,7 +9095,7 @@ func (x *VisibilityFingerprintConfig) String() string {
 func (*VisibilityFingerprintConfig) ProtoMessage() {}
 
 func (x *VisibilityFingerprintConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[93]
+	mi := &file_monitoring_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -9954,7 +9108,7 @@ func (x *VisibilityFingerprintConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VisibilityFingerprintConfig.ProtoReflect.Descriptor instead.
 func (*VisibilityFingerprintConfig) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{93}
+	return file_monitoring_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *VisibilityFingerprintConfig) GetTcp() bool {
@@ -9988,7 +9142,7 @@ type VisibilityDpiConfig struct {
 
 func (x *VisibilityDpiConfig) Reset() {
 	*x = VisibilityDpiConfig{}
-	mi := &file_monitoring_proto_msgTypes[94]
+	mi := &file_monitoring_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10000,7 +9154,7 @@ func (x *VisibilityDpiConfig) String() string {
 func (*VisibilityDpiConfig) ProtoMessage() {}
 
 func (x *VisibilityDpiConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[94]
+	mi := &file_monitoring_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10013,7 +9167,7 @@ func (x *VisibilityDpiConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VisibilityDpiConfig.ProtoReflect.Descriptor instead.
 func (*VisibilityDpiConfig) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{94}
+	return file_monitoring_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *VisibilityDpiConfig) GetEnabled() bool {
@@ -10056,7 +9210,7 @@ type SNMPTargetConfig struct {
 
 func (x *SNMPTargetConfig) Reset() {
 	*x = SNMPTargetConfig{}
-	mi := &file_monitoring_proto_msgTypes[95]
+	mi := &file_monitoring_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10068,7 +9222,7 @@ func (x *SNMPTargetConfig) String() string {
 func (*SNMPTargetConfig) ProtoMessage() {}
 
 func (x *SNMPTargetConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[95]
+	mi := &file_monitoring_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10081,7 +9235,7 @@ func (x *SNMPTargetConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SNMPTargetConfig.ProtoReflect.Descriptor instead.
 func (*SNMPTargetConfig) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{95}
+	return file_monitoring_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *SNMPTargetConfig) GetId() string {
@@ -10183,7 +9337,7 @@ type SNMPv3Auth struct {
 
 func (x *SNMPv3Auth) Reset() {
 	*x = SNMPv3Auth{}
-	mi := &file_monitoring_proto_msgTypes[96]
+	mi := &file_monitoring_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10195,7 +9349,7 @@ func (x *SNMPv3Auth) String() string {
 func (*SNMPv3Auth) ProtoMessage() {}
 
 func (x *SNMPv3Auth) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[96]
+	mi := &file_monitoring_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10208,7 +9362,7 @@ func (x *SNMPv3Auth) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SNMPv3Auth.ProtoReflect.Descriptor instead.
 func (*SNMPv3Auth) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{96}
+	return file_monitoring_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *SNMPv3Auth) GetUsername() string {
@@ -10277,7 +9431,7 @@ type SNMPOIDConfig struct {
 
 func (x *SNMPOIDConfig) Reset() {
 	*x = SNMPOIDConfig{}
-	mi := &file_monitoring_proto_msgTypes[97]
+	mi := &file_monitoring_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10289,7 +9443,7 @@ func (x *SNMPOIDConfig) String() string {
 func (*SNMPOIDConfig) ProtoMessage() {}
 
 func (x *SNMPOIDConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[97]
+	mi := &file_monitoring_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10302,7 +9456,7 @@ func (x *SNMPOIDConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SNMPOIDConfig.ProtoReflect.Descriptor instead.
 func (*SNMPOIDConfig) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{97}
+	return file_monitoring_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *SNMPOIDConfig) GetOid() string {
@@ -10375,7 +9529,7 @@ type MtrMplsLabel struct {
 
 func (x *MtrMplsLabel) Reset() {
 	*x = MtrMplsLabel{}
-	mi := &file_monitoring_proto_msgTypes[98]
+	mi := &file_monitoring_proto_msgTypes[85]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10387,7 +9541,7 @@ func (x *MtrMplsLabel) String() string {
 func (*MtrMplsLabel) ProtoMessage() {}
 
 func (x *MtrMplsLabel) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[98]
+	mi := &file_monitoring_proto_msgTypes[85]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10400,7 +9554,7 @@ func (x *MtrMplsLabel) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MtrMplsLabel.ProtoReflect.Descriptor instead.
 func (*MtrMplsLabel) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{98}
+	return file_monitoring_proto_rawDescGZIP(), []int{85}
 }
 
 func (x *MtrMplsLabel) GetLabel() int32 {
@@ -10443,7 +9597,7 @@ type MtrAsnInfo struct {
 
 func (x *MtrAsnInfo) Reset() {
 	*x = MtrAsnInfo{}
-	mi := &file_monitoring_proto_msgTypes[99]
+	mi := &file_monitoring_proto_msgTypes[86]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10455,7 +9609,7 @@ func (x *MtrAsnInfo) String() string {
 func (*MtrAsnInfo) ProtoMessage() {}
 
 func (x *MtrAsnInfo) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[99]
+	mi := &file_monitoring_proto_msgTypes[86]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10468,7 +9622,7 @@ func (x *MtrAsnInfo) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MtrAsnInfo.ProtoReflect.Descriptor instead.
 func (*MtrAsnInfo) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{99}
+	return file_monitoring_proto_rawDescGZIP(), []int{86}
 }
 
 func (x *MtrAsnInfo) GetAsn() int32 {
@@ -10511,7 +9665,7 @@ type MtrHopResult struct {
 
 func (x *MtrHopResult) Reset() {
 	*x = MtrHopResult{}
-	mi := &file_monitoring_proto_msgTypes[100]
+	mi := &file_monitoring_proto_msgTypes[87]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10523,7 +9677,7 @@ func (x *MtrHopResult) String() string {
 func (*MtrHopResult) ProtoMessage() {}
 
 func (x *MtrHopResult) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[100]
+	mi := &file_monitoring_proto_msgTypes[87]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10536,7 +9690,7 @@ func (x *MtrHopResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MtrHopResult.ProtoReflect.Descriptor instead.
 func (*MtrHopResult) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{100}
+	return file_monitoring_proto_rawDescGZIP(), []int{87}
 }
 
 func (x *MtrHopResult) GetHopNumber() int32 {
@@ -10678,7 +9832,7 @@ type MtrTraceResult struct {
 
 func (x *MtrTraceResult) Reset() {
 	*x = MtrTraceResult{}
-	mi := &file_monitoring_proto_msgTypes[101]
+	mi := &file_monitoring_proto_msgTypes[88]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10690,7 +9844,7 @@ func (x *MtrTraceResult) String() string {
 func (*MtrTraceResult) ProtoMessage() {}
 
 func (x *MtrTraceResult) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[101]
+	mi := &file_monitoring_proto_msgTypes[88]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10703,7 +9857,7 @@ func (x *MtrTraceResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MtrTraceResult.ProtoReflect.Descriptor instead.
 func (*MtrTraceResult) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{101}
+	return file_monitoring_proto_rawDescGZIP(), []int{88}
 }
 
 func (x *MtrTraceResult) GetTarget() string {
@@ -10800,7 +9954,7 @@ type MtrCheckResult struct {
 
 func (x *MtrCheckResult) Reset() {
 	*x = MtrCheckResult{}
-	mi := &file_monitoring_proto_msgTypes[102]
+	mi := &file_monitoring_proto_msgTypes[89]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10812,7 +9966,7 @@ func (x *MtrCheckResult) String() string {
 func (*MtrCheckResult) ProtoMessage() {}
 
 func (x *MtrCheckResult) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[102]
+	mi := &file_monitoring_proto_msgTypes[89]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10825,7 +9979,7 @@ func (x *MtrCheckResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use MtrCheckResult.ProtoReflect.Descriptor instead.
 func (*MtrCheckResult) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{102}
+	return file_monitoring_proto_rawDescGZIP(), []int{89}
 }
 
 func (x *MtrCheckResult) GetCheckId() string {
@@ -10892,7 +10046,7 @@ type CertificatePolicyRequest struct {
 
 func (x *CertificatePolicyRequest) Reset() {
 	*x = CertificatePolicyRequest{}
-	mi := &file_monitoring_proto_msgTypes[103]
+	mi := &file_monitoring_proto_msgTypes[90]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10904,7 +10058,7 @@ func (x *CertificatePolicyRequest) String() string {
 func (*CertificatePolicyRequest) ProtoMessage() {}
 
 func (x *CertificatePolicyRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[103]
+	mi := &file_monitoring_proto_msgTypes[90]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10917,7 +10071,7 @@ func (x *CertificatePolicyRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CertificatePolicyRequest.ProtoReflect.Descriptor instead.
 func (*CertificatePolicyRequest) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{103}
+	return file_monitoring_proto_rawDescGZIP(), []int{90}
 }
 
 type CertificatePolicyResponse struct {
@@ -10930,7 +10084,7 @@ type CertificatePolicyResponse struct {
 
 func (x *CertificatePolicyResponse) Reset() {
 	*x = CertificatePolicyResponse{}
-	mi := &file_monitoring_proto_msgTypes[104]
+	mi := &file_monitoring_proto_msgTypes[91]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10942,7 +10096,7 @@ func (x *CertificatePolicyResponse) String() string {
 func (*CertificatePolicyResponse) ProtoMessage() {}
 
 func (x *CertificatePolicyResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[104]
+	mi := &file_monitoring_proto_msgTypes[91]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -10955,7 +10109,7 @@ func (x *CertificatePolicyResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CertificatePolicyResponse.ProtoReflect.Descriptor instead.
 func (*CertificatePolicyResponse) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{104}
+	return file_monitoring_proto_rawDescGZIP(), []int{91}
 }
 
 func (x *CertificatePolicyResponse) GetPayload() []byte {
@@ -10987,7 +10141,7 @@ type EdgeDeliveryGrantRequest struct {
 
 func (x *EdgeDeliveryGrantRequest) Reset() {
 	*x = EdgeDeliveryGrantRequest{}
-	mi := &file_monitoring_proto_msgTypes[105]
+	mi := &file_monitoring_proto_msgTypes[92]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -10999,7 +10153,7 @@ func (x *EdgeDeliveryGrantRequest) String() string {
 func (*EdgeDeliveryGrantRequest) ProtoMessage() {}
 
 func (x *EdgeDeliveryGrantRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[105]
+	mi := &file_monitoring_proto_msgTypes[92]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11012,7 +10166,7 @@ func (x *EdgeDeliveryGrantRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EdgeDeliveryGrantRequest.ProtoReflect.Descriptor instead.
 func (*EdgeDeliveryGrantRequest) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{105}
+	return file_monitoring_proto_rawDescGZIP(), []int{92}
 }
 
 func (x *EdgeDeliveryGrantRequest) GetSpoolId() []byte {
@@ -11039,7 +10193,7 @@ type EdgeDeliveryGrantRecord struct {
 
 func (x *EdgeDeliveryGrantRecord) Reset() {
 	*x = EdgeDeliveryGrantRecord{}
-	mi := &file_monitoring_proto_msgTypes[106]
+	mi := &file_monitoring_proto_msgTypes[93]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11051,7 +10205,7 @@ func (x *EdgeDeliveryGrantRecord) String() string {
 func (*EdgeDeliveryGrantRecord) ProtoMessage() {}
 
 func (x *EdgeDeliveryGrantRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[106]
+	mi := &file_monitoring_proto_msgTypes[93]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11064,7 +10218,7 @@ func (x *EdgeDeliveryGrantRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EdgeDeliveryGrantRecord.ProtoReflect.Descriptor instead.
 func (*EdgeDeliveryGrantRecord) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{106}
+	return file_monitoring_proto_rawDescGZIP(), []int{93}
 }
 
 func (x *EdgeDeliveryGrantRecord) GetSequence() uint64 {
@@ -11091,7 +10245,7 @@ type EdgeDeliveryGrantResponse struct {
 
 func (x *EdgeDeliveryGrantResponse) Reset() {
 	*x = EdgeDeliveryGrantResponse{}
-	mi := &file_monitoring_proto_msgTypes[107]
+	mi := &file_monitoring_proto_msgTypes[94]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11103,7 +10257,7 @@ func (x *EdgeDeliveryGrantResponse) String() string {
 func (*EdgeDeliveryGrantResponse) ProtoMessage() {}
 
 func (x *EdgeDeliveryGrantResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[107]
+	mi := &file_monitoring_proto_msgTypes[94]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11116,7 +10270,7 @@ func (x *EdgeDeliveryGrantResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EdgeDeliveryGrantResponse.ProtoReflect.Descriptor instead.
 func (*EdgeDeliveryGrantResponse) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{107}
+	return file_monitoring_proto_rawDescGZIP(), []int{94}
 }
 
 func (x *EdgeDeliveryGrantResponse) GetResults() []*EdgeDeliveryGrantResult {
@@ -11140,7 +10294,7 @@ type EdgeDeliveryGrantResult struct {
 
 func (x *EdgeDeliveryGrantResult) Reset() {
 	*x = EdgeDeliveryGrantResult{}
-	mi := &file_monitoring_proto_msgTypes[108]
+	mi := &file_monitoring_proto_msgTypes[95]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -11152,7 +10306,7 @@ func (x *EdgeDeliveryGrantResult) String() string {
 func (*EdgeDeliveryGrantResult) ProtoMessage() {}
 
 func (x *EdgeDeliveryGrantResult) ProtoReflect() protoreflect.Message {
-	mi := &file_monitoring_proto_msgTypes[108]
+	mi := &file_monitoring_proto_msgTypes[95]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -11165,7 +10319,7 @@ func (x *EdgeDeliveryGrantResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use EdgeDeliveryGrantResult.ProtoReflect.Descriptor instead.
 func (*EdgeDeliveryGrantResult) Descriptor() ([]byte, []int) {
-	return file_monitoring_proto_rawDescGZIP(), []int{108}
+	return file_monitoring_proto_rawDescGZIP(), []int{95}
 }
 
 func (x *EdgeDeliveryGrantResult) GetSequence() uint64 {
@@ -11692,7 +10846,7 @@ const file_monitoring_proto_rawDesc = "" +
 	"\tsignature\x18\n" +
 	" \x01(\tR\tsignature\x12:\n" +
 	"\x19assignment_policy_version\x18\v \x01(\x04R\x17assignmentPolicyVersion\x12B\n" +
-	"\x1dassignment_policy_fingerprint\x18\f \x01(\tR\x1bassignmentPolicyFingerprint\"\x86\x05\n" +
+	"\x1dassignment_policy_fingerprint\x18\f \x01(\tR\x1bassignmentPolicyFingerprint\"\xbe\x04\n" +
 	"\x14ControlStreamRequest\x126\n" +
 	"\x05hello\x18\x01 \x01(\v2\x1e.monitoring.ControlStreamHelloH\x00R\x05hello\x129\n" +
 	"\vcommand_ack\x18\x02 \x01(\v2\x16.monitoring.CommandAckH\x00R\n" +
@@ -11703,63 +10857,15 @@ const file_monitoring_proto_rawDesc = "" +
 	"config_ack\x18\x05 \x01(\v2\x15.monitoring.ConfigAckH\x00R\tconfigAck\x12?\n" +
 	"\rconsole_frame\x18\x06 \x01(\v2\x18.monitoring.ConsoleFrameH\x00R\fconsoleFrame\x12C\n" +
 	"\x0fsweep_lease_ack\x18\a \x01(\v2\x19.monitoring.SweepLeaseAckH\x00R\rsweepLeaseAck\x12\\\n" +
-	"\x18sweep_lease_slot_refusal\x18\b \x01(\v2!.monitoring.SweepLeaseSlotRefusalH\x00R\x15sweepLeaseSlotRefusal\x12F\n" +
-	"\x10camera_ptz_event\x18\t \x01(\v2\x1a.monitoring.CameraPtzEventH\x00R\x0ecameraPtzEventB\t\n" +
-	"\apayload\"\xb2\x03\n" +
+	"\x18sweep_lease_slot_refusal\x18\b \x01(\v2!.monitoring.SweepLeaseSlotRefusalH\x00R\x15sweepLeaseSlotRefusalB\t\n" +
+	"\apayload\"\xe4\x02\n" +
 	"\x15ControlStreamResponse\x126\n" +
 	"\acommand\x18\x01 \x01(\v2\x1a.monitoring.CommandRequestH\x00R\acommand\x129\n" +
 	"\x06config\x18\x02 \x01(\v2\x1f.monitoring.AgentConfigResponseH\x00R\x06config\x12?\n" +
 	"\rconsole_frame\x18\x03 \x01(\v2\x18.monitoring.ConsoleFrameH\x00R\fconsoleFrame\x12A\n" +
 	"\fconfig_chunk\x18\x04 \x01(\v2\x1c.monitoring.AgentConfigChunkH\x00R\vconfigChunk\x12I\n" +
-	"\x11sweep_lease_chunk\x18\x05 \x01(\v2\x1b.monitoring.SweepLeaseChunkH\x00R\x0fsweepLeaseChunk\x12L\n" +
-	"\x12camera_ptz_request\x18\x06 \x01(\v2\x1c.monitoring.CameraPtzRequestH\x00R\x10cameraPtzRequestB\t\n" +
-	"\apayload\"\x80\x03\n" +
-	"\x10CameraPtzRequest\x12\x1d\n" +
-	"\n" +
-	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x10\n" +
-	"\x03seq\x18\x02 \x01(\x04R\x03seq\x12/\n" +
-	"\x04open\x18\x03 \x01(\v2\x19.monitoring.CameraPtzOpenH\x00R\x04open\x12/\n" +
-	"\x04move\x18\x04 \x01(\v2\x19.monitoring.CameraPtzMoveH\x00R\x04move\x12/\n" +
-	"\x04hold\x18\x05 \x01(\v2\x19.monitoring.CameraPtzHoldH\x00R\x04hold\x12/\n" +
-	"\x04stop\x18\x06 \x01(\v2\x19.monitoring.CameraPtzStopH\x00R\x04stop\x129\n" +
-	"\x06preset\x18\a \x01(\v2\x1f.monitoring.CameraPtzGotoPresetH\x00R\x06preset\x122\n" +
-	"\x05close\x18\b \x01(\v2\x1a.monitoring.CameraPtzCloseH\x00R\x05closeB\b\n" +
-	"\x06action\"k\n" +
-	"\rCameraPtzOpen\x120\n" +
-	"\x14plugin_assignment_id\x18\x01 \x01(\tR\x12pluginAssignmentId\x12(\n" +
-	"\x10vendor_camera_id\x18\x02 \x01(\tR\x0evendorCameraId\"b\n" +
-	"\rCameraPtzMove\x12\x17\n" +
-	"\ahold_id\x18\x01 \x01(\tR\x06holdId\x12\x10\n" +
-	"\x03pan\x18\x02 \x01(\x11R\x03pan\x12\x12\n" +
-	"\x04tilt\x18\x03 \x01(\x11R\x04tilt\x12\x12\n" +
-	"\x04zoom\x18\x04 \x01(\x11R\x04zoom\"(\n" +
-	"\rCameraPtzHold\x12\x17\n" +
-	"\ahold_id\x18\x01 \x01(\tR\x06holdId\"\x0f\n" +
-	"\rCameraPtzStop\"2\n" +
-	"\x13CameraPtzGotoPreset\x12\x1b\n" +
-	"\tpreset_id\x18\x01 \x01(\tR\bpresetId\"\x10\n" +
-	"\x0eCameraPtzClose\"\xac\x02\n" +
-	"\x0eCameraPtzEvent\x12\x1d\n" +
-	"\n" +
-	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x10\n" +
-	"\x03seq\x18\x02 \x01(\x04R\x03seq\x125\n" +
-	"\x06opened\x18\x03 \x01(\v2\x1b.monitoring.CameraPtzOpenedH\x00R\x06opened\x128\n" +
-	"\aapplied\x18\x04 \x01(\v2\x1c.monitoring.CameraPtzAppliedH\x00R\aapplied\x128\n" +
-	"\astopped\x18\x05 \x01(\v2\x1c.monitoring.CameraPtzStoppedH\x00R\astopped\x125\n" +
-	"\x06failed\x18\x06 \x01(\v2\x1b.monitoring.CameraPtzFailedH\x00R\x06failedB\a\n" +
-	"\x05event\"5\n" +
-	"\x0fCameraPtzPreset\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
-	"\x04name\x18\x02 \x01(\tR\x04name\"u\n" +
-	"\x0fCameraPtzOpened\x125\n" +
-	"\apresets\x18\x01 \x03(\v2\x1b.monitoring.CameraPtzPresetR\apresets\x12+\n" +
-	"\x11capabilities_json\x18\x02 \x01(\tR\x10capabilitiesJson\"\x12\n" +
-	"\x10CameraPtzApplied\"H\n" +
-	"\x10CameraPtzStopped\x12\x16\n" +
-	"\x06reason\x18\x01 \x01(\tR\x06reason\x12\x1c\n" +
-	"\tconfirmed\x18\x02 \x01(\bR\tconfirmed\"6\n" +
-	"\x0fCameraPtzFailed\x12#\n" +
-	"\rfailure_class\x18\x01 \x01(\tR\ffailureClass\"\xd7\x01\n" +
+	"\x11sweep_lease_chunk\x18\x05 \x01(\v2\x1b.monitoring.SweepLeaseChunkH\x00R\x0fsweepLeaseChunkB\t\n" +
+	"\apayload\"\xd7\x01\n" +
 	"\x0fSweepLeaseChunk\x12$\n" +
 	"\x0esweep_group_id\x18\x01 \x01(\tR\fsweepGroupId\x12\x18\n" +
 	"\apayload\x18\x02 \x01(\fR\apayload\x12\x1f\n" +
@@ -12342,7 +11448,7 @@ func file_monitoring_proto_rawDescGZIP() []byte {
 }
 
 var file_monitoring_proto_enumTypes = make([]protoimpl.EnumInfo, 10)
-var file_monitoring_proto_msgTypes = make([]protoimpl.MessageInfo, 122)
+var file_monitoring_proto_msgTypes = make([]protoimpl.MessageInfo, 109)
 var file_monitoring_proto_goTypes = []any{
 	(HostInterfaceKind)(0),                               // 0: monitoring.HostInterfaceKind
 	(MacProvenance)(0),                                   // 1: monitoring.MacProvenance
@@ -12404,87 +11510,74 @@ var file_monitoring_proto_goTypes = []any{
 	(*ConsoleFrame)(nil),                                 // 57: monitoring.ConsoleFrame
 	(*ControlStreamRequest)(nil),                         // 58: monitoring.ControlStreamRequest
 	(*ControlStreamResponse)(nil),                        // 59: monitoring.ControlStreamResponse
-	(*CameraPtzRequest)(nil),                             // 60: monitoring.CameraPtzRequest
-	(*CameraPtzOpen)(nil),                                // 61: monitoring.CameraPtzOpen
-	(*CameraPtzMove)(nil),                                // 62: monitoring.CameraPtzMove
-	(*CameraPtzHold)(nil),                                // 63: monitoring.CameraPtzHold
-	(*CameraPtzStop)(nil),                                // 64: monitoring.CameraPtzStop
-	(*CameraPtzGotoPreset)(nil),                          // 65: monitoring.CameraPtzGotoPreset
-	(*CameraPtzClose)(nil),                               // 66: monitoring.CameraPtzClose
-	(*CameraPtzEvent)(nil),                               // 67: monitoring.CameraPtzEvent
-	(*CameraPtzPreset)(nil),                              // 68: monitoring.CameraPtzPreset
-	(*CameraPtzOpened)(nil),                              // 69: monitoring.CameraPtzOpened
-	(*CameraPtzApplied)(nil),                             // 70: monitoring.CameraPtzApplied
-	(*CameraPtzStopped)(nil),                             // 71: monitoring.CameraPtzStopped
-	(*CameraPtzFailed)(nil),                              // 72: monitoring.CameraPtzFailed
-	(*SweepLeaseChunk)(nil),                              // 73: monitoring.SweepLeaseChunk
-	(*SweepLeaseAck)(nil),                                // 74: monitoring.SweepLeaseAck
-	(*SweepLeaseSlotRefusal)(nil),                        // 75: monitoring.SweepLeaseSlotRefusal
-	(*CredentialBrokerResolveRequest)(nil),               // 76: monitoring.CredentialBrokerResolveRequest
-	(*CredentialBrokerResolveResponse)(nil),              // 77: monitoring.CredentialBrokerResolveResponse
-	(*PluginConfig)(nil),                                 // 78: monitoring.PluginConfig
-	(*PluginEngineLimits)(nil),                           // 79: monitoring.PluginEngineLimits
-	(*PluginAssignmentConfig)(nil),                       // 80: monitoring.PluginAssignmentConfig
-	(*BumblebeeConfig)(nil),                              // 81: monitoring.BumblebeeConfig
-	(*BumblebeeCatalogAssignment)(nil),                   // 82: monitoring.BumblebeeCatalogAssignment
-	(*EndpointInventoryConfig)(nil),                      // 83: monitoring.EndpointInventoryConfig
-	(*EndpointInventoryReport)(nil),                      // 84: monitoring.EndpointInventoryReport
-	(*EndpointInventoryScanMetadata)(nil),                // 85: monitoring.EndpointInventoryScanMetadata
-	(*EndpointInventoryFreshness)(nil),                   // 86: monitoring.EndpointInventoryFreshness
-	(*EndpointInventoryCohortCoverage)(nil),              // 87: monitoring.EndpointInventoryCohortCoverage
-	(*EndpointInventorySourceSummary)(nil),               // 88: monitoring.EndpointInventorySourceSummary
-	(*EndpointInventoryArtifactRef)(nil),                 // 89: monitoring.EndpointInventoryArtifactRef
-	(*EndpointInventoryPackageSummary)(nil),              // 90: monitoring.EndpointInventoryPackageSummary
-	(*EndpointInventoryQueryRequest)(nil),                // 91: monitoring.EndpointInventoryQueryRequest
-	(*EndpointInventoryForceFreshScanRequest)(nil),       // 92: monitoring.EndpointInventoryForceFreshScanRequest
-	(*EndpointInventoryPackagePredicate)(nil),            // 93: monitoring.EndpointInventoryPackagePredicate
-	(*EndpointInventoryStandingQuestionResultCount)(nil), // 94: monitoring.EndpointInventoryStandingQuestionResultCount
-	(*EndpointInventoryQueryResult)(nil),                 // 95: monitoring.EndpointInventoryQueryResult
-	(*SysmonConfig)(nil),                                 // 96: monitoring.SysmonConfig
-	(*AgentCheckConfig)(nil),                             // 97: monitoring.AgentCheckConfig
-	(*SNMPConfig)(nil),                                   // 98: monitoring.SNMPConfig
-	(*SNMPOIDSet)(nil),                                   // 99: monitoring.SNMPOIDSet
-	(*VisibilityConfig)(nil),                             // 100: monitoring.VisibilityConfig
-	(*VisibilityBinaryOverrides)(nil),                    // 101: monitoring.VisibilityBinaryOverrides
-	(*VisibilityDeviceBinding)(nil),                      // 102: monitoring.VisibilityDeviceBinding
-	(*VisibilityFingerprintConfig)(nil),                  // 103: monitoring.VisibilityFingerprintConfig
-	(*VisibilityDpiConfig)(nil),                          // 104: monitoring.VisibilityDpiConfig
-	(*SNMPTargetConfig)(nil),                             // 105: monitoring.SNMPTargetConfig
-	(*SNMPv3Auth)(nil),                                   // 106: monitoring.SNMPv3Auth
-	(*SNMPOIDConfig)(nil),                                // 107: monitoring.SNMPOIDConfig
-	(*MtrMplsLabel)(nil),                                 // 108: monitoring.MtrMplsLabel
-	(*MtrAsnInfo)(nil),                                   // 109: monitoring.MtrAsnInfo
-	(*MtrHopResult)(nil),                                 // 110: monitoring.MtrHopResult
-	(*MtrTraceResult)(nil),                               // 111: monitoring.MtrTraceResult
-	(*MtrCheckResult)(nil),                               // 112: monitoring.MtrCheckResult
-	(*CertificatePolicyRequest)(nil),                     // 113: monitoring.CertificatePolicyRequest
-	(*CertificatePolicyResponse)(nil),                    // 114: monitoring.CertificatePolicyResponse
-	(*EdgeDeliveryGrantRequest)(nil),                     // 115: monitoring.EdgeDeliveryGrantRequest
-	(*EdgeDeliveryGrantRecord)(nil),                      // 116: monitoring.EdgeDeliveryGrantRecord
-	(*EdgeDeliveryGrantResponse)(nil),                    // 117: monitoring.EdgeDeliveryGrantResponse
-	(*EdgeDeliveryGrantResult)(nil),                      // 118: monitoring.EdgeDeliveryGrantResult
-	nil,                                                  // 119: monitoring.AgentHelloRequest.LabelsEntry
-	nil,                                                  // 120: monitoring.ControlStreamHello.LabelsEntry
-	nil,                                                  // 121: monitoring.ControlStreamHello.InstalledSweepLeaseDigestsEntry
-	nil,                                                  // 122: monitoring.CredentialBrokerResolveResponse.FieldsEntry
-	nil,                                                  // 123: monitoring.EndpointInventoryScanMetadata.RedactionEntry
-	nil,                                                  // 124: monitoring.EndpointInventoryArtifactRef.MetadataEntry
-	nil,                                                  // 125: monitoring.EndpointInventoryPackageSummary.EvidenceEntry
-	nil,                                                  // 126: monitoring.EndpointInventoryQueryRequest.MetadataEntry
-	nil,                                                  // 127: monitoring.EndpointInventoryForceFreshScanRequest.MetadataEntry
-	nil,                                                  // 128: monitoring.EndpointInventoryStandingQuestionResultCount.LabelsEntry
-	nil,                                                  // 129: monitoring.EndpointInventoryStandingQuestionResultCount.MetadataEntry
-	nil,                                                  // 130: monitoring.SysmonConfig.ThresholdsEntry
-	nil,                                                  // 131: monitoring.AgentCheckConfig.SettingsEntry
-	(*v1.EdgeRecordCapabilitiesV1)(nil),                  // 132: serviceradar.edge.v1.EdgeRecordCapabilitiesV1
-	(v1.EdgeRecordRouteProfile)(0),                       // 133: serviceradar.edge.v1.EdgeRecordRouteProfile
-	(v1.EdgeRecordTrafficClass)(0),                       // 134: serviceradar.edge.v1.EdgeRecordTrafficClass
-	(*v1.EdgeSignedCapabilityV1)(nil),                    // 135: serviceradar.edge.v1.EdgeSignedCapabilityV1
-	(*v1.EdgeSourceAuthorizationV1)(nil),                 // 136: serviceradar.edge.v1.EdgeSourceAuthorizationV1
-	(*v1.RecoveryResolvedV1)(nil),                        // 137: serviceradar.edge.v1.RecoveryResolvedV1
-	(*v11.NetperfConfig)(nil),                            // 138: netperf.v1.NetperfConfig
-	(*AutomationLaunchEnvelopeResolveRequest)(nil),       // 139: monitoring.AutomationLaunchEnvelopeResolveRequest
-	(*AutomationLaunchEnvelopeResolveResponse)(nil),      // 140: monitoring.AutomationLaunchEnvelopeResolveResponse
+	(*SweepLeaseChunk)(nil),                              // 60: monitoring.SweepLeaseChunk
+	(*SweepLeaseAck)(nil),                                // 61: monitoring.SweepLeaseAck
+	(*SweepLeaseSlotRefusal)(nil),                        // 62: monitoring.SweepLeaseSlotRefusal
+	(*CredentialBrokerResolveRequest)(nil),               // 63: monitoring.CredentialBrokerResolveRequest
+	(*CredentialBrokerResolveResponse)(nil),              // 64: monitoring.CredentialBrokerResolveResponse
+	(*PluginConfig)(nil),                                 // 65: monitoring.PluginConfig
+	(*PluginEngineLimits)(nil),                           // 66: monitoring.PluginEngineLimits
+	(*PluginAssignmentConfig)(nil),                       // 67: monitoring.PluginAssignmentConfig
+	(*BumblebeeConfig)(nil),                              // 68: monitoring.BumblebeeConfig
+	(*BumblebeeCatalogAssignment)(nil),                   // 69: monitoring.BumblebeeCatalogAssignment
+	(*EndpointInventoryConfig)(nil),                      // 70: monitoring.EndpointInventoryConfig
+	(*EndpointInventoryReport)(nil),                      // 71: monitoring.EndpointInventoryReport
+	(*EndpointInventoryScanMetadata)(nil),                // 72: monitoring.EndpointInventoryScanMetadata
+	(*EndpointInventoryFreshness)(nil),                   // 73: monitoring.EndpointInventoryFreshness
+	(*EndpointInventoryCohortCoverage)(nil),              // 74: monitoring.EndpointInventoryCohortCoverage
+	(*EndpointInventorySourceSummary)(nil),               // 75: monitoring.EndpointInventorySourceSummary
+	(*EndpointInventoryArtifactRef)(nil),                 // 76: monitoring.EndpointInventoryArtifactRef
+	(*EndpointInventoryPackageSummary)(nil),              // 77: monitoring.EndpointInventoryPackageSummary
+	(*EndpointInventoryQueryRequest)(nil),                // 78: monitoring.EndpointInventoryQueryRequest
+	(*EndpointInventoryForceFreshScanRequest)(nil),       // 79: monitoring.EndpointInventoryForceFreshScanRequest
+	(*EndpointInventoryPackagePredicate)(nil),            // 80: monitoring.EndpointInventoryPackagePredicate
+	(*EndpointInventoryStandingQuestionResultCount)(nil), // 81: monitoring.EndpointInventoryStandingQuestionResultCount
+	(*EndpointInventoryQueryResult)(nil),                 // 82: monitoring.EndpointInventoryQueryResult
+	(*SysmonConfig)(nil),                                 // 83: monitoring.SysmonConfig
+	(*AgentCheckConfig)(nil),                             // 84: monitoring.AgentCheckConfig
+	(*SNMPConfig)(nil),                                   // 85: monitoring.SNMPConfig
+	(*SNMPOIDSet)(nil),                                   // 86: monitoring.SNMPOIDSet
+	(*VisibilityConfig)(nil),                             // 87: monitoring.VisibilityConfig
+	(*VisibilityBinaryOverrides)(nil),                    // 88: monitoring.VisibilityBinaryOverrides
+	(*VisibilityDeviceBinding)(nil),                      // 89: monitoring.VisibilityDeviceBinding
+	(*VisibilityFingerprintConfig)(nil),                  // 90: monitoring.VisibilityFingerprintConfig
+	(*VisibilityDpiConfig)(nil),                          // 91: monitoring.VisibilityDpiConfig
+	(*SNMPTargetConfig)(nil),                             // 92: monitoring.SNMPTargetConfig
+	(*SNMPv3Auth)(nil),                                   // 93: monitoring.SNMPv3Auth
+	(*SNMPOIDConfig)(nil),                                // 94: monitoring.SNMPOIDConfig
+	(*MtrMplsLabel)(nil),                                 // 95: monitoring.MtrMplsLabel
+	(*MtrAsnInfo)(nil),                                   // 96: monitoring.MtrAsnInfo
+	(*MtrHopResult)(nil),                                 // 97: monitoring.MtrHopResult
+	(*MtrTraceResult)(nil),                               // 98: monitoring.MtrTraceResult
+	(*MtrCheckResult)(nil),                               // 99: monitoring.MtrCheckResult
+	(*CertificatePolicyRequest)(nil),                     // 100: monitoring.CertificatePolicyRequest
+	(*CertificatePolicyResponse)(nil),                    // 101: monitoring.CertificatePolicyResponse
+	(*EdgeDeliveryGrantRequest)(nil),                     // 102: monitoring.EdgeDeliveryGrantRequest
+	(*EdgeDeliveryGrantRecord)(nil),                      // 103: monitoring.EdgeDeliveryGrantRecord
+	(*EdgeDeliveryGrantResponse)(nil),                    // 104: monitoring.EdgeDeliveryGrantResponse
+	(*EdgeDeliveryGrantResult)(nil),                      // 105: monitoring.EdgeDeliveryGrantResult
+	nil,                                                  // 106: monitoring.AgentHelloRequest.LabelsEntry
+	nil,                                                  // 107: monitoring.ControlStreamHello.LabelsEntry
+	nil,                                                  // 108: monitoring.ControlStreamHello.InstalledSweepLeaseDigestsEntry
+	nil,                                                  // 109: monitoring.CredentialBrokerResolveResponse.FieldsEntry
+	nil,                                                  // 110: monitoring.EndpointInventoryScanMetadata.RedactionEntry
+	nil,                                                  // 111: monitoring.EndpointInventoryArtifactRef.MetadataEntry
+	nil,                                                  // 112: monitoring.EndpointInventoryPackageSummary.EvidenceEntry
+	nil,                                                  // 113: monitoring.EndpointInventoryQueryRequest.MetadataEntry
+	nil,                                                  // 114: monitoring.EndpointInventoryForceFreshScanRequest.MetadataEntry
+	nil,                                                  // 115: monitoring.EndpointInventoryStandingQuestionResultCount.LabelsEntry
+	nil,                                                  // 116: monitoring.EndpointInventoryStandingQuestionResultCount.MetadataEntry
+	nil,                                                  // 117: monitoring.SysmonConfig.ThresholdsEntry
+	nil,                                                  // 118: monitoring.AgentCheckConfig.SettingsEntry
+	(*v1.EdgeRecordCapabilitiesV1)(nil),                  // 119: serviceradar.edge.v1.EdgeRecordCapabilitiesV1
+	(v1.EdgeRecordRouteProfile)(0),                       // 120: serviceradar.edge.v1.EdgeRecordRouteProfile
+	(v1.EdgeRecordTrafficClass)(0),                       // 121: serviceradar.edge.v1.EdgeRecordTrafficClass
+	(*v1.EdgeSignedCapabilityV1)(nil),                    // 122: serviceradar.edge.v1.EdgeSignedCapabilityV1
+	(*v1.EdgeSourceAuthorizationV1)(nil),                 // 123: serviceradar.edge.v1.EdgeSourceAuthorizationV1
+	(*v1.RecoveryResolvedV1)(nil),                        // 124: serviceradar.edge.v1.RecoveryResolvedV1
+	(*v11.NetperfConfig)(nil),                            // 125: netperf.v1.NetperfConfig
+	(*AutomationLaunchEnvelopeResolveRequest)(nil),       // 126: monitoring.AutomationLaunchEnvelopeResolveRequest
+	(*AutomationLaunchEnvelopeResolveResponse)(nil),      // 127: monitoring.AutomationLaunchEnvelopeResolveResponse
 }
 var file_monitoring_proto_depIdxs = []int32{
 	19,  // 0: monitoring.ResultsRequest.completion_status:type_name -> monitoring.SweepCompletionStatus
@@ -12494,51 +11587,51 @@ var file_monitoring_proto_depIdxs = []int32{
 	9,   // 4: monitoring.SweepCompletionStatus.status:type_name -> monitoring.SweepCompletionStatus.Status
 	20,  // 5: monitoring.SweepCompletionStatus.scanner_stats:type_name -> monitoring.SweepScannerStats
 	25,  // 6: monitoring.GatewayStatusRequest.services:type_name -> monitoring.GatewayServiceStatus
-	94,  // 7: monitoring.GatewayStatusRequest.endpoint_inventory_standing_question_counts:type_name -> monitoring.EndpointInventoryStandingQuestionResultCount
+	81,  // 7: monitoring.GatewayStatusRequest.endpoint_inventory_standing_question_counts:type_name -> monitoring.EndpointInventoryStandingQuestionResultCount
 	23,  // 8: monitoring.GatewayStatusResponse.directives:type_name -> monitoring.GatewayStatusDirective
 	25,  // 9: monitoring.GatewayStatusChunk.services:type_name -> monitoring.GatewayServiceStatus
-	94,  // 10: monitoring.GatewayStatusChunk.endpoint_inventory_standing_question_counts:type_name -> monitoring.EndpointInventoryStandingQuestionResultCount
+	81,  // 10: monitoring.GatewayStatusChunk.endpoint_inventory_standing_question_counts:type_name -> monitoring.EndpointInventoryStandingQuestionResultCount
 	26,  // 11: monitoring.GatewayServiceStatus.plugin_provenance:type_name -> monitoring.PluginResultProvenance
-	119, // 12: monitoring.AgentHelloRequest.labels:type_name -> monitoring.AgentHelloRequest.LabelsEntry
+	106, // 12: monitoring.AgentHelloRequest.labels:type_name -> monitoring.AgentHelloRequest.LabelsEntry
 	30,  // 13: monitoring.AgentHelloRequest.host_interfaces:type_name -> monitoring.HostInterface
 	31,  // 14: monitoring.AgentHelloRequest.host_tls_fingerprints:type_name -> monitoring.HostTlsFingerprint
-	132, // 15: monitoring.AgentHelloRequest.edge_record_capabilities:type_name -> serviceradar.edge.v1.EdgeRecordCapabilitiesV1
+	119, // 15: monitoring.AgentHelloRequest.edge_record_capabilities:type_name -> serviceradar.edge.v1.EdgeRecordCapabilitiesV1
 	28,  // 16: monitoring.AgentHelloRequest.edge_record_spool:type_name -> monitoring.EdgeRecordSpoolStatus
 	29,  // 17: monitoring.EdgeRecordSpoolStatus.generation_gaps:type_name -> monitoring.EdgeRecordSpoolGap
-	133, // 18: monitoring.EdgeRecordSpoolGap.route_profile:type_name -> serviceradar.edge.v1.EdgeRecordRouteProfile
-	134, // 19: monitoring.EdgeRecordSpoolGap.traffic_class:type_name -> serviceradar.edge.v1.EdgeRecordTrafficClass
+	120, // 18: monitoring.EdgeRecordSpoolGap.route_profile:type_name -> serviceradar.edge.v1.EdgeRecordRouteProfile
+	121, // 19: monitoring.EdgeRecordSpoolGap.traffic_class:type_name -> serviceradar.edge.v1.EdgeRecordTrafficClass
 	0,   // 20: monitoring.HostInterface.kind:type_name -> monitoring.HostInterfaceKind
 	1,   // 21: monitoring.HostInterface.mac_provenance:type_name -> monitoring.MacProvenance
-	133, // 22: monitoring.EdgeRecoveryRegistration.route_profile:type_name -> serviceradar.edge.v1.EdgeRecordRouteProfile
-	134, // 23: monitoring.EdgeRecoveryRegistration.traffic_class:type_name -> serviceradar.edge.v1.EdgeRecordTrafficClass
+	120, // 22: monitoring.EdgeRecoveryRegistration.route_profile:type_name -> serviceradar.edge.v1.EdgeRecordRouteProfile
+	121, // 23: monitoring.EdgeRecoveryRegistration.traffic_class:type_name -> serviceradar.edge.v1.EdgeRecordTrafficClass
 	34,  // 24: monitoring.EdgeRecoveryRegistration.copies:type_name -> monitoring.EdgeRecoveryCopy
 	35,  // 25: monitoring.EdgeRecoveryAuthorizationRequest.recovery:type_name -> monitoring.EdgeRecoveryQuery
-	135, // 26: monitoring.EdgeRecoveryAuthorizationRequest.production_capability:type_name -> serviceradar.edge.v1.EdgeSignedCapabilityV1
-	136, // 27: monitoring.EdgeRecoveryAuthorizationResponse.source_authorization:type_name -> serviceradar.edge.v1.EdgeSourceAuthorizationV1
+	122, // 26: monitoring.EdgeRecoveryAuthorizationRequest.production_capability:type_name -> serviceradar.edge.v1.EdgeSignedCapabilityV1
+	123, // 27: monitoring.EdgeRecoveryAuthorizationResponse.source_authorization:type_name -> serviceradar.edge.v1.EdgeSourceAuthorizationV1
 	35,  // 28: monitoring.EdgeRecoveryCopyGrantRequest.recovery:type_name -> monitoring.EdgeRecoveryQuery
 	39,  // 29: monitoring.EdgeRecoveryCopyGrantRequest.records:type_name -> monitoring.EdgeRecoveryCopyGrantItem
 	2,   // 30: monitoring.EdgeRecoveryStatus.state:type_name -> monitoring.EdgeRecoveryState
-	137, // 31: monitoring.EdgeRecoveryStatus.resolved:type_name -> serviceradar.edge.v1.RecoveryResolvedV1
-	135, // 32: monitoring.EdgeRecoveryStatus.resolution_capability:type_name -> serviceradar.edge.v1.EdgeSignedCapabilityV1
-	97,  // 33: monitoring.AgentConfigResponse.checks:type_name -> monitoring.AgentCheckConfig
-	96,  // 34: monitoring.AgentConfigResponse.sysmon_config:type_name -> monitoring.SysmonConfig
-	98,  // 35: monitoring.AgentConfigResponse.snmp_config:type_name -> monitoring.SNMPConfig
-	100, // 36: monitoring.AgentConfigResponse.visibility_config:type_name -> monitoring.VisibilityConfig
-	78,  // 37: monitoring.AgentConfigResponse.plugin_config:type_name -> monitoring.PluginConfig
-	81,  // 38: monitoring.AgentConfigResponse.bumblebee_config:type_name -> monitoring.BumblebeeConfig
+	124, // 31: monitoring.EdgeRecoveryStatus.resolved:type_name -> serviceradar.edge.v1.RecoveryResolvedV1
+	122, // 32: monitoring.EdgeRecoveryStatus.resolution_capability:type_name -> serviceradar.edge.v1.EdgeSignedCapabilityV1
+	84,  // 33: monitoring.AgentConfigResponse.checks:type_name -> monitoring.AgentCheckConfig
+	83,  // 34: monitoring.AgentConfigResponse.sysmon_config:type_name -> monitoring.SysmonConfig
+	85,  // 35: monitoring.AgentConfigResponse.snmp_config:type_name -> monitoring.SNMPConfig
+	87,  // 36: monitoring.AgentConfigResponse.visibility_config:type_name -> monitoring.VisibilityConfig
+	65,  // 37: monitoring.AgentConfigResponse.plugin_config:type_name -> monitoring.PluginConfig
+	68,  // 38: monitoring.AgentConfigResponse.bumblebee_config:type_name -> monitoring.BumblebeeConfig
 	46,  // 39: monitoring.AgentConfigResponse.addons:type_name -> monitoring.AddonAssignmentConfig
-	83,  // 40: monitoring.AgentConfigResponse.endpoint_inventory_config:type_name -> monitoring.EndpointInventoryConfig
+	70,  // 40: monitoring.AgentConfigResponse.endpoint_inventory_config:type_name -> monitoring.EndpointInventoryConfig
 	45,  // 41: monitoring.AgentConfigResponse.edge_output_grants:type_name -> monitoring.EdgeOutputGrant
-	138, // 42: monitoring.AgentConfigResponse.netperf_config:type_name -> netperf.v1.NetperfConfig
+	125, // 42: monitoring.AgentConfigResponse.netperf_config:type_name -> netperf.v1.NetperfConfig
 	47,  // 43: monitoring.AddonAssignmentConfig.resources:type_name -> monitoring.AddonResources
-	120, // 44: monitoring.ControlStreamHello.labels:type_name -> monitoring.ControlStreamHello.LabelsEntry
+	107, // 44: monitoring.ControlStreamHello.labels:type_name -> monitoring.ControlStreamHello.LabelsEntry
 	56,  // 45: monitoring.ControlStreamHello.applied_plugin_assignments:type_name -> monitoring.PluginAssignmentPolicyAck
 	54,  // 46: monitoring.ControlStreamHello.config_section_statuses:type_name -> monitoring.ConfigSectionStatus
 	30,  // 47: monitoring.ControlStreamHello.host_interfaces:type_name -> monitoring.HostInterface
 	31,  // 48: monitoring.ControlStreamHello.host_tls_fingerprints:type_name -> monitoring.HostTlsFingerprint
-	132, // 49: monitoring.ControlStreamHello.edge_record_capabilities:type_name -> serviceradar.edge.v1.EdgeRecordCapabilitiesV1
+	119, // 49: monitoring.ControlStreamHello.edge_record_capabilities:type_name -> serviceradar.edge.v1.EdgeRecordCapabilitiesV1
 	28,  // 50: monitoring.ControlStreamHello.edge_record_spool:type_name -> monitoring.EdgeRecordSpoolStatus
-	121, // 51: monitoring.ControlStreamHello.installed_sweep_lease_digests:type_name -> monitoring.ControlStreamHello.InstalledSweepLeaseDigestsEntry
+	108, // 51: monitoring.ControlStreamHello.installed_sweep_lease_digests:type_name -> monitoring.ControlStreamHello.InstalledSweepLeaseDigestsEntry
 	54,  // 52: monitoring.ConfigAck.section_statuses:type_name -> monitoring.ConfigSectionStatus
 	56,  // 53: monitoring.ConfigAck.applied_plugin_assignments:type_name -> monitoring.PluginAssignmentPolicyAck
 	49,  // 54: monitoring.ControlStreamRequest.hello:type_name -> monitoring.ControlStreamHello
@@ -12547,118 +11640,105 @@ var file_monitoring_proto_depIdxs = []int32{
 	53,  // 57: monitoring.ControlStreamRequest.command_result:type_name -> monitoring.CommandResult
 	55,  // 58: monitoring.ControlStreamRequest.config_ack:type_name -> monitoring.ConfigAck
 	57,  // 59: monitoring.ControlStreamRequest.console_frame:type_name -> monitoring.ConsoleFrame
-	74,  // 60: monitoring.ControlStreamRequest.sweep_lease_ack:type_name -> monitoring.SweepLeaseAck
-	75,  // 61: monitoring.ControlStreamRequest.sweep_lease_slot_refusal:type_name -> monitoring.SweepLeaseSlotRefusal
-	67,  // 62: monitoring.ControlStreamRequest.camera_ptz_event:type_name -> monitoring.CameraPtzEvent
-	50,  // 63: monitoring.ControlStreamResponse.command:type_name -> monitoring.CommandRequest
-	44,  // 64: monitoring.ControlStreamResponse.config:type_name -> monitoring.AgentConfigResponse
-	57,  // 65: monitoring.ControlStreamResponse.console_frame:type_name -> monitoring.ConsoleFrame
-	48,  // 66: monitoring.ControlStreamResponse.config_chunk:type_name -> monitoring.AgentConfigChunk
-	73,  // 67: monitoring.ControlStreamResponse.sweep_lease_chunk:type_name -> monitoring.SweepLeaseChunk
-	60,  // 68: monitoring.ControlStreamResponse.camera_ptz_request:type_name -> monitoring.CameraPtzRequest
-	61,  // 69: monitoring.CameraPtzRequest.open:type_name -> monitoring.CameraPtzOpen
-	62,  // 70: monitoring.CameraPtzRequest.move:type_name -> monitoring.CameraPtzMove
-	63,  // 71: monitoring.CameraPtzRequest.hold:type_name -> monitoring.CameraPtzHold
-	64,  // 72: monitoring.CameraPtzRequest.stop:type_name -> monitoring.CameraPtzStop
-	65,  // 73: monitoring.CameraPtzRequest.preset:type_name -> monitoring.CameraPtzGotoPreset
-	66,  // 74: monitoring.CameraPtzRequest.close:type_name -> monitoring.CameraPtzClose
-	69,  // 75: monitoring.CameraPtzEvent.opened:type_name -> monitoring.CameraPtzOpened
-	70,  // 76: monitoring.CameraPtzEvent.applied:type_name -> monitoring.CameraPtzApplied
-	71,  // 77: monitoring.CameraPtzEvent.stopped:type_name -> monitoring.CameraPtzStopped
-	72,  // 78: monitoring.CameraPtzEvent.failed:type_name -> monitoring.CameraPtzFailed
-	68,  // 79: monitoring.CameraPtzOpened.presets:type_name -> monitoring.CameraPtzPreset
-	3,   // 80: monitoring.SweepLeaseSlotRefusal.reason:type_name -> monitoring.SweepLeaseSlotRefusalReason
-	122, // 81: monitoring.CredentialBrokerResolveResponse.fields:type_name -> monitoring.CredentialBrokerResolveResponse.FieldsEntry
-	80,  // 82: monitoring.PluginConfig.assignments:type_name -> monitoring.PluginAssignmentConfig
-	79,  // 83: monitoring.PluginConfig.engine_limits:type_name -> monitoring.PluginEngineLimits
-	82,  // 84: monitoring.BumblebeeConfig.catalog:type_name -> monitoring.BumblebeeCatalogAssignment
-	85,  // 85: monitoring.EndpointInventoryReport.metadata:type_name -> monitoring.EndpointInventoryScanMetadata
-	89,  // 86: monitoring.EndpointInventoryReport.artifact:type_name -> monitoring.EndpointInventoryArtifactRef
-	90,  // 87: monitoring.EndpointInventoryReport.packages:type_name -> monitoring.EndpointInventoryPackageSummary
-	87,  // 88: monitoring.EndpointInventoryReport.cohort_coverage:type_name -> monitoring.EndpointInventoryCohortCoverage
-	88,  // 89: monitoring.EndpointInventoryScanMetadata.sources:type_name -> monitoring.EndpointInventorySourceSummary
-	123, // 90: monitoring.EndpointInventoryScanMetadata.redaction:type_name -> monitoring.EndpointInventoryScanMetadata.RedactionEntry
-	86,  // 91: monitoring.EndpointInventoryScanMetadata.freshness:type_name -> monitoring.EndpointInventoryFreshness
-	124, // 92: monitoring.EndpointInventoryArtifactRef.metadata:type_name -> monitoring.EndpointInventoryArtifactRef.MetadataEntry
-	125, // 93: monitoring.EndpointInventoryPackageSummary.evidence:type_name -> monitoring.EndpointInventoryPackageSummary.EvidenceEntry
-	93,  // 94: monitoring.EndpointInventoryQueryRequest.predicate:type_name -> monitoring.EndpointInventoryPackagePredicate
-	126, // 95: monitoring.EndpointInventoryQueryRequest.metadata:type_name -> monitoring.EndpointInventoryQueryRequest.MetadataEntry
-	91,  // 96: monitoring.EndpointInventoryForceFreshScanRequest.query:type_name -> monitoring.EndpointInventoryQueryRequest
-	127, // 97: monitoring.EndpointInventoryForceFreshScanRequest.metadata:type_name -> monitoring.EndpointInventoryForceFreshScanRequest.MetadataEntry
-	86,  // 98: monitoring.EndpointInventoryStandingQuestionResultCount.freshness:type_name -> monitoring.EndpointInventoryFreshness
-	128, // 99: monitoring.EndpointInventoryStandingQuestionResultCount.labels:type_name -> monitoring.EndpointInventoryStandingQuestionResultCount.LabelsEntry
-	129, // 100: monitoring.EndpointInventoryStandingQuestionResultCount.metadata:type_name -> monitoring.EndpointInventoryStandingQuestionResultCount.MetadataEntry
-	90,  // 101: monitoring.EndpointInventoryQueryResult.packages:type_name -> monitoring.EndpointInventoryPackageSummary
-	88,  // 102: monitoring.EndpointInventoryQueryResult.source_summaries:type_name -> monitoring.EndpointInventorySourceSummary
-	86,  // 103: monitoring.EndpointInventoryQueryResult.freshness:type_name -> monitoring.EndpointInventoryFreshness
-	87,  // 104: monitoring.EndpointInventoryQueryResult.cohort_coverage:type_name -> monitoring.EndpointInventoryCohortCoverage
-	130, // 105: monitoring.SysmonConfig.thresholds:type_name -> monitoring.SysmonConfig.ThresholdsEntry
-	131, // 106: monitoring.AgentCheckConfig.settings:type_name -> monitoring.AgentCheckConfig.SettingsEntry
-	105, // 107: monitoring.SNMPConfig.targets:type_name -> monitoring.SNMPTargetConfig
-	99,  // 108: monitoring.SNMPConfig.oid_sets:type_name -> monitoring.SNMPOIDSet
-	107, // 109: monitoring.SNMPOIDSet.oids:type_name -> monitoring.SNMPOIDConfig
-	101, // 110: monitoring.VisibilityConfig.binary_overrides:type_name -> monitoring.VisibilityBinaryOverrides
-	102, // 111: monitoring.VisibilityConfig.device_bindings:type_name -> monitoring.VisibilityDeviceBinding
-	104, // 112: monitoring.VisibilityConfig.dpi:type_name -> monitoring.VisibilityDpiConfig
-	103, // 113: monitoring.VisibilityDeviceBinding.fingerprint:type_name -> monitoring.VisibilityFingerprintConfig
-	104, // 114: monitoring.VisibilityDeviceBinding.dpi:type_name -> monitoring.VisibilityDpiConfig
-	4,   // 115: monitoring.SNMPTargetConfig.version:type_name -> monitoring.SNMPVersion
-	106, // 116: monitoring.SNMPTargetConfig.v3_auth:type_name -> monitoring.SNMPv3Auth
-	107, // 117: monitoring.SNMPTargetConfig.oids:type_name -> monitoring.SNMPOIDConfig
-	5,   // 118: monitoring.SNMPv3Auth.security_level:type_name -> monitoring.SNMPSecurityLevel
-	6,   // 119: monitoring.SNMPv3Auth.auth_protocol:type_name -> monitoring.SNMPAuthProtocol
-	7,   // 120: monitoring.SNMPv3Auth.priv_protocol:type_name -> monitoring.SNMPPrivProtocol
-	8,   // 121: monitoring.SNMPOIDConfig.data_type:type_name -> monitoring.SNMPDataType
-	109, // 122: monitoring.MtrHopResult.asn:type_name -> monitoring.MtrAsnInfo
-	108, // 123: monitoring.MtrHopResult.mpls_labels:type_name -> monitoring.MtrMplsLabel
-	110, // 124: monitoring.MtrTraceResult.hops:type_name -> monitoring.MtrHopResult
-	111, // 125: monitoring.MtrCheckResult.trace:type_name -> monitoring.MtrTraceResult
-	116, // 126: monitoring.EdgeDeliveryGrantRequest.records:type_name -> monitoring.EdgeDeliveryGrantRecord
-	118, // 127: monitoring.EdgeDeliveryGrantResponse.results:type_name -> monitoring.EdgeDeliveryGrantResult
-	135, // 128: monitoring.EdgeDeliveryGrantResult.delivery_capability:type_name -> serviceradar.edge.v1.EdgeSignedCapabilityV1
-	11,  // 129: monitoring.AgentService.GetStatus:input_type -> monitoring.StatusRequest
-	12,  // 130: monitoring.AgentService.GetResults:input_type -> monitoring.ResultsRequest
-	12,  // 131: monitoring.AgentService.StreamResults:input_type -> monitoring.ResultsRequest
-	27,  // 132: monitoring.AgentGatewayService.Hello:input_type -> monitoring.AgentHelloRequest
-	43,  // 133: monitoring.AgentGatewayService.GetConfig:input_type -> monitoring.AgentConfigRequest
-	43,  // 134: monitoring.AgentGatewayService.StreamConfig:input_type -> monitoring.AgentConfigRequest
-	21,  // 135: monitoring.AgentGatewayService.PushStatus:input_type -> monitoring.GatewayStatusRequest
-	24,  // 136: monitoring.AgentGatewayService.StreamStatus:input_type -> monitoring.GatewayStatusChunk
-	58,  // 137: monitoring.AgentGatewayService.ControlStream:input_type -> monitoring.ControlStreamRequest
-	76,  // 138: monitoring.AgentGatewayService.ResolveCredentialGrant:input_type -> monitoring.CredentialBrokerResolveRequest
-	139, // 139: monitoring.AgentGatewayService.ResolveAutomationLaunchEnvelope:input_type -> monitoring.AutomationLaunchEnvelopeResolveRequest
-	41,  // 140: monitoring.AgentGatewayService.RenewCertificate:input_type -> monitoring.CertificateRenewalRequest
-	113, // 141: monitoring.AgentGatewayService.GetCertificatePolicy:input_type -> monitoring.CertificatePolicyRequest
-	115, // 142: monitoring.AgentGatewayService.RenewEdgeDeliveryGrants:input_type -> monitoring.EdgeDeliveryGrantRequest
-	115, // 143: monitoring.AgentGatewayService.IssueEdgeLateAdmissionGrants:input_type -> monitoring.EdgeDeliveryGrantRequest
-	33,  // 144: monitoring.AgentGatewayService.RegisterEdgeRecovery:input_type -> monitoring.EdgeRecoveryRegistration
-	36,  // 145: monitoring.AgentGatewayService.AuthorizeEdgeRecovery:input_type -> monitoring.EdgeRecoveryAuthorizationRequest
-	38,  // 146: monitoring.AgentGatewayService.RenewEdgeRecoveryCopies:input_type -> monitoring.EdgeRecoveryCopyGrantRequest
-	35,  // 147: monitoring.AgentGatewayService.GetEdgeRecovery:input_type -> monitoring.EdgeRecoveryQuery
-	13,  // 148: monitoring.AgentService.GetStatus:output_type -> monitoring.StatusResponse
-	15,  // 149: monitoring.AgentService.GetResults:output_type -> monitoring.ResultsResponse
-	18,  // 150: monitoring.AgentService.StreamResults:output_type -> monitoring.ResultsChunk
-	32,  // 151: monitoring.AgentGatewayService.Hello:output_type -> monitoring.AgentHelloResponse
-	44,  // 152: monitoring.AgentGatewayService.GetConfig:output_type -> monitoring.AgentConfigResponse
-	48,  // 153: monitoring.AgentGatewayService.StreamConfig:output_type -> monitoring.AgentConfigChunk
-	22,  // 154: monitoring.AgentGatewayService.PushStatus:output_type -> monitoring.GatewayStatusResponse
-	22,  // 155: monitoring.AgentGatewayService.StreamStatus:output_type -> monitoring.GatewayStatusResponse
-	59,  // 156: monitoring.AgentGatewayService.ControlStream:output_type -> monitoring.ControlStreamResponse
-	77,  // 157: monitoring.AgentGatewayService.ResolveCredentialGrant:output_type -> monitoring.CredentialBrokerResolveResponse
-	140, // 158: monitoring.AgentGatewayService.ResolveAutomationLaunchEnvelope:output_type -> monitoring.AutomationLaunchEnvelopeResolveResponse
-	42,  // 159: monitoring.AgentGatewayService.RenewCertificate:output_type -> monitoring.CertificateRenewalResponse
-	114, // 160: monitoring.AgentGatewayService.GetCertificatePolicy:output_type -> monitoring.CertificatePolicyResponse
-	117, // 161: monitoring.AgentGatewayService.RenewEdgeDeliveryGrants:output_type -> monitoring.EdgeDeliveryGrantResponse
-	117, // 162: monitoring.AgentGatewayService.IssueEdgeLateAdmissionGrants:output_type -> monitoring.EdgeDeliveryGrantResponse
-	40,  // 163: monitoring.AgentGatewayService.RegisterEdgeRecovery:output_type -> monitoring.EdgeRecoveryStatus
-	37,  // 164: monitoring.AgentGatewayService.AuthorizeEdgeRecovery:output_type -> monitoring.EdgeRecoveryAuthorizationResponse
-	117, // 165: monitoring.AgentGatewayService.RenewEdgeRecoveryCopies:output_type -> monitoring.EdgeDeliveryGrantResponse
-	40,  // 166: monitoring.AgentGatewayService.GetEdgeRecovery:output_type -> monitoring.EdgeRecoveryStatus
-	148, // [148:167] is the sub-list for method output_type
-	129, // [129:148] is the sub-list for method input_type
-	129, // [129:129] is the sub-list for extension type_name
-	129, // [129:129] is the sub-list for extension extendee
-	0,   // [0:129] is the sub-list for field type_name
+	61,  // 60: monitoring.ControlStreamRequest.sweep_lease_ack:type_name -> monitoring.SweepLeaseAck
+	62,  // 61: monitoring.ControlStreamRequest.sweep_lease_slot_refusal:type_name -> monitoring.SweepLeaseSlotRefusal
+	50,  // 62: monitoring.ControlStreamResponse.command:type_name -> monitoring.CommandRequest
+	44,  // 63: monitoring.ControlStreamResponse.config:type_name -> monitoring.AgentConfigResponse
+	57,  // 64: monitoring.ControlStreamResponse.console_frame:type_name -> monitoring.ConsoleFrame
+	48,  // 65: monitoring.ControlStreamResponse.config_chunk:type_name -> monitoring.AgentConfigChunk
+	60,  // 66: monitoring.ControlStreamResponse.sweep_lease_chunk:type_name -> monitoring.SweepLeaseChunk
+	3,   // 67: monitoring.SweepLeaseSlotRefusal.reason:type_name -> monitoring.SweepLeaseSlotRefusalReason
+	109, // 68: monitoring.CredentialBrokerResolveResponse.fields:type_name -> monitoring.CredentialBrokerResolveResponse.FieldsEntry
+	67,  // 69: monitoring.PluginConfig.assignments:type_name -> monitoring.PluginAssignmentConfig
+	66,  // 70: monitoring.PluginConfig.engine_limits:type_name -> monitoring.PluginEngineLimits
+	69,  // 71: monitoring.BumblebeeConfig.catalog:type_name -> monitoring.BumblebeeCatalogAssignment
+	72,  // 72: monitoring.EndpointInventoryReport.metadata:type_name -> monitoring.EndpointInventoryScanMetadata
+	76,  // 73: monitoring.EndpointInventoryReport.artifact:type_name -> monitoring.EndpointInventoryArtifactRef
+	77,  // 74: monitoring.EndpointInventoryReport.packages:type_name -> monitoring.EndpointInventoryPackageSummary
+	74,  // 75: monitoring.EndpointInventoryReport.cohort_coverage:type_name -> monitoring.EndpointInventoryCohortCoverage
+	75,  // 76: monitoring.EndpointInventoryScanMetadata.sources:type_name -> monitoring.EndpointInventorySourceSummary
+	110, // 77: monitoring.EndpointInventoryScanMetadata.redaction:type_name -> monitoring.EndpointInventoryScanMetadata.RedactionEntry
+	73,  // 78: monitoring.EndpointInventoryScanMetadata.freshness:type_name -> monitoring.EndpointInventoryFreshness
+	111, // 79: monitoring.EndpointInventoryArtifactRef.metadata:type_name -> monitoring.EndpointInventoryArtifactRef.MetadataEntry
+	112, // 80: monitoring.EndpointInventoryPackageSummary.evidence:type_name -> monitoring.EndpointInventoryPackageSummary.EvidenceEntry
+	80,  // 81: monitoring.EndpointInventoryQueryRequest.predicate:type_name -> monitoring.EndpointInventoryPackagePredicate
+	113, // 82: monitoring.EndpointInventoryQueryRequest.metadata:type_name -> monitoring.EndpointInventoryQueryRequest.MetadataEntry
+	78,  // 83: monitoring.EndpointInventoryForceFreshScanRequest.query:type_name -> monitoring.EndpointInventoryQueryRequest
+	114, // 84: monitoring.EndpointInventoryForceFreshScanRequest.metadata:type_name -> monitoring.EndpointInventoryForceFreshScanRequest.MetadataEntry
+	73,  // 85: monitoring.EndpointInventoryStandingQuestionResultCount.freshness:type_name -> monitoring.EndpointInventoryFreshness
+	115, // 86: monitoring.EndpointInventoryStandingQuestionResultCount.labels:type_name -> monitoring.EndpointInventoryStandingQuestionResultCount.LabelsEntry
+	116, // 87: monitoring.EndpointInventoryStandingQuestionResultCount.metadata:type_name -> monitoring.EndpointInventoryStandingQuestionResultCount.MetadataEntry
+	77,  // 88: monitoring.EndpointInventoryQueryResult.packages:type_name -> monitoring.EndpointInventoryPackageSummary
+	75,  // 89: monitoring.EndpointInventoryQueryResult.source_summaries:type_name -> monitoring.EndpointInventorySourceSummary
+	73,  // 90: monitoring.EndpointInventoryQueryResult.freshness:type_name -> monitoring.EndpointInventoryFreshness
+	74,  // 91: monitoring.EndpointInventoryQueryResult.cohort_coverage:type_name -> monitoring.EndpointInventoryCohortCoverage
+	117, // 92: monitoring.SysmonConfig.thresholds:type_name -> monitoring.SysmonConfig.ThresholdsEntry
+	118, // 93: monitoring.AgentCheckConfig.settings:type_name -> monitoring.AgentCheckConfig.SettingsEntry
+	92,  // 94: monitoring.SNMPConfig.targets:type_name -> monitoring.SNMPTargetConfig
+	86,  // 95: monitoring.SNMPConfig.oid_sets:type_name -> monitoring.SNMPOIDSet
+	94,  // 96: monitoring.SNMPOIDSet.oids:type_name -> monitoring.SNMPOIDConfig
+	88,  // 97: monitoring.VisibilityConfig.binary_overrides:type_name -> monitoring.VisibilityBinaryOverrides
+	89,  // 98: monitoring.VisibilityConfig.device_bindings:type_name -> monitoring.VisibilityDeviceBinding
+	91,  // 99: monitoring.VisibilityConfig.dpi:type_name -> monitoring.VisibilityDpiConfig
+	90,  // 100: monitoring.VisibilityDeviceBinding.fingerprint:type_name -> monitoring.VisibilityFingerprintConfig
+	91,  // 101: monitoring.VisibilityDeviceBinding.dpi:type_name -> monitoring.VisibilityDpiConfig
+	4,   // 102: monitoring.SNMPTargetConfig.version:type_name -> monitoring.SNMPVersion
+	93,  // 103: monitoring.SNMPTargetConfig.v3_auth:type_name -> monitoring.SNMPv3Auth
+	94,  // 104: monitoring.SNMPTargetConfig.oids:type_name -> monitoring.SNMPOIDConfig
+	5,   // 105: monitoring.SNMPv3Auth.security_level:type_name -> monitoring.SNMPSecurityLevel
+	6,   // 106: monitoring.SNMPv3Auth.auth_protocol:type_name -> monitoring.SNMPAuthProtocol
+	7,   // 107: monitoring.SNMPv3Auth.priv_protocol:type_name -> monitoring.SNMPPrivProtocol
+	8,   // 108: monitoring.SNMPOIDConfig.data_type:type_name -> monitoring.SNMPDataType
+	96,  // 109: monitoring.MtrHopResult.asn:type_name -> monitoring.MtrAsnInfo
+	95,  // 110: monitoring.MtrHopResult.mpls_labels:type_name -> monitoring.MtrMplsLabel
+	97,  // 111: monitoring.MtrTraceResult.hops:type_name -> monitoring.MtrHopResult
+	98,  // 112: monitoring.MtrCheckResult.trace:type_name -> monitoring.MtrTraceResult
+	103, // 113: monitoring.EdgeDeliveryGrantRequest.records:type_name -> monitoring.EdgeDeliveryGrantRecord
+	105, // 114: monitoring.EdgeDeliveryGrantResponse.results:type_name -> monitoring.EdgeDeliveryGrantResult
+	122, // 115: monitoring.EdgeDeliveryGrantResult.delivery_capability:type_name -> serviceradar.edge.v1.EdgeSignedCapabilityV1
+	11,  // 116: monitoring.AgentService.GetStatus:input_type -> monitoring.StatusRequest
+	12,  // 117: monitoring.AgentService.GetResults:input_type -> monitoring.ResultsRequest
+	12,  // 118: monitoring.AgentService.StreamResults:input_type -> monitoring.ResultsRequest
+	27,  // 119: monitoring.AgentGatewayService.Hello:input_type -> monitoring.AgentHelloRequest
+	43,  // 120: monitoring.AgentGatewayService.GetConfig:input_type -> monitoring.AgentConfigRequest
+	43,  // 121: monitoring.AgentGatewayService.StreamConfig:input_type -> monitoring.AgentConfigRequest
+	21,  // 122: monitoring.AgentGatewayService.PushStatus:input_type -> monitoring.GatewayStatusRequest
+	24,  // 123: monitoring.AgentGatewayService.StreamStatus:input_type -> monitoring.GatewayStatusChunk
+	58,  // 124: monitoring.AgentGatewayService.ControlStream:input_type -> monitoring.ControlStreamRequest
+	63,  // 125: monitoring.AgentGatewayService.ResolveCredentialGrant:input_type -> monitoring.CredentialBrokerResolveRequest
+	126, // 126: monitoring.AgentGatewayService.ResolveAutomationLaunchEnvelope:input_type -> monitoring.AutomationLaunchEnvelopeResolveRequest
+	41,  // 127: monitoring.AgentGatewayService.RenewCertificate:input_type -> monitoring.CertificateRenewalRequest
+	100, // 128: monitoring.AgentGatewayService.GetCertificatePolicy:input_type -> monitoring.CertificatePolicyRequest
+	102, // 129: monitoring.AgentGatewayService.RenewEdgeDeliveryGrants:input_type -> monitoring.EdgeDeliveryGrantRequest
+	102, // 130: monitoring.AgentGatewayService.IssueEdgeLateAdmissionGrants:input_type -> monitoring.EdgeDeliveryGrantRequest
+	33,  // 131: monitoring.AgentGatewayService.RegisterEdgeRecovery:input_type -> monitoring.EdgeRecoveryRegistration
+	36,  // 132: monitoring.AgentGatewayService.AuthorizeEdgeRecovery:input_type -> monitoring.EdgeRecoveryAuthorizationRequest
+	38,  // 133: monitoring.AgentGatewayService.RenewEdgeRecoveryCopies:input_type -> monitoring.EdgeRecoveryCopyGrantRequest
+	35,  // 134: monitoring.AgentGatewayService.GetEdgeRecovery:input_type -> monitoring.EdgeRecoveryQuery
+	13,  // 135: monitoring.AgentService.GetStatus:output_type -> monitoring.StatusResponse
+	15,  // 136: monitoring.AgentService.GetResults:output_type -> monitoring.ResultsResponse
+	18,  // 137: monitoring.AgentService.StreamResults:output_type -> monitoring.ResultsChunk
+	32,  // 138: monitoring.AgentGatewayService.Hello:output_type -> monitoring.AgentHelloResponse
+	44,  // 139: monitoring.AgentGatewayService.GetConfig:output_type -> monitoring.AgentConfigResponse
+	48,  // 140: monitoring.AgentGatewayService.StreamConfig:output_type -> monitoring.AgentConfigChunk
+	22,  // 141: monitoring.AgentGatewayService.PushStatus:output_type -> monitoring.GatewayStatusResponse
+	22,  // 142: monitoring.AgentGatewayService.StreamStatus:output_type -> monitoring.GatewayStatusResponse
+	59,  // 143: monitoring.AgentGatewayService.ControlStream:output_type -> monitoring.ControlStreamResponse
+	64,  // 144: monitoring.AgentGatewayService.ResolveCredentialGrant:output_type -> monitoring.CredentialBrokerResolveResponse
+	127, // 145: monitoring.AgentGatewayService.ResolveAutomationLaunchEnvelope:output_type -> monitoring.AutomationLaunchEnvelopeResolveResponse
+	42,  // 146: monitoring.AgentGatewayService.RenewCertificate:output_type -> monitoring.CertificateRenewalResponse
+	101, // 147: monitoring.AgentGatewayService.GetCertificatePolicy:output_type -> monitoring.CertificatePolicyResponse
+	104, // 148: monitoring.AgentGatewayService.RenewEdgeDeliveryGrants:output_type -> monitoring.EdgeDeliveryGrantResponse
+	104, // 149: monitoring.AgentGatewayService.IssueEdgeLateAdmissionGrants:output_type -> monitoring.EdgeDeliveryGrantResponse
+	40,  // 150: monitoring.AgentGatewayService.RegisterEdgeRecovery:output_type -> monitoring.EdgeRecoveryStatus
+	37,  // 151: monitoring.AgentGatewayService.AuthorizeEdgeRecovery:output_type -> monitoring.EdgeRecoveryAuthorizationResponse
+	104, // 152: monitoring.AgentGatewayService.RenewEdgeRecoveryCopies:output_type -> monitoring.EdgeDeliveryGrantResponse
+	40,  // 153: monitoring.AgentGatewayService.GetEdgeRecovery:output_type -> monitoring.EdgeRecoveryStatus
+	135, // [135:154] is the sub-list for method output_type
+	116, // [116:135] is the sub-list for method input_type
+	116, // [116:116] is the sub-list for extension type_name
+	116, // [116:116] is the sub-list for extension extendee
+	0,   // [0:116] is the sub-list for field type_name
 }
 
 func init() { file_monitoring_proto_init() }
@@ -12678,7 +11758,6 @@ func file_monitoring_proto_init() {
 		(*ControlStreamRequest_ConsoleFrame)(nil),
 		(*ControlStreamRequest_SweepLeaseAck)(nil),
 		(*ControlStreamRequest_SweepLeaseSlotRefusal)(nil),
-		(*ControlStreamRequest_CameraPtzEvent)(nil),
 	}
 	file_monitoring_proto_msgTypes[49].OneofWrappers = []any{
 		(*ControlStreamResponse_Command)(nil),
@@ -12686,30 +11765,15 @@ func file_monitoring_proto_init() {
 		(*ControlStreamResponse_ConsoleFrame)(nil),
 		(*ControlStreamResponse_ConfigChunk)(nil),
 		(*ControlStreamResponse_SweepLeaseChunk)(nil),
-		(*ControlStreamResponse_CameraPtzRequest)(nil),
 	}
-	file_monitoring_proto_msgTypes[50].OneofWrappers = []any{
-		(*CameraPtzRequest_Open)(nil),
-		(*CameraPtzRequest_Move)(nil),
-		(*CameraPtzRequest_Hold)(nil),
-		(*CameraPtzRequest_Stop)(nil),
-		(*CameraPtzRequest_Preset)(nil),
-		(*CameraPtzRequest_Close)(nil),
-	}
-	file_monitoring_proto_msgTypes[57].OneofWrappers = []any{
-		(*CameraPtzEvent_Opened)(nil),
-		(*CameraPtzEvent_Applied)(nil),
-		(*CameraPtzEvent_Stopped)(nil),
-		(*CameraPtzEvent_Failed)(nil),
-	}
-	file_monitoring_proto_msgTypes[108].OneofWrappers = []any{}
+	file_monitoring_proto_msgTypes[95].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_monitoring_proto_rawDesc), len(file_monitoring_proto_rawDesc)),
 			NumEnums:      10,
-			NumMessages:   122,
+			NumMessages:   109,
 			NumExtensions: 0,
 			NumServices:   2,
 		},

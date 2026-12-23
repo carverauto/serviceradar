@@ -1,0 +1,183 @@
+{
+  "about": "Without site names no place is named. The devices that stopped first stand there instead.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by availability\"": {
+          "json": {
+            "results": [
+              {"availability": "available", "devices": 200},
+              {"availability": "unavailable", "devices": 12},
+              {"availability": "unknown", "devices": 2}
+            ],
+            "schema": {"columns": ["payload"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-800000000002", "title": "core-sw-01 is offline", "severity": "critical", "status": "escalated", "device_uid": "sr:00000000-0000-4000-8000-900000000002", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:43:00Z", "escalated_at": "2026-06-12T11:49:00Z", "notification_count": 3, "last_notification_at": "2026-06-12T11:57:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000001", "title": "wan-2 at Oslo is at 91%", "severity": "warning", "status": "pending", "device_uid": "sr:00000000-0000-4000-8000-900000000033", "metric_name": "interface.utilization_percent", "metric_value": 91, "threshold_value": 85, "comparison": "greater_than", "triggered_at": "2026-06-12T11:55:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T11:55:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000006", "title": "wlan-ctl-05 sends no data", "severity": "warning", "status": "pending", "device_uid": "sr:00000000-0000-4000-8000-900000000034", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-11T22:05:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-11T22:05:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": "2026-06-12T17:29:00Z"},
+              {"id": "00000000-0000-4000-8000-800000000003", "title": "ups-02 is on battery", "severity": "warning", "status": "acknowledged", "device_uid": "sr:00000000-0000-4000-8000-900000000004", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:21:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T11:21:00Z", "acknowledged_at": "2026-06-12T11:27:00Z", "acknowledged_by": "other.operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000004", "title": "label-svc answers in 900 ms", "severity": "warning", "status": "acknowledged", "device_uid": "sr:00000000-0000-4000-8000-900000000094", "metric_name": "http.response_time_ms", "metric_value": 900, "threshold_value": 500, "comparison": "greater_than", "triggered_at": "2026-06-12T11:12:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T11:12:00Z", "acknowledged_at": "2026-06-12T11:18:00Z", "acknowledged_by": "other.operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000005", "title": "db-02 disk is 88% full", "severity": "warning", "status": "acknowledged", "device_uid": "sr:00000000-0000-4000-8000-900000000063", "metric_name": "disk.used_percent", "metric_value": 88, "threshold_value": 85, "comparison": "greater_than", "triggered_at": "2026-06-12T07:45:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T07:45:00Z", "acknowledged_at": "2026-06-12T08:34:00Z", "acknowledged_by": "operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null}
+            ],
+            "schema": {
+              "columns": [
+                "id",
+                "title",
+                "severity",
+                "status",
+                "device_uid",
+                "metric_name",
+                "metric_value",
+                "threshold_value",
+                "comparison",
+                "triggered_at",
+                "escalated_at",
+                "notification_count",
+                "last_notification_at",
+                "acknowledged_at",
+                "acknowledged_by",
+                "resolved_at",
+                "resolved_by",
+                "snooze_until"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:alerts time:last_24h sort:triggered_at:desc,id:desc limit:50": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-800000000001", "title": "wan-2 at Oslo is at 91%", "severity": "warning", "status": "pending", "device_uid": "sr:00000000-0000-4000-8000-900000000033", "metric_name": "interface.utilization_percent", "metric_value": 91, "threshold_value": 85, "comparison": "greater_than", "triggered_at": "2026-06-12T11:55:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T11:55:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000002", "title": "core-sw-01 is offline", "severity": "critical", "status": "escalated", "device_uid": "sr:00000000-0000-4000-8000-900000000002", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:43:00Z", "escalated_at": "2026-06-12T11:49:00Z", "notification_count": 3, "last_notification_at": "2026-06-12T11:57:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000003", "title": "ups-02 is on battery", "severity": "warning", "status": "acknowledged", "device_uid": "sr:00000000-0000-4000-8000-900000000004", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:21:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T11:21:00Z", "acknowledged_at": "2026-06-12T11:27:00Z", "acknowledged_by": "other.operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000004", "title": "label-svc answers in 900 ms", "severity": "warning", "status": "acknowledged", "device_uid": "sr:00000000-0000-4000-8000-900000000094", "metric_name": "http.response_time_ms", "metric_value": 900, "threshold_value": 500, "comparison": "greater_than", "triggered_at": "2026-06-12T11:12:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T11:12:00Z", "acknowledged_at": "2026-06-12T11:18:00Z", "acknowledged_by": "other.operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000007", "title": "acc-sw-09 is offline", "severity": "warning", "status": "resolved", "device_uid": "sr:00000000-0000-4000-8000-900000000062", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T09:58:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T09:58:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": "2026-06-12T10:16:00Z", "resolved_by": "system", "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000008", "title": "nas-03 is offline", "severity": "warning", "status": "resolved", "device_uid": "sr:00000000-0000-4000-8000-900000000156", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T08:08:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T08:08:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": "2026-06-12T08:10:00Z", "resolved_by": "system", "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000005", "title": "db-02 disk is 88% full", "severity": "warning", "status": "acknowledged", "device_uid": "sr:00000000-0000-4000-8000-900000000063", "metric_name": "disk.used_percent", "metric_value": 88, "threshold_value": 85, "comparison": "greater_than", "triggered_at": "2026-06-12T07:45:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T07:45:00Z", "acknowledged_at": "2026-06-12T08:34:00Z", "acknowledged_by": "operator@example.com", "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000009", "title": "booking-api answers in 1400 ms", "severity": "warning", "status": "resolved", "device_uid": "sr:00000000-0000-4000-8000-900000000095", "metric_name": "http.response_time_ms", "metric_value": 1400, "threshold_value": 500, "comparison": "greater_than", "triggered_at": "2026-06-12T05:59:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T05:59:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": "2026-06-12T06:13:00Z", "resolved_by": "system", "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000010", "title": "ap-17 is offline", "severity": "warning", "status": "resolved", "device_uid": "sr:00000000-0000-4000-8000-900000000126", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T04:09:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T04:09:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": "2026-06-12T05:39:00Z", "resolved_by": "system", "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000011", "title": "wan-2 at Oslo is at 88%", "severity": "warning", "status": "resolved", "device_uid": "sr:00000000-0000-4000-8000-900000000033", "metric_name": "interface.utilization_percent", "metric_value": 88, "threshold_value": 85, "comparison": "greater_than", "triggered_at": "2026-06-12T02:19:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T02:19:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": "2026-06-12T02:48:00Z", "resolved_by": "system", "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000012", "title": "print-srv-02 answers in 2100 ms", "severity": "warning", "status": "resolved", "device_uid": "sr:00000000-0000-4000-8000-900000000157", "metric_name": "http.response_time_ms", "metric_value": 2100, "threshold_value": 500, "comparison": "greater_than", "triggered_at": "2026-06-12T00:09:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T00:09:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": "2026-06-12T00:21:00Z", "resolved_by": "system", "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000013", "title": "vm-host-04 CPU at 96%", "severity": "warning", "status": "resolved", "device_uid": "sr:00000000-0000-4000-8000-900000000096", "metric_name": "cpu.usage_percent", "metric_value": 96, "threshold_value": 90, "comparison": "greater_than", "triggered_at": "2026-06-11T22:48:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-11T22:48:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": "2026-06-11T22:56:00Z", "resolved_by": "system", "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000006", "title": "wlan-ctl-05 sends no data", "severity": "warning", "status": "pending", "device_uid": "sr:00000000-0000-4000-8000-900000000034", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-11T22:05:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-11T22:05:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": "2026-06-12T17:29:00Z"},
+              {"id": "00000000-0000-4000-8000-800000000014", "title": "wan-2 at Oslo is at 87%", "severity": "warning", "status": "resolved", "device_uid": "sr:00000000-0000-4000-8000-900000000033", "metric_name": "interface.utilization_percent", "metric_value": 87, "threshold_value": 85, "comparison": "greater_than", "triggered_at": "2026-06-11T21:49:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-11T21:49:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": "2026-06-11T22:29:00Z", "resolved_by": "system", "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000015", "title": "edge-rtr-03 CPU at 92%", "severity": "warning", "status": "resolved", "device_uid": "sr:00000000-0000-4000-8000-900000000032", "metric_name": "cpu.usage_percent", "metric_value": 92, "threshold_value": 90, "comparison": "greater_than", "triggered_at": "2026-06-11T21:43:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-11T21:43:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": "2026-06-11T21:59:00Z", "resolved_by": "system", "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000016", "title": "badge-srv-01 answers in 1200 ms", "severity": "warning", "status": "resolved", "device_uid": "sr:00000000-0000-4000-8000-900000000127", "metric_name": "http.response_time_ms", "metric_value": 1200, "threshold_value": 500, "comparison": "greater_than", "triggered_at": "2026-06-11T20:19:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-11T20:19:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": "2026-06-11T20:28:00Z", "resolved_by": "system", "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000017", "title": "Customs gateway does not answer", "severity": "critical", "status": "resolved", "device_uid": null, "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-11T18:57:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-11T18:57:00Z", "acknowledged_at": "2026-06-11T19:03:00Z", "acknowledged_by": "other.operator@example.com", "resolved_at": "2026-06-11T19:31:00Z", "resolved_by": "system", "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000018", "title": "wan-2 at Oslo is at 89%", "severity": "warning", "status": "resolved", "device_uid": "sr:00000000-0000-4000-8000-900000000033", "metric_name": "interface.utilization_percent", "metric_value": 89, "threshold_value": 85, "comparison": "greater_than", "triggered_at": "2026-06-11T18:04:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-11T18:04:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": "2026-06-11T18:49:00Z", "resolved_by": "system", "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000019", "title": "booking-api answers in 1100 ms", "severity": "warning", "status": "resolved", "device_uid": "sr:00000000-0000-4000-8000-900000000095", "metric_name": "http.response_time_ms", "metric_value": 1100, "threshold_value": 500, "comparison": "greater_than", "triggered_at": "2026-06-11T16:47:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-11T16:47:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": "2026-06-11T16:59:00Z", "resolved_by": "system", "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000020", "title": "wan-1 at Vienna is at 86%", "severity": "warning", "status": "resolved", "device_uid": "sr:00000000-0000-4000-8000-900000000064", "metric_name": "interface.utilization_percent", "metric_value": 86, "threshold_value": 85, "comparison": "greater_than", "triggered_at": "2026-06-11T16:39:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-11T16:39:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": "2026-06-11T17:34:00Z", "resolved_by": "system", "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000021", "title": "nas-01 disk is 86% full", "severity": "warning", "status": "resolved", "device_uid": "sr:00000000-0000-4000-8000-900000000177", "metric_name": "disk.used_percent", "metric_value": 86, "threshold_value": 85, "comparison": "greater_than", "triggered_at": "2026-06-11T13:29:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-11T13:29:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": "2026-06-11T14:04:00Z", "resolved_by": "system", "snooze_until": null}
+            ],
+            "schema": {
+              "columns": [
+                "id",
+                "title",
+                "severity",
+                "status",
+                "device_uid",
+                "metric_name",
+                "metric_value",
+                "threshold_value",
+                "comparison",
+                "triggered_at",
+                "escalated_at",
+                "notification_count",
+                "last_notification_at",
+                "acknowledged_at",
+                "acknowledged_by",
+                "resolved_at",
+                "resolved_by",
+                "snooze_until"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices availability:unavailable stats:\"count() as devices by tags.site\" limit:100": {
+          "json": {"results": [{"tags.site": "Unknown", "devices": 12}], "schema": {"columns": ["payload"]}, "pagination": {"next_cursor": null}}
+        },
+        "POST /api/query in:devices uid:(\"sr:00000000-0000-4000-8000-900000000002\") limit:10": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000002", "hostname": "core-sw-01.example.com", "name": "core-sw-01", "ip": "192.0.2.2", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "tags": {}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "hostname",
+                "name",
+                "ip",
+                "type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices availability:unavailable sort:last_seen:desc limit:24": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000012", "hostname": "ap-03.example.com", "name": "ap-03", "ip": "192.0.2.12", "type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000013", "hostname": "ap-04.example.com", "name": "ap-04", "ip": "192.0.2.13", "type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000014", "hostname": "ap-05.example.com", "name": "ap-05", "ip": "192.0.2.14", "type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000015", "hostname": "cam-01.example.com", "name": "cam-01", "ip": "192.0.2.15", "type": "Camera", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000016", "hostname": "cam-02.example.com", "name": "cam-02", "ip": "192.0.2.16", "type": "Camera", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:45:00Z", "last_seen_time": "2026-06-12T11:44:00Z", "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000005", "hostname": "acc-sw-03.example.com", "name": "acc-sw-03", "ip": "192.0.2.5", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000006", "hostname": "acc-sw-04.example.com", "name": "acc-sw-04", "ip": "192.0.2.6", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000007", "hostname": "acc-sw-05.example.com", "name": "acc-sw-05", "ip": "192.0.2.7", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000010", "hostname": "ap-01.example.com", "name": "ap-01", "ip": "192.0.2.10", "type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000011", "hostname": "ap-02.example.com", "name": "ap-02", "ip": "192.0.2.11", "type": "Access Point", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:44:00Z", "last_seen_time": "2026-06-12T11:43:00Z", "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000002", "hostname": "core-sw-01.example.com", "name": "core-sw-01", "ip": "192.0.2.2", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "tags": {}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000004", "hostname": "ups-02.example.com", "name": "ups-02", "ip": "192.0.2.4", "type": "UPS", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "tags": {}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "hostname",
+                "name",
+                "ip",
+                "type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "see_home"},
+    {
+      "expect": {
+        "field": {"state": "critical", "title": "12 devices are offline", "detail": "core-sw-01 and ups-02 stopped first, at 11:43. Not acknowledged.", "buttons": ["Acknowledge", "Open"]},
+        "failure": [
+          {"name": "core-sw-01", "count": 1, "starts": ["11:43"], "first": true},
+          {"name": "ups-02", "count": 1, "starts": ["11:43"], "first": true},
+          {"name": "3 switches", "count": 3, "starts": ["11:44"]},
+          {"name": "5 access points", "count": 5, "starts": ["11:44", "11:45"]},
+          {"name": "2 cameras", "count": 2, "starts": ["11:45"]}
+        ],
+        "sent": [
+          {"request": "POST /api/query", "text": "in:devices stats:\"count() as devices by availability\""},
+          {"request": "POST /api/query", "text": "in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100"},
+          {"request": "POST /api/query", "text": "in:alerts time:last_24h sort:triggered_at:desc,id:desc limit:50"},
+          {"request": "POST /api/query", "text": "in:devices availability:unavailable stats:\"count() as devices by tags.site\" limit:100"},
+          {"request": "POST /api/query", "text": "in:devices uid:(\"sr:00000000-0000-4000-8000-900000000002\") limit:10"},
+          {"request": "POST /api/query", "text": "in:devices availability:unavailable sort:last_seen:desc limit:24"}
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,70 @@
+{
+  "about": "The installation loses its warehouse. The app shows no flows from before, and says why.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:flows": {
+          "json": {
+            "results": [
+              {
+                "id": "00000000-0000-4000-8000-0000000000a1",
+                "src_endpoint_ip": "192.0.2.10",
+                "src_endpoint_port": 50000,
+                "dst_endpoint_ip": "198.51.100.7",
+                "dst_endpoint_port": 443,
+                "time": "2026-06-12T12:00:00Z"
+              }
+            ],
+            "pagination": {
+              "next_cursor": null
+            }
+          }
+        }
+      }
+    },
+    {
+      "do": "open_list",
+      "list": "flows"
+    },
+    {
+      "expect": {
+        "rows": [
+          "192.0.2.10:50000 to 198.51.100.7:443"
+        ],
+        "message": null,
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:flows time:last_1h sort:time:desc"
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:flows": {
+          "status": 400,
+          "json": {
+            "error": "starrocks_required"
+          }
+        }
+      }
+    },
+    {
+      "do": "pull"
+    },
+    {
+      "expect": {
+        "rows": [],
+        "message": "This needs StarRocks on this installation.",
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:flows time:last_1h sort:time:desc"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -350,14 +350,12 @@ type fleetCameraState struct {
 	streams        []StreamInfo
 	streamAuthFail bool
 	streamResolved bool
-	// noStreamProfiles marks a camera that confirmed an empty profile list.
-	noStreamProfiles bool
-	events           []sdk.OCSFEvent
-	mqttStatus       axisMQTTStatus
-	mqttParsed       mqttClientStatusData
-	mqttNeedAct      bool
-	eventsSkipped    bool
-	clientErr        string
+	events         []sdk.OCSFEvent
+	mqttStatus     axisMQTTStatus
+	mqttParsed     mqttClientStatusData
+	mqttNeedAct    bool
+	eventsSkipped  bool
+	clientErr      string
 }
 
 func (c *fleetCameraState) toEndpointResult(path string, res batchHTTPResult) EndpointResult {
@@ -470,7 +468,6 @@ func (b *batchHTTPExecutor) pollPage(
 		if err := b.collectStreamInfoBatch(cameras); err != nil {
 			return nil, err
 		}
-		b.collectDefaultStreamsBatch(cameras)
 	}
 
 	// Phase 4: Events / MQTT according to each camera's effective event_mode.
@@ -829,7 +826,9 @@ func (b *batchHTTPExecutor) collectStreamInfoBatch(cameras []*fleetCameraState) 
 			if profiles, ok, parseErr := parseStreamProfileJSON(ep.Body); parseErr == nil && ok {
 				ep.KVCount = len(profiles)
 				cam.details.Endpoints = append(cam.details.Endpoints, trimBody(ep))
-				cam.setStreamProfiles(profiles)
+				cam.streams = buildStreamsFromProfiles(profiles, axisRTSPHost(cam.cfg), cam.details.StreamAuthMode, cam.details.CredentialRefID)
+				cam.details.Streams = cam.streams
+				cam.streamResolved = true
 				continue
 			}
 		}
@@ -879,7 +878,9 @@ func (b *batchHTTPExecutor) collectStreamInfoBatch(cameras []*fleetCameraState) 
 				if profiles, ok := parseStreamProfileKeyValue(ep.Body); ok {
 					ep.KVCount = len(profiles)
 					cam.details.Endpoints = append(cam.details.Endpoints, trimBody(ep))
-					cam.setStreamProfiles(profiles)
+					cam.streams = buildStreamsFromProfiles(profiles, axisRTSPHost(cam.cfg), cam.details.StreamAuthMode, cam.details.CredentialRefID)
+					cam.details.Streams = cam.streams
+					cam.streamResolved = true
 					continue
 				}
 				ep.Error = "the camera returned an unreadable stream profile list"
@@ -903,62 +904,23 @@ func buildStreamsFromProfiles(
 	profiles []axisref.StreamProfile,
 	rtspHost, authMode, credentialReferenceID string,
 ) []StreamInfo {
+	source := "streamprofile.cgi"
+	if len(profiles) == 0 {
+		profiles = []axisref.StreamProfile{defaultAxisStreamProfile()}
+		source = "default"
+	}
 	streams := make([]StreamInfo, 0, len(profiles))
 	for _, profile := range profiles {
-		streams = append(streams, newStreamInfo(profile, rtspHost, authMode, credentialReferenceID, "streamprofile.cgi"))
-	}
-	return streams
-}
-
-func newStreamInfo(profile axisref.StreamProfile, rtspHost, authMode, credentialReferenceID, source string) StreamInfo {
-	return StreamInfo{
-		ID:                    axisStreamProfileID(profile),
-		Protocol:              "rtsp",
-		URL:                   buildRTSPURL(rtspHost, profile.Parameters),
-		AuthMode:              authMode,
-		CredentialReferenceID: strings.TrimSpace(credentialReferenceID),
-		Source:                source,
-	}
-}
-
-// collectDefaultStreamsBatch gives the cameras that confirmed an empty stream
-// profile list their default streams. A camera or batch that does not answer
-// the size request keeps the full size stream alone.
-func (b *batchHTTPExecutor) collectDefaultStreamsBatch(cameras []*fleetCameraState) {
-	var specs []batchCallSpec
-	for i, cam := range cameras {
-		if !cam.noStreamProfiles {
-			continue
-		}
-		cam.setDefaultStreams(EndpointResult{})
-		specs = append(specs, batchCallSpec{
-			camIdx: i,
-			req:    sdk.HTTPRequest{Method: http.MethodGet, URL: cam.client.base.URL(axisParamImageSizePath)},
+		streams = append(streams, StreamInfo{
+			ID:                    axisStreamProfileID(profile),
+			Protocol:              "rtsp",
+			URL:                   buildRTSPURL(rtspHost, profile.Parameters),
+			AuthMode:              authMode,
+			CredentialReferenceID: strings.TrimSpace(credentialReferenceID),
+			Source:                source,
 		})
 	}
-	if len(specs) == 0 {
-		return
-	}
-	results, err := b.execute(cameras, specs)
-	if err != nil {
-		return
-	}
-	for i, spec := range specs {
-		cam := cameras[spec.camIdx]
-		cam.setDefaultStreams(cam.toEndpointResult(axisParamImageSizePath, results[i]))
-	}
-}
-
-func (cam *fleetCameraState) setDefaultStreams(sizes EndpointResult) {
-	cam.streams = buildDefaultStreams(sizes, axisRTSPHost(cam.cfg), cam.details.StreamAuthMode, cam.details.CredentialRefID)
-	cam.details.Streams = cam.streams
-}
-
-func (cam *fleetCameraState) setStreamProfiles(profiles []axisref.StreamProfile) {
-	cam.noStreamProfiles = len(profiles) == 0
-	cam.streams = buildStreamsFromProfiles(profiles, axisRTSPHost(cam.cfg), cam.details.StreamAuthMode, cam.details.CredentialRefID)
-	cam.details.Streams = cam.streams
-	cam.streamResolved = true
+	return streams
 }
 
 func (b *batchHTTPExecutor) reconcileMQTTBatch(cameras []*fleetCameraState) error {

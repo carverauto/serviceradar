@@ -2,6 +2,7 @@ import ServiceRadarDashboards
 import ServiceRadarDesign
 import SwiftUI
 
+/// A panel stands on the page. A hairline above it keeps it apart from the others.
 struct PanelCard: View {
     let title: String
     let basemap: Basemap?
@@ -13,7 +14,7 @@ struct PanelCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             HStack(alignment: .firstTextBaseline) {
-                Text(title).font(TypeScale.heading).accessibilityAddTraits(.isHeader)
+                Text(title).narrow(.section).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 0)
                 if view.isLoading { ProgressView().controlSize(.small).accessibilityLabel("Loading") }
             }
@@ -23,10 +24,9 @@ struct PanelCard: View {
             }
             if view.canRetry { Button("Try again") { retry() }.foregroundStyle(Palette.brand) }
         }
-        .padding(Spacing.medium)
+        .padding(.vertical, Spacing.medium)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(Palette.surface, in: RoundedRectangle(cornerRadius: Radius.surface))
-        .overlay { RoundedRectangle(cornerRadius: Radius.surface).strokeBorder(Palette.line) }
+        .overlay(alignment: .top) { Palette.line.frame(height: 0.5) }
     }
 
     @ViewBuilder private var content: some View {

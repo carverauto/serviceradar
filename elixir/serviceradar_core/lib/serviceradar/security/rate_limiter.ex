@@ -63,10 +63,7 @@ defmodule ServiceRadar.Security.RateLimiter do
     automation_callback_grant: [limit: 30, window_seconds: 60],
     # A 64-tile camera wall loads one still per tile and refreshes each.
     camera_snapshot: [limit: 600, window_seconds: 60],
-    # Routes without a signed-in user, per address.
-    api_default: [limit: 120, window_seconds: 60],
-    # Signed-in API requests, per user and address.
-    api_user: [limit: 600, window_seconds: 60]
+    api_default: [limit: 120, window_seconds: 60]
   }
 
   @type bucket :: atom() | binary()

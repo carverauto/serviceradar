@@ -25,25 +25,16 @@ defmodule ServiceRadarCoreElx.CameraRelay.GopCache do
             gop_pps: nil,
             gop_buffers_rev: [],
             gop_count: 0,
-            idr_count: 0,
             gop_bytes: 0,
             gop_truncated?: false,
             in_idr_au?: false,
-            idr_pts: nil,
-            gop_id: 0,
-            keyframe_interval: nil
+            idr_pts: nil
 
   def default_max_gop_buffers, do: @default_max_gop_buffers
   def default_max_gop_bytes, do: @default_max_gop_bytes
 
   @doc "Whether live buffers no longer follow the cached ones without a gap."
   def truncated?(cache), do: cache.gop_truncated?
-
-  @doc "Whether no GOP is cached."
-  def empty?(cache), do: cache.gop_count == 0
-
-  @doc "Time between the last two IDRs in the stream's own time unit; nil until it is known."
-  def keyframe_interval(cache), do: cache.keyframe_interval
 
   @doc "Caches one buffer in stream order."
   def put(state, %Buffer{} = buffer) do
@@ -72,15 +63,13 @@ defmodule ServiceRadarCoreElx.CameraRelay.GopCache do
       state.in_idr_au? and state.gop_count > 0 and buffer.pts != nil and buffer.pts == state.idr_pts
 
     if continuation_idr? do
-      appended = append_to_gop(state, buffer, not end_access_unit?(buffer))
-      %{appended | idr_count: state.idr_count + appended.gop_count - state.gop_count}
+      append_to_gop(state, buffer, not end_access_unit?(buffer))
     else
       start_new_gop(state, buffer, types)
     end
   end
 
   defp start_new_gop(state, %Buffer{} = buffer, types) do
-    state = %{state | gop_id: state.gop_id + 1, keyframe_interval: interval(state.idr_pts, buffer.pts)}
     size = byte_size(buffer.payload)
     has_inline_sps? = @nal_type_sps in types
     has_inline_pps? = @nal_type_pps in types
@@ -92,7 +81,6 @@ defmodule ServiceRadarCoreElx.CameraRelay.GopCache do
           gop_pps: if(has_inline_pps?, do: nil, else: state.latest_pps),
           gop_buffers_rev: [buffer],
           gop_count: 1,
-          idr_count: 1,
           gop_bytes: size,
           gop_truncated?: false,
           in_idr_au?: not end_access_unit?(buffer),
@@ -105,18 +93,13 @@ defmodule ServiceRadarCoreElx.CameraRelay.GopCache do
           gop_pps: nil,
           gop_buffers_rev: [],
           gop_count: 0,
-          idr_count: 0,
           gop_bytes: 0,
           gop_truncated?: true,
           in_idr_au?: false,
-          idr_pts: buffer.pts
+          idr_pts: nil
       }
     end
   end
-
-  # A clock that jumped back or restarted says nothing about the interval.
-  defp interval(previous, pts) when is_integer(previous) and is_integer(pts) and pts > previous, do: pts - previous
-  defp interval(_previous, _pts), do: nil
 
   defp cache_non_idr_buffer(%{gop_count: 0} = state, _buffer), do: state
   defp cache_non_idr_buffer(%{gop_truncated?: true} = state, _buffer), do: state
@@ -146,16 +129,12 @@ defmodule ServiceRadarCoreElx.CameraRelay.GopCache do
   end
 
   @doc "The buffers a joining viewer decodes first, oldest first; empty before the first keyframe."
-  def burst(state), do: with_parameter_sets(state, Enum.reverse(state.gop_buffers_rev))
+  def burst(%{gop_buffers_rev: []}), do: []
 
-  @doc "The start of `burst/1`: the keyframe alone, without the pictures after it."
-  def keyframe(state) do
-    with_parameter_sets(state, state.gop_buffers_rev |> Enum.reverse() |> Enum.take(state.idr_count))
-  end
+  def burst(state) do
+    gop_buffers = Enum.reverse(state.gop_buffers_rev)
+    first_idr = hd(gop_buffers)
 
-  defp with_parameter_sets(_state, []), do: []
-
-  defp with_parameter_sets(state, [first_idr | _] = gop_buffers) do
     prefix =
       [state.gop_sps, state.gop_pps]
       |> Enum.reject(&is_nil/1)

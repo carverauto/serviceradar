@@ -204,24 +204,18 @@ async function mountWebRtcViewer({fetchImpl, socketOpen = true} = {}) {
 }
 
 describe("CameraRelayStatusStream", () => {
-  it.each([
-    ["the picture's frame", false],
-    ["the stage that also holds the camera controls", true],
-  ])("shows %s full screen from its button", async (_shown, staged) => {
+  it("shows the picture's frame full screen from its button", async () => {
     globalThis.document = {fullscreenElement: null}
     const frame = {requestFullscreen: vi.fn(() => Promise.resolve())}
-    const stage = {requestFullscreen: vi.fn(() => Promise.resolve())}
     const button = Object.assign(new EventTarget(), {parentElement: frame})
     const element = buildHookElement()
-    element.closest = (selector) => (staged && selector === "[data-fullscreen-stage]" ? stage : null)
     element.roles.set("live-fullscreen", button)
     globalThis.WebSocket = createMockWebSocketClass()
     globalThis.window = {location: new URL("https://example.com/cameras/test"), WebSocket: globalThis.WebSocket}
     mountHook({...CameraRelayStatusStream, el: element})
 
     button.dispatchEvent(new Event("click"))
-    expect(frame.requestFullscreen).toHaveBeenCalledTimes(staged ? 0 : 1)
-    expect(stage.requestFullscreen).toHaveBeenCalledTimes(staged ? 1 : 0)
+    expect(frame.requestFullscreen).toHaveBeenCalledTimes(1)
   })
 
   it.each(["stalled", "connected_without_media", "negotiated_track_without_media"])(

@@ -42,6 +42,7 @@ import com.serviceradar.mobile.dashboards.view.rows
 import com.serviceradar.mobile.dashboards.view.showsGrid
 import com.serviceradar.mobile.design.Spacing
 import com.serviceradar.mobile.ui.CenteredProgress
+import com.serviceradar.mobile.ui.LocalPageSide
 import com.serviceradar.mobile.ui.LocalPalette
 import com.serviceradar.mobile.ui.TabText
 import com.serviceradar.mobile.ui.rememberFormats
@@ -141,7 +142,8 @@ private fun Panels(
             if (showsGrid(maxWidth.value, textScale)) {
                 val panels = remember(dashboard) { dashboard.panels.tabletGrid() }
                 Column(
-                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Spacing.medium),
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+                        .padding(horizontal = LocalPageSide.current, vertical = Spacing.medium),
                     verticalArrangement = Arrangement.spacedBy(Spacing.medium),
                 ) {
                     Header()
@@ -151,7 +153,7 @@ private fun Panels(
                 val rows = remember(dashboard, textScale) { dashboard.panels.rows(textScale) }
                 LazyColumn(
                     Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(Spacing.medium),
+                    contentPadding = PaddingValues(LocalPageSide.current, Spacing.medium),
                     verticalArrangement = Arrangement.spacedBy(Spacing.medium),
                 ) {
                     item { Header() }

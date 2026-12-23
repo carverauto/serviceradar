@@ -11,7 +11,9 @@ public func fuzzDocuments(_ data: UnsafePointer<UInt8>?, _ size: Int) -> CInt {
     if let result = try? PanelResult(document: input) { check(result.data) }
     if let result = try? SRQLResult(document: input) {
         if result.columns.isEmpty { precondition(result.rows.allSatisfy(\.isEmpty)) }
+        checkRows(of: result)
     }
+    checkAnswers(input)
     return 0
 }
 

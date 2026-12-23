@@ -72,7 +72,8 @@
       "requirement": "mobile-app: Credentials and cached data are protected",
       "scenarios": [
         "app_lock.json",
-        "app_lock_during_requests.json"
+        "app_lock_during_requests.json",
+        "app_lock_device_list.json"
       ],
       "ios": {
         "state": "done",
@@ -103,6 +104,61 @@
         "ui_tests": [
           "android/app/tests/ui/DashboardTest.kt"
         ]
+      }
+    },
+    {
+      "id": "home.state",
+      "title": "See the state of the installation on Home",
+      "requirement": "mobile-observability: Users can act on alerts",
+      "scenarios": [
+        "home_acknowledge.json",
+        "home_critical.json",
+        "home_empty.json",
+        "home_fault.json",
+        "home_no_connection.json",
+        "home_no_sites.json",
+        "home_offline_for_long.json",
+        "home_old_state.json",
+        "home_only_cameras.json",
+        "home_three_sites.json",
+        "home_very_many.json",
+        "home_warnings.json",
+        "home_without_alerts.json",
+        "home_calm.json",
+        "home_unknown_devices.json",
+        "home_part_fails.json",
+        "home_many_alerts.json",
+        "home_alerts_go_on.json",
+        "home_new_and_old.json",
+        "home_seven_sites.json",
+        "home_acknowledge_twice.json",
+        "home_acknowledge_sign_out.json",
+        "home_connection_lost_later.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "home.last_hours",
+      "title": "See the alerts of the last 12 hours on Home",
+      "requirement": "mobile-observability: Users can act on alerts",
+      "scenarios": [
+        "home_critical.json",
+        "home_calm.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
       }
     },
     {
@@ -272,6 +328,344 @@
         "instead": "The app does not mention surveys. They can be reviewed in the browser.",
         "approval": null,
         "review_by": "2027-06-30"
+      }
+    },
+    {
+      "id": "devices.list",
+      "title": "Find devices",
+      "requirement": "mobile-observability: Users can find and inspect devices",
+      "scenarios": [
+        "device_search.json"
+      ],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/DeviceTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/DeviceTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "devices.detail",
+      "title": "See a device",
+      "requirement": "mobile-observability: Users can find and inspect devices",
+      "scenarios": [
+        "device_section_fails.json"
+      ],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/DeviceTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/DeviceTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "observe.logs",
+      "title": "Read logs",
+      "requirement": "mobile-observability: Users can explore observability data",
+      "scenarios": [
+        "logs_filter_then_edit.json"
+      ],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/ObserveTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/ObserveTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "observe.events",
+      "title": "Read events",
+      "requirement": "mobile-observability: Users can explore observability data",
+      "scenarios": [
+        "list_repeated_rows.json"
+      ],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/ObserveTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/ObserveTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "observe.traces",
+      "title": "Read traces",
+      "requirement": "mobile-observability: Users can explore observability data",
+      "scenarios": [],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/ObserveTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/ObserveTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "observe.metrics",
+      "title": "Read request metrics",
+      "requirement": "mobile-observability: Users can explore observability data",
+      "scenarios": [],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/ObserveTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/ObserveTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "observe.flows",
+      "title": "Read network flows",
+      "requirement": "mobile-observability: Users can explore observability data",
+      "scenarios": [
+        "flows_need_starrocks.json"
+      ],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/ObserveTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/ObserveTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "observe.query",
+      "title": "Write and run a query",
+      "requirement": "mobile-observability: Users can explore observability data",
+      "scenarios": [
+        "observe_menu.json",
+        "custom_query_kept.json"
+      ],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/QueryTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/QueryTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "observe.saved_queries",
+      "title": "Save queries on the device",
+      "requirement": "mobile-observability: Users can explore observability data",
+      "scenarios": [
+        "saved_query.json"
+      ],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/QueryTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/QueryTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "alerts.list",
+      "title": "See alerts",
+      "requirement": "mobile-observability: Users can act on alerts",
+      "scenarios": [
+        "alert_link_from_map.json"
+      ],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/AlertTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/AlertTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "alerts.actions",
+      "title": "Acknowledge, snooze and resolve alerts",
+      "requirement": "mobile-observability: Users can act on alerts",
+      "scenarios": [
+        "alert_acknowledge.json",
+        "alert_already_acknowledged.json",
+        "alert_offline.json"
+      ],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/AlertTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/AlertTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "alerts.overview",
+      "title": "See who has which open alert",
+      "requirement": "mobile-observability: Users can act on alerts",
+      "scenarios": [
+        "alerts_overview.json",
+        "alerts_very_many.json",
+        "alerts_acknowledge_all.json",
+        "alerts_without_snooze.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "alerts.timeline",
+      "title": "See what changed around an alert",
+      "requirement": "mobile-observability: Users can act on alerts",
+      "scenarios": [
+        "alert_page_acknowledge.json",
+        "alert_page_metric.json",
+        "alert_page_open.json",
+        "alert_page_resolve.json",
+        "alert_page_snooze.json",
+        "alert_page_without_data.json",
+        "alert_page_lanes.json",
+        "alert_page_old_measurement.json",
+        "alert_page_cut_series.json",
+        "alert_page_over.json",
+        "alert_page_device_unknown.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "cameras.browse",
+      "title": "Browse cameras",
+      "requirement": "mobile-cameras: Users can browse cameras",
+      "scenarios": [
+        "cameras_list.json",
+        "cameras_filter.json",
+        "camera_without_still.json",
+        "camera_still_busy.json",
+        "camera_stills_at_once.json",
+        "device_camera.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "cameras.live",
+      "title": "Watch a camera live",
+      "requirement": "mobile-cameras: Users can watch a camera live",
+      "scenarios": [
+        "camera_live.json",
+        "camera_live_leave.json",
+        "camera_live_late.json",
+        "camera_live_close_fails.json",
+        "camera_live_pending.json",
+        "camera_live_polls.json",
+        "camera_live_refused.json",
+        "camera_live_off.json",
+        "camera_live_network.json",
+        "camera_live_reconnect.json",
+        "camera_live_reconnect_steady.json",
+        "camera_live_reconnect_late.json",
+        "camera_live_reconnect_busy.json",
+        "camera_live_reconnect_refused.json",
+        "camera_live_background.json",
+        "camera_live_sign_out.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
+      }
+    },
+    {
+      "id": "cameras.recordings",
+      "title": "Play recordings",
+      "requirement": "mobile-cameras: Users can play recordings",
+      "scenarios": [
+        "camera_recordings.json",
+        "camera_recordings_gap.json",
+        "camera_recordings_windows.json",
+        "camera_thumbnail_busy.json",
+        "camera_ticket_renewed.json",
+        "camera_no_recordings.json",
+        "camera_recordings_only.json"
+      ],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "planned",
+        "issue": null
       }
     }
   ]

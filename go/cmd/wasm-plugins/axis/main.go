@@ -76,9 +76,6 @@ type StreamInfo struct {
 	AuthMode              string `json:"auth_mode"`
 	CredentialReferenceID string `json:"credential_reference_id,omitempty"`
 	Source                string `json:"source"`
-
-	// size is the picture size, when the address does not say it.
-	size axisPictureSize
 }
 
 type CameraDescriptor struct {
@@ -663,10 +660,25 @@ func collectStreamInfo(
 		return nil, results
 	}
 
+	source := "streamprofile.cgi"
 	if len(profiles) == 0 {
-		return buildDefaultStreams(readDefaultStreamSizes(ctx, client), host, authMode, credentialReferenceID), results
+		profiles = []axisref.StreamProfile{defaultAxisStreamProfile()}
+		source = "default"
 	}
-	return buildStreamsFromProfiles(profiles, host, authMode, credentialReferenceID), results
+
+	streams := make([]StreamInfo, 0, len(profiles))
+	for _, profile := range profiles {
+		streams = append(streams, StreamInfo{
+			ID:                    axisStreamProfileID(profile),
+			Protocol:              "rtsp",
+			URL:                   buildRTSPURL(host, profile.Parameters),
+			AuthMode:              authMode,
+			CredentialReferenceID: strings.TrimSpace(credentialReferenceID),
+			Source:                source,
+		})
+	}
+
+	return streams, results
 }
 
 // axisStreamProfileID is the id a stream profile is reported under, and so the
@@ -991,7 +1003,7 @@ func buildCameraDescriptors(details ResultDetails) []CameraDescriptor {
 				"source":                  stream.Source,
 			},
 		}
-		addAxisStreamSize(profile.Metadata, stream)
+		addAxisStreamSize(profile.Metadata, stream.URL)
 		if profile.ProfileName == "" {
 			profile.ProfileName = axisDefaultProfileID
 		}

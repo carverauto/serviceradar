@@ -32,14 +32,14 @@ public enum MapStyle {
 
     private static func outline(_ palette: MapPalette) -> [[String: Any]] {
         [
-            ["id": "map:sea", "type": "background", "paint": ["background-color": palette.subtle]],
+            ["id": "map:sea", "type": "background", "paint": ["background-color": palette.sea]],
             [
                 "id": "map:land", "type": "fill", "source": "map:countries",
-                "paint": ["fill-color": palette.surface],
+                "paint": ["fill-color": palette.land],
             ],
             [
                 "id": "map:borders", "type": "line", "source": "map:countries",
-                "paint": ["line-color": palette.outline, "line-width": 0.5] as [String: Any],
+                "paint": ["line-color": palette.border, "line-width": 0.5] as [String: Any],
             ],
         ]
     }

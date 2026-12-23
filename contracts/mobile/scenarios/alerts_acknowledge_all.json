@@ -1,0 +1,78 @@
+{
+  "about": "The red band of the tab Alerts has one button for all critical alerts that nobody acknowledged, with the same five seconds to take it back.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100": {
+          "json": {
+            "results": [
+              {"id": "00000000-0000-4000-8000-800000000003", "title": "core-sw-07 is offline", "severity": "critical", "status": "pending", "device_uid": "sr:00000000-0000-4000-8000-900000000240", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:57:00Z", "escalated_at": null, "notification_count": 1, "last_notification_at": "2026-06-12T11:57:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000002", "title": "dist-sw-11 is offline", "severity": "critical", "status": "escalated", "device_uid": "sr:00000000-0000-4000-8000-900000000090", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:46:00Z", "escalated_at": "2026-06-12T11:52:00Z", "notification_count": 3, "last_notification_at": "2026-06-12T12:00:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null},
+              {"id": "00000000-0000-4000-8000-800000000001", "title": "core-sw-01 is offline", "severity": "critical", "status": "escalated", "device_uid": "sr:00000000-0000-4000-8000-900000000002", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:38:00Z", "escalated_at": "2026-06-12T11:44:00Z", "notification_count": 4, "last_notification_at": "2026-06-12T11:59:00Z", "acknowledged_at": null, "acknowledged_by": null, "resolved_at": null, "resolved_by": null, "snooze_until": null}
+            ],
+            "schema": {
+              "columns": ["id", "title", "severity", "status", "device_uid", "metric_name", "metric_value", "threshold_value", "comparison", "triggered_at", "escalated_at", "notification_count", "last_notification_at", "acknowledged_at", "acknowledged_by", "resolved_at", "resolved_by", "snooze_until"]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:(\"sr:00000000-0000-4000-8000-900000000240\",\"sr:00000000-0000-4000-8000-900000000090\",\"sr:00000000-0000-4000-8000-900000000002\") limit:10": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000002", "hostname": "core-sw-01.example.com", "name": "core-sw-01", "ip": "192.0.2.2", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:38:00Z", "last_seen_time": "2026-06-12T11:37:00Z", "tags": {"site": "Porto"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000090", "hostname": "dist-sw-11.example.com", "name": "dist-sw-11", "ip": "192.0.2.90", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:46:00Z", "last_seen_time": "2026-06-12T11:45:00Z", "tags": {"site": "Vienna"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000240", "hostname": "core-sw-07.example.com", "name": "core-sw-07", "ip": "192.0.2.240", "type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:57:00Z", "last_seen_time": "2026-06-12T11:56:00Z", "tags": {"site": "Lyon"}}
+            ],
+            "schema": {"columns": ["uid", "hostname", "name", "ip", "type", "availability_state", "availability_changed_at", "last_seen_time", "tags"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-800000000003/acknowledge": {
+          "json": {
+            "applied": true,
+            "alert": {"id": "00000000-0000-4000-8000-800000000003", "title": "core-sw-07 is offline", "description": "core-sw-07 is offline since the last check", "severity": "critical", "status": "acknowledged", "source_type": "device", "device_uid": "sr:00000000-0000-4000-8000-900000000240", "agent_uid": "agent-site01", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:57:00Z", "escalated_at": null, "escalation_reason": null, "acknowledged_at": "2026-06-12T12:00:00Z", "acknowledged_by": "operator@example.com", "resolved_at": null, "resolved_by": null, "resolution_note": null, "snooze_until": null}
+          }
+        },
+        "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-800000000002/acknowledge": {
+          "json": {
+            "applied": true,
+            "alert": {"id": "00000000-0000-4000-8000-800000000002", "title": "dist-sw-11 is offline", "description": "dist-sw-11 is offline since the last check", "severity": "critical", "status": "acknowledged", "source_type": "device", "device_uid": "sr:00000000-0000-4000-8000-900000000090", "agent_uid": "agent-site01", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:46:00Z", "escalated_at": "2026-06-12T11:52:00Z", "escalation_reason": "Not acknowledged for 6 minutes", "acknowledged_at": "2026-06-12T12:00:00Z", "acknowledged_by": "operator@example.com", "resolved_at": null, "resolved_by": null, "resolution_note": null, "snooze_until": null}
+          }
+        },
+        "POST /api/mobile/v1/alerts/00000000-0000-4000-8000-800000000001/acknowledge": {
+          "json": {
+            "applied": true,
+            "alert": {"id": "00000000-0000-4000-8000-800000000001", "title": "core-sw-01 is offline", "description": "core-sw-01 is offline since the last check", "severity": "critical", "status": "acknowledged", "source_type": "device", "device_uid": "sr:00000000-0000-4000-8000-900000000002", "agent_uid": "agent-site01", "metric_name": null, "metric_value": null, "threshold_value": null, "comparison": null, "triggered_at": "2026-06-12T11:38:00Z", "escalated_at": "2026-06-12T11:44:00Z", "escalation_reason": "Not acknowledged for 6 minutes", "acknowledged_at": "2026-06-12T12:00:00Z", "acknowledged_by": "operator@example.com", "resolved_at": null, "resolved_by": null, "resolution_note": null, "snooze_until": null}
+          }
+        },
+        "POST /api/query in:alerts status:resolved time:last_7d stats:\"count() as alerts by status\" limit:1": {"json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}}
+      }
+    },
+    {"do": "open_tab", "tab": "alerts"},
+    {
+      "expect": {
+        "band": [
+          {"title": "core-sw-01 is offline", "detail": "At Porto, for 22 min"},
+          {"title": "dist-sw-11 is offline", "detail": "At Vienna, for 14 min"},
+          {"title": "core-sw-07 is offline", "detail": "At Lyon, for 3 min"}
+        ],
+        "groups": []
+      }
+    },
+    {"do": "press", "button": "Acknowledge all 3"},
+    {"do": "wait", "seconds": 4},
+    {"do": "press", "button": "Undo"},
+    {"do": "wait", "seconds": 2},
+    {"expect": {"badge": "3"}},
+    {"do": "press", "button": "Acknowledge all 3"},
+    {"do": "wait", "seconds": 5},
+    {
+      "expect": {
+        "badge": null,
+        "band": [],
+        "groups": [{"title": "Acknowledged by you", "rows": ["core-sw-07 is offline", "dist-sw-11 is offline", "core-sw-01 is offline"]}]
+      }
+    }
+  ]
+}

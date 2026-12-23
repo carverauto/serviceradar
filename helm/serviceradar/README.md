@@ -191,9 +191,6 @@ all pods.
 | `webrtc.iceCredentials.staticSecret.existingSecretName` / `.secretKey` | Operator-created Secret (and key) holding the TURN REST shared secret, mounted into web-ng, core-elx and the TURN server | `""` / `shared-secret` |
 | `webrtc.iceCredentials.turnUrls` / `.peerTurnUrls` | Extra TURN URLs for browsers / for core-elx (servers outside this chart). URLs only. Peer URLs must be `turn:` with transport omitted or `transport=udp` | `[]` |
 | `webrtc.turnServer.enabled` | Deploy the chart-managed TURN relay (eturnal); requires `backend: static_secret` and `externalHostname` | `false` |
-| `webrtc.turnServer.singleHop` | core-elx sends straight to the browser's relay address instead of through its own allocation; needs `mediaPeerCIDRs` and a network plugin that enforces NetworkPolicy. See [WebRTC TURN Relay](../../docs/docs/webrtc-turn-relay.md#single-hop) | `false` |
-| `webrtc.turnServer.mediaPeerCIDRs` | Pod networks core-elx runs in, the only peers a single-hop TURN server relays to | `[]` |
-| `webrtc.media.portRange.min` / `.max` | UDP ports core-elx binds for camera viewers and remote desktop sessions with `singleHop` | `20000` / `20499` |
 | `webrtc.turnServer.exposure` | `gateway` (routes on `externalPorts`) or `service` (LoadBalancer only; other service types fail rendering). See [WebRTC TURN Relay](../../docs/docs/webrtc-turn-relay.md) | `gateway` |
 | `webrtc.turnServer.tls.enabled` | Serve TURNS on 5349 with a certificate for `externalHostname` | `false` |
 | `webrtc.turnServer.relayPortRange.min` / `.max` | In-cluster relay ports (never published), at most 1000 | `49160` / `50159` |

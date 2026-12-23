@@ -6,7 +6,6 @@ import (
 	"crypto/sha1" //nolint:gosec // OASIS WS-Security UsernameToken PasswordDigest requires SHA-1.
 	"encoding/base64"
 	"encoding/xml"
-	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -135,16 +134,13 @@ func soapRequest(do httpDoFunc, target onvifTarget, endpointURL, soapBody string
 	return resp.Body, resp.Status, nil
 }
 
-func parseDeviceInfoXML(data []byte) (onvifDeviceInfo, error) {
+func parseDeviceInfoXML(data []byte) onvifDeviceInfo {
 	dec := xml.NewDecoder(bytes.NewReader(data))
 	var info onvifDeviceInfo
 	for {
 		tok, err := dec.Token()
 		if err != nil {
-			return onvifDeviceInfo{}, fmt.Errorf("no complete GetDeviceInformationResponse: %w", err)
-		}
-		if end, ok := tok.(xml.EndElement); ok && end.Name.Local == "GetDeviceInformationResponse" {
-			return info, nil
+			break
 		}
 		elem, ok := tok.(xml.StartElement)
 		if !ok {
@@ -163,6 +159,7 @@ func parseDeviceInfoXML(data []byte) (onvifDeviceInfo, error) {
 			info.HardwareID = decodeCharData(dec, elem)
 		}
 	}
+	return info
 }
 
 func parseMediaXAddrXML(data []byte) string {
@@ -356,12 +353,9 @@ func queryTargetONVIF(do httpDoFunc, target onvifTarget, timeout time.Duration) 
 
 	devRaw, _, err := soapRequest(do, target, devURL, `<tds:GetDeviceInformation/>`, timeout)
 	if err != nil {
-		return onvifDeviceInfo{}, "", "", nil, fmt.Errorf("%w: GetDeviceInformation: %w", errDeviceInfoUnread, err)
+		return onvifDeviceInfo{}, "", "", nil, fmt.Errorf("GetDeviceInformation: %w", err)
 	}
-	devInfo, err := parseDeviceInfoXML(devRaw)
-	if err != nil {
-		return onvifDeviceInfo{}, "", "", nil, fmt.Errorf("%w: GetDeviceInformation: %w", errDeviceInfoUnread, err)
-	}
+	devInfo := parseDeviceInfoXML(devRaw)
 
 	mediaURL := buildHTTPURL(target.Scheme, target.Host, target.HTTPPort, "/onvif/media_service")
 	if capRaw, _, capErr := soapRequest(do, target, devURL, `<tds:GetCapabilities><tds:Category>Media</tds:Category></tds:GetCapabilities>`, timeout); capErr == nil {
@@ -407,19 +401,9 @@ func collectInventory(cfg Config, omitAddresses bool, do httpDoFunc) (InventoryD
 	descriptors := make([]CameraDescriptor, 0, len(targets))
 	availableCount := 0
 	allHealthy := true
-	var unread []string
 
 	for _, target := range targets {
 		devInfo, mediaURL, mac, profiles, err := queryTargetONVIF(do, target, timeout)
-		if errors.Is(err, errDeviceInfoUnread) {
-			// The serial number and manufacturer that identify the camera come from
-			// this call. Without them the descriptor would name a different camera,
-			// and one outage would add a duplicate, so report nothing: an incomplete
-			// inventory leaves the known camera as it is.
-			allHealthy = false
-			unread = append(unread, target.Host+": "+err.Error())
-			continue
-		}
 		camID := deriveONVIFCameraID(target, devInfo, mac)
 		deviceUID := firstNonEmpty(target.DeviceUID, "onvif:"+camID)
 		vendor := normalizeVendor(devInfo.Manufacturer)
@@ -559,8 +543,7 @@ func collectInventory(cfg Config, omitAddresses bool, do httpDoFunc) (InventoryD
 	return InventoryDetails{
 		CameraDescriptors: descriptors,
 		InventoryComplete: allHealthy && len(descriptors) > 0,
-		CollectionError:   strings.Join(unread, "; "),
-	}, len(targets), availableCount, nil
+	}, len(descriptors), availableCount, nil
 }
 
 func resolveONVIFCameraSource(cfg Config, req sdk.CameraSourceResolutionRequest, do httpDoFunc) (string, string, error) {

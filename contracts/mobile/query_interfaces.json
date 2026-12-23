@@ -1,0 +1,220 @@
+{
+  "error": null,
+  "pagination": {
+    "limit": 100,
+    "next_cursor": null,
+    "prev_cursor": null
+  },
+  "results": [
+    {
+      "agent_id": "agent-site01",
+      "available_metrics": [
+        {
+          "name": "ifHCInOctets",
+          "supports_64bit": true
+        }
+      ],
+      "created_at": "2026-05-01T08:00:00Z",
+      "device_id": "sr:00000000-0000-4000-8000-0000000000d1",
+      "device_ip": "192.0.2.10",
+      "duplex": "full",
+      "favorited": true,
+      "gateway_id": "gateway-site01",
+      "if_admin_status": 1,
+      "if_alias": "Uplink to SITE01 core",
+      "if_descr": "Ethernet 0",
+      "if_index": 3,
+      "if_name": "eth0",
+      "if_oper_status": 1,
+      "if_phys_address": "00:00:5E:00:53:01",
+      "if_speed": 1000000000,
+      "if_type": 6,
+      "if_type_name": "ethernetCsmacd",
+      "in_errors": 0.0,
+      "interface_kind": "physical",
+      "interface_uid": "ifindex:3",
+      "ip_addresses": [
+        "192.0.2.10",
+        "2001:db8::10"
+      ],
+      "metadata": {},
+      "metrics_enabled": true,
+      "mtu": 1500,
+      "out_errors": 12.0,
+      "speed_bps": 10000000000,
+      "timestamp": "2026-06-12T11:55:00Z",
+      "uid": "sr:00000000-0000-4000-8000-0000000000d1"
+    },
+    {
+      "agent_id": null,
+      "available_metrics": null,
+      "created_at": "2026-05-01T08:00:00Z",
+      "device_id": "sr:00000000-0000-4000-8000-0000000000d1",
+      "device_ip": null,
+      "duplex": null,
+      "favorited": false,
+      "gateway_id": null,
+      "if_admin_status": null,
+      "if_alias": null,
+      "if_descr": null,
+      "if_index": null,
+      "if_name": null,
+      "if_oper_status": null,
+      "if_phys_address": null,
+      "if_speed": null,
+      "if_type": null,
+      "if_type_name": null,
+      "in_errors": null,
+      "interface_kind": null,
+      "interface_uid": "ifindex:4",
+      "ip_addresses": null,
+      "metadata": null,
+      "metrics_enabled": false,
+      "mtu": null,
+      "out_errors": null,
+      "speed_bps": null,
+      "timestamp": "2026-06-12T11:55:00Z",
+      "uid": "sr:00000000-0000-4000-8000-0000000000d1"
+    }
+  ],
+  "schema": {
+    "columns": [
+      "timestamp",
+      "agent_id",
+      "gateway_id",
+      "device_ip",
+      "device_id",
+      "interface_uid",
+      "if_index",
+      "if_name",
+      "if_descr",
+      "if_alias",
+      "if_type",
+      "if_type_name",
+      "interface_kind",
+      "if_speed",
+      "speed_bps",
+      "mtu",
+      "duplex",
+      "if_phys_address",
+      "ip_addresses",
+      "if_admin_status",
+      "if_oper_status",
+      "metadata",
+      "available_metrics",
+      "created_at",
+      "in_errors",
+      "out_errors",
+      "favorited",
+      "metrics_enabled"
+    ]
+  },
+  "viz": {
+    "columns": [
+      {
+        "name": "timestamp",
+        "semantic": "time",
+        "type": "timestamptz"
+      },
+      {
+        "name": "device_id",
+        "semantic": "id",
+        "type": "text"
+      },
+      {
+        "name": "interface_uid",
+        "semantic": "id",
+        "type": "text"
+      },
+      {
+        "name": "device_ip",
+        "type": "text"
+      },
+      {
+        "name": "if_name",
+        "semantic": "label",
+        "type": "text"
+      },
+      {
+        "name": "if_descr",
+        "type": "text"
+      },
+      {
+        "name": "if_alias",
+        "type": "text"
+      },
+      {
+        "name": "if_index",
+        "type": "int"
+      },
+      {
+        "name": "if_type",
+        "type": "int"
+      },
+      {
+        "name": "if_type_name",
+        "type": "text"
+      },
+      {
+        "name": "interface_kind",
+        "type": "text"
+      },
+      {
+        "name": "if_speed",
+        "type": "int"
+      },
+      {
+        "name": "speed_bps",
+        "type": "int"
+      },
+      {
+        "name": "mtu",
+        "type": "int"
+      },
+      {
+        "name": "duplex",
+        "type": "text"
+      },
+      {
+        "name": "if_phys_address",
+        "type": "text"
+      },
+      {
+        "name": "ip_addresses",
+        "type": "text_array"
+      },
+      {
+        "name": "if_admin_status",
+        "type": "int"
+      },
+      {
+        "name": "if_oper_status",
+        "type": "int"
+      },
+      {
+        "name": "agent_id",
+        "semantic": "id",
+        "type": "text"
+      },
+      {
+        "name": "gateway_id",
+        "semantic": "id",
+        "type": "text"
+      },
+      {
+        "name": "metadata",
+        "type": "jsonb"
+      },
+      {
+        "name": "created_at",
+        "semantic": "time",
+        "type": "timestamptz"
+      }
+    ],
+    "suggestions": [
+      {
+        "kind": "table"
+      }
+    ]
+  }
+}

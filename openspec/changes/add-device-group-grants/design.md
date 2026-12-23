@@ -137,8 +137,7 @@ new child of a granted region is covered on the next request.
 ### Grants carry per-key group lists
 
 A grant lists permission keys, and only a fixed set is scopable:
-`devices.update`, `devices.cameras.view`, `devices.cameras.recordings.view`,
-`devices.cameras.ptz.control` (added by `add-camera-ptz-control`).
+`devices.update`, `devices.cameras.view`, `devices.cameras.recordings.view`.
 The cached context therefore holds `%{key => [device_group_id]}` rather than one list,
 so a grant of camera viewing never authorizes a device update.
 

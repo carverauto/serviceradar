@@ -3,7 +3,7 @@
 - [x] 1.2 Validate grant permission keys against the RBAC catalog, reusing `Identity.Validations.PermissionKeys`.
 - [x] 1.3 Add the migration for the grants table with FKs to user groups and device groups, both `on_delete: :delete`.
 - [x] 1.4 Register the resource on the `Identity` domain; policies restrict management to `settings.rbac.manage`.
-- [x] 1.5 Restrict grant keys to the scopable set (`devices.update`, `devices.cameras.view`, `devices.cameras.recordings.view`, `devices.cameras.ptz.control`).
+- [x] 1.5 Restrict grant keys to the scopable set (`devices.update`, `devices.cameras.view`, `devices.cameras.recordings.view`).
 - [x] 1.6 Add `devices.groups.assign` to the RBAC catalog; evolve the existing `Device :assign_to_group` into membership add/remove (bulk-capable) with its own policy on `devices.groups.assign`, separate from the general `:update` policy; migration grants `devices.groups.assign` to every built-in role and role profile holding `devices.update`.
 - [x] 1.7 Add `platform.device_group_memberships` (device_uid, device_group_id, unique pair, cascading FKs) and its Ash resource; `Device` and `DeviceGroup` relate through it; migrate every non-null `Device.group_id` into a membership and drop the column; update readers of `group_id`.
 

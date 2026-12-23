@@ -22,13 +22,13 @@ struct CatalogList<Page: ResultPage, Header: View>: View {
         List {
             header()
             if let message = view.message {
-                Section { Problem(text: message, retry: retry) }.listRowBackground(Palette.surface)
+                Section { Problem(text: message, retry: retry) }.pageRows()
             }
             ForEach(view.sections) { section in
-                Section(section.title) {
+                PageSection(section.title) {
                     ForEach(section.rows) { row in CatalogRow(row: row, actions: actions) }
                 }
-                .listRowBackground(Palette.surface)
+                .pageRows()
             }
             if view.hasMore { NextPage(list: list) }
         }
@@ -43,7 +43,7 @@ struct CatalogList<Page: ResultPage, Header: View>: View {
     private var retry: (() -> Void)? { view.canRetry ? { Task { await list.retry() } } : nil }
 }
 
-private struct CatalogRow: View {
+struct CatalogRow: View {
     let row: CatalogView.Row
     let actions: CatalogActions
 
@@ -82,20 +82,22 @@ struct RowLabel: View {
     @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
-        HStack(spacing: Spacing.medium) {
+        HStack(spacing: 14) {
             // The largest text needs the room.
             if !textSize.isAccessibilitySize {
-                Image(systemName: symbol).foregroundStyle(Palette.brand).accessibilityHidden(true)
+                Image(systemName: symbol).font(.system(size: 19)).foregroundStyle(Palette.ink).frame(width: 26)
+                    .accessibilityHidden(true)
             }
-            VStack(alignment: .leading, spacing: Spacing.xsmall) {
-                Text(title).font(TypeScale.body).foregroundStyle(Palette.ink)
-                if let detail { Text(detail).font(TypeScale.caption).foregroundStyle(Palette.muted) }
-                if let note { Text(note).font(TypeScale.caption).foregroundStyle(Palette.muted) }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(TypeScale.heading).foregroundStyle(Palette.ink)
+                if let detail { Text(detail).font(TypeScale.detail).foregroundStyle(Palette.muted) }
+                if let note { Text(note).font(TypeScale.detail).foregroundStyle(Palette.muted) }
             }
             .multilineTextAlignment(.leading)
             Spacer(minLength: 0)
             if let ending { Image(systemName: ending).foregroundStyle(Palette.muted).accessibilityHidden(true) }
         }
+        .frame(minHeight: 40)
         .contentShape(Rectangle())
     }
 }
@@ -112,7 +114,7 @@ struct FavoriteButton: View {
         } label: {
             Image(systemName: isFavorite ? "star.fill" : "star")
         }
-        .foregroundStyle(Palette.brand)
+        .foregroundStyle(isFavorite ? Palette.brand : Palette.ink)
         .accessibilityLabel(Text(verbatim: isFavorite ? "Remove favorite \(title)" : "Favorite \(title)"))
     }
 }

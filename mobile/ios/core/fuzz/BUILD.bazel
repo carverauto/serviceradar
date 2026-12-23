@@ -12,7 +12,10 @@ swift_library(
         "6",
     ],
     module_name = "ServiceRadarCore",
-    visibility = ["//ios/dashboards/fuzz:__pkg__"],
+    visibility = [
+        "//ios/cameras/fuzz:__pkg__",
+        "//ios/dashboards/fuzz:__pkg__",
+    ],
 )
 
 FUZZ_COPTS = [

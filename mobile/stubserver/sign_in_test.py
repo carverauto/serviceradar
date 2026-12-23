@@ -59,16 +59,16 @@ class SignInTest(unittest.TestCase):
         tokens = self.exchange(self.code())
         self.now += CODE_SECONDS
         self.assert_ended(self.exchange, code)
-        self.assertTrue(self.server.accepts(tokens["access_token"]))
+        self.assertTrue(self.server.grant(tokens["access_token"]))
         self.now += ACCESS_SECONDS
-        self.assertFalse(self.server.accepts(tokens["access_token"]))
+        self.assertFalse(self.server.grant(tokens["access_token"]))
 
     def test_a_lost_answer_can_be_asked_for_again_for_a_minute(self):
         first = self.exchange(self.code())
         lost = self.refresh(first)
         self.now += RETRY_SECONDS
         current = self.refresh(first)
-        self.assertTrue(self.server.accepts(current["access_token"]))
+        self.assertTrue(self.server.grant(current["access_token"]))
         self.assert_ended(self.refresh, lost)
 
     def test_a_late_retry_ends_the_sign_in(self):
@@ -76,21 +76,21 @@ class SignInTest(unittest.TestCase):
         current = self.refresh(first)
         self.now += RETRY_SECONDS + 1
         self.assert_ended(self.refresh, first)
-        self.assertFalse(self.server.accepts(current["access_token"]))
+        self.assertFalse(self.server.grant(current["access_token"]))
         self.assert_ended(self.refresh, current)
 
     def test_a_spent_token_after_its_successor_was_used_ends_the_sign_in(self):
         first = self.exchange(self.code())
         current = self.refresh(self.refresh(first))
         self.assert_ended(self.refresh, first)
-        self.assertFalse(self.server.accepts(current["access_token"]))
+        self.assertFalse(self.server.grant(current["access_token"]))
 
     def test_a_new_sign_in_replaces_the_one_on_the_same_phone_only(self):
         phone = self.exchange(self.code())
         tablet = self.exchange(self.code(installation="00000000-0000-4000-8000-0000000000bb"))
         self.code()
-        self.assertFalse(self.server.accepts(phone["access_token"]))
-        self.assertTrue(self.server.accepts(tablet["access_token"]))
+        self.assertFalse(self.server.grant(phone["access_token"]))
+        self.assertTrue(self.server.grant(tablet["access_token"]))
 
 
 if __name__ == "__main__":

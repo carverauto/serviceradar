@@ -15,8 +15,11 @@ swift_library(
     module_name = "ServiceRadarAppModel",
     visibility = ["//ios:__subpackages__"],
     deps = [
+        "//ios/cameras:ServiceRadarCameras",
         "//ios/core:ServiceRadarCore",
         "//ios/dashboards:ServiceRadarDashboards",
+        "//ios/explore:ServiceRadarExplore",
+        "//ios/ui:ServiceRadarDrawing",
     ],
 )
 
@@ -28,8 +31,11 @@ swift_test(
     discover_tests = False,
     deps = [
         ":ServiceRadarAppModel",
+        "//ios/cameras:ServiceRadarCameras",
         "//ios/core:ServiceRadarCore",
         "//ios/dashboards:ServiceRadarDashboards",
+        "//ios/explore:ServiceRadarExplore",
+        "//ios/ui:ServiceRadarDrawing",
         "@swift_property_based//:PropertyBased",
     ],
 )

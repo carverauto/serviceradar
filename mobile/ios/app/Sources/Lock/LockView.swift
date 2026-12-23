@@ -1,6 +1,7 @@
 import Accessibility
 import ServiceRadarAppModel
 import ServiceRadarDesign
+import ServiceRadarUI
 import SwiftUI
 
 /// What is in front of the app instead of its content.
@@ -12,12 +13,11 @@ struct LockView: View {
             Palette.canvas.ignoresSafeArea()
             if lock.isLocked {
                 MessageView(
-                    symbol: "lock", title: "ServiceRadar is locked",
+                    title: "ServiceRadar is locked",
                     message: lock.problem?.message ?? "Use your face, fingerprint or device passcode to go on."
                 ) {
                     Button("Unlock") { lock.unlock() }
-                        .buttonStyle(.borderedProminent)
-                        .foregroundStyle(Palette.onBrand)
+                        .buttonStyle(PillStyle(.main, fills: true))
                 }
             }
         }
@@ -56,16 +56,22 @@ struct LockSetting: View {
             Picker("App lock", selection: Binding(get: { lock.delay }, set: { lock.change(to: $0) })) {
                 ForEach(AppLock.choices, id: \.self) { Text($0.title).tag($0) }
             }
-            .listRowBackground(Palette.surface)
+            .font(TypeScale.heading)
+            .pageRows()
+            .listRowSeparator(.hidden, edges: .bottom)
             .alert(problem?.title ?? "", isPresented: .constant(problem != nil), presenting: problem) { _ in
                 Button("OK") { lock.dismissProblem() }
             } message: { problem in
                 Text(problem.message)
             }
-        } footer: {
             Text(
                 "Asks for your face, fingerprint or device passcode when you come back. "
-                    + "The app switcher does not show what is in the app.")
+                    + "The app switcher does not show what is in the app."
+            )
+            .font(TypeScale.detail)
+            .foregroundStyle(Palette.muted)
+            .pageRows()
+            .listRowSeparator(.hidden)
         }
     }
 }

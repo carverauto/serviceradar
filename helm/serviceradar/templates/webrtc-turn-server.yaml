@@ -16,13 +16,6 @@ the working pair is always relay-to-relay. That is also why the Deployment
 runs one replica: two allocations on different replicas would need each
 other's pod address allowed.
 
-With webrtc.turnServer.singleHop the core-elx side changes: core-elx allocates
-nothing and sends from its host socket to the browser's relay address. eturnal
-then refuses every peer except webrtc.turnServer.mediaPeerCIDRs, and
-webrtc-turn-single-hop-policies.yaml limits this pod's egress to the media ports
-of the media-serving pods. The egress check below holds the pod back on a
-cluster whose network plugin does not enforce that.
-
 The shared secret and the pod address are known only at runtime, so an init
 container renders the final eturnal.yml into a memory-backed emptyDir.
 */ -}}
@@ -105,24 +98,12 @@ data:
       relay_min_port: {{ $relayMin }}
       relay_max_port: {{ $relayMax }}
       blacklist_peers:
-        {{- if $ice.singleHop }}
-        - "0.0.0.0/0"
-        - "::/0"
-        {{- else }}
         - recommended
         {{- range $cidr := $deniedPeerCIDRs }}
         - {{ $cidr | quote }}
         {{- end }}
-        {{- end }}
       whitelist_peers:
-        {{- /* eturnal lets the whitelist win over the blacklist. */}}
-        {{- if $ice.singleHop }}
-        {{- range $cidr := $ice.mediaCIDRs }}
-        - {{ $cidr | quote }}
-        {{- end }}
-        {{- else }}
         - "__POD_IP__"
-        {{- end }}
       max_permissions: {{ int (default 10 $turn.maxPermissions) }}
       realm: {{ $turn.externalHostname | quote }}
       software_name: none
@@ -152,10 +133,6 @@ spec:
         app: {{ $name }}
         app.kubernetes.io/part-of: serviceradar
         app.kubernetes.io/component: turn-server
-        {{- if $ice.singleHop }}
-        # Keeps the chart-wide egress allows off this pod.
-        serviceradar.io/dedicated-network-policy: "true"
-        {{- end }}
       annotations:
         checksum/config: {{ printf "%s%s" (toJson $turn) (toJson $ice) | sha256sum }}
     spec:
@@ -170,61 +147,6 @@ spec:
           type: RuntimeDefault
       {{- include "serviceradar.imagePullSecrets" . | nindent 6 }}
       initContainers:
-      {{- if $ice.singleHop }}
-      # A plugin that ignores NetworkPolicy would let a viewer's TURN credential
-      # reach any port inside mediaPeerCIDRs. The Kubernetes API stands for every
-      # forbidden destination: while this pod can reach it, the pod stays not
-      # ready. Three refusals in a row, since a policy can take effect a moment
-      # after the pod starts and one failed connection proves little.
-      - name: check-egress
-        image: {{ $imageRef }}
-        imagePullPolicy: {{ default "IfNotPresent" $image.pullPolicy }}
-        command:
-          - /bin/sh
-          - -c
-          - |
-            set -eu
-            : "${KUBERNETES_SERVICE_HOST:?}" "${KUBERNETES_SERVICE_PORT:?}"
-            # The image has no TCP client besides the Erlang runtime of eturnal.
-            for dir in /opt/eturnal/erts-*/bin; do PATH="$PATH:$dir"; done
-            probe='{ok, Host} = inet:parse_address(os:getenv("KUBERNETES_SERVICE_HOST")),
-              Port = list_to_integer(os:getenv("KUBERNETES_SERVICE_PORT")),
-              case gen_tcp:connect(Host, Port, [], 2000) of {ok, _} -> halt(10); {error, _} -> halt(11) end.'
-            blocked=0
-            while [ "$blocked" -lt 3 ]; do
-              status=0
-              erl -boot /opt/eturnal/bin/no_dot_erlang -noinput -eval "$probe" || status=$?
-              case "$status" in
-                10)
-                  blocked=0
-                  echo "check-egress: this pod can reach the Kubernetes API, so the NetworkPolicy for the TURN server is not enforced; not starting the relay" >&2
-                  sleep 10
-                  ;;
-                11)
-                  blocked=$((blocked + 1))
-                  sleep 1
-                  ;;
-                *)
-                  echo "check-egress: the probe failed with status $status" >&2
-                  exit 1
-                  ;;
-              esac
-            done
-            echo "check-egress: egress is restricted"
-        env:
-        - name: HOME
-          value: /tmp
-        - name: ERL_CRASH_DUMP
-          value: /dev/null
-        securityContext:
-          allowPrivilegeEscalation: false
-          readOnlyRootFilesystem: true
-          capabilities:
-            drop: [ALL]
-        volumeMounts:
-        - name: tmp
-          mountPath: /tmp
-      {{- end }}
       - name: render-config
         image: {{ $imageRef }}
         imagePullPolicy: {{ default "IfNotPresent" $image.pullPolicy }}
@@ -481,14 +403,11 @@ spec:
             matchLabels:
               app: serviceradar-core
       ports:
-        {{- if not $ice.singleHop }}
         - protocol: UDP
           port: 3478
-        {{- end }}
         - protocol: UDP
           port: {{ $relayMin }}
           endPort: {{ $relayMax }}
-    {{- if not $ice.singleHop }}
     - from:
         - podSelector:
             matchLabels:
@@ -497,11 +416,10 @@ spec:
         - protocol: UDP
           port: {{ $relayMin }}
           endPort: {{ $relayMax }}
-    {{- end }}
 ---
-# core-elx sends to relay addresses on the TURN pod and, unless it runs single
-# hop, allocates its own relay on the TURN Service. Explicit, so it holds when
-# same-namespace egress is not allowed chart-wide.
+# core-elx allocates its relay on the TURN Service and sends to relay
+# addresses on the TURN pod. Explicit, so it holds when same-namespace egress
+# is not allowed chart-wide.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -521,14 +439,11 @@ spec:
             matchLabels:
               app: {{ $name }}
       ports:
-        {{- if not $ice.singleHop }}
         - protocol: UDP
           port: 3478
-        {{- end }}
         - protocol: UDP
           port: {{ $relayMin }}
           endPort: {{ $relayMax }}
-{{- if not $ice.singleHop }}
 ---
 # Relay-to-relay is a UDP send from this pod to its own relay address.
 # Explicit, so it holds when same-namespace egress is not allowed chart-wide.
@@ -554,7 +469,6 @@ spec:
         - protocol: UDP
           port: {{ $relayMin }}
           endPort: {{ $relayMax }}
-{{- end }}
 {{- if default false $calico.enabled }}
 ---
 # Calico's ordered final Deny outranks additive Kubernetes allows; insert the
@@ -577,11 +491,8 @@ spec:
       destination:
         selector: {{ printf "app == '%s'" $name | quote }}
         ports:
-          {{- if not $ice.singleHop }}
           - 3478
-          {{- end }}
           - {{ printf "%d:%d" $relayMin $relayMax | quote }}
-{{- if not $ice.singleHop }}
 ---
 # Same relay-to-relay exception, ordered just before Calico's final Deny.
 apiVersion: projectcalico.org/v3
@@ -603,7 +514,6 @@ spec:
         selector: {{ printf "app == '%s'" $name | quote }}
         ports:
           - {{ printf "%d:%d" $relayMin $relayMax | quote }}
-{{- end }}
 {{- end }}
 {{- end }}
 {{- end }}

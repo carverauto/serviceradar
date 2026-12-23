@@ -103,7 +103,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeCacheTeeTest do
           child(base_chain, :tee, struct(KeyframeCacheTee, tee_opts))
         end
 
-      {[spec: [chain]], %{pending_attaches: %{}}}
+      {[spec: [chain]], %{}}
     end
 
     @impl true
@@ -124,17 +124,17 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeCacheTeeTest do
     end
 
     @impl true
-    def handle_call({:attach_sink, sink_name, pad_id}, ctx, state) do
+    def handle_call({:attach_sink, sink_name, pad_id}, _ctx, state) do
       spec =
         :tee
         |> get_child()
         |> via_out(Pad.ref(:push_output, pad_id))
         |> child(sink_name, Testing.Sink)
 
-      attach_child(spec, sink_name, ctx, state)
+      {[spec: spec, reply: :ok], state}
     end
 
-    def handle_call({:attach_pli_sink, sink_name, pad_id}, ctx, state) do
+    def handle_call({:attach_pli_sink, sink_name, pad_id}, _ctx, state) do
       spec =
         :tee
         |> get_child()
@@ -142,14 +142,14 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeCacheTeeTest do
         |> child({:pli, pad_id}, PliPassthrough)
         |> child(sink_name, Testing.Sink)
 
-      attach_child(spec, sink_name, ctx, state)
+      {[spec: spec, reply: :ok], state}
     end
 
     def handle_call({:detach_pli_sink, sink_name, pad_id}, _ctx, state) do
       {[remove_children: [{:pli, pad_id}, sink_name], reply: :ok], state}
     end
 
-    def handle_call({:attach_rtp_sink, sink_name, pad_id}, ctx, state) do
+    def handle_call({:attach_rtp_sink, sink_name, pad_id}, _ctx, state) do
       spec =
         :tee
         |> get_child()
@@ -157,19 +157,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeCacheTeeTest do
         |> child({:payloader, pad_id}, Membrane.RTP.H264.Payloader)
         |> child(sink_name, Testing.Sink)
 
-      attach_child(spec, sink_name, ctx, state)
-    end
-
-    @impl true
-    def handle_child_playing(child, _ctx, state) do
-      case Map.pop(state.pending_attaches, child) do
-        {nil, _pending} -> {[], state}
-        {from, pending} -> {[reply_to: {from, :ok}], %{state | pending_attaches: pending}}
-      end
-    end
-
-    defp attach_child(spec, sink_name, ctx, state) do
-      {[spec: spec], %{state | pending_attaches: Map.put(state.pending_attaches, sink_name, ctx.from)}}
+      {[spec: spec, reply: :ok], state}
     end
   end
 
@@ -327,22 +315,18 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeCacheTeeTest do
     send(pipeline, {:send_chunk, chunk(@p_frame_3, 99_000, keyframe: false)})
     assert_sink_buffer(pipeline, :early_sink, %Buffer{payload: @p_frame_3})
 
-    # Truncated GOP (exceeded max_gop_buffers: 2): connecting viewer gets only SPS + PPS + IDR_1 and waits
+    # Only SPS + PPS + IDR_1 + P1 fit within max_gop_buffers: 2
     assert :ok = Membrane.Pipeline.call(pipeline, {:attach_sink, :late_sink_1, :late_1})
     assert_sink_buffer(pipeline, :late_sink_1, %Buffer{payload: @sps})
     assert_sink_buffer(pipeline, :late_sink_1, %Buffer{payload: @pps})
     assert_sink_buffer(pipeline, :late_sink_1, %Buffer{payload: @idr_1})
+    assert_sink_buffer(pipeline, :late_sink_1, %Buffer{payload: @p_frame_1})
     refute_sink_buffer(pipeline, :late_sink_1, _, 100)
 
-    # Next IDR resets the truncated GOP cleanly and resumes the held viewer
+    # Next IDR resets the truncated GOP cleanly
     send(pipeline, {:send_chunk, chunk(@idr_2, 180_000, keyframe: true)})
     send(pipeline, {:send_chunk, chunk(@p_frame_2, 183_000, keyframe: false)})
     assert_sink_buffer(pipeline, :early_sink, %Buffer{payload: @p_frame_2})
-
-    assert_sink_buffer(pipeline, :late_sink_1, %Buffer{payload: @sps})
-    assert_sink_buffer(pipeline, :late_sink_1, %Buffer{payload: @pps})
-    assert_sink_buffer(pipeline, :late_sink_1, %Buffer{payload: @idr_2})
-    assert_sink_buffer(pipeline, :late_sink_1, %Buffer{payload: @p_frame_2})
 
     assert :ok = Membrane.Pipeline.call(pipeline, {:attach_sink, :late_sink_2, :late_2})
     assert_sink_buffer(pipeline, :late_sink_2, %Buffer{payload: @sps})
@@ -376,6 +360,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeCacheTeeTest do
     assert_sink_buffer(pipeline, :late_sink, %Buffer{payload: @sps})
     assert_sink_buffer(pipeline, :late_sink, %Buffer{payload: @pps})
     assert_sink_buffer(pipeline, :late_sink, %Buffer{payload: @idr_1})
+    assert_sink_buffer(pipeline, :late_sink, %Buffer{payload: @p_frame_1})
     refute_sink_buffer(pipeline, :late_sink, _, 100)
   end
 
@@ -425,6 +410,42 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeCacheTeeTest do
     # viewer_b must not receive the replay and upstream must not be spammed
     refute_sink_buffer(pipeline, :viewer_b, _, 100)
     refute_receive {:upstream_event, %KeyframeRequestEvent{}}, 50
+  end
+
+  test "repeated KeyframeRequestEvents within pli_cooldown_ms are throttled and resume after cooldown" do
+    pipeline =
+      Testing.Pipeline.start_link_supervised!(
+        module: TestPipeline,
+        custom_args: [tee_opts: [pli_cooldown_ms: 80], upstream_probe_pid: self()]
+      )
+
+    assert :ok = Membrane.Pipeline.call(pipeline, {:attach_pli_sink, :viewer_a, :viewer_a})
+
+    send(pipeline, {:send_chunk, chunk(@sps <> @pps <> @idr_1, 90_000, keyframe: true)})
+    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @sps})
+    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @pps})
+    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @idr_1})
+
+    # First PLI replays immediately
+    send(pipeline, {:send_pli, :viewer_a})
+    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @sps})
+    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @pps})
+    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @idr_1})
+
+    # Immediate second PLI within cooldown is throttled (no replay, no upstream spam)
+    send(pipeline, {:send_pli, :viewer_a})
+    refute_sink_buffer(pipeline, :viewer_a, _, 40)
+    refute_receive {:upstream_event, %KeyframeRequestEvent{}}, 20
+
+    # After cooldown elapses, another PLI replays cleanly
+    Process.sleep(60)
+    send(pipeline, {:send_pli, :viewer_a})
+    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @sps})
+    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @pps})
+    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @idr_1})
+
+    # Detaching the pad cleans up per-pad cooldown tracking cleanly
+    assert :ok = Membrane.Pipeline.call(pipeline, {:detach_pli_sink, :viewer_a, :viewer_a})
   end
 
   test "KeyframeRequestEvent before any IDR is cached does not crash and forwards upstream safely" do
@@ -477,6 +498,38 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeCacheTeeTest do
 
     # viewer_b must not receive the replay
     refute_sink_buffer(pipeline, :viewer_b, _, 100)
+  end
+
+  test "replay_keyframe parent notification respects pli_cooldown_ms and resumes after cooldown" do
+    pipeline =
+      Testing.Pipeline.start_link_supervised!(
+        module: TestPipeline,
+        custom_args: [tee_opts: [pli_cooldown_ms: 80]]
+      )
+
+    assert :ok = Membrane.Pipeline.call(pipeline, {:attach_sink, :viewer_a, :viewer_a})
+
+    send(pipeline, {:send_chunk, chunk(@sps <> @pps <> @idr_1, 90_000, keyframe: true)})
+    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @sps})
+    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @pps})
+    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @idr_1})
+
+    # First replay fires immediately
+    send(pipeline, {:replay_keyframe, :viewer_a})
+    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @sps})
+    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @pps})
+    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @idr_1})
+
+    # Immediate second replay within cooldown is throttled
+    send(pipeline, {:replay_keyframe, :viewer_a})
+    refute_sink_buffer(pipeline, :viewer_a, _, 40)
+
+    # After cooldown elapses, replay fires again
+    Process.sleep(60)
+    send(pipeline, {:replay_keyframe, :viewer_a})
+    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @sps})
+    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @pps})
+    assert_sink_buffer(pipeline, :viewer_a, %Buffer{payload: @idr_1})
   end
 
   test "replay_keyframe parent notification safely no-ops for unknown pads and empty cache" do

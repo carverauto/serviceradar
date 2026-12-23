@@ -242,20 +242,6 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayWebRTCControllerTest do
     assert body["error"] == "webrtc_unavailable"
   end
 
-  # The player falls back to websocket playback with this message.
-  test "returns a capacity error when core-elx has no media port left", %{
-    conn: conn,
-    relay_session_id: relay_session_id
-  } do
-    Application.put_env(:serviceradar_web_ng, :camera_relay_webrtc_create_result, {:error, :webrtc_capacity})
-
-    conn = post(conn, ~p"/api/camera-relay-sessions/#{relay_session_id}/webrtc/session", %{})
-    body = json_response(conn, 503)
-
-    assert body["error"] == "webrtc_capacity"
-    assert body["message"] =~ "no free WebRTC port"
-  end
-
   test "returns 409 while the relay session is still activating", %{
     conn: conn,
     relay_session_id: relay_session_id

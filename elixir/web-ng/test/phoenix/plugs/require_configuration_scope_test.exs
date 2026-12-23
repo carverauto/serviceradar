@@ -53,21 +53,6 @@ defmodule ServiceRadarWebNGWeb.Plugs.RequireConfigurationScopeTest do
     end
   end
 
-  test "an open segment of a read-only POST stands for exactly one segment" do
-    opts = [read_only_post_paths: [["api", "dashboards", :any, "panels", :any, "data"]]]
-
-    refute run("POST", %{oauth_token_scope: "read"}, "/api/dashboards/site01/panels/1/data", opts).halted
-
-    for path <- [
-          "/api/dashboards/site01/panels/data",
-          "/api/dashboards/site01/panels/1/data/extra",
-          "/api/dashboards/site01/panels/1/2/data",
-          "/api/dashboards/site01/panels/1"
-        ] do
-      assert run("POST", %{oauth_token_scope: "read"}, path, opts).status == 403
-    end
-  end
-
   test "write and admin capabilities pass to operation-specific RBAC" do
     for scope <- [:write, :admin, "write", "admin"] do
       refute run("POST", %{api_token_scope: scope}).halted

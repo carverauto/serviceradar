@@ -139,10 +139,8 @@ groups:
     (`/settings/notifications`; start with the
     [Notifications Quickstart](./notification-quickstart.md)).
   - **Dashboards**: Dashboard Packages and the FieldSurvey dashboard playlist.
-  - **Personal**: Mobile Devices (`/settings/mobile-devices`; see
-    [Mobile Sign-In](./auth-configuration.md#lost-or-replaced-devices)) and
-    your Profile (`/settings/profile`, which opens from the account menu
-    rather than the tree).
+  - **Personal**: your Profile (`/settings/profile`). It opens from the
+    account menu rather than the tree.
 - **Network Services**
   - **Discovery**: sweep, visibility and SNMP profiles (`/settings/networks`,
     `/settings/networks/visibility-profiles`, `/settings/snmp`), Discovery

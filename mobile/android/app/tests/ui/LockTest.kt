@@ -26,23 +26,30 @@ class LockTest {
         phone.screenshot("lock-setting")
         phone.tap("Back")
 
-        phone.see("SITE01 overview")
+        phone.openTab("Devices")
+        phone.write("host4")
+        phone.tap("host42.example.com")
+        phone.see("Access point")
         leaveAndFindItLocked()
         unlock()
-        phone.see("SITE01 overview")
+        phone.see("Access point")
+        phone.goBack()
+        phone.see("host4")
+        phone.see("host43.example.com")
 
         // A dialog and a sheet are windows of their own.
-        phone.openAccountMenu("Switch installation")
-        phone.tap("Remove ${StubServer.ADDRESS}")
-        phone.see(QUESTION)
+        phone.openTab("Alerts")
+        phone.scrollAndTap("CPU usage is high on host01.example.com")
+        phone.tap("Snooze")
+        phone.see("15 minutes")
         leaveAndFindItLocked()
         unlock()
-        phone.see(QUESTION)
+        phone.see("15 minutes")
         phone.tap("Cancel")
-        phone.seeNoLonger(QUESTION)
-        phone.tap("Back")
+        phone.seeNoLonger("15 minutes")
+        phone.goBack()
 
-        phone.openTab("Dashboards")
+        phone.openDashboards()
         phone.scrollAndTap("Site map")
         phone.scrollAndTap("Show as list")
         phone.see("Sites (8)")
@@ -62,7 +69,7 @@ class LockTest {
         }
         unlock()
 
-        phone.openTab("Home")
+        phone.openTab("Devices")
         phone.openAccountMenu("Switch installation")
         phone.choose("App lock", "Off", first = "After 1 minute")
         phone.typePin()
@@ -90,7 +97,7 @@ class LockTest {
             setOf(TITLE, "Use your face, fingerprint or device passcode to go on.", "Unlock"),
             phone.screen.textsOfTheApp(),
         )
-        assertEquals(emptyList<String>(), StubServer.requests().drop(before))
+        assertEquals(emptyList<String>(), StubServer.requests().drop(before).map { it.path })
         assertEquals("the app has not waited for the PIN", asked, bootstraps())
     }
 
@@ -101,10 +108,9 @@ class LockTest {
         phone.waitUntil("the app asks the server again") { bootstraps() > asked }
     }
 
-    private fun bootstraps(): Int = StubServer.requests().count { it == StubServer.BOOTSTRAP }
+    private fun bootstraps(): Int = StubServer.requests().count { it.path == StubServer.BOOTSTRAP }
 
     private companion object {
         const val TITLE = "ServiceRadar is locked"
-        const val QUESTION = "Remove this installation?"
     }
 }

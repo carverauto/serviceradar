@@ -1,0 +1,81 @@
+{
+  "about": "The ticket expires during playback. The app gets a new one for the same position and says nothing.",
+  "after": "camera_recordings.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/mobile/v1/cameras/00000000-0000-4000-8000-0000000000c1/playback": {
+          "status": 201,
+          "json": {
+            "data": {
+              "expires_at": "2026-06-12T15:15:00Z",
+              "from_us": 1781273160000000,
+              "to_us": 1781273520000000,
+              "playlist_path": "/api/mobile/v1/media/cameras/00000000-0000-4000-8000-0000000000c1/playlist.m3u8?media_token=media-ticket-2"
+            }
+          }
+        }
+      }
+    },
+    {
+      "do": "player_fails",
+      "status": 403
+    },
+    {
+      "expect": {
+        "player": {
+          "state": "playing",
+          "at": "09:06:00",
+          "next": null
+        },
+        "message": "Live view is turned off on this installation.",
+        "sent": [
+          {
+            "request": "POST /api/mobile/v1/cameras/00000000-0000-4000-8000-0000000000c1/playback",
+            "json": {
+              "from_us": 1781273160000000,
+              "to_us": 1781273520000000,
+              "stream_profile_id": "00000000-0000-4000-8000-0000000000c9"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "POST /api/mobile/v1/cameras/00000000-0000-4000-8000-0000000000c1/playback": {
+          "status": 403,
+          "json": {
+            "error": "forbidden"
+          }
+        }
+      }
+    },
+    {
+      "do": "player_fails",
+      "status": 403
+    },
+    {
+      "expect": {
+        "player": {
+          "state": "failed",
+          "at": "09:06:00",
+          "next": null
+        },
+        "actions": [
+          "Try again"
+        ],
+        "sent": [
+          {
+            "request": "POST /api/mobile/v1/cameras/00000000-0000-4000-8000-0000000000c1/playback",
+            "json": {
+              "from_us": 1781273160000000,
+              "to_us": 1781273520000000,
+              "stream_profile_id": "00000000-0000-4000-8000-0000000000c9"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

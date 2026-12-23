@@ -9,6 +9,15 @@ exports_files(
     visibility = ["//ios/core:__pkg__"],
 )
 
+# What both apps have to draw from the same values.
+exports_files(
+    ["drawings.json"],
+    visibility = [
+        "//android/ui:__pkg__",
+        "//ios/ui:__pkg__",
+    ],
+)
+
 py_library(
     name = "generator",
     srcs = [
@@ -43,7 +52,7 @@ py_binary(
 # Needs Xcode, so it is manual and built by the macOS workflow.
 swift_library(
     name = "tokens_swift",
-    srcs = ["DesignTokens.swift"],
+    srcs = glob(["ios/*.swift"]) + ["DesignTokens.swift"],
     copts = [
         "-swift-version",
         "6",
@@ -55,12 +64,29 @@ swift_library(
     visibility = ["//visibility:public"],
 )
 
+# Roboto with its width axis, from Google Fonts. Android 12 is the first version that has the axis itself.
+genrule(
+    name = "roboto",
+    srcs = ["@roboto//file"],
+    outs = ["android/res/font/roboto.ttf"],
+    cmd = "cp $< $@",
+)
+
+genrule(
+    name = "roboto_license",
+    srcs = ["@roboto_license//file"],
+    outs = ["android/assets/design/licenses/roboto.txt"],
+    cmd = "cp $< $@",
+)
+
 kt_android_library(
     name = "tokens_kotlin",
-    srcs = ["DesignTokens.kt"],
+    srcs = glob(["android/src/*.kt"]) + ["DesignTokens.kt"],
+    assets = ["android/assets/design/licenses/roboto.txt"],
+    assets_dir = "android/assets",
     custom_package = "com.serviceradar.mobile.design",
     manifest = "android/AndroidManifest.xml",
-    resource_files = glob(["android/res/**"]),
+    resource_files = glob(["android/res/**"]) + ["android/res/font/roboto.ttf"],
     visibility = ["//visibility:public"],
     deps = [
         "@mobile_maven//:androidx_compose_material3_material3",

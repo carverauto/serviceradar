@@ -1,32 +1,42 @@
 package com.serviceradar.mobile.appmodel
 
-import com.serviceradar.mobile.appmodel.screens.Home
+import com.serviceradar.mobile.appmodel.screens.Cameras
+import com.serviceradar.mobile.appmodel.screens.HomeDashboard
 import com.serviceradar.mobile.appmodel.screens.Screens
 import com.serviceradar.mobile.appmodel.screens.Services
 import com.serviceradar.mobile.appmodel.screens.child
+import com.serviceradar.mobile.cameras.CameraMedia
+import com.serviceradar.mobile.cameras.CamerasApi
+import com.serviceradar.mobile.cameras.LiveRequest
+import com.serviceradar.mobile.cameras.NoCameraMedia
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.core.Bootstrap
 import com.serviceradar.mobile.core.HttpTransport
 import com.serviceradar.mobile.core.InstallationAddress
-import com.serviceradar.mobile.core.Session
 import com.serviceradar.mobile.core.SignInAttempt
 import com.serviceradar.mobile.core.SignInException
 import com.serviceradar.mobile.core.bootstrap
+import com.serviceradar.mobile.core.string
+import com.serviceradar.mobile.dashboards.Answers
 import java.time.Clock
 import java.util.UUID
+import kotlin.random.Random
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Decides what the app shows. Views read the flows and call the methods.
@@ -34,7 +44,8 @@ import kotlinx.coroutines.launch
  * All calls and [scope] use one thread. Only large answers are read on [decoding]. At most one
  * piece of [work] may change the screen, and the next one cancels it, so a late answer never
  * reaches the screen. No piece starts and no request is sent while the app is locked: they wait, also
- * with a browser answer.
+ * with a browser answer. Only what belongs to a live camera is sent all the same, so that it is
+ * closed when the user leaves the app.
  */
 class AppModel(
     transport: HttpTransport,
@@ -44,16 +55,19 @@ class AppModel(
     val lock: AppLock,
     private val clock: Clock = Clock.systemUTC(),
     private val decoding: CoroutineDispatcher = Dispatchers.Default,
+    private val media: CameraMedia = NoCameraMedia,
+    private val random: Random = Random.Default,
 ) {
     private val saved = SavedInstallations(storage.registry)
 
     /** An answer that is on its way still arrives while the app is locked, because it may hold new tokens. */
     private val lockedTransport =
         HttpTransport { request ->
-            lock.awaitOpen()
+            if (currentCoroutineContext()[LiveRequest] == null) lock.awaitOpen()
             transport.send(request)
         }
-    private val connections = Connections(lockedTransport, storage, scope, clock)
+    private val answers = Answers(decoding, ::refresh)
+    private val connections = Connections(lockedTransport, storage, scope, clock, answers, lock::awaitOpen)
     private val shown = MutableStateFlow<AppState>(AppState.Starting)
     private val beingRemoved = MutableStateFlow(emptySet<UUID>())
     private val stillSaved = MutableStateFlow<Installation?>(null)
@@ -80,6 +94,9 @@ class AppModel(
 
     /** Sign-ins whose code the server is checking. They go on when the user opens another installation. */
     private val exchanges = mutableMapOf<UUID, Deferred<Result<Unit>>>()
+
+    /** Changes of alerts that the server has not answered yet, of installations that the user has left. */
+    private val leftChanges = mutableMapOf<UUID, List<Job>>()
 
     /** A browser answer that arrived before the app had read what it belongs to. */
     private var earlyAnswer: String? = null
@@ -164,7 +181,7 @@ class AppModel(
         // Not part of the work: it goes on when the user opens another installation.
         scope.launch {
             try {
-                connections.signOut(installation)
+                leave(installation)
                 if (pending?.installationId == id) usePending()
                 val left = saved.update { it.remove(id) }
                 connections.forget(id)
@@ -213,22 +230,31 @@ class AppModel(
 
     private suspend fun load(installation: Installation) {
         replace(AppState.Loading(installation))
-        val session = connections.to(installation).session
+        val connection = connections.to(installation)
+        val session = connection.session
         exchanges[installation.id]?.let { exchange ->
             exchange.join()
             if (exchanges[installation.id] === exchange) exchanges.remove(installation.id)
         }
         if (!session.isSignedIn()) return showSignIn(installation, null)
         try {
-            replace(ready(installation, session.bootstrap(), session))
+            replace(ready(installation, session.bootstrap(), connection))
         } catch (_: ApiException.SessionEnded) {
             showSignIn(installation, SignInNotice.SESSION_ENDED)
         }
     }
 
-    private fun ready(installation: Installation, bootstrap: Bootstrap, session: Session): AppState.Ready {
-        val services = Services(session, decoding, clock, onSessionEnded = ::refresh)
-        return AppState.Ready(installation, bootstrap, session, Screens(services, Home.of(bootstrap), scope.child()))
+    private fun ready(installation: Installation, bootstrap: Bootstrap, connection: Connection): AppState.Ready {
+        val user = bootstrap.user.string("id") ?: bootstrap.user.string("email").orEmpty()
+        // Nothing is saved any more after the user has signed out.
+        val own = scope.child()
+        val queries = SavedQueryList(storage.savedQueries(installation.id), user, own, clock)
+        val session = connection.session
+        val api = CamerasApi(session, answers)
+        val cameras = Cameras(api, installation.address, media, connection.live, own, clock, random)
+        val services = Services(session, decoding, queries, clock, cameras, onSessionEnded = ::refresh)
+        val screens = Screens(services, HomeDashboard.of(bootstrap), Areas(bootstrap), own, sending = scope)
+        return AppState.Ready(installation, bootstrap, session, screens)
     }
 
     // Session
@@ -255,7 +281,11 @@ class AppModel(
     fun browserMissing() = leaveBrowser(SignInNotice.NO_BROWSER)
 
     /** The app is no longer on the screen, perhaps because the browser is. */
-    fun leftScreen() = lock.left(isSigningIn = isBrowserOpen)
+    fun leftScreen() {
+        // Before the lock closes, which holds every request back.
+        (shown.value as? AppState.Ready)?.screens?.alerts?.sendWaiting()
+        lock.left(isSigningIn = isBrowserOpen)
+    }
 
     /** The browser opened the app with [callback], which may come from anywhere. */
     fun browserAnswered(callback: String) {
@@ -267,12 +297,23 @@ class AppModel(
     }
 
     private fun signOut(installation: Installation) {
+        leaveScreens()
         // Not part of the work: it goes on when the user opens another installation.
-        val ending = scope.async { runCatching { connections.signOut(installation) } }
+        val ending = scope.async { runCatching { leave(installation) } }
         begin(AppState.SigningOut(installation)) {
             ending.await().getOrThrow()
             replace(AppState.SignIn(installation))
         }
+    }
+
+    /** The user is done with the installation. A session that ends by itself leaves the saved queries. */
+    private suspend fun leave(installation: Installation) {
+        // First, because the server may take long to answer, and the system can end the app before.
+        val queries = runCatching { stored { storage.savedQueries(installation.id).delete() } }
+        // They need the session.
+        leftChanges.remove(installation.id)?.let { withTimeoutOrNull(MOST_WAIT_MILLIS) { it.joinAll() } }
+        connections.signOut(installation)
+        queries.getOrThrow()
     }
 
     /**
@@ -284,7 +325,7 @@ class AppModel(
         begin(ready) {
             try {
                 val bootstrap = ready.session.bootstrap()
-                ready.screens.show(Home.of(bootstrap))
+                ready.screens.show(HomeDashboard.of(bootstrap), Areas(bootstrap))
                 replace(ready.copy(bootstrap = bootstrap))
             } catch (_: ApiException.SessionEnded) {
                 showSignIn(ready.installation, SignInNotice.SESSION_ENDED)
@@ -376,8 +417,18 @@ class AppModel(
         page.value = null
         isBrowserOpen = false
         val left = (shown.value as? AppState.Ready)?.screens
-        if (left != (next as? AppState.Ready)?.screens) left?.close()
+        if (left != (next as? AppState.Ready)?.screens) {
+            leaveScreens()
+            left?.close()
+        }
         shown.value = next
+    }
+
+    /** What the user has done goes to the server also when they do not wait for it. */
+    private fun leaveScreens() {
+        val ready = shown.value as? AppState.Ready ?: return
+        val changes = ready.screens.alerts.leave()
+        if (changes.isNotEmpty()) leftChanges[ready.installation.id] = changes
     }
 
     private fun fail(e: Exception) {
@@ -394,5 +445,10 @@ class AppModel(
                 else -> AppState.Step.Open(installation)
             }
         replace(AppState.Failed(failure, step))
+    }
+
+    private companion object {
+        /** A server that does not answer must not keep the user signed in. */
+        const val MOST_WAIT_MILLIS = 10_000L
     }
 }

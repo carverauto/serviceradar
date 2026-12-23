@@ -7,23 +7,19 @@ import (
 )
 
 // addAxisStreamSize adds the picture size (width, height) and the bitrate, in
-// bits per second as UniFi Protect reports it, that a stream's parameters set,
-// or the size the camera said it uses without one. Any other value the profile
-// leaves to the camera's own default stays unreported.
-func addAxisStreamSize(metadata map[string]interface{}, stream StreamInfo) {
-	parsed, err := url.Parse(stream.URL)
+// bits per second as UniFi Protect reports it, that a stream's parameters set. A
+// value the profile leaves to the camera's own default stays unreported.
+func addAxisStreamSize(metadata map[string]interface{}, streamURL string) {
+	parsed, err := url.Parse(streamURL)
 	if err != nil {
 		return
 	}
 	params := parsed.Query()
 
-	size := stream.size
-	if named, ok := parseAxisPictureSize(params.Get("resolution")); ok {
-		size = named
-	}
-	if size.width > 0 && size.height > 0 {
-		metadata["width"] = size.width
-		metadata["height"] = size.height
+	width, height, ok := strings.Cut(params.Get("resolution"), "x")
+	if w, h := positiveInt(width), positiveInt(height); ok && w > 0 && h > 0 {
+		metadata["width"] = w
+		metadata["height"] = h
 	}
 	if kbps := axisBitrateKbps(params); kbps > 0 {
 		metadata["bitrate"] = kbps * 1000

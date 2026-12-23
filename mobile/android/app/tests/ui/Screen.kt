@@ -58,6 +58,12 @@ class Screen(private val automation: UiAutomation) {
     fun hasSystemField(): Boolean =
         nodes { it.type == AccessibilityWindowInfo.TYPE_SYSTEM }.any { it.isEditable && it.isFocused }
 
+    /** Whether the keyboard is there and hides nothing of this. */
+    fun isAboveKeyboard(item: Item): Boolean {
+        val keyboard = automation.windows.find { it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD } ?: return false
+        return item.bounds.bottom <= Rect().also(keyboard::getBoundsInScreen).top
+    }
+
     private fun below(node: AccessibilityNodeInfo): List<AccessibilityNodeInfo> =
         listOf(node) + (0 until node.childCount).mapNotNull(node::getChild).flatMap(::below)
 
@@ -71,15 +77,18 @@ class Screen(private val automation: UiAutomation) {
     }
 
     /** Whether some pixel in the middle of [bounds] has the colour. */
-    fun shows(color: Int, bounds: Rect): Boolean {
+    fun shows(color: Int, bounds: Rect): Boolean = shows(bounds) { pixel ->
+        listOf(Color::red, Color::green, Color::blue).all { part ->
+            abs(part(pixel) - part(color)) < COLOR_TOLERANCE
+        }
+    }
+
+    fun shows(bounds: Rect, isIt: (Int) -> Boolean): Boolean {
         val picture = automation.takeScreenshot().copy(Bitmap.Config.ARGB_8888, false)
         val side = bounds.width() / 10
         val (left, top) = bounds.centerX() - side / 2 to bounds.centerY() - side / 2
         return (0 until side * side).any { place ->
-            val pixel = picture.getPixel(left + place % side, top + place / side)
-            listOf(Color::red, Color::green, Color::blue).all { part ->
-                abs(part(pixel) - part(color)) < COLOR_TOLERANCE
-            }
+            isIt(picture.getPixel(left + place % side, top + place / side))
         }
     }
 

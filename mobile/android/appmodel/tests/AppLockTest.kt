@@ -110,9 +110,11 @@ class AppLockTest {
         phone.signInTo(host)
         phone.app.lock.change(LockDelay.AT_ONCE)
         phone.settle()
+        val screens = (phone.state as AppState.Ready).screens
+        screens.openFolder(Tab.EXPLORE, null, "")
         phone.leaveFor(1)
         val sent = host.paths.size
-        val screen = (phone.state as AppState.Ready).screens.paths.value.getValue(Tab.DASHBOARDS).single()
+        val screen = screens.paths.value.getValue(Tab.EXPLORE).last()
         val shown = launch { screen.whileShown() }
         assertTrue(phone.isLocked)
         assertEquals(sent, host.paths.size)

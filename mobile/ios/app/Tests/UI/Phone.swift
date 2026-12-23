@@ -28,8 +28,10 @@ import XCTest
             MainActor.assumeIsolated {
                 // While the test runs, it has not succeeded either.
                 guard let run = test.testRun, run.totalFailureCount > 0 else { return }
-                screenshot("failed-\(name)")
-                save(Data(app.debugDescription.utf8), as: "failed-\(name).txt")
+                let failure = Self.failure(of: name)
+                screenshot(failure)
+                // With the time, to find the moment in the logs.
+                save(Data("\(Date.now.formatted(.iso8601))\n\(app.debugDescription)".utf8), as: failure + ".txt")
             }
         }
         app.launch()
@@ -55,8 +57,7 @@ import XCTest
         guard installations.exists else { return }
         installations.tap()
         if wasLocked { chooseLock("Off") }
-        // The name of a row, and what the app says about it.
-        let row = app.buttons.matching(NSPredicate(format: "label MATCHES %@", "[^ ,]+:8443(, .+)?")).firstMatch
+        let row = savedInstallation("[^ ,]+:8443")
         see(row)
         while row.exists { removeInstallation(String(row.label.prefix { $0 != "," })) }
         see(connect)
@@ -65,8 +66,10 @@ import XCTest
     // MARK: Steps that many tests share
 
     func connect(to address: String) {
-        write(address, in: app.textFields["Installation address"])
-        tap("Connect")
+        let field = app.textFields["Address of your installation"]
+        write(address, in: field)
+        // The largest text leaves no room for the button above the keyboard.
+        if look == .largestText { field.typeText("\n") } else { tap("Connect") }
     }
 
     /// Goes through the browser. `inBrowser` runs while its page is open.
@@ -86,7 +89,25 @@ import XCTest
     func signInFromStart() {
         connect(to: StubServer.address)
         signIn()
-        see(text: "SITE01 overview")
+        seeHome()
+    }
+
+    /// No other screen has the account.
+    func seeHome() { see(app.buttons["Account"]) }
+
+    /// The dashboard that the user chose on the server.
+    func openHomeDashboard() {
+        openTab("Explore")
+        scroll(to: element("SITE01 overview, Your home dashboard")).tap()
+        see(app.navigationBars["SITE01 overview"])
+    }
+
+    /// All folders and dashboards. Also right after a step back to them.
+    func openCatalog() {
+        guard !app.navigationBars["Dashboards"].exists else { return }
+        openTab("Explore")
+        scroll(to: app.buttons["All dashboards"]).tap()
+        see(app.navigationBars["Dashboards"])
     }
 
     func openTab(_ name: String) {
@@ -96,18 +117,49 @@ import XCTest
     }
 
     func openAccountMenu(_ item: String) {
+        openTab("Home")
         tap("Account")
         tap(item)
     }
 
+    /// From the page that the tab Explore starts with. Also right after a step back to it.
+    func openFromExplore(_ entry: String) {
+        see(app.navigationBars["Explore"])
+        // Not the tab with the same name.
+        scroll(to: app.collectionViews.buttons[entry].firstMatch).tap()
+    }
+
+    /// From the list of alerts to the question about an alert of a host that does not answer.
+    func askToResolveWhileOffline() {
+        scroll(to: saying("Disk is almost full on host22.example.com")).tap()
+        // From now on the page knows the device.
+        see(labelled("Switch 22, Switch, "))
+        scroll(to: app.buttons["More"]).tap()
+        tap("Resolve")
+        see(text: "Resolve while Switch 22 is offline?")
+    }
+
+    /// Answers the question with this button. The screen below can have one with the same name.
+    func answer(_ button: String) {
+        see(app.alerts.buttons[button]).tap()
+        waitUntil("the question is closed") { !app.alerts.firstMatch.exists }
+    }
+
+    /// A row of the list: the name, and what the app says about it. The page below has the name in its header.
+    private func savedInstallation(_ pattern: String) -> XCUIElement {
+        app.collectionViews.buttons
+            .matching(NSPredicate(format: "label MATCHES %@", pattern + "(, .+)?")).firstMatch
+    }
+
     /// In the list of installations.
     func removeInstallation(_ name: String) {
-        see(text: name).swipeLeft()
+        let row = savedInstallation(NSRegularExpression.escapedPattern(for: name))
+        see(row).swipeLeft()
         tap("Remove")
         // The question has a button with the same name.
         see(text: "Remove this installation?")
         app.buttons.matching(identifier: "Remove").allElementsBoundByIndex.last(where: \.isHittable)?.tap()
-        waitUntil("\(name) is gone") { !element(name).exists }
+        waitUntil("\(name) is gone") { !row.exists }
     }
 
     func goBack() { see(app.navigationBars.buttons.firstMatch).tap() }
@@ -157,20 +209,51 @@ import XCTest
         field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: count) + text)
     }
 
+    /// Replaces the query in the editor.
+    func writeQuery(_ text: String) {
+        let editor = app.textViews["Query"]
+        write(text, in: editor)
+        waitUntil("the editor has only the query \(text)") { editor.value as? String == text }
+    }
+
     /// Anything a screen reader says, such as the description of a chart.
     func labelled(_ start: String) -> XCUIElement {
         app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", start)).firstMatch
+    }
+
+    /// Anything that says this somewhere, such as a row that begins with its severity.
+    func saying(_ part: String) -> XCUIElement {
+        app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
+    }
+
+    /// The field at the top of a list, whatever the system calls its kind.
+    var searchField: XCUIElement {
+        let kinds: [XCUIElement.ElementType] = [.searchField, .textField]
+        return app.descendants(matching: .any)
+            .matching(NSPredicate(format: "elementType IN %@", kinds.map(\.rawValue))).firstMatch
     }
 
     /// Moves down until the element is on the screen.
     @discardableResult
     func scroll(to element: XCUIElement) -> XCUIElement {
         for _ in 0..<40 {
-            if element.exists, element.isHittable { return element }
+            if element.exists, element.isHittable, !isBelowRedBar(element) { return element }
             swipe(from: 0.7, to: 0.4)
         }
         XCTFail("not found by scrolling: \(element)")
         return element
+    }
+
+    /// It scrolls away with the list, at the top of which it is.
+    func scrollToSearchField() -> XCUIElement {
+        for _ in 0..<40 where !(searchField.exists && searchField.isHittable) { swipe(from: 0.3, to: 0.7) }
+        return searchField
+    }
+
+    /// The bar lies over the page. A tap in the middle of something below it would open its alert.
+    private func isBelowRedBar(_ element: XCUIElement) -> Bool {
+        let bar = app.buttons["Red bar"]
+        return bar.exists && element.frame.midY > bar.frame.minY - 8
     }
 
     /// Without the speed at the end that would carry the list on.
@@ -182,6 +265,15 @@ import XCTest
             withVelocity: .default, thenHoldForDuration: 0.2)
     }
 
+    /// Pulls the page down, which asks the server again, until the element is there.
+    func pull(until element: XCUIElement) {
+        waitUntil("\(element) after a refresh") {
+            if element.exists { return true }
+            swipe(from: 0.45, to: 0.85)
+            return element.waitForExistence(timeout: 3)
+        }
+    }
+
     func waitUntil(_ what: String, _ isTrue: () -> Bool) {
         let end = Date.now + Self.patience
         while !isTrue() {
@@ -189,6 +281,8 @@ import XCTest
             RunLoop.current.run(until: .now + 0.2)
         }
     }
+
+    func seeNoLonger(_ element: XCUIElement) { waitUntil("\(element) is gone") { !element.exists } }
 
     /// Waits until the stub server has got such a request. The first `count` ones do not matter.
     func waitForRequest(_ what: String, after count: Int = 0, _ isRight: (StubServer.Request) -> Bool) {
@@ -199,7 +293,7 @@ import XCTest
 
     // MARK: Pictures
 
-    /// Of the whole screen on average.
+    /// Of the whole screen on average. The start screen is green in both.
     var isDark: Bool {
         let context = CGContext(
             data: nil, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
@@ -217,12 +311,23 @@ import XCTest
     }
 
     /// A simulator writes to the disk of the Mac.
+    private static var outputs: URL? {
+        ProcessInfo.processInfo.environment["TEST_UNDECLARED_OUTPUTS_DIR"].map { URL(filePath: $0) }
+    }
+
+    /// A test that failed runs again, and a second failure must not replace what the first one left.
+    private static func failure(of test: String) -> String {
+        var attempt = 1
+        while let file = outputs?.appending(path: "failed-\(test)-\(attempt).txt"),
+            FileManager.default.fileExists(atPath: file.path(percentEncoded: false))
+        { attempt += 1 }
+        return "failed-\(test)-\(attempt)"
+    }
+
     private func save(_ content: Data, as name: String) {
-        guard let outputs = ProcessInfo.processInfo.environment["TEST_UNDECLARED_OUTPUTS_DIR"] else {
-            return XCTFail("run this with Bazel")
-        }
+        guard let outputs = Self.outputs else { return XCTFail("run this with Bazel") }
         do {
-            try content.write(to: URL(filePath: outputs).appending(path: name))
+            try content.write(to: outputs.appending(path: name))
         } catch {
             XCTFail("\(name) was not saved: \(error)")
         }

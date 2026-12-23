@@ -1,9 +1,6 @@
 package com.serviceradar.mobile.ui
 
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.Button
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
@@ -23,9 +20,8 @@ fun SignInScreen(
     onInstallations: () -> Unit,
 ) {
     MessageScreen(stringResource(R.string.sign_in_title, installation.displayName)) {
-        Text(notice?.message ?: stringResource(R.string.sign_in_hint))
-        Button(onSignIn, Modifier.fillMaxWidth(), enabled = !isBusy) { Text(stringResource(R.string.sign_in)) }
-        if (isBusy) CenteredProgress()
-        TextButton(onInstallations, Modifier.fillMaxWidth()) { Text(stringResource(R.string.installations)) }
+        MessageText(notice?.message ?: stringResource(R.string.sign_in_hint))
+        PillButton(stringResource(R.string.sign_in), onSignIn, Modifier.fillMaxWidth(), PillKind.MAIN, isBusy = isBusy)
+        PillButton(stringResource(R.string.installations), onInstallations, Modifier.fillMaxWidth())
     }
 }

@@ -10,7 +10,6 @@ go_library(
     srcs = [
         "fetch.go",
         "lock.go",
-        "prepare.go",
         "replayer.go",
         "s3.go",
         "supervise.go",
@@ -32,26 +31,11 @@ go_test(
     srcs = [
         "fetch_test.go",
         "lock_test.go",
-        "prepare_test.go",
         "s3_test.go",
         "supervise_test.go",
     ],
     embed = [":replayer_lib"],
     deps = ["@in_gopkg_yaml_v3//:yaml_v3"],
-)
-
-# Runs the real encode with the ffmpeg that ships in the amd64 image.
-go_test(
-    name = "encode_test",
-    size = "small",
-    srcs = ["encode_test.go"],
-    data = [":ffmpeg_tar_amd64"],
-    embed = [":replayer_lib"],
-    env = {"FFMPEG_TAR": "$(rootpath :ffmpeg_tar_amd64)"},
-    target_compatible_with = [
-        "@platforms//cpu:x86_64",
-        "@platforms//os:linux",
-    ],
 )
 
 # MediaMTX and ffmpeg arrive as upstream release tarballs (pinned in
@@ -138,8 +122,7 @@ tar -cf "$@" -C "$${TMP}/rootfs" .
 )
 
 # The clips directory must be owned by the service user (10001): the
-# replayer downloads ~130 MB of clips there at startup and writes the
-# encoded renditions beside it. pkg_tar empty_dirs
+# replayer downloads ~130 MB of clips there at startup. pkg_tar empty_dirs
 # do not carry ownership, so this layer sets it explicitly.
 genrule(
     name = "clips_dir_tar",

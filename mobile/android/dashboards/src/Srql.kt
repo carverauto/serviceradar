@@ -24,6 +24,12 @@ class SrqlResult private constructor(
     /** Text the user must see with the rows, for example that vulnerability data is out of date. */
     val notice: String?,
 ) : ResultPage<String> {
+    /** The page after the user changed something that is on it. */
+    fun mapRows(change: (SrqlRow) -> SrqlRow) = SrqlResult(columns, rows.map(change), next, notice)
+
+    /** The page as the last one, for a query that says itself how many rows it wants. */
+    fun asLastPage() = SrqlResult(columns, rows, next = null, notice)
+
     companion object {
         /** The column of an answer that names none and has bare values as rows. */
         private const val VALUE_COLUMN = "value"

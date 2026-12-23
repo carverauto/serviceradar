@@ -1,0 +1,83 @@
+{
+  "about": "The chips and the editor change the same query. A query that the chips can say stays with them.",
+  "after": "sign_in.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:logs": {
+          "file": "query_logs.json"
+        }
+      }
+    },
+    {
+      "do": "open_tab",
+      "tab": "observe"
+    },
+    {
+      "do": "open_list",
+      "list": "logs"
+    },
+    {
+      "expect": {
+        "query": "in:logs time:last_24h sort:timestamp:desc",
+        "custom": false,
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:logs time:last_24h sort:timestamp:desc"
+          }
+        ]
+      }
+    },
+    {
+      "do": "choose",
+      "group": "Severity",
+      "choice": "Warnings"
+    },
+    {
+      "expect": {
+        "query": "in:logs severity:(warning,warn,severity_number_warn,severity_number_warn2,severity_number_warn3,severity_number_warn4) severity_number:(13,14,15,16) severity_match:any time:last_24h sort:timestamp:desc",
+        "custom": false,
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:logs severity:(warning,warn,severity_number_warn,severity_number_warn2,severity_number_warn3,severity_number_warn4) severity_number:(13,14,15,16) severity_match:any time:last_24h sort:timestamp:desc"
+          }
+        ]
+      }
+    },
+    {
+      "do": "edit_query",
+      "text": "in:logs severity:(warning,warn,severity_number_warn,severity_number_warn2,severity_number_warn3,severity_number_warn4) severity_number:(13,14,15,16) severity_match:any time:last_7d sort:timestamp:desc"
+    },
+    {
+      "expect": {
+        "query": "in:logs severity:(warning,warn,severity_number_warn,severity_number_warn2,severity_number_warn3,severity_number_warn4) severity_number:(13,14,15,16) severity_match:any time:last_7d sort:timestamp:desc",
+        "custom": false,
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:logs severity:(warning,warn,severity_number_warn,severity_number_warn2,severity_number_warn3,severity_number_warn4) severity_number:(13,14,15,16) severity_match:any time:last_7d sort:timestamp:desc"
+          }
+        ]
+      }
+    },
+    {
+      "do": "choose",
+      "group": "Severity",
+      "choice": "Errors"
+    },
+    {
+      "expect": {
+        "query": "in:logs severity:(fatal,emergency,alert,severity_number_fatal,severity_number_fatal2,severity_number_fatal3,severity_number_fatal4,error,err,critical,severity_number_error,severity_number_error2,severity_number_error3,severity_number_error4) severity_number:(21,22,23,24,17,18,19,20) severity_match:any time:last_7d sort:timestamp:desc",
+        "custom": false,
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:logs severity:(fatal,emergency,alert,severity_number_fatal,severity_number_fatal2,severity_number_fatal3,severity_number_fatal4,error,err,critical,severity_number_error,severity_number_error2,severity_number_error3,severity_number_error4) severity_number:(21,22,23,24,17,18,19,20) severity_match:any time:last_7d sort:timestamp:desc"
+          }
+        ]
+      }
+    }
+  ]
+}

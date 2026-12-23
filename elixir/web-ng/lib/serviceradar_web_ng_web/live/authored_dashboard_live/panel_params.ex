@@ -1,12 +1,11 @@
 defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParams do
   @moduledoc false
 
-  alias ServiceRadarWebNGWeb.AuthoredDashboardLive.CameraGridParams
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.LayoutHelpers
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries
 
   def default do
-    Map.merge(CameraGridParams.default(), %{
+    %{
       "dataset_key" => "",
       "title" => "",
       "srql_query" => "",
@@ -35,7 +34,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParams do
       "layout_h" => "8",
       "refresh_interval_seconds" => "0",
       "position" => "0"
-    })
+    }
   end
 
   def from_panel(panel) do
@@ -44,7 +43,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParams do
     visual = panel.visual_config || %{}
     layout = panel.layout || %{}
 
-    Map.merge(CameraGridParams.from_config(visual), %{
+    %{
       "dataset_key" => panel.dataset_key || "primary",
       "title" => panel.title || "",
       "srql_query" => panel.srql_query || "",
@@ -73,7 +72,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParams do
       "layout_h" => to_string(map_value(layout, "h", 8)),
       "refresh_interval_seconds" => to_string(map_value(panel, :refresh_interval_seconds, 0)),
       "position" => to_string(map_value(panel, :position, 0))
-    })
+    }
   end
 
   def attrs(params) do
@@ -209,8 +208,6 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParams do
     "panel_#{hash}"
   end
 
-  defp data_binding(%{"visual_type" => "camera_grid"}, dataset_key), do: %{"dataset" => dataset_key}
-
   defp data_binding(params, dataset_key) do
     [
       "value_field",
@@ -228,8 +225,6 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParams do
     |> Map.put("dataset", dataset_key)
   end
 
-  defp display_config(%{"visual_type" => "camera_grid"}), do: %{}
-
   defp display_config(params) do
     %{}
     |> put_present("label", params["display_label"])
@@ -238,8 +233,6 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParams do
     |> put_capacity_forecast(params["capacity_forecast_mode"])
     |> put_table_columns(params["table_columns"])
   end
-
-  defp visual_config(%{"visual_type" => "camera_grid"} = params), do: CameraGridParams.config(params)
 
   defp visual_config(params) do
     %{}

@@ -1,0 +1,153 @@
+{
+  "error": null,
+  "pagination": {
+    "limit": 20,
+    "next_cursor": null,
+    "prev_cursor": null
+  },
+  "results": [
+    {
+      "assigned_agent_id": "agent-site01",
+      "assigned_gateway_id": "gateway-site01",
+      "availability_reason": null,
+      "availability_status": "available",
+      "device_uid": "sr:00000000-0000-4000-8000-0000000000d1",
+      "display_name": "SITE01 entrance",
+      "id": "00000000-0000-4000-8000-0000000000c1",
+      "inserted_at": "2026-05-01T08:00:00+00:00",
+      "last_activity_at": "2026-06-12T11:59:00+00:00",
+      "last_event_at": "2026-06-12T11:30:00+00:00",
+      "last_event_type": "motion",
+      "lifecycle_state": "active",
+      "missing_since": null,
+      "retired_at": null,
+      "retired_reason": null,
+      "stream_profiles": [
+        {
+          "codec_hint": "h264",
+          "container_hint": null,
+          "id": "00000000-0000-4000-8000-0000000000c9",
+          "last_seen_at": "2026-06-12T11:59:00+00:00",
+          "profile_name": "main",
+          "rtsp_transport": "tcp",
+          "vendor_profile_id": "profile-1"
+        }
+      ],
+      "updated_at": "2026-06-12T11:59:00+00:00",
+      "vendor": "Example Corp",
+      "vendor_camera_id": "camera-1"
+    },
+    {
+      "assigned_agent_id": null,
+      "assigned_gateway_id": null,
+      "availability_reason": null,
+      "availability_status": null,
+      "device_uid": "sr:00000000-0000-4000-8000-0000000000d1",
+      "display_name": null,
+      "id": "00000000-0000-4000-8000-0000000000c2",
+      "inserted_at": "2026-05-01T08:00:00+00:00",
+      "last_activity_at": null,
+      "last_event_at": null,
+      "last_event_type": null,
+      "lifecycle_state": "active",
+      "missing_since": null,
+      "retired_at": null,
+      "retired_reason": null,
+      "stream_profiles": [],
+      "updated_at": "2026-05-01T08:00:00+00:00",
+      "vendor": "Example Corp",
+      "vendor_camera_id": "camera-2"
+    }
+  ],
+  "schema": {
+    "columns": [
+      "payload"
+    ]
+  },
+  "viz": {
+    "columns": [
+      {
+        "name": "id",
+        "semantic": "id",
+        "type": "text"
+      },
+      {
+        "name": "display_name",
+        "semantic": "label",
+        "type": "text"
+      },
+      {
+        "name": "device_uid",
+        "type": "text"
+      },
+      {
+        "name": "vendor",
+        "type": "text"
+      },
+      {
+        "name": "vendor_camera_id",
+        "type": "text"
+      },
+      {
+        "name": "availability_status",
+        "semantic": "label",
+        "type": "text"
+      },
+      {
+        "name": "availability_reason",
+        "type": "text"
+      },
+      {
+        "name": "lifecycle_state",
+        "semantic": "label",
+        "type": "text"
+      },
+      {
+        "name": "missing_since",
+        "type": "timestamptz"
+      },
+      {
+        "name": "retired_at",
+        "type": "timestamptz"
+      },
+      {
+        "name": "retired_reason",
+        "type": "text"
+      },
+      {
+        "name": "assigned_agent_id",
+        "type": "text"
+      },
+      {
+        "name": "assigned_gateway_id",
+        "type": "text"
+      },
+      {
+        "name": "last_activity_at",
+        "type": "timestamptz"
+      },
+      {
+        "name": "last_event_at",
+        "type": "timestamptz"
+      },
+      {
+        "name": "last_event_type",
+        "type": "text"
+      },
+      {
+        "name": "updated_at",
+        "semantic": "time",
+        "type": "timestamptz"
+      },
+      {
+        "name": "stream_profiles",
+        "type": "jsonb"
+      }
+    ],
+    "suggestions": [
+      {
+        "kind": "table"
+      }
+    ]
+  }
+}

@@ -6,12 +6,6 @@ defmodule ServiceRadarCoreElx.RemoteDesktop.DataChannelProvider do
   server-created WebRTC DataChannels that the browser client already expects:
   one binary channel for SRDP media frames and one JSON control channel for
   browser acknowledgements/backpressure.
-
-  With a WebRTC media port range configured the session binds one port of it, and
-  is refused when none is free (`MediaPorts`). The chart-managed TURN server then
-  relays straight to that port, so the session does not allocate on it. Any other
-  TURN server cannot reach the port and keeps its allocation. The browser's relay
-  address is not taken from signaling: ICE learns it from the browser's checks.
   """
 
   use GenServer
@@ -21,8 +15,6 @@ defmodule ServiceRadarCoreElx.RemoteDesktop.DataChannelProvider do
   alias ExWebRTC.PeerConnection
   alias ExWebRTC.SessionDescription
   alias Membrane.WebRTC.Signaling
-  alias ServiceRadar.Telemetry
-  alias ServiceRadarCoreElx.CameraRelay.MediaPorts
   alias ServiceRadarCoreElx.RemoteDesktop.MediaFrameEnvelope
   alias ServiceRadarCoreElx.RemoteDesktop.WebRTCSignalingManager
   alias ServiceRadarCoreElx.RemoteDesktop.WebRTCSignalPolicy
@@ -48,7 +40,6 @@ defmodule ServiceRadarCoreElx.RemoteDesktop.DataChannelProvider do
     case DynamicSupervisor.start_child(supervisor, {__MODULE__, child_opts}) do
       {:ok, _pid} -> :ok
       {:error, {:already_started, _pid}} -> :ok
-      {:error, {:shutdown, {:refused, reason}}} -> {:error, reason}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -83,25 +74,10 @@ defmodule ServiceRadarCoreElx.RemoteDesktop.DataChannelProvider do
 
   @impl true
   def init(opts) do
-    media_ports = Keyword.get(opts, :media_ports, MediaPorts)
-
-    case MediaPorts.checkout(media_ports) do
-      {:ok, media_options} ->
-        {:ok, initial_state(opts, media_ports, media_options), {:continue, :start_peer_connection}}
-
-      {:error, reason} ->
-        :ok = Telemetry.emit_camera_viewer_refused(%{reason: reason, transport: Keyword.get(opts, :transport)})
-        {:stop, {:shutdown, {:refused, reason}}}
-    end
-  end
-
-  defp initial_state(opts, media_ports, media_options) do
-    %{
+    state = %{
       control_ref: nil,
       control_open?: false,
-      ice_servers: opts |> Keyword.get(:ice_servers, []) |> peer_ice_servers(single_hop_turn_host(opts)),
-      media_options: media_options,
-      media_ports: media_ports,
+      ice_servers: Keyword.get(opts, :ice_servers, []),
       media_ref: nil,
       media_open?: false,
       data_channel_refs: MapSet.new(),
@@ -114,34 +90,8 @@ defmodule ServiceRadarCoreElx.RemoteDesktop.DataChannelProvider do
       signaling_manager_opts: Keyword.get(opts, :signaling_manager_opts, []),
       viewer_session_id: Keyword.fetch!(opts, :viewer_session_id)
     }
-  end
 
-  defp single_hop_turn_host(opts) do
-    Keyword.get(
-      opts,
-      :single_hop_turn_host,
-      Application.get_env(:serviceradar_core_elx, :webrtc_single_hop_turn_host)
-    )
-  end
-
-  defp peer_ice_servers(ice_servers, host) when host in [nil, ""], do: ice_servers
-
-  defp peer_ice_servers(ice_servers, host) do
-    host = String.downcase(host)
-
-    Enum.flat_map(ice_servers, fn server ->
-      case Enum.reject(List.wrap(server.urls), &(turn_host(&1) == host)) do
-        [] -> []
-        urls -> [%{server | urls: urls}]
-      end
-    end)
-  end
-
-  defp turn_host(url) do
-    case url |> String.downcase() |> String.split([":", "?"]) do
-      [scheme, host | _rest] when scheme in ["turn", "turns"] -> host
-      _other -> nil
-    end
+    {:ok, state, {:continue, :start_peer_connection}}
   end
 
   @impl true
@@ -208,7 +158,7 @@ defmodule ServiceRadarCoreElx.RemoteDesktop.DataChannelProvider do
   end
 
   def handle_info({:ex_webrtc, _pc, {:ice_candidate, candidate}}, state) do
-    case WebRTCSignalPolicy.validate_local_candidate(candidate, state.media_ports) do
+    case WebRTCSignalPolicy.validate_ice_candidate(candidate) do
       :ok ->
         :ok = Signaling.signal(state.signaling, candidate)
 
@@ -250,7 +200,8 @@ defmodule ServiceRadarCoreElx.RemoteDesktop.DataChannelProvider do
 
   defp start_peer_connection(state) do
     state.peer_connection_module.start_link(
-      [controlling_process: self(), ice_servers: state.ice_servers] ++ state.media_options
+      controlling_process: self(),
+      ice_servers: state.ice_servers
     )
   end
 

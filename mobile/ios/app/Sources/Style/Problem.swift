@@ -2,13 +2,13 @@ import ServiceRadarDashboards
 import ServiceRadarDesign
 import SwiftUI
 
-/// Why something is not here, and a button that asks for it again.
+/// Why something is not here, and a button that asks for it again. Without either there is nothing.
 struct Problem: View {
-    let text: String
+    let text: String?
     let retry: (() -> Void)?
 
     var body: some View {
-        Text(text).font(TypeScale.body).foregroundStyle(Palette.muted)
+        if let text { Text(text).font(TypeScale.body).foregroundStyle(Palette.muted) }
         if let retry { Button("Try again") { retry() }.foregroundStyle(Palette.brand) }
     }
 }

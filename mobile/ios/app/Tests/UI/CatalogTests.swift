@@ -4,7 +4,7 @@ final class CatalogTests: XCTestCase {
     @MainActor func testBrowsesTheFoldersAndBack() throws {
         let phone = try Phone(self)
         phone.signInFromStart()
-        phone.openTab("Dashboards")
+        phone.openCatalog()
         // From the second page.
         phone.scroll(to: phone.element("WAN links"))
         phone.swipe(from: 0.3, to: 0.9)
@@ -26,9 +26,9 @@ final class CatalogTests: XCTestCase {
     @MainActor func testFindsAndOpensADashboard() throws {
         let phone = try Phone(self)
         phone.signInFromStart()
-        phone.openTab("Dashboards")
+        phone.openCatalog()
         phone.tap("Search")
-        let field = phone.app.searchFields.firstMatch
+        let field = phone.searchField
         phone.write("nothing like this", in: field)
         phone.see(text: "Nothing was found for \"nothing like this\".")
         phone.write("closet", in: field)
@@ -40,22 +40,22 @@ final class CatalogTests: XCTestCase {
     @MainActor func testKeepsAFavorite() throws {
         let phone = try Phone(self)
         phone.signInFromStart()
-        phone.openTab("Dashboards")
+        phone.openCatalog()
         phone.tap("Favorite Network map")
         phone.see(phone.app.buttons["Remove favorite Network map"])
 
         // Signing in again asks the server.
         phone.openAccountMenu("Sign out")
         phone.signIn()
-        phone.see(text: "SITE01 overview")
-        phone.openTab("Dashboards")
+        phone.seeHome()
+        phone.openCatalog()
         phone.see(phone.app.buttons["Remove favorite Network map"])
     }
 
     @MainActor func testOpensAPackageDashboardInTheBrowser() throws {
         let phone = try Phone(self)
         phone.signInFromStart()
-        phone.openTab("Dashboards")
+        phone.openCatalog()
         phone.see(text: "Network map").tap()
         phone.seeInBrowser("/dashboard/network-map")
     }

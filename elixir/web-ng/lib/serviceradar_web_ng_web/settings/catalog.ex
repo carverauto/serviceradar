@@ -1554,40 +1554,6 @@ defmodule ServiceRadarWebNGWeb.Settings.Catalog do
       badge: nil,
       hidden_from_nav: true
     },
-    %{
-      id: :mobile_devices,
-      category: :system,
-      parent_group: :sys_personal,
-      subgroup: nil,
-      title: "Mobile Devices",
-      description: "Review the phones and tablets signed in to the ServiceRadar app, and sign them out.",
-      icon: "hero-device-phone-mobile",
-      route: "/settings/mobile-devices",
-      live_view: ServiceRadarWebNGWeb.Settings.MobileDevicesLive,
-      # Every user manages their own devices. The page itself checks who may see
-      # everyone's.
-      permission: nil,
-      order: 520,
-      has_own_stats: false,
-      feature_flag: nil,
-      capability: nil,
-      match_prefixes: nil,
-      keywords: [
-        "mobile",
-        "phone",
-        "tablet",
-        "app",
-        "ios",
-        "android",
-        "devices",
-        "sessions",
-        "lost phone",
-        "revoke",
-        "sign out"
-      ],
-      badge: nil,
-      hidden_from_nav: false
-    },
 
     # === Network Services · Discovery · Profiles =============================
     %{

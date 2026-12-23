@@ -17,11 +17,7 @@ struct FolderView: View {
         }
         .task { await folder.load() }
         .navigationTitle(folder.title.isEmpty ? "Dashboards" : folder.title)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("Search", systemImage: "magnifyingglass") { openSearch() }
-            }
-        }
+        .toolbar { TopButton { Button("Search", systemImage: "magnifyingglass") { openSearch() } } }
     }
 
     /// The way from the root to this folder, without the folder itself.
@@ -34,7 +30,8 @@ struct FolderView: View {
         }
         .buttonStyle(.borderless)
         .font(TypeScale.label)
-        .listRowBackground(Color.clear)
+        .pageRows()
+        .listRowSeparator(.hidden)
     }
 
     private func step(_ title: String, open: @escaping () -> Void) -> some View {
@@ -45,48 +42,18 @@ struct FolderView: View {
     }
 }
 
-/// The start of the Home tab when the home dashboard is not one that the app shows.
-struct FavoritesView: View {
-    let link: HomeLink?
-    let folder: FolderScreen
-    let name: String
-    let actions: CatalogActions
-    let openPage: (String) -> Void
-
-    var body: some View {
-        CatalogList(view: folder.favorites(installation: name), list: folder.list, actions: actions) {
-            if let link {
-                Section("Your home dashboard") {
-                    Button {
-                        openPage(link.webPath)
-                    } label: {
-                        RowLabel(
-                            symbol: "house", title: link.title, note: "Opens in the browser",
-                            ending: "arrow.up.forward.square")
-                    }
-                }
-                .listRowBackground(Palette.surface)
-            }
-        }
-        .task { await folder.load() }
-    }
-}
-
 struct SearchView: View {
     @Bindable var search: SearchScreen
     let name: String
     let actions: CatalogActions
-    @State private var isSearching = true
 
     var body: some View {
-        CatalogList(view: search.results(installation: name), list: search.list, actions: actions) {}
-            .searchable(
-                text: $search.text, isPresented: $isSearching, placement: .navigationBarDrawer(displayMode: .always),
-                prompt: "Folders and dashboards"
-            )
-            .textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-            .navigationTitle("Search")
-            .navigationBarTitleDisplayMode(.inline)
+        CatalogList(view: search.results(installation: name), list: search.list, actions: actions) {
+            SearchField(prompt: "Folders and dashboards", text: $search.text, startsTyping: true)
+                .pageRows()
+                .listRowSeparator(.hidden)
+        }
+        .navigationTitle("Search")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

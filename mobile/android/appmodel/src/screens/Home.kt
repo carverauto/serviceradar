@@ -1,43 +1,58 @@
 package com.serviceradar.mobile.appmodel.screens
 
-import com.serviceradar.mobile.appmodel.Areas
-import com.serviceradar.mobile.appmodel.Availability
-import com.serviceradar.mobile.appmodel.Tab
+import com.serviceradar.mobile.appmodel.Feature
 import com.serviceradar.mobile.core.Bootstrap
 import com.serviceradar.mobile.core.string
-import com.serviceradar.mobile.dashboards.WebPath
+import com.serviceradar.mobile.dashboards.DashboardType
+import com.serviceradar.mobile.dashboards.FolderPage
+import com.serviceradar.mobile.dashboards.PagedList
 
-/** What the Home tab starts with. */
-sealed interface Home {
-    /** The dashboard the user chose as home. */
-    data class Dashboard(val id: String, val title: String) : Home
+/** The dashboard the user chose as home. The app may learn only later that it cannot show a package. */
+data class HomeDashboard(val type: DashboardType, val id: String, val title: String) {
+    companion object {
+        /** Null when the user chose none, or one that the app does not know. */
+        fun of(bootstrap: Bootstrap): HomeDashboard? {
+            val chosen = bootstrap.homeDashboard ?: return null
+            val type =
+                when (chosen.string("type")) {
+                    "authored" -> DashboardType.AUTHORED
+                    "package" -> DashboardType.PACKAGE
+                    else -> return null
+                }
+            val title = chosen.string("title")?.ifBlank { null } ?: "Home dashboard"
+            return HomeDashboard(type, chosen.string("id") ?: return null, title)
+        }
+    }
+}
 
-    /** The same for a package. The [link] opens it when the app cannot show it. */
-    data class Package(val id: String, val link: Link) : Home
+/** The state of the installation and the last hours. */
+class HomeScreen internal constructor(
+    /** In place of a state that the user may not see. */
+    val cameras: CameraListScreen?,
+) : Screen(Feature.HOME_STATE) {
+    override suspend fun whileShown() = cameras?.whileShown() ?: Unit
 
-    /** The favorites, below a link to the user's home dashboard when that runs only in the browser. */
-    data class Favorites(val link: Link? = null) : Home
+    override fun close() {
+        cameras?.close()
+    }
+}
 
-    /** [availability] is null when the user may not see dashboards. */
-    data class NoDashboards(val availability: Availability?) : Home
+/** The start of the tab Explore: the dashboards, the lists and the queries. */
+class ExploreScreen internal constructor(
+    /** Null when the user chose none. */
+    val homeDashboard: HomeDashboard?,
+    /** The root of all folders, which has the favorites. Null when the user may not see dashboards. */
+    private val root: FolderScreen?,
+) : Screen(Feature.HOME_DASHBOARD) {
+    val favorites: PagedList<Int, FolderPage>? = root?.list
 
-    data class Link(val title: String, private val path: String) {
-        val page: WebPath?
-            get() = WebPath.parse(path)
+    override suspend fun whileShown() = root?.whileShown() ?: Unit
+
+    override fun favoriteChanged(type: DashboardType, id: String, isFavorite: Boolean) {
+        root?.favoriteChanged(type, id, isFavorite)
     }
 
-    companion object {
-        fun of(bootstrap: Bootstrap): Home {
-            val availability = Areas(bootstrap)[Tab.DASHBOARDS]
-            if (availability != Availability.AVAILABLE) return NoDashboards(availability)
-            val chosen = bootstrap.homeDashboard ?: return Favorites()
-            val title = chosen.string("title").orEmpty()
-            val id = chosen.string("id") ?: return Favorites()
-            return when (chosen.string("type")) {
-                "authored" -> Dashboard(id, title)
-                "package" -> chosen.string("path")?.let { Package(id, Link(title, it)) }
-                else -> null
-            } ?: Favorites()
-        }
+    override fun close() {
+        root?.close()
     }
 }

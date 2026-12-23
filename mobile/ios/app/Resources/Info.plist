@@ -12,7 +12,16 @@
 	<string>Unlocks ServiceRadar when you switch the app lock on.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Connects to ServiceRadar installations on your network.</string>
+	<key>UIBackgroundModes</key>
+	<array>
+		<!-- For the small picture of a live camera over other apps. The app plays no sound. -->
+		<string>audio</string>
+	</array>
 	<key>UILaunchScreen</key>
-	<dict/>
+	<dict>
+		<!-- The canvas of tokens.json, light and dark. -->
+		<key>UIColorName</key>
+		<string>LaunchCanvas</string>
+	</dict>
 </dict>
 </plist>

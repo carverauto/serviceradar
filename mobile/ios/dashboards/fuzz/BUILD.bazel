@@ -13,7 +13,22 @@ swift_library(
     srcs = ["//ios/dashboards:sources"],
     copts = FUZZ_COPTS,
     module_name = "ServiceRadarDashboards",
+    visibility = ["//ios/cameras/fuzz:__pkg__"],
     deps = ["//ios/core/fuzz:ServiceRadarCore"],
+)
+
+swift_library(
+    name = "ServiceRadarExplore",
+    testonly = True,
+    srcs = ["//ios/explore:sources"],
+    copts = FUZZ_COPTS,
+    module_name = "ServiceRadarExplore",
+    visibility = ["//ios/cameras/fuzz:__pkg__"],
+    deps = [
+        ":ServiceRadarDashboards",
+        "//ios/core/fuzz:ServiceRadarCore",
+        "//ios/ui:ServiceRadarDrawing",
+    ],
 )
 
 # Valid documents, so mutations start past the JSON parser.
@@ -37,12 +52,32 @@ SEEDS = [
         "panel_value",
         "srql",
     ]
+] + [
+    "@mobile_contracts//:%s.json" % name
+    for name in [
+        "alert_acknowledged",
+        "alert_snoozed",
+        "query_alerts",
+        "query_cameras",
+        "query_devices",
+        "query_events",
+        "query_flows",
+        "query_interfaces",
+        "query_logs",
+        "query_metrics",
+        "query_series",
+        "query_spans",
+        "query_traces",
+    ]
 ]
 
 swift_test(
     name = "documents_fuzz_test",
     size = "small",
-    srcs = ["DocumentsFuzz.swift"],
+    srcs = [
+        "DocumentsFuzz.swift",
+        "RowsFuzz.swift",
+    ],
     args = [
         "-runs=100000",
         "-max_len=2048",
@@ -55,6 +90,7 @@ swift_test(
     linkopts = ["-fsanitize=fuzzer"],
     deps = [
         ":ServiceRadarDashboards",
+        ":ServiceRadarExplore",
         "//ios/core/fuzz:ServiceRadarCore",
     ],
 )

@@ -1,7 +1,7 @@
 """Writes the tokens as Compose constants and as Material 3 colour schemes."""
 
-from source_text import HEADER, block, camel
-from tokens import MATERIAL_ROLES, material_color
+from source_text import HEADER, block, camel, rgba
+from tokens import COLOR_GROUPS, MATERIAL_ROLES, android_size, material_color
 
 WEIGHTS = {"regular": "Normal", "medium": "Medium", "semibold": "SemiBold", "bold": "Bold"}
 IMPORTS = """\
@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp"""
 
 
@@ -23,10 +24,13 @@ def write(tokens: dict) -> str:
             IMPORTS,
             "/** The colours of one theme. [chart] holds the colours for chart series, in order. */\n"
             + _palette_class(tokens),
-            "@Immutable\nclass StatusColors internal constructor(val foreground: Color, val background: Color)",
+            *(_group_class(group, tokens[group]) for group in COLOR_GROUPS),
+            "/** [foreground] is for text and icons, [fill] for bars, edges and other marks without text. */\n"
+            "@Immutable\n"
+            "class StatusColors internal constructor(val foreground: Color, val background: Color, val fill: Color)",
             "/** Show the word or the icon with the colour, never the colour alone. [icon] is a drawable resource. */\n"
             + _status(tokens["status"]),
-            _type_scale(tokens["type"]),
+            _type_scale(tokens),
             _sizes("Spacing", tokens["spacing"]),
             _sizes("Radius", tokens["radius"]),
             *themes,
@@ -35,12 +39,23 @@ def write(tokens: dict) -> str:
 
 
 def _color(color: str) -> str:
-    return f"Color(0xFF{color[1:].upper()})"
+    digits = rgba(color)
+    return f"Color(0x{digits[6:]}{digits[:6]})"
+
+
+def _group_name(group: str) -> str:
+    return f"{group.capitalize()}Colors"
+
+
+def _group_class(group: str, colors: dict) -> str:
+    fields = [f"val {camel(name)}: Color," for name in colors]
+    return block(f"@Immutable\nclass {_group_name(group)} internal constructor(", fields, ")")
 
 
 def _palette_class(tokens: dict) -> str:
     fields = [
         *(f"val {camel(name)}: Color," for name in tokens["colors"]),
+        *(f"val {group}: {_group_name(group)}," for group in COLOR_GROUPS),
         "val chart: List<Color>,",
         *(f"private val {name}: StatusColors," for name in tokens["status"]),
     ]
@@ -56,15 +71,21 @@ def _status(statuses: dict) -> str:
     )
 
 
-def _type_scale(styles: dict) -> str:
-    return block(
-        "object TypeScale {",
-        [
-            f"val {camel(name)} = TextStyle(fontSize = {style['android_sp']}.sp, "
-            f"lineHeight = {style['android_line_sp']}.sp, fontWeight = FontWeight.{WEIGHTS[style['weight']]})"
-            for name, style in styles.items()
-        ],
-    )
+def _type_scale(tokens: dict) -> str:
+    def style(size, line, weight, width):
+        family = f", fontFamily = narrowRoboto({width}f), letterSpacing = (-0.012).em" if width < 100 else ""
+        return f"TextStyle(fontSize = {size}.sp, lineHeight = {line}.sp, fontWeight = FontWeight.{weight}{family})"
+
+    rows = [
+        f"val {camel(name)} = "
+        + style(each["android_sp"], each["android_line_sp"], WEIGHTS[each["weight"]], each["width"])
+        for name, each in tokens["type"].items()
+    ]
+    rows += [
+        f"val {camel(name)} = " + style(*android_size(each), "Bold", each["width"])
+        for name, each in tokens["narrow"].items()
+    ]
+    return block("object TypeScale {", rows)
 
 
 def _sizes(name: str, sizes: dict) -> str:
@@ -72,13 +93,19 @@ def _sizes(name: str, sizes: dict) -> str:
 
 
 def _palette(tokens: dict, theme: str) -> str:
+    def values(colors):
+        return [f"{camel(name)} = {_color(color[theme])}," for name, color in colors.items()]
+
     def status_colors(status):
-        return f"StatusColors({_color(status['foreground'][theme])}, {_color(status['background'][theme])})"
+        return "StatusColors({})".format(
+            ", ".join(_color(status[name][theme]) for name in ("foreground", "background", "fill"))
+        )
 
     return block(
         f"val {theme.capitalize()}Palette = Palette(",
         [
-            *(f"{camel(name)} = {_color(color[theme])}," for name, color in tokens["colors"].items()),
+            *values(tokens["colors"]),
+            *(block(f"{group} = {_group_name(group)}(", values(tokens[group]), "),") for group in COLOR_GROUPS),
             block("chart = listOf(", [f"{_color(color[theme])}," for color in tokens["chart"]], "),"),
             *(f"{name} = {status_colors(status)}," for name, status in tokens["status"].items()),
         ],

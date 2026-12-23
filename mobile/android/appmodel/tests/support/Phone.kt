@@ -1,5 +1,8 @@
 package com.serviceradar.mobile.appmodel
 
+import com.serviceradar.mobile.cameras.CameraMedia
+import com.serviceradar.mobile.cameras.FakeRandom
+import com.serviceradar.mobile.cameras.NoCameraMedia
 import com.serviceradar.mobile.core.HttpTransport
 import java.time.Clock
 import java.time.Instant
@@ -18,8 +21,9 @@ import kotlinx.coroutines.test.advanceUntilIdle
 
 /** Follows the virtual time of a coroutine test. */
 @OptIn(ExperimentalCoroutinesApi::class)
-class VirtualClock(private val scheduler: TestCoroutineScheduler) : Clock() {
-    override fun instant(): Instant = Instant.ofEpochMilli(scheduler.currentTime)
+class VirtualClock(private val scheduler: TestCoroutineScheduler, private val start: Instant = Instant.EPOCH) :
+    Clock() {
+    override fun instant(): Instant = start.plusMillis(scheduler.currentTime)
 
     override fun getZone(): ZoneId = ZoneOffset.UTC
 
@@ -28,7 +32,12 @@ class VirtualClock(private val scheduler: TestCoroutineScheduler) : Clock() {
 
 /** The app on a phone, with a user who taps and waits. */
 @OptIn(ExperimentalCoroutinesApi::class)
-class Phone(private val test: TestScope, private val internet: HttpTransport) {
+class Phone(
+    private val test: TestScope,
+    private val internet: HttpTransport,
+    private val media: CameraMedia = NoCameraMedia,
+    private val clock: Clock = VirtualClock(test.testScheduler),
+) {
     val storage = MemoryStorage()
 
     /** What the clock says that the lock uses, and what the user does when the phone asks for the passcode. */
@@ -107,7 +116,6 @@ class Phone(private val test: TestScope, private val internet: HttpTransport) {
                 whileAsked()
                 passcodeAnswer
             }
-        val clock = VirtualClock(test.testScheduler)
-        return AppModel(internet, storage, process, "Phone", lock, clock, Dispatchers.Unconfined)
+        return AppModel(internet, storage, process, "Phone", lock, clock, Dispatchers.Unconfined, media, FakeRandom())
     }
 }

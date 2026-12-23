@@ -14,8 +14,6 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.PanelConfig do
   query, so it passes `:any`, which keeps the shape rules and accepts any name.
   """
 
-  alias ServiceRadar.Dashboards.CameraGrid
-
   @type fields :: [%{name: String.t()}] | :any
 
   @scalar_keys %{
@@ -76,11 +74,6 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.PanelConfig do
   end
 
   def validate_visual_config(config, _fields), do: {:error, {:invalid_visual_config, config}}
-
-  @doc "The options of the visual types that have rules of their own."
-  @spec validate_visual_options(atom(), term(), term()) :: :ok | {:error, term()}
-  def validate_visual_options(:camera_grid, query, config), do: CameraGrid.validate(query, config)
-  def validate_visual_options(_visual_type, _query, _config), do: :ok
 
   @spec validate_field_name(fields(), term(), term()) :: :ok | {:error, term()}
   def validate_field_name(_fields, nil, _reason), do: :ok

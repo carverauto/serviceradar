@@ -24,8 +24,9 @@ class MapPalette(
     val ink: String,
     val muted: String,
     val surface: String,
-    val subtle: String,
-    val outline: String,
+    val land: String,
+    val border: String,
+    val sea: String,
 ) {
     operator fun get(name: MapColorName): String = when (name) {
         MapColorName.OK -> ok
@@ -43,32 +44,34 @@ class MapPalette(
     companion object {
         val Light = MapPalette(
             isDark = false,
-            ok = "#0a7043",
-            warning = "#8a5300",
-            critical = "#c23b42",
-            unknown = "#5d6977",
-            brand = "#076b3e",
-            onBrand = "#f8fffb",
-            ink = "#0b1720",
-            muted = "#5d6977",
+            ok = "#08683f",
+            warning = "#7e4e00",
+            critical = "#b4232f",
+            unknown = "#4a5d62",
+            brand = "#08683f",
+            onBrand = "#ffffff",
+            ink = "#0c1d22",
+            muted = "#4a5d62",
             surface = "#fcfdfd",
-            subtle = "#eff4f1",
-            outline = "#74877e",
+            land = "#f7faf9",
+            border = "#c2cfd0",
+            sea = "#d5e2e4",
         )
 
         val Dark = MapPalette(
             isDark = true,
-            ok = "#74dfa6",
-            warning = "#f1ca78",
-            critical = "#f2666b",
-            unknown = "#aab8b2",
-            brand = "#3ecf87",
-            onBrand = "#062b1a",
-            ink = "#edf5f1",
-            muted = "#aab8b2",
-            surface = "#10191d",
-            subtle = "#17252a",
-            outline = "#6d8077",
+            ok = "#5ad69b",
+            warning = "#f2c266",
+            critical = "#ff8f8c",
+            unknown = "#a6b9ba",
+            brand = "#5ad69b",
+            onBrand = "#06291a",
+            ink = "#eaf2f0",
+            muted = "#a6b9ba",
+            surface = "#17272d",
+            land = "#22383f",
+            border = "#3a5660",
+            sea = "#0e1d23",
         )
     }
 }

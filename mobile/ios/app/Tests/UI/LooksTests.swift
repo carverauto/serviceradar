@@ -12,7 +12,6 @@ final class LooksTests: XCTestCase {
     @MainActor private func tour(_ look: Phone.Look) throws {
         let phone = try Phone(self, look)
         phone.see(phone.app.buttons["Connect"])
-        XCTAssertEqual(look == .dark, phone.isDark)
         phone.screenshot("connect")
         phone.connect(to: StubServer.deadAddress)
         phone.see(textWith: "localhost:9 cannot be reached.")
@@ -20,21 +19,29 @@ final class LooksTests: XCTestCase {
 
         phone.connect(to: StubServer.address)
         phone.see(text: "Sign in to localhost:8443")
+        XCTAssertEqual(look == .dark, phone.isDark)
         phone.screenshot("sign-in")
         phone.signIn { phone.screenshot("browser") }
 
+        phone.seeHome()
+        phone.openTab("Explore")
+        phone.see(phone.app.navigationBars["Explore"])
+        phone.screenshot("explore")
+
+        phone.openHomeDashboard()
         phone.see(text: "42")
-        phone.screenshot("home-1")
+        phone.screenshot("dashboard-1")
         let last = phone.element("Flows need StarRocks on this installation")
         var page = 2
         while !(last.exists && last.isHittable), page < 30 {
             phone.swipe(from: 0.8, to: 0.3)
-            phone.screenshot("home-\(page)")
+            phone.screenshot("dashboard-\(page)")
             page += 1
         }
         XCTAssertTrue(last.exists)
+        phone.goBack()
 
-        phone.openTab("Dashboards")
+        phone.openCatalog()
         phone.see(text: "Favorites")
         phone.screenshot("dashboards")
         phone.scroll(to: phone.element("SITE01")).tap()
@@ -44,22 +51,23 @@ final class LooksTests: XCTestCase {
         maps(phone)
 
         phone.tap("Search")
-        phone.write("site", in: phone.app.searchFields.firstMatch)
+        phone.write("site", in: phone.searchField)
         phone.see(text: "SITE01 overview")
         phone.screenshot("search")
 
         try StubServer.add(.init(path: StubServer.dashboards, status: 503, retryAfter: 120))
         phone.app.terminate()
         phone.app.launch()
-        phone.see(text: "SITE01 overview")
-        phone.openTab("Dashboards")
+        phone.seeHome()
+        phone.openCatalog()
         phone.see(textWith: "localhost:8443 cannot answer right now.")
         phone.screenshot("dashboards-failed")
-
-        phone.openTab("Home")
-        phone.openAccountMenu("Switch installation")
-        phone.scroll(to: phone.app.buttons["App lock, Off"])
-        phone.screenshot("app-lock")
+        phone.goBack()
+        observability(phone)
+        queries(phone)
+        devices(phone)
+        cameras(phone)
+        lock(phone)
     }
 
     /// Starts and ends in the catalog.

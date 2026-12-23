@@ -4,9 +4,10 @@ import org.junit.Test
 
 class DashboardTest {
     @Test
-    fun homeShowsEveryKindOfPanel() {
+    fun showsEveryKindOfPanel() {
         val phone = Phone().reset()
         phone.signInFromStart()
+        phone.openHomeDashboard()
 
         // Two values side by side, then one panel after the other.
         phone.see("42")
@@ -26,6 +27,7 @@ class DashboardTest {
     fun aRowOfATableShowsAllItsCells() {
         val phone = Phone().reset()
         phone.signInFromStart()
+        phone.openHomeDashboard()
         phone.scrollTo("Host: host01.example.com, Count: 3")
         phone.tap("Host: host01.example.com, Count: 3")
         phone.see("Acknowledged")
@@ -38,6 +40,7 @@ class DashboardTest {
     fun changesAVariableAndTheTimeRange() {
         val phone = Phone().reset()
         phone.signInFromStart()
+        phone.openHomeDashboard()
 
         phone.tap("Site: SITE01")
         phone.see("SITE02")
@@ -64,6 +67,7 @@ class DashboardTest {
         StubServer.fail(StubServer.HOME, retryAfter = 120)
         StubServer.fail("${StubServer.HOME}/panels/devices-online/data")
         phone.signInFromStart()
+        phone.openHomeDashboard()
         phone.see("localhost:8443 cannot answer right now. Try again in 2 minutes.")
         phone.screenshot("dashboard-failed")
 

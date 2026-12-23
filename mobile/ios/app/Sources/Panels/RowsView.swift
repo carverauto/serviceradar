@@ -66,7 +66,7 @@ struct RowItem: View {
         VStack(alignment: .leading, spacing: Spacing.xsmall) {
             line {
                 Text(row.title)
-                    .font(TypeScale.body)
+                    .font(TypeScale.heading)
                     .lineLimit(isShort ? (textSize.isAccessibilitySize ? 4 : 2) : nil)
                     // A row that grows while it is shown would cut the title off instead.
                     .fixedSize(horizontal: false, vertical: true)
@@ -74,12 +74,12 @@ struct RowItem: View {
                 if let status = row.status {
                     StatusMark(severity: status, word: row.value)
                 } else if let value = row.value {
-                    Text(value).font(TypeScale.body).foregroundStyle(Palette.muted)
+                    Text(value).font(TypeScale.detail).foregroundStyle(Palette.muted)
                 }
             }
             if let detail = row.detail {
                 Text(detail)
-                    .font(TypeScale.caption)
+                    .font(TypeScale.detail)
                     .foregroundStyle(Palette.muted)
                     .lineLimit(isShort && !textSize.isAccessibilitySize ? 1 : nil)
             }

@@ -108,7 +108,7 @@ private struct MapRowList: View {
             ForEach(layers) { layer in
                 Section {
                     ForEach(0..<layer.count, id: \.self) { index in item(ChosenRow(layer: layer, index: index)) }
-                        .listRowBackground(Palette.surface)
+                        .pageRows()
                 } header: {
                     Text(verbatim: "\(layer.title) (\(layer.count))")
                 }

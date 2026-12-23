@@ -8,6 +8,7 @@ import os
 import socket
 import struct
 import subprocess
+import time
 import unittest
 from urllib.parse import parse_qs, urlencode, urlsplit
 
@@ -18,6 +19,10 @@ HOME = "00000000-0000-4000-8000-000000000002"
 SITE01 = "00000000-0000-4000-8000-000000000010"
 BOOTSTRAP = "/api/mobile/v1/bootstrap"
 DASHBOARDS = "/api/mobile/v1/dashboards"
+ALERT = "/api/mobile/v1/alerts/00000000-0000-4000-8000-300000000001"
+ENTRANCE = "00000000-0000-4000-8000-600000000001"
+RELAYS = "/api/camera-relay-sessions"
+OPEN_ALERTS = "in:alerts status:(pending,escalated)"
 
 
 def challenge(verifier: str) -> str:
@@ -135,7 +140,12 @@ class StubServerTest(unittest.TestCase):
         for method, path in (
             ("GET", BOOTSTRAP),
             ("GET", DASHBOARDS),
-            ("GET", "/api/added/later"),
+            ("POST", "/api/query"),
+            ("GET", "/api/srql/catalog"),
+            ("POST", f"{ALERT}/resolve"),
+            ("GET", f"/api/cameras/{ENTRANCE}/snapshot"),
+            ("POST", RELAYS),
+            ("POST", f"/api/mobile/v1/cameras/{ENTRANCE}/playback"),
         ):
             with self.subTest(path=path):
                 self.call(method, path, status=401)
@@ -203,17 +213,168 @@ class StubServerTest(unittest.TestCase):
         self.call("POST", "/_stub/reset")
         self.assertEqual(before, favourites())
 
+    def query(self, text, token, **options):
+        return self.call("POST", "/api/query", {"query": text, "limit": 100} | options, token)
+
+    def test_query_pages(self):
+        token = self.sign_in()["access_token"]
+        first = self.query("in:devices sort:hostname:asc", token)
+        second = self.query("in:devices sort:hostname:asc", token, cursor=first["pagination"]["next_cursor"])
+        self.assertEqual("host20.example.com", first["results"][-1]["hostname"])
+        self.assertEqual("host21.example.com", second["results"][0]["hostname"])
+
+    def test_flows_come_with_starrocks_until_a_reset(self):
+        def flows(status):
+            token = self.sign_in()["access_token"]
+            answer = self.call("POST", "/api/query", {"query": "in:flows time:last_1h"}, token, status)
+            [feature] = [f for f in self.call("GET", BOOTSTRAP, token=token)["features"] if f["id"] == "flows"]
+            return feature["available"], bool(answer.get("results"))
+
+        self.assertEqual((False, False), flows(status=400))
+        self.call("POST", "/_stub/starrocks")
+        self.assertEqual((True, True), flows(status=200))
+        self.call("POST", "/_stub/reset")
+        self.assertEqual((False, False), flows(status=400))
+
+    def test_a_changed_alert_stays_so_until_a_reset(self):
+        def first_open():
+            return self.query(OPEN_ALERTS, self.sign_in()["access_token"])["results"][0]["id"]
+
+        self.assertEqual(ALERT.split("/")[-1], first_open())
+        answer = self.call("POST", f"{ALERT}/acknowledge", {}, self.sign_in()["access_token"])
+        self.assertEqual((True, "acknowledged"), (answer["applied"], answer["alert"]["status"]))
+        self.assertNotEqual(ALERT.split("/")[-1], first_open())
+        self.call("POST", "/_stub/reset")
+        self.assertEqual(ALERT.split("/")[-1], first_open())
+
+    def test_a_story_reaches_an_app_that_is_signed_in(self):
+        token = self.sign_in()["access_token"]
+
+        def state():
+            found = self.query('in:devices stats:"count() as devices by availability"', token)["results"]
+            permissions = self.call("GET", BOOTSTRAP, token=token)["permissions"]
+            return [row["devices"] for row in found], "observability.alerts.view" in permissions
+
+        before = state()
+        self.call("POST", "/_stub/story", {"name": "outage"})
+        self.assertEqual(([200, 12, 2], True), state())
+        self.call("POST", "/_stub/story", {"name": "outrage"}, status=400)
+        self.assertEqual(([200, 12, 2], True), state())
+        self.call("POST", "/_stub/story", {"name": "only_cameras"})
+        permissions = self.call("GET", BOOTSTRAP, token=token)["permissions"]
+        self.assertTrue(all(name.startswith("devices.cameras.") for name in permissions))
+        self.call("POST", "/_stub/story", {"name": "default"})
+        self.assertEqual(before, state())
+
+    def test_a_camera_opens_signals_and_closes(self):
+        token = self.sign_in()["access_token"]
+        still = self.request("GET", f"/api/cameras/{ENTRANCE}/snapshot", headers={"Authorization": f"Bearer {token}"})
+        self.assertEqual((200, "image/jpeg"), (still.status, still.headers["Content-Type"]))
+        self.assertIsNotNone(still.headers["X-Camera-Captured-At"])
+
+        tile = {"width": 640, "height": 360}
+        relay = self.call("POST", RELAYS, {"camera_source_id": ENTRANCE, "tile": tile}, token, 201)["data"]
+        path = f"{RELAYS}/{relay['id']}"
+        self.assertEqual("ready", self.call("GET", path, token=token)["data"]["playback_state"])
+        signaling = relay["webrtc_signaling_path"]
+        self.call("POST", signaling, {}, token, 409)
+        viewer = self.call("POST", signaling, {}, token, 201)["data"]
+        watching = f"{signaling}/{viewer['viewer_session_id']}"
+        # Its own offer has all that an answer needs.
+        self.call("POST", f"{watching}/answer", {"sdp": viewer["offer_sdp"]}, token)
+        self.call("POST", f"{watching}/candidates", {"candidates": viewer["remote_ice_candidates"]}, token)
+        self.call("GET", watching, token=token)
+
+        def is_open():
+            [session] = self.call("GET", "/_stub/live")["sessions"]
+            return session["open"], [seen["open"] for seen in session["viewers"]]
+
+        self.assertEqual((True, [True]), is_open())
+        self.call("DELETE", watching, token=token)
+        self.call("POST", f"{path}/close", {}, token)
+        self.assertEqual((False, [False]), is_open())
+
+    def test_only_the_ticket_opens_a_recording_and_no_log_has_it(self):
+        token = self.sign_in()["access_token"]
+        now = int(time.time()) * 1_000_000
+        window = {"from_us": str(now - 2 * 3_600_000_000), "to_us": str(now)}
+        timeline = self.call("GET", f"/api/cameras/{ENTRANCE}/timeline?{urlencode(window)}", token=token)["data"]
+        block = timeline["blocks"][0]
+        window = {"from_us": block["timeline_start_us"], "to_us": block["timeline_end_us"]}
+        playback = f"/api/mobile/v1/cameras/{ENTRANCE}/playback"
+        path = self.call("POST", playback, window, token, 201)["data"]["playlist_path"]
+        response = self.request("GET", path)
+        self.assertEqual((200, "application/vnd.apple.mpegurl"), (response.status, response.headers["Content-Type"]))
+        self.call("GET", path.partition("?")[0], token=token, status=403)
+        self.assertNotIn("media_token", json.dumps(self.call("GET", "/_stub/requests")))
+
+        self.call("POST", "/_stub/tickets/expire")
+        self.assertEqual({"error": "media_ticket_refused"}, self.call("GET", path, status=403))
+
+    def test_the_cameras_can_change_until_a_reset(self):
+        def seen():
+            token = self.sign_in()["access_token"]
+            features = self.call("GET", BOOTSTRAP, token=token)["features"]
+            [live] = [feature["reason"] for feature in features if feature["id"] == "camera_live_view"]
+            return live, len(self.query(f'in:camera_sources id:"{ENTRANCE}"', token)["results"])
+
+        before = seen()
+        self.assertEqual((None, 1), before)
+        token = self.sign_in()["access_token"]
+        relay = self.call("POST", RELAYS, {"camera_source_id": ENTRANCE, "tile": {"width": 1, "height": 1}}, token, 201)
+        self.call("POST", "/_stub/live/end")
+        path = f"{RELAYS}/{relay['data']['id']}"
+        self.assertEqual("failed", self.call("GET", path, token=token)["data"]["playback_state"])
+        self.call("POST", "/_stub/cameras/remove", {"camera_source_id": ENTRANCE})
+        self.call("POST", "/_stub/live", {"available": False})
+        self.assertEqual(("webrtc_disabled", 0), seen())
+        self.call("POST", "/_stub/reset")
+        self.assertEqual((before, []), (seen(), self.call("GET", "/_stub/live")["sessions"]))
+
+    def test_the_editor_gets_words_that_the_queries_know(self):
+        self.call("POST", "/_stub/starrocks")
+        token = self.sign_in()["access_token"]
+        catalog = self.call("GET", "/api/srql/catalog", token=token)
+        for entity, words in catalog["entities"].items():
+            if entity == "timeseries_metrics":
+                continue
+            for field in words["fields"]["filter"]:
+                with self.subTest(entity=entity, field=field):
+                    self.query(f"in:{entity} {field}:x", token)
+
+    def test_a_fault_can_be_for_the_queries_of_one_entity(self):
+        token = self.sign_in()["access_token"]
+        self.add_fault("/api/query in:logs", status=503, times=1)
+        self.query("in:devices", token)
+        self.call("POST", "/api/query", {"query": "time:last_1h in:logs"}, token, status=503)
+        self.query("in:logs", token)
+
+    def test_a_fault_can_be_for_one_page(self):
+        token = self.sign_in()["access_token"]
+        self.add_fault("/api/query in:logs cursor:20", status=503, times=1)
+        self.query("in:logs", token)
+        self.query("in:devices", token, cursor="20")
+        self.call("POST", "/api/query", {"query": "in:logs", "cursor": "20"}, token, status=503)
+        self.query("in:logs", token, cursor="20")
+
+    def test_a_dropped_action_was_done(self):
+        token = self.sign_in()["access_token"]
+        self.add_fault(f"{ALERT}/resolve", drop=True, times=1)
+        with self.assertRaises(http.client.RemoteDisconnected):
+            self.call("POST", f"{ALERT}/resolve", {}, token)
+        self.assertFalse(self.call("POST", f"{ALERT}/resolve", {}, token)["applied"])
+
     def test_a_test_can_see_what_was_asked(self):
         token = self.sign_in()["access_token"]
-        self.add_fault(f"{DASHBOARDS}/favorite", status=503)
-        self.call("POST", f"{DASHBOARDS}/favorite", {"id": HOME}, token, status=503)
+        self.add_fault("/api/query", status=503)
+        self.call("POST", "/api/query", {"query": "in:logs"}, token, status=503)
         self.call("GET", f"{DASHBOARDS}?page=0", token=token)
         requests = self.call("GET", "/_stub/requests")["requests"]
         self.assertEqual(
             [
                 {"method": "GET", "path": "/oauth/authorize"},
                 {"method": "POST", "path": "/oauth/token"},
-                {"method": "POST", "path": f"{DASHBOARDS}/favorite", "query": {}, "body": {"id": HOME}},
+                {"method": "POST", "path": "/api/query", "query": {}, "body": {"query": "in:logs"}},
                 {"method": "GET", "path": DASHBOARDS, "query": {"page": "0"}, "body": None},
             ],
             requests,
@@ -226,6 +387,7 @@ class StubServerTest(unittest.TestCase):
         panel = f"{DASHBOARDS}/authored/{HOME}/panels/cpu/data"
         self.call("POST", panel, {"time": "yesterday"}, token, status=400)
         self.call("POST", panel, {"variables": {"limit": 10}}, token, status=400)
+        self.call("POST", "/api/query", {"query": "devices"}, token, status=400)
         self.call("GET", f"{DASHBOARDS}?folder=..%2Fbootstrap", token=token, status=404)
         self.call("GET", f"{DASHBOARDS}/authored/missing", token=token, status=404)
         self.call("GET", "/api/admin/users", token=token, status=404)

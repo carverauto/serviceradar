@@ -17,18 +17,53 @@ py_library(
     imports = ["."],
 )
 
+# The answers to queries, and the alerts that a user can change.
+py_library(
+    name = "explore",
+    srcs = [
+        "explore.py",
+        "explore_rows.py",
+        "srql.py",
+        "story.py",
+        "story_alerts.py",
+        "story_devices.py",
+        "story_logs.py",
+    ],
+    imports = ["."],
+    deps = [":errors"],
+)
+
+# Stills, live view and recordings. The pictures are made here, without an encoder.
+py_library(
+    name = "cameras",
+    srcs = [
+        "camera_picture.py",
+        "camera_video.py",
+        "cameras.py",
+        "recordings.py",
+    ],
+    imports = ["."],
+    deps = [
+        ":errors",
+        ":sign_in",
+    ],
+)
+
 py_library(
     name = "server",
     srcs = [
         "arrow_file.py",
         "catalog.py",
+        "connections.py",
         "stub_server.py",
         "tiles.py",
     ],
     data = glob(["data/**"]),
     imports = ["."],
     deps = [
+        ":cameras",
         ":errors",
+        ":explore",
         ":sign_in",
     ],
 )
@@ -51,6 +86,45 @@ py_library(
     ],
     deps = [":server"],
 )
+
+[
+    py_test(
+        name = name,
+        size = "small",
+        srcs = [name + ".py"],
+        data = [
+            "@mobile_contracts//:BUILD.bazel",
+            "@mobile_contracts//:files",
+        ],
+        env = {"CONTRACTS_BUILD_FILE": "$(rootpath @mobile_contracts//:BUILD.bazel)"},
+        deps = [
+            ":cameras",
+            ":explore",
+        ],
+    )
+    for name in [
+        "cameras_test",
+        "recordings_test",
+    ]
+]
+
+[
+    py_test(
+        name = name,
+        size = "small",
+        srcs = [name + ".py"],
+        data = [
+            "@mobile_contracts//:BUILD.bazel",
+            "@mobile_contracts//:files",
+        ],
+        env = {"CONTRACTS_BUILD_FILE": "$(rootpath @mobile_contracts//:BUILD.bazel)"},
+        deps = [":explore"],
+    )
+    for name in [
+        "explore_test",
+        "story_test",
+    ]
+]
 
 py_test(
     name = "installation_test",

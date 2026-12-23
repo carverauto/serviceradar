@@ -20,9 +20,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
   use GenServer, restart: :temporary
 
   alias Membrane.WebRTC.Signaling
-  alias ServiceRadar.Telemetry
   alias ServiceRadar.WebRTC.IceCredentials
-  alias ServiceRadarCoreElx.CameraRelay.MediaPorts
   alias ServiceRadarCoreElx.CameraRelay.ViewerStartTiming
 
   require Logger
@@ -53,15 +51,43 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
   end
 
   @impl true
-  def handle_call({:create_offer, opts}, from, state) do
-    case MediaPorts.checkout(state.config.media_ports) do
-      {:ok, media_options} ->
-        create_offer(Keyword.merge(opts, media_options), from, state)
+  def handle_call({:create_offer, opts}, from, %{config: config} = state) do
+    signaling = Signaling.start()
+    # Monitored, not linked: a Signaling process stops with its sink's crash
+    # reason, and this session has to outlive that to tell the browser.
+    monitor_ref = Process.monitor(signaling.pid)
+    :ok = Signaling.register_peer(signaling, message_format: :json_data, pid: self())
+    offer_timeout_ref = Process.send_after(self(), :offer_timeout, config.offer_timeout_ms)
+
+    state =
+      refresh(%{
+        state
+        | signaling: signaling,
+          signaling_monitor_ref: monitor_ref,
+          offer_timeout_ref: offer_timeout_ref,
+          pending_reply_to: from
+      })
+
+    case add_viewer(state, signaling, opts) do
+      :ok ->
+        :ok =
+          config.relay_pubsub.viewer_join(state.relay_session_id, state.viewer_session_id, %{
+            transport: "membrane_webrtc",
+            signaling_state: state.signaling_state
+          })
+
+        {:noreply, mark(state, :sink_added)}
 
       {:error, reason} ->
-        :ok = Telemetry.emit_camera_viewer_refused(%{reason: reason, transport: "membrane_webrtc"})
-        ViewerStartTiming.failed(state.timing, reason)
+        ViewerStartTiming.failed(state.timing, "add_failed")
+        close_signaling(state)
         {:stop, :normal, {:error, reason}, state}
+
+      {:exit, _reason} ->
+        ViewerStartTiming.failed(state.timing, "add_timeout")
+        remove_viewer(state)
+        close_signaling(state)
+        {:stop, :normal, {:error, :pipeline_unavailable}, state}
     end
   end
 
@@ -146,46 +172,6 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
 
   def handle_info(_message, state), do: {:noreply, state}
 
-  defp create_offer(opts, from, %{config: config} = state) do
-    signaling = Signaling.start()
-    # Monitored, not linked: a Signaling process stops with its sink's crash
-    # reason, and this session has to outlive that to tell the browser.
-    monitor_ref = Process.monitor(signaling.pid)
-    :ok = Signaling.register_peer(signaling, message_format: :json_data, pid: self())
-    offer_timeout_ref = Process.send_after(self(), :offer_timeout, config.offer_timeout_ms)
-
-    state =
-      refresh(%{
-        state
-        | signaling: signaling,
-          signaling_monitor_ref: monitor_ref,
-          offer_timeout_ref: offer_timeout_ref,
-          pending_reply_to: from
-      })
-
-    case add_viewer(state, signaling, opts) do
-      :ok ->
-        :ok =
-          config.relay_pubsub.viewer_join(state.relay_session_id, state.viewer_session_id, %{
-            transport: "membrane_webrtc",
-            signaling_state: state.signaling_state
-          })
-
-        {:noreply, mark(state, :sink_added)}
-
-      {:error, reason} ->
-        ViewerStartTiming.failed(state.timing, "add_failed")
-        close_signaling(state)
-        {:stop, :normal, {:error, reason}, state}
-
-      {:exit, _reason} ->
-        ViewerStartTiming.failed(state.timing, "add_timeout")
-        remove_viewer(state)
-        close_signaling(state)
-        {:stop, :normal, {:error, :pipeline_unavailable}, state}
-    end
-  end
-
   defp handle_signal("sdp_offer", offer, state) do
     _ = Process.cancel_timer(state.offer_timeout_ref)
     state = mark(refresh(%{state | signaling_state: "offer_created", offer_sdp: extract_sdp(offer)}), :offered)
@@ -252,8 +238,9 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
       state.relay_session_id,
       state.viewer_session_id,
       signaling,
-      [ice_servers: peer_ice_servers(state, opts), timeout: config.offer_timeout_ms, notify: self()] ++
-        Keyword.take(opts, [:ice_port_range, :ice_ip_filter])
+      ice_servers: peer_ice_servers(state, opts),
+      timeout: config.offer_timeout_ms,
+      notify: self()
     )
   catch
     :exit, reason -> {:exit, reason}
@@ -286,13 +273,12 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
   end
 
   # The browser's ICE list arrives without TURN credentials (web-ng mints
-  # those for the browser only). This peer mints its own for the TURN servers
-  # it is configured with. Those are the ones that cannot reach its host
-  # address: an external relay, and the in-cluster TURN Service unless it runs
-  # single hop. There a relay candidate has to exist on both sides. With no
-  # such server the ICE credential backend is `none` here and the browser's
-  # relay pairs with this peer's host candidate. `ice_transport_policy` stays
-  # `:all`, so host and server-reflexive pairs are still tried first.
+  # those for the browser only). This peer mints its own, against the
+  # in-cluster TURN Service, so a relay candidate exists on both sides: a
+  # browser relay can then pair with this peer's relay on the same TURN
+  # server, which is the only pair a cluster-internal peer can offer to a
+  # browser behind NAT. `ice_transport_policy` stays `:all`, so host and
+  # server-reflexive pairs are still tried first.
   defp peer_ice_servers(state, opts) do
     %{ice_servers: ice_servers} =
       IceCredentials.peer_ice_servers(

@@ -70,10 +70,4 @@ defmodule ServiceRadarWebNG.Dashboards.AuthoredVisualsTest do
              fields
            )
   end
-
-  test "offers the camera grid for a query that selects cameras, even one that matches none yet" do
-    assert :camera_grid in Visuals.compatible_visuals([], [], "in:cameras group:$site")
-    refute :camera_grid in Visuals.compatible_visuals([], [], "in:devices")
-    refute :camera_grid in Visuals.compatible_visuals([], [], ~s|in:cameras stats:"count() as total"|)
-  end
 end

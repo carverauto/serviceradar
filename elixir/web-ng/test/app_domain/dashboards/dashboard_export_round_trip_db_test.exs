@@ -76,21 +76,6 @@ defmodule ServiceRadarWebNG.Dashboards.DashboardExportRoundTripDbTest do
         visual_config: %{},
         layout: %{"x" => 0, "y" => 4, "w" => 12, "h" => 4},
         position: 2
-      },
-      %{
-        title: "Gate cameras",
-        srql_query: "in:cameras group:$site",
-        visual_type: :camera_grid,
-        data_binding: %{},
-        display_config: %{},
-        visual_config: %{
-          "page_size" => 16,
-          "pinned_camera_ids" => ["00000000-0000-4000-8000-00000000000b", "00000000-0000-4000-8000-00000000000a"],
-          "tour_interval_seconds" => 20,
-          "show_offline" => false
-        },
-        layout: %{"x" => 0, "y" => 8, "w" => 12, "h" => 12},
-        position: 3
       }
     ]
 

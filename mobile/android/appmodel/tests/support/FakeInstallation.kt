@@ -9,7 +9,7 @@ import java.net.URI
 import java.net.URLDecoder
 import kotlinx.coroutines.delay
 
-/** An installation with one user, whose email address names the host. Its tokens never expire. */
+/** An installation with one user, whose email address names the host. */
 class FakeInstallation(val host: String) {
     var discovery = discovery()
     var isReachable = true
@@ -17,9 +17,16 @@ class FakeInstallation(val host: String) {
     var retryAfterSeconds: Int? = null
     var features = """{"id":"dashboards","available":true,"reason":null}"""
     var homeDashboard = "null"
+    var permissions = emptyList<String>()
+
+    /** How long an access token works. The app can get a new one for it. */
+    var tokenSeconds = 86_400
 
     /** Answers the requests below "/api/mobile/v1/dashboards". */
     var dashboards: (path: String, request: HttpRequest) -> HttpResponse = { _, _ -> json(404, "{}") }
+
+    /** Answers queries, and requests below "/api/mobile/v1/alerts". */
+    var explore: (path: String, request: HttpRequest) -> HttpResponse = { _, _ -> json(404, "{}") }
 
     /** Requests that this host should never get, such as a token of another one. */
     val violations = mutableListOf<String>()
@@ -49,18 +56,28 @@ class FakeInstallation(val host: String) {
         paths += path
         return when (path) {
             "/.well-known/serviceradar/mobile" -> json(200, discovery)
+
             "/oauth/token" -> exchange(fields(checkNotNull(request.body).decodeToString()))
+
             "/oauth/revoke" -> revoke(fields(checkNotNull(request.body).decodeToString()))
+
             "/api/mobile/v1/bootstrap" -> bootstrap(request)
-            else -> if (path.startsWith(DASHBOARDS)) dashboard(request, path) else json(404, "{}")
+
+            else -> when {
+                path.startsWith(DASHBOARDS) -> dashboard(request, path)
+                path == "/api/query" || path.startsWith(ALERTS) -> refusal(request) ?: explore(path, request)
+                else -> json(404, "{}")
+            }
         }
     }
 
     private fun exchange(form: Map<String, String>): HttpResponse {
-        if (codes.remove(form["code"]) == null) return json(400, """{"error":"invalid_grant"}""")
+        val isKnown = codes.remove(form["code"]) != null || live.remove(form["refresh_token"])
+        if (!isKnown) return json(400, """{"error":"invalid_grant"}""")
         val token = "token-${++issued}-$host"
         live += token
-        return json(200, """{"access_token":"$token","token_type":"Bearer","expires_in":86400}""")
+        val tokens = """"access_token":"$token","refresh_token":"$token","expires_in":$tokenSeconds"""
+        return json(200, """{$tokens,"token_type":"Bearer"}""")
     }
 
     private fun revoke(form: Map<String, String>): HttpResponse {
@@ -84,7 +101,8 @@ class FakeInstallation(val host: String) {
         return json(
             apiStatus,
             """{"api_level":1,"user":{"email":"operator@$host","display_name":null},
-               "permissions":[],"features":[$features],"home_dashboard":$homeDashboard}""",
+               "permissions":[${permissions.joinToString { "\"$it\"" }}],
+               "features":[$features],"home_dashboard":$homeDashboard}""",
         )
     }
 
@@ -98,6 +116,7 @@ class FakeInstallation(val host: String) {
     }
 
     companion object {
+        private const val ALERTS = "/api/mobile/v1/alerts/"
         private const val DASHBOARDS = "/api/mobile/v1/dashboards"
 
         fun discovery(apiLevel: Int = 1, available: Boolean = true, reason: String? = null): String {

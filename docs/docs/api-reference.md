@@ -33,34 +33,24 @@ Protocol, add the `mcp` scope and see [MCP Integration](./mcp-integration.md).
 
 ## Rate limits
 
-Signed-in API requests count per user. Each user has a budget of 600 requests a
-minute (`api_user`), kept for each combination of client IP and authenticated
-user, so people behind one office address do not use up each other's budget.
-The budget covers queries, the SRQL catalog, devices, camera and Proxmox console
-sessions, recordings and their playlists, spatial endpoints, `/api/mobile/v1/*`
-mobile app endpoints, `/api/horizon/*` and dashboard proxy requests, `/api/v2`
-declarative checks and catalog requests, session keepalive, and
-`/api/remote-access/*` session, WebRTC signaling, file-transfer, host-key,
-recording, and desktop-target requests. Changing endpoints or tokens does not
-create a separate allowance: an API token counts for the user it acts as.
+The authenticated `/api` scope uses the shared `api_default` request budget,
+keyed by client IP rather than user or token. This includes queries, the SRQL
+catalog, devices, camera and Proxmox console sessions, spatial endpoints,
+`/api/horizon/*` proxy requests, and `/api/remote-access/*` session, WebRTC
+signaling, file-transfer, host-key, recording, and desktop-target requests.
+Requests from the same client IP share the budget with other routes using
+`api_default`; changing endpoints or tokens does not create a separate
+allowance. Separately declared scopes such as `/api/admin` are not covered by
+this scope's limiter. [Camera snapshots](./camera-recording.md#camera-snapshots)
+use a separate `camera_snapshot` budget shared across cameras for each
+combination of client IP and authenticated user.
 
-Content security policy reports and northbound action callbacks carry no
-signed-in user. Together they share 120 requests a minute per client IP
-(`api_default`). Sign-in and token requests have limits of their own.
-
-Separately declared scopes such as `/api/admin` are not covered by these
-budgets. [Camera snapshots](./camera-recording.md#camera-snapshots) use a
-separate `camera_snapshot` budget shared across cameras for each combination of
-client IP and authenticated user. With more than one web-ng replica, each
-replica counts on its own.
-
-For signed-in routes, authentication runs first: requests rejected as
-unauthenticated return `401` without consuming a user budget. Responses passing
-through the limiter include `x-ratelimit-limit`, `x-ratelimit-remaining`, and
-`x-ratelimit-reset` headers. When exhausted, requests receive `429` with
-`error: "rate_limited"` and `retry_after` in a JSON response body. Wait for the
-`retry-after` header's number of seconds before retrying, and reduce polling or
-request bursts.
+Authentication runs first: requests rejected as unauthenticated return `401`
+without consuming this budget. Responses passing through the limiter include
+`x-ratelimit-limit`, `x-ratelimit-remaining`, and `x-ratelimit-reset` headers.
+When exhausted, JSON clients receive `429` with `error: "rate_limited"` and
+`retry_after` in the response body. Wait for the `retry-after` header's number
+of seconds before retrying, and reduce polling or request bursts.
 
 For bucket configuration and defaults, see
 [`ServiceRadar.Security.RateLimiter`](https://github.com/carverauto/serviceradar/blob/staging/elixir/serviceradar_core/lib/serviceradar/security/rate_limiter.ex).
@@ -202,8 +192,7 @@ require an operator or administrator, with the internal system bypass.
 OAuth2 API bearer grants are enforced at the shared API boundary before
 JSON:API dispatch and before every `:api_key_auth` controller. A `read` grant
 permits `GET`, `HEAD`, and `OPTIONS` plus the audited read-only `POST`
-exceptions (`/api/query`, `/api/admin/topology/route-analysis`,
-`/api/mobile/v1/dashboards/authored/{id}/panels/{panel_id}/data`, and
+exceptions (`/api/query`, `/api/admin/topology/route-analysis`, and
 `/api/v1/identity/resolve` batch resolution), except the FieldSurvey ingest
 upgrades (`GET /v1/field-survey/:session/rf-observations`, `pose-samples`,
 and `spectrum-observations`), which require `write` or `admin` because the
@@ -237,8 +226,7 @@ see the [OpenAPI dump task](https://github.com/carverauto/serviceradar/blob/stag
 Horizon control-plane requests to a configured Horizon upstream with
 server-side Bearer key injection, so Horizon API keys are never exposed to the
 browser. All routes sit inside the authenticated `/api` scope (browser session
-or Bearer JWT/API token) and count toward the user's
-[`api_user` request budget](#rate-limits).
+or Bearer JWT/API token) and share the `api_default` rate-limit budget.
 
 Allowlisted routes and required permissions:
 

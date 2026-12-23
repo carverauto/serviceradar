@@ -9,8 +9,10 @@ kt_jvm_library(
         "//android/appmodel/tests/parity:__pkg__",
     ],
     deps = [
+        "//android/cameras",
         "//android/core",
         "//android/dashboards",
+        "//android/explore",
         "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
         "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json_jvm",
     ],
@@ -23,6 +25,8 @@ kt_jvm_library(
     visibility = ["//android/appmodel/tests/parity:__pkg__"],
     deps = [
         ":appmodel",
+        "//android/cameras",
+        "//android/cameras:test_support",
         "//android/core",
         "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
         "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test_jvm",
@@ -39,8 +43,11 @@ kt_jvm_library(
         deps = [
             ":appmodel",
             ":test_support",
+            "//android/cameras",
+            "//android/cameras:test_support",
             "//android/core",
             "//android/dashboards",
+            "//android/explore",
             "@mobile_maven//:io_kotest_kotest_property_jvm",
             "@mobile_maven//:junit_junit",
             "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",

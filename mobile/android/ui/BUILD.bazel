@@ -1,0 +1,66 @@
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library", "kt_jvm_test")
+
+# What the drawings show and say. Platform-free, so it builds and tests on a plain JVM.
+kt_jvm_library(
+    name = "drawing",
+    srcs = glob(["drawing/*.kt"]),
+    visibility = ["//android:__subpackages__"],
+)
+
+# The parts that the pages of the app share. They take plain values and know nothing of the server.
+kt_android_library(
+    name = "ui",
+    srcs = glob(["src/*.kt"]),
+    custom_package = "com.serviceradar.mobile.ui",
+    manifest = "AndroidManifest.xml",
+    plugins = ["//android/app:compose_compiler"],
+    resource_files = glob(["res/**"]),
+    visibility = ["//android:__subpackages__"],
+    deps = [
+        ":drawing",
+        "//design:tokens_kotlin",
+        "@mobile_maven//:androidx_annotation_annotation_jvm",
+        "@mobile_maven//:androidx_compose_foundation_foundation",
+        "@mobile_maven//:androidx_compose_foundation_foundation_layout",
+        "@mobile_maven//:androidx_compose_material3_material3",
+        "@mobile_maven//:androidx_compose_runtime_runtime",
+        "@mobile_maven//:androidx_compose_ui_ui",
+        "@mobile_maven//:androidx_compose_ui_ui_geometry",
+        "@mobile_maven//:androidx_compose_ui_ui_graphics",
+        "@mobile_maven//:androidx_compose_ui_ui_text",
+        "@mobile_maven//:androidx_compose_ui_ui_unit",
+    ],
+)
+
+kt_jvm_library(
+    name = "test_support",
+    testonly = True,
+    srcs = ["tests/support/DrawingCases.kt"],
+    deps = [
+        ":drawing",
+        "@mobile_maven//:junit_junit",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json_jvm",
+    ],
+)
+
+# One target for each test class, named after its file.
+[
+    kt_jvm_test(
+        name = name,
+        size = "small",
+        srcs = ["tests/%s.kt" % name],
+        data = ["//design:drawings.json"],
+        test_class = "com.serviceradar.mobile.ui.drawing." + name,
+        deps = [
+            ":drawing",
+            ":test_support",
+            "@mobile_maven//:junit_junit",
+            "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json_jvm",
+        ],
+    )
+    for name in [
+        path.removeprefix("tests/").removesuffix(".kt")
+        for path in glob(["tests/*Test.kt"])
+    ]
+]

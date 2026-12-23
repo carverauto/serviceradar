@@ -1,0 +1,61 @@
+{
+  "about": "Nothing is recorded for a while. The app shows it, offers the next recorded time, and steps over it.",
+  "after": "camera_recordings.json",
+  "steps": [
+    {
+      "do": "pause"
+    },
+    {
+      "do": "jump_to",
+      "time": "09:20:00"
+    },
+    {
+      "expect": {
+        "player": {
+          "state": "gap",
+          "at": "09:20:00",
+          "next": "09:30:00"
+        },
+        "sent": []
+      }
+    },
+    {
+      "answers": {
+        "POST /api/mobile/v1/cameras/00000000-0000-4000-8000-0000000000c1/playback": {
+          "status": 201,
+          "json": {
+            "data": {
+              "expires_at": "2026-06-12T15:15:00Z",
+              "from_us": 1781274600000000,
+              "to_us": 1781274960000000,
+              "playlist_path": "/api/mobile/v1/media/cameras/00000000-0000-4000-8000-0000000000c1/playlist.m3u8?media_token=media-ticket-2"
+            }
+          }
+        }
+      }
+    },
+    {
+      "do": "step",
+      "to": "next"
+    },
+    {
+      "expect": {
+        "player": {
+          "state": "paused",
+          "at": "09:30:00",
+          "next": null
+        },
+        "sent": [
+          {
+            "request": "POST /api/mobile/v1/cameras/00000000-0000-4000-8000-0000000000c1/playback",
+            "json": {
+              "from_us": 1781274600000000,
+              "to_us": 1781274960000000,
+              "stream_profile_id": "00000000-0000-4000-8000-0000000000c9"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

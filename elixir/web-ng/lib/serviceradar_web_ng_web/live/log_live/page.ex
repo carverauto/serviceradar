@@ -40,18 +40,13 @@ defmodule ServiceRadarWebNGWeb.LogLive.Page do
   import ServiceRadarWebNGWeb.LogLive.TracesTable, only: [traces_table: 1]
   import ServiceRadarWebNGWeb.MetricWindowComponents, only: [metric_window_controls: 1]
 
-  alias ServiceRadarWebNGWeb.Components.EventTypePicker
   alias ServiceRadarWebNGWeb.Components.ServicePicker
   alias ServiceRadarWebNGWeb.Observability.ServiceFilter
   alias ServiceRadarWebNGWeb.ObservabilityPaths
 
   def render(assigns) do
     pagination = get_in(assigns, [:srql, :pagination]) || %{}
-
-    assigns =
-      assigns
-      |> assign(:pagination, pagination)
-      |> assign_new(:event_type_picker, &EventTypePicker.initial_state/0)
+    assigns = assign(assigns, :pagination, pagination)
 
     ~H"""
     <Layouts.app flash={@flash} current_scope={@current_scope} srql={@srql}>
@@ -219,7 +214,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Page do
                   :if={@active_tab == "events"}
                   live?={@events_live?}
                   query={Map.get(@srql, :query) || ""}
-                  event_filter?={EventTypePicker.authorized?(@current_scope)}
                 />
                 <.alerts_panel_controls :if={@active_tab == "alerts"} live?={@alerts_live?} />
                 <.netflow_presets
@@ -389,7 +383,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Page do
           />
 
           <ServicePicker.service_picker picker={@service_picker} />
-          <EventTypePicker.event_type_picker picker={@event_type_picker} />
         </div>
       </div>
     </Layouts.app>

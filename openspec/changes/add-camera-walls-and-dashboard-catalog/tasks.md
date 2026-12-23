@@ -29,8 +29,8 @@ stay near 500 lines; split a module before it grows past that.
 - [x] 3.6 Tests: inheritance, private dashboards not exposed by folder grants, revocation, variable precedence, template rendering, idempotent import.
 
 ## 4. Camera walls (phase 4)
-- [x] 4.1 `camera_grid` panel type in `DashboardPanel` and the definition format (query must be `in:cameras`; page sizes; pins; tour; offline handling); definition validation.
-- [x] 4.2 Camera grid component: server-side paging, tour timer, pinned-first ordering, offline tiles; split into modules under 500 lines.
+- [ ] 4.1 `camera_grid` panel type in `DashboardPanel` and the definition format (query must be `in:cameras`; page sizes; pins; tour; offline handling); definition validation.
+- [ ] 4.2 Camera grid component: server-side paging, tour timer, pinned-first ordering, offline tiles; split into modules under 500 lines.
 - [ ] 4.3 `/cameras`: default-wall routing and the paged camera browser (search, filters, sort, bulk tag, bulk add/remove device group membership, add to wall).
 - [ ] 4.4 `/dashboard` card: per-user choice of wall or query in `DashboardUserPreference`; fallbacks; counts from the authorized aggregate.
 - [ ] 4.5 Reconcile `add-dashboard-sidebar-shell`'s "Camera Operations Multiview" before whichever change archives second (amended in this PR).

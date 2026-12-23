@@ -85,19 +85,6 @@ defmodule ServiceRadarWebNGWeb.Api.FallbackController do
     conn |> put_status(:service_unavailable) |> json(%{error: "agent_tracker_unavailable"})
   end
 
-  # core-elx refused a camera or remote desktop viewer. The page shows the message.
-  def call(conn, {:error, :webrtc_capacity}) do
-    render_webrtc_refusal(conn, :webrtc_capacity, "the media server has no free WebRTC port for another viewer")
-  end
-
-  def call(conn, {:error, :no_webrtc_media_address}) do
-    render_webrtc_refusal(
-      conn,
-      :no_webrtc_media_address,
-      "the media server has no address on the WebRTC media network"
-    )
-  end
-
   # Handle Ash authorization errors (policy failures)
   def call(conn, {:error, %Forbidden{} = error}) do
     AuthorizationAudit.log_failure(conn, error)
@@ -150,12 +137,6 @@ defmodule ServiceRadarWebNGWeb.Api.FallbackController do
     conn
     |> put_status(:bad_request)
     |> json(%{error: to_string(reason)})
-  end
-
-  defp render_webrtc_refusal(conn, reason, message) do
-    conn
-    |> put_status(:service_unavailable)
-    |> json(%{error: to_string(reason), message: message})
   end
 
   defp format_changeset_errors(changeset) do

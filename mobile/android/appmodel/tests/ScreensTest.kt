@@ -2,9 +2,8 @@ package com.serviceradar.mobile.appmodel
 
 import com.serviceradar.mobile.appmodel.screens.CatalogView
 import com.serviceradar.mobile.appmodel.screens.DashboardScreen
-import com.serviceradar.mobile.appmodel.screens.FavoritesScreen
+import com.serviceradar.mobile.appmodel.screens.ExploreScreen
 import com.serviceradar.mobile.appmodel.screens.FolderScreen
-import com.serviceradar.mobile.appmodel.screens.NoDashboardsScreen
 import com.serviceradar.mobile.appmodel.screens.PanelRow
 import com.serviceradar.mobile.appmodel.screens.Screen
 import com.serviceradar.mobile.appmodel.screens.Screens
@@ -82,6 +81,7 @@ class ScreensTest {
         phone.app.start()
         phone.settle()
         phone.signInTo(host)
+        phone.screens.openFolder(Tab.EXPLORE, null, "")
         return phone
     }
 
@@ -112,33 +112,32 @@ class ScreensTest {
     fun eachTabKeepsItsOwnWay() = runTest {
         val phone = signedInPhone()
         assertEquals("nothing is loaded before it is seen", emptyList<String>(), asked)
-        val root = see<FolderScreen>(phone, Tab.DASHBOARDS)
+        val root = see<FolderScreen>(phone, Tab.EXPLORE)
         assertEquals(listOf("SITE01"), root.view().titles()["Folders"])
 
         val screens = phone.screens
-        screens.openFolder(Tab.DASHBOARDS, "f-1", "SITE01")
-        val folder = see<FolderScreen>(phone, Tab.DASHBOARDS)
+        screens.openFolder(Tab.EXPLORE, "f-1", "SITE01")
+        val folder = see<FolderScreen>(phone, Tab.EXPLORE)
         val entry = folder.view().entry("d-2")
-        screens.open(Tab.DASHBOARDS, entry)
+        screens.open(Tab.EXPLORE, entry)
         // A second tap, and one on a dashboard that only the browser can show.
-        screens.open(Tab.DASHBOARDS, entry)
-        screens.open(Tab.DASHBOARDS, folder.view().entry("d-3"))
-        val opened = see<DashboardScreen>(phone, Tab.DASHBOARDS)
+        screens.open(Tab.EXPLORE, entry)
+        screens.open(Tab.EXPLORE, folder.view().entry("d-3"))
+        val opened = see<DashboardScreen>(phone, Tab.EXPLORE)
         assertEquals("d-2", opened.state.value.open?.dashboard?.id)
         assertEquals(
             listOf(Feature.DASHBOARD_CATALOG, Feature.DASHBOARD_CATALOG, Feature.DASHBOARD_VIEW),
-            phone.path(Tab.DASHBOARDS).map { it.feature },
+            phone.path(Tab.EXPLORE).drop(1).map { it.feature },
         )
         assertEquals(1, phone.path(Tab.HOME).size)
 
         // The way back leads to the folder as it was left.
         val before = asked.size
-        screens.back(Tab.DASHBOARDS)
-        assertTrue(see<FolderScreen>(phone, Tab.DASHBOARDS) === folder)
-        screens.openSearch(Tab.DASHBOARDS)
-        screens.openFolder(Tab.DASHBOARDS, null, "")
-        screens.back(Tab.DASHBOARDS)
-        assertTrue(see<FolderScreen>(phone, Tab.DASHBOARDS) === root)
+        screens.back(Tab.EXPLORE)
+        assertTrue(see<FolderScreen>(phone, Tab.EXPLORE) === folder)
+        screens.openSearch(Tab.EXPLORE)
+        screens.openFolder(Tab.EXPLORE, null, "")
+        assertTrue(see<FolderScreen>(phone, Tab.EXPLORE) === root)
         assertEquals(before, asked.size)
     }
 
@@ -146,9 +145,9 @@ class ScreensTest {
     fun aPackageWithAMobileViewIsADashboardOfItsOwnType() = runTest {
         val phone = signedInPhone()
         val screens = phone.screens
-        val root = see<FolderScreen>(phone, Tab.DASHBOARDS)
-        screens.open(Tab.DASHBOARDS, root.view().entry("d-4"))
-        val shown = see<DashboardScreen>(phone, Tab.DASHBOARDS)
+        val root = see<FolderScreen>(phone, Tab.EXPLORE)
+        screens.open(Tab.EXPLORE, root.view().entry("d-4"))
+        val shown = see<DashboardScreen>(phone, Tab.EXPLORE)
         assertEquals("/package/d-4", asked.last())
         val address = checkNotNull(phone.state.installation).address
         assertEquals("https://host01.example.com/dashboard/d-4", shown.state.value.fullDashboard?.on(address))
@@ -157,15 +156,15 @@ class ScreensTest {
         assertEquals(true, shown.state.value.isFavorite)
 
         // A row of a map can lead to an authored dashboard with any ID.
-        screens.open(Tab.DASHBOARDS, MapLink.OfDashboard(DashboardType.AUTHORED, "d-4"), "SITE01")
-        assertEquals("SITE01", (phone.path(Tab.DASHBOARDS).last() as DashboardScreen).state.value.title)
-        val authored = see<DashboardScreen>(phone, Tab.DASHBOARDS)
+        screens.open(Tab.EXPLORE, MapLink.OfDashboard(DashboardType.AUTHORED, "d-4"), "SITE01")
+        assertEquals("SITE01", (phone.path(Tab.EXPLORE).last() as DashboardScreen).state.value.title)
+        val authored = see<DashboardScreen>(phone, Tab.EXPLORE)
         assertEquals("/authored/d-4", asked.last())
         assertNull(authored.state.value.fullDashboard)
 
         // Or to a package that only the browser can show.
-        screens.open(Tab.DASHBOARDS, MapLink.OfDashboard(DashboardType.PACKAGE, "d-3"), "SITE02")
-        val unknown = see<DashboardScreen>(phone, Tab.DASHBOARDS).state.value
+        screens.open(Tab.EXPLORE, MapLink.OfDashboard(DashboardType.PACKAGE, "d-3"), "SITE02")
+        val unknown = see<DashboardScreen>(phone, Tab.EXPLORE).state.value
         assertTrue(unknown.failure is ApiException.NotFound)
         assertEquals("https://host01.example.com/dashboards/d-3", unknown.fullDashboard?.on(address))
     }
@@ -174,10 +173,10 @@ class ScreensTest {
     fun aDashboardThatWasChangedIsLoadedAgain() = runTest {
         panels = listOf("p-1")
         val phone = signedInPhone()
-        val root = see<FolderScreen>(phone, Tab.DASHBOARDS)
+        val root = see<FolderScreen>(phone, Tab.EXPLORE)
         asked.clear()
-        phone.screens.open(Tab.DASHBOARDS, root.view().entry("d-1"))
-        val screen = see<DashboardScreen>(phone, Tab.DASHBOARDS)
+        phone.screens.open(Tab.EXPLORE, root.view().entry("d-1"))
+        val screen = see<DashboardScreen>(phone, Tab.EXPLORE)
         phone.settle()
         val before = screen.state.value.open
         // The definition is the same, so asking for it once more is enough.
@@ -186,7 +185,7 @@ class ScreensTest {
         panels = listOf("p-2")
         checkNotNull(before).reload()
         phone.settle()
-        see<DashboardScreen>(phone, Tab.DASHBOARDS)
+        see<DashboardScreen>(phone, Tab.EXPLORE)
         val after = checkNotNull(screen.state.value.open)
         assertEquals(setOf("p-2"), after.state.value.panels.keys)
         phone.settle()
@@ -212,20 +211,20 @@ class ScreensTest {
         val phone = signedInPhone()
         phone.app.lock.change(LockDelay.AT_ONCE)
         phone.settle()
-        val root = see<FolderScreen>(phone, Tab.DASHBOARDS)
-        phone.screens.open(Tab.DASHBOARDS, root.view().entry("d-1"))
+        val root = see<FolderScreen>(phone, Tab.EXPLORE)
+        phone.screens.open(Tab.EXPLORE, root.view().entry("d-1"))
         val row = PanelRow("p-1", RowView("SITE01"), MapLink.Device("device-1"))
-        see<DashboardScreen>(phone, Tab.DASHBOARDS).details.open(row)
+        see<DashboardScreen>(phone, Tab.EXPLORE).details.open(row)
 
         phone.app.leftScreen()
         phone.comeBackAfter(0)
         assertEquals(AppLock.State.LOCKED, phone.app.lock.state.value)
         // The lock screen takes the place of the dashboard.
-        phone.path(Tab.DASHBOARDS).last().left()
+        phone.path(Tab.EXPLORE).last().left()
         phone.app.lock.unlock()
         phone.settle()
 
-        val details = see<DashboardScreen>(phone, Tab.DASHBOARDS).details
+        val details = see<DashboardScreen>(phone, Tab.EXPLORE).details
         assertEquals(row, details.state.value)
         details.close()
         assertNull(details.state.value)
@@ -235,24 +234,26 @@ class ScreensTest {
     fun aFavoriteChangesEverywhereOnceTheServerHasIt() = runTest {
         val phone = signedInPhone()
         val screens = phone.screens
-        val home = see<FavoritesScreen>(phone, Tab.HOME)
-        val root = see<FolderScreen>(phone, Tab.DASHBOARDS)
-        screens.open(Tab.DASHBOARDS, root.view().entry("d-2"))
-        val dashboard = see<DashboardScreen>(phone, Tab.DASHBOARDS)
+        screens.back(Tab.EXPLORE)
+        val favorites = checkNotNull(see<ExploreScreen>(phone, Tab.EXPLORE).favorites)
+        screens.openFolder(Tab.EXPLORE, null, "")
+        val root = see<FolderScreen>(phone, Tab.EXPLORE)
+        screens.open(Tab.EXPLORE, root.view().entry("d-2"))
+        val dashboard = see<DashboardScreen>(phone, Tab.EXPLORE)
         assertEquals(false, dashboard.state.value.isFavorite)
 
-        fun onHome() = CatalogView.favorites(home.list.state.value, ::describe).titles()["Favorites"].orEmpty()
+        fun atTheStart() = CatalogView.favorites(favorites.state.value, ::describe).titles()["Favorites"].orEmpty()
         screens.setFavorite(DashboardType.AUTHORED, "d-2", true)
         // A second tap before the answer.
         screens.setFavorite(DashboardType.AUTHORED, "d-2", false)
         phone.settle()
         assertEquals(true, dashboard.state.value.isFavorite)
-        assertEquals(listOf("Dashboard d-1", "Dashboard d-2"), onHome())
+        assertEquals(listOf("Dashboard d-1", "Dashboard d-2"), atTheStart())
         assertTrue(root.view().entry("d-2").isFavorite)
 
         screens.setFavorite(DashboardType.AUTHORED, "d-1", false)
         phone.settle()
-        assertEquals(listOf("Dashboard d-2"), onHome())
+        assertEquals(listOf("Dashboard d-2"), atTheStart())
 
         host.isReachable = false
         screens.setFavorite(DashboardType.AUTHORED, "d-2", false)
@@ -266,8 +267,8 @@ class ScreensTest {
     @Test
     fun theSearchWaitsUntilTheUserStopsTyping() = runTest {
         val phone = signedInPhone()
-        phone.screens.openSearch(Tab.DASHBOARDS)
-        val search = phone.path(Tab.DASHBOARDS).last() as SearchScreen
+        phone.screens.openSearch(Tab.EXPLORE)
+        val search = phone.path(Tab.EXPLORE).last() as SearchScreen
         for (typed in listOf("u", "up", "up ", "uplink")) {
             search.search(typed)
             testScheduler.advanceTimeBy(100)
@@ -286,49 +287,52 @@ class ScreensTest {
     }
 
     @Test
-    fun homeIsWhatTheServerSaysAndFollowsIt() = runTest {
+    fun exploreBeginsWithTheHomeDashboardThatTheServerSays() = runTest {
         host.homeDashboard = """{"id":"d-1","path":"/dashboard/d-1","title":"Uplinks","type":"authored"}"""
         val phone = signedInPhone()
-        val first = see<DashboardScreen>(phone, Tab.HOME)
-        assertEquals(Feature.HOME_DASHBOARD, first.feature)
-        assertEquals("d-1", first.state.value.open?.dashboard?.id)
+        phone.screens.back(Tab.EXPLORE)
+        val first = see<ExploreScreen>(phone, Tab.EXPLORE)
+        val uplinks = checkNotNull(first.homeDashboard)
+        assertEquals("Uplinks", uplinks.title)
+        phone.screens.openHomeDashboard(Tab.EXPLORE, uplinks)
+        val opened = see<DashboardScreen>(phone, Tab.EXPLORE)
+        assertEquals(Feature.HOME_DASHBOARD, opened.feature)
+        assertEquals("d-1", opened.state.value.open?.dashboard?.id)
 
-        // The same answer leaves the screen as it is.
+        // The same answer leaves the screens as they are.
         phone.app.refresh()
         phone.settle()
-        assertTrue(phone.path(Tab.HOME).single() === first)
+        assertEquals(listOf(first, opened), phone.path(Tab.EXPLORE))
 
+        // Another one leaves what the user is reading.
         host.homeDashboard = """{"id":"d-4","path":"/dashboards/d-4","title":"Site map","type":"package"}"""
         phone.app.refresh()
         phone.settle()
-        val map = see<DashboardScreen>(phone, Tab.HOME)
+        assertTrue(phone.path(Tab.EXPLORE).last() === opened)
+        phone.screens.back(Tab.EXPLORE)
+        phone.screens.openHomeDashboard(
+            Tab.EXPLORE,
+            checkNotNull(see<ExploreScreen>(phone, Tab.EXPLORE).homeDashboard),
+        )
+        val map = see<DashboardScreen>(phone, Tab.EXPLORE)
         assertEquals("d-4", map.state.value.open?.dashboard?.id)
-        assertEquals(Feature.HOME_DASHBOARD, map.feature)
         // A row of the map leads to the map itself.
-        phone.screens.open(Tab.HOME, MapLink.OfDashboard(DashboardType.PACKAGE, "d-4"), "SITE01")
-        assertTrue(phone.path(Tab.HOME).single() === map)
+        phone.screens.open(Tab.EXPLORE, MapLink.OfDashboard(DashboardType.PACKAGE, "d-4"), "SITE01")
+        assertTrue(phone.path(Tab.EXPLORE).last() === map)
+        phone.screens.back(Tab.EXPLORE)
 
-        // Only the browser can show this one, which the app learns when it asks.
-        host.homeDashboard = """{"id":"d-3","path":"/dashboards/d-3","title":"Old map","type":"package"}"""
-        phone.app.refresh()
-        phone.settle()
-        see<DashboardScreen>(phone, Tab.HOME)
-        val link = (phone.path(Tab.HOME).single() as FavoritesScreen).link
-        assertEquals("Old map", link?.title)
-        val address = checkNotNull(phone.state.installation).address
-        assertEquals("https://host01.example.com/dashboards/d-3", link?.page?.on(address))
-
-        host.homeDashboard = "null"
         host.features = """{"id":"dashboards","available":false,"reason":"permission_required"}"""
         phone.app.refresh()
         phone.settle()
-        assertNull((phone.path(Tab.HOME).single() as NoDashboardsScreen).availability)
+        val last = phone.path(Tab.EXPLORE).single() as ExploreScreen
+        assertNull(last.homeDashboard)
+        assertNull(last.favorites)
     }
 
     @Test
     fun anEndedSessionOnAnyScreenLeadsToSignIn() = runTest {
         val phone = signedInPhone()
-        val root = phone.path(Tab.DASHBOARDS).single()
+        val root = phone.path(Tab.EXPLORE).last()
         host.endSessions()
         launch { root.whileShown() }
         assertEquals(SignInNotice.SESSION_ENDED, (phone.settle() as AppState.SignIn).notice)
@@ -337,10 +341,10 @@ class ScreensTest {
     @Test
     fun aDashboardThatCouldNotBeOpenedCanBeTriedAgain() = runTest {
         val phone = signedInPhone()
-        val root = see<FolderScreen>(phone, Tab.DASHBOARDS)
-        phone.screens.open(Tab.DASHBOARDS, root.view().entry("d-1"))
+        val root = see<FolderScreen>(phone, Tab.EXPLORE)
+        phone.screens.open(Tab.EXPLORE, root.view().entry("d-1"))
         host.dashboards = { _, _ -> host.json(404, "{}") }
-        val screen = see<DashboardScreen>(phone, Tab.DASHBOARDS)
+        val screen = see<DashboardScreen>(phone, Tab.EXPLORE)
         assertTrue(screen.state.value.failure is ApiException.NotFound)
         assertEquals("Dashboard d-1", screen.state.value.title)
         host.dashboards = ::answer

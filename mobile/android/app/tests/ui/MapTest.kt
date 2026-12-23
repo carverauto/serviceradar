@@ -10,6 +10,7 @@ class MapTest {
     fun showsASiteAndAllRowsOfAMap() {
         val phone = Phone().reset()
         phone.signInFromStart()
+        phone.openDashboards()
         val map = phone.openMap("Site map", MapColor.CRITICAL)
         assertEquals(
             "Map. Links: 6 rows. Backup links: 2 rows. Access points: 66 rows. Sites: 8 rows. Names: 8 rows.",
@@ -19,15 +20,17 @@ class MapTest {
         phone.tapMiddle(map)
         phone.see("down")
         phone.see("120")
-        phone.closeSheet("120")
+        phone.tap("Open device")
+        phone.scrollTo("Switch 1")
+        phone.goBack()
         phone.see("Open full dashboard")
 
         phone.scrollTo("Show as list")
         phone.tap("Show as list")
         phone.scrollTo("Status: up, Ap count: 360")
         phone.tap("Status: up, Ap count: 360")
-        phone.see("360")
-        phone.closeSheet("360")
+        phone.see("Open device")
+        phone.closeSheet("Open device")
         // A swipe on a list that is closing would keep it open.
         phone.closeSheet("Sites (8)")
         phone.see("Show as list")
@@ -39,6 +42,7 @@ class MapTest {
     fun aFingerScrollsPastTheMapAndBackAndTwoMoveIt() {
         val phone = Phone().reset()
         phone.signInFromStart()
+        phone.openDashboards()
         phone.openMap("Site map", MapColor.CRITICAL)
         phone.scrollTo("host08.example.com")
         phone.swipe(from = 0.7, to = 0.2)

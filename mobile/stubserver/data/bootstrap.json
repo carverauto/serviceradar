@@ -27,9 +27,9 @@
       "reason": null
     },
     {
-      "available": false,
+      "available": true,
       "id": "camera_live_view",
-      "reason": "permission_required"
+      "reason": null
     }
   ],
   "home_dashboard": {
@@ -41,6 +41,7 @@
   "permissions": [
     "analytics.view",
     "devices.cameras.recordings.view",
+    "devices.cameras.view",
     "devices.view",
     "observability.alerts.manage",
     "observability.alerts.view",

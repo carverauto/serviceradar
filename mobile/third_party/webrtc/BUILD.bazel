@@ -1,0 +1,37 @@
+load("@rules_android//android:rules.bzl", "aar_import", "android_library")
+load("@rules_apple//apple:resources.bzl", "apple_resource_group")
+
+# The tag switches off the check that all classes and methods exist. It fails because the library
+# calls ByteBuffer.clear, limit, position and rewind and FloatBuffer.position with the return types
+# of newer Java. Phones have these since Android 9 (libcore, @CovariantReturnType), but the SDK's
+# android.jar does not list them. Take the tag out to see that nothing else is missing.
+aar_import(
+    name = "android",
+    aar = "@webrtc_android//file",
+    tags = ["incomplete-deps-this-may-cause-runtime-errors"],
+    visibility = ["//android:__subpackages__"],
+    deps = ["@mobile_maven//:androidx_annotation_annotation_jvm"],
+)
+
+# Both apps contain the licence text as media/licenses/webrtc.md.
+genrule(
+    name = "license",
+    srcs = ["@webrtc_license//file"],
+    outs = ["assets/media/licenses/webrtc.md"],
+    cmd = "cp $< $@",
+)
+
+android_library(
+    name = "android_license",
+    assets = ["assets/media/licenses/webrtc.md"],
+    assets_dir = "assets",
+    manifest = "AndroidManifest.xml",
+    visibility = ["//android:__subpackages__"],
+)
+
+apple_resource_group(
+    name = "ios_license",
+    strip_structured_resources_prefixes = ["assets"],
+    structured_resources = ["assets/media/licenses/webrtc.md"],
+    visibility = ["//ios:__subpackages__"],
+)

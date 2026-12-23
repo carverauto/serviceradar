@@ -3,10 +3,16 @@ import ServiceRadarCore
 /// An area of the installation that a permission or a missing part can close.
 public enum Area: String, Sendable {
     case dashboards
+    case devices
+    case flows
+    case cameras
 
     fileprivate var name: String {
         switch self {
         case .dashboards: "Dashboards"
+        case .devices: "Devices"
+        case .flows: "Flows"
+        case .cameras: "Cameras"
         }
     }
 }
@@ -33,31 +39,36 @@ extension Bootstrap {
 
 public enum AppTab: CaseIterable, Identifiable, Sendable {
     case home
-    case dashboards
+    case alerts
+    case devices
+    case cameras
+    /// Dashboards, logs, queries and everything else.
+    case explore
 
     public var id: Self { self }
 
     public var title: String {
         switch self {
         case .home: "Home"
-        case .dashboards: "Dashboards"
-        }
-    }
-
-    /// What the tab starts with.
-    public var feature: Feature {
-        switch self {
-        case .home: .homeDashboard
-        case .dashboards: .dashboardCatalog
+        case .alerts: "Alerts"
+        case .devices: "Devices"
+        case .cameras: "Cameras"
+        case .explore: "Explore"
         }
     }
 
     /// The tabs to show, in order.
     public static func visible(for bootstrap: Bootstrap) -> [AppTab] {
-        allCases.filter { tab in
+        let access = ExploreAccess(bootstrap)
+        return allCases.filter { tab in
             switch tab {
             case .home: true
-            case .dashboards: bootstrap.access(to: .dashboards) != .hidden
+            case .alerts: access.access(to: .alerts) != .hidden
+            case .devices: bootstrap.access(to: .devices) != .hidden
+            case .cameras: bootstrap.access(to: .cameras) != .hidden
+            // It says itself why it cannot open a part.
+            case .explore:
+                bootstrap.access(to: .dashboards) != .hidden || !ObserveItem.lists(for: access).isEmpty
             }
         }
     }

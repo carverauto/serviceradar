@@ -6,7 +6,6 @@ defmodule ServiceRadar.Catalog.PackManifest do
 
   alias ServiceRadar.Catalog.SecretFreeValidator
   alias ServiceRadar.Catalog.SvgSanitizer
-  alias ServiceRadar.Dashboards.CameraGrid
   alias ServiceRadar.Dashboards.DashboardPanel
   alias ServiceRadar.DeclarativeChecks.CanonicalJSON
   alias ServiceRadar.DeclarativeChecks.SchemaValidator
@@ -1537,23 +1536,13 @@ defmodule ServiceRadar.Catalog.PackManifest do
 
     layout_diags = validate_panel_layout(layout, file, "#{path}.layout")
     binding_diags = validate_panel_binding(binding, query, file, "#{path}.data_binding")
-    grid_diags = validate_camera_grid(visual, query, panel["visual_config"], file, path)
 
-    Enum.reverse(diags, layout_diags ++ binding_diags ++ grid_diags)
+    Enum.reverse(diags, layout_diags ++ binding_diags)
   end
 
   defp validate_one_panel(_other, idx, _allowed_visuals, file) do
     [diag(file, "$.panels[#{idx}]", "invalid_type", "panel must be an object")]
   end
-
-  defp validate_camera_grid("camera_grid", query, config, file, path) do
-    case CameraGrid.validate(query, config) do
-      :ok -> []
-      {:error, message} -> [diag(file, path, "invalid_camera_grid", message)]
-    end
-  end
-
-  defp validate_camera_grid(_visual, _query, _config, _file, _path), do: []
 
   defp validate_panel_layout(layout, file, path) when is_map(layout) do
     x = Map.get(layout, "x")

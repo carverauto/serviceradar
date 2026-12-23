@@ -1,9 +1,6 @@
 package com.serviceradar.mobile.ui
 
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.Button
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -25,13 +22,13 @@ fun FailedScreen(state: AppState.Failed, model: AppModel, onInstallations: () ->
     val installation = state.installation
     MessageScreen(state.failure.title) {
         // Before a list is read, only the phone can have failed.
-        Text(state.failure.message(installation?.displayName ?: stringResource(R.string.this_device)))
-        Button(model::retry, Modifier.fillMaxWidth()) { Text(stringResource(R.string.try_again)) }
+        MessageText(state.failure.message(installation?.displayName ?: stringResource(R.string.this_device)))
+        PillButton(stringResource(R.string.try_again), model::retry, Modifier.fillMaxWidth(), PillKind.MAIN)
         if (state.failure.problem == Problem.SAVED_LIST_UNREADABLE) {
             StartOverButton(model::startOver)
         }
         if (installation != null) {
-            TextButton(onInstallations, Modifier.fillMaxWidth()) { Text(stringResource(R.string.installations)) }
+            PillButton(stringResource(R.string.installations), onInstallations, Modifier.fillMaxWidth())
         }
     }
 }
@@ -39,7 +36,7 @@ fun FailedScreen(state: AppState.Failed, model: AppModel, onInstallations: () ->
 @Composable
 private fun StartOverButton(onStartOver: () -> Unit) {
     var isAsking by rememberSaveable { mutableStateOf(false) }
-    TextButton({ isAsking = true }, Modifier.fillMaxWidth()) { Text(stringResource(R.string.start_over)) }
+    PillButton(stringResource(R.string.start_over), { isAsking = true }, Modifier.fillMaxWidth())
     if (!isAsking) return
     ConfirmDialog(
         title = stringResource(R.string.start_over_title),

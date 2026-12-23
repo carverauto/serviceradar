@@ -32,36 +32,6 @@ func TestEmbeddedLockAndPathsAreValid(t *testing.T) {
 	}
 }
 
-// The demo's camera configuration uses each -b path as the sub stream of the
-// path it is named after, so the two must show the same video at once.
-func TestSubPathsFollowTheirMainPath(t *testing.T) {
-	lock, err := ParseLock(defaultLock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	paths, err := ParsePaths(defaultPaths, lock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	byName := map[string]RTSPPath{}
-	for _, p := range paths.Paths {
-		byName[p.Path] = p
-	}
-	for _, main := range paths.Paths {
-		if strings.HasSuffix(main.Path, "-b") {
-			continue
-		}
-		if main.Rendition != RenditionMain {
-			t.Errorf("%s serves %q, want main", main.Path, main.Rendition)
-		}
-		want := main
-		want.Path, want.Rendition = main.Path+"-b", RenditionSub
-		if got := byName[want.Path]; got != want {
-			t.Errorf("sub path of %s = %+v, want %+v", main.Path, got, want)
-		}
-	}
-}
-
 func TestParseLockRejects(t *testing.T) {
 	valid := defaultLock
 	cases := map[string]func(string) string{
@@ -113,13 +83,12 @@ func TestParsePathsRejects(t *testing.T) {
 	}
 	valid := defaultPaths
 	cases := map[string]func(string) string{
-		"unknown clip":      func(s string) string { return strings.Replace(s, `"clip": "highway-401"`, `"clip": "nope"`, 1) },
-		"unknown rendition": func(s string) string { return strings.Replace(s, `"rendition": "sub"`, `"rendition": "tiny"`, 1) },
+		"unknown clip": func(s string) string { return strings.Replace(s, `"clip": "highway-401"`, `"clip": "nope"`, 1) },
 		"offset at end": func(s string) string {
-			return strings.Replace(s, `"start_offset_seconds": 0`, `"start_offset_seconds": 27.094`, 1)
+			return strings.Replace(s, `"start_offset_seconds": 13.5`, `"start_offset_seconds": 27.094`, 1)
 		},
 		"offset past end": func(s string) string {
-			return strings.Replace(s, `"start_offset_seconds": 0`, `"start_offset_seconds": 99`, 1)
+			return strings.Replace(s, `"start_offset_seconds": 13.5`, `"start_offset_seconds": 99`, 1)
 		},
 		"negative offset": func(s string) string {
 			return strings.Replace(s, `"start_offset_seconds": 0`, `"start_offset_seconds": -1`, 1)

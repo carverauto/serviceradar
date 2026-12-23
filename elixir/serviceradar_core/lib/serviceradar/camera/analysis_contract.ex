@@ -78,11 +78,7 @@ defmodule ServiceRadar.Camera.AnalysisContract do
       label: optional_string(detection, :label) || "detection",
       confidence:
         normalize_number(Map.get(detection, :confidence) || Map.get(detection, "confidence")),
-      severity_id:
-        normalize_severity_id(
-          Map.get(detection, :severity_id) || Map.get(detection, "severity_id")
-        ),
-      bbox: normalize_bbox(Map.get(detection, :bbox) || Map.get(detection, "bbox")),
+      bbox: normalize_map(Map.get(detection, :bbox) || Map.get(detection, "bbox") || %{}),
       attributes:
         normalize_map(Map.get(detection, :attributes) || Map.get(detection, "attributes") || %{})
     }
@@ -93,7 +89,6 @@ defmodule ServiceRadar.Camera.AnalysisContract do
       kind: "derived_finding",
       label: "detection",
       confidence: nil,
-      severity_id: nil,
       bbox: %{},
       attributes: %{}
     }
@@ -139,26 +134,6 @@ defmodule ServiceRadar.Camera.AnalysisContract do
   end
 
   defp normalize_map(_), do: %{}
-
-  defp normalize_bbox([x1, y1, x2, y2])
-       when is_number(x1) and is_number(y1) and is_number(x2) and is_number(y2) do
-    [x1 * 1.0, y1 * 1.0, x2 * 1.0, y2 * 1.0]
-  end
-
-  defp normalize_bbox(value) when is_map(value), do: normalize_map(value)
-  defp normalize_bbox(_), do: %{}
-
-  defp normalize_severity_id(value) when is_integer(value) and value >= 1 and value <= 6,
-    do: value
-
-  defp normalize_severity_id(value) when is_binary(value) do
-    case Integer.parse(String.trim(value)) do
-      {parsed, ""} when parsed >= 1 and parsed <= 6 -> parsed
-      _ -> nil
-    end
-  end
-
-  defp normalize_severity_id(_), do: nil
 
   defp optional_string(map, key) when is_map(map) do
     map

@@ -1,6 +1,6 @@
 // Package replayer fetches licensed demo clips from object storage, verifies
-// them against clips.lock.json, encodes each once at camera-like bitrates, and
-// loops them on RTSP paths through MediaMTX plus one ffmpeg publisher per path.
+// them against clips.lock.json, and serves each as a looping RTSP path
+// through MediaMTX plus one ffmpeg publisher per path.
 package replayer
 
 import (
@@ -43,14 +43,12 @@ type Lock struct {
 	Clips   []Clip `json:"clips"`
 }
 
-// RTSPPath maps one served RTSP path to a rendition of a locked clip and a
-// publisher start delay in seconds. Different delays give paths that share a
-// clip different phases; a camera's main and sub paths use the same one.
+// RTSPPath maps one served RTSP path to a locked clip and a publisher start
+// delay in seconds. Staggered starts give paired paths different clip phases.
 type RTSPPath struct {
-	Path               string    `json:"path"`
-	Clip               string    `json:"clip"`
-	Rendition          Rendition `json:"rendition"`
-	StartOffsetSeconds float64   `json:"start_offset_seconds"`
+	Path               string  `json:"path"`
+	Clip               string  `json:"clip"`
+	StartOffsetSeconds float64 `json:"start_offset_seconds"`
 }
 
 // Paths is the parsed paths.json.
@@ -149,9 +147,6 @@ func ParsePaths(data []byte, lock *Lock) (*Paths, error) {
 		clip, ok := lock.ClipByName(p.Clip)
 		if !ok {
 			return nil, fmt.Errorf("%w: path %q names unknown clip %q", errInvalidPaths, p.Path, p.Clip)
-		}
-		if _, ok := encodeArgs[p.Rendition]; !ok {
-			return nil, fmt.Errorf("%w: path %q names unknown rendition %q", errInvalidPaths, p.Path, p.Rendition)
 		}
 		if p.StartOffsetSeconds < 0 || p.StartOffsetSeconds >= clip.DurationSeconds {
 			return nil, fmt.Errorf(

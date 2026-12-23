@@ -40,10 +40,7 @@ defmodule ServiceRadarWebNG.OAuth.Client do
     unverifiable_sso_seconds: nil,
     # How a sign-in from a session a gateway proxy established is stored. :oidc
     # makes it an SSO sign-in the provider cannot re-check.
-    gateway_auth_method: :password,
-    # Administrators set the three limits above in the authentication settings.
-    # The values here apply only while no settings have been saved.
-    admin_limits?: false
+    gateway_auth_method: :password
   ]
 
   @type t :: %__MODULE__{}
@@ -74,8 +71,7 @@ defmodule ServiceRadarWebNG.OAuth.Client do
        idle_seconds: 30 * @day,
        absolute_seconds: 90 * @day,
        unverifiable_sso_seconds: @day,
-       gateway_auth_method: :oidc,
-       admin_limits?: true
+       gateway_auth_method: :oidc
      }}
   end
 

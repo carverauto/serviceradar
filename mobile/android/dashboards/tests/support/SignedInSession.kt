@@ -15,8 +15,11 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 
 /** A session on host01.example.com that needs no refresh. */
-fun TestScope.signedInSession(server: HttpTransport): Session {
-    val tokens = Tokens("access-1", refreshToken = null, expiresAt = Instant.MAX)
+fun TestScope.signedInSession(server: HttpTransport): Session = signedInSession(refreshToken = null, server)
+
+/** One that can get a new token when the server refuses the first. */
+fun TestScope.signedInSession(refreshToken: String?, server: HttpTransport): Session {
+    val tokens = Tokens("access-1", refreshToken, expiresAt = Instant.MAX)
     return session(server, MemoryTokenStore(tokens), backgroundScope, VirtualClock(testScheduler))
 }
 

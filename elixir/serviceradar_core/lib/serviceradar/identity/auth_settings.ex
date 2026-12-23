@@ -52,14 +52,8 @@ defmodule ServiceRadar.Identity.AuthSettings do
     :claim_mappings,
     :is_enabled,
     :allow_password_fallback,
-    :sso_auto_provision,
-    :mobile_idle_days,
-    :mobile_absolute_days,
-    :mobile_unverified_sso_hours
+    :sso_auto_provision
   ]
-  @max_mobile_idle_days 90
-  @max_mobile_absolute_days 365
-  @max_mobile_unverified_sso_hours 168
 
   postgres do
     table "auth_settings"
@@ -109,10 +103,6 @@ defmodule ServiceRadar.Identity.AuthSettings do
       validate fn changeset, _context ->
         validate_passive_proxy_verification_material(changeset)
       end
-
-      validate fn changeset, _context ->
-        validate_mobile_session_limits(changeset)
-      end
     end
 
     read :get_singleton do
@@ -149,10 +139,6 @@ defmodule ServiceRadar.Identity.AuthSettings do
 
       validate fn changeset, _context ->
         validate_passive_proxy_verification_material(changeset)
-      end
-
-      validate fn changeset, _context ->
-        validate_mobile_session_limits(changeset)
       end
     end
   end
@@ -212,38 +198,6 @@ defmodule ServiceRadar.Identity.AuthSettings do
        message: "passive proxy authentication requires a JWKS URL or public key PEM"}
     else
       :ok
-    end
-  end
-
-  defp validate_mobile_session_limits(changeset) do
-    idle = Ash.Changeset.get_attribute(changeset, :mobile_idle_days)
-    absolute = Ash.Changeset.get_attribute(changeset, :mobile_absolute_days)
-    unverified = Ash.Changeset.get_attribute(changeset, :mobile_unverified_sso_hours)
-
-    cond do
-      absolute not in 1..@max_mobile_absolute_days ->
-        {:error,
-         field: :mobile_absolute_days,
-         message: "must be from 1 to #{@max_mobile_absolute_days} days"}
-
-      idle not in 1..@max_mobile_idle_days ->
-        {:error,
-         field: :mobile_idle_days, message: "must be from 1 to #{@max_mobile_idle_days} days"}
-
-      unverified not in 1..@max_mobile_unverified_sso_hours ->
-        {:error,
-         field: :mobile_unverified_sso_hours,
-         message: "must be from 1 to #{@max_mobile_unverified_sso_hours} hours"}
-
-      idle > absolute ->
-        {:error, field: :mobile_idle_days, message: "must not be longer than the total limit"}
-
-      unverified > absolute * 24 ->
-        {:error,
-         field: :mobile_unverified_sso_hours, message: "must not be longer than the total limit"}
-
-      true ->
-        :ok
     end
   end
 
@@ -363,28 +317,6 @@ defmodule ServiceRadar.Identity.AuthSettings do
       allow_nil? false
       public? true
       description "Auto-create a local account on first SSO login when no account exists"
-    end
-
-    # How long a phone stays signed in. See `ServiceRadarWebNG.OAuth.SessionLimits`.
-    attribute :mobile_idle_days, :integer do
-      default 30
-      allow_nil? false
-      public? true
-      description "Days a mobile sign-in may go unused before it ends"
-    end
-
-    attribute :mobile_absolute_days, :integer do
-      default 90
-      allow_nil? false
-      public? true
-      description "Days after which a mobile sign-in ends even when it is in use"
-    end
-
-    attribute :mobile_unverified_sso_hours, :integer do
-      default 24
-      allow_nil? false
-      public? true
-      description "Hours an SSO mobile sign-in lasts when the IdP issued no refresh token"
     end
 
     timestamps()

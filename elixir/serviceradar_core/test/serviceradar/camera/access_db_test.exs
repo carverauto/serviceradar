@@ -24,7 +24,6 @@ defmodule ServiceRadar.Camera.AccessDbTest do
 
   @view "devices.cameras.view"
   @recordings "devices.cameras.recordings.view"
-  @ptz "devices.cameras.ptz.control"
 
   setup_all do
     TestSupport.start_core!()
@@ -84,14 +83,6 @@ defmodule ServiceRadar.Camera.AccessDbTest do
 
     assert Access.allowed_ids(ctx.member, @recordings, ids) ==
              MapSet.new([ctx.in_both.id, ctx.in_other.id])
-  end
-
-  test "moving cameras is granted separately from viewing them", ctx do
-    grant!(ctx.member, ctx.region, [@ptz])
-
-    assert Access.allowed?(ctx.member, @ptz, ctx.in_gate.id)
-    refute Access.allowed?(ctx.member, @ptz, ctx.in_other.id)
-    refute Access.allowed?(ctx.member, @view, ctx.in_gate.id)
   end
 
   test "fleet-wide access follows the user's current profile, not what an actor carries", ctx do

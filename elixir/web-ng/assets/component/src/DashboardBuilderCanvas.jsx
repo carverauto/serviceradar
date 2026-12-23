@@ -17,7 +17,6 @@ const VISUAL_LABELS = {
   category: "Category",
   status_list: "Status List",
   pivot: "Pivot Table",
-  camera_grid: "Camera Grid",
 }
 
 function escapeSelector(value) {
@@ -54,13 +53,12 @@ function normalizedPanelEntries(panels) {
 }
 
 function defaultWidth(visualType) {
-  if (["table", "pivot", "line", "area", "camera_grid"].includes(String(visualType))) return 12
+  if (["table", "pivot", "line", "area"].includes(String(visualType))) return 12
   if (String(visualType) === "status_list") return 8
   return 4
 }
 
 function defaultHeight(visualType) {
-  if (String(visualType) === "camera_grid") return 14
   if (["table", "pivot"].includes(String(visualType))) return 8
   if (["line", "area", "bar", "category"].includes(String(visualType))) return 6
   return 4

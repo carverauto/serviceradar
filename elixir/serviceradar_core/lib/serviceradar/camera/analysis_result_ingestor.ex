@@ -32,10 +32,7 @@ defmodule ServiceRadar.Camera.AnalysisResultIngestor do
   defp build_event_attrs(result) do
     observed_at = normalize_observed_at(result.observed_at)
     detection = result.detection
-
-    severity_id =
-      Map.get(detection, :severity_id) || severity_id_for_confidence(detection.confidence)
-
+    severity_id = severity_id_for_confidence(detection.confidence)
     severity = severity_name(severity_id)
     message = "Camera analysis detection: #{detection.label}"
 
@@ -128,13 +125,6 @@ defmodule ServiceRadar.Camera.AnalysisResultIngestor do
   defp normalize_observed_at(%DateTime{} = observed_at),
     do: DateTime.truncate(observed_at, :microsecond)
 
-  defp normalize_observed_at(observed_at) when is_binary(observed_at) do
-    case DateTime.from_iso8601(String.trim(observed_at)) do
-      {:ok, dt, _offset} -> DateTime.truncate(dt, :microsecond)
-      _ -> DateTime.truncate(DateTime.utc_now(), :microsecond)
-    end
-  end
-
   defp normalize_observed_at(_), do: DateTime.truncate(DateTime.utc_now(), :microsecond)
 
   defp severity_id_for_confidence(confidence)
@@ -148,21 +138,13 @@ defmodule ServiceRadar.Camera.AnalysisResultIngestor do
 
   defp severity_id_for_confidence(_), do: @default_severity_id
 
-  defp severity_name(6), do: "Fatal"
-  defp severity_name(5), do: "Critical"
-  defp severity_name(4), do: "High"
   defp severity_name(3), do: "Medium"
   defp severity_name(2), do: "Low"
   defp severity_name(1), do: "Informational"
-  defp severity_name(_), do: "Informational"
 
-  defp severity_log_level(6), do: "fatal"
-  defp severity_log_level(5), do: "error"
-  defp severity_log_level(4), do: "error"
   defp severity_log_level(3), do: "warning"
   defp severity_log_level(2), do: "info"
   defp severity_log_level(1), do: "info"
-  defp severity_log_level(_), do: "info"
 
   defp publish_event(attrs), do: OcsfEventPublisher.publish(attrs, family: :camera)
 end

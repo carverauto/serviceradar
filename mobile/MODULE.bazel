@@ -71,6 +71,49 @@ http_archive(
     urls = ["https://github.com/maplibre/maplibre-native/releases/download/ios-v7.1.0/MapLibre.dynamic.xcframework.zip"],
 )
 
+# One release of WebRTC for both apps. third_party/WEBRTC.md says why this one.
+WEBRTC = "https://github.com/GetStream/webrtc/releases/download/156.0.10/"
+
+http_archive(
+    name = "webrtc_ios",
+    build_file = "//third_party/webrtc:BUILD.ios.overlay",
+    sha256 = "717a3e03c3df79e538f705b8a62dd80806bccae2505e8a2bb04008baacb61d4d",
+    urls = [WEBRTC + "WebRTC.xcframework.zip"],
+)
+
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
+
+http_file(
+    name = "webrtc_android",
+    downloaded_file_path = "libwebrtc.aar",
+    sha256 = "e82e1b0fd7e335cc8ac43f320a4f4243ed85f05dc2ceabd8ed5d2ff5955779e0",
+    urls = [WEBRTC + "libwebrtc.aar"],
+)
+
+http_file(
+    name = "webrtc_license",
+    downloaded_file_path = "LICENSE.md",
+    sha256 = "2ccd8770798f8f12a3da6f671f42c2acb6eda3d6095670e188869559b027932d",
+    urls = [WEBRTC + "LICENSE.md"],
+)
+
+# The headings of the Android app. The same file as in google/fonts, with its licence.
+ROBOTO = "https://raw.githubusercontent.com/google/fonts/1c627bfa375fc51cf86fabeca4f6e08a95f0aa5c/ofl/roboto/"
+
+http_file(
+    name = "roboto",
+    downloaded_file_path = "roboto.ttf",
+    sha256 = "d7598e12c5dbef095ff8272cfc55da0250bd07fbdecbac8a530b9b277872a134",
+    urls = [ROBOTO + "Roboto%5Bwdth,wght%5D.ttf"],
+)
+
+http_file(
+    name = "roboto_license",
+    downloaded_file_path = "OFL.txt",
+    sha256 = "061402327a96aadb0bfb694a960ed289ecd38d383e396243831ab81feb109c41",
+    urls = [ROBOTO + "OFL.txt"],
+)
+
 mobile_sources = use_repo_rule("//quality:sources.bzl", "mobile_sources")
 
 mobile_sources(name = "mobile_sources")
@@ -125,6 +168,10 @@ maven.install(
         "androidx.lifecycle:lifecycle-livedata:2.10.0",
         "androidx.lifecycle:lifecycle-runtime:2.10.0",
         "androidx.lifecycle:lifecycle-viewmodel:2.10.0",
+        "androidx.media3:media3-common:1.11.2",
+        "androidx.media3:media3-datasource:1.11.2",
+        "androidx.media3:media3-exoplayer-hls:1.11.2",
+        "androidx.media3:media3-exoplayer:1.11.2",
         "androidx.navigationevent:navigationevent-android:1.1.0",
         "androidx.savedstate:savedstate:1.5.0",
 

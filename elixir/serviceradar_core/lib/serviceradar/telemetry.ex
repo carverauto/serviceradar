@@ -179,15 +179,6 @@ defmodule ServiceRadar.Telemetry do
   end
 
   @doc """
-  Emits a camera or remote desktop viewer that was refused before it got a
-  session, with the `:reason` and the `:transport`.
-  """
-  @spec emit_camera_viewer_refused(map()) :: :ok
-  def emit_camera_viewer_refused(metadata) do
-    emit(@prefix ++ [:camera_relay, :viewer, :refused], %{count: 1}, enrich_metadata(metadata))
-  end
-
-  @doc """
   Emits a camera relay analysis branch or sample event.
   """
   @spec emit_camera_relay_analysis_event(atom(), map(), map()) :: :ok
@@ -1349,10 +1340,6 @@ defmodule ServiceRadar.Telemetry do
         tags: [:stage, :transport],
         description: "Time from a viewer's request to each stage of its start",
         reporter_options: [buckets: [50, 100, 250, 500, 750, 1_000, 2_000, 5_000, 10_000]]
-      ),
-      counter("serviceradar.camera_relay.viewer.refused.count",
-        tags: [:reason, :transport],
-        description: "Number of viewers refused because no media port or address was available"
       ),
       counter("serviceradar.camera_relay.analysis.branch_opened.count",
         tags: [:relay_boundary],

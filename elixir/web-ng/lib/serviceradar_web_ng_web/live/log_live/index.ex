@@ -24,7 +24,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   alias ServiceRadar.ReferenceData.ServicePorts
   alias ServiceRadarWebNG.AlertActions
   alias ServiceRadarWebNG.RBAC
-  alias ServiceRadarWebNGWeb.Components.EventTypePicker
   alias ServiceRadarWebNGWeb.Components.PrefixTagChips
   alias ServiceRadarWebNGWeb.Components.ServicePicker
   alias ServiceRadarWebNGWeb.LogLive.EventSummary
@@ -171,7 +170,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
      |> assign(:service_filter_notice?, false)
      |> assign(:service_filter_allowed?, false)
      |> ServicePicker.init()
-     |> EventTypePicker.init()
      |> SRQLPage.init("logs", default_limit: @default_limit)}
   end
 
@@ -198,15 +196,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     }
 
     {:noreply, ServicePicker.handle_event(event, params, socket, context)}
-  end
-
-  def handle_event("event_type_picker_" <> _action = event, params, socket) do
-    context = %{
-      query: socket.assigns |> Map.get(:srql, %{}) |> Map.get(:query),
-      params: Map.get(socket.assigns, :current_params, %{})
-    }
-
-    {:noreply, EventTypePicker.handle_event(event, params, socket, context)}
   end
 
   def handle_event("srql_change", params, socket) do
@@ -1345,10 +1334,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     {:noreply, ServicePicker.handle_async(result, socket)}
   end
 
-  def handle_async(:event_type_picker, result, socket) do
-    {:noreply, EventTypePicker.handle_async(result, socket)}
-  end
-
   def handle_async(:tab_load, {:ok, %{tab: tab, match_params: match_params} = payload}, socket) do
     if current_tab_load?(socket, tab, match_params) do
       {:noreply, apply_tab_load_payload(socket, payload)}
@@ -1822,7 +1807,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
 
   attr(:live?, :boolean, default: false)
   attr(:query, :string, default: "")
-  attr(:event_filter?, :boolean, default: false)
 
   def events_panel_controls(assigns) do
     active_window = assigns.query |> EventSummary.effective_list_time() |> String.downcase()
@@ -1846,11 +1830,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
           {label}
         </.ui_button>
       </div>
-      <EventTypePicker.event_type_picker_trigger
-        :if={@event_filter?}
-        id="events-type-filter-trigger"
-        query={@query}
-      />
       <.live_toggle_button
         id="events-live-toggle"
         toggle_event="toggle_events_live"

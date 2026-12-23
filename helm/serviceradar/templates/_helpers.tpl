@@ -1417,46 +1417,6 @@ port are rejected so PHX_HOST and Endpoint.url cannot disagree.
 {{- end -}}
 
 {{/*
-Renders "true" when the string context is an IPv4 or IPv6 CIDR in canonical
-text form with a non-zero prefix (no catch-all), and nothing otherwise.
-*/}}
-{{- define "serviceradar.strictCIDR" -}}
-{{- $cidr := . -}}
-{{- $ipv4Pattern := `^((0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])/([1-9]|[12][0-9]|3[0-2])$` -}}
-{{- $validCIDR := regexMatch $ipv4Pattern $cidr -}}
-{{- if and (not $validCIDR) (contains ":" $cidr) -}}
-  {{- $cidrParts := splitList "/" $cidr -}}
-  {{- if eq (len $cidrParts) 2 -}}
-    {{- $address := index $cidrParts 0 -}}
-    {{- $prefix := index $cidrParts 1 -}}
-    {{- $prefixValid := regexMatch `^([1-9]|[1-9][0-9]|1[01][0-9]|12[0-8])$` $prefix -}}
-    {{- $addressValid := and (regexMatch `^[0-9A-Fa-f:]+$` $address) (not (contains ":::" $address)) -}}
-    {{- $compressed := splitList "::" $address -}}
-    {{- if and $prefixValid $addressValid (le (len $compressed) 2) -}}
-      {{- $groups := list -}}
-      {{- range $side := $compressed -}}
-        {{- if ne $side "" -}}
-          {{- $groups = concat $groups (splitList ":" $side) -}}
-        {{- end -}}
-      {{- end -}}
-      {{- $groupsValid := true -}}
-      {{- range $group := $groups -}}
-        {{- if not (regexMatch `^[0-9A-Fa-f]{1,4}$` $group) -}}
-          {{- $groupsValid = false -}}
-        {{- end -}}
-      {{- end -}}
-      {{- if eq (len $compressed) 2 -}}
-        {{- $validCIDR = and $groupsValid (lt (len $groups) 8) -}}
-      {{- else -}}
-        {{- $validCIDR = and $groupsValid (eq (len $groups) 8) -}}
-      {{- end -}}
-    {{- end -}}
-  {{- end -}}
-{{- end -}}
-{{- if $validCIDR -}}true{{- end -}}
-{{- end -}}
-
-{{/*
 Resolved WebRTC ICE credential configuration (add-webrtc-turn-relay), returned
 as YAML for `fromYaml`:
 
@@ -1468,15 +1428,7 @@ as YAML for `fromYaml`:
   peerTurnUrls    turn: URLs core-elx mints for its own ExWebRTC peer (in-cluster).
                   Transport omitted or transport=udp. turns: and transport=tcp
                   are rejected: ex_ice allocates only on TURN over UDP.
-                  Without the chart-managed server when that runs single hop.
-  peerBackend     backend for core-elx: `none` when single hop leaves it no
-                  TURN server to allocate on
   turnServer      whether the chart-managed eturnal server renders
-  singleHop       whether core-elx sends straight to that server's relay
-                  addresses instead of allocating on it (scale-webrtc-media-relay)
-  mediaCIDRs      networks of the media-serving pods (single hop)
-  mediaPortMin    UDP ports core-elx binds for WebRTC peers (single hop)
-  mediaPortMax
 
 The shared secret is ServiceRadar-to-itself material (it authenticates
 ServiceRadar to its own TURN server), so it lives in a Kubernetes Secret
@@ -1502,33 +1454,6 @@ values, an environment value, or the unified credential store.
 {{- $peerTurnUrlPattern := printf `^turn:%s(\?transport=udp)?$` $turnHost -}}
 {{- $browserUrls := list -}}
 {{- $peerUrls := list -}}
-{{- $singleHop := and $turnEnabled (default false $turn.singleHop) -}}
-{{- $mediaCIDRs := default (list) $turn.mediaPeerCIDRs -}}
-{{- $mediaPorts := default (dict) (default (dict) $webrtc.media).portRange -}}
-{{- $mediaPortMin := 20000 -}}
-{{- if not (kindIs "invalid" $mediaPorts.min) -}}
-  {{- $mediaPortMin = int $mediaPorts.min -}}
-{{- end -}}
-{{- $mediaPortMax := 20499 -}}
-{{- if not (kindIs "invalid" $mediaPorts.max) -}}
-  {{- $mediaPortMax = int $mediaPorts.max -}}
-{{- end -}}
-{{- if $singleHop -}}
-  {{- if or (not (kindIs "slice" $mediaCIDRs)) (eq (len $mediaCIDRs) 0) -}}
-    {{- fail "webrtc.turnServer.singleHop needs webrtc.turnServer.mediaPeerCIDRs: the pod network(s) core-elx runs in, the only peers the TURN server may relay to" -}}
-  {{- end -}}
-  {{- range $cidr := $mediaCIDRs -}}
-    {{- if not (and (kindIs "string" $cidr) (eq (include "serviceradar.strictCIDR" $cidr) "true")) -}}
-      {{- fail (printf "webrtc.turnServer.mediaPeerCIDRs entries must be CIDRs and not a catch-all, got %v" $cidr) -}}
-    {{- end -}}
-  {{- end -}}
-  {{- if gt (len (default (list) $turn.deniedPeerCIDRs)) 0 -}}
-    {{- fail "webrtc.turnServer.deniedPeerCIDRs does not apply with webrtc.turnServer.singleHop: every peer outside mediaPeerCIDRs is refused already" -}}
-  {{- end -}}
-  {{- if or (lt $mediaPortMin 1025) (gt $mediaPortMax 65535) (gt $mediaPortMin $mediaPortMax) -}}
-    {{- fail "webrtc.media.portRange must satisfy 1025 <= min <= max <= 65535" -}}
-  {{- end -}}
-{{- end -}}
 {{- if $turnEnabled -}}
   {{- if ne $backend "static_secret" -}}
     {{- fail "webrtc.turnServer.enabled requires webrtc.iceCredentials.backend=static_secret (the TURN server verifies the same shared secret)" -}}
@@ -1550,9 +1475,7 @@ values, an environment value, or the unified credential store.
   {{- if eq (default "gateway" $turn.exposure) "service" -}}
     {{- $peerPort = int (default 3478 $externalPorts.udp) -}}
   {{- end -}}
-  {{- if not $singleHop -}}
-    {{- $peerUrls = append $peerUrls (printf "turn:%s.%s.svc.cluster.local:%d?transport=udp" (include "serviceradar.webrtcTurnServerName" .) .Release.Namespace $peerPort) -}}
-  {{- end -}}
+  {{- $peerUrls = append $peerUrls (printf "turn:%s.%s.svc.cluster.local:%d?transport=udp" (include "serviceradar.webrtcTurnServerName" .) .Release.Namespace $peerPort) -}}
 {{- end -}}
 {{- range $key := list "turnUrls" "peerTurnUrls" -}}
   {{- $urls := default (list) (get $ice $key) -}}
@@ -1586,11 +1509,11 @@ values, an environment value, or the unified credential store.
   {{- if eq (len $browserUrls) 0 -}}
     {{- fail "webrtc.iceCredentials.backend=static_secret needs browser TURN URLs: enable webrtc.turnServer or set webrtc.iceCredentials.turnUrls" -}}
   {{- end -}}
-  {{- if and (eq (len $peerUrls) 0) (not $singleHop) -}}
+  {{- if eq (len $peerUrls) 0 -}}
     {{- fail "webrtc.iceCredentials.backend=static_secret needs a TURN URL core-elx can reach: enable webrtc.turnServer or set webrtc.iceCredentials.peerTurnUrls" -}}
   {{- end -}}
 {{- end -}}
-{{- toYaml (dict "backend" $backend "ttlSeconds" $ttl "secretName" (default "" $staticSecret.existingSecretName) "secretKey" (default "shared-secret" $staticSecret.secretKey) "browserTurnUrls" $browserUrls "peerTurnUrls" $peerUrls "peerBackend" (ternary "none" $backend (eq (len $peerUrls) 0)) "turnServer" $turnEnabled "singleHop" $singleHop "mediaCIDRs" $mediaCIDRs "mediaPortMin" $mediaPortMin "mediaPortMax" $mediaPortMax) -}}
+{{- toYaml (dict "backend" $backend "ttlSeconds" $ttl "secretName" (default "" $staticSecret.existingSecretName) "secretKey" (default "shared-secret" $staticSecret.secretKey) "browserTurnUrls" $browserUrls "peerTurnUrls" $peerUrls "turnServer" $turnEnabled) -}}
 {{- end -}}
 
 {{- define "serviceradar.webrtcTurnServerName" -}}
@@ -1613,24 +1536,6 @@ ICE credential provider env for web-ng (audience "browser") or core-elx
 - name: SERVICERADAR_WEBRTC_TURN_URLS_JSON
   value: {{ toJson (ternary .ice.browserTurnUrls .ice.peerTurnUrls (eq .audience "browser")) | quote }}
 {{- end }}
-{{- end -}}
-
-{{/*
-Media port range env for core-elx, and the host of the TURN server that relays
-to those ports: remote desktop peers get the browser's ICE servers and must not
-allocate on that one. Nothing renders unless the TURN server runs single hop, so
-core-elx keeps binding ephemeral ports otherwise.
-  {{ include "serviceradar.webrtcMediaEnv" (dict "ice" $webrtcIce "values" .Values) }}
-*/}}
-{{- define "serviceradar.webrtcMediaEnv" -}}
-{{- if .ice.singleHop -}}
-- name: SERVICERADAR_WEBRTC_MEDIA_PORT_RANGE
-  value: {{ printf "%d-%d" (int .ice.mediaPortMin) (int .ice.mediaPortMax) | quote }}
-- name: SERVICERADAR_WEBRTC_MEDIA_CIDRS
-  value: {{ join "," .ice.mediaCIDRs | quote }}
-- name: SERVICERADAR_WEBRTC_SINGLE_HOP_TURN_HOST
-  value: {{ .values.webrtc.turnServer.externalHostname | quote }}
-{{- end -}}
 {{- end -}}
 
 {{- define "serviceradar.webrtcIceVolumeMount" -}}

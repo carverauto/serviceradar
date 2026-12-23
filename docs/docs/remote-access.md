@@ -709,11 +709,7 @@ For the TURN server itself, the chart can deploy one
 (`webrtc.turnServer`); see [WebRTC TURN Relay](./webrtc-turn-relay.md). Remote
 desktop still mints from its own `remoteAccess.desktop.rdp.webRTC.turn` Secret,
 so to point RDP at the chart TURN server, reference the same Secret there as in
-`webrtc.iceCredentials.staticSecret`, and use `webrtc.turnServer.externalHostname`
-as the host in `iceServers`. With
-[single hop](./webrtc-turn-relay.md#single-hop) core-elx recognizes that host and
-sends straight to the browser's relay address. It still allocates its own relay
-address on any other TURN server in the list.
+`webrtc.iceCredentials.staticSecret`.
 
 STUN-only example for a deployment whose public server-reflexive candidates
 are reachable:
@@ -901,7 +897,7 @@ authentication or host-key failure.
 
 Common failures:
 
-- HTTP `429` from `/api/remote-access/*`: see [API rate limits](./api-reference.md#rate-limits) for the per-user request budget and retry guidance.
+- HTTP `429` from `/api/remote-access/*`: see [API rate limits](./api-reference.md#rate-limits) for the shared request budget and retry guidance.
 - `Permission denied (publickey)`: the CA public key is missing, the certificate is expired, the selected Unix account is not authorized, or its `AuthorizedPrincipalsFile` does not list the opaque principal in the presented certificate.
 - User exists in ServiceRadar but not on the host: create the account locally or fix LDAP/AD/NSS/PAM integration on the target.
 - Route denied: the device is not assigned to an eligible agent or gateway, or the remote access policy does not allow that target.

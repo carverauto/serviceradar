@@ -2,15 +2,12 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelFormComponents do
   @moduledoc false
   use ServiceRadarWebNGWeb, :html
 
-  import ServiceRadarWebNGWeb.AuthoredDashboardLive.CameraGridFields
-
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries
 
   attr(:form, :any, required: true)
   attr(:panel, :any, default: nil)
   attr(:preview, :any, default: nil)
   attr(:panel_results, :map, default: %{})
-  attr(:current_scope, :any, required: true)
 
   def panel_form_fields(assigns) do
     assigns =
@@ -87,13 +84,6 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelFormComponents do
         <.input field={@form[:position]} type="number" label="Position" />
       </div>
 
-      <.camera_grid_fields
-        :if={!@visual_locked? and to_string(@form[:visual_type].value) == "camera_grid"}
-        form={@form}
-        panel_id={(@panel && @panel.id) || "new"}
-        scope={@current_scope}
-      />
-
       <.panel_structured_fields
         form={@form}
         field_options={@field_options}
@@ -156,7 +146,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelFormComponents do
     </section>
 
     <section
-      :if={!@locked? and @visual != "camera_grid"}
+      :if={!@locked?}
       class="grid grid-cols-1 gap-3 rounded-lg border border-sr-line bg-sr-surface p-3 lg:col-span-2 lg:grid-cols-2"
     >
       <div class="lg:col-span-2">
@@ -293,7 +283,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelFormComponents do
     </section>
 
     <section
-      :if={!@locked? and @visual != "camera_grid"}
+      :if={!@locked?}
       class="grid grid-cols-1 gap-3 rounded-lg border border-sr-line bg-sr-surface p-3 lg:col-span-2 lg:grid-cols-2"
     >
       <div class="lg:col-span-2">

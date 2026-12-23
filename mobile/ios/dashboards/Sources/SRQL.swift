@@ -8,9 +8,9 @@ public struct SRQLResult: ServerDocument, ResultPage, Equatable {
     /// The names in the order the server gives them, or sorted when it gives none.
     public let columns: [String]
     /// The values by name. A row can hold more names than `columns`, such as aliases.
-    public let rows: [SRQLRow]
+    public private(set) var rows: [SRQLRow]
     /// The cursor of the page after this one.
-    public let next: String?
+    public private(set) var next: String?
     /// What the user has to know to read the rows right, such as data that is out of date.
     public let notice: String?
 
@@ -37,6 +37,20 @@ public struct SRQLResult: ServerDocument, ResultPage, Equatable {
         let cursor = (try? container.decode(Pagination.self, forKey: .pagination))?.nextCursor
         next = cursor?.isEmpty == true ? nil : cursor
         notice = try? container.decode(String.self, forKey: .notice)
+    }
+
+    /// The page after the user changed something that is on it.
+    public func mapRows(_ change: (SRQLRow) -> SRQLRow) -> Self {
+        var page = self
+        page.rows = rows.map(change)
+        return page
+    }
+
+    /// The page as the last one, for a query that says itself how many rows it wants.
+    public func asLastPage() -> Self {
+        var page = self
+        page.next = nil
+        return page
     }
 
     /// The rows of a query with one column can be bare values.

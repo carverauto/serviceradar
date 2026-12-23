@@ -1,4 +1,4 @@
-import React, {useEffect, useRef, useState} from "react"
+import React, {useEffect, useMemo, useRef, useState} from "react"
 import {
   Area,
   AreaChart,
@@ -31,10 +31,66 @@ const STATUS_COLORS = {
   info: "#38bdf8",
   primary: "#38bdf8",
 }
+const CAPACITY_FORECAST_FIELDS = {
+  forecastedAt: ["forecasted_at", "timestamp", "created_at"],
+  horizonEndsAt: ["horizon_ends_at", "projected_at"],
+  currentValue: ["current_value", "value"],
+  projectedValue: ["projected_value", "forecast_value"],
+  lowerBound: ["lower_bound"],
+  upperBound: ["upper_bound"],
+  threshold: ["exhaustion_threshold", "threshold"],
+  exhaustionAt: ["projected_exhaustion_at", "exhaustion_at"],
+  label: ["resource_label", "resource_key", "metric_name"],
+  status: ["status"],
+  confidence: ["confidence"],
+}
+
+function fieldName(field) {
+  if (typeof field === "string") return field
+  return field?.name || ""
+}
+
+function fieldType(field) {
+  return field?.type || "string"
+}
+
+function firstField(fields, type) {
+  return fields.find(field => fieldType(field) === type)?.name || ""
+}
+
+function firstNamedField(fields, names) {
+  const wanted = new Set(names)
+  return fields.find(field => wanted.has(fieldName(field)))?.name || ""
+}
+
+function firstPresentField(fields, names) {
+  const available = new Set(fields.map(fieldName))
+  return names.find(name => available.has(name)) || ""
+}
+
+function valueAt(row, field) {
+  if (!row || !field) return null
+  return row[field]
+}
+
+function numericValue(value) {
+  const next = Number(value)
+  return Number.isFinite(next) ? next : null
+}
+
+function formatValue(value) {
+  if (value === null || value === undefined || value === "") return "—"
+  if (typeof value === "number") {
+    return Number.isInteger(value) ? String(value) : value.toFixed(2)
+  }
+  return String(value)
+}
 
 function formatPercent(value) {
-  const prefix = value > 0 ? "+" : ""
-  return `${prefix}${value.toFixed(1)}%`
+  const number = numericValue(value)
+  if (number === null) return null
+  const prefix = number > 0 ? "+" : ""
+  return `${prefix}${number.toFixed(1)}%`
 }
 
 function displayTimeZone(timeZone) {
@@ -99,13 +155,29 @@ function DashboardPanelUserTime({value, timezone, style = "tooltip"}) {
   )
 }
 
+function booleanish(value) {
+  if (value === true || value === "true") return true
+  if (value === false || value === "false") return false
+  return null
+}
+
 export function dashboardPanelCategoryLabel(
   value,
+  field,
   {fieldType: categoryFieldType, timeZone, style = "axis"} = {},
 ) {
+  const normalizedField = String(field || "").toLowerCase()
+  if (["is_available", "available", "availability"].includes(normalizedField)) {
+    const availability = booleanish(value)
+    if (availability === true) return "Available"
+    if (availability === false) return "Unavailable"
+  }
+
   const canonical = categoryCanonicalInstant(value, categoryFieldType)
 
-  return canonical ? dashboardPanelTimeLabel(canonical, {timeZone, style}) : String(value)
+  return canonical
+    ? dashboardPanelTimeLabel(canonical, {timeZone, style})
+    : formatValue(value)
 }
 
 function categoryCanonicalInstant(value, categoryFieldType) {
@@ -132,6 +204,222 @@ function timeAxisMetadata(values, timeZone) {
     "data-time-axis-zone": zone,
     "aria-label": `Time axis from ${startLabel} to ${endLabel}; display zone ${zone}; canonical UTC range ${start} to ${end}`,
   }
+}
+
+function humanizeFieldName(field, fallback = "value") {
+  if (!field) return fallback
+  return String(field)
+    .replace(/_id$/u, "")
+    .replace(/_/gu, " ")
+    .replace(/\b\w/gu, character => character.toUpperCase())
+}
+
+function metricLabel(field, fallback) {
+  const normalized = String(field || "").toLowerCase()
+  if (["numerator", "value", "count"].includes(normalized)) return fallback
+  if (["denominator", "total", "target"].includes(normalized)) return fallback
+  return humanizeFieldName(field, fallback)
+}
+
+function countLabel(count, singular, plural = `${singular}s`) {
+  return Number(count) === 1 ? singular : plural
+}
+
+function entityLabel(panel, fallback = "item") {
+  const source =
+    panel?.display_config?.entity_label ||
+    panel?.display_config?.noun ||
+    panel?.srql_query ||
+    ""
+  const match = String(source).match(/\bin:([a-zA-Z_][\w-]*)/u)
+  const entity = match?.[1]
+
+  if (!entity) return fallback
+  if (entity.endsWith("ies")) return entity.slice(0, -3) + "y"
+  if (entity.endsWith("s")) return entity.slice(0, -1)
+  return entity
+}
+
+function gaugeTone(panel, percent) {
+  const thresholds = Array.isArray(panel?.display_config?.thresholds)
+    ? panel.display_config.thresholds
+    : []
+
+  const tone = thresholds
+    .map(threshold => ({
+      value: numericValue(threshold.value ?? threshold.at),
+      tone: String(threshold.tone || threshold.level || "primary"),
+    }))
+    .filter(threshold => threshold.value !== null)
+    .sort((a, b) => a.value - b.value)
+    .reduce((current, threshold) => (percent >= threshold.value ? threshold.tone : current), "primary")
+
+  return STATUS_COLORS[tone] ? tone : "primary"
+}
+
+function chartFields(panel, fields) {
+  const binding = panel?.data_binding || {}
+  const valueField = binding.value_field || binding.numerator_field || firstField(fields, "number")
+  const denominatorField = binding.denominator_field || firstNamedField(fields, ["total", "count", "denominator"])
+  const timeField =
+    binding.time_field ||
+    binding.timestamp_field ||
+    firstField(fields, "datetime") ||
+    firstNamedField(fields, ["timestamp", "created_at", "observed_at"])
+  const labelField = binding.label_field || binding.row_field || firstField(fields, "string") || timeField
+
+  return {valueField, denominatorField, timeField, labelField}
+}
+
+function displayFlag(value) {
+  return value === true || value === "true" || value === "1" || value === "capacity_forecast"
+}
+
+export function isCapacityForecastPanel(panel, fields = []) {
+  if (displayFlag(panel?.display_config?.capacity_forecast)) return true
+
+  const names = new Set((fields || []).map(fieldName))
+
+  return (
+    names.has("forecasted_at") &&
+    names.has("current_value") &&
+    names.has("projected_value") &&
+    names.has("horizon_ends_at")
+  )
+}
+
+function capacityForecastFieldMap(fields) {
+  return Object.entries(CAPACITY_FORECAST_FIELDS).reduce((acc, [key, names]) => {
+    acc[key] = firstPresentField(fields, names)
+    return acc
+  }, {})
+}
+
+export function capacityForecastRows(rows, fields) {
+  const fieldMap = capacityForecastFieldMap(fields || [])
+
+  return (rows || [])
+    .map(row => {
+      const forecastedAt = valueAt(row, fieldMap.forecastedAt)
+      const current = numericValue(valueAt(row, fieldMap.currentValue))
+      const projected = numericValue(valueAt(row, fieldMap.projectedValue))
+
+      if (!forecastedAt || (current === null && projected === null)) return null
+
+      return {
+        name: forecastedAt,
+        forecastedAt,
+        horizonEndsAt: valueAt(row, fieldMap.horizonEndsAt),
+        current,
+        projected,
+        lower: numericValue(valueAt(row, fieldMap.lowerBound)),
+        upper: numericValue(valueAt(row, fieldMap.upperBound)),
+        threshold: numericValue(valueAt(row, fieldMap.threshold)),
+        exhaustionAt: valueAt(row, fieldMap.exhaustionAt),
+        label: valueAt(row, fieldMap.label),
+        status: valueAt(row, fieldMap.status),
+        confidence: numericValue(valueAt(row, fieldMap.confidence)),
+      }
+    })
+    .filter(Boolean)
+    .sort((a, b) => new Date(a.forecastedAt).getTime() - new Date(b.forecastedAt).getTime())
+}
+
+function seriesRows(rows, fields, panel) {
+  const {valueField, timeField, labelField} = chartFields(panel, fields)
+  const visual = String(panel?.visual_type || "line")
+  const xField = ["line", "area"].includes(visual) ? timeField || labelField : labelField || timeField
+  const xFieldType = fieldType(fields.find(field => fieldName(field) === xField))
+
+  return rows
+    .map((row, index) => {
+      const value = numericValue(valueAt(row, valueField))
+      if (value === null) return null
+
+      const categoryValue = valueAt(row, xField)
+
+      return {
+        name:
+          categoryValue === null || categoryValue === undefined || categoryValue === ""
+            ? `Row ${index + 1}`
+            : categoryValue,
+        categoryField: xField,
+        categoryFieldType: xFieldType,
+        value,
+      }
+    })
+    .filter(Boolean)
+}
+
+function gaugeDatum(rows, fields, panel) {
+  const {valueField, denominatorField, labelField} = chartFields(panel, fields)
+  const visual = String(panel?.visual_type || "gauge")
+  const groupedAvailability = groupedAvailabilityDatum(rows, valueField, labelField)
+  const row = rows[0] || {}
+  const numerator =
+    groupedAvailability?.numerator ??
+    numericValue(valueAt(row, panel?.data_binding?.numerator_field || valueField)) ??
+    0
+  const denominator =
+    groupedAvailability?.denominator ??
+    numericValue(valueAt(row, denominatorField)) ??
+    100
+  const percent = denominator > 0 ? (numerator / denominator) * 100 : numerator
+  const clamped = Math.max(0, Math.min(100, percent))
+  const tone = gaugeTone(panel, clamped)
+  const numeratorLabel =
+    panel?.display_config?.numerator_label ||
+    panel?.display_config?.value_label ||
+    (visual === "availability" ? countLabel(numerator, "available", "available") : metricLabel(valueField, "current"))
+  const denominatorLabel =
+    panel?.display_config?.denominator_label ||
+    panel?.display_config?.total_label ||
+    (visual === "availability" ? countLabel(denominator, "monitored", "monitored") : metricLabel(denominatorField, "target"))
+  const subject = entityLabel(panel)
+  const contextLabel =
+    panel?.display_config?.context_label ||
+    (visual === "availability"
+      ? `${formatValue(numerator)} of ${formatValue(denominator)} ${countLabel(denominator, subject)} available`
+      : `${formatValue(numerator)} of ${formatValue(denominator)} ${denominatorLabel.toLowerCase()}`)
+
+  return {
+    percent: clamped,
+    display: clamped.toFixed(1),
+    numerator,
+    denominator,
+    numeratorLabel,
+    denominatorLabel,
+    contextLabel,
+    tone,
+    color: STATUS_COLORS[tone],
+    label: panel?.display_config?.label || panel?.title || "Gauge",
+    unit: panel?.display_config?.unit || "%",
+  }
+}
+
+function groupedAvailabilityDatum(rows, valueField, labelField) {
+  if (!valueField || !labelField) return null
+
+  const normalizedLabel = String(labelField).toLowerCase()
+  if (!["is_available", "available", "availability"].includes(normalizedLabel)) return null
+
+  let numerator = 0
+  let denominator = 0
+  let matched = false
+
+  rows.forEach(row => {
+    const value = numericValue(valueAt(row, valueField))
+    if (value === null) return
+
+    const availability = booleanish(valueAt(row, labelField))
+    if (availability === null) return
+
+    matched = true
+    denominator += value
+    if (availability) numerator += value
+  })
+
+  return matched ? {numerator, denominator} : null
 }
 
 function EmptyChart({message = "No chartable data"}) {
@@ -180,7 +468,7 @@ function ResponsiveChart({children}) {
   )
 }
 
-function ChartTooltip({active, payload, label, timezone, categoryFieldType}) {
+function ChartTooltip({active, payload, label, timezone, categoryField, categoryFieldType}) {
   if (!active || !payload?.length) return null
   const item = payload[0]
   const canonical = categoryCanonicalInstant(label, categoryFieldType)
@@ -191,14 +479,14 @@ function ChartTooltip({active, payload, label, timezone, categoryFieldType}) {
         {canonical ? (
           <DashboardPanelUserTime value={canonical} timezone={timezone} />
         ) : (
-          dashboardPanelCategoryLabel(label, {
+          dashboardPanelCategoryLabel(label, categoryField, {
             fieldType: categoryFieldType,
             timeZone: timezone,
             style: "tooltip",
           })
         )}
       </div>
-      <div className="mt-1 font-mono text-slate-300">{item.payload.value_text}</div>
+      <div className="mt-1 font-mono text-slate-300">{formatValue(item.value)}</div>
     </div>
   )
 }
@@ -212,26 +500,26 @@ function CapacityForecastTooltip({active, payload, label, timezone}) {
     <div className="max-w-72 rounded-md border border-slate-700 bg-slate-950/95 px-3 py-2 text-xs shadow-xl shadow-cyan-950/30">
       <div className="font-medium text-slate-100">{data.label || label}</div>
       <div className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 font-mono text-slate-300">
-        {data.forecasted_at ? (
+        {data.forecastedAt ? (
           <>
             <span className="text-slate-500">Forecasted</span>
-            <span><DashboardPanelUserTime value={data.forecasted_at} timezone={timezone} /></span>
+            <span><DashboardPanelUserTime value={data.forecastedAt} timezone={timezone} /></span>
           </>
         ) : null}
         <span className="text-slate-500">Current</span>
-        <span>{data.current_text}</span>
+        <span>{formatValue(data.current)}</span>
         <span className="text-slate-500">Projected</span>
-        <span>{data.projected_text}</span>
+        <span>{formatValue(data.projected)}</span>
         {data.threshold !== null && data.threshold !== undefined ? (
           <>
             <span className="text-slate-500">Threshold</span>
-            <span>{data.threshold_text}</span>
+            <span>{formatValue(data.threshold)}</span>
           </>
         ) : null}
-        {data.exhaustion_at ? (
+        {data.exhaustionAt ? (
           <>
             <span className="text-slate-500">ETA</span>
-            <span><DashboardPanelUserTime value={data.exhaustion_at} timezone={timezone} /></span>
+            <span><DashboardPanelUserTime value={data.exhaustionAt} timezone={timezone} /></span>
           </>
         ) : null}
       </div>
@@ -239,8 +527,11 @@ function CapacityForecastTooltip({active, payload, label, timezone}) {
   )
 }
 
-function AxisChart({visual, rows, categoryFieldType, timezone}) {
+function AxisChart({visual, rows, timezone}) {
   if (rows.length === 0) return <EmptyChart />
+
+  const categoryField = rows[0]?.categoryField || ""
+  const categoryFieldType = rows[0]?.categoryFieldType || "string"
 
   const common = {
     data: rows,
@@ -253,7 +544,7 @@ function AxisChart({visual, rows, categoryFieldType, timezone}) {
       <XAxis
         dataKey="name"
         tickFormatter={value =>
-          dashboardPanelCategoryLabel(value, {
+          dashboardPanelCategoryLabel(value, categoryField, {
             fieldType: categoryFieldType,
             timeZone: timezone,
             style: "axis",
@@ -274,6 +565,7 @@ function AxisChart({visual, rows, categoryFieldType, timezone}) {
         content={
           <ChartTooltip
             timezone={timezone}
+            categoryField={categoryField}
             categoryFieldType={categoryFieldType}
           />
         }
@@ -343,14 +635,14 @@ function forecastStatusTone(status, exhaustionAt) {
   return exhaustionAt ? "text-amber-300" : "text-emerald-300"
 }
 
-function CapacityForecastChart({chart, timezone}) {
-  const chartRows = chart.rows
+function CapacityForecastChart({rows, fields, panel, timezone}) {
+  const chartRows = useMemo(() => capacityForecastRows(rows, fields), [rows, fields])
   if (chartRows.length === 0) return <EmptyChart message="No capacity forecast data" />
 
   const latest = latestCapacityForecast(chartRows)
   const threshold = firstForecastThreshold(chartRows)
-  const unit = chart.unit || ""
-  const axisMetadata = timeAxisMetadata(chartRows.map(row => row.forecasted_at), timezone)
+  const unit = panel?.display_config?.unit || ""
+  const axisMetadata = timeAxisMetadata(chartRows.map(row => row.forecastedAt), timezone)
 
   return (
     <div
@@ -361,24 +653,24 @@ function CapacityForecastChart({chart, timezone}) {
         <div className="rounded-md border border-slate-800 bg-slate-950/50 px-3 py-2">
           <div className="text-slate-500">Current</div>
           <div className="mt-1 font-mono text-sm text-slate-100">
-            {latest.current_text}
+            {formatValue(latest.current)}
             {unit}
           </div>
         </div>
         <div className="rounded-md border border-slate-800 bg-slate-950/50 px-3 py-2">
           <div className="text-slate-500">Projected</div>
           <div className="mt-1 font-mono text-sm text-cyan-200">
-            {latest.projected_text}
+            {formatValue(latest.projected)}
             {unit}
           </div>
         </div>
         <div className="rounded-md border border-slate-800 bg-slate-950/50 px-3 py-2">
           <div className="text-slate-500">Exhaustion ETA</div>
           <div
-            className={`mt-1 truncate font-mono text-sm ${forecastStatusTone(latest.status, latest.exhaustion_at)}`}
+            className={`mt-1 truncate font-mono text-sm ${forecastStatusTone(latest.status, latest.exhaustionAt)}`}
           >
-            {latest.exhaustion_at ? (
-              <DashboardPanelUserTime value={latest.exhaustion_at} timezone={timezone} />
+            {latest.exhaustionAt ? (
+              <DashboardPanelUserTime value={latest.exhaustionAt} timezone={timezone} />
             ) : (
               "Outside horizon"
             )}
@@ -390,7 +682,7 @@ function CapacityForecastChart({chart, timezone}) {
           <ComposedChart data={chartRows} margin={{top: 10, right: 18, bottom: 8, left: 0}}>
             <CartesianGrid stroke={GRID_STROKE} strokeOpacity={0.95} vertical={false} />
             <XAxis
-              dataKey="forecasted_at"
+              dataKey="name"
               tickFormatter={value =>
                 dashboardPanelTimeLabel(value, {timeZone: timezone, style: "axis"})
               }
@@ -471,24 +763,26 @@ function trendArrow(trend) {
   return "Flat"
 }
 
-function trendChange(trend) {
-  return typeof trend.percent_delta === "number" ? formatPercent(trend.percent_delta) : trend.text || "—"
-}
-
 function TrendBadge({trend}) {
   if (!trend) return null
+
+  const percent = formatPercent(trend.percent_delta)
+  const text = percent || trend.text
+  if (!text) return null
 
   return (
     <div className="mt-2 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs leading-5">
       <span className={`font-semibold ${trendTone(trend)}`}>
-        {`${trendArrow(trend)} ${trendChange(trend)}`}
+        {trendArrow(trend)} {text}
       </span>
       {trend.label ? <span className="text-slate-500">{trend.label}</span> : null}
     </div>
   )
 }
 
-function GaugeChart({gauge, trend}) {
+function GaugeChart({rows, fields, panel, trend}) {
+  const gauge = gaugeDatum(rows, fields, panel)
+
   return (
     <div className="grid h-full min-h-0 grid-cols-1 items-center gap-2 overflow-hidden sm:grid-cols-[minmax(104px,34%)_minmax(0,1fr)] sm:gap-3">
       <div className="h-24 min-h-0 sm:h-full">
@@ -496,7 +790,7 @@ function GaugeChart({gauge, trend}) {
           <RadialBarChart
             innerRadius="68%"
             outerRadius="96%"
-            data={[{name: gauge.label, value: gauge.percent ?? 0, fill: STATUS_COLORS[gauge.tone]}]}
+            data={[{name: gauge.label, value: gauge.percent, fill: gauge.color}]}
             startAngle={210}
             endAngle={-30}
           >
@@ -508,17 +802,16 @@ function GaugeChart({gauge, trend}) {
       <div className="min-w-0 overflow-hidden">
         <div className="line-clamp-2 text-sm font-medium leading-5 text-slate-300">{gauge.label}</div>
         <div className="mt-1 text-3xl font-semibold tracking-normal text-slate-100 sm:text-4xl">
-          {gauge.text}
-          {gauge.percent === null ? null : <span className="text-xl text-slate-400">{gauge.unit}</span>}
+          {gauge.display}<span className="text-xl text-slate-400">{gauge.unit}</span>
         </div>
-        <div className="mt-2 line-clamp-2 text-xs leading-5 text-slate-400">{gauge.context}</div>
+        <div className="mt-2 line-clamp-2 text-xs leading-5 text-slate-400">{gauge.contextLabel}</div>
         <TrendBadge trend={trend} />
         <div className="mt-3 flex flex-wrap gap-2 text-xs leading-5 text-slate-400">
           <span className="max-w-full rounded border border-slate-700 px-2 py-0.5">
-            {gauge.numerator_text}
+            {formatValue(gauge.numerator)} {gauge.numeratorLabel}
           </span>
           <span className="max-w-full rounded border border-slate-700 px-2 py-0.5">
-            {gauge.denominator_text}
+            {formatValue(gauge.denominator)} {gauge.denominatorLabel}
           </span>
         </div>
       </div>
@@ -526,25 +819,33 @@ function GaugeChart({gauge, trend}) {
   )
 }
 
-// `chart` comes from ServiceRadarWebNG.Dashboards.PanelData, which decides what the panel shows.
-export function Component({chart = {}, trend = null, timezone = DEFAULT_TIME_ZONE}) {
-  if (chart.type === "gauge") return <GaugeChart gauge={chart} trend={trend} />
-  if (chart.type === "forecast") return <CapacityForecastChart chart={chart} timezone={timezone} />
-
-  const rows = chart.points || []
+export function Component({
+  panel = {},
+  rows = [],
+  fields = [],
+  trend = null,
+  timezone = DEFAULT_TIME_ZONE,
+}) {
+  const visual = String(panel.visual_type || "line")
+  const chartRows = useMemo(() => seriesRows(rows, fields, panel), [rows, fields, panel])
   const axisMetadata = timeAxisMetadata(
-    rows.map(row => row.name).filter(name => categoryCanonicalInstant(name, chart.name_type)),
+    chartRows
+      .filter(row => categoryCanonicalInstant(row.name, row.categoryFieldType))
+      .map(row => row.name),
     timezone,
   )
 
+  if (visual === "gauge" || visual === "availability") {
+    return <GaugeChart rows={rows} fields={fields} panel={panel} trend={trend} />
+  }
+
+  if (["line", "area"].includes(visual) && isCapacityForecastPanel(panel, fields)) {
+    return <CapacityForecastChart rows={rows} fields={fields} panel={panel} timezone={timezone} />
+  }
+
   return (
     <div className="h-full min-h-0 overflow-hidden text-slate-400" {...axisMetadata}>
-      <AxisChart
-        visual={chart.style}
-        rows={rows}
-        categoryFieldType={chart.name_type}
-        timezone={timezone}
-      />
+      <AxisChart visual={visual} rows={chartRows} timezone={timezone} />
     </div>
   )
 }

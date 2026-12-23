@@ -1,7 +1,6 @@
 defmodule ServiceRadarCoreElx.RemoteDesktop.WebRTCSignalPolicyTest do
   use ExUnit.Case, async: true
 
-  alias ServiceRadarCoreElx.CameraRelay.MediaPorts
   alias ServiceRadarCoreElx.RemoteDesktop.WebRTCSignalPolicy
 
   test "accepts desktop answers with application and allowlisted video codecs" do
@@ -78,32 +77,6 @@ defmodule ServiceRadarCoreElx.RemoteDesktop.WebRTCSignalPolicyTest do
              WebRTCSignalPolicy.validate_ice_candidate(%{
                "candidate" => "candidate:1 1 UDP 2122252543 8.8.8.8 54321 typ srflx"
              })
-  end
-
-  test "lets only a peer's own media socket through with a private address" do
-    ports = start_supervised!({MediaPorts, name: :signal_policy_ports, port_range: "21400-21499", cidrs: "10.20.0.0/16"})
-    media_host = "candidate:1 1 UDP 2122252543 10.20.0.4 21400 typ host"
-
-    assert :ok = WebRTCSignalPolicy.validate_local_candidate(%{"candidate" => media_host}, ports)
-    assert {:error, :blocked_ice_candidate} = WebRTCSignalPolicy.validate_ice_candidate(%{"candidate" => media_host})
-
-    for candidate <- [
-          "candidate:1 1 UDP 2122252543 10.20.0.4 21500 typ host",
-          "candidate:1 1 UDP 2122252543 10.30.0.4 21400 typ host",
-          "candidate:1 1 UDP 16777215 10.20.0.4 21400 typ relay raddr 0.0.0.0 rport 9"
-        ] do
-      assert {:error, :blocked_ice_candidate} = WebRTCSignalPolicy.validate_local_candidate(candidate, ports)
-    end
-  end
-
-  test "blocks every private candidate of a peer while no media port range is configured" do
-    ports = start_supervised!({MediaPorts, name: :signal_policy_unbounded, port_range: nil, cidrs: nil})
-
-    assert {:error, :blocked_ice_candidate} =
-             WebRTCSignalPolicy.validate_local_candidate(
-               "candidate:1 1 UDP 2122252543 10.20.0.4 21400 typ host",
-               ports
-             )
   end
 
   defp valid_answer_sdp do

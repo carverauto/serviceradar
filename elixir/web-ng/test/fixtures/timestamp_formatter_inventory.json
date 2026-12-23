@@ -328,38 +328,6 @@
     "reason": null
   },
   {
-    "path": "lib/serviceradar_web_ng/dashboards/panel_data/values.ex",
-    "matcher": "datetime_iso8601",
-    "occurrence": 1,
-    "fingerprint": "ac2ac03cbb6275d7eb0810a7d41d16bdf8ba10fcf634304cd9f6a56f86332540",
-    "classification": "infrastructure",
-    "reason": "canonical fallback serialization of dashboard panel values; DateTime values display through UserTime in the selected zone"
-  },
-  {
-    "path": "lib/serviceradar_web_ng/dashboards/panel_data/values.ex",
-    "matcher": "datetime_iso8601",
-    "occurrence": 2,
-    "fingerprint": "81ac70bd68d275e0bd42e194f7e9f2ca40bd7631061c6c1986e23f6325e290d4",
-    "classification": "infrastructure",
-    "reason": "canonical fallback serialization of dashboard panel values; DateTime values display through UserTime in the selected zone"
-  },
-  {
-    "path": "lib/serviceradar_web_ng/dashboards/panel_data/values.ex",
-    "matcher": "datetime_iso8601",
-    "occurrence": 3,
-    "fingerprint": "b2a964bca6dc20b7412446626d2ef5f3aa391fabf87d4d45fd7663892514fc74",
-    "classification": "canonical_machine",
-    "reason": null
-  },
-  {
-    "path": "lib/serviceradar_web_ng/dashboards/panel_data/values.ex",
-    "matcher": "naive_datetime_iso8601",
-    "occurrence": 1,
-    "fingerprint": "dfa0c1fb7e43901d78b93308617de7c9c01468e9deefc7425e0582c31c0db72d",
-    "classification": "infrastructure",
-    "reason": "canonical fallback serialization of dashboard panel values; DateTime values display through UserTime in the selected zone"
-  },
-  {
     "path": "lib/serviceradar_web_ng/dashboards/report_delivery_worker.ex",
     "matcher": "datetime_iso8601",
     "occurrence": 1,
@@ -990,6 +958,46 @@
     "fingerprint": "e689ef1183250456e01d836711bd10c1edb2734e6f776939dbc90fe2e49f4bd9",
     "classification": "infrastructure",
     "reason": "canonical timestamp payload for shared timezone-aware chart labels and tooltips; browser localization happens before display"
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/live/authored_dashboard_live/panel_components.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 1,
+    "fingerprint": "c52c74529132e865a67779714487fefbbdc04d8b6caf5c4306153a5f9ca048c8",
+    "classification": "canonical_machine",
+    "reason": null
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/live/authored_dashboard_live/panel_components.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 2,
+    "fingerprint": "2acf3341b74425b5ba61b882ab744d0f5741feefc3aef8e501eab92c72fb4d56",
+    "classification": "canonical_machine",
+    "reason": null
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/live/authored_dashboard_live/panel_components.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 3,
+    "fingerprint": "956eb53b91308000fa64870e4bdf6b9f690f9cc54854cbee010bb4d41772b008",
+    "classification": "infrastructure",
+    "reason": "canonical fallback serialization in authored-dashboard rendering; DateTime values display through UserTime in the selected zone"
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/live/authored_dashboard_live/panel_components.ex",
+    "matcher": "datetime_iso8601",
+    "occurrence": 4,
+    "fingerprint": "776b81e5c1dd5597336032bb404679fe869cfe47bd3de9e62ff0a62bb98fcbff",
+    "classification": "infrastructure",
+    "reason": "canonical fallback serialization in authored-dashboard rendering; DateTime values display through UserTime in the selected zone"
+  },
+  {
+    "path": "lib/serviceradar_web_ng_web/live/authored_dashboard_live/panel_components.ex",
+    "matcher": "naive_datetime_iso8601",
+    "occurrence": 1,
+    "fingerprint": "e0d695e43c989015be8ded030c7104d9bfa0aafef2e2f2c62aff5859053dc523",
+    "classification": "canonical_machine",
+    "reason": null
   },
   {
     "path": "lib/serviceradar_web_ng_web/live/authored_dashboard_live/source_queries.ex",

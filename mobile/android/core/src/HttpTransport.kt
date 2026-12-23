@@ -8,7 +8,7 @@ class HttpRequest(
     val body: ByteArray?,
     val maxResponseBytes: Int,
 ) {
-    enum class Method { GET, POST }
+    enum class Method { GET, POST, DELETE }
 }
 
 class HttpResponse(val status: Int, private val headers: Map<String, String>, val body: ByteArray) {

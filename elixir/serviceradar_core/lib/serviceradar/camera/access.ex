@@ -6,8 +6,7 @@ defmodule ServiceRadar.Camera.Access do
   fleet-wide, or when any membership of the camera's device is in a device group
   they hold a grant for under that key, or in a descendant of one. Live video,
   camera inventory and counts use `view_permission/0`; recordings, thumbnails,
-  timelines, clips and semantic search use `recordings_permission/0`. Moving a
-  camera uses `ptz_permission/0` as well as `view_permission/0`.
+  timelines, clips and semantic search use `recordings_permission/0`.
 
   `scope/2` states the rule once. Ash reads apply it through
   `ServiceRadar.Policies.Checks.CameraAccess`, SRQL applies the same scope inside
@@ -29,7 +28,6 @@ defmodule ServiceRadar.Camera.Access do
 
   @view_permission "devices.cameras.view"
   @recordings_permission "devices.cameras.recordings.view"
-  @ptz_permission "devices.cameras.ptz.control"
 
   # Administering recording covers every camera's recordings by definition, so
   # these keys are fleet-wide only and cannot be granted on a device group.
@@ -50,10 +48,6 @@ defmodule ServiceRadar.Camera.Access do
   @spec recordings_permission() :: String.t()
   def recordings_permission, do: @recordings_permission
 
-  @doc "The permission that moves a camera."
-  @spec ptz_permission() :: String.t()
-  def ptz_permission, do: @ptz_permission
-
   @doc """
   Which cameras `actor` may use under `permission`. `{:device_groups, []}` is no
   camera at all; the group ids already include every descendant group.
@@ -73,18 +67,6 @@ defmodule ServiceRadar.Camera.Access do
   """
   @spec any?(term(), String.t()) :: boolean()
   def any?(actor, permission), do: scope(actor, permission) != {:device_groups, []}
-
-  @doc """
-  Whether `actor` may use a camera in `device_group_ids` under `permission`:
-  `allowed?/3` without a query, for a caller that already knows the groups.
-  """
-  @spec covers?(term(), String.t(), [String.t()]) :: boolean()
-  def covers?(actor, permission, device_group_ids) do
-    case scope(actor, permission) do
-      :all -> true
-      {:device_groups, granted} -> Enum.any?(device_group_ids, &(&1 in granted))
-    end
-  end
 
   @doc """
   Whether `actor` may use the camera `camera_source_id` under `permission`.

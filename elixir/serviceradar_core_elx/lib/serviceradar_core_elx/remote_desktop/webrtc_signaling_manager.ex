@@ -17,7 +17,6 @@ defmodule ServiceRadarCoreElx.RemoteDesktop.WebRTCSignalingManager do
   use GenServer
 
   alias Membrane.WebRTC.Signaling
-  alias ServiceRadarCoreElx.CameraRelay.MediaPorts
   alias ServiceRadarCoreElx.DesktopMediaIngress
   alias ServiceRadarCoreElx.RemoteDesktop.MediaSessionManager
   alias ServiceRadarCoreElx.RemoteDesktop.SessionTracker
@@ -84,7 +83,6 @@ defmodule ServiceRadarCoreElx.RemoteDesktop.WebRTCSignalingManager do
      %{
        sessions: %{},
        signaling_index: %{},
-       media_ports: Keyword.get(opts, :media_ports, MediaPorts),
        session_ttl_ms:
          Keyword.get(
            opts,
@@ -187,7 +185,6 @@ defmodule ServiceRadarCoreElx.RemoteDesktop.WebRTCSignalingManager do
                provider_signaling_manager_opts(opts, actor_id)
              )
              |> Keyword.put(:transport, @transport)
-             |> Keyword.put(:media_ports, state.media_ports)
            ) do
         :ok ->
           {:noreply, put_session(state, session)}
@@ -431,7 +428,7 @@ defmodule ServiceRadarCoreElx.RemoteDesktop.WebRTCSignalingManager do
       ) do
     case fetch_session_by_signaling(state, signaling_pid) do
       {:ok, session} ->
-        case WebRTCSignalPolicy.validate_local_candidate(candidate, state.media_ports) do
+        case WebRTCSignalPolicy.validate_ice_candidate(candidate) do
           :ok ->
             updated =
               session

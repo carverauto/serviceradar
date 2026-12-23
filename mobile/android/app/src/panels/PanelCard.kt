@@ -1,24 +1,21 @@
 package com.serviceradar.mobile.panels
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -43,9 +40,9 @@ import com.serviceradar.mobile.dashboards.Severity
 import com.serviceradar.mobile.dashboards.view.FIRST_ROWS
 import com.serviceradar.mobile.dashboards.view.PanelView
 import com.serviceradar.mobile.dashboards.view.RowView
-import com.serviceradar.mobile.design.Radius
 import com.serviceradar.mobile.design.Spacing
 import com.serviceradar.mobile.design.Status
+import com.serviceradar.mobile.design.TypeScale
 import com.serviceradar.mobile.ui.LocalPalette
 
 /** From this size on a text gets the whole width. */
@@ -67,23 +64,17 @@ fun PanelCard(
     mapPanel: @Composable ColumnScope.(PanelView.Body.Map) -> Unit,
 ) {
     val palette = LocalPalette.current
-    Surface(
-        modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(Radius.surface),
-        color = palette.surface,
-        border = BorderStroke(1.dp, palette.line),
-    ) {
-        Column(Modifier.padding(Spacing.medium), verticalArrangement = Arrangement.spacedBy(Spacing.small)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleSmall)
-                if (view.isLoading) SmallProgress()
-            }
-            PanelBody(view.body, details, onDetails) { mapPanel(it) }
-            for (note in view.notes) Text(note, color = palette.muted, style = MaterialTheme.typography.bodySmall)
-            if (view.canRetry) TextButton(onRetry) { Text(stringResource(R.string.try_again)) }
-            if ((view.body as? PanelView.Body.Message)?.opensInBrowser == true && onOpenInBrowser != null) {
-                TextButton(onOpenInBrowser) { Text(stringResource(R.string.open_in_browser)) }
-            }
+    Column(modifier.fillMaxWidth(), Arrangement.spacedBy(Spacing.small)) {
+        HorizontalDivider(Modifier.padding(bottom = Spacing.small), color = palette.line)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(title, Modifier.weight(1f).semantics { heading() }, style = TypeScale.section)
+            if (view.isLoading) SmallProgress()
+        }
+        PanelBody(view.body, details, onDetails) { mapPanel(it) }
+        for (note in view.notes) Text(note, color = palette.muted, style = MaterialTheme.typography.bodySmall)
+        if (view.canRetry) TextButton(onRetry, AtSide) { Text(stringResource(R.string.try_again)) }
+        if ((view.body as? PanelView.Body.Message)?.opensInBrowser == true && onOpenInBrowser != null) {
+            TextButton(onOpenInBrowser, AtSide) { Text(stringResource(R.string.open_in_browser)) }
         }
     }
 }
@@ -131,19 +122,19 @@ private fun Figure(figure: PanelView.Body.Figure) {
 /** Lets a name such as host01.example.com break after a dot. Without a place to break, it breaks inside a word. */
 private fun breakable(text: String): String = text.replace(".", ".\u200B")
 
-/** A status is its icon and its [word]. The colour only helps. */
+/** A status is its icon and its [word]. The colour only helps. What is well stays quiet. */
 @Composable
 internal fun StatusMark(status: Status, word: String, modifier: Modifier = Modifier) {
-    val colors = LocalPalette.current.status(status)
+    val color = if (status == Status.OK) LocalPalette.current.muted else LocalPalette.current.status(status).foreground
     Row(
-        modifier
-            .background(colors.background, RoundedCornerShape(Radius.small))
-            .padding(horizontal = Spacing.small, vertical = Spacing.xsmall),
+        modifier,
         horizontalArrangement = Arrangement.spacedBy(Spacing.xsmall),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(status.icon), contentDescription = null, Modifier.size(16.dp), tint = colors.foreground)
-        Text(word, color = colors.foreground, style = MaterialTheme.typography.labelMedium)
+        if (status != Status.OK) {
+            Icon(painterResource(status.icon), contentDescription = null, Modifier.size(16.dp), tint = color)
+        }
+        Text(word, color = color, style = MaterialTheme.typography.labelMedium)
     }
 }
 
@@ -199,14 +190,20 @@ internal fun RowItem(row: RowView, onDetails: (() -> Unit)?, inset: Dp = 0.dp, i
         }
         // The largest text has no room for two texts side by side.
         if (isLarge) {
-            Text(row.title, overflow = TextOverflow.Ellipsis, maxLines = titleLines)
+            Text(row.title, overflow = TextOverflow.Ellipsis, maxLines = titleLines, style = TypeScale.heading)
             RowValue(row)
         } else {
             Row(
                 horizontalArrangement = Arrangement.spacedBy(Spacing.small),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(row.title, Modifier.weight(1f), overflow = TextOverflow.Ellipsis, maxLines = titleLines)
+                Text(
+                    row.title,
+                    Modifier.weight(1f),
+                    overflow = TextOverflow.Ellipsis,
+                    maxLines = titleLines,
+                    style = TypeScale.heading,
+                )
                 RowValue(row)
             }
         }
@@ -227,7 +224,7 @@ internal fun RowItem(row: RowView, onDetails: (() -> Unit)?, inset: Dp = 0.dp, i
 private fun RowValue(row: RowView) {
     val status = row.status?.status
     if (status == null) {
-        row.value?.let { Text(it, color = LocalPalette.current.muted) }
+        row.value?.let { Text(it, color = LocalPalette.current.muted, style = TypeScale.detail) }
     } else {
         StatusMark(status, row.value ?: status.word)
     }
@@ -257,3 +254,6 @@ internal fun Fields(row: RowView) {
         }
     }
 }
+
+/** The button has 12 dp around its text. */
+private val AtSide = Modifier.offset(x = (-12).dp)

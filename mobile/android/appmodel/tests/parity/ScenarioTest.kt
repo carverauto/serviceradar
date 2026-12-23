@@ -1,5 +1,6 @@
 package com.serviceradar.mobile.appmodel.parity
 
+import java.time.Instant
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.jsonArray
@@ -13,7 +14,7 @@ import org.junit.runners.Parameterized
 class ScenarioTest(private val name: String) {
     @Test
     fun appAnswersAsTheScenarioSays() = runTest {
-        val phone = ScenarioPhone(this)
+        val phone = ScenarioPhone(this, start())
         Scenario.read(name).steps.forEachIndexed { number, step ->
             when (step) {
                 is Scenario.Step.Answers -> phone.server.change(step.byRequest)
@@ -35,6 +36,15 @@ class ScenarioTest(private val name: String) {
             }
             assertEquals("$name, step $number", emptyList<String>(), phone.server.problems)
         }
+    }
+
+    /** Only the scenarios of the state of the installation are about the time of day. */
+    private fun start(): Instant = if (name.startsWith("home_") ||
+        name.startsWith("alert")
+    ) {
+        Instant.parse("2026-06-12T12:00:00Z")
+    } else {
+        Instant.EPOCH
     }
 
     private fun inAnyOrder(items: JsonElement) = items.jsonArray.groupingBy { it }.eachCount()

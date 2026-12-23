@@ -1,11 +1,11 @@
 defmodule ServiceRadarWebNGWeb.Api.ApiRateLimitTest do
   @moduledoc """
-  Regression coverage for #319: the `/api` scope must be rate-limited, not
-  just authenticated (`:api_auth`), and the limit counts per user.
+  Regression coverage for #319: the remote-access `/api` scope must be
+  rate-limited (`:rate_limit_api_default`), not just authenticated
+  (`:api_auth`).
 
-  Sends real tokens through the endpoint with the `:api_user` bucket shrunk to
-  2 requests/minute. `ServiceRadarWebNGWeb.Plugs.ApiRateLimitRoutesTest` checks
-  the other scopes.
+  Floods an endpoint inside the scope with the `:api_default` bucket shrunk
+  to 2 requests/minute and asserts the third request is denied with 429.
   """
 
   use ServiceRadarWebNGWeb.ConnCase, async: false
@@ -16,9 +16,17 @@ defmodule ServiceRadarWebNGWeb.Api.ApiRateLimitTest do
 
   @moduletag :web_ng_shared_fixture_db
 
+  @ip "127.0.0.1"
+
   setup do
-    # Shrink the production bucket so the flood test needs only three requests.
-    # ConnCase empties the limiter's table before each test.
+    # Keep the OAuth buckets clear so minting a token never trips an
+    # unrelated limiter, and start the api_default bucket empty.
+    RateLimiter.clear(:oauth_client_credentials, @ip)
+    RateLimiter.clear(:oauth_password_grant, @ip)
+    RateLimiter.clear(:api_default, @ip)
+
+    # Shrink the production 120/minute bucket so the flood test needs only
+    # three requests instead of 121.
     previous = Application.get_env(:serviceradar_core, RateLimiter)
 
     Application.put_env(
@@ -29,7 +37,7 @@ defmodule ServiceRadarWebNGWeb.Api.ApiRateLimitTest do
         :buckets,
         Map.put(
           Keyword.get(previous || [], :buckets, %{}),
-          :api_user,
+          :api_default,
           limit: 2,
           window_seconds: 60
         )
@@ -42,12 +50,30 @@ defmodule ServiceRadarWebNGWeb.Api.ApiRateLimitTest do
       else
         Application.put_env(:serviceradar_core, RateLimiter, previous)
       end
+
+      RateLimiter.clear(:oauth_client_credentials, @ip)
+      RateLimiter.clear(:oauth_password_grant, @ip)
+      RateLimiter.clear(:api_default, @ip)
     end)
 
-    %{token: user_token()}
+    owner = admin_user_fixture()
+
+    {:ok, client, secret} =
+      Credentials.create_client(owner.id,
+        name: "API Rate Limit #{System.unique_integer([:positive])}",
+        scopes: ["read"],
+        actor: owner
+      )
+
+    %{client: client, secret: secret}
   end
 
-  test "a user who floods the /api scope is denied, another user at the same address is not", %{token: token} do
+  test "flooding the /api scope trips the api_default bucket", %{
+    client: client,
+    secret: secret
+  } do
+    token = mint_token(client, secret)
+
     assert %{"entities" => _} =
              token |> api_conn() |> get(~p"/api/srql/catalog") |> json_response(200)
 
@@ -60,12 +86,15 @@ defmodule ServiceRadarWebNGWeb.Api.ApiRateLimitTest do
     assert get_resp_header(denied, "x-ratelimit-limit") == ["2"]
     assert get_resp_header(denied, "x-ratelimit-remaining") == ["0"]
     assert get_resp_header(denied, "retry-after") != []
-
-    assert %{"entities" => _} =
-             user_token() |> api_conn() |> get(~p"/api/srql/catalog") |> json_response(200)
   end
 
-  test "unauthenticated flood is still 401 (auth runs before the limiter)", %{token: token} do
+  test "unauthenticated flood is still 401 (auth runs before the limiter)", %{
+    client: client,
+    secret: secret
+  } do
+    token = mint_token(client, secret)
+    RateLimiter.clear(:api_default, @ip)
+
     conn = get(build_conn(), ~p"/api/srql/catalog")
 
     assert json_response(conn, 401)["error"] == "authentication_required"
@@ -76,17 +105,7 @@ defmodule ServiceRadarWebNGWeb.Api.ApiRateLimitTest do
              token |> api_conn() |> get(~p"/api/srql/catalog") |> json_response(200)
   end
 
-  # A bearer token that acts as a user of its own.
-  defp user_token do
-    owner = admin_user_fixture()
-
-    {:ok, client, secret} =
-      Credentials.create_client(owner.id,
-        name: "API Rate Limit #{System.unique_integer([:positive])}",
-        scopes: ["read"],
-        actor: owner
-      )
-
+  defp mint_token(client, secret) do
     conn =
       build_conn()
       |> Map.put(:remote_ip, {127, 0, 0, 1})

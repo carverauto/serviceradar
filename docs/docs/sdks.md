@@ -90,8 +90,6 @@ Browse published first-party and community packs on the developer portal at [dev
 - **Ramp 2 (External `vantage.worker.v1` Workers)**: Out-of-process Rust or Python workers built with the SDK's Rust core crate (H.264 decode and SHA-256 verification), Python PyO3 bindings, and a synthetic local development harness. Workers pull jobs from NATS JetStream, read sealed video blocks via execution-time scoped Fragment Read Grants, and require zero database credentials.
 - **Ramp 3 (WASM Action Bridges)**: Connects structured Vantage observations (`in:camera_observations`) and OCSF events to sandboxed Wasm plugins for deterministic post-processing, watchlist enrichment, and northbound actions.
 
-Detections emitted through `camera_analysis_result.v1` (including `camera_source_id`, `detection.label`, `detection.confidence`, `detection.severity_id`, and optional normalized `detection.bbox`) automatically appear both as queryable OCSF events in `/observability/events` and as filterable **Custom SDK** markers and clip cards on `/cameras/:camera_source_id/recordings`, alongside camera MQTT, VAPIX, and plugin events. See [Publishing Custom Detections to the Camera Timeline](./vantage.md#publishing-custom-detections-to-the-camera-timeline-camera_analysis_resultv1) for the canonical warehouse PPE example.
-
 See [ServiceRadar Vantage (VMS)](./vantage.md) for the full architecture and the reference ALPR Solution Pack (`io.serviceradar.vantage-alpr`), and visit [developer.serviceradar.cloud](https://developer.serviceradar.cloud) for SDK guides.
 
 ## Related Pages

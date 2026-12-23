@@ -1,0 +1,150 @@
+{
+  "about": "A busy server gets no request for a small picture until the time it said. Then the one under the finger is loaded, and none is taken for missing.",
+  "after": "camera_recordings.json",
+  "steps": [
+    {
+      "answers": {
+        "GET /api/cameras/00000000-0000-4000-8000-0000000000c1/timeline/thumbnails/block/00000000-0000-4000-8000-000000000101": {
+          "status": 503,
+          "headers": {
+            "Retry-After": "5"
+          },
+          "json": {
+            "error": "temporarily_unavailable",
+            "message": "Try again shortly"
+          }
+        },
+        "GET /api/cameras/00000000-0000-4000-8000-0000000000c1/timeline/thumbnails/block/00000000-0000-4000-8000-000000000102": {
+          "base64": "/9j/2wBDAAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAj/wAARCAAIAAgDAREAAhEAAxEA/8QAHAAAAAAJAAAAAAAAAAAAAAAAAAECAwQFBgcI/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACAAMAAD8AbQAH/9k=",
+          "headers": {
+            "Content-Type": "image/jpeg"
+          }
+        },
+        "GET /api/cameras/00000000-0000-4000-8000-0000000000c1/timeline/thumbnails/block/00000000-0000-4000-8000-000000000103": {
+          "status": 404,
+          "json": {
+            "error": "not_found"
+          }
+        }
+      }
+    },
+    {
+      "do": "pause"
+    },
+    {
+      "do": "scrub",
+      "time": "09:01:00"
+    },
+    {
+      "expect": {
+        "thumbnail": "The server is busy.",
+        "sent": [
+          {
+            "request": "GET /api/cameras/00000000-0000-4000-8000-0000000000c1/timeline/thumbnails/block/00000000-0000-4000-8000-000000000101"
+          }
+        ]
+      }
+    },
+    {
+      "do": "scrub",
+      "time": "09:07:00"
+    },
+    {
+      "expect": {
+        "thumbnail": "The server is busy.",
+        "sent": []
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 4
+    },
+    {
+      "expect": {
+        "sent": []
+      }
+    },
+    {
+      "do": "wait",
+      "seconds": 2
+    },
+    {
+      "expect": {
+        "thumbnail": "picture",
+        "sent": [
+          {
+            "request": "GET /api/cameras/00000000-0000-4000-8000-0000000000c1/timeline/thumbnails/block/00000000-0000-4000-8000-000000000102"
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "GET /api/cameras/00000000-0000-4000-8000-0000000000c1/timeline/thumbnails/block/00000000-0000-4000-8000-000000000101": {
+          "base64": "/9j/2wBDAAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAj/wAARCAAIAAgDAREAAhEAAxEA/8QAHAAAAAAJAAAAAAAAAAAAAAAAAAECAwQFBgcI/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAwDAQACAAMAAD8AbQAH/9k=",
+          "headers": {
+            "Content-Type": "image/jpeg"
+          }
+        }
+      }
+    },
+    {
+      "do": "scrub",
+      "time": "09:01:00"
+    },
+    {
+      "expect": {
+        "thumbnail": "picture",
+        "sent": [
+          {
+            "request": "GET /api/cameras/00000000-0000-4000-8000-0000000000c1/timeline/thumbnails/block/00000000-0000-4000-8000-000000000101"
+          }
+        ]
+      }
+    },
+    {
+      "do": "scrub",
+      "time": "09:31:00"
+    },
+    {
+      "expect": {
+        "thumbnail": null,
+        "sent": [
+          {
+            "request": "GET /api/cameras/00000000-0000-4000-8000-0000000000c1/timeline/thumbnails/block/00000000-0000-4000-8000-000000000103"
+          }
+        ]
+      }
+    },
+    {
+      "do": "scrub",
+      "time": "09:07:00"
+    },
+    {
+      "expect": {
+        "thumbnail": "picture",
+        "sent": []
+      }
+    },
+    {
+      "do": "scrub",
+      "time": "09:31:00"
+    },
+    {
+      "expect": {
+        "thumbnail": null,
+        "sent": []
+      }
+    },
+    {
+      "do": "scrub",
+      "time": null
+    },
+    {
+      "expect": {
+        "thumbnail": null,
+        "sent": []
+      }
+    }
+  ]
+}

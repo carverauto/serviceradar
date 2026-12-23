@@ -22,8 +22,6 @@ defmodule ServiceRadar.Identity.McpOAuthGrant do
 
   @auth_methods [:oidc, :password]
   @mcp_manage_check {ActorHasPermission, permission: Constants.mcp_manage_permission()}
-  @auth_manage_check {ActorHasPermission, permission: Constants.auth_manage_permission()}
-  @mobile_client "serviceradar-mobile"
 
   postgres do
     table "mcp_oauth_grants"
@@ -66,14 +64,7 @@ defmodule ServiceRadar.Identity.McpOAuthGrant do
 
     read :by_user do
       argument :user_id, :uuid, allow_nil?: false
-      pagination offset?: true, required?: false
       filter expr(user_id == ^arg(:user_id))
-    end
-
-    read :mobile_devices do
-      description "Every user's mobile sign-ins, for administrators"
-      pagination offset?: true, default_limit: 25
-      filter expr(client_id == ^@mobile_client)
     end
 
     read :active_for do
@@ -167,16 +158,9 @@ defmodule ServiceRadar.Identity.McpOAuthGrant do
       authorize_if actor_attribute_equals(:role, :system)
     end
 
-    # MCP grants also need the MCP permission. Every user may list and end their
-    # own mobile sign-ins.
     policy action([:by_user, :revoke]) do
-      authorize_if expr(client_id == ^@mobile_client)
       authorize_if @mcp_manage_check
       authorize_if actor_attribute_equals(:role, :system)
-    end
-
-    policy action(:mobile_devices) do
-      authorize_if @auth_manage_check
     end
 
     policy action(:active_for) do
@@ -184,18 +168,10 @@ defmodule ServiceRadar.Identity.McpOAuthGrant do
       authorize_if actor_attribute_equals(:role, :system)
     end
 
-    policy action(:bind_idp_token) do
+    policy action([:revoke, :bind_idp_token]) do
       authorize_if expr(user_id == ^actor(:id))
       authorize_if is_admin()
       authorize_if actor_attribute_equals(:role, :system)
-    end
-
-    policy action(:revoke) do
-      authorize_if expr(user_id == ^actor(:id))
-      authorize_if is_admin()
-      authorize_if actor_attribute_equals(:role, :system)
-      forbid_unless expr(client_id == ^@mobile_client)
-      authorize_if @auth_manage_check
     end
   end
 

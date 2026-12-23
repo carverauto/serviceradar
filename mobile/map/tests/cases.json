@@ -19,11 +19,11 @@
         {"longitude": 0, "latitude": 0, "status": null}
       ],
       "features": [
-        {"properties": {"row": 0, "color": "#0a7043", "radius": 8}, "coordinates": [0, 0]},
-        {"properties": {"row": 1, "color": "#c23b42", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 0, "color": "#08683f", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 1, "color": "#b4232f", "radius": 8}, "coordinates": [0, 0]},
         {"properties": {"row": 2, "color": "#123456", "radius": 8}, "coordinates": [0, 0]},
-        {"properties": {"row": 3, "color": "#5d6977", "radius": 8}, "coordinates": [0, 0]},
-        {"properties": {"row": 4, "color": "#5d6977", "radius": 8}, "coordinates": [0, 0]}
+        {"properties": {"row": 3, "color": "#4a5d62", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 4, "color": "#4a5d62", "radius": 8}, "coordinates": [0, 0]}
       ],
       "bounds": [0, 0, 0, 0]
     },
@@ -46,11 +46,11 @@
         {"longitude": 0, "latitude": 0, "status": null}
       ],
       "features": [
-        {"properties": {"row": 0, "color": "#74dfa6", "radius": 8}, "coordinates": [0, 0]},
-        {"properties": {"row": 1, "color": "#f2666b", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 0, "color": "#5ad69b", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 1, "color": "#ff8f8c", "radius": 8}, "coordinates": [0, 0]},
         {"properties": {"row": 2, "color": "#ABCDEF", "radius": 8}, "coordinates": [0, 0]},
-        {"properties": {"row": 3, "color": "#aab8b2", "radius": 8}, "coordinates": [0, 0]},
-        {"properties": {"row": 4, "color": "#aab8b2", "radius": 8}, "coordinates": [0, 0]}
+        {"properties": {"row": 3, "color": "#a6b9ba", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 4, "color": "#a6b9ba", "radius": 8}, "coordinates": [0, 0]}
       ],
       "bounds": [0, 0, 0, 0]
     },
@@ -73,10 +73,10 @@
         {"longitude": 0, "latitude": 0, "level": 4.0}
       ],
       "features": [
-        {"properties": {"row": 0, "color": "#8a5300", "radius": 8}, "coordinates": [0, 0]},
-        {"properties": {"row": 1, "color": "#8a5300", "radius": 8}, "coordinates": [0, 0]},
-        {"properties": {"row": 2, "color": "#c23b42", "radius": 8}, "coordinates": [0, 0]},
-        {"properties": {"row": 3, "color": "#5d6977", "radius": 8}, "coordinates": [0, 0]}
+        {"properties": {"row": 0, "color": "#7e4e00", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 1, "color": "#7e4e00", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 2, "color": "#b4232f", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 3, "color": "#4a5d62", "radius": 8}, "coordinates": [0, 0]}
       ],
       "bounds": [0, 0, 0, 0]
     },
@@ -99,11 +99,11 @@
         {"longitude": 1, "latitude": 2, "loss": -1.5e21}
       ],
       "features": [
-        {"properties": {"row": 0, "color": "#c23b42", "text": "0.00015"}, "coordinates": [1, 2]},
-        {"properties": {"row": 1, "color": "#5d6977", "text": "-0.00002"}, "coordinates": [1, 2]},
-        {"properties": {"row": 2, "color": "#5d6977", "text": "1234567.5"}, "coordinates": [1, 2]},
-        {"properties": {"row": 3, "color": "#5d6977", "text": "3000000000000000"}, "coordinates": [1, 2]},
-        {"properties": {"row": 4, "color": "#5d6977", "text": "-1500000000000000000000"}, "coordinates": [1, 2]}
+        {"properties": {"row": 0, "color": "#b4232f", "text": "0.00015"}, "coordinates": [1, 2]},
+        {"properties": {"row": 1, "color": "#4a5d62", "text": "-0.00002"}, "coordinates": [1, 2]},
+        {"properties": {"row": 2, "color": "#4a5d62", "text": "1234567.5"}, "coordinates": [1, 2]},
+        {"properties": {"row": 3, "color": "#4a5d62", "text": "3000000000000000"}, "coordinates": [1, 2]},
+        {"properties": {"row": 4, "color": "#4a5d62", "text": "-1500000000000000000000"}, "coordinates": [1, 2]}
       ],
       "bounds": [1, 2, 1, 2]
     },
@@ -120,8 +120,8 @@
       },
       "rows": [{"longitude": 0, "latitude": 0, "online": true}, {"longitude": 0, "latitude": 0, "online": false}],
       "features": [
-        {"properties": {"row": 0, "color": "#0a7043", "radius": 8}, "coordinates": [0, 0]},
-        {"properties": {"row": 1, "color": "#c23b42", "radius": 8}, "coordinates": [0, 0]}
+        {"properties": {"row": 0, "color": "#08683f", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 1, "color": "#b4232f", "radius": 8}, "coordinates": [0, 0]}
       ],
       "bounds": [0, 0, 0, 0]
     },
@@ -138,12 +138,12 @@
         {"longitude": 0, "latitude": 0, "ap_count": 30.25}
       ],
       "features": [
-        {"properties": {"row": 0, "color": "#076b3e", "radius": 5}, "coordinates": [0, 0]},
-        {"properties": {"row": 1, "color": "#076b3e", "radius": 10}, "coordinates": [0, 0]},
-        {"properties": {"row": 2, "color": "#076b3e", "radius": 24}, "coordinates": [0, 0]},
-        {"properties": {"row": 3, "color": "#076b3e", "radius": 5}, "coordinates": [0, 0]},
-        {"properties": {"row": 4, "color": "#076b3e", "radius": 5}, "coordinates": [0, 0]},
-        {"properties": {"row": 5, "color": "#076b3e", "radius": 5.5}, "coordinates": [0, 0]}
+        {"properties": {"row": 0, "color": "#08683f", "radius": 5}, "coordinates": [0, 0]},
+        {"properties": {"row": 1, "color": "#08683f", "radius": 10}, "coordinates": [0, 0]},
+        {"properties": {"row": 2, "color": "#08683f", "radius": 24}, "coordinates": [0, 0]},
+        {"properties": {"row": 3, "color": "#08683f", "radius": 5}, "coordinates": [0, 0]},
+        {"properties": {"row": 4, "color": "#08683f", "radius": 5}, "coordinates": [0, 0]},
+        {"properties": {"row": 5, "color": "#08683f", "radius": 5.5}, "coordinates": [0, 0]}
       ],
       "bounds": [0, 0, 0, 0]
     },
@@ -166,9 +166,9 @@
         {"longitude": 0, "latitude": 0, "ap_count": -3}
       ],
       "features": [
-        {"properties": {"row": 0, "color": "#076b3e", "radius": 20}, "coordinates": [0, 0]},
-        {"properties": {"row": 1, "color": "#076b3e", "radius": 50}, "coordinates": [0, 0]},
-        {"properties": {"row": 2, "color": "#076b3e", "radius": 1}, "coordinates": [0, 0]}
+        {"properties": {"row": 0, "color": "#08683f", "radius": 20}, "coordinates": [0, 0]},
+        {"properties": {"row": 1, "color": "#08683f", "radius": 50}, "coordinates": [0, 0]},
+        {"properties": {"row": 2, "color": "#08683f", "radius": 1}, "coordinates": [0, 0]}
       ],
       "bounds": [0, 0, 0, 0]
     },
@@ -190,9 +190,9 @@
         {"longitude": -30.5, "latitude": -40.25, "ap_count": 2.5, "down_count": 1}
       ],
       "features": [
-        {"properties": {"row": 3, "color": "#076b3e", "radius": 8, "sum0": 7, "sum1": 0}, "coordinates": [10, 20]},
+        {"properties": {"row": 3, "color": "#08683f", "radius": 8, "sum0": 7, "sum1": 0}, "coordinates": [10, 20]},
         {
-          "properties": {"row": 4, "color": "#076b3e", "radius": 8, "sum0": 2.5, "sum1": 1},
+          "properties": {"row": 4, "color": "#08683f", "radius": 8, "sum0": 2.5, "sum1": 1},
           "coordinates": [-30.5, -40.25]
         }
       ],
@@ -219,10 +219,10 @@
         {"longitude": 1, "latitude": 2, "name": 12.0}
       ],
       "features": [
-        {"properties": {"row": 0, "color": "#edf5f1", "text": "Hall \"A\" \\ B"}, "coordinates": [1, 2]},
-        {"properties": {"row": 1, "color": "#edf5f1", "text": "two\nlines\t"}, "coordinates": [1, 2]},
-        {"properties": {"row": 2, "color": "#edf5f1", "text": "Zürich – Αθήνα"}, "coordinates": [1, 2]},
-        {"properties": {"row": 5, "color": "#edf5f1", "text": "12"}, "coordinates": [1, 2]}
+        {"properties": {"row": 0, "color": "#eaf2f0", "text": "Hall \"A\" \\ B"}, "coordinates": [1, 2]},
+        {"properties": {"row": 1, "color": "#eaf2f0", "text": "two\nlines\t"}, "coordinates": [1, 2]},
+        {"properties": {"row": 2, "color": "#eaf2f0", "text": "Zürich – Αθήνα"}, "coordinates": [1, 2]},
+        {"properties": {"row": 5, "color": "#eaf2f0", "text": "12"}, "coordinates": [1, 2]}
       ],
       "bounds": [1, 2, 1, 2]
     },
@@ -242,8 +242,8 @@
         {"a_lng": 1, "a_lat": 1, "b_lng": null, "b_lat": 1}
       ],
       "features": [
-        {"properties": {"row": 0, "color": "#8a5300"}, "coordinates": [[170, 10], [190, 20]]},
-        {"properties": {"row": 1, "color": "#8a5300"}, "coordinates": [[-170, 0], [-190, 0]]}
+        {"properties": {"row": 0, "color": "#7e4e00"}, "coordinates": [[170, 10], [190, 20]]},
+        {"properties": {"row": 1, "color": "#7e4e00"}, "coordinates": [[-170, 0], [-190, 0]]}
       ],
       "bounds": [-190, 0, 190, 20]
     }
@@ -376,10 +376,10 @@
     {"bounds": [[8, 90, 9, 90]], "expected": [8, 89.95, 9, 90]}
   ],
   "contrast": [
-    ["light", "#076b3e", "#f8fffb"],
-    ["dark", "#3ecf87", "#062b1a"],
-    ["light", "#f1ca78", "#0b1720"],
-    ["dark", "#c23b42", "#edf5f1"],
-    ["light", "#ffffff", "#0b1720"]
+    ["light", "#08683f", "#ffffff"],
+    ["dark", "#5ad69b", "#06291a"],
+    ["light", "#f2c266", "#0c1d22"],
+    ["dark", "#b4232f", "#eaf2f0"],
+    ["light", "#ffffff", "#0c1d22"]
   ]
 }

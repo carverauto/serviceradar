@@ -142,74 +142,6 @@ In this mode, web-ng verifies the gateway JWT signature and required identity cl
 
 Gateway JWTs must include the mapped `email` and `sub` claims. New users are JIT-provisioned with the viewer role by default when they first access ServiceRadar through the gateway.
 
-## Mobile Sign-In
-
-The ServiceRadar app for iOS and Android signs in through the phone's browser,
-on the same log-in page as the Web UI. Local accounts, SSO, multi-factor and
-conditional access rules therefore work as they do in the browser, and the app
-never sees a password. There is nothing to install or register: the app is a
-built-in client, and it works whether or not MCP is enabled. The user approves
-each sign-in on a consent page.
-
-Each app installation has its own sign-in, so one phone can be signed out
-without affecting the user's other devices. The app is not supported in Gateway
-Proxy mode, because the gateway blocks its API requests.
-
-### Session Limits
-
-Set how long the app stays signed in under **Settings -> Authentication ->
-Mobile Sign-In**:
-
-| Limit | Default | Range | When it applies |
-| --- | --- | --- | --- |
-| Unused for | 30 days | 1 to 90 days | The app has not contacted ServiceRadar for this long. |
-| In total | 90 days | 1 to 365 days | Counted from the sign-in, even when the app is in use every day. |
-| SSO without offline access | 24 hours | 1 to 168 hours | Replaces the total limit when the identity provider issued no refresh token. |
-
-The first and third limits cannot be longer than the total limit. When a limit
-is reached, the user signs in again.
-
-A shorter limit applies to phones that are already signed in, from their next
-refresh. The app refreshes about once an hour while it is in use, so a shorter
-limit can take up to an hour to end a session. A longer limit does not bring
-back a session whose own stored expiry has passed. A session that a shortened
-limit stopped is not ended, though: if the limit is raised again, that session
-can work again until its stored expiry. To end a sign-in for good, revoke the
-device under **Settings -> Personal -> Mobile Devices**. These limits do not
-change MCP or CLI sessions.
-
-### Let The Identity Provider Grant offline_access
-
-With SSO, ServiceRadar asks the identity provider at each refresh whether the
-user's session is still valid. It needs a refresh token from the identity
-provider to do that. With one, disabling an account at the identity provider
-also ends the user's mobile sign-in, within about an hour. Without one,
-ServiceRadar cannot check, so the **SSO without offline access** limit applies
-(24 hours by default).
-
-To get a refresh token:
-
-1. Add `offline_access` to **Scopes** on the OIDC form in
-   **Settings -> Authentication**.
-2. Allow `offline_access` for the ServiceRadar application at the identity
-   provider. Authentik needs the `offline_access` scope mapping on the provider.
-   Microsoft Entra ID needs the `offline_access` delegated permission.
-3. Ask users who are already signed in to sign in to the app again. Existing
-   sign-ins keep the shorter limit.
-
-### Lost Or Replaced Devices
-
-Every user can see their own phones and tablets under **Settings -> Personal ->
-Mobile Devices**, with the time of sign-in, last use, sign-in method and status.
-**Revoke** signs a device out at once. No extra permission is needed.
-
-Users with `settings.auth.manage` can choose **All users** on the same page to
-see and revoke anyone's devices. Each revocation is recorded in the audit
-events, with the ID of the user who made it.
-
-"Last used" is the time of the last sign-in or refresh, so it can be up to an
-hour old for a device in use.
-
 ## Claim Mappings
 
 Claim mappings apply to OIDC and Gateway Proxy to map identity claims into ServiceRadar user fields:
@@ -270,7 +202,7 @@ rejects its access tokens on the next request or WebSocket upgrade. Changing
 or resetting a password or deactivating an account revokes all of that user's
 mobile and MCP grants and records each revocation in the audit log.
 
-### Mobile OAuth Client
+### Mobile Sign-In
 
 The server accepts `serviceradar-mobile` even when MCP is off. The client
 opens `GET /oauth/authorize` on the installation URL with `response_type=code`,
@@ -289,9 +221,9 @@ preceding token within 60 seconds while its replacement is still unused.
 The retry replaces that unused token. Reuse outside this window or after
 the replacement has been used ends the installation's sign-in.
 
-See [Session Limits](#session-limits) for idle, total, and unverified SSO
-session lifetimes, and [Lost Or Replaced Devices](#lost-or-replaced-devices)
-for viewing and revoking signed-in devices.
+Mobile refresh tokens expire after 30 days without a refresh. Sign-in lasts
+at most 90 days, or one day for Gateway Proxy sessions and other SSO sessions
+that ServiceRadar cannot recheck with the provider.
 
 ## Hostname And Redirects
 

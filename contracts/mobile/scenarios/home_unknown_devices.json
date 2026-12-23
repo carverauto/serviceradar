@@ -1,0 +1,47 @@
+{
+  "about": "Home is green only when all devices are known to be online. Before that it says how many are unknown.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by availability\"": {"json": {"results": [{"availability": "unknown", "devices": 214}], "schema": {"columns": ["payload"]}, "pagination": {"next_cursor": null}}},
+        "POST /api/query in:alerts status:(pending,escalated,acknowledged) sort:severity:asc,status:desc,triggered_at:desc limit:100": {"json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}},
+        "POST /api/query in:alerts time:last_24h sort:triggered_at:desc,id:desc limit:50": {"json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}},
+        "POST /api/query in:devices stats:\"count() as devices by type\" limit:20": {"json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}}
+      }
+    },
+    {"do": "see_home"},
+    {
+      "expect": {
+        "field": {"state": "unknown", "title": "214 devices are unknown", "detail": "No device is online. No open alerts.", "buttons": []},
+        "failure": []
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by availability\"": {
+          "json": {
+            "results": [{"availability": "available", "devices": 200}, {"availability": "unknown", "devices": 14}],
+            "schema": {"columns": ["payload"]},
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "pull"},
+    {
+      "expect": {
+        "field": {"state": "unknown", "title": "14 devices are unknown", "detail": "200 devices are online, none is offline. No open alerts.", "buttons": []}
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by availability\"": {
+          "json": {"results": [{"availability": "available", "devices": 214}], "schema": {"columns": ["payload"]}, "pagination": {"next_cursor": null}}
+        }
+      }
+    },
+    {"do": "pull"},
+    {"expect": {"field": {"state": "calm", "title": "All 214 devices are online", "detail": "No open alerts.", "buttons": []}}}
+  ]
+}

@@ -6,6 +6,10 @@ This folder is a Bazel module of its own. Run Bazel from here.
 - `ios/app` and `android/app`: the shipped apps.
 - `ios/map` and `android/map`: the map view. `map` has the files both apps contain and the test
   cases both cores must pass.
+- `design`: the colours, type and sizes of both apps in `tokens.json`, and `drawings.json` with what both apps have to
+  draw from the same values.
+- `ios/ui` and `android/ui`: the parts that the pages share, such as the order of failure and the buttons.
+- `ios/gallery` and `android/gallery`: apps that show each of these parts in every state. They are not shipped.
 - `ios/mapproof` and `android/mapproof`: apps that only try out the map. They are not shipped.
 - `stubserver`: a small server with invented data that behaves like an installation, for tests.
 
@@ -51,6 +55,13 @@ Then turn on airplane mode, start the app and check:
 
 Write the phone, its system version and the result in design decision D8 of the OpenSpec change
 `add-dashboard-sdk-mobile-views`.
+
+## The type of the headings
+
+Headings and large figures are bold and narrow. On iOS they use the width axis of the system font, at the exact width
+from `design/tokens.json`. The Android app contains Roboto with its width axis, because the font of the phone has none
+before Android 12: 480 KB, from google/fonts, SIL Open Font License 1.1. `MODULE.bazel` has the commit and the hash, and
+the licence text is in the app as `design/licenses/roboto.txt`.
 
 ## Files inside the apps for the map
 

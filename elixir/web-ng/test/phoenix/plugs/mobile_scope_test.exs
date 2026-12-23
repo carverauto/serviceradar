@@ -8,12 +8,6 @@ defmodule ServiceRadarWebNGWeb.Plugs.MobileScopeTest do
 
   # One real request per allowlisted route. Add a line with each new entry.
   @requests [
-    {"GET", "/api/mobile/v1/bootstrap"},
-    {"GET", "/api/mobile/v1/dashboards"},
-    {"GET", "/api/mobile/v1/dashboards/search"},
-    {"POST", "/api/mobile/v1/dashboards/favorite"},
-    {"GET", "/api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000001"},
-    {"POST", "/api/mobile/v1/dashboards/authored/site01/panels/00000000-0000-4000-8000-000000000002/data"},
     {"POST", "/api/query"}
   ]
 
@@ -26,14 +20,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.MobileScopeTest do
     for {method, path} <- @requests do
       assert NarrowScopes.allowed?(["mobile"], method, path)
 
-      assert %{route: route, pipe_through: pipe_through} =
-               Phoenix.Router.route_info(Router, method, path, "host01.example.com")
-
+      assert %{route: route} = Phoenix.Router.route_info(Router, method, path, "host01.example.com")
       refute route =~ "*", "#{path} only matches a catch-all"
-
-      if String.starts_with?(path, "/api/mobile/v1/") do
-        assert pipe_through == [:api_auth, :rate_limit_api_user]
-      end
     end
   end
 
@@ -44,13 +32,6 @@ defmodule ServiceRadarWebNGWeb.Plugs.MobileScopeTest do
           {"POST", "/mcp"},
           {"GET", "/api/query"},
           {"POST", "/api/query/extra"},
-          {"POST", "/api/mobile/v1/bootstrap"},
-          {"GET", "/api/mobile/v1/bootstrap/extra"},
-          {"POST", "/api/mobile/v1/dashboards"},
-          {"PATCH", "/api/mobile/v1/dashboards/authored/site01"},
-          {"GET", "/api/mobile/v1/dashboards/authored/site01/export"},
-          {"POST", "/api/mobile/v1/dashboards/authored/site01/panels"},
-          {"POST", "/api/v1/dashboard-packages"},
           {"POST", "/api/v2/rules"}
         ] do
       refute NarrowScopes.allowed?(["mobile"], method, path), "expected #{method} #{path} to be refused"

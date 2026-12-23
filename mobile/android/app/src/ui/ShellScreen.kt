@@ -1,37 +1,36 @@
 package com.serviceradar.mobile.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.LocalActivity
-import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.calculateEndPadding
+import androidx.compose.foundation.layout.calculateStartPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.ScaffoldDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.unit.Density
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.ui.unit.Dp
 import com.serviceradar.mobile.R
 import com.serviceradar.mobile.appmodel.AppState
 import com.serviceradar.mobile.appmodel.Availability
@@ -39,32 +38,28 @@ import com.serviceradar.mobile.appmodel.Feature
 import com.serviceradar.mobile.appmodel.Tab
 import com.serviceradar.mobile.appmodel.displayName
 import com.serviceradar.mobile.appmodel.message
-import com.serviceradar.mobile.appmodel.screens.DashboardScreen
-import com.serviceradar.mobile.appmodel.screens.FavoritesScreen
-import com.serviceradar.mobile.appmodel.screens.FolderScreen
-import com.serviceradar.mobile.appmodel.screens.NoDashboardsScreen
+import com.serviceradar.mobile.appmodel.screens.AlertScreen
+import com.serviceradar.mobile.appmodel.screens.AlertsScreen
+import com.serviceradar.mobile.appmodel.screens.CameraListScreen
+import com.serviceradar.mobile.appmodel.screens.CameraScreen
+import com.serviceradar.mobile.appmodel.screens.HomeScreen
 import com.serviceradar.mobile.appmodel.screens.Screen
 import com.serviceradar.mobile.appmodel.screens.Screens
-import com.serviceradar.mobile.appmodel.screens.SearchScreen
-import com.serviceradar.mobile.core.ApiException
-import com.serviceradar.mobile.dashboards.WebPath
-import com.serviceradar.mobile.panels.DashboardContent
-import com.serviceradar.mobile.panels.MapLinks
-import com.serviceradar.mobile.platform.openInBrowser
-import com.serviceradar.mobile.tabs.CatalogActions
-import com.serviceradar.mobile.tabs.FavoriteButton
-import com.serviceradar.mobile.tabs.FavoritesContent
-import com.serviceradar.mobile.tabs.FolderContent
-import com.serviceradar.mobile.tabs.SearchContent
+import com.serviceradar.mobile.dashboards.view.showsGrid
+import com.serviceradar.mobile.platform.LocalPictureInPicture
+import com.serviceradar.mobile.state.AlertDialogs
+import com.serviceradar.mobile.state.RedBar
+import com.serviceradar.mobile.state.UndoAcknowledge
+import com.serviceradar.mobile.state.rememberMonitor
 
 /**
  * The tabs of the installation the user is signed in to. While it [isCovered] by another screen,
  * nothing loads.
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ShellScreen(state: AppState.Ready, isCovered: Boolean, onOpen: (Feature) -> Unit, onAdd: () -> Unit) {
     val screens = state.screens
+    val name = state.installation.displayName
     val paths by screens.paths.collectAsState()
     val saved = rememberSaveableStateHolder()
     var chosen by rememberSaveable { mutableStateOf(Tab.HOME) }
@@ -72,148 +67,112 @@ fun ShellScreen(state: AppState.Ready, isCovered: Boolean, onOpen: (Feature) -> 
     val tab = chosen.takeIf { it in state.areas.tabs } ?: Tab.HOME
     val path = paths[tab].orEmpty().takeIf { state.areas[tab] == Availability.AVAILABLE }.orEmpty()
     val screen = path.lastOrNull()
+    // Then there is room for the picture alone.
+    val isSmall = LocalPictureInPicture.current.isActive
+    val shown = if (isSmall) path.takeLast(1) else shownTogether(path)
     val back = { screens.back(tab) }.takeIf { path.size > 1 }
+    val account = @Composable { AccountMenu(state, onOpen, onAdd) }
+    val (monitor, now) = rememberMonitor(screens)
+    // On a phone on its side, a camera gets the place of the tabs too.
+    val isLow = LocalConfiguration.current.screenHeightDp < LOW_SCREEN_DP
+    val hasTabs = !isSmall && !(isLow && screen is CameraScreen)
+    val isWide = isWide()
 
+    val openInstallations = { onOpen(Feature.MANAGE_INSTALLATIONS) }
+    val frame = Frame(state, tab, isCovered, now, { chosen = it }, openInstallations, account)
+
+    WhileStarted(screens, tab, isCovered) { if (!isCovered) screens.monitor.watch(tab) }
     BackHandler(enabled = back != null) { back?.invoke() }
-    FavoriteNotSaved(screens, state.installation.displayName)
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text(title(tab, screen)) },
-                navigationIcon = {
-                    back?.let {
-                        IconButton(it) { Icon(painterResource(R.drawable.ic_back), stringResource(R.string.back)) }
+    FavoriteNotSaved(screens, name)
+    AlertDialogs(screens, name)
+    // Fields and charts run below a camera hole at the side, words do not.
+    val isWhole = screen?.hasOwnTop == true && shown.size == 1
+    val side = LocalPageSide.current
+    val inset = side + sideInset(hasRail = hasTabs && isWide)
+    Row {
+        if (hasTabs && isWide) TabRail(state.areas.tabs, tab, monitor.badge(now)) { chosen = it }
+        Scaffold(
+            Modifier.weight(1f),
+            topBar = {
+                if (!isSmall && screen?.hasOwnTop != true) ScreenTop(tab, screen, screens, back, account)
+            },
+            bottomBar = {
+                if (!hasTabs) return@Scaffold
+                Column {
+                    CompositionLocalProvider(LocalPageSide provides inset) {
+                        RedBar(monitor.redBar(now), tab, screen, screens, isLast = isWide)
                     }
-                },
-                actions = {
-                    ScreenActions(tab, screen, state)
-                    if (back == null) AccountMenu(state, onOpen, onAdd)
-                },
-            )
-        },
-        bottomBar = {
-            NavigationBar {
-                for (each in state.areas.tabs) {
-                    NavigationBarItem(
-                        selected = each == tab,
-                        onClick = { chosen = each },
-                        // The label names the tab.
-                        icon = { Icon(painterResource(each.icon), contentDescription = null) },
-                        label = { TabLabel(stringResource(each.title)) },
-                    )
+                    // The page of an alert has its own bar there.
+                    if (!isWide && screen !is AlertScreen) {
+                        TabBar(state.areas.tabs, tab, monitor.badge(now)) { chosen = it }
+                    }
+                }
+            },
+            snackbarHost = { UndoAcknowledge(screens) },
+            containerColor = LocalPalette.current.canvas,
+            contentWindowInsets = when {
+                isWhole -> WindowInsets()
+                screen?.hasOwnTop != true -> ScaffoldDefaults.contentWindowInsets
+                else -> ScaffoldDefaults.contentWindowInsets.only(WindowInsetsSides.Horizontal)
+            },
+        ) { padding ->
+            val modifier = Modifier.padding(padding).consumeWindowInsets(padding)
+            if (screen == null) TabContent(tab, state, modifier)
+            Row(modifier) {
+                for (each in shown) {
+                    key(each.key) {
+                        val bottom = if (each is AlertScreen) Modifier else Modifier.navigationBarsPadding()
+                        Box(bottom.weight(if (each == screen) PAGE_WIDTH else LIST_WIDTH)) {
+                            // The place in a list stays while the user is on a screen after it.
+                            saved.SaveableStateProvider(each.key) {
+                                CompositionLocalProvider(LocalPageSide provides if (isWhole) inset else side) {
+                                    ScreenContent(each, opened = screen, frame)
+                                }
+                            }
+                        }
+                    }
                 }
             }
-        },
-    ) { padding ->
-        val modifier = Modifier.padding(padding).consumeWindowInsets(padding)
-        if (screen == null) {
-            TabContent(tab, state, modifier)
-        } else {
-            // The place in a list stays while the user is on a screen after it.
-            saved.SaveableStateProvider(screen.key) { ScreenContent(screen, tab, state, isCovered, modifier) }
         }
     }
 }
 
-/** The names fit side by side only in their usual size. iOS does not enlarge them either. */
+/** What the bars and a camera hole take of the sides. The rail keeps free of its own side. */
 @Composable
-private fun TabLabel(name: String) {
-    val density = LocalDensity.current
-    CompositionLocalProvider(LocalDensity provides Density(density.density, minOf(density.fontScale, 1f))) {
-        Text(name, maxLines = 1)
-    }
+private fun sideInset(hasRail: Boolean): Dp {
+    val insets = WindowInsets.safeDrawing.asPaddingValues()
+    val direction = LocalLayoutDirection.current
+    val end = insets.calculateEndPadding(direction)
+    return if (hasRail) end else maxOf(insets.calculateStartPadding(direction), end)
 }
 
-/** A tab without screens says why. */
+private const val LOW_SCREEN_DP = 480
+
+/** The parts of the width that a page and its list get next to each other. */
+private const val PAGE_WIDTH = 3f
+private const val LIST_WIDTH = 2f
+
+/** The screens at the end of [path] that are seen at once. A tablet shows a camera or an alert next to its list. */
+@Composable
+private fun shownTogether(path: List<Screen>): List<Screen> {
+    val narrow = LocalConfiguration.current.smallestScreenWidthDp
+    val last = path.takeLast(2)
+    val (list, page) = last.first() to last.last()
+    val hasRoom = when {
+        list is CameraListScreen && page is CameraScreen ->
+            showsGrid(narrow.toFloat(), LocalDensity.current.fontScale)
+
+        (list is HomeScreen || list is AlertsScreen) && page is AlertScreen -> isWide()
+
+        else -> false
+    }
+    return if (hasRoom) last else path.takeLast(1)
+}
+
+/** A tab that the installation cannot fill says why. */
 @Composable
 private fun TabContent(tab: Tab, state: AppState.Ready, modifier: Modifier) {
     state.areas[tab]?.message(stringResource(tab.title))?.let { TabText(it, modifier) }
-}
-
-@Composable
-private fun ScreenContent(screen: Screen, tab: Tab, state: AppState.Ready, isCovered: Boolean, modifier: Modifier) {
-    val owner = LocalLifecycleOwner.current
-    LaunchedEffect(screen, owner, isCovered) {
-        if (!isCovered) owner.repeatOnLifecycle(Lifecycle.State.STARTED) { screen.whileShown() }
-    }
-
-    val activity = LocalActivity.current
-    if (!isCovered) {
-        DisposableEffect(screen) {
-            // A turned phone still shows the same screen.
-            onDispose { if (activity?.isChangingConfigurations != true) screen.left() }
-        }
-    }
-
-    val address = state.installation.address
-    var isPageMissing by rememberSaveable { mutableStateOf(false) }
-
-    fun openPage(page: WebPath?) {
-        isPageMissing = page == null || activity?.openInBrowser(page.on(address)) != true
-    }
-
-    if (isPageMissing) {
-        MessageDialog(
-            stringResource(R.string.page_not_opened_title),
-            stringResource(R.string.page_not_opened),
-            onDismiss = { isPageMissing = false },
-        )
-    }
-
-    val screens = state.screens
-    val describe = remember(address) { { e: ApiException -> e.message(address.displayName) } }
-    val actions =
-        CatalogActions(
-            openFolder = { id, title -> screens.openFolder(tab, id, title) },
-            openDashboard = { entry ->
-                if (entry.opensInApp) screens.open(tab, entry) else openPage(entry.webPath)
-            },
-            setFavorite = { entry, isFavorite -> screens.setFavorite(entry.type, entry.id, isFavorite) },
-            openHomePage = { openPage((screen as? FavoritesScreen)?.link?.page) },
-        )
-    when (screen) {
-        is FavoritesScreen -> FavoritesContent(screen, describe, actions, modifier)
-
-        is FolderScreen -> FolderContent(screen, describe, actions, modifier)
-
-        is SearchScreen -> SearchContent(screen, describe, actions, modifier)
-
-        is DashboardScreen -> DashboardContent(
-            screen,
-            describe,
-            ::openPage,
-            remember(state.areas, tab) {
-                MapLinks(state.areas::canOpen) { link, title -> screens.open(tab, link, title) }
-            },
-            modifier,
-        )
-
-        is NoDashboardsScreen -> {
-            val reason = screen.availability?.message(stringResource(R.string.dashboards))
-            TabText(reason ?: stringResource(R.string.no_dashboards), modifier)
-        }
-    }
-}
-
-@Composable
-private fun RowScope.ScreenActions(tab: Tab, screen: Screen?, state: AppState.Ready) {
-    val screens = state.screens
-    when (screen) {
-        is FolderScreen -> IconButton({ screens.openSearch(tab) }) {
-            Icon(painterResource(R.drawable.ic_search), stringResource(R.string.search))
-        }
-
-        is DashboardScreen -> {
-            val dashboard by screen.state.collectAsState()
-            dashboard.isFavorite?.let { isFavorite ->
-                FavoriteButton(dashboard.title, isFavorite) {
-                    screens.setFavorite(screen.type, screen.id, it)
-                }
-            }
-        }
-
-        else -> Unit
-    }
 }
 
 @Composable
@@ -224,27 +183,3 @@ private fun FavoriteNotSaved(screens: Screens, installation: String) {
         MessageDialog(title, it.message(installation), screens::dismissFavoriteNotSaved)
     }
 }
-
-@Composable
-private fun title(tab: Tab, screen: Screen?): String {
-    val own =
-        when (screen) {
-            is DashboardScreen -> screen.state.collectAsState().value.title
-            is FolderScreen -> screen.title
-            is SearchScreen -> stringResource(R.string.search)
-            is FavoritesScreen, is NoDashboardsScreen, null -> ""
-        }
-    return own.ifEmpty { stringResource(tab.title) }
-}
-
-private val Tab.title: Int
-    get() = when (this) {
-        Tab.HOME -> R.string.home
-        Tab.DASHBOARDS -> R.string.dashboards
-    }
-
-private val Tab.icon: Int
-    get() = when (this) {
-        Tab.HOME -> R.drawable.ic_home
-        Tab.DASHBOARDS -> R.drawable.ic_dashboards
-    }

@@ -37,7 +37,7 @@ struct DashboardView: View {
             .id(ObjectIdentifier(open))
         } else if let failure = screen.failure {
             MessageView(
-                symbol: "exclamationmark.triangle", title: screen.title, message: failure.message(for: name)
+                title: screen.title, message: failure.message(for: name)
             ) {
                 Button("Try again") { screen.load() }.foregroundStyle(Palette.brand)
                 if let page = screen.fullDashboard {
@@ -60,6 +60,7 @@ private struct DashboardPanels: View {
     let openPage: (String) -> Void
     let links: MapLinks
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.pageSide) private var side
     @Environment(\.horizontalSizeClass) private var width
     @Environment(\.dynamicTypeSize) private var textSize
     @Environment(\.timeZone) private var timeZone
@@ -75,9 +76,11 @@ private struct DashboardPanels: View {
                 header
                 if width == .regular, !textSize.isAccessibilitySize { grid(formats) } else { column(formats) }
             }
-            .padding(Spacing.medium)
+            .padding(.horizontal, side)
+            .padding(.vertical, Spacing.medium)
         }
         .background(Palette.canvas)
+        .fullWidth()
         // Each panel shows its own progress too.
         .refreshable { await open.reload() }
         .task(id: scenePhase == .background) {
@@ -92,9 +95,13 @@ private struct DashboardPanels: View {
                 Text(description).font(TypeScale.body).foregroundStyle(Palette.muted)
             }
             if let fullDashboard {
-                Button("Open full dashboard") { openPage(fullDashboard) }
-                    .foregroundStyle(Palette.brand)
-                    .multilineTextAlignment(.leading)
+                Button {
+                    openPage(fullDashboard)
+                } label: {
+                    // Outside of the label the button would center its lines.
+                    Text("Open full dashboard").multilineTextAlignment(.leading)
+                }
+                .foregroundStyle(Palette.brand)
             }
             DashboardInputs(open: open)
             if dashboard.panels.isEmpty {

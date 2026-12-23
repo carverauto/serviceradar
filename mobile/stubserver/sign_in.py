@@ -114,9 +114,11 @@ class SignIn:
         if token:
             token.grant.is_open = False
 
-    def accepts(self, access_token: str) -> bool:
+    def grant(self, access_token: str) -> Grant | None:
+        """The sign-in that this token still stands for."""
         token = self._access_tokens.get(access_token)
-        return token is not None and token.grant.is_open and self._clock() < token.expires_at
+        is_valid = token is not None and token.grant.is_open and self._clock() < token.expires_at
+        return token.grant if is_valid else None
 
     def _exchange(self, form):
         value, verifier = _required(form, "code"), _required(form, "code_verifier")
