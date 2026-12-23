@@ -5,10 +5,9 @@
 // REST API authorizes every request; the capability and permission checks here
 // only keep a package from asking for what it cannot have.
 //
-// A handle is not a session. Only handles whose element is in the viewport, and
-// within the viewer's live budget, hold one (see live_admission.js); the others
-// are `suspended` with a reason and show a placeholder until their turn comes or
-// `promote()` puts them first.
+// A handle is not a session. Only handles whose element is in the viewport hold
+// one (see live_admission.js); the others are `suspended` with a reason and show
+// a placeholder until they scroll into view.
 
 import {
   CAMERA_RELAY_MSE_TRANSPORT,
@@ -16,24 +15,21 @@ import {
 } from "./player"
 import {createLiveAdmission} from "./live_admission"
 import {createTilePlaceholder} from "./tile_placeholder"
-import {CameraRelayViewer, LIVE_BUDGET_EXHAUSTED, jsonHeaders, playbackMetadataFromSnapshot} from "./viewer"
+import {CameraRelayViewer, jsonHeaders, playbackMetadataFromSnapshot} from "./viewer"
 
-// Used only when the host payload carries no live budget.
-export const FALLBACK_LIVE_LIMIT = 9
 // A hidden tab, or a tile scrolled out of view, keeps its relay session this
 // long, so a quick tab switch does not tear down and reopen every stream, while a
 // screen left in the background stops holding relay capacity.
 export const DEFAULT_HIDDEN_RELEASE_GRACE_MS = 30_000
 export const CAMERA_STREAM_VIEW_CAPABILITY = "camera.stream.view"
 const RELAY_SESSIONS_PATH = "/api/camera-relay-sessions"
-const LIVE_BUDGET_PATH = "/api/camera-live-budget"
 const RELEASE_REASON = "dashboard viewer closed"
 
 export const CAMERA_API_ERRORS = Object.freeze({
   CAPABILITY_DENIED: "capability_denied",
   PERMISSION_DENIED: "permission_denied",
-  // No longer thrown: a handle over the budget waits instead. Published packages
-  // still compare against it.
+  // No longer thrown: there is no session limit. Published packages still compare
+  // against it.
   SESSION_LIMIT: "session_limit",
   INVALID_REQUEST: "invalid_request",
 })
@@ -91,7 +87,6 @@ function tileSize(element) {
 export function createDashboardCameraApi({
   capabilityAllowed = () => false,
   permitted = false,
-  liveLimit = FALLBACK_LIVE_LIMIT,
   fetchImpl = (...args) => globalThis.fetch(...args),
   createViewer = (options) => new CameraRelayViewer(options),
   documentRef = globalThis.document,
@@ -116,29 +111,19 @@ export function createDashboardCameraApi({
     }
   }
 
-  const fetchBudget = async () => {
-    const response = await fetchImpl(LIVE_BUDGET_PATH, {headers: jsonHeaders(), credentials: "same-origin"})
-    const body = await response.json()
-    if (!response.ok || !Number.isInteger(body?.data?.limit)) throw new Error("live camera budget is unavailable")
-    admission.setLimit(body.data.limit)
-    return body.data
-  }
-
   const admission = createLiveAdmission({
-    limit: Number.isInteger(liveLimit) && liveLimit > 0 ? liveLimit : FALLBACK_LIVE_LIMIT,
     graceMs: hiddenReleaseGraceMs,
     start: (handle) => handles.get(handle).start(),
     stop: (handle, reason) => handles.get(handle)?.stop(reason),
     wait: (handle, reason) => handles.get(handle)?.wait(reason),
-    checkAvailable: async () => (await fetchBudget()).available,
     setTimer,
     clearTimer,
   })
 
   const releaseSession = (relaySessionId) => {
-    if (!relaySessionId) return Promise.resolve()
+    if (!relaySessionId) return
 
-    return Promise.resolve()
+    Promise.resolve()
       .then(() =>
         fetchImpl(`${RELAY_SESSIONS_PATH}/${relaySessionId}/close`, {
           method: "POST",
@@ -168,7 +153,6 @@ export function createDashboardCameraApi({
     let relaySession = null
     let viewer = null
     let requestToken = 0
-    let pendingRequest = null
 
     const showPlaceholder = () => {
       placeholder?.remove?.()
@@ -178,7 +162,6 @@ export function createDashboardCameraApi({
       placeholder = createTilePlaceholder({
         documentRef,
         reason: detail.reason,
-        onPromote: () => handle.promote(),
       })
       container.appendChild(placeholder)
     }
@@ -222,11 +205,6 @@ export function createDashboardCameraApi({
         onStateChange: (viewerState, viewerDetail = {}) => {
           if (viewerState === CAMERA_HANDLE_STATES.CLOSED) return
 
-          if (viewerState === CAMERA_HANDLE_STATES.FAILED && viewerDetail.reason === LIVE_BUDGET_EXHAUSTED) {
-            admission.refuse(handle)
-            return
-          }
-
           emit(viewerState, {...viewerDetail, relay_session_id: relaySession?.id || null})
           if (viewerState === CAMERA_HANDLE_STATES.FAILED) admission.end(handle)
         },
@@ -255,17 +233,12 @@ export function createDashboardCameraApi({
         const body = await response.json().catch(() => ({}))
 
         if (stale()) {
-          if (response.ok) await releaseSession(body?.data?.id)
+          if (response.ok) releaseSession(body?.data?.id)
           return
         }
 
         if (response.status === 401 || response.status === 403) {
           fail(CAMERA_HANDLE_STATES.UNAUTHORIZED, {message: body?.message || "camera viewing is not permitted"})
-          return
-        }
-
-        if (body?.error === LIVE_BUDGET_EXHAUSTED) {
-          admission.refuse(handle)
           return
         }
 
@@ -285,7 +258,6 @@ export function createDashboardCameraApi({
       }
     }
 
-    // Resolves once the server no longer has a session for this handle.
     const release = () => {
       requestToken += 1
 
@@ -294,10 +266,8 @@ export function createDashboardCameraApi({
         viewer = null
       }
 
-      const released = relaySession ? releaseSession(relaySession.id) : pendingRequest
+      releaseSession(relaySession?.id)
       relaySession = null
-      pendingRequest = null
-      return released
     }
 
     const observe = (element) => {
@@ -366,10 +336,6 @@ export function createDashboardCameraApi({
       resume() {
         if (state === CAMERA_HANDLE_STATES.SUSPENDED) admission.setPaused(handle, false)
       },
-      // Puts this camera first in line for a live session.
-      promote() {
-        admission.promote(handle)
-      },
       close() {
         if (state === CAMERA_HANDLE_STATES.CLOSED) return
         observer?.disconnect()
@@ -390,13 +356,10 @@ export function createDashboardCameraApi({
     }
 
     handles.set(handle, {
-      start() {
-        pendingRequest = requestSession()
-      },
+      start: requestSession,
       stop(reason) {
-        const released = release()
+        release()
         if (reason) suspended(reason)
-        return released
       },
       wait: suspended,
     })
@@ -406,9 +369,6 @@ export function createDashboardCameraApi({
   }
 
   return {
-    get maxSessions() {
-      return admission.limit
-    },
     open,
     activeCount: () => handles.size,
     suspendAll: () => admission.leavePage(),
@@ -425,18 +385,12 @@ export function createDashboardCameraApi({
     // The part handed to dashboard packages.
     publicApi() {
       return {
-        get maxSessions() {
-          return admission.limit
-        },
+        // Published packages read this to size their grids.
+        maxSessions: Infinity,
         errors: CAMERA_API_ERRORS,
         states: CAMERA_HANDLE_STATES,
         allowed: () => capabilityAllowed(CAMERA_STREAM_VIEW_CAPABILITY) && permitted,
         open,
-        // The viewer's budget now: {limit, in_use, available}, across all their tabs.
-        budget: async () => {
-          requireAccess()
-          return fetchBudget()
-        },
         activeCount: () => handles.size,
       }
     },

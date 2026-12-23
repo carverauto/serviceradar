@@ -115,3 +115,31 @@ js_test(
     entry_point = "tests/managed-host.test.mjs",
     data = [":managed_host_bundle", ":node_modules/smol-toml"],
 )
+
+js_test(
+    name = "harness_camera_test",
+    size = "small",
+    data = [
+        "harness/camera.js",
+        "harness/camera-draw.js",
+        "harness/camera-estate.js",
+        "harness/camera-views.js",
+        "package.json",
+        "tests/harness-dom-fake.mjs",
+    ],
+    entry_point = "tests/harness-camera.test.mjs",
+)
+
+js_test(
+    name = "harness_camera_views_test",
+    size = "small",
+    data = [
+        "harness/camera.js",
+        "harness/camera-draw.js",
+        "harness/camera-estate.js",
+        "harness/camera-views.js",
+        "package.json",
+        "tests/harness-dom-fake.mjs",
+    ],
+    entry_point = "tests/harness-camera-views.test.mjs",
+)

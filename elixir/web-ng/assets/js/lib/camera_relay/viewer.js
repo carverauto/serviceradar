@@ -43,9 +43,6 @@ const WEBSOCKET_KEEPALIVE_INTERVAL_MS = 20_000
 
 // While WebRTC media lives, a dropped status socket is reopened after this long.
 const STATUS_RECONNECT_DELAY_MS = 2_000
-// Close reason of `/stream`, and failure reason of the viewer, when the user
-// already watches as many live cameras as they are allowed.
-export const LIVE_BUDGET_EXHAUSTED = "live_budget_exhausted"
 
 export const CAMERA_VIEWER_STATES = Object.freeze({
   CONNECTING: "connecting",
@@ -376,14 +373,9 @@ export class CameraRelayViewer {
       )
     })
 
-    this.socket.addEventListener("close", (event) => {
+    this.socket.addEventListener("close", () => {
       this.stopSocketKeepalive("socket")
       this.socket = null
-
-      if (event?.reason === LIVE_BUDGET_EXHAUSTED) {
-        this.stopForLiveBudget()
-        return
-      }
 
       if (!this.receivedRelaySnapshot && !this.receivedMediaChunk) {
         if (this.scheduleStreamReconnect("Waiting for relay stream activation...")) {
@@ -547,11 +539,6 @@ export class CameraRelayViewer {
       this.stopSocketKeepalive("statusSocket")
       this.statusSocket = null
 
-      if (event?.reason === LIVE_BUDGET_EXHAUSTED) {
-        this.stopForLiveBudget()
-        return
-      }
-
       if (this.player) {
         this.report("transport-status", "Browser stream closed")
         this.endStream(statusSocket)
@@ -563,9 +550,9 @@ export class CameraRelayViewer {
   }
 
   // WebRTC media does not pass through this socket, so it can keep playing after
-  // the socket drops. The socket is also what keeps the session counted against
-  // the viewer's live budget, so it is reopened while media lives. Codes 1000
-  // and 1008 are the server ending the session.
+  // the socket drops. The socket carries the relay's state and counts the viewer
+  // on it, so it is reopened while media lives. Codes 1000 and 1008 are the
+  // server ending the session.
   scheduleStatusReconnect(code) {
     if (this.destroyedFlag || !this.receivedRelaySnapshot || !this.peerConnection) return
     if (code === 1000 || code === 1008) return
@@ -574,16 +561,6 @@ export class CameraRelayViewer {
     this.statusReconnectTimer = setTimeout(() => {
       if (!this.destroyedFlag && this.peerConnection) this.connectStatusWebsocket()
     }, STATUS_RECONNECT_DELAY_MS)
-  }
-
-  stopForLiveBudget() {
-    this.destroyedFlag = true
-    this.statusSocket = null
-    this.destroyWebRtc()
-    this.losePicture()
-    this.report("transport-status", "Live camera limit reached")
-    this.report("player-status", "Close another live camera to watch this one.")
-    this.setState(CAMERA_VIEWER_STATES.FAILED, {reason: LIVE_BUDGET_EXHAUSTED})
   }
 
   async connectWebRtc() {

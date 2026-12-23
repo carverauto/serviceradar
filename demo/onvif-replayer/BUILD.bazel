@@ -10,6 +10,7 @@ go_library(
     srcs = [
         "auth.go",
         "config.go",
+        "playback.go",
         "replayer.go",
         "soap.go",
         "supervise.go",
@@ -18,6 +19,9 @@ go_library(
         "mediamtx.yml",
     ],
     importpath = "github.com/carverauto/serviceradar/demo/onvif-replayer",
+    deps = [
+        "//demo/mqttemitter",
+    ],
 )
 
 go_test(
