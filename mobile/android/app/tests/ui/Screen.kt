@@ -71,15 +71,18 @@ class Screen(private val automation: UiAutomation) {
     }
 
     /** Whether some pixel in the middle of [bounds] has the colour. */
-    fun shows(color: Int, bounds: Rect): Boolean {
+    fun shows(color: Int, bounds: Rect): Boolean = shows(bounds) { pixel ->
+        listOf(Color::red, Color::green, Color::blue).all { part ->
+            abs(part(pixel) - part(color)) < COLOR_TOLERANCE
+        }
+    }
+
+    fun shows(bounds: Rect, isIt: (Int) -> Boolean): Boolean {
         val picture = automation.takeScreenshot().copy(Bitmap.Config.ARGB_8888, false)
         val side = bounds.width() / 10
         val (left, top) = bounds.centerX() - side / 2 to bounds.centerY() - side / 2
         return (0 until side * side).any { place ->
-            val pixel = picture.getPixel(left + place % side, top + place / side)
-            listOf(Color::red, Color::green, Color::blue).all { part ->
-                abs(part(pixel) - part(color)) < COLOR_TOLERANCE
-            }
+            isIt(picture.getPixel(left + place % side, top + place / side))
         }
     }
 

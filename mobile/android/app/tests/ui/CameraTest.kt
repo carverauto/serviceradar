@@ -84,7 +84,7 @@ class CameraTest {
     fun saysWhyThereIsNoLivePicture() {
         val phone = Phone().openCameras()
         phone.tap("SITE01 gate 02")
-        phone.see("assigned agent is offline")
+        phone.see("The agent of this camera is offline.")
         phone.goBack()
 
         StubServer.changeLive("in_use", 16)

@@ -1,7 +1,8 @@
 """An invented recording, as H.264 in fragmented MP4: the pictures of camera_picture.
 
-No encoder runs. The first picture of a fragment has every cell as plain samples, which H.264
-allows for any macroblock. Each further one has only the cells that changed.
+No encoder runs. A cell is a macroblock, as plain samples or, in the first picture of a fragment,
+as a copy of the one above. The copies keep the picture small: Android's player leaves out one that
+is over half of its raw size, and shows nothing. Each further picture has only the cells that changed.
 """
 
 from functools import cache
@@ -69,10 +70,24 @@ def _picture_parameters() -> bytes:
     return _Bits().write(_number(0) * 2, "00", _number(0) * 3, "000", _number(0) * 3, "100").unit(0x68)
 
 
+def _is_copy(colors: list[Color], at: int) -> bool:
+    return at >= COLUMNS and colors[at] == colors[at - COLUMNS]
+
+
+def _no_correction(colors: list[Color], at: int) -> str:
+    """The code for no coefficients. It depends on how many the cells above and to the left have: plain ones count 16."""
+    neighbours = [at - COLUMNS] + ([at - 1] if at % COLUMNS else [])
+    return "1" if all(_is_copy(colors, near) for near in neighbours) else "000011"
+
+
 def _whole_picture(colors: list[Color]) -> bytes:
     bits = _Bits().write(_number(0), _number(7), _number(0), "0000", _number(0), "00", _number(0), _number(1))
-    for color in colors:
-        bits.write(_number(25)).samples(color)
+    for at, color in enumerate(colors):
+        if _is_copy(colors, at):
+            # Predicted from above without a correction, for brightness and colour.
+            bits.write(_number(1), _number(2), _number(0), _no_correction(colors, at))
+        else:
+            bits.write(_number(25)).samples(color)
     return bits.unit(0x65)
 
 

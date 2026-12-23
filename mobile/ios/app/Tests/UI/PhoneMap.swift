@@ -23,7 +23,6 @@ extension Phone {
 
     /// Whether some pixel in the middle of the element has the color.
     func shows(_ color: MapColor, inMiddleOf element: XCUIElement) -> Bool {
-        guard element.exists, let image = element.screenshot().image.cgImage else { return false }
         let wanted: [Int] =
             switch (color, look) {
             case (.ok, .dark): [0x74, 0xdf, 0xa6]
@@ -31,6 +30,14 @@ extension Phone {
             case (.critical, .dark): [0xf2, 0x66, 0x6b]
             case (.critical, _): [0xc2, 0x3b, 0x42]
             }
+        return hasPixel(inMiddleOf: element) { pixel in
+            zip(pixel, wanted).allSatisfy { abs($0 - $1) < 12 }
+        }
+    }
+
+    /// Whether this is true for some pixel, given as red, green and blue.
+    func hasPixel(inMiddleOf element: XCUIElement, where isIt: ([Int]) -> Bool) -> Bool {
+        guard element.exists, let image = element.screenshot().image.cgImage else { return false }
         let side = image.width / 10
         let middle = CGRect(x: (image.width - side) / 2, y: (image.height - side) / 2, width: side, height: side)
         guard let part = image.cropping(to: middle), let space = CGColorSpace(name: CGColorSpace.sRGB),
@@ -41,7 +48,7 @@ extension Phone {
         context.draw(part, in: CGRect(x: 0, y: 0, width: side, height: side))
         guard let pixels = context.data?.bindMemory(to: UInt8.self, capacity: 4 * side * side) else { return false }
         return (0..<side * side).contains { pixel in
-            (0..<3).allSatisfy { abs(Int(pixels[4 * pixel + $0]) - wanted[$0]) < 12 }
+            isIt((0..<3).map { Int(pixels[4 * pixel + $0]) })
         }
     }
 }

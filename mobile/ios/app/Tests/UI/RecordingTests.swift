@@ -31,12 +31,24 @@ final class RecordingTests: XCTestCase {
         phone.scroll(to: goOn).tap()
         phone.see(phone.app.buttons["Pause"])
         phone.see(textWith: "12:30:")
+        seeGreenBar(phone)
+        phone.screenshot("recordings-playing")
 
         phone.tap("Pause")
         phone.tap("Next recording")
         phone.see(textWith: "1:30:00")
+        seeGreenBar(phone)
         goToTime("3", "05", phone)
         phone.see(textWith: "3:05:00")
+    }
+
+    /// In the middle of what every camera of the stub server sees. The app's own green is darker.
+    @MainActor private func seeGreenBar(_ phone: Phone) {
+        phone.waitUntil("a picture of the recording") {
+            phone.hasPixel(inMiddleOf: phone.element("Recording of SITE01 entrance")) { pixel in
+                pixel[1] > 140 && pixel[0] < 60 && pixel[2] < 60
+            }
+        }
     }
 
     /// How far each one is below the choice of the day, however far the user has scrolled.
