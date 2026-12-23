@@ -25,17 +25,17 @@ video.
       port outside the media range
 
 ## 2. The relay
-- [ ] 2.1 Go service on `pion/turn` v5: N `SO_REUSEPORT` UDP listeners, TCP and TLS
+- [x] 2.1 Go service on `pion/turn` v5: N `SO_REUSEPORT` UDP listeners, TCP and TLS
       listeners, REST credentials, bounded relay port range, configured buffers
-- [ ] 2.2 Destination check in the relay socket: current media pod addresses and the
+- [x] 2.2 Destination check in the relay socket: current media pod addresses and the
       media port range; refresh from a headless Service; keep last known set for a
       bounded time
-- [ ] 2.3 Per-credential allocation quota; TCP relaying (RFC 6062) not offered
-- [ ] 2.4 Status endpoint on a cluster-only port: drops per socket class, packets,
+- [x] 2.3 Per-credential allocation quota; TCP relaying (RFC 6062) not offered
+- [x] 2.4 Status endpoint on a cluster-only port: drops per socket class, packets,
       bytes, allocations, ports in use, granted buffer sizes, throttling, draining
 - [ ] 2.5 core collects status and publishes `metrics.timeseries.webrtc.relay.*` to
       JetStream; alert rules for drop share, ports in use and unknown health
-- [ ] 2.6 Image with non-root user, no capabilities, SBOM and signature like other
+- [x] 2.6 Image with non-root user, no capabilities, SBOM and signature like other
       service images; fuzz the parser entry points in CI
 - [ ] 2.7 Move the benchmark into the repository with synthetic load only; run it
       for this image and publish the table in the docs
