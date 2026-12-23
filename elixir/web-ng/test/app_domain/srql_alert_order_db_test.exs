@@ -38,6 +38,36 @@ defmodule ServiceRadarWebNG.SRQLAlertOrderDbTest do
     assert rows |> tl() |> Enum.map(& &1["severity"]) |> Enum.uniq() == ["critical"]
   end
 
+  test "the alert resolved last comes first, and one without an end comes last", %{source: source, now: now} do
+    hour_ago = DateTime.shift(now, hour: -1)
+    resolved = %{status: "resolved"}
+
+    [no_end] = insert(source, 1, Map.put(resolved, :triggered_at, now))
+    [short] = insert(source, 1, Map.merge(resolved, %{triggered_at: hour_ago, resolved_at: hour_ago}))
+
+    [long] =
+      insert(source, 1, Map.merge(resolved, %{triggered_at: DateTime.shift(now, day: -10), resolved_at: now}))
+
+    query = "in:alerts status:resolved source_id:#{source}"
+
+    assert ids(read("#{query} sort:resolved_at:desc,triggered_at:desc,id:desc limit:100")) == [long, short, no_end]
+    assert ids(read("#{query} sort:resolved_at:asc limit:100")) == [short, long, no_end]
+  end
+
+  test "pages of alerts resolved in the same second hold every alert once", %{source: source, now: now} do
+    inserted = insert(source, 150, %{status: "resolved", triggered_at: now, resolved_at: now})
+
+    query =
+      "in:alerts status:resolved source_id:#{source} sort:resolved_at:desc,triggered_at:desc,id:desc limit:50"
+
+    {first, cursor} = page(query, nil)
+    {second, cursor} = page(query, cursor)
+    {third, _cursor} = page(query, cursor)
+
+    assert Enum.map([first, second, third], &length/1) == [50, 50, 50]
+    assert Enum.sort(first ++ second ++ third) == Enum.sort(inserted)
+  end
+
   defp insert(source, count, fields) do
     ids = for _ <- 1..count, do: Ecto.UUID.generate()
 
@@ -54,4 +84,13 @@ defmodule ServiceRadarWebNG.SRQLAlertOrderDbTest do
     assert {:ok, %{"results" => rows}} = SRQL.query(query, %{scope: @scope})
     rows
   end
+
+  defp page(query, cursor) do
+    assert {:ok, %{"results" => rows, "pagination" => pagination}} =
+             SRQL.query(query, %{scope: @scope, cursor: cursor})
+
+    {ids(rows), pagination["next_cursor"]}
+  end
+
+  defp ids(rows), do: Enum.map(rows, & &1["id"])
 end

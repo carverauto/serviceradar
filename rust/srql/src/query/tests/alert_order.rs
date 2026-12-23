@@ -24,3 +24,39 @@ fn severity_sorts_by_rank_as_first_and_as_later_key() {
         );
     }
 }
+
+#[test]
+fn resolved_at_sorts_with_empty_values_last() {
+    for (sort, expected) in [
+        ("resolved_at", r#""alerts"."resolved_at" DESC NULLS LAST"#),
+        (
+            "resolved_at:asc",
+            r#""alerts"."resolved_at" ASC NULLS LAST"#,
+        ),
+        (
+            "status:asc,resolved_at:desc",
+            r#""alerts"."status" ASC, "alerts"."resolved_at" DESC NULLS LAST"#,
+        ),
+    ] {
+        assert_eq!(order_of(&format!("in:alerts sort:{sort}")), expected);
+    }
+}
+
+#[test]
+fn resolved_list_breaks_ties_by_id_only_in_its_exact_order() {
+    assert_eq!(
+        order_of("in:alerts status:resolved sort:resolved_at:desc,triggered_at:desc,id:desc"),
+        r#""alerts"."resolved_at" DESC NULLS LAST, "alerts"."triggered_at" DESC, "alerts"."id" DESC"#
+    );
+
+    for sort in [
+        "resolved_at:desc,id:desc",
+        "resolved_at:asc,triggered_at:desc,id:desc",
+        "resolved_at:desc,triggered_at:asc,id:desc",
+        "resolved_at:desc,triggered_at:desc,id:asc",
+        "resolved_at:desc,triggered_at:desc,id:desc,severity:desc",
+    ] {
+        let order = order_of(&format!("in:alerts sort:{sort}"));
+        assert!(!order.contains(r#""alerts"."id""#), "{sort}: {order}");
+    }
+}
