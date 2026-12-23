@@ -28,8 +28,9 @@ Output:
 - `bazel-bin/build/wasm_plugins/axis_camera_stream_bundle.zip`
 - `bazel-bin/build/wasm_plugins/axis_camera_stream_bundle.sha256`
 
-The same Wasm artifact exports both bundle variants:
+The same Wasm artifact exports both bundle variants and on-demand PTZ control:
 - `run_check` for discovery/status/event polling
+- `control_camera_ptz` for [camera movement](#camera-movement)
 - `stream_camera` for the reference live-media bridge path
 
 Each bundle contains the canonical import shape:
@@ -185,8 +186,8 @@ All commands go to `/axis-cgi/com/ptz.cgi`:
 A move names only axes the camera reports. VAPIX documents `move=stop` for
 pan/tilt only, so zoom is stopped by its speed. A camera that has neither
 pan/tilt nor presets is not sent `move=stop`, because refusing it would refuse
-the zoom stop too. A named preset on a camera
-without presets, or a blank one, is `ptz_unsupported` and is not sent. The camera account needs "Viewer with
+the zoom stop too. A named preset on a camera without presets, or a blank one,
+is `ptz_unsupported` and is not sent. The camera account needs "Viewer with
 access to PTZ controls"; otherwise the answer is `ptz_not_permitted`. VAPIX
 reports a refusal as HTTP 200 with a body starting `Error:`, which becomes
 `camera_control_queue_enabled` when it mentions the queue, `preset_not_found`

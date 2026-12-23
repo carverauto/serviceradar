@@ -31,7 +31,7 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 )
 
-// The built AXIS module moves and stops one camera of a paged fleet, over
+// The built AXIS module moves and stops one camera of a fleet, over
 // Digest, while scheduled runs hold every shared plugin slot.
 func TestAxisCameraWasmPTZRunsOutsideTheSharedPluginLimit(t *testing.T) {
 	const (

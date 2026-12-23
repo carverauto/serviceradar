@@ -131,19 +131,19 @@ func ptzRigKey(camera string) cameraPTZKey {
 
 // lockWithStopRetryDue returns with the manager's lock held and the retry of a
 // failed stop already fired, so that its callback waits for the lock.
-func (r *ptzRig) lockWithStopRetryDue(camera string) {
+func (r *ptzRig) lockWithStopRetryDue() {
 	r.answerWith(func(request cameraPTZRequest) string {
 		if request.Action == cameraPTZActionStop {
 			return cameraPTZFailureTimeout
 		}
 		return ""
 	})
-	r.open("s1", camera)
+	r.open("s1", ptzCam)
 	r.preset("s1", "Loading dock")
 	r.stop("s1")
 
 	r.manager.mu.Lock()
-	retry := r.manager.cameras[ptzRigKey(camera)].retry
+	retry := r.manager.cameras[ptzRigKey(ptzCam)].retry
 	time.Sleep(cameraPTZStopRetry)
 	// Both timers are due at the same instant, in no fixed order. Stop reports
 	// whether the retry has yet to fire; if so, let it come due again.

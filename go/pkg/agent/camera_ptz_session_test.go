@@ -18,6 +18,8 @@ package agent
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -177,7 +179,7 @@ func TestCameraPTZLateStopRetryLeavesTheNextSession(t *testing.T) {
 	dir := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
 		rig := newPTZRig(dir)
-		rig.lockWithStopRetryDue(ptzCam)
+		rig.lockWithStopRetryDue()
 		rig.manager.endAll(cameraPTZStopStreamLost)
 		rig.manager.open(&ptzSession{id: "s2"}, ptzRigKey(ptzCam))
 		rig.manager.mu.Unlock()
@@ -195,7 +197,7 @@ func TestCameraPTZLateStopRetryAfterShutdown(t *testing.T) {
 	dir := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
 		rig := newPTZRig(dir)
-		rig.lockWithStopRetryDue(ptzCam)
+		rig.lockWithStopRetryDue()
 		drained := make(chan struct{})
 		rig.manager.drained = drained
 		rig.manager.endAll(cameraPTZStopShutdown)
@@ -224,6 +226,57 @@ func TestCameraPTZShutdownRetriesAWaitingStopAtOnce(t *testing.T) {
 		rig.manager.Shutdown()
 		requirePTZ(t, rig, []string{"0 stop"}, nil)
 		requirePTZMarkers(t, dir)
+		require.Empty(t, rig.manager.cameras)
+	})
+}
+
+// Once Shutdown abandons after its wait limit, an in-flight failed stop that
+// finishes later must not schedule a new retry timer or send another stop.
+func TestCameraPTZAbandonedShutdownDoesNotRescheduleLateFailedStop(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		rig := newPTZRig(dir)
+		rig.open("s1", ptzCam)
+		rig.move("s1", "press-1", 40, 0)
+		rig.took()
+
+		rig.answerWith(func(cameraPTZRequest) string {
+			time.Sleep(cameraPTZShutdownWait + time.Second)
+			return cameraPTZFailureTimeout
+		})
+		rig.manager.Shutdown()
+		require.Equal(t, cameraPTZShutdownWait, time.Since(rig.started))
+
+		// Let the in-flight stop finish failing and pass well beyond the retry delay.
+		rig.sleep(10 * time.Second)
+		requests, _ := rig.took()
+		require.Equal(t, []string{"0 stop"}, requests)
+		requirePTZMarkers(t, dir, ptzCam)
+
+		rig.manager.mu.Lock()
+		c := rig.manager.cameras[ptzRigKey(ptzCam)]
+		require.NotNil(t, c)
+		require.Nil(t, c.retry)
+		rig.manager.mu.Unlock()
+	})
+}
+
+// A move whose in-motion marker cannot be written is refused before reaching
+// the camera and leaves no stop owed.
+func TestCameraPTZMoveRefusedWhenMarkerCannotBeWritten(t *testing.T) {
+	t.Parallel()
+	notADir := filepath.Join(t.TempDir(), "not-a-dir")
+	require.NoError(t, os.WriteFile(notADir, []byte("occupied"), 0o600))
+	synctest.Test(t, func(t *testing.T) {
+		rig := newPTZRig(notADir)
+		rig.open("s1", ptzCam)
+		rig.move("s1", "press-1", 40, 0)
+		rig.sleep(5 * time.Second)
+		rig.closeSession("s1")
+		requirePTZ(t, rig,
+			[]string{"0 open"},
+			[]string{"s1 opened", "s1 failed ptz_unsupported", "s1 stopped closed true"})
 		require.Empty(t, rig.manager.cameras)
 	})
 }
