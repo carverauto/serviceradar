@@ -46,8 +46,6 @@ public final class AppModel {
     @ObservationIgnored private var connections: [UUID: Connection] = [:]
     /// The last sign-in of each installation, whose tokens may still be on the way.
     @ObservationIgnored private var exchanges: [UUID: Task<Void, any Error>] = [:]
-    /// Sign-outs that go on when the user goes elsewhere.
-    @ObservationIgnored private var signOuts: [UUID: Task<Bool, Never>] = [:]
 
     public init(
         storage: any InstallationStorage, transport: any HTTPTransport, browser: any SignInBrowser,
@@ -164,19 +162,10 @@ public final class AppModel {
     }
 
     private func signOut(of installation: Installation) {
-        let id = installation.id
-        guard !removing.contains(id) else { return }
-        let ending: Task<Bool, Never>
-        if let running = signOuts[id] {
-            ending = running
-        } else {
-            ending = Task {
-                await lock.opened()
-                let isEnded = await endSession(of: installation)
-                signOuts[id] = nil
-                return isEnded
-            }
-            signOuts[id] = ending
+        guard !removing.contains(installation.id) else { return }
+        let ending = Task {
+            await lock.opened()
+            return await endSession(of: installation)
         }
         run(.signingOut(installation)) {
             await ending.value

@@ -4,6 +4,7 @@ import java.util.UUID
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -222,6 +223,30 @@ class InstallationsTest {
 
         phone.app.signOut()
         assertEquals(null, (phone.settle() as AppState.SignIn).notice)
+    }
+
+    @Test
+    fun aSignOutWhileAnEarlierOneIsUnderWayEndsTheNewSession() = runTest {
+        val phone = phone()
+        val (first, second) = phone.ids()
+        phone.app.signOut()
+        // The revocation of the first session is on its way.
+        advanceTimeBy(FakeInternet.ONE_WAY_MILLIS / 2)
+        phone.app.open(first)
+        runCurrent()
+        phone.app.open(second)
+        runCurrent()
+        phone.app.signIn()
+        runCurrent()
+        phone.app.browserAnswered(other.approve(phone.openBrowser()))
+        assertTrue(phone.settle() is AppState.Ready)
+        phone.storage.cached += second
+
+        phone.app.signOut()
+        assertEquals(null, (phone.settle() as AppState.SignIn).notice)
+        assertEquals(0, other.sessions)
+        assertTrue(!phone.hasTokens(second))
+        assertEquals(setOf(first), phone.storage.cached)
     }
 
     @Test

@@ -158,6 +158,7 @@ class AppModel(
                 if (pending?.installationId == id) usePending()
                 val left = saved.update { it.remove(id) }
                 connections.forget(id)
+                exchanges.remove(id)
                 if (left.installations.isEmpty()) lock.switchOff()
             } catch (_: ApiException.StorageUnavailable) {
                 stillSaved.value = installation
@@ -203,7 +204,10 @@ class AppModel(
     private suspend fun load(installation: Installation) {
         replace(AppState.Loading(installation))
         val session = connections.to(installation).session
-        exchanges.remove(installation.id)?.join()
+        exchanges[installation.id]?.let { exchange ->
+            exchange.join()
+            if (exchanges[installation.id] === exchange) exchanges.remove(installation.id)
+        }
         if (!session.isSignedIn()) return showSignIn(installation, null)
         try {
             replace(AppState.Ready(installation, session.bootstrap(), session))

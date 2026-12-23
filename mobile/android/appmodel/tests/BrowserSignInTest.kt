@@ -170,6 +170,27 @@ class BrowserSignInTest {
     }
 
     @Test
+    fun aSignInGoesOnWhileTheUserSwitchesBackAndForth() = runTest {
+        val phone = phone()
+        val id = checkNotNull(phone.state.installation).id
+        phone.app.connect(other.host)
+        val otherId = checkNotNull(phone.settle().installation).id
+        phone.app.open(id)
+        phone.settle()
+        phone.app.browserAnswered(host.approve(phone.askToSignIn()))
+        // The tokens are on their way until all visits are over.
+        advanceTimeBy(FakeInternet.ONE_WAY_MILLIS / 2)
+        repeat(2) {
+            phone.app.open(otherId)
+            advanceTimeBy(FakeInternet.ONE_WAY_MILLIS / 4)
+            phone.app.open(id)
+            advanceTimeBy(FakeInternet.ONE_WAY_MILLIS / 4)
+        }
+        assertTrue(phone.settle() is AppState.Ready)
+        assertEquals(1, host.sessions)
+    }
+
+    @Test
     fun tokensThatCannotBeStoredAreNotLost() = runTest {
         val phone = phone()
         val answer = host.approve(phone.askToSignIn())

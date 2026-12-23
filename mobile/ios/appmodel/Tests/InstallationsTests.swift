@@ -137,6 +137,43 @@ import Testing
         guard case .signIn(_, nil) = app.state else { return #expect(Bool(false), "\(app.state)") }
     }
 
+    @Test func aSignOutWhileAnEarlierOneIsUnderWayEndsTheNewSession() async throws {
+        let other = try await device.signIn(to: otherHost)
+        let installation = try await device.signIn(to: host)
+        device.network.isHolding = true
+        app.signOut()
+        try await device.wait { device.network.heldPaths == ["/oauth/revoke"] }
+        app.open(other)
+        try await letSecondRequestThrough()
+        try await device.settle()
+        try device.shown(otherHost)
+        app.open(installation)
+        try await device.settle()
+        app.signIn()
+        try await letSecondRequestThrough()
+        try await letSecondRequestThrough()
+        try await device.settle()
+        try device.shown(host)
+        device.storage.change { $0.data.insert(installation.id) }
+
+        app.signOut()
+        try await letSecondRequestThrough()
+        try await device.settle()
+        #expect(app.state.installation?.id == installation.id)
+        guard case .signIn(_, nil) = app.state else { return #expect(Bool(false), "\(app.state)") }
+        device.network.deliver(0)
+        try await device.letLateAnswersArrive()
+        #expect(device.storage.content.tokens[installation.id] == nil)
+        #expect(device.storage.content.data == [other.id])
+        #expect(!device.network.hasOpenGrant(at: host))
+    }
+
+    /// The first held request stays held.
+    private func letSecondRequestThrough() async throws {
+        try await device.wait { device.network.heldPaths.count == 2 }
+        device.network.deliver(1)
+    }
+
     @Test func leavingTheConnectScreenDuringARemovalWaitsForIt() async throws {
         let installation = try await device.signIn(to: host)
         device.network.isHolding = true
