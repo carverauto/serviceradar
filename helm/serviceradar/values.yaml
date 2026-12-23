@@ -3058,7 +3058,7 @@ automationCallbacks:
   # for at least the maximum outstanding callback-grant TTL before removing it.
   # The chart validates but never silently replaces an existing keyring.
 
-# WebRTC connectivity for camera relay viewers (and, later, remote desktop):
+# WebRTC connectivity for camera relay viewers and remote desktop:
 # the shared ICE credential provider and an optional chart-managed TURN relay.
 # Browsers cannot reach core-elx's ExWebRTC peer inside the cluster, so without
 # a TURN relay camera viewers fall back to the websocket transports after the
@@ -3085,6 +3085,14 @@ webrtc:
     # The chart-managed turnServer below adds its own URLs to both lists.
     turnUrls: []
     peerTurnUrls: []
+  # UDP ports core-elx binds for camera WebRTC viewers and remote desktop
+  # sessions, one each. A camera viewer that finds none free plays over the
+  # websocket instead; a remote desktop session does not open. Used with
+  # turnServer.singleHop. Without it core-elx binds ephemeral ports.
+  media:
+    portRange:
+      min: 20000
+      max: 20499
   # Optional additive egress policy for the core-elx pods that originate
   # WebRTC ICE traffic (an external TURN server, a public STUN server). It
   # replaces remoteAccess.desktop.rdp.webRTC.networkPolicy, which still works
@@ -3104,6 +3112,16 @@ webrtc:
   # them.
   turnServer:
     enabled: false
+    # Let core-elx send straight to the browser's relay address instead of
+    # through an allocation of its own, which halves the relay's work and ports.
+    # Needs a network plugin that enforces NetworkPolicy: the chart renders an
+    # egress policy for the TURN pod even with networkPolicy.enabled=false, and
+    # the pod does not start while it can reach the Kubernetes API.
+    singleHop: false
+    # Required with singleHop: the pod network(s) core-elx runs in. The TURN
+    # server relays to nothing else, and core-elx binds media ports only on
+    # addresses inside them.
+    mediaPeerCIDRs: []
     image:
       repository: ghcr.io/processone/eturnal
       tag: "1.12.3"
@@ -3159,15 +3177,19 @@ webrtc:
           name: ""
     # Relay ports. Each viewer holds one allocation per TURN URL its browser
     # gathers (up to three) plus one for core-elx, so budget about four ports
-    # per concurrent viewer: 1000 ports serve about 250. In-cluster only; at
-    # most 1000 ports.
+    # per concurrent viewer: 1000 ports serve about 250. With singleHop core-elx
+    # needs none, so about three. In-cluster only; at most 1000 ports.
     relayPortRange:
       min: 49160
       max: 50159
     # Extra peer networks to refuse relaying to, on top of eturnal's
     # "recommended" list (RFC 1918, loopback, link-local, CGNAT, ULA, ...).
-    # Add the cluster pod and service CIDRs when they fall outside it.
+    # Add the cluster pod and service CIDRs when they fall outside it. Not with
+    # singleHop, which refuses everything outside mediaPeerCIDRs.
     deniedPeerCIDRs: []
+    # Kubernetes affinity for the TURN pod. The relay forwards live video, so a
+    # node that stalls stalls every viewer.
+    affinity: {}
     # Per-username TURN permission cap (eturnal max_permissions).
     maxPermissions: 10
     logLevel: info
