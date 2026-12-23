@@ -7,6 +7,7 @@ defmodule ServiceRadar.Camera.LiveBudgetDbTest do
 
   use ServiceRadar.DataCase, async: true
 
+  import ServiceRadar.Test.CameraAccessFixtures, only: [user!: 1]
   import ServiceRadar.Test.CameraLifecycleFixtures, only: [create_source!: 2, system_actor: 0]
 
   alias ServiceRadar.Camera.LiveBudget
@@ -111,7 +112,7 @@ defmodule ServiceRadar.Camera.LiveBudgetDbTest do
       })
 
     assert {:ok, %{status: :active}} =
-             RelaySessionManager.request_close(session.id, scope: %{user: ctx.viewer})
+             RelaySessionManager.request_close(session.id, actor: ctx.viewer)
 
     assert {:ok, %{in_use: 0}} = LiveBudget.status(ctx.viewer)
   end
@@ -174,7 +175,7 @@ defmodule ServiceRadar.Camera.LiveBudgetDbTest do
     end
   end
 
-  defp viewer, do: %{id: Ecto.UUID.generate(), permissions: ["devices.cameras.view"]}
+  defp viewer, do: user!(["devices.cameras.view"])
 
   defp set_limit!(limit),
     do: LiveBudgetSettings.save_settings!(%{per_viewer_live_limit: limit}, actor: system_actor())
@@ -194,7 +195,7 @@ defmodule ServiceRadar.Camera.LiveBudgetDbTest do
   end
 
   defp open(camera, requester, opts \\ []),
-    do: CameraRelayFixtures.open(camera, Keyword.merge([scope: %{user: requester}], opts))
+    do: CameraRelayFixtures.open(camera, Keyword.merge([actor: requester], opts))
 
   defp sql!(statement, id), do: Repo.query!(statement, [Ecto.UUID.dump!(id)])
 end

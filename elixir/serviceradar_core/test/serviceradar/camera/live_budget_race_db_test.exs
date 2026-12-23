@@ -1,6 +1,6 @@
 defmodule ServiceRadar.Camera.LiveBudgetRaceDbTest do
   @moduledoc false
-  # Unboxed: two opens only race on independent database connections.
+  # Unboxed: two claims only race on independent database connections.
 
   use ServiceRadar.DataCase, async: false
 
@@ -10,35 +10,37 @@ defmodule ServiceRadar.Camera.LiveBudgetRaceDbTest do
   @moduletag :integration
   @moduletag sandbox: :unboxed
 
-  test "opens that race for the last slot admit exactly one" do
-    viewer = %{id: Ecto.UUID.generate(), permissions: ["devices.cameras.view"]}
+  test "claims that race for the last slot admit exactly one" do
+    viewer = %{id: Ecto.UUID.generate()}
     {:ok, %{limit: limit}} = LiveBudget.status(viewer)
 
-    for _ <- 1..(limit - 1)//1 do
-      assert {:ok, _session} = Fixtures.open(Fixtures.context(), scope: %{user: viewer})
-    end
+    for _ <- 1..(limit - 1)//1, do: assert(:ok = LiveBudget.hold(viewer, session!().id, "tab"))
 
     parent = self()
 
     tasks =
-      for camera <- [Fixtures.context(), Fixtures.context(), Fixtures.context()] do
+      for session <- [session!(), session!(), session!()] do
         Task.async(fn ->
           send(parent, {:ready, self()})
 
           receive do
-            :open -> Fixtures.open(camera, scope: %{user: viewer})
-          after
-            5_000 -> flunk("open barrier not released")
+            :claim -> LiveBudget.hold(viewer, session.id, "tab")
           end
         end)
       end
 
-    for _ <- tasks, do: assert_receive({:ready, _}, 5_000)
-    Enum.each(tasks, &send(&1.pid, :open))
-    results = Enum.map(tasks, &Task.await(&1, 10_000))
+    for _ <- tasks, do: assert_receive({:ready, _})
+    Enum.each(tasks, &send(&1.pid, :claim))
+    results = Task.await_many(tasks, 10_000)
 
-    assert Enum.count(results, &match?({:ok, _}, &1)) == 1
+    assert Enum.count(results, &(&1 == :ok)) == 1
     assert Enum.count(results, &(&1 == {:error, :live_budget_exhausted})) == 2
     assert {:ok, %{available: 0}} = LiveBudget.status(viewer)
+  end
+
+  # Opened by the system, which spends nobody's budget.
+  defp session! do
+    {:ok, session} = Fixtures.open(Fixtures.context())
+    session
   end
 end
