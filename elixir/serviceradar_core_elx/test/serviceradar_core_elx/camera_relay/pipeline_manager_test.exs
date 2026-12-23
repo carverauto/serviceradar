@@ -4,6 +4,8 @@ defmodule ServiceRadarCoreElx.CameraRelay.PipelineManagerTest do
   alias ExWebRTC.ICECandidate
   alias ExWebRTC.PeerConnection
   alias ExWebRTC.SessionDescription
+  alias Membrane.Core.Message
+  alias Membrane.Testing.Pipeline
   alias Membrane.WebRTC.Signaling
   alias ServiceRadar.Camera.RelayHosts
   alias ServiceRadar.Camera.RelayPubSub
@@ -13,7 +15,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.PipelineManagerTest do
   alias ServiceRadarCoreElx.CameraRelay.ViewerRegistry
   alias ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManager
 
-  require Membrane.Core.Message
+  require Message
 
   defmodule RelaySessionLookup do
     @moduledoc false
@@ -383,7 +385,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.PipelineManagerTest do
             :sys.resume(pipeline)
           end
 
-          assert_receive {:trace, ^pipeline, :send, {Membrane.Core.Message, :terminate, [], []}, ^viewer_bin}, 5_000
+          assert_receive {:trace, ^pipeline, :send, {Message, :terminate, [], []}, ^viewer_bin}, 5_000
         after
           :sys.resume(viewer_bin)
         end
@@ -436,7 +438,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.PipelineManagerTest do
 
     # Queue the lookup before the pipeline can block linking the sink to the suspended tee.
     add_request = :gen_server.send_request(pipeline, {:add_analysis_branch, branch_id, [subscriber: self()]})
-    lookup = Membrane.Core.Message.new(:get_child_pid, {:analysis_sink, branch_id})
+    lookup = Message.new(:get_child_pid, {:analysis_sink, branch_id})
     sink_request = :gen_server.send_request(pipeline, lookup)
     :ok = :sys.resume(pipeline)
 
@@ -459,7 +461,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.PipelineManagerTest do
     on_exit(fn -> PipelineManager.close_session(relay_session_id) end)
 
     # A suspended tee cannot take the branch's link, so the branch cannot be attached yet.
-    {:ok, tee} = Membrane.Testing.Pipeline.get_child_pid(pipeline, :camera_browser_tee)
+    {:ok, tee} = Pipeline.get_child_pid(pipeline, :camera_browser_tee)
     on_exit(fn -> if Process.alive?(tee), do: :sys.resume(tee) end)
     :ok = :sys.suspend(tee)
     :ok = :sys.suspend(pipeline)
