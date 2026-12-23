@@ -88,7 +88,9 @@ defmodule ServiceRadar.Dashboards.CameraGrid do
       not camera_query?(query) ->
         {:error, "a camera grid's query must be in:cameras"}
 
-      Enum.any?(tokens(query), fn {key, _value} -> String.downcase(key) in ["stats", "rollup_stats"] end) ->
+      Enum.any?(tokens(query), fn {key, _value} ->
+        String.downcase(key) in ["stats", "rollup_stats"]
+      end) ->
         {:error, "a camera grid's query must select cameras, not statistics"}
 
       true ->
