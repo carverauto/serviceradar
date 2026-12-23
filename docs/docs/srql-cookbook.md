@@ -557,6 +557,68 @@ for filter and sort options.
 
 ---
 
+## Camera inventory and camera events
+
+Note: `in:events` defaults to `time:last_1h` when `time:` is omitted. Include
+`time:last_24h` or `time:last_7d` (or use the quick filters and time-window
+controls on `/observability/events`) to inspect older camera activity.
+
+### All AXIS camera events (VAPIX WebSocket and MQTT)
+
+```srql
+in:events log_provider:axis-camera time:last_24h sort:time:desc
+```
+
+Returns normalized OCSF events (`class_uid: 1008`) from both VAPIX WebSocket
+polling and native NATS MQTT push.
+
+### Native NATS MQTT camera events only
+
+```srql
+in:events log_provider:axis-camera log_name:mqtt_events time:last_24h sort:time:desc
+```
+
+Filters to events published over MQTT (`mqtt.events.axis.>`) and processed by
+`AxisMqttEvents`. Clicking an event row shows the parsed fields alongside the
+raw `unmapped.axis_mqtt_payload`.
+
+### VAPIX WebSocket camera events only
+
+```srql
+in:events log_provider:axis-camera log_name:vapix_events time:last_7d sort:time:desc
+```
+
+Filters to events collected by the `axis-camera` Wasm plugin in
+`pull_websocket` mode.
+
+### Events for a single camera
+
+```srql
+in:events device_uid:"sr:example-camera" time:last_24h sort:time:desc
+```
+
+Correlates events attributed to one camera's canonical device UID. You can also
+open this query directly from the **Events** button on `/cameras/:camera_source_id`.
+
+### High-severity camera tampering or storage faults
+
+```srql
+in:events log_provider:axis-camera severity_id:>=4 time:last_7d sort:time:desc
+```
+
+Finds tampering, video loss, storage disruption, and hardware fault notifications
+across your camera fleet.
+
+### Active viewable AXIS cameras
+
+```srql
+in:camera_sources vendor:axis viewable:true lifecycle_state:active sort:display_name:asc
+```
+
+Lists active AXIS cameras with at least one relay-eligible stream profile.
+
+---
+
 ## Building queries for alert rules
 
 Alert rules run an SRQL query on a schedule and fire when results cross a threshold.

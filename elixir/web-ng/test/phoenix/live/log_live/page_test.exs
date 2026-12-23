@@ -203,6 +203,39 @@ defmodule ServiceRadarWebNGWeb.LogLive.PageTest do
     assert Enum.empty?(LazyHTML.query(events_doc, "#service-filter-not-carried"))
     assert Enum.empty?(LazyHTML.query(events_doc, "#service-stats-scope"))
 
+    empty_camera_doc =
+      render_index(%{
+        active_tab: "events",
+        events: [],
+        streams: %{logs: [], events: []},
+        events_live?: false,
+        event_summary: %{total: 10, critical: 0, high: 0, medium: 0, low: 10, time: "last_7d"},
+        srql: %{
+          enabled: true,
+          page_path: "/observability/events",
+          query: "in:events log_provider:axis-camera",
+          pagination: %{}
+        }
+      })
+
+    assert LazyHTML.text(LazyHTML.query(empty_camera_doc, "#events-filter-camera")) =~ "Camera Events"
+    assert LazyHTML.text(LazyHTML.query(empty_camera_doc, "#events-filter-axis-vapix")) =~ "Axis VAPIX"
+    assert LazyHTML.text(LazyHTML.query(empty_camera_doc, "#events-filter-axis-mqtt")) =~ "Axis MQTT"
+
+    assert [href_24h] =
+             empty_camera_doc
+             |> LazyHTML.query("#events-empty-expand-24h")
+             |> LazyHTML.attribute("href")
+
+    assert URI.decode_www_form(href_24h) =~ "in:events log_provider:axis-camera time:last_24h"
+
+    assert [href_7d] =
+             empty_camera_doc
+             |> LazyHTML.query("#events-window-last_7d")
+             |> LazyHTML.attribute("href")
+
+    assert URI.decode_www_form(href_7d) =~ "in:events log_provider:axis-camera time:last_7d"
+
     alerts = [
       %{
         "id" => "00000000-0000-0000-0000-000000000301",

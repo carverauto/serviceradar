@@ -20,6 +20,7 @@ queries, OCSF alerting, and per-request Role-Based Access Control (RBAC).
 | Surface | Route |
 | --- | --- |
 | Camera Fleet & Live Console | `/cameras` |
+| Camera Events (VAPIX & MQTT) | `/observability/events` |
 | Unified Timeline, Clips & Legal Holds | `/cameras/:camera_source_id/recordings` |
 | Recording, Spool & Archive Settings | `/settings/recording` |
 | Unified Credentials & Rules | `/settings/networks/credentials` |
@@ -108,6 +109,24 @@ keeps you on live video.
 names, for a wall display. Press Esc to leave. Choose the number of cameras
 first. iPhone browsers cannot show a page full screen, so the button is hidden
 there.
+
+## Camera events and event ingestion status
+
+Camera events from VAPIX WebSocket polling (`log_name:vapix_events`) and native
+NATS MQTT push (`log_name:mqtt_events`) are stored in the unified OCSF event
+stream without requiring operators to memorize SRQL syntax:
+
+- **Fleet-wide camera events:** Select **Camera Events** in the `/cameras`
+  toolbar, or open `/observability/events` and use the **Camera Events**,
+  **Axis VAPIX**, and **Axis MQTT** quick-filter chips alongside the `1h`,
+  `24h`, and `7d` time-window controls.
+- **Per-camera events and mode badge:** On `/cameras/:camera_source_id`, select
+  **Events** to open `/observability/events` filtered to that camera's
+  `device_uid`. When the camera plugin reports event-ingestion metadata, a
+  status badge next to the camera title shows its active mode (`MQTT Connected`,
+  `MQTT Disconnected`, `MQTT Push`, `VAPIX WebSocket`, or `Events Disabled`).
+- **SRQL queries:** See the [SRQL Cookbook camera recipes](./srql-cookbook.md#camera-inventory-and-camera-events)
+  for custom event filters and alert rules.
 
 ## Missing and removed cameras
 

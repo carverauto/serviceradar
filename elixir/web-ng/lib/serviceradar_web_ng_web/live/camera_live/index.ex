@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.CameraSemanticSearch
   alias ServiceRadarWebNGWeb.CameraStillComponents
+  alias ServiceRadarWebNGWeb.LogLive.EventSummary
 
   require Logger
 
@@ -120,6 +121,16 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
             </div>
           </div>
           <div class="flex flex-wrap items-center gap-3">
+            <.ui_button
+              id="cameras-events-button"
+              navigate={
+                ~p"/observability/events?#{%{q: EventSummary.camera_events_query(:all_camera, "last_24h")}}"
+              }
+              variant="outline"
+              size="sm"
+            >
+              <.icon name="hero-bell-alert" class="size-4" /> Camera Events
+            </.ui_button>
             <.ui_button
               :if={RBAC.can?(@current_scope, "devices.import")}
               id="cameras-bulk-import-button"

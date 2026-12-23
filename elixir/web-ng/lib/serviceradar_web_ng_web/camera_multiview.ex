@@ -89,6 +89,9 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
           nil ->
             %{
               camera_source_id: source.id,
+              device_uid: Map.get(source, :device_uid),
+              vendor: Map.get(source, :vendor),
+              event_ingestion: event_ingestion_summary(source),
               label: camera_label(source),
               detail: "Primary stream",
               session: nil,
@@ -391,6 +394,9 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
         %{
           camera_source_id: source_id,
           stream_profile_id: profile.id,
+          device_uid: Map.get(source, :device_uid),
+          vendor: Map.get(source, :vendor),
+          event_ingestion: event_ingestion_summary(source),
           label: camera_label(source),
           detail: profile_label(profile),
           source_status: Map.get(source, :availability_status),
@@ -572,6 +578,102 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
       _metadata -> nil
     end
   end
+
+  @doc """
+  Normalizes camera event-ingestion metadata (`event_mode`,
+  `mqtt_connection_status`, `mqtt_api_supported`, `mqtt_warning`) into a
+  compact display map for Vantage camera detail views, or `nil` when absent.
+  """
+  @spec event_ingestion_summary(map() | nil) :: map() | nil
+  def event_ingestion_summary(%{metadata: metadata}) when is_map(metadata) do
+    mode =
+      metadata
+      |> metadata_string("event_mode")
+      |> case do
+        nil -> nil
+        value -> String.downcase(value)
+      end
+
+    case mode do
+      "mqtt_push" ->
+        mqtt_event_ingestion_summary(metadata)
+
+      "pull_websocket" ->
+        %{
+          mode: "pull_websocket",
+          label: "VAPIX WebSocket",
+          variant: "info",
+          detail: "Collecting events via VAPIX WebSocket polling"
+        }
+
+      "disabled" ->
+        %{
+          mode: "disabled",
+          label: "Events Disabled",
+          variant: "ghost",
+          detail: "Camera event ingestion is disabled"
+        }
+
+      _other ->
+        nil
+    end
+  end
+
+  def event_ingestion_summary(_source), do: nil
+
+  defp mqtt_event_ingestion_summary(metadata) do
+    status = metadata |> metadata_string("mqtt_connection_status") |> normalize_lower()
+    api_supported = Map.get(metadata, "mqtt_api_supported")
+    warning = metadata_string(metadata, "mqtt_warning")
+
+    cond do
+      api_supported == false ->
+        %{
+          mode: "mqtt_push",
+          label: "MQTT Unsupported",
+          variant: "warning",
+          detail: warning || "Camera firmware does not expose the VAPIX MQTT API"
+        }
+
+      status == "connected" ->
+        %{
+          mode: "mqtt_push",
+          label: "MQTT Connected",
+          variant: "success",
+          detail: "Pushing events to NATS MQTT broker"
+        }
+
+      status in ["disconnected", "error", "connecting"] or present?(warning) ->
+        %{
+          mode: "mqtt_push",
+          label: "MQTT Disconnected",
+          variant: "warning",
+          detail: warning || "Camera MQTT client is not connected"
+        }
+
+      true ->
+        %{
+          mode: "mqtt_push",
+          label: "MQTT Push",
+          variant: "info",
+          detail: "Configured for native NATS MQTT event ingestion"
+        }
+    end
+  end
+
+  defp metadata_string(metadata, key) when is_map(metadata) do
+    case Map.get(metadata, key) do
+      value when is_binary(value) ->
+        trimmed = String.trim(value)
+        if trimmed == "", do: nil, else: trimmed
+
+      _other ->
+        nil
+    end
+  end
+
+  defp normalize_lower(nil), do: nil
+  defp normalize_lower(value) when is_binary(value), do: String.downcase(value)
 
   defp truthy?(true), do: true
   defp truthy?("true"), do: true

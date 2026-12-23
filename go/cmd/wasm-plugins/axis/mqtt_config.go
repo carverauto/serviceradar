@@ -648,14 +648,17 @@ func boolMetricValue(v bool) float64 {
 }
 
 func attachMQTTDescriptorMetadata(descriptors []CameraDescriptor, eventMode string, mqttStatus axisMQTTStatus) {
-	if eventMode != axisEventModeMQTTPush {
+	if eventMode == "" {
 		return
 	}
 	for i := range descriptors {
 		if descriptors[i].Metadata == nil {
 			descriptors[i].Metadata = map[string]interface{}{}
 		}
-		descriptors[i].Metadata["event_mode"] = axisEventModeMQTTPush
+		descriptors[i].Metadata["event_mode"] = eventMode
+		if eventMode != axisEventModeMQTTPush {
+			continue
+		}
 		if mqttStatus.State != "" {
 			descriptors[i].Metadata["mqtt_client_state"] = mqttStatus.State
 		}

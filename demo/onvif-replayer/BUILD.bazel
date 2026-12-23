@@ -19,6 +19,9 @@ go_library(
         "mediamtx.yml",
     ],
     importpath = "github.com/carverauto/serviceradar/demo/onvif-replayer",
+    deps = [
+        "//demo/mqttemitter",
+    ],
 )
 
 go_test(

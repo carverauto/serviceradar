@@ -494,6 +494,33 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
     end
   end
 
+  describe "event_ingestion_summary/1" do
+    test "maps Axis event_mode and MQTT connection status metadata to UI badges" do
+      assert %{mode: "mqtt_push", label: "MQTT Connected", variant: "success"} =
+               CameraMultiview.event_ingestion_summary(%{
+                 metadata: %{"event_mode" => "mqtt_push", "mqtt_connection_status" => "connected"}
+               })
+
+      assert %{mode: "mqtt_push", label: "MQTT Disconnected", variant: "warning"} =
+               CameraMultiview.event_ingestion_summary(%{
+                 metadata: %{"event_mode" => "mqtt_push", "mqtt_connection_status" => "disconnected"}
+               })
+
+      assert %{mode: "mqtt_push", label: "MQTT Unsupported", variant: "warning"} =
+               CameraMultiview.event_ingestion_summary(%{
+                 metadata: %{"event_mode" => "mqtt_push", "mqtt_api_supported" => false}
+               })
+
+      assert %{mode: "pull_websocket", label: "VAPIX WebSocket", variant: "info"} =
+               CameraMultiview.event_ingestion_summary(%{metadata: %{"event_mode" => "pull_websocket"}})
+
+      assert %{mode: "disabled", label: "Events Disabled", variant: "ghost"} =
+               CameraMultiview.event_ingestion_summary(%{metadata: %{"event_mode" => "disabled"}})
+
+      assert nil == CameraMultiview.event_ingestion_summary(%{metadata: %{}})
+    end
+  end
+
   defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)
   defp restore_env(key, value), do: Application.put_env(:serviceradar_web_ng, key, value)
 
