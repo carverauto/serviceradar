@@ -56,6 +56,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.Pipeline do
        viewers: %{},
        analysis_branches: %{},
        boombox_branches: %{},
+       pending_analysis_additions: %{},
        pending_removals: %{}
      }}
   end
@@ -187,7 +188,10 @@ defmodule ServiceRadarCoreElx.CameraRelay.Pipeline do
     end
   end
 
-  def handle_call({:add_analysis_branch, branch_id, opts}, _ctx, state) do
+  # Answered once the sink plays, which is after its tee pad is linked. A reply
+  # sent with the spec would let the caller record chunks that pass the tee
+  # before the branch receives anything.
+  def handle_call({:add_analysis_branch, branch_id, opts}, ctx, state) do
     if Map.has_key?(state.analysis_branches, branch_id) do
       {[reply: {:error, :already_exists}], state}
     else
@@ -206,12 +210,14 @@ defmodule ServiceRadarCoreElx.CameraRelay.Pipeline do
         })
 
       next_state =
-        put_in(state, [:analysis_branches, branch_id], %{
+        state
+        |> put_in([:analysis_branches, branch_id], %{
           sink_name: sink_name,
           notify: Keyword.get(opts, :notify)
         })
+        |> put_in([:pending_analysis_additions, branch_id], ctx.from)
 
-      {[spec: crash_group(spec, {:analysis_branch, branch_id}), reply: :ok], next_state}
+      {[spec: crash_group(spec, {:analysis_branch, branch_id})], next_state}
     end
   end
 
@@ -221,7 +227,8 @@ defmodule ServiceRadarCoreElx.CameraRelay.Pipeline do
         {[reply: {:error, :not_found}], state}
 
       {%{sink_name: sink_name} = member, analysis_branches} ->
-        actions = [remove_children: sink_name]
+        {addition_reply, state} = answer_analysis_addition(state, branch_id, {:error, :branch_removed})
+        actions = addition_reply ++ [remove_children: sink_name]
 
         {actions,
          defer_removal_reply(
@@ -266,6 +273,13 @@ defmodule ServiceRadarCoreElx.CameraRelay.Pipeline do
 
   def handle_child_notification(_notification, _child, _ctx, state), do: {[], state}
 
+  @impl true
+  def handle_child_playing({:analysis_sink, branch_id}, _ctx, state) do
+    answer_analysis_addition(state, branch_id, :ok)
+  end
+
+  def handle_child_playing(_child, _ctx, state), do: {[], state}
+
   # A connected WebRTC bin loses its linked input as its internal crash group
   # shuts down, before the viewer crash-group notification reaches us. Membrane
   # already unlinks the tee; keep the relay alive for the existing cleanup.
@@ -304,7 +318,9 @@ defmodule ServiceRadarCoreElx.CameraRelay.Pipeline do
   end
 
   def handle_crash_group_down({:analysis_branch, branch_id}, ctx, state) do
-    drop_member(state, :analysis_branches, branch_id, :analysis_branch, ctx)
+    {actions, state} = answer_analysis_addition(state, branch_id, {:error, :branch_crashed})
+    {[], state} = drop_member(state, :analysis_branches, branch_id, :analysis_branch, ctx)
+    {actions, state}
   end
 
   def handle_crash_group_down(_group_name, _ctx, state), do: {[], state}
@@ -342,6 +358,13 @@ defmodule ServiceRadarCoreElx.CameraRelay.Pipeline do
   end
 
   defp notify_member_crash(_member, _kind, _relay_session_id, _member_id, _reason), do: :ok
+
+  defp answer_analysis_addition(state, branch_id, reply) do
+    case Map.pop(state.pending_analysis_additions, branch_id) do
+      {nil, _pending} -> {[], state}
+      {from, pending} -> {[reply_to: {from, reply}], %{state | pending_analysis_additions: pending}}
+    end
+  end
 
   defp defer_removal_reply(state, sink_name, from, member) do
     %{state | pending_removals: Map.put(state.pending_removals, sink_name, {from, member})}

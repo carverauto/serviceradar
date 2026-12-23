@@ -336,8 +336,8 @@ defmodule ServiceRadarCoreElx.CameraRelay.PipelineManagerTest do
     [{viewer, _value}] = Registry.lookup(WebRTCSignalingManager.registry(manager), viewer_session_id)
     %{signaling: %{pid: signaling_pid}} = :sys.get_state(viewer)
     signaling_ref = Process.monitor(signaling_pid)
+    # Linked to the test, so it ends with it. Closing it in `on_exit` would race that exit.
     {:ok, peer} = PeerConnection.start_link(ice_servers: [])
-    on_exit(fn -> if Process.alive?(peer), do: PeerConnection.close(peer) end)
     :ok = PeerConnection.set_remote_description(peer, %SessionDescription{type: :offer, sdp: session.offer_sdp})
     {:ok, answer} = PeerConnection.create_answer(peer)
     :ok = PeerConnection.set_local_description(peer, answer)
@@ -402,6 +402,32 @@ defmodule ServiceRadarCoreElx.CameraRelay.PipelineManagerTest do
     assert :ok = PipelineManager.record_chunk(relay_session_id, disconnect_test_chunk(1_000))
     assert_receive {:camera_relay_viewer_chunk, %{relay_session_id: ^relay_session_id, sequence: 1_000}}, 1_000
     assert :ok = PipelineManager.close_session(relay_session_id)
+  end
+
+  # The attach used to be acknowledged while the tee was still being linked, so
+  # chunks recorded right after it could pass the tee and never reach the branch.
+  test "acknowledges an analysis branch only once it receives the relay's chunks" do
+    relay_session_id = "relay-analysis-ack-#{System.unique_integer([:positive])}"
+    assert {:ok, %{pipeline_pid: pipeline}} = PipelineManager.open_session(%{relay_session_id: relay_session_id})
+    on_exit(fn -> PipelineManager.close_session(relay_session_id) end)
+
+    # A suspended tee cannot take the branch's link, so the branch cannot be attached yet.
+    {:ok, tee} = Membrane.Testing.Pipeline.get_child_pid(pipeline, :camera_browser_tee)
+    :ok = :sys.suspend(tee)
+    test_pid = self()
+
+    attach =
+      Task.async(fn ->
+        PipelineManager.add_analysis_branch(relay_session_id, "analysis-branch-ack", subscriber: test_pid)
+      end)
+
+    early_answer = Task.yield(attach, 200)
+    :ok = :sys.resume(tee)
+    assert early_answer == nil
+    assert Task.await(attach) == :ok
+
+    assert :ok = PipelineManager.record_chunk(relay_session_id, disconnect_test_chunk(1))
+    assert_receive {:camera_analysis_input, %{relay_session_id: ^relay_session_id, sequence: 1}}
   end
 
   test "attaches a bounded analysis branch without creating another relay session" do
@@ -680,8 +706,8 @@ defmodule ServiceRadarCoreElx.CameraRelay.PipelineManagerTest do
   end
 
   defp connect_viewer_peer(signaling, offer) do
+    # Linked to the test, so it ends with it. Closing it in `on_exit` would race that exit.
     {:ok, peer} = PeerConnection.start_link(ice_servers: [])
-    on_exit(fn -> if Process.alive?(peer), do: PeerConnection.close(peer) end)
     :ok = PeerConnection.set_remote_description(peer, SessionDescription.from_json(offer))
     {:ok, answer} = PeerConnection.create_answer(peer)
     :ok = PeerConnection.set_local_description(peer, answer)
