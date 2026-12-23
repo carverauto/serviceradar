@@ -75,8 +75,12 @@ import XCTest
     /// Goes through the browser. `inBrowser` runs while its page is open.
     func signIn(inBrowser: () -> Void = {}) {
         tap("Sign in")
-        let system = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        see(system.buttons["Continue"]).tap()
+        let question = see(XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Continue"])
+        // A simulator that stood still for a while can lose the tap.
+        for _ in 0..<3 where question.exists {
+            question.tap()
+            _ = question.waitForNonExistence(timeout: Self.patience / 4)
+        }
         let page = see(app.webViews.links["Allow"])
         inBrowser()
         page.tap()

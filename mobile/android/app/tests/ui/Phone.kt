@@ -1,5 +1,6 @@
 package com.serviceradar.mobile.uitests
 
+import android.content.res.Configuration
 import android.graphics.Rect
 import android.os.Bundle
 import android.os.SystemClock
@@ -39,7 +40,17 @@ class Phone(private val look: Look = Look.LIGHT) {
         // 800 x 1280 dp.
         screen.run("wm size ${if (look.isTablet) "1600x2560" else "reset"}")
         screen.run("wm density ${if (look.isTablet) "320" else "reset"}")
+        // Android can keep an app hidden that starts while the look changes.
+        waitFor("the look") { items -> items.firstOrNull()?.takeIf { isInLook() } }
         startAnew()
+    }
+
+    private fun isInLook(): Boolean {
+        val now = UiTests.running.targetContext.resources.configuration
+        val isDark = now.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        return isDark == (look == Look.DARK) &&
+            now.fontScale == look.fontScale.toFloat() &&
+            (now.smallestScreenWidthDp >= TABLET_DP) == look.isTablet
     }
 
     /** Closes a browser that a test left open over the app. */
@@ -181,6 +192,9 @@ class Phone(private val look: Look = Look.LIGHT) {
 
     private companion object {
         const val MAX_SWIPES = 40
+
+        /** The width of the tablet above. */
+        const val TABLET_DP = 800
 
         /** The last line is the size in use. */
         val SCREEN_SIZE = Regex("""(\d+)x(\d+)""")

@@ -26,7 +26,7 @@ final class LooksTests: XCTestCase {
         phone.see(text: Phone.signedIn)
         phone.screenshot("signed-in")
         phone.openAccountMenu("Switch installation")
-        phone.scroll(to: phone.labelled("App lock"))
+        phone.scroll(to: phone.app.buttons["App lock, Off"])
         phone.screenshot("app-lock")
     }
 }
