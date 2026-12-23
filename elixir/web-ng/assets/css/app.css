@@ -5252,6 +5252,115 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   font-size: 0.74rem;
 }
 
+/* A camera's viewport: its latest still, with the live player or the reason
+   there is none laid over it. Video stays transparent until it plays. */
+.sr-camera-stage {
+  min-width: 0;
+  display: grid;
+  align-items: start;
+}
+
+.sr-camera-stage > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+
+.sr-camera-stage > .sr-camera-relay-player,
+.sr-camera-stage > .sr-camera-cell-empty {
+  position: relative;
+  z-index: 1;
+}
+
+.sr-camera-stage > .sr-camera-cell-empty,
+.sr-camera-still {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+}
+
+.sr-camera-still {
+  position: relative;
+  overflow: hidden;
+  border-radius: 0.375rem;
+  background: #081012;
+  opacity: 0;
+}
+
+.sr-camera-still.is-loaded {
+  opacity: 1;
+}
+
+.sr-camera-still img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.sr-camera-still figcaption {
+  position: absolute;
+  top: 0.4rem;
+  left: 0.4rem;
+  border-radius: 0.25rem;
+  background: rgba(8, 14, 16, 0.78);
+  color: #f8fafc;
+  font-size: 0.68rem;
+  line-height: 1;
+  padding: 0.3rem 0.4rem;
+}
+
+.sr-camera-still figcaption[hidden] {
+  display: none;
+}
+
+.sr-camera-still.is-loaded ~ .sr-camera-relay-player:not(.is-playing),
+.sr-camera-still.is-loaded ~ .sr-camera-relay-player:not(.is-playing) .sr-camera-relay-frame {
+  border-color: transparent;
+  background: transparent;
+}
+
+.sr-camera-stage .sr-camera-relay-canvas,
+.sr-camera-stage .sr-camera-relay-video {
+  opacity: 0;
+}
+
+.sr-camera-stage .is-playing .sr-camera-relay-canvas,
+.sr-camera-stage .is-playing .sr-camera-relay-video {
+  opacity: 1;
+}
+
+.sr-camera-still.is-loaded ~ .sr-camera-cell-empty {
+  align-content: end;
+  border-radius: 0.375rem;
+  background: linear-gradient(180deg, transparent 45%, rgba(8, 14, 16, 0.88));
+  color: #f8fafc;
+  padding: 0.6rem;
+}
+
+.sr-camera-still.is-loaded ~ .sr-camera-cell-empty > [class*="hero-"] {
+  display: none;
+}
+
+/* A player whose video failed lays its status over the still, as an empty
+   viewport lays its reason. */
+.sr-camera-stage > .sr-camera-relay-player.is-failed .sr-camera-relay-meta {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 2;
+  aspect-ratio: 16 / 9;
+  align-content: end;
+  border-radius: 0.375rem;
+  background: linear-gradient(180deg, transparent 45%, rgba(8, 14, 16, 0.88));
+  color: #f8fafc;
+  padding: 0.6rem;
+}
+
+.sr-camera-stage > .sr-camera-relay-player.is-failed .sr-camera-relay-meta > :not(
+    [data-role="transport-status"],
+    [data-role="player-status"],
+    [data-role="failure-reason"]
+  ) {
+  display: none;
+}
+
 .sr-camera-detail {
   max-width: 72rem;
   width: 100%;

@@ -176,6 +176,8 @@ export class CameraRelayViewer {
   //   reportState(role, value)  machine-readable state for a named role
   //   setSurfaceVisibility(transport)
   //   onStateChange(state, detail) one of CAMERA_VIEWER_STATES
+  //   onPlayingChange(playing, failed) whether a playback surface shows live
+  //                                 media; failed when playback failed or ended
   constructor(options = {}) {
     this.relaySessionId = options.relaySessionId || extractRelaySessionId(options.webrtcSignalingPath)
     this.streamPath = options.streamPath
@@ -190,6 +192,7 @@ export class CameraRelayViewer {
     this.reportState = options.reportState || noop
     this.setSurfaceVisibility = options.setSurfaceVisibility || noop
     this.onStateChange = options.onStateChange || noop
+    this.onPlayingChange = options.onPlayingChange || noop
 
     this.socket = null
     this.statusSocket = null
@@ -231,6 +234,8 @@ export class CameraRelayViewer {
     this.earlyMediaDone = false
     this.startedAt = null
     this.picturedTransports = new Set()
+    this.pictureSource = null
+    this.holdPlayerStatus = false
     this.state = null
   }
 
@@ -240,7 +245,43 @@ export class CameraRelayViewer {
     }
 
     this.state = state
+    if (state === CAMERA_VIEWER_STATES.FAILED || state === CAMERA_VIEWER_STATES.CLOSED) this.losePicture()
     this.onStateChange(state, detail)
+  }
+
+  losePicture() {
+    if (!this.pictureSource) return
+    this.pictureSource = null
+    this.onPlayingChange(false)
+  }
+
+  // A playback error on a source fails the player, picture or not, and its
+  // message stays until the next picture. Early media that has shown nothing
+  // is not a failure while WebRTC may still play, nor is a source whose
+  // picture another source already replaced.
+  failSource(source, message) {
+    if (this.destroyedFlag || !this.isLiveSource(source)) return
+    if (this.pictureSource ? this.pictureSource !== source : source === this.statusSocket && !this.player) {
+      this.reportPlayerStatus(message)
+      return
+    }
+    this.report("player-status", message)
+    if (this.holdPlayerStatus) return
+    this.holdPlayerStatus = true
+    this.pictureSource = null
+    this.onPlayingChange(false, true)
+  }
+
+  reportPlayerStatus(value) {
+    if (!this.holdPlayerStatus) this.report("player-status", value)
+  }
+
+  // The viewer's last media source closed: nothing will take over, so the
+  // player is failed whether or not it had shown a picture.
+  endStream(source) {
+    if (this.destroyedFlag) return
+    if (this.pictureSource === source) this.pictureSource = null
+    this.onPlayingChange(false, true)
   }
 
   start() {
@@ -256,7 +297,7 @@ export class CameraRelayViewer {
     if (!this.transportSelection.supported) {
       this.setSurfaceVisibility(null)
       this.report("transport-status", "Browser playback unsupported")
-      this.report("player-status", "This browser cannot decode the current relay transport.")
+      this.reportPlayerStatus("This browser cannot decode the current relay transport.")
       this.report(
         "relay-detail",
         "This viewer requires a supported relay playback transport. The current relay path needs either WebCodecs or an MSE-capable H264 browser."
@@ -313,7 +354,8 @@ export class CameraRelayViewer {
       `Connecting browser stream via ${playbackTransportLabel(this.transportSelection.selectedTransport)}...`
     )
 
-    this.socket = new WebSocket(websocketUrl(this.streamPath))
+    const socket = new WebSocket(websocketUrl(this.streamPath))
+    this.socket = socket
     this.socket.binaryType = "arraybuffer"
 
     this.socket.addEventListener("open", () => {
@@ -341,6 +383,7 @@ export class CameraRelayViewer {
         this.setState(CAMERA_VIEWER_STATES.FAILED, {reason: "stream_unavailable"})
       } else {
         this.report("transport-status", "Browser stream closed")
+        this.endStream(socket)
       }
     })
 
@@ -376,13 +419,7 @@ export class CameraRelayViewer {
     this.chunkCount += 1
     this.byteCount += data?.byteLength || data?.size || 0
 
-    let playerResult = null
-
-    try {
-      playerResult = this.player ? this.player.consume(data) : null
-    } catch (error) {
-      this.report("player-status", `Browser playback error: ${error.message}`)
-    }
+    const playerResult = this.player?.consume(data)
 
     this.report(
       "transport-status",
@@ -400,21 +437,19 @@ export class CameraRelayViewer {
     }
     if (this.earlyMediaDone) return
 
+    const source = this.statusSocket
     this.earlyPlayer ||= new CameraRelayCanvasPlayer({
       canvas: this.getCanvas(),
-      setStatus: (value) => this.report("player-status", value),
+      setStatus: (value) => this.reportPlayerStatus(value),
       onFirstFrame: () => {
-        if (this.earlyMediaDone) return
+        if (this.earlyMediaDone || !this.isLiveSource(source)) return
         this.setSurfaceVisibility(CAMERA_RELAY_WEBCODECS_TRANSPORT)
-        this.handlePicture(CAMERA_RELAY_WEBCODECS_TRANSPORT)
+        this.handlePicture(CAMERA_RELAY_WEBCODECS_TRANSPORT, source)
       },
+      onFailure: (message) => this.failSource(source, message),
     })
 
-    try {
-      this.earlyPlayer.consume(data)
-    } catch (_error) {
-      this.closeEarlyPlayer()
-    }
+    this.earlyPlayer.consume(data)
   }
 
   stopEarlyMedia() {
@@ -428,7 +463,21 @@ export class CameraRelayViewer {
     this.earlyPlayer = null
   }
 
-  handlePicture(transport) {
+  // A picture counts only while the socket or peer connection it came from is
+  // still the viewer's, and never after the viewer failed.
+  isLiveSource(source) {
+    return Boolean(source) && [this.socket, this.statusSocket, this.peerConnection].includes(source)
+  }
+
+  handlePicture(transport, source) {
+    if (this.destroyedFlag || this.state === CAMERA_VIEWER_STATES.FAILED || !this.isLiveSource(source)) return
+    const wasShowing = this.pictureSource !== null
+    this.pictureSource = source
+    if (this.holdPlayerStatus) {
+      this.holdPlayerStatus = false
+      this.reportPlayerStatus("Live video playing")
+    }
+    if (!wasShowing) this.onPlayingChange(true)
     this.setState(CAMERA_VIEWER_STATES.PLAYING, {transport})
 
     // Tells the server how long this start took: the first picture, and WebRTC
@@ -453,7 +502,8 @@ export class CameraRelayViewer {
       return
     }
 
-    this.statusSocket = new WebSocket(websocketUrl(this.streamPath))
+    const statusSocket = new WebSocket(websocketUrl(this.streamPath))
+    this.statusSocket = statusSocket
     this.statusSocket.binaryType = "arraybuffer"
 
     this.statusSocket.addEventListener("open", () => {
@@ -479,7 +529,11 @@ export class CameraRelayViewer {
 
     this.statusSocket.addEventListener("close", () => {
       this.stopSocketKeepalive("statusSocket")
+      const current = this.statusSocket === statusSocket
+      if (current) this.statusSocket = null
       if (this.player) this.report("transport-status", "Browser stream closed")
+      if (current && this.player) this.endStream(statusSocket)
+      else if (this.pictureSource === statusSocket) this.losePicture()
     })
   }
 
@@ -495,7 +549,7 @@ export class CameraRelayViewer {
     }
 
     this.report("transport-status", "Creating WebRTC viewer session...")
-    this.report("player-status", "Waiting for WebRTC offer...")
+    this.reportPlayerStatus("Waiting for WebRTC offer...")
 
     try {
       const createBody = await this.createWebRtcViewerSession()
@@ -550,7 +604,7 @@ export class CameraRelayViewer {
       }
       this.pollRemoteCandidates(peerConnection, isCurrentViewer)
       this.report("transport-status", "WebRTC answer applied")
-      this.report("player-status", "Waiting for WebRTC media...")
+      this.reportPlayerStatus("Waiting for WebRTC media...")
     } catch (error) {
       this.useWebsocketFallback(error.message || "WebRTC viewer setup failed")
     }
@@ -572,7 +626,7 @@ export class CameraRelayViewer {
       this.report("transport-status", `WebRTC connection state: ${connectionState}`)
 
       if (connectionState === "connected") {
-        this.report("player-status", "WebRTC relay connected")
+        this.reportPlayerStatus("WebRTC relay connected")
       }
 
       if (connectionState === "failed" || connectionState === "disconnected") {
@@ -807,15 +861,15 @@ export class CameraRelayViewer {
         this.webrtcMediaTimer = null
         this.setSurfaceVisibility(CAMERA_RELAY_WEBRTC_TRANSPORT)
         this.stopEarlyMedia()
-        this.report("player-status", "WebRTC live media playing")
-        this.handlePicture(CAMERA_RELAY_WEBRTC_TRANSPORT)
+        this.handlePicture(CAMERA_RELAY_WEBRTC_TRANSPORT, peerConnection)
+        this.reportPlayerStatus("WebRTC live media playing")
       }
       video.addEventListener("playing", this.webrtcPlayingHandler, {once: true})
       video.srcObject = stream
       video.play?.().catch(() => {})
     }
 
-    this.report("player-status", "WebRTC media track attached")
+    this.reportPlayerStatus("WebRTC media track attached")
   }
 
   waitForRelayActivation(delayMs) {
@@ -898,14 +952,14 @@ export class CameraRelayViewer {
       lastError = createBody?.message || "relay session is still activating"
       this.setState(CAMERA_VIEWER_STATES.ACTIVATING)
       this.report("transport-status", "Waiting for relay activation...")
-      this.report("player-status", lastError)
+      this.reportPlayerStatus(lastError)
       const retryDelayMs = Math.min(
         WEBRTC_CREATE_RETRY_DELAY_MS + (attempt - 1) * WEBRTC_CREATE_RETRY_STEP_MS,
         WEBRTC_CREATE_MAX_RETRY_DELAY_MS
       )
       await this.waitForRelayActivation(retryDelayMs)
       this.report("transport-status", "Creating WebRTC viewer session...")
-      this.report("player-status", "Waiting for WebRTC offer...")
+      this.reportPlayerStatus("Waiting for WebRTC offer...")
     }
 
     throw new Error(lastError || "WebRTC viewer session could not be created")
@@ -967,11 +1021,12 @@ export class CameraRelayViewer {
       this.transportSelection = {...this.transportSelection, selectedTransport: CAMERA_RELAY_WEBCODECS_TRANSPORT}
       this.player = this.earlyPlayer
       this.earlyPlayer = null
-      this.report("player-status", reason)
+      this.reportPlayerStatus(reason)
       this.report("compatibility-status", compatibilityStatus(this.transportSelection, this.playbackMetadata))
       return
     }
 
+    this.losePicture()
     this.closeEarlyPlayer()
 
     if (this.statusSocket) {
@@ -995,14 +1050,14 @@ export class CameraRelayViewer {
 
     if (!fallbackSelection.supported || !this.streamPath) {
       this.report("transport-status", "WebRTC viewer unavailable")
-      this.report("player-status", reason)
+      this.reportPlayerStatus(reason)
       this.setState(CAMERA_VIEWER_STATES.FAILED, {reason: "webrtc_unavailable", message: reason})
       return
     }
 
     this.transportSelection = fallbackSelection
     this.player = this.buildPlayer()
-    this.report("player-status", reason)
+    this.reportPlayerStatus(reason)
     this.report("compatibility-status", compatibilityStatus(this.transportSelection, this.playbackMetadata))
     this.connectWebsocket()
   }
@@ -1073,7 +1128,7 @@ export class CameraRelayViewer {
 
   buildPlayer() {
     this.setSurfaceVisibility(this.transportSelection.selectedTransport)
-    const onFirstFrame = () => this.handlePicture(this.transportSelection.selectedTransport)
+    const onFirstFrame = () => this.handlePicture(this.transportSelection.selectedTransport, this.socket)
 
     switch (this.transportSelection.selectedTransport) {
       case CAMERA_RELAY_WEBRTC_TRANSPORT:
@@ -1081,15 +1136,17 @@ export class CameraRelayViewer {
       case CAMERA_RELAY_WEBCODECS_TRANSPORT:
         return new CameraRelayCanvasPlayer({
           canvas: this.getCanvas(),
-          setStatus: (value) => this.report("player-status", value),
+          setStatus: (value) => this.reportPlayerStatus(value),
           onFirstFrame,
+          onFailure: (message) => this.failSource(this.socket, message),
         })
 
       case CAMERA_RELAY_MSE_TRANSPORT:
         return new CameraRelayMsePlayer({
           video: this.getVideo(),
-          setStatus: (value) => this.report("player-status", value),
+          setStatus: (value) => this.reportPlayerStatus(value),
           onFirstFrame,
+          onFailure: (message) => this.failSource(this.socket, message),
         })
 
       default:
@@ -1144,7 +1201,9 @@ export class CameraRelayViewer {
     this.streamReconnectAttempts += 1
     this.setState(CAMERA_VIEWER_STATES.ACTIVATING)
     this.report("transport-status", statusText)
-    this.report("player-status", `Retrying browser stream (${this.streamReconnectAttempts}/${STREAM_RECONNECT_MAX_ATTEMPTS})`)
+    this.reportPlayerStatus(
+      `Retrying browser stream (${this.streamReconnectAttempts}/${STREAM_RECONNECT_MAX_ATTEMPTS})`
+    )
     this.clearStreamReconnectTimer()
     this.streamReconnectTimer = globalThis.setTimeout(() => {
       if (this.destroyedFlag) return

@@ -35,14 +35,17 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   Opens up to `count` viewports at once, one relay per slot. A slot whose
   camera fails to open is retried with the next unused candidate and keeps its
   failure tile when none is left. `:on_tile` is called with `{slot, tile}` as
-  each viewport opens, so a caller can show it before the rest are ready.
+  each viewport opens, or fails with no candidate left, so a caller can show it
+  before the rest are ready.
   Each open fails after `:open_timeout_ms` (30 s). Returns the tiles in slot order.
-  `:on_candidates` is called once with the camera ids of every loaded
-  candidate, as the opens start.
+  `:on_candidates` is called once with every loaded candidate, in the order they
+  are tried, before the first relay opens; `:on_spare` with `{slot, candidate}`
+  before a spare is opened for a slot whose camera failed.
   """
   def open_preview_tiles(scope, count, opts) when is_integer(count) and count > 0 and is_list(opts) do
     {on_tile, opts} = Keyword.pop(opts, :on_tile, fn _slot_tile -> :ok end)
-    {on_candidates, opts} = Keyword.pop(opts, :on_candidates, fn _ids -> :ok end)
+    {on_candidates, opts} = Keyword.pop(opts, :on_candidates, fn _candidates -> :ok end)
+    {on_spare, opts} = Keyword.pop(opts, :on_spare, fn _slot_candidate -> :ok end)
     {timeout_ms, opts} = Keyword.pop(opts, :open_timeout_ms, @open_timeout_ms)
     quality = opts |> Keyword.get(:quality, "auto") |> normalize_quality()
     loader_opts = Keyword.merge(opts, quality: quality, layout_count: count)
@@ -53,6 +56,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
       scope: scope,
       on_tile: on_tile,
       on_candidates: on_candidates,
+      on_spare: on_spare,
       timeout_ms: timeout_ms
     })
   end
@@ -61,9 +65,14 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
 
   def open_source_preview(scope, camera_source_id, opts \\ [])
 
+  @doc """
+  Opens one camera's relay as the caller. `:on_source` is called with the
+  camera's tile once its source is read, before its relay is requested.
+  """
   def open_source_preview(scope, camera_source_id, opts) when is_binary(camera_source_id) and is_list(opts) do
     quality = opts |> Keyword.get(:quality, "high") |> normalize_quality()
     profile_id = Keyword.get(opts, :stream_profile_id)
+    on_source = Keyword.get(opts, :on_source, fn _tile -> :ok end)
 
     case CameraSource.get_by_id(camera_source_id, load: [:stream_profiles], scope: scope) do
       # A retired camera is never streamed; its page shows the removed state.
@@ -74,8 +83,18 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
         source
         |> candidate_from_source(quality: quality, stream_profile_id: profile_id, layout_count: 1)
         |> case do
-          nil -> %{label: "Camera", detail: "Primary stream", session: nil, error: preview_unavailable_reason(source)}
-          candidate -> open_tile(candidate, scope)
+          nil ->
+            %{
+              camera_source_id: source.id,
+              label: camera_label(source),
+              detail: "Primary stream",
+              session: nil,
+              error: preview_unavailable_reason(source)
+            }
+
+          candidate ->
+            on_source.(candidate)
+            open_tile(candidate, scope)
         end
 
       {:error, reason} ->
@@ -120,14 +139,13 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   end
 
   defp open_preview_candidates(candidates, count, ctx) when is_list(candidates) do
+    ctx.on_candidates.(candidates)
     {first, rest} = Enum.split(candidates, count)
 
     running =
       first
       |> Enum.with_index()
       |> Map.new(fn {candidate, slot} -> start_open(candidate, slot, ctx) end)
-
-    ctx.on_candidates.(for %{camera_source_id: id} <- candidates, is_binary(id), do: id)
 
     running
     |> collect_opens(rest, ctx, %{})
@@ -187,18 +205,14 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   end
 
   defp place(slot, tile, {running, rest, done}, ctx) do
-    cond do
-      session_id(tile) ->
-        ctx.on_tile.({slot, tile})
-        {running, rest, Map.put(done, slot, tile)}
-
-      rest == [] ->
-        {running, rest, Map.put(done, slot, tile)}
-
-      true ->
-        [next | rest] = rest
-        {ref, open} = start_open(next, slot, ctx)
-        {Map.put(running, ref, open), rest, done}
+    if session_id(tile) || rest == [] do
+      ctx.on_tile.({slot, tile})
+      {running, rest, Map.put(done, slot, tile)}
+    else
+      [next | rest] = rest
+      ctx.on_spare.({slot, next})
+      {ref, open} = start_open(next, slot, ctx)
+      {Map.put(running, ref, open), rest, done}
     end
   end
 

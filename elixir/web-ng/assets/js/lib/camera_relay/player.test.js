@@ -12,9 +12,16 @@ import {
   CameraRelayMsePlayer,
 } from "./player"
 import {encodeFrame, fakeVideoDecoder} from "./test_media"
+import {CameraRelayViewer} from "./viewer"
+
+const muxers = vi.hoisted(() => [])
 
 vi.mock("jmuxer", () => ({
   default: class {
+    constructor(options) {
+      this.options = options
+      muxers.push(this)
+    }
     feed() {}
     destroy() {}
   },
@@ -154,9 +161,10 @@ describe("CameraRelayCanvasPlayer", () => {
     const drawn = []
     const canvas = {getContext: () => ({drawImage: (frame) => drawn.push(frame.sequence)})}
     const onFirstFrame = vi.fn()
-    const player = new CameraRelayCanvasPlayer({canvas, onFirstFrame})
+    const onFailure = vi.fn()
+    const player = new CameraRelayCanvasPlayer({canvas, onFirstFrame, onFailure})
     const feed = (sequence, keyframe = false) => player.consume(encodeFrame({sequence, keyframe, pts: sequence * 33_000_000}))
-    return {player, feed, drawn, onFirstFrame, decoders: VideoDecoder.instances}
+    return {player, feed, drawn, onFirstFrame, onFailure, decoders: VideoDecoder.instances}
   }
 
   it("decodes a whole replayed GOP but paints only its first picture and the live edge", () => {
@@ -194,21 +202,127 @@ describe("CameraRelayCanvasPlayer", () => {
     expect(decoders).toHaveLength(2)
     expect(() => player.close()).not.toThrow()
   })
+
+  it("reports a frame it cannot read, and its next picture as a new one", () => {
+    const {player, feed, decoders, onFirstFrame, onFailure} = mountPlayer()
+    feed(1, true)
+    decoders[0].outputAll()
+
+    expect(player.consume(new Uint8Array([1, 2, 3]).buffer).decoded).toBe(false)
+    expect(onFailure).toHaveBeenCalledWith("Browser playback error: camera relay media frame is truncated")
+
+    feed(2, true)
+    decoders[0].outputAll()
+    expect(onFirstFrame).toHaveBeenCalledTimes(2)
+  })
+
+  it("reports a decode error before any picture", () => {
+    const {feed, decoders, onFirstFrame, onFailure} = mountPlayer()
+    feed(1, true)
+    decoders[0].fail()
+
+    expect(onFailure).toHaveBeenCalledWith(expect.stringMatching(/^Video decode error: /))
+    expect(onFirstFrame).not.toHaveBeenCalled()
+  })
+
+  it("reports a decode error and a picture again on the new decoder's first picture", () => {
+    const {feed, decoders, onFirstFrame, onFailure} = mountPlayer()
+    feed(1, true)
+    decoders[0].outputAll()
+    expect(onFirstFrame).toHaveBeenCalledTimes(1)
+
+    decoders[0].fail()
+    expect(onFailure).toHaveBeenCalledTimes(1)
+
+    feed(2, true)
+    decoders[1].outputAll()
+    expect(onFirstFrame).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe("CameraRelayMsePlayer", () => {
+  afterEach(() => vi.unstubAllGlobals())
+
   function mountPlayer() {
-    const video = new EventTarget()
+    const video = Object.assign(new EventTarget(), {currentTime: 0})
     const onFirstFrame = vi.fn()
-    const player = new CameraRelayMsePlayer({video, onFirstFrame})
+    const onFailure = vi.fn()
+    const player = new CameraRelayMsePlayer({video, onFirstFrame, onFailure})
     const feed = (sequence, keyframe = false) => player.consume(encodeFrame({sequence, keyframe, pts: sequence * 33_000_000}))
-    return {player, video, feed, onFirstFrame}
+    return {player, video, feed, onFirstFrame, onFailure}
   }
+
+  it("reports mux, codec and media errors, before or after a picture, and the next play as a new picture", () => {
+    const {video, feed, onFirstFrame, onFailure} = mountPlayer()
+    feed(1, true)
+    const muxer = muxers.at(-1)
+    muxer.options.onUnsupportedCodec()
+    expect(onFailure).toHaveBeenLastCalledWith("Browser MSE H264 playback is unsupported")
+
+    video.dispatchEvent(new Event("playing"))
+    muxer.options.onError(new Error("invented mux failure"))
+    expect(onFailure).toHaveBeenLastCalledWith("MSE mux error: invented mux failure")
+
+    video.dispatchEvent(new Event("playing"))
+    expect(onFirstFrame).toHaveBeenCalledTimes(2)
+    video.dispatchEvent(new Event("error"))
+    expect(onFailure).toHaveBeenLastCalledWith("MSE video element error")
+    expect(onFailure).toHaveBeenCalledTimes(3)
+  })
+
+  it("counts playback moving past a failed frame as a new picture without another playing event", () => {
+    const {player, video, feed, onFirstFrame, onFailure} = mountPlayer()
+    const timeupdate = (currentTime) => {
+      video.currentTime = currentTime
+      video.dispatchEvent(new Event("timeupdate"))
+    }
+    feed(1, true)
+    video.dispatchEvent(new Event("playing"))
+    timeupdate(4)
+
+    player.consume(new Uint8Array([1, 2, 3]).buffer)
+    expect(onFailure).toHaveBeenCalledWith("Browser playback error: camera relay media frame is truncated")
+    timeupdate(4)
+    expect(onFirstFrame).toHaveBeenCalledTimes(1)
+
+    timeupdate(4.5)
+    timeupdate(5)
+    expect(onFirstFrame).toHaveBeenCalledTimes(2)
+  })
+
+  it("leaves no held error on the viewer once MSE playback moves past the failure", () => {
+    vi.stubGlobal("window", {WebSocket: class {}, MediaSource: class { static isTypeSupported() { return true } }})
+    const video = Object.assign(new EventTarget(), {currentTime: 0})
+    const status = []
+    const viewer = new CameraRelayViewer({
+      streamPath: "/invented/stream",
+      playbackMetadata: {
+        preferred_playback_transport: CAMERA_RELAY_MSE_TRANSPORT,
+        available_playback_transports: [CAMERA_RELAY_MSE_TRANSPORT],
+      },
+      getVideo: () => video,
+      report: (role, text) => role === "player-status" && status.push(text),
+    })
+    viewer.socket = {}
+    const player = viewer.buildPlayer()
+    player.consume(encodeFrame({sequence: 1, keyframe: true, pts: 0}))
+    video.dispatchEvent(new Event("playing"))
+    video.currentTime = 4
+    player.consume(new Uint8Array([1, 2, 3]).buffer)
+    player.consume(encodeFrame({sequence: 2, pts: 33_000_000}))
+    expect(status.at(-1)).toBe("Browser playback error: camera relay media frame is truncated")
+
+    video.currentTime = 4.5
+    video.dispatchEvent(new Event("timeupdate"))
+    expect(status.at(-1)).toBe("Live video playing")
+  })
 
   it("reports its first picture when the video element plays, not when media is fed", () => {
     const {video, feed, onFirstFrame} = mountPlayer()
     feed(1, true)
     feed(2)
+    video.currentTime = 1
+    video.dispatchEvent(new Event("timeupdate"))
     expect(onFirstFrame).not.toHaveBeenCalled()
 
     video.dispatchEvent(new Event("playing"))

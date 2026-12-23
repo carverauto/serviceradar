@@ -269,7 +269,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
       assert_received {:tile_opened, {0, %{camera_source_id: "slow-camera"}}}
     end
 
-    test "reports the loaded camera ids once, before any viewport has to finish opening" do
+    test "reports the loaded cameras once, before any relay is requested" do
       parent = self()
       put_candidates(["slow-camera", "offline-camera", "fast-camera", "spare-camera"])
 
@@ -296,19 +296,27 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
         Task.async(fn ->
           CameraMultiview.open_preview_tiles(nil, 3,
             on_tile: &send(parent, {:tile_opened, &1}),
-            on_candidates: &send(parent, {:candidates, &1})
+            on_candidates: fn candidates ->
+              send(parent, {:candidates, Enum.map(candidates, & &1.camera_source_id), self()})
+
+              receive do
+                :open -> :ok
+              end
+            end
           )
         end)
 
+      assert_receive {:candidates, ["slow-camera", "offline-camera", "fast-camera", "spare-camera"], opener}
+      refute_receive {:open_blocked, _slow}, 50
+      send(opener, :open)
       assert_receive {:open_blocked, slow}
-      assert_receive {:candidates, ["slow-camera", "offline-camera", "fast-camera", "spare-camera"]}
       assert_receive {:tile_opened, {1, %{camera_source_id: "spare-camera"}}}
       assert_receive {:tile_opened, {2, %{camera_source_id: "fast-camera"}}}
 
       send(slow, :go)
 
       assert ["slow-camera", "spare-camera", "fast-camera"] = layout |> Task.await() |> Enum.map(& &1.camera_source_id)
-      refute_received {:candidates, _ids}
+      refute_received {:candidates, _ids, _opener}
     end
 
     test "a viewport whose camera fails is filled from the next unused camera, in its own slot" do
@@ -325,6 +333,77 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
 
       assert ["spare-camera", "online-camera"] =
                nil |> CameraMultiview.open_preview_tiles(2) |> Enum.map(& &1.camera_source_id)
+    end
+
+    test "reports the spare for the failed camera's slot before its relay is requested" do
+      parent = self()
+      put_candidates(["offline-camera", "online-camera", "spare-camera"])
+
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_session_manager_open_result,
+        fn
+          "offline-camera", _stream_profile_id, _opts ->
+            {:error, {:agent_offline, "agent-test-01"}}
+
+          camera_source_id, _stream_profile_id, _opts ->
+            send(parent, {:open_requested, camera_source_id})
+            {:ok, %{id: "session-#{camera_source_id}", status: :active}}
+        end
+      )
+
+      layout =
+        Task.async(fn ->
+          CameraMultiview.open_preview_tiles(nil, 2,
+            on_spare: fn {slot, spare} ->
+              send(parent, {:spare, slot, spare.camera_source_id, self()})
+
+              receive do
+                :open -> :ok
+              end
+            end
+          )
+        end)
+
+      assert_receive {:spare, 0, "spare-camera", opener}
+      refute_receive {:open_requested, "spare-camera"}, 50
+      send(opener, :open)
+      assert_receive {:open_requested, "spare-camera"}
+      assert ["spare-camera", "online-camera"] = layout |> Task.await() |> Enum.map(& &1.camera_source_id)
+    end
+
+    test "a viewport whose camera fails with no camera left is reported before a slow one opens" do
+      parent = self()
+      put_candidates(["slow-camera", "offline-camera"])
+
+      Application.put_env(
+        :serviceradar_web_ng,
+        :camera_relay_session_manager_open_result,
+        fn
+          "slow-camera", _stream_profile_id, _opts ->
+            send(parent, {:open_blocked, self()})
+
+            receive do
+              :go -> {:ok, %{id: "session-slow-camera", status: :opening}}
+            end
+
+          _camera_source_id, _stream_profile_id, _opts ->
+            {:error, {:agent_offline, "agent-invented-01"}}
+        end
+      )
+
+      layout =
+        Task.async(fn ->
+          CameraMultiview.open_preview_tiles(nil, 2, on_tile: &send(parent, {:tile_opened, &1}))
+        end)
+
+      assert_receive {:open_blocked, slow}
+
+      assert_receive {:tile_opened, {1, %{camera_source_id: "offline-camera", session: nil, error: error}}}
+      assert error == "Assigned agent agent-invented-01 is offline"
+
+      send(slow, :go)
+      Task.await(layout)
     end
 
     test "an open that does not finish in time becomes a failed viewport without failing the others" do

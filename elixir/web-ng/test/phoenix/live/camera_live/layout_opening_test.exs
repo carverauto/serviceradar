@@ -62,6 +62,84 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningTest do
     end
   end
 
+  describe "show_candidates/3" do
+    test "names each camera in its own slot, around the live, repeated and removed ones" do
+      tiles = [free(0), shown("cam-live", "live"), free(2), free(3)]
+      candidates = Enum.map(["cam-a", "cam-b", "cam-removed", "cam-live"], &candidate/1)
+
+      named = LayoutOpening.show_candidates(tiles, candidates, MapSet.new(["cam-removed"]))
+
+      assert ["cam-a", "cam-live", "cam-b", nil] = camera_ids(named)
+      assert %{session: %{id: "live"}} = Enum.at(named, 1)
+      assert %{session: nil, error: "Opening camera relay", label: "Label cam-a"} = hd(named)
+    end
+
+    test "a camera without a free slot leaves the page as it is" do
+      tiles = [shown("cam-live", "live")]
+
+      assert LayoutOpening.show_candidates(tiles, [candidate("cam-a")], MapSet.new()) == tiles
+    end
+
+    test "each opened camera takes over the viewport that named it" do
+      named = named(["cam-a", "cam-b"], [free(0), free(1)])
+
+      assert [nil, "cam-b"] = ids(LayoutOpening.place(named, 1, shown("cam-b", "b")))
+    end
+
+    test "a camera that failed with no camera left shows its failure in the viewport that named it" do
+      named = named(["cam-a", "cam-b"], [free(0), free(1)])
+
+      assert %{camera_source_id: "cam-b", error: "Relay open failed"} =
+               named |> LayoutOpening.place(1, failed("cam-b")) |> Enum.at(1)
+    end
+
+    test "a failed open never replaces its camera's live viewport" do
+      tiles = [shown("cam-a", "a"), free(1)]
+
+      assert LayoutOpening.place(tiles, 1, failed("cam-a")) == tiles
+    end
+
+    test "a named camera that was replaced, or never opened, is gone when the layout finishes" do
+      named = named(["cam-a", "cam-b"], [free(0), free(1)])
+
+      assert ["cam-spare", "cam-b"] =
+               named |> LayoutOpening.finish([shown("cam-spare", "s"), failed("cam-b")], MapSet.new()) |> camera_ids()
+
+      assert [nil, "cam-b"] = named |> LayoutOpening.finish([shown("cam-b", "b")], MapSet.new()) |> camera_ids()
+    end
+  end
+
+  describe "show_spare/4" do
+    test "names the spare in the viewport that named the camera which failed in its slot" do
+      # cam-a is opened for slot 0, which a live camera holds, so it is named elsewhere.
+      named = named(["cam-a", "cam-b"], [shown("cam-live", "live"), free(1), free(2)])
+
+      spared = LayoutOpening.show_spare(named, 0, candidate("cam-spare"), MapSet.new())
+
+      assert ["cam-live", "cam-b", "cam-spare"] = camera_ids(spared)
+      assert %{session: nil, label: "Label cam-spare"} = Enum.at(spared, 2)
+      respared = LayoutOpening.show_spare(spared, 0, candidate("cam-next"), MapSet.new())
+      assert ["cam-live", "cam-b", "cam-next"] = camera_ids(respared)
+    end
+
+    test "a spare already shown or removed is not named twice, and the failed camera is no longer named" do
+      named = named(["cam-a"], [free(0), shown("cam-live", "live")])
+
+      for {spare, removed} <- [{"cam-live", MapSet.new()}, {"cam-gone", MapSet.new(["cam-gone"])}] do
+        spared = LayoutOpening.show_spare(named, 0, candidate(spare), removed)
+
+        assert [nil, "cam-live"] = camera_ids(spared)
+        assert %{session: %{id: "live"}} = Enum.at(spared, 1)
+      end
+    end
+
+    test "never replaces a live viewport" do
+      tiles = [shown("cam-live", "live")]
+
+      assert LayoutOpening.show_spare(tiles, 0, candidate("cam-spare"), MapSet.new()) == tiles
+    end
+  end
+
   describe "finish/3" do
     test "empties cameras not among the results and removed ones, then fills failures into free slots" do
       tiles = [shown("cam-gone", "g"), shown("cam-removed", "r"), shown("cam-kept", "k"), free(3)]
@@ -125,7 +203,17 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningTest do
   defp failed(source_id),
     do: %{camera_source_id: source_id, stream_profile_id: "#{source_id}-medium", session: nil, error: "Relay open failed"}
 
+  defp candidate(source_id) do
+    %{camera_source_id: source_id, stream_profile_id: "#{source_id}-medium", label: "Label #{source_id}", session: nil}
+  end
+
+  defp named(source_ids, tiles) do
+    LayoutOpening.show_candidates(tiles, Enum.map(source_ids, &candidate/1), MapSet.new())
+  end
+
   defp free(slot), do: LayoutOpening.opening_tile(slot)
+
+  defp camera_ids(tiles), do: Enum.map(tiles, &Map.get(&1, :camera_source_id))
 
   defp ids(tiles), do: Enum.map(tiles, &(&1.session && &1.camera_source_id))
 

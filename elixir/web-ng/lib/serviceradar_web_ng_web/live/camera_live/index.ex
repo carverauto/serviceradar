@@ -9,8 +9,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   alias ServiceRadarWebNGWeb.CameraLive.LayoutOpening
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
-  alias ServiceRadarWebNGWeb.CameraRelayComponents
   alias ServiceRadarWebNGWeb.CameraSemanticSearch
+  alias ServiceRadarWebNGWeb.CameraStillComponents
 
   require Logger
 
@@ -47,6 +47,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       |> assign(:stream_quality, @default_stream_quality)
       |> assign(:camera_tiles, [])
       |> assign(:removed_camera_ids, MapSet.new())
+      |> assign(:camera_layout_candidate_ids, [])
       |> assign(:camera_relay_subscriptions, MapSet.new())
       |> assign(:camera_layout_open_in_flight?, false)
       |> assign(:camera_layout_request, nil)
@@ -521,15 +522,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                 </button>
               </div>
             </header>
-            <CameraRelayComponents.relay_player
-              :if={tile.session}
-              session={tile.session}
-              id_prefix="camera-multiview-relay"
+            <CameraStillComponents.camera_stage
+              id_prefix="camera-multiview"
+              tile={tile}
+              timezone={@timezone}
             />
-            <div :if={!tile.session} class="sr-camera-cell-empty">
-              <.icon name="hero-video-camera-slash" class="size-8" />
-              <span>{tile.error || "No live relay available"}</span>
-            </div>
           </article>
         </section>
       </div>
@@ -674,16 +671,33 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
   def handle_info({:camera_layout_tile, _request, _slot, _tile}, socket), do: {:noreply, socket}
 
-  def handle_info({:camera_layout_candidates, request, ids}, %{assigns: %{camera_layout_request: request}} = socket) do
-    scope = socket.assigns.current_scope
+  # The cameras are known before any relay opens: name them, with their stills.
+  def handle_info(
+        {:camera_layout_candidates, request, candidates},
+        %{assigns: %{camera_layout_request: request}} = socket
+      ) do
+    %{current_scope: scope, layout_count: count, removed_camera_ids: removed} = socket.assigns
+    ids = for %{camera_source_id: id} <- candidates, is_binary(id), do: id
+    opening = Enum.take(candidates, count)
 
     {:noreply,
-     start_async(socket, :camera_recording_access, fn ->
+     socket
+     |> assign(:camera_layout_candidate_ids, ids)
+     |> update(:camera_tiles, &LayoutOpening.show_candidates(&1, opening, removed))
+     |> start_async(:camera_recording_access, fn ->
        {request, ids, CameraAccess.recording_camera_ids(scope, ids)}
      end)}
   end
 
-  def handle_info({:camera_layout_candidates, _request, _ids}, socket), do: {:noreply, socket}
+  def handle_info({:camera_layout_candidates, _request, _candidates}, socket), do: {:noreply, socket}
+
+  # A slot's camera failed to open: name the spare opened in its place.
+  def handle_info({:camera_layout_spare, request, slot, spare}, %{assigns: %{camera_layout_request: request}} = socket) do
+    removed = socket.assigns.removed_camera_ids
+    {:noreply, update(socket, :camera_tiles, &LayoutOpening.show_spare(&1, slot, spare, removed))}
+  end
+
+  def handle_info({:camera_layout_spare, _request, _slot, _spare}, socket), do: {:noreply, socket}
 
   # Fallback timer for one tile: re-read it and re-arm.
   def handle_info({:refresh_camera_multiview_relay_session, relay_session_id}, socket) do
@@ -860,14 +874,18 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     |> subscribe_camera_tiles(tiles)
   end
 
+  # The layout still opening may yet show any of its candidates, so they are
+  # checked with the cameras on the page.
   defp recheck_camera_access(socket) do
     tiles = socket.assigns.camera_tiles
-    ids = Enum.map(tiles, &Map.get(&1, :camera_source_id))
+    candidates = for id <- socket.assigns.camera_layout_candidate_ids, do: %{camera_source_id: id}
+    shown = tiles ++ candidates
+    ids = Enum.map(shown, &Map.get(&1, :camera_source_id))
 
     case CameraAccessRecheck.check(socket.assigns.current_scope, ids) do
       {:ok, %{viewable: viewable, recordings: recordings}} ->
         socket = assign(socket, :recording_camera_ids, recordings)
-        lost = for tile <- tiles, CameraAccessRecheck.lost?(tile, viewable), do: tile.camera_source_id
+        lost = for tile <- shown, CameraAccessRecheck.lost?(tile, viewable), uniq: true, do: tile.camera_source_id
 
         if lost == [], do: socket, else: drop_lost_cameras(socket, MapSet.new(lost))
 
@@ -876,10 +894,15 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     end
   end
 
+  # A layout still opening cannot bring a lost camera back; the next one reads
+  # access afresh.
   defp drop_lost_cameras(socket, lost_ids) do
-    tiles = LayoutOpening.empty_removed(socket.assigns.camera_tiles, lost_ids)
+    removed = MapSet.union(socket.assigns.removed_camera_ids, lost_ids)
+    tiles = LayoutOpening.empty_removed(socket.assigns.camera_tiles, removed)
+    pending_removals = if socket.assigns.camera_layout_open_in_flight?, do: removed, else: MapSet.new()
 
     socket
+    |> assign(:removed_camera_ids, pending_removals)
     |> assign(:camera_tiles, tiles)
     |> refresh_relay_notice(cameras(tiles), socket.assigns.layout_count)
   end
@@ -917,21 +940,17 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
         |> assign(:recording_access_request, nil)
       else
         scope = socket.assigns.current_scope
-        {request, on_tile, on_candidates} = LayoutOpening.start(self())
+        {request, reporters} = LayoutOpening.start(self())
 
         socket
         |> assign(:camera_layout_open_in_flight?, true)
         |> assign(:removed_camera_ids, MapSet.new())
+        |> assign(:camera_layout_candidate_ids, [])
         |> assign(:camera_layout_request, request)
         |> assign(:recording_access_request, request)
         |> assign(:pending_layout_request, nil)
         |> start_async(:camera_layout_open, fn ->
-          {count,
-           CameraMultiview.open_preview_tiles(scope, count,
-             quality: quality,
-             on_tile: on_tile,
-             on_candidates: on_candidates
-           )}
+          {count, CameraMultiview.open_preview_tiles(scope, count, [quality: quality] ++ reporters)}
         end)
       end
     else
@@ -952,6 +971,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
       |> assign(:camera_layout_open_in_flight?, false)
       |> assign(:camera_layout_request, nil)
       |> assign(:removed_camera_ids, MapSet.new())
+      |> assign(:camera_layout_candidate_ids, [])
       |> assign(:pending_layout_request, nil)
 
     case pending do
@@ -994,16 +1014,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   # The removed camera's relays are closed by the removal; its viewport empties,
   # and a layout still opening cannot bring it back.
   defp drop_camera_tile(socket, source_id) do
-    removed = MapSet.put(socket.assigns.removed_camera_ids, source_id)
-    count = socket.assigns.layout_count
-
-    tiles = LayoutOpening.empty_removed(socket.assigns.camera_tiles, removed)
-    pending_removals = if socket.assigns.camera_layout_open_in_flight?, do: removed, else: MapSet.new()
-
     socket
-    |> assign(:removed_camera_ids, pending_removals)
-    |> assign(:camera_tiles, pad_camera_tiles(tiles, count))
-    |> refresh_relay_notice(cameras(tiles), count)
+    |> drop_lost_cameras(MapSet.new([source_id]))
+    |> update(:camera_tiles, &pad_camera_tiles(&1, socket.assigns.layout_count))
   end
 
   defp refresh_relay_notice(%{assigns: %{camera_layout_open_in_flight?: true}} = socket, _, _), do: socket

@@ -1,7 +1,8 @@
 defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
   @moduledoc """
   Shows each viewport of a multiview layout as soon as its relay opens,
-  instead of when the whole layout has.
+  instead of when the whole layout has. Until then the viewport names the camera
+  being opened, so its latest still can be shown (`show_candidates/3`).
 
   `CameraMultiview.open_preview_tiles/3` reports every opened viewport through
   the callback built here, tagged with the request it belongs to, so a viewport
@@ -18,14 +19,56 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
   alias ServiceRadarWebNGWeb.CameraMultiview
 
   @doc """
-  A new request id, the callback that reports its viewports to `live_view`, and
-  the one that reports the camera ids it loaded.
+  A new request id and the `CameraMultiview.open_preview_tiles/3` options that
+  report to `live_view` its viewports, the candidates it loaded in the order they
+  are tried, and each spare opened for a slot whose camera failed.
   """
   def start(live_view) do
     request = make_ref()
 
-    {request, fn {slot, tile} -> send(live_view, {:camera_layout_tile, request, slot, tile}) end,
-     fn ids -> send(live_view, {:camera_layout_candidates, request, ids}) end}
+    {request,
+     on_tile: fn {slot, tile} -> send(live_view, {:camera_layout_tile, request, slot, tile}) end,
+     on_candidates: fn candidates -> send(live_view, {:camera_layout_candidates, request, candidates}) end,
+     on_spare: fn {slot, candidate} -> send(live_view, {:camera_layout_spare, request, slot, candidate}) end}
+  end
+
+  @doc """
+  Names the camera each slot is opening. `candidates` are the cameras being
+  opened, in slot order. A camera already on the page stays as it is, a removed
+  one is left out, and the others take their own slot when it is free and
+  otherwise the first free one. A camera with no slot left is shown once its
+  relay opens and the layout finishes.
+  """
+  def show_candidates(tiles, candidates, removed_camera_ids) do
+    {own_slot, moved} =
+      candidates
+      |> Enum.with_index()
+      |> Enum.reject(fn {candidate, _slot} ->
+        removed?(candidate, removed_camera_ids) or Enum.any?(tiles, &same_camera?(&1, candidate))
+      end)
+      |> Enum.split_with(fn {_candidate, slot} -> free?(Enum.at(tiles, slot)) end)
+
+    Enum.reduce(own_slot ++ moved, tiles, fn {candidate, slot}, tiles ->
+      put_free(tiles, slot, opening_camera_tile(candidate, slot))
+    end)
+  end
+
+  @doc """
+  Names the spare opened for `slot` in the viewport that named the camera which
+  failed there, else in a free one. A live viewport is never replaced, and a
+  spare already on the page or removed is not named again: the failed camera's
+  viewport is then only opening.
+  """
+  def show_spare(tiles, slot, spare, removed_camera_ids) do
+    tile =
+      if not removed?(spare, removed_camera_ids) and not Enum.any?(tiles, &same_camera?(&1, spare)),
+        do: opening_camera_tile(spare, slot)
+
+    case Enum.find_index(tiles, &(Map.get(&1, :opening_slot) == slot)) do
+      nil when is_nil(tile) -> tiles
+      nil -> put_free(tiles, slot, tile)
+      at -> List.replace_at(tiles, at, tile || opening_tile(at))
+    end
   end
 
   @doc """
@@ -49,13 +92,18 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
   refreshed session or a later close stays; any other
   tile of that camera is replaced where it is; a camera not on the page takes
   the preferred slot when that is free, else the first free slot, else nothing
-  changes.
+  changes. A failed open replaces its camera's tile unless that is live.
   """
   def place(tiles, preferred_slot, tile) do
-    replace_camera(tiles, preferred_slot, tile, fn shown ->
-      CameraMultiview.session_id(shown) == CameraMultiview.session_id(tile) or
-        (live?(shown) and same_profile?(shown, tile))
-    end)
+    case CameraMultiview.session_id(tile) do
+      nil ->
+        replace_camera(tiles, preferred_slot, tile, &live?/1)
+
+      session_id ->
+        replace_camera(tiles, preferred_slot, tile, fn shown ->
+          CameraMultiview.session_id(shown) == session_id or (live?(shown) and same_profile?(shown, tile))
+        end)
+    end
   end
 
   @doc """
@@ -75,9 +123,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
         if Enum.any?(results, fn {result, _slot} -> same_camera?(tile, result) end), do: tile, else: empty_tile(slot)
       end)
 
-    tiles = Enum.reduce(opened, tiles, fn {tile, slot}, tiles -> place(tiles, slot, tile) end)
-
-    Enum.reduce(failed, tiles, fn {tile, slot}, tiles -> replace_camera(tiles, slot, tile, &live?/1) end)
+    Enum.reduce(opened ++ failed, tiles, fn {tile, slot}, tiles -> place(tiles, slot, tile) end)
   end
 
   @doc "Empties the slots of removed cameras and leaves every other viewport where it is."
@@ -89,6 +135,15 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpening do
 
   def opening_tile(slot) do
     %{label: "Camera #{slot + 1}", detail: "Opening relay session", session: nil, error: "Opening camera relay"}
+  end
+
+  # `opening_slot` is the opener's slot, which is not always where the tile is.
+  defp opening_camera_tile(candidate, slot) do
+    Map.merge(candidate, %{
+      session: nil,
+      error: Map.get(candidate, :error) || "Opening camera relay",
+      opening_slot: slot
+    })
   end
 
   def empty_tile(slot) do

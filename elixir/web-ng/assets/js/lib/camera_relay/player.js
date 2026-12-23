@@ -282,12 +282,42 @@ export function selectRelayPlaybackTransport(metadata = {}, capabilities = detec
   }
 }
 
-export class CameraRelayCanvasPlayer {
-  // onFirstFrame runs once, when the first picture is on the canvas.
-  constructor({canvas, setStatus, onFirstFrame}) {
-    this.canvas = canvas
+// onFailure(message) reports a playback error, including a frame that could not
+// be consumed; onFirstFrame runs on the first picture, and again on the first
+// picture after each failure.
+class CameraRelayPlayer {
+  constructor({setStatus, onFirstFrame, onFailure}) {
     this.setStatus = typeof setStatus === "function" ? setStatus : () => {}
     this.onFirstFrame = typeof onFirstFrame === "function" ? onFirstFrame : () => {}
+    this.onFailure = typeof onFailure === "function" ? onFailure : () => {}
+    this.pictured = false
+  }
+
+  consume(data) {
+    try {
+      return this.feed(data)
+    } catch (error) {
+      this.fail(`Browser playback error: ${error.message}`)
+      return {decoded: false, reason: "playback_error"}
+    }
+  }
+
+  fail(message) {
+    this.pictured = false
+    this.onFailure(message)
+  }
+
+  showPicture() {
+    if (this.pictured) return
+    this.pictured = true
+    this.onFirstFrame()
+  }
+}
+
+export class CameraRelayCanvasPlayer extends CameraRelayPlayer {
+  constructor({canvas, ...callbacks}) {
+    super(callbacks)
+    this.canvas = canvas
     this.skippingToKeyframe = false
     this.catchingUp = true
     this.decoder = null
@@ -305,7 +335,7 @@ export class CameraRelayCanvasPlayer {
     }
   }
 
-  consume(data) {
+  feed(data) {
     if (!window.VideoDecoder) {
       this.setStatus("Browser video decoder unavailable")
       return {decoded: false, reason: "video_decoder_unavailable"}
@@ -318,12 +348,12 @@ export class CameraRelayCanvasPlayer {
     }
 
     if (frame.codec && frame.codec !== "h264") {
-      this.setStatus(`Unsupported camera codec ${frame.codec}`)
+      this.fail(`Unsupported camera codec ${frame.codec}`)
       return {decoded: false, reason: "unsupported_codec"}
     }
 
     if (frame.payloadFormat && frame.payloadFormat !== "annexb") {
-      this.setStatus(`Unsupported camera payload format ${frame.payloadFormat}`)
+      this.fail(`Unsupported camera payload format ${frame.payloadFormat}`)
       return {decoded: false, reason: "unsupported_payload_format"}
     }
 
@@ -379,7 +409,7 @@ export class CameraRelayCanvasPlayer {
         // An error closes the decoder for good; the next keyframe starts a new one.
         error: (error) => {
           if (this.decoder === decoder) this.decoder = null
-          this.setStatus(`Video decode error: ${error.message}`)
+          this.fail(`Video decode error: ${error.message}`)
         },
       })
       this.decoder = decoder
@@ -422,22 +452,26 @@ export class CameraRelayCanvasPlayer {
       this.context.drawImage(videoFrame, 0, 0, this.canvas.width, this.canvas.height)
       this.decodedFrameCount += 1
       this.setStatus(`Rendering live video (${this.decodedFrameCount} frames)`)
-      if (this.decodedFrameCount === 1) this.onFirstFrame()
+      this.showPicture()
     } finally {
       videoFrame.close()
     }
   }
 }
 
-export class CameraRelayMsePlayer {
-  constructor({video, setStatus, onFirstFrame}) {
+// Its picture is the video element playing, or after a failure its playback
+// position moving past where it failed, as playback may continue without
+// another playing event.
+export class CameraRelayMsePlayer extends CameraRelayPlayer {
+  constructor({video, ...callbacks}) {
+    super(callbacks)
     this.video = video
-    this.setStatus = typeof setStatus === "function" ? setStatus : () => {}
-    this.onFirstFrame = typeof onFirstFrame === "function" ? onFirstFrame : () => {}
+    this.failedAt = Infinity
     this.muxer = null
     this.lastTimestampUs = null
     this.fedFrameCount = 0
     this.playingHandler = null
+    this.errorHandler = null
   }
 
   close() {
@@ -451,19 +485,32 @@ export class CameraRelayMsePlayer {
   }
 
   watchPlayback() {
-    this.playingHandler = () => {
-      this.stopWatchingPlayback()
-      this.onFirstFrame()
+    this.playingHandler = (event) => {
+      if (this.pictured || (event.type === "timeupdate" && !(this.video.currentTime > this.failedAt))) return
+      this.showPicture()
     }
+    this.errorHandler = () => this.fail("MSE video element error")
     this.video.addEventListener("playing", this.playingHandler)
+    this.video.addEventListener("timeupdate", this.playingHandler)
+    this.video.addEventListener("error", this.errorHandler)
   }
 
   stopWatchingPlayback() {
-    if (this.playingHandler) this.video.removeEventListener("playing", this.playingHandler)
+    if (this.playingHandler) {
+      this.video.removeEventListener("playing", this.playingHandler)
+      this.video.removeEventListener("timeupdate", this.playingHandler)
+    }
+    if (this.errorHandler) this.video.removeEventListener("error", this.errorHandler)
     this.playingHandler = null
+    this.errorHandler = null
   }
 
-  consume(data) {
+  fail(message) {
+    this.failedAt = this.video?.currentTime ?? 0
+    super.fail(message)
+  }
+
+  feed(data) {
     const frame = parseRelayChunkFrame(data)
 
     if (frame.trackId && frame.trackId !== "video") {
@@ -471,12 +518,12 @@ export class CameraRelayMsePlayer {
     }
 
     if (frame.codec && frame.codec !== "h264") {
-      this.setStatus(`Unsupported camera codec ${frame.codec}`)
+      this.fail(`Unsupported camera codec ${frame.codec}`)
       return {decoded: false, reason: "unsupported_codec"}
     }
 
     if (frame.payloadFormat && frame.payloadFormat !== "annexb") {
-      this.setStatus(`Unsupported camera payload format ${frame.payloadFormat}`)
+      this.fail(`Unsupported camera payload format ${frame.payloadFormat}`)
       return {decoded: false, reason: "unsupported_payload_format"}
     }
 
@@ -533,8 +580,8 @@ export class CameraRelayMsePlayer {
       flushingTime: 0,
       clearBuffer: true,
       fps: 30,
-      onError: (error) => this.setStatus(`MSE mux error: ${error?.message || error}`),
-      onUnsupportedCodec: () => this.setStatus("Browser MSE H264 playback is unsupported"),
+      onError: (error) => this.fail(`MSE mux error: ${error?.message || error}`),
+      onUnsupportedCodec: () => this.fail("Browser MSE H264 playback is unsupported"),
     })
 
     this.setStatus("Muxing H264 relay stream for MSE playback")

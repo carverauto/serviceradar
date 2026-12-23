@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningLiveTest do
 
   alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Camera.Source
+  alias ServiceRadar.Camera.StreamProfile
   alias ServiceRadarWebNG.AshTestHelpers
   alias ServiceRadarWebNG.TestSupport.CameraRelaySessionManagerStub
 
@@ -53,6 +54,66 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningLiveTest do
     )
 
     %{conn: log_in_user(conn, AshTestHelpers.admin_user_fixture()), system: AshTestHelpers.system_actor()}
+  end
+
+  test "every camera is named with its still before a relay answers, and its session keeps that still", %{conn: conn} do
+    put_cameras(["camera-a", "camera-b"])
+    {:ok, view, _html} = live(conn, ~p"/cameras")
+
+    opener = await_open("camera-a")
+    assert eventually(fn -> Enum.all?(["camera-a", "camera-b"], &has_element?(view, still(&1))) end)
+    assert slots(view) == [nil, nil, nil, nil]
+    assert has_element?(view, "#camera-multiview-tile-link-camera-a", "Camera camera-a")
+
+    session = answer(opener)
+    assert eventually(fn -> has_element?(view, "#{still("camera-a")} ~ #{player(session)}") end)
+
+    answer_open("camera-b")
+    render_async(view)
+    assert has_element?(view, still("camera-b"))
+  end
+
+  test "a camera that fails to open gives its viewport, named, to the spare before the spare's relay answers",
+       %{conn: conn} do
+    put_cameras(["camera-a", "camera-b", "camera-c", "camera-d", "camera-e"])
+    {:ok, view, _html} = live(conn, ~p"/cameras")
+
+    send(await_open("camera-a"), {:answer, {:error, :timeout}})
+    spare = await_open("camera-e")
+
+    assert eventually(fn -> view |> cell_stills() |> hd() == still("camera-e") end)
+    refute has_element?(view, still("camera-a"))
+    assert has_element?(view, "#camera-multiview-tile-link-camera-e", "Camera camera-e")
+
+    session = answer(spare)
+    assert eventually(fn -> view |> slots() |> hd() == session end)
+  end
+
+  test "the single-camera page names its camera with its still before the relay answers, and keeps both when it fails",
+       %{conn: conn, system: system} do
+    source = create_source!(system, relay?: true)
+    {:ok, view, _html} = live(conn, ~p"/cameras/#{source.id}")
+
+    opener = await_open(source.id)
+    assert eventually(fn -> has_element?(view, "#camera-detail-still-#{source.id}") end)
+    assert has_element?(view, "h2", source.display_name)
+
+    send(opener, {:answer, {:error, {:agent_offline, "agent-invented"}}})
+    render_async(view)
+
+    assert has_element?(view, "#camera-detail-still-#{source.id}")
+    assert has_element?(view, "h2", source.display_name)
+    assert has_element?(view, ".sr-camera-cell-empty", "Assigned agent agent-invented is offline")
+  end
+
+  test "the single-camera page names a camera that has no relay, with its still", %{conn: conn, system: system} do
+    source = create_source!(system)
+    {:ok, view, _html} = live(conn, ~p"/cameras/#{source.id}")
+    render_async(view)
+
+    assert has_element?(view, "#camera-detail-still-#{source.id}")
+    assert has_element?(view, "h2", source.display_name)
+    assert has_element?(view, ".sr-camera-cell-empty", "Camera source has no assigned agent")
   end
 
   test "a quality chosen while a layout opens drops the old layout's later viewports and result", %{conn: conn} do
@@ -283,6 +344,21 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningLiveTest do
       end)
   end
 
+  defp still(source_id), do: "#camera-multiview-still-#{source_id}"
+
+  defp cell_stills(view) do
+    view
+    |> render()
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.query("[data-testid=camera-multiview] .sr-camera-cell")
+    |> Enum.map(fn cell ->
+      case cell |> LazyHTML.query("figure[id]") |> LazyHTML.attribute("id") do
+        [id | _] -> "#" <> id
+        [] -> nil
+      end
+    end)
+  end
+
   defp player(session_id), do: "#camera-multiview-relay-#{session_id}"
 
   defp slots(view) do
@@ -312,17 +388,31 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningLiveTest do
     end
   end
 
-  defp create_source!(system) do
+  defp create_source!(system, opts \\ []) do
     device = AshTestHelpers.device_fixture()
+    agent = if Keyword.get(opts, :relay?, false), do: %{assigned_agent_id: "agent-invented"}, else: %{}
 
-    Source.create_source!(
-      %{
-        device_uid: device.uid,
-        vendor: "synthetic-nvr",
-        vendor_camera_id: Ecto.UUID.generate(),
-        display_name: "Gate camera #{System.unique_integer([:positive])}"
-      },
-      actor: system
-    )
+    source =
+      Source.create_source!(
+        Map.merge(
+          %{
+            device_uid: device.uid,
+            vendor: "synthetic-nvr",
+            vendor_camera_id: Ecto.UUID.generate(),
+            display_name: "Gate camera #{System.unique_integer([:positive])}"
+          },
+          agent
+        ),
+        actor: system
+      )
+
+    if agent != %{} do
+      StreamProfile.create_profile!(
+        %{camera_source_id: source.id, profile_name: "Invented stream", relay_eligible: true},
+        actor: system
+      )
+    end
+
+    source
   end
 end

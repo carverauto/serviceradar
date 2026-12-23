@@ -83,6 +83,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/controllers/api/authorization_settings_controller_test.exs",
     "test/phoenix/controllers/api/bmp_settings_controller_test.exs",
     "test/phoenix/controllers/api/camera_analysis_worker_controller_test.exs",
+    "test/phoenix/controllers/api/camera_relay_session_access_db_test.exs",
     "test/phoenix/controllers/api/camera_relay_session_controller_test.exs",
     "test/phoenix/controllers/api/camera_relay_stream_controller_test.exs",
     "test/phoenix/controllers/api/camera_relay_webrtc_controller_test.exs",
