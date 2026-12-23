@@ -11,10 +11,14 @@ product with built-in documentation search and richer SRQL context.
   The relay smooths video bursts, repairs missing H.264 keyframe headers
   and recovers from lost packets (#7573, #7617, #7647, #7651, #7656,
   #7660).
-- **Camera control:** Each viewer has a live camera limit, 16 by default.
-  Removed cameras leave live views and stop recording, while their footage
-  stays searchable. Selecting a tile opens live video, with a full-screen
-  option (#7588, #7653, #7654).
+- **Camera walls:** There is no set limit on live cameras per viewer.
+  Dashboards play only the cameras on screen and pick stream quality by tile
+  size. Selecting a tile opens live video, with a full-screen option
+  (#7653, #7654, #7667).
+- **Camera lifecycle:** Removed cameras leave live views and stop recording,
+  while their footage stays searchable (#7588).
+- **Camera events:** Filter events by camera and time, and open them from
+  each camera's page, which shows whether its events are arriving (#7668).
 - **More cameras:** New plugins support ONVIF Profile S/T and generic
   RTSP/RTSPS cameras. The AXIS plugin handles whole fleets in one
   assignment, with a credential for each camera, modern VAPIX discovery
@@ -32,11 +36,14 @@ product with built-in documentation search and richer SRQL context.
   device, related evidence and when each was observed. MCP clients can
   request the same context (#7535, #7538, #7542, #7555, #7572, #7591).
 - **Integrations:** Optional features include camera events over MQTT, a
-  durable audit change stream and additional signed add-on catalogs
-  (#7589, #7596, #7611).
+  durable audit change stream, additional signed add-on catalogs, and
+  webhooks that link point-of-sale events to recorded video
+  (#7589, #7596, #7611, #7665).
 
 ## Fixes
 
+- The WebRTC relay's default port range now carries about 250 live streams,
+  up from about 50, and its memory limit is higher (#7664).
 - Checks created through the API now open alerts, and check updates no
   longer fail (#7528).
 - Exposure snapshots recover from database and NATS disconnects and finish
