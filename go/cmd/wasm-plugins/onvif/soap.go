@@ -135,13 +135,17 @@ func soapRequest(do httpDoFunc, target onvifTarget, endpointURL, soapBody string
 	return resp.Body, resp.Status, nil
 }
 
-func parseDeviceInfoXML(data []byte) onvifDeviceInfo {
+func parseDeviceInfoXML(data []byte) (onvifDeviceInfo, error) {
 	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec.CharsetReader = latin1CharsetReader
 	var info onvifDeviceInfo
 	for {
 		tok, err := dec.Token()
 		if err != nil {
-			break
+			return onvifDeviceInfo{}, fmt.Errorf("no complete GetDeviceInformationResponse: %w", err)
+		}
+		if end, ok := tok.(xml.EndElement); ok && end.Name.Local == "GetDeviceInformationResponse" {
+			return info, nil
 		}
 		elem, ok := tok.(xml.StartElement)
 		if !ok {
@@ -160,7 +164,21 @@ func parseDeviceInfoXML(data []byte) onvifDeviceInfo {
 			info.HardwareID = decodeCharData(dec, elem)
 		}
 	}
-	return info
+}
+
+func latin1CharsetReader(label string, input io.Reader) (io.Reader, error) {
+	if !strings.EqualFold(label, "us-ascii") && !strings.EqualFold(label, "iso-8859-1") {
+		return nil, fmt.Errorf("unsupported charset %q", label)
+	}
+	raw, err := io.ReadAll(input)
+	if err != nil {
+		return nil, err
+	}
+	runes := make([]rune, len(raw))
+	for i, b := range raw {
+		runes[i] = rune(b)
+	}
+	return strings.NewReader(string(runes)), nil
 }
 
 func parseMediaXAddrXML(data []byte) string {
@@ -356,7 +374,10 @@ func queryTargetONVIF(do httpDoFunc, target onvifTarget, timeout time.Duration) 
 	if err != nil {
 		return onvifDeviceInfo{}, "", "", nil, fmt.Errorf("%w: GetDeviceInformation: %w", errDeviceInfoUnread, err)
 	}
-	devInfo := parseDeviceInfoXML(devRaw)
+	devInfo, err := parseDeviceInfoXML(devRaw)
+	if err != nil {
+		return onvifDeviceInfo{}, "", "", nil, fmt.Errorf("%w: GetDeviceInformation: %w", errDeviceInfoUnread, err)
+	}
 
 	mediaURL := buildHTTPURL(target.Scheme, target.Host, target.HTTPPort, "/onvif/media_service")
 	if capRaw, _, capErr := soapRequest(do, target, devURL, `<tds:GetCapabilities><tds:Category>Media</tds:Category></tds:GetCapabilities>`, timeout); capErr == nil {

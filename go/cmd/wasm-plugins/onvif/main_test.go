@@ -129,10 +129,20 @@ func TestONVIFInventoryNeverReportsACameraUnderAnotherIdentity(t *testing.T) {
 	healthy := mockONVIFHTTP(t, "admin")
 	for _, tc := range []struct {
 		name, failing string
+		status        int
+		body          string
 		wantCameras   int
 	}{
-		{"camera unreachable", "GetDeviceInformation", 0},
-		{"media service down", "GetProfiles", 1},
+		{"camera unreachable", "GetDeviceInformation", 503, "unavailable", 0},
+		{"identity call answers a SOAP fault", "GetDeviceInformation", 200, `<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope">
+			<env:Body><env:Fault><env:Code><env:Value>env:Receiver</env:Value></env:Code>
+			<env:Reason><env:Text xml:lang="en">Service busy</env:Text></env:Reason></env:Fault></env:Body></env:Envelope>`, 0},
+		{"identity call answers an HTML page", "GetDeviceInformation", 200, `<html><body><h1>Device is starting</h1></body></html>`, 0},
+		{"identity call answers a truncated reply", "GetDeviceInformation", 200, `<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl">
+			<env:Body><tds:GetDeviceInformationResponse>
+				<tds:Manufacturer>ServiceRadar</tds:Manufacturer>
+				<tds:Model>Demo-ONVIF-POS-1080</tds:Model>`, 0},
+		{"media service down", "GetProfiles", 503, "unavailable", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := decodeConfig([]byte(`{
@@ -146,7 +156,7 @@ func TestONVIFInventoryNeverReportsACameraUnderAnotherIdentity(t *testing.T) {
 
 			details, total, available, err := collectInventory(cfg, true, func(req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
 				if strings.Contains(string(req.Body), tc.failing) {
-					return &sdk.HTTPResponse{Status: 503, Body: []byte("unavailable")}, nil
+					return &sdk.HTTPResponse{Status: tc.status, Body: []byte(tc.body)}, nil
 				}
 				return healthy(req)
 			})
@@ -168,6 +178,40 @@ func TestONVIFInventoryNeverReportsACameraUnderAnotherIdentity(t *testing.T) {
 				t.Fatalf("collection error %q does not name the unread camera", details.CollectionError)
 			}
 		})
+	}
+}
+
+func TestONVIFInventoryReadsIdentityDeclaredAsLatin1(t *testing.T) {
+	healthy := mockONVIFHTTP(t, "admin")
+	cfg, err := decodeConfig([]byte(`{
+		"host": "camera02.example.com",
+		"username": "admin",
+		"password": "example-credential"
+	}`))
+	if err != nil {
+		t.Fatalf("decodeConfig: %v", err)
+	}
+
+	details, total, available, err := collectInventory(cfg, true, func(req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+		if strings.Contains(string(req.Body), "GetDeviceInformation") {
+			return &sdk.HTTPResponse{Status: 200, Body: []byte("<?xml version=\"1.0\" encoding=\"ISO-8859-1\"?>\n" +
+				`<env:Envelope xmlns:env="http://www.w3.org/2003/05/soap-envelope" xmlns:tds="http://www.onvif.org/ver10/device/wsdl">
+					<env:Body><tds:GetDeviceInformationResponse>
+						<tds:Manufacturer>Exampl` + "\xe9" + `</tds:Manufacturer>
+						<tds:Model>EX-100</tds:Model>
+						<tds:SerialNumber>EX-LATIN1-0001</tds:SerialNumber>
+					</tds:GetDeviceInformationResponse></env:Body></env:Envelope>`)}, nil
+		}
+		return healthy(req)
+	})
+	if err != nil {
+		t.Fatalf("collectInventory: %v", err)
+	}
+	if total != 1 || available != 1 || len(details.CameraDescriptors) != 1 {
+		t.Fatalf("total=%d available=%d cameras=%d, want 1, 1, 1", total, available, len(details.CameraDescriptors))
+	}
+	if cam := details.CameraDescriptors[0]; cam.CameraID != "EX-LATIN1-0001" || cam.Vendor != "exampl\u00e9" {
+		t.Fatalf("reported %+v, want camera EX-LATIN1-0001 from vendor exampl\u00e9", cam)
 	}
 }
 
