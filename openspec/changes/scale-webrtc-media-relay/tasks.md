@@ -10,16 +10,16 @@ video.
 - [x] 0.3 Sender pacing (#7660); it is required for media through the shared gateway
 
 ## 1. Single hop
-- [ ] 1.1 Pass `ice_port_range` and `ice_ip_filter` from configuration through
+- [x] 1.1 Pass `ice_port_range` and `ice_ip_filter` from configuration through
       `WebRTCViewerBin` to the Membrane WebRTC sink
-- [ ] 1.2 Refuse a viewer with a capacity error when the range is full; count refusals
-- [ ] 1.3 Stop minting peer credentials for the chart-managed server; keep them for
+- [x] 1.2 Refuse a viewer with a capacity error when the range is full; count refusals
+- [x] 1.3 Stop minting peer credentials for the chart-managed server; keep them for
       external relays
-- [ ] 1.4 Chart: media port range on core-elx, `mediaPeerCIDRs` for the TURN server,
+- [x] 1.4 Chart: media port range on core-elx, `mediaPeerCIDRs` for the TURN server,
       always-rendered TURN NetworkPolicy (and the Calico variant), egress check at
       TURN start; render failures for missing values
-- [ ] 1.5 Remove the TURN pods from every chart-wide egress allow policy
-- [ ] 1.6 Tests: helm unittest for the policies and failures; an integration test in
+- [x] 1.5 Remove the TURN pods from every chart-wide egress allow policy
+- [x] 1.6 Tests: helm unittest for the policies and failures; an integration test in
       which a relay-only client connects and core-elx holds no allocation
 - [ ] 1.7 Prove on a dev cluster that a credentialed client cannot reach a pod or a
       port outside the media range
