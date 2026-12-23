@@ -37,6 +37,7 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -123,13 +124,16 @@ private val LEAST_FIELD = 240.dp
 /** For those who want to read them before they sign in. */
 @Composable
 private fun MakerLinks() = WithMakerPages { open ->
+    val openLabel = stringResource(R.string.open_in_browser)
     // Each button has 12 dp around its text.
     FlowRow(
         Modifier.padding(horizontal = LocalPageSide.current - 12.dp).padding(bottom = Spacing.small),
         Arrangement.spacedBy(Spacing.small),
     ) {
         for (page in listOf(MakerPage.PRIVACY, MakerPage.SUPPORT)) {
-            TextButton({ open(page) }) { Text(stringResource(page.title), style = TypeScale.label) }
+            TextButton({ open(page) }, Modifier.semantics { onClick(openLabel, action = null) }) {
+                Text(stringResource(page.title), style = TypeScale.label)
+            }
         }
     }
 }

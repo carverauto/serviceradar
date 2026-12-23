@@ -45,7 +45,13 @@ fun AboutScreen(onClose: () -> Unit) {
             NameAndVersion()
             WithMakerPages { open ->
                 for (page in MakerPage.entries) {
-                    PageRow(stringResource(page.title), { open(page) }, detail = page.address, icon = page.icon)
+                    PageRow(
+                        stringResource(page.title),
+                        { open(page) },
+                        detail = page.address,
+                        icon = page.icon,
+                        openLabel = stringResource(R.string.open_in_browser),
+                    )
                 }
             }
         }

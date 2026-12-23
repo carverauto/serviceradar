@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.Instrumentation
 import android.content.res.Configuration
 import android.os.Bundle
+import android.view.WindowInsets
 import java.util.concurrent.ConcurrentHashMap
 import org.junit.runner.Description
 import org.junit.runner.JUnitCore
@@ -52,6 +53,13 @@ class UiTests : Instrumentation() {
 
     /** What each activity on the screen is drawn for. */
     fun startedLooks(): List<Configuration> = started.map { it.resources.configuration }
+
+    /** Where the keyboard begins on the screen once it is there. The app fills the screen. */
+    fun keyboardTop(): Int? {
+        val app = started.singleOrNull()?.window?.decorView ?: return null
+        val insets = app.rootWindowInsets?.takeIf { it.isVisible(WindowInsets.Type.ime()) } ?: return null
+        return app.height - insets.getInsets(WindowInsets.Type.ime()).bottom
+    }
 
     private fun request(name: String): Request {
         val (type, method) = name.split("#")

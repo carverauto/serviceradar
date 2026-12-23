@@ -3,6 +3,7 @@ package com.serviceradar.mobile.uitests
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Intent
+import android.view.accessibility.AccessibilityNodeInfo
 import java.util.concurrent.CopyOnWriteArrayList
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -13,10 +14,10 @@ class AboutTest {
     fun linksToTheMakerBeforeAndAfterTheSignIn() {
         val phone = Phone().reset()
         assertEquals(listOf(PRIVACY, SUPPORT), pagesOpened(phone, "Privacy policy", "Support"))
-        phone.tap("Address of your installation")
-        phone.waitUntil("the keyboard", phone.screen::hasKeyboard)
-        phone.see("Address of your installation")
-        phone.see("Connect")
+        phone.tap(ADDRESS)
+        phone.waitUntil("the address and the button above the keyboard") {
+            isAboveKeyboard(phone.find(ADDRESS)) && isAboveKeyboard(phone.find("Connect"))
+        }
 
         phone.signInFromStart()
         phone.openAccountMenu("About ServiceRadar")
@@ -33,18 +34,30 @@ class AboutTest {
     @Test
     fun keepsTheLinksBelowTheButtonInTheLargestText() {
         val phone = Phone(Look.LARGEST_TEXT).reset()
-        phone.scrollTo("Privacy policy")
-        val link = phone.see("Privacy policy")
-        phone.find("Connect")?.let { assertTrue(link.bounds.top >= it.bounds.bottom) }
-        phone.scrollTo("Support")
+        phone.scrollTo("Connect")
+        for (title in listOf("Privacy policy", "Support")) {
+            phone.scrollTo(title)
+            val link = phone.see(title)
+            val connect = phone.see("Connect")
+            assertTrue("$title is not below Connect", link.bounds.top >= connect.bounds.bottom)
+        }
     }
 
-    /** The addresses that the app gives to the browser for these [links]. None of them opens. */
+    /** One that is partly hidden ends exactly where the keyboard begins. */
+    private fun isAboveKeyboard(item: Item?): Boolean {
+        val top = UiTests.running.keyboardTop()
+        return item != null && top != null && item.bounds.bottom < top
+    }
+
+    /** The addresses that the app gives to the browser for these [links], as it tells a screen reader. None opens. */
     private fun pagesOpened(phone: Phone, vararg links: String): List<String> {
         val browser = Browser()
         UiTests.running.addMonitor(browser)
         try {
             links.forEachIndexed { index, link ->
+                val button = generateSequence(phone.see(link).node) { it.parent }.first { it.isClickable }
+                val click = button.actionList.first { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+                assertEquals("Open in browser", click.label)
                 phone.tap(link)
                 phone.waitUntil("a page for $link") { browser.pages.size > index }
             }
@@ -66,6 +79,7 @@ class AboutTest {
     }
 
     private companion object {
+        const val ADDRESS = "Address of your installation"
         const val PRIVACY = "https://serviceradar.cloud/privacy"
         const val TERMS = "https://serviceradar.cloud/tos"
         const val SUPPORT = "https://serviceradar.cloud/company/support"
