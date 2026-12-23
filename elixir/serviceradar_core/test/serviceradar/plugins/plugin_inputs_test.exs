@@ -426,7 +426,7 @@ defmodule ServiceRadar.Plugins.PluginInputsTest do
 
     brokered = %{
       "credential_broker" => %{"schema" => "serviceradar.edge_credential_broker_grant.v1"},
-      "password_secret_ref" => "credentialref:network-credential-secret:example"
+      "api_token_secret_ref" => "credentialref:network-credential-secret:example"
     }
 
     assert {:ok, [_payload]} = plan.(100, brokered)
