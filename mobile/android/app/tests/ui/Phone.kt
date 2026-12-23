@@ -63,9 +63,28 @@ class Phone(private val look: Look = Look.LIGHT) {
             (now.smallestScreenWidthDp >= TABLET_DP) == (look.tablet != null)
     }
 
-    /** Closes a browser that a test left open over the app. */
+    /**
+     * Closes a browser that a test left open over the app.
+     *
+     * The home screen of Android builds itself anew after a change of the look, and then hides an app that has just
+     * started, although the app runs. It shows the app again when someone goes home and opens it.
+     */
     private fun startAnew() {
-        screen.run("am start -W -f 0x10008000 -n com.serviceradar.mobile/.MainActivity")
+        repeat(MAX_STARTS) {
+            screen.run("am start -W -f 0x10008000 -n com.serviceradar.mobile/.MainActivity")
+            if (comes(START_MS) { screen.textsOfTheApp().isNotEmpty() }) return
+            screen.run("input keyevent KEYCODE_HOME")
+        }
+        throw AssertionError("the app did not come to the screen")
+    }
+
+    private fun comes(patience: Long, isTrue: () -> Boolean): Boolean {
+        val end = SystemClock.uptimeMillis() + patience
+        while (SystemClock.uptimeMillis() < end) {
+            if (isTrue()) return true
+            SystemClock.sleep(PAUSE_MS)
+        }
+        return false
     }
 
     /** The sessions of the test before are over, so the app shows the sign-in of an installation or has none. */
@@ -107,10 +126,10 @@ class Phone(private val look: Look = Look.LIGHT) {
         seeTabs()
     }
 
-    /** The user is signed in. Every user has these two tabs. */
+    /** The user is signed in. Every user has this tab, and no other screen has the account. */
     fun seeTabs() {
         see("Home")
-        see("Explore")
+        see("Account")
     }
 
     fun openHomeDashboard() {
@@ -132,10 +151,11 @@ class Phone(private val look: Look = Look.LIGHT) {
         scrollAndTap(name)
     }
 
-    /** The tabs are at the bottom. Other things can have the same name. */
+    /** The tabs are at the bottom, on a tablet at the left. Other things can have the same name. */
     fun openTab(name: String) = tap(
         waitFor(name) { items ->
-            items.filter { it.label == name }.maxByOrNull { it.bounds.bottom }
+            val named = items.filter { it.label == name }
+            if (look.tablet != null) named.minByOrNull { it.bounds.left } else named.maxByOrNull { it.bounds.bottom }
         },
     )
 
@@ -329,6 +349,8 @@ class Phone(private val look: Look = Look.LIGHT) {
 
     private companion object {
         const val MAX_SWIPES = 40
+        const val MAX_STARTS = 3
+        const val START_MS = 6_000L
 
         /** The width of the tablet above. */
         const val TABLET_DP = 800

@@ -83,7 +83,8 @@ class ObserveTest {
         phone.see("inbound")
         phone.scrollTo("orders-api")
         phone.scrollAndTap("Open device")
-        phone.see("Router 2")
+        phone.see("host02.example.com")
+        phone.scrollTo("Router 2")
     }
 
     @Test

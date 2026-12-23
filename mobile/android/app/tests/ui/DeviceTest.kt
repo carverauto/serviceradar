@@ -10,7 +10,8 @@ class DeviceTest {
         val phone = Phone().reset()
         phone.signInFromStart()
         phone.openTab("Devices")
-        phone.see("host01.example.com")
+        // Those that are offline come first.
+        phone.see("host02.example.com")
 
         // Home asks for the devices too, but only once in a minute, so this is not the request that fails.
         StubServer.fail(StubServer.queriesOf("devices"))
@@ -23,20 +24,20 @@ class DeviceTest {
         // Not on the first page, so only the server can find it.
         phone.write("host21")
         phone.see("host21.example.com")
-        assertNull(phone.find("host01.example.com"))
+        assertNull(phone.find("host02.example.com"))
         phone.write("192.0.2.10")
         phone.see("host10.example.com")
         phone.write("nothing like this")
         phone.see("No devices match.")
 
         phone.write("")
-        phone.see("host01.example.com")
+        phone.see("host03.example.com")
         phone.choose("Availability", "Offline")
         phone.see("Availability: Offline")
         phone.see("host42.example.com")
-        assertNull(phone.find("host01.example.com"))
+        assertNull(phone.find("host03.example.com"))
         phone.choose("Availability: Offline", "Any")
-        phone.see("host01.example.com")
+        phone.see("host03.example.com")
         phone.scrollTo("host45.example.com")
         assertEquals(setOf(null, "20", "40"), StubServer.pagesOf("devices").toSet())
     }
@@ -48,7 +49,7 @@ class DeviceTest {
         phone.openTab("Devices")
         // The other parts of the page must show nevertheless.
         StubServer.fail(StubServer.queriesOf("interfaces"))
-        phone.tap("host01.example.com")
+        phone.scrollAndTap("host01.example.com")
         phone.seePart("Online for ")
         phone.scrollTo("Offline to Online")
         phone.scrollTo("CPU usage is high on host01.example.com")
