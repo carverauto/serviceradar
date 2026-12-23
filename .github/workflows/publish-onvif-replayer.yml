@@ -58,6 +58,9 @@ jobs:
             ${{ env.BAZELISK_HOME }}
           key: ${{ runner.os }}-bazel-${{ hashFiles('.bazelversion', '.bazelrc', 'MODULE.bazel', 'MODULE.bazel.lock') }}
 
+      - name: Install Bazelisk
+        run: ./scripts/install-bazelisk.sh
+
       - name: Install Cosign
         run: ./scripts/install-cosign.sh
 
