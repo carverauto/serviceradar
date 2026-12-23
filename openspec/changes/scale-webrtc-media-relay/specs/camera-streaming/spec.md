@@ -2,7 +2,7 @@
 
 ### Requirement: Camera relay WebRTC viewers receive per-viewer ICE credentials
 The system SHALL give each camera relay WebRTC viewer session the ICE servers minted for it by the shared ICE credential provider.
-The media-serving ExWebRTC peer SHALL mint its own server-side credentials only when the configured relay cannot reach its host or advertised public address, which is the case for an external relay (Cloudflare, or a TURN server outside the cluster) while the peer has no public media address.
+The media-serving ExWebRTC peer SHALL mint its own server-side credentials only for an external relay (Cloudflare, or a TURN server outside the cluster), which cannot reach the peer's private address. It SHALL NOT receive credentials for the chart-managed TURN server.
 
 #### Scenario: Viewer behind a symmetric NAT connects through the relay
 - **GIVEN** an active relay session and a deployment with a credential backend other than `none`

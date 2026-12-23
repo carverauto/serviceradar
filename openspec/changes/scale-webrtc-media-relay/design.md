@@ -4,7 +4,7 @@
 `add-webrtc-turn-relay` gave camera viewers a TURN relay: a stock eturnal server, one
 replica, both WebRTC peers allocated on it. Production use shows receive-buffer drops
 on its client port while its CPU is mostly idle. This design removes the cause, then
-makes the relay redundant, then removes the relay from most viewers' path.
+makes the relay redundant. Removing the relay from most viewers' path is future work.
 
 Load on the relay follows **concurrent viewers x bitrate**, not the number of cameras.
 A very large camera estate with few viewers needs little relay. A video wall needs
@@ -17,7 +17,7 @@ double hop (today)
   core-elx --ChannelData--> :3478 [one socket, one reader] --> relay port A
      relay port A --> relay port B (same pod) --> :3478 --> gateway --> browser
 
-single hop (slice 1)
+single hop (opt-in in slice 1, the only mode from slice 2)
   core-elx media socket --> relay port B (one socket per viewer) --> :3478 --> gateway --> browser
 ```
 
@@ -82,10 +82,13 @@ allocate on the chart-managed server.
   port per local address in every `ex_ice` version we checked, so the range limits
   viewers per pod. Viewers cannot share a port.
 - An external relay (Cloudflare, or a TURN server outside the cluster) cannot reach a
-  private pod address. There core-elx still allocates, until slice 4 gives it a public
-  address.
-- The old double-hop mode stays only until slice 2, with one replica, for clusters
-  that do not enforce NetworkPolicy.
+  private pod address. There core-elx still allocates.
+- Slice 1 is opt-in through `webrtc.turnServer.singleHop`, default false, for clusters
+  that enforce NetworkPolicy. With it off nothing changes, including peer credentials
+  and rendering.
+- Slice 2 replaces the stock server with a relay that refuses its own address as a
+  destination. That removes the double hop, the `singleHop` value and peer credentials
+  for the chart-managed server. Slice 3 adds replicas only after that.
 
 **Why this must come before replicas.** With two allocations per viewer, the browser's
 half and core-elx's half are balanced independently. With three replicas they land on
@@ -97,7 +100,7 @@ second crossing and widen what a credential can reach.
 Today the server refuses all private peers except itself. Single hop must admit
 media pods, whose addresses are not known when the chart renders.
 
-Slice 1, with the stock server: admit an operator-declared `mediaPeerCIDRs` and let a
+Slice 1, with the stock server and `singleHop` on: admit an operator-declared `mediaPeerCIDRs` and let a
 NetworkPolicy restrict the TURN pods' egress to UDP on the media port range of pods
 with the media label. The policy is rendered even when chart-wide policy is off. The
 pod tests at start that a forbidden destination is unreachable and stays not ready if
@@ -232,7 +235,10 @@ size on that socket and reads no option for it. A larger relay does not help her
   required on this path. It is not enough alone: loss remained in our runs.
 - **Recommended for media: a dedicated LoadBalancer Service for UDP 3478.** It removes
   a user-space hop and this buffer, and keeps flows to a draining replica. The chart
-  offers both; TCP and TLS relay can stay on the shared gateway.
+  offers both; TCP and TLS relay can stay on the shared gateway. The two have different
+  external addresses, so the split needs `webrtc.turnServer.udpExternalHostname` for
+  the UDP TURN URL; TCP and TLS URLs keep `externalHostname`. It defaults to
+  `externalHostname`, and rendering the split without it fails.
 - Raising `net.core.rmem_default` on gateway nodes should help, since that socket uses
   the default. It affects every socket on the node. Not measured.
 - The gateway's `RcvbufErrors` must be watched next to the relay's drops. Without it an
@@ -245,34 +251,21 @@ Alerts: drop share of received datagrams, relay ports in use, replica health unk
 The status includes the receive buffer the kernel granted, because `net.core.rmem_max`
 silently limits the request.
 
-### 7. Direct path
-Most viewers can reach a public UDP port. For them the relay adds cost and delay only.
+### 7. Future work: direct path and media pool
+Not part of this change. Each needs its own change and its own approval.
 
-- The media pod must advertise a public address. `host_to_srflx_ip_mapper` exists from
-  `ex_ice` 0.14 and `ex_webrtc` 0.16. `membrane_webrtc_plugin` 0.26.8 still requires
-  `ex_webrtc` 0.15, so this needs an upstream release or a patch there. Until then our
-  signaling can add the candidate itself.
-- Each media pod needs its own public address or its own port range on a node address.
-  A load balancer that spreads one address over media pods does not work.
-- One port per viewer means a public range as large as the viewer count per pod. One
-  shared port per pod would be simpler to operate and needs work in `ex_ice`. Its
-  transport module is replaceable, so this can be proposed upstream. Not required here.
-- With a public media address, Cloudflare TURN also becomes single hop.
+- **Direct path.** Media pods with a public address serve browsers without the relay,
+  which stays as the fallback for restrictive networks. Advertising a public address
+  needs `host_to_srflx_ip_mapper` (`ex_ice` 0.14, `ex_webrtc` 0.16) through an upgraded
+  or patched `membrane_webrtc_plugin`, and each media pod needs its own public address
+  or port range. Such a change must define how relay fallback reaches the media pod
+  when private host candidates are withheld, because the chart-managed relay admits
+  only private media pod addresses and the media pod then holds no allocation.
+- **Media pool.** Camera pipelines and viewers run apart from the control plane, and
+  one camera serves viewers on several media pods from one uplink, keeping the
+  one-source, one-uplink rule of `add-scalable-camera-recording-plane`.
 
-### 8. Media pool and popular cameras
-Today a viewer attaches only to the core-elx node that runs the camera's pipeline, and
-media shares CPU with the control plane. In a pool:
-
-- One pod owns the ingest of a camera profile. This keeps the one-source, one-uplink
-  rule of `add-scalable-camera-recording-plane`.
-- When the owner is full, another pod subscribes once and serves its own viewers with
-  its own keyframe cache. Cost between pods is one stream per subscribing pod.
-- The stream uses its own authenticated connection. Erlang distribution carries
-  control messages, and large media on it delays them.
-- Placement goes by free ports and rated egress. When all pods are full, a new viewer
-  is refused instead of degrading the others.
-
-### 9. SaaS
+### 8. SaaS
 Each hosted instance stays single-deployment. No instance learns about another. The
 relay can be a set of pods per instance, or Cloudflare TURN per instance with that
 instance's own key. Three pods per small instance cost memory, not CPU. All options
@@ -286,25 +279,30 @@ relay pods              = max(ceil(relay egress / rated egress per pod), 2) + 1
 media egress (bit/s)    = V x b
 media pods              = ceil(V / rated viewers per media pod) + 1
 ingest (bit/s)          = C x b
-ports per relay pod     >= viewers per pod (single hop)
+relay ports per pod     >= 3 x viewers per pod + restart headroom
 
 V  viewer tiles playing at once (users x tiles each)
 b  bitrate per tile         r  share of viewers that need the relay
-h  crossings: 2 today, 1 after slice 1
+h  crossings: 2 today, 1 with single hop
 C  distinct cameras being watched or recorded centrally
 ```
 
+A browser allocates one relay port per advertised TURN URL (UDP, TCP and TLS), so a
+viewer can hold up to three during ICE gathering. An ICE restart opens new allocations
+before the old ones expire, so the range also needs headroom for that overlap.
+
 Example with the benchmark's 7.1 Mbit/s tiles, estimate: 1,000 tiles, 20% relayed,
-single hop: 200 relayed viewers, 1.4 Gbit/s. At a rating of 60 viewers per 2-CPU pod
-(half the highest step passed): 4 + 1 = 5 relay pods. The same load in the double hop on
-the stock server at 5 viewers per pod would need 40 pods, which it cannot run.
+single hop: 200 relayed viewers, 1.4 Gbit/s. At the sizing rating of 30 viewers per CPU,
+60 per 2-CPU pod: 4 + 1 = 5 relay pods, each with at least 180 relay ports plus restart
+headroom. The same load in the double hop on the stock server at 5 viewers per pod
+would need 40 pods, which it cannot run.
 
 | Component | Number | Status |
 | --- | --- | --- |
-| Relay, single hop, `pion/turn` | 50 viewers or 45,000 packets/s per CPU without loss | measured, one node, synthetic |
+| Relay, single hop, `pion/turn` | 60 viewers or about 53,000 packets/s per CPU without loss, the highest step tried | measured, one node, synthetic |
 | Relay rating for sizing | 30 viewers per CPU | estimate, half of measured |
 | Media server send path (`ex_webrtc`) | 12 to 27 viewers per CPU | measured once, library only, disturbed node |
-| Media pod with real pipelines | unknown | not measured, task 6.1 |
+| Media pod with real pipelines | unknown | not measured, task 4.1 |
 
 What limits next, in expected order (estimates unless marked):
 
@@ -312,7 +310,8 @@ What limits next, in expected order (estimates unless marked):
 2. The media server's send path. It needs two to four times the relay's CPU per viewer
    in our runs. Every packet is a message to the viewer's peer process
    and is encrypted per viewer, so cost grows with viewers and not with cameras.
-3. One pod per camera: a popular camera cannot exceed one pod until slice 5.
+3. One pod per camera: a popular camera cannot exceed one pod without a media pool
+   (future work).
 4. Network cards: 1,000 tiles at 7 Mbit/s are 7 Gbit/s of egress. Lower-resolution
    streams for walls save more than any server change.
 5. Ingest: only watched or centrally recorded cameras upload. Hundreds of thousands of
@@ -348,11 +347,13 @@ Approved on 2026-12-23: slices 1 to 3, in this order.
 
 | Decision | Outcome |
 | --- | --- |
-| Slice 1 | Media crosses the relay once. Opt-in on the stock server, for clusters that enforce NetworkPolicy; default from slice 2. |
+| Slice 1 | Media crosses the relay once. Opt-in (`webrtc.turnServer.singleHop`) on the stock server, for clusters that enforce NetworkPolicy; the only mode from slice 2. |
 | Slice 2 | Own Go service on `pion/turn` replaces the stock server. |
 | Slice 3 | Three replicas by default, with automatic ICE restart. 90 s drain, small requests, limit 2 CPUs. |
 
-Not approved yet. Each needs its own approval before code is written:
+The capacity measurements (tasks section 4) measure what slices 1 to 3 ship.
+
+Not approved. Each needs its own change and its own approval before code is written:
 
 | Decision | Recommendation |
 | --- | --- |
