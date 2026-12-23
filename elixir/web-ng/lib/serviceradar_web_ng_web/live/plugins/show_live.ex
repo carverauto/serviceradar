@@ -12,12 +12,14 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
 
   import ServiceRadarWebNGWeb.PluginConfigForm
   import ServiceRadarWebNGWeb.Plugins.Components
+  import ServiceRadarWebNGWeb.Plugins.UpdatePolicyComponents
 
   alias ServiceRadar.Plugins.IntegrationCatalog
   alias ServiceRadarWebNG.Observability.ContractRegistry
   alias ServiceRadarWebNG.Plugins.Assignments
   alias ServiceRadarWebNG.Plugins.CredentialCoverage
   alias ServiceRadarWebNG.Plugins.Packages
+  alias ServiceRadarWebNG.Plugins.PluginUpdatePolicies
   alias ServiceRadarWebNG.Plugins.Storage
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Settings.Shell
@@ -81,6 +83,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
         |> assign(:review_form, default_review_form())
         |> assign(:assignment_form, default_assignment_form())
         |> assign(:assignments, [])
+        |> assign(:update_policies, %{})
         |> assign(:authenticated_partition_preview, nil)
         |> assign(:recovery_confirmation, nil)
         |> assign(:policy_recovery_polls, %{})
@@ -140,12 +143,12 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
         |> assign(:selected_package, package)
         |> assign(:review_form, build_review_form(package, prior_approved))
         |> assign(:assignment_form, default_assignment_form(package))
-        |> assign(:assignments, list_plugin_assignments(package.plugin_id, scope))
+        |> assign(:versions, versions)
+        |> load_assignments()
         |> assign(:authenticated_partition_preview, nil)
         |> assign(:recovery_confirmation, nil)
         |> assign(:policy_recovery_polls, %{})
         |> assign_credential_context(package)
-        |> assign(:versions, versions)
         |> assign(:agents, Assignments.assignable_agents(scope))
         |> assign(:upload_errors, [])
         |> assign_package_urls(package, scope)
@@ -189,6 +192,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
             can_approve_plugins={@can_approve_plugins}
             review_form={@review_form}
             assignments={@assignments}
+            update_policies={@update_policies}
             agents={@agents}
             assignment_form={@assignment_form}
             assignment_coverage={@assignment_coverage}
@@ -236,7 +240,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
       assignments = list_plugin_assignments(package.plugin_id, scope)
       state = policy_recovery_state_for_assignment(assignments, legacy_assignment_id)
 
-      socket = assign(socket, :assignments, assignments)
+      socket = assign_assignments(socket, assignments)
 
       case state do
         state when state in [:queued, :pending] ->
@@ -438,10 +442,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
       {:ok, _assignment} ->
         {:noreply,
          socket
-         |> assign(
-           :assignments,
-           list_plugin_assignments(socket.assigns.selected_package.plugin_id, scope)
-         )
+         |> load_assignments()
          |> assign_credential_context(socket.assigns.selected_package)
          |> put_flash(:info, "Assignment removed")}
 
@@ -461,6 +462,25 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
 
   def handle_event("upgrade_assignment", %{"id" => id, "assignment_upgrade" => params}, socket) do
     upgrade_assignment(socket, id, Map.get(params, "target_package_id"))
+  end
+
+  def handle_event("set_update_policy", _params, %{assigns: %{can_assign_plugins: false}} = socket) do
+    {:noreply, put_flash(socket, :error, "You don't have permission to assign plugins.")}
+  end
+
+  def handle_event("set_update_policy", %{"owner" => owner, "id" => id, "policy" => policy}, socket) do
+    case PluginUpdatePolicies.set(owner, id, policy, socket.assigns.current_scope) do
+      :ok ->
+        {:noreply, socket |> load_assignments() |> put_flash(:info, "Update policy changed.")}
+
+      {:error, error} ->
+        Logger.error("Plugin update policy change failed for #{owner} #{id}: #{inspect(error)}")
+
+        {:noreply,
+         socket
+         |> load_assignments()
+         |> put_flash(:error, "Could not change update policy: #{format_error(error)}")}
+    end
   end
 
   def handle_event("request_legacy_recovery", _params, %{assigns: %{can_assign_plugins: false}} = socket) do
@@ -636,10 +656,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
       {:ok, _assignment} ->
         {:noreply,
          socket
-         |> assign(
-           :assignments,
-           list_plugin_assignments(socket.assigns.selected_package.plugin_id, scope)
-         )
+         |> load_assignments()
          |> assign(:assignment_form, default_assignment_form(socket.assigns.selected_package))
          |> assignment_saved_flash("Assignment created", attrs.agent_uid)}
 
@@ -659,10 +676,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
       {:ok, _assignment} ->
         {:noreply,
          socket
-         |> assign(
-           :assignments,
-           list_plugin_assignments(socket.assigns.selected_package.plugin_id, scope)
-         )
+         |> load_assignments()
          |> assign(:assignment_form, default_assignment_form(socket.assigns.selected_package))
          |> assignment_saved_flash("Assignment updated", assignment.agent_uid)}
 
@@ -678,10 +692,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
       {:ok, _assignment} ->
         {:noreply,
          socket
-         |> assign(
-           :assignments,
-           list_plugin_assignments(socket.assigns.selected_package.plugin_id, scope)
-         )
+         |> load_assignments()
          |> assign(:assignment_form, default_assignment_form(socket.assigns.selected_package))
          |> assignment_saved_flash("Assignment upgraded", attrs.agent_uid)}
 
@@ -699,11 +710,8 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
       {:ok, _assignment} ->
         {:noreply,
          socket
-         |> assign(
-           :assignments,
-           list_plugin_assignments(socket.assigns.selected_package.plugin_id, scope)
-         )
          |> assign(:versions, list_versions(socket.assigns.selected_package.plugin_id, scope))
+         |> load_assignments()
          |> put_flash(:info, "Assignment upgraded")}
 
       {:error, error} ->
@@ -738,7 +746,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
 
         socket =
           socket
-          |> assign(:assignments, list_plugin_assignments(package.plugin_id, scope))
+          |> load_assignments()
           |> assign_credential_context(package)
           |> assign(:recovery_confirmation, nil)
           |> schedule_policy_recovery_poll(id, recovery)
@@ -750,7 +758,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
 
         socket =
           socket
-          |> assign(:assignments, list_plugin_assignments(package.plugin_id, scope))
+          |> load_assignments()
           |> assign_credential_context(package)
           |> assign(:recovery_confirmation, nil)
 
@@ -1243,6 +1251,11 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
                             <% end %>
                           <% end %>
                         </div>
+                        <.update_policy_status
+                          :if={is_nil(legacy_kind)}
+                          assignment_id={assignment.id}
+                          view={@update_policies[assignment.id]}
+                        />
                       </div>
                       <div class="flex flex-wrap items-center gap-2">
                         <%= if legacy_kind == :manual and manual_legacy_state == :actionable do %>
@@ -1292,6 +1305,12 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
                         <%= if is_nil(legacy_kind) and assignment.source == :policy do %>
                           <span class="text-[11px] text-sr-muted">managed by policy</span>
                         <% end %>
+                        <.update_policy_button
+                          :if={is_nil(legacy_kind)}
+                          assignment_id={assignment.id}
+                          view={@update_policies[assignment.id]}
+                          can_manage={@can_assign_plugins}
+                        />
                         <%= if is_nil(legacy_kind) and assignment.source != :policy do %>
                           <%= if upgrade_target do %>
                             <.ui_button
@@ -1801,6 +1820,20 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
     plugin_id
     |> then(&Assignments.list(%{"plugin_id" => &1}, scope: scope))
     |> Enum.reject(&legacy_unbound_assignment?/1)
+  end
+
+  defp load_assignments(socket) do
+    plugin_id = socket.assigns.selected_package.plugin_id
+    assign_assignments(socket, list_plugin_assignments(plugin_id, socket.assigns.current_scope))
+  end
+
+  defp assign_assignments(socket, assignments) do
+    update_policies =
+      PluginUpdatePolicies.for_assignments(assignments, socket.assigns.versions, socket.assigns.current_scope)
+
+    socket
+    |> assign(:assignments, assignments)
+    |> assign(:update_policies, update_policies)
   end
 
   defp schedule_policy_recovery_poll(socket, legacy_assignment_id, recovery) when is_map(recovery) do

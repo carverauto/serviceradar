@@ -22,7 +22,7 @@
 - [x] 2.2 Ash: expose `update_policy` on the create and update actions. Any operator choice (pin, track, a version other than the latest approved) sets `update_policy_source` to `operator`. Choosing such a version sets `pinned`; upgrading to the latest approved version keeps the update policy.
 - [x] 2.3 Resolve tracking owners to the latest approved package with the same `plugin_id`, using one shared resolver also used by `PluginAssignmentMaterializer.approved_plugin_package/3`.
 - [ ] 2.4 One-shot Oban backfill: manual and target-policy owners on signed, verified first-party packages whose `update_policy_source` is still `migration_default` become `track_latest_approved`; everything else is left unchanged. Run it in bounded, skip-locked batches that re-check `migration_default` inside each batch, so an operator pin made before or during the backfill is never overwritten. The one-click Pin is task 2.5 and is not a gate: automatic rollouts already ship on (design.md, "Step E as built").
-- [ ] 2.5 UI: show the update policy per owner, with a "Track latest" / "Pin to version" control.
+- [x] 2.5 UI: show the update policy per owner, with a "Pin" / "Enable auto-update" control worded as for add-ons, and say why an assignment is not updating.
 - [ ] 2.6 Remove the hidden upgrade-on-reassign path in the Assign form.
 
 ## 3. Auto-approval and rollouts

@@ -323,9 +323,9 @@ collaborators, so the generalization is an engine/adapter split (a
   "Tracking owner after a new approval" scenario. Owners that were already
   behind need no catch-up job: the level-triggered reconcile starts their
   rollouts on its first pass after the upgrade. The fleet summary (task 1.1)
-  already shows how many owners are behind latest. Until the per-owner control
-  (task 2.5) ships, pinning an owner means writing `update_policy: pinned`
-  (task 2.2), and the setting above holds back every owner at once.
+  already shows how many owners are behind latest. The plugin page pins one
+  owner (task 2.5), which also cancels its unfinished automatic rollout, and
+  the setting above holds back every owner at once.
 - Every rollout audit event carries `trigger` and `automatic` (true for
   `:track_latest`), for add-ons too.
 - A source deleted during its rollout cancels the rollout on the next advance,
@@ -412,9 +412,8 @@ They share function components. Rules:
    `migration_default` become `track_latest_approved`. Everything else stays
    as it is. It runs in bounded, skip-locked batches and re-checks
    `migration_default` inside each batch, so an operator pin made before or
-   during the backfill is never overwritten. The one-click Pin (task 2.5) is
-   still unshipped. Automatic rollouts already ship on; until that control
-   exists, see "Step E as built" for how an operator holds owners back.
+   during the backfill is never overwritten. Automatic rollouts already ship
+   on; see "Step E as built" for how an operator holds owners back.
 3. Ship the new UI behind the Settings catalog with the old route redirecting.
    Remove the old LiveView once the new tabs cover every action.
 4. Auto-approval and automatic rollouts ship enabled. The Installed tab
