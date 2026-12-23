@@ -33,17 +33,16 @@ The host camera API SHALL expose analysis detections for an open session through
 - **THEN** the tile SHALL draw each box with its label and confidence over the matching frame
 - **AND** SHALL remove boxes once their frame is no longer displayed
 
-### Requirement: Camera sessions per dashboard are bounded
-The host SHALL cap the number of concurrent camera sessions a single dashboard renderer may hold at the viewer's live budget issued by the server (see `add-camera-walls-and-dashboard-catalog`), defaulting to nine when the host issues no budget. A camera opened beyond the cap SHALL wait without a session, reporting `live_budget_exhausted` as its reason, until a session is released or the user promotes it.
+### Requirement: Dashboards hold camera sessions only for tiles on screen
+The host SHALL open a live session for every camera tile of a dashboard that is on screen, without a cap on their number, and SHALL hold none for a tile that has stayed out of view longer than the hidden-tab grace period.
 
-#### Scenario: Tile limit exceeded
-- **WHEN** a renderer already holding the maximum number of sessions opens another
-- **THEN** the host SHALL open no session for it and SHALL report it suspended with the reason `live_budget_exhausted`
-- **AND** existing sessions SHALL keep playing
+#### Scenario: Many tiles on screen
+- **WHEN** a renderer opens 64 cameras and all their tiles are on screen
+- **THEN** the host SHALL open a session for each of them
 
-#### Scenario: Waiting tile promoted
-- **WHEN** the user promotes a waiting tile while the cap is reached
-- **THEN** the host SHALL release a tile that is out of view, or else the least recently focused live tile, and open the promoted one
+#### Scenario: Tile scrolled away
+- **WHEN** a tile stays out of view past the grace period
+- **THEN** the host SHALL release its session and report it suspended with the reason `out_of_view`
 
 ### Requirement: Camera sources are discoverable through SRQL
 SRQL SHALL expose camera sources and their stream profiles as an entity that dashboard frames can query, so a dashboard can list cameras without a camera-specific host call.

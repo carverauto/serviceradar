@@ -76,15 +76,6 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionControllerTest do
     %{conn: conn}
   end
 
-  describe "GET /api/camera-live-budget" do
-    test "reports the viewer's limit and use", %{conn: conn} do
-      body = conn |> get(~p"/api/camera-live-budget") |> json_response(200)
-
-      assert %{"limit" => limit, "in_use" => 0, "available" => limit} = body["data"]
-      assert is_integer(limit)
-    end
-  end
-
   describe "POST /api/camera-relay-sessions" do
     test "opens a relay session for a viewer-scoped device view", %{conn: _conn} do
       viewer = viewer_user_fixture()
@@ -194,22 +185,6 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionControllerTest do
       body = json_response(conn, 409)
       assert body["error"] == "camera_retired"
       assert body["message"] =~ "removed"
-    end
-
-    test "returns 409 live_budget_exhausted when the viewer holds as many live cameras as allowed", %{conn: conn} do
-      Application.put_env(
-        :serviceradar_web_ng,
-        :camera_relay_session_manager_open_result,
-        {:error, :live_budget_exhausted}
-      )
-
-      conn =
-        post(conn, ~p"/api/camera-relay-sessions", %{
-          "camera_source_id" => Ecto.UUID.generate(),
-          "stream_profile_id" => Ecto.UUID.generate()
-        })
-
-      assert json_response(conn, 409)["error"] == "live_budget_exhausted"
     end
 
     test "opens the profile that fits the tile when none is named", %{conn: conn} do

@@ -129,11 +129,11 @@ start.
 | `webrtc.turnServer.tls.enabled` | `false` | Serve TURNS on 5349 for networks that block UDP. |
 | `webrtc.turnServer.tls.secretName` | `serviceradar-turn-tls` | TLS Secret for `externalHostname`. |
 | `webrtc.turnServer.tls.certManager.issuerRef.kind` / `.name` | `ClusterIssuer` / `""` | When `name` is set, the chart creates a cert-manager Certificate. |
-| `webrtc.turnServer.relayPortRange.min` / `.max` | `49160` / `49359` | Relay ports, at most 1000. Budget about four per concurrent viewer. |
+| `webrtc.turnServer.relayPortRange.min` / `.max` | `49160` / `50159` | Relay ports, at most 1000. Budget about four per concurrent viewer. |
 | `webrtc.turnServer.deniedPeerCIDRs` | `[]` | Extra peer networks to refuse, on top of eturnal's `recommended` list. |
 | `webrtc.turnServer.maxPermissions` | `10` | eturnal `max_permissions` per username. |
 | `webrtc.turnServer.logLevel` | `info` | eturnal log level. |
-| `webrtc.turnServer.resources` | 50m CPU / 64Mi request, 256Mi limit | Container resources. |
+| `webrtc.turnServer.resources` | 250m CPU / 256Mi request, 1Gi limit | Container resources. |
 | `webrtc.networkPolicy` | disabled | Additive core-elx egress to an external TURN or STUN server. `remoteAccess.desktop.rdp.webRTC.networkPolicy` is an alias; set only one. |
 
 The chart refuses to render when the backend is unknown, the TTL is out of

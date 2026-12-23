@@ -239,8 +239,8 @@ chips work offline instead of only logging the query.
   and types; the harness supplies a mock stream so dashboards run offline.
   Discovery through a camera-source SRQL entity. CSP gains exactly the media
   sources the player needs (`blob:` and `mediastream:` for `media-src`), not a
-  wildcard. For concurrency limits, see
-  [Camera sessions per dashboard are bounded](specs/dashboard-sdk/spec.md#requirement-camera-sessions-per-dashboard-are-bounded).
+  wildcard. For session admission, see
+  [Dashboards hold camera sessions only for tiles on screen](specs/dashboard-sdk/spec.md#requirement-dashboards-hold-camera-sessions-only-for-tiles-on-screen).
 - **Proving the video API first.** The drone demo depends on the
   [reference dashboard validation](../add-camera-walls-and-dashboard-catalog/tasks.md#6-dashboard-sdk-phase-6-serviceradar-sdk-dashboard-and-jscli)
   in task 6.5.

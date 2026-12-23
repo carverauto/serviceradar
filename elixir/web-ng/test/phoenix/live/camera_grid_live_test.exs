@@ -182,14 +182,17 @@ defmodule ServiceRadarWebNGWeb.CameraGridLiveTest do
     assert has_element?(grid, "[data-camera-id='#{camera_id(1)}']", "Assigned agent agent-invented is offline")
   end
 
-  test "a camera that was over the live limit is opened once when tried again, and leaves no reason behind" do
+  test "a refused camera is opened once when tried again, and leaves no reason behind" do
     install(cameras(1))
-    put_env(:camera_live_budget_settle_ms, 0)
     opens = Application.fetch_env!(:serviceradar_web_ng, :camera_relay_session_manager_open_result)
-    put_env(:camera_relay_session_manager_open_result, fn _id, _profile, _opts -> {:error, :live_budget_exhausted} end)
+
+    put_env(:camera_relay_session_manager_open_result, fn _id, _profile, _opts ->
+      {:error, {:agent_offline, "agent-invented"}}
+    end)
+
     grid = open_wall(%{"page_size" => 1})
     show(grid, [1])
-    assert has_element?(grid, ".sr-camera-cell-empty", "as many live cameras as you are allowed")
+    assert has_element?(grid, ".sr-camera-cell-empty", "Assigned agent agent-invented is offline")
 
     put_env(:camera_relay_session_manager_open_result, opens)
     show(grid, [])

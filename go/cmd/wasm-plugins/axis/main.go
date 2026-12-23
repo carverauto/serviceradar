@@ -307,7 +307,7 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 
 	details.Enrichment = buildEnrichment(details)
 	details.CameraDescriptors = buildCameraDescriptors(details)
-	attachMQTTDescriptorMetadata(details.CameraDescriptors, eventMode, mqttStatus)
+	attachMQTTDescriptorMetadata(details.CameraDescriptors, eventMode, cfg.CollectEvents, mqttStatus)
 	healthMetrics := buildHealthMetrics(details, len(resultEvents))
 	addMQTTHealthMetrics(healthMetrics, eventMode, mqttStatus)
 	details.Health = healthMetricSnapshot(healthMetrics)

@@ -64,13 +64,13 @@ Three problems with how cameras are viewed today, all visible on the demo:
   user's default wall. The `/dashboard` Camera Operations card shows the wall
   or camera query the user picks, and its counts cover the user's whole
   authorized camera population.
-- **Live at scale.** A server-issued live budget per viewer replaces the
-  client-side constants. Only visible tiles hold live sessions; tiles over
-  budget show snapshot posters; tile size picks the stream profile.
+- **Live at scale.** The client-side session caps go away and no limit replaces
+  them. Every tile on screen plays live, tiles off screen hold no session and
+  show snapshot posters, and tile size picks the stream profile.
 - **Dashboard SDK.** Packages can resolve camera sets (by query or wall)
   with paging, render a saved wall, play recordings and timelines,
-  show snapshot posters through new host capabilities, and read the server's
-  live budget instead of a constant of nine. The dev harness mocks all of it.
+  and show snapshot posters through new host capabilities. The constant of nine
+  live tiles goes away. The dev harness mocks all of it.
 - **Per-site camera access.** Completes `add-device-group-grants`, amended
   here: a device can belong to any number of device groups, grants cover
   descendant device groups, can scope
@@ -82,8 +82,8 @@ Three problems with how cameras are viewed today, all visible on the demo:
   recording rules select cameras the same way.
 - **Showcase camera work folded in.** Takes over `add-showcase-demo-portfolio`
   tasks 2.4 (authorization-filtered SRQL camera entity) and 2.8 (reference
-  camera dashboard validated in `demo`), and amends its fixed nine-session cap
-  to follow the server's live budget. Its detector and detection-overlay work
+  camera dashboard validated in `demo`), and replaces its fixed nine-session cap
+  with sessions for on-screen tiles only. Its detector and detection-overlay work
   (4.x) stays there.
 
 ## Impact
@@ -96,7 +96,7 @@ Three problems with how cameras are viewed today, all visible on the demo:
 - Affected code:
   - Core: `Camera.Source` and a new lifecycle audit, `Inventory.Device`
     soft delete / restore, `Camera.InventoryIngestor`, `RelaySessionManager`,
-    `ContinuousManager`, camera settings for live budgets, dashboard folder and
+    `ContinuousManager`, dashboard folder and
     grant resources, `AuthoredDashboard` / `DashboardPanel` (new panel type).
   - SRQL: `rust/srql/src/query/camera_sources.rs`.
   - Web-NG: `camera_live/*`, `camera_multiview.ex`, `dashboard_live/data/camera.ex`
@@ -110,8 +110,8 @@ Three problems with how cameras are viewed today, all visible on the demo:
 - Related pending changes:
   - `add-device-group-grants`: amended in this PR and implemented as phase 2.
   - `add-showcase-demo-portfolio`: tasks 2.4 and 2.8 move here; its
-    "Camera sessions per dashboard are bounded" requirement is amended in this
-    PR to follow the server-issued live budget.
+    "Camera sessions per dashboard are bounded" requirement becomes "Dashboards
+    hold camera sessions only for tiles on screen".
   - `add-dashboard-sidebar-shell`: its "Camera Operations Multiview"
     requirement is amended in this PR so the default view is the user's wall.
   - `add-dashboard-package-access-control`: package instances placed in folders
@@ -120,5 +120,5 @@ Three problems with how cameras are viewed today, all visible on the demo:
   - `add-camera-recording-rules`: its rules use the `in:cameras`
     device-attribute filters added here.
 - Not breaking: existing authored dashboards, packages and the nine-tile SDK
-  camera API keep working; the SDK constant becomes the default when a host
-  does not issue a budget.
+  camera API keep working; published packages keep their own nine-tile constant
+  until they are rebuilt with the new SDK.

@@ -19,7 +19,7 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.TilesTest do
     tiles =
       tiles
       |> Tiles.opened(batch, answer("live"))
-      |> Tiles.opened(batch, refusal("failed", "Live limit reached"))
+      |> Tiles.opened(batch, refusal("failed", "Assigned agent is offline"))
       |> Tiles.opened(batch, answer("ended", :closed))
 
     read_again = ~w(ended live opening failed new) |> Enum.map(&tile/1) |> then(&Tiles.show(tiles, &1))
@@ -27,7 +27,7 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.TilesTest do
     assert Tiles.camera_ids(read_again) == ~w(ended live opening failed new)
     assert Tiles.session_ids(read_again) == MapSet.new(["session-live"])
     # The reason stays readable until the new attempt has an answer.
-    assert %{error: "Live limit reached"} = find(read_again, "failed")
+    assert %{error: "Assigned agent is offline"} = find(read_again, "failed")
 
     {needed, _tiles, _batch} = open(read_again)
     assert Tiles.camera_ids(needed) == ~w(ended failed new)
@@ -39,14 +39,16 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.TilesTest do
     {_needed, tiles, batch} = open([tile("live"), tile("failed")])
     assert Enum.all?(tiles, &(&1.error == "Opening camera relay"))
 
-    tiles = tiles |> Tiles.opened(batch, answer("live")) |> Tiles.opened(batch, refusal("failed", "Live limit reached"))
+    tiles =
+      tiles |> Tiles.opened(batch, answer("live")) |> Tiles.opened(batch, refusal("failed", "Assigned agent is offline"))
+
     hidden = tiles |> Tiles.release_hidden(MapSet.new()) |> Tiles.release_hidden(MapSet.new())
 
     assert %{error: nil, session: nil} = find(hidden, "live")
-    assert %{error: "Live limit reached"} = find(hidden, "failed")
+    assert %{error: "Assigned agent is offline"} = find(hidden, "failed")
     read_again = Tiles.show(hidden, [tile("live"), tile("failed")])
     assert %{error: nil} = find(read_again, "live")
-    assert %{error: "Live limit reached"} = find(read_again, "failed")
+    assert %{error: "Assigned agent is offline"} = find(read_again, "failed")
 
     {needed, back, _batch} = open(hidden)
     assert Tiles.camera_ids(needed) == ~w(live failed)

@@ -19,7 +19,7 @@ The host MUST return only cameras the viewer may view, applying the same default
 - **THEN** the camera is returned with its missing state, as on the first-party wall
 
 ### Requirement: Packages can render a saved camera wall
-The host camera API SHALL render a saved camera wall into an element a package supplies, using the same grid, paging, tours, live budget and posters as first-party pages, and the SDK SHALL expose it as `<CameraWall wallId>`.
+The host camera API SHALL render a saved camera wall into an element a package supplies, using the same grid, paging, tours, live admission and posters as first-party pages, and the SDK SHALL expose it as `<CameraWall wallId>`.
 
 #### Scenario: Wall inside a package dashboard
 - **WHEN** a package mounts `<CameraWall>` with a wall the viewer can see beside its own charts
@@ -42,25 +42,24 @@ The host SHALL refuse the call for packages without the capability and SHALL aut
 ### Requirement: Packages can show snapshot posters through a host capability
 The dashboard platform SHALL let a package that declares `camera.snapshot.view` show a camera's poster through the host, and the SDK SHALL expose it as `<CameraPoster>`. `<CameraTile>` SHALL show a poster while it is not live when the package declares the capability.
 
-#### Scenario: Tile over budget
-- **GIVEN** a package declaring `camera.snapshot.view` whose viewer has no live budget left
-- **WHEN** a tile cannot go live
+#### Scenario: Tile not live
+- **GIVEN** a package declaring `camera.snapshot.view`
+- **WHEN** a tile is not playing live
 - **THEN** it shows the camera's poster with its capture time
 
-### Requirement: SDK camera grids follow the server's live budget
-The SDK `CameraGrid` SHALL read the viewer's live budget from the host, SHALL page and virtualise its tiles, and SHALL hold live sessions only for visible tiles within that budget. When the host issues no budget, the SDK SHALL fall back to nine live tiles.
+### Requirement: SDK camera grids play every tile on screen
+The SDK `CameraGrid` SHALL page and virtualise its tiles and SHALL hold live sessions for every visible tile, with no cap of its own.
 
-#### Scenario: Budget from the host
-- **GIVEN** the host reports a live budget of 16
-- **WHEN** a package renders a `CameraGrid` of 36 cameras
-- **THEN** at most 16 visible tiles play live and the others show posters or placeholders
+#### Scenario: Large grid
+- **WHEN** a package renders a `CameraGrid` of 36 cameras with every tile on screen
+- **THEN** all 36 tiles play live
 
 #### Scenario: Older host
-- **WHEN** the SDK runs on a host that does not report a budget
-- **THEN** `CameraGrid` allows up to nine live tiles as before
+- **WHEN** the SDK runs on a host that reports a finite `maxSessions`
+- **THEN** `CameraGrid` opens at most that many live tiles
 
 ### Requirement: The dev harness mocks every camera API
-The dashboard dev harness SHALL mock camera sets with paging, walls, playback, posters and the live budget, so a package using them runs offline.
+The dashboard dev harness SHALL mock camera sets with paging, walls, playback and posters, so a package using them runs offline.
 
 #### Scenario: Offline wall
 - **WHEN** a package using `useCameraSet`, `<CameraWall>` and `<CameraPlayback>` runs in the harness with no ServiceRadar reachable
