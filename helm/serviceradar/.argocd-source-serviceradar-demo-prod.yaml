@@ -21,6 +21,9 @@ helm:
   - name: image.digests.agentGateway
     value: sha256:73a334940816b950fcda1530c2b63ae37ae062d800483fac602f778071e02231
     forcestring: true
+  - name: image.digests.nvr
+    value: sha256:58a2f7effc8700c71c5511966f4af3334dbd0496c26340ae6fc28c8d273fa9e9
+    forcestring: true
   - name: image.digests.tools
     value: sha256:db014c72a5e28249ae1a82ac590995709867d5d17239b6e78868d6416f82f386
     forcestring: true
