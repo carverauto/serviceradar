@@ -1,0 +1,56 @@
+{
+  "about": "Another web server answers. Many answer every path with their start page.",
+  "steps": [
+    {
+      "answers": {
+        "GET /.well-known/serviceradar/mobile": {
+          "text": "<!doctype html><title>Welcome</title>"
+        }
+      }
+    },
+    {
+      "do": "start"
+    },
+    {
+      "do": "connect",
+      "address": "host01.example.com"
+    },
+    {
+      "expect": {
+        "screen": "connect",
+        "address": "host01.example.com",
+        "problem": "not_serviceradar",
+        "installations": [],
+        "sent": [
+          {
+            "request": "GET /.well-known/serviceradar/mobile"
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "GET /.well-known/serviceradar/mobile": {
+          "file": "discovery.json"
+        }
+      }
+    },
+    {
+      "do": "connect",
+      "address": "host01.example.com"
+    },
+    {
+      "expect": {
+        "screen": "sign_in",
+        "installations": [
+          "host01.example.com"
+        ],
+        "sent": [
+          {
+            "request": "GET /.well-known/serviceradar/mobile"
+          }
+        ]
+      }
+    }
+  ]
+}

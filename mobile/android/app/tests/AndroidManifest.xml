@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.serviceradar.mobile.uitests">
+
+    <uses-sdk
+        android:minSdkVersion="29"
+        android:targetSdkVersion="36" />
+
+    <!-- The tests run inside the app, and see and touch the screen as an accessibility service does. -->
+    <instrumentation
+        android:name=".UiTests"
+        android:targetPackage="com.serviceradar.mobile" />
+
+    <application android:label="ServiceRadar UI tests" />
+</manifest>

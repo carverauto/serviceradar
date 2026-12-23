@@ -1,0 +1,45 @@
+package com.serviceradar.mobile.uitests
+
+import java.net.HttpURLConnection
+import java.net.URL
+import org.json.JSONObject
+
+/** The stub server on the computer, behind a port of the phone. See `mobile/stubserver/stub_server.py`. */
+object StubServer {
+    const val ADDRESS = "localhost:8443"
+
+    /** The same server under a second name, which the app takes for another installation. */
+    const val OTHER_ADDRESS = "127.0.0.1:8443"
+
+    /** Nothing listens there. */
+    const val DEAD_ADDRESS = "localhost:9"
+
+    /** What the user may do. The app asks for it whenever it comes back to the screen. */
+    const val BOOTSTRAP = "/api/mobile/v1/bootstrap"
+
+    /** Ends every session, and forgets the faults and the requests. */
+    fun reset() {
+        send("reset", "{}")
+    }
+
+    /** The path of each request since the reset, from the first one, also of those that failed. */
+    fun requests(): List<String> {
+        val list = JSONObject(send("requests", body = null)).getJSONArray("requests")
+        return List(list.length()) { list.getJSONObject(it).getString("path") }
+    }
+
+    /** With a [body] it is a POST. Returns the answer. */
+    private fun send(command: String, body: String?): String {
+        val connection = URL("https://$ADDRESS/_stub/$command").openConnection() as HttpURLConnection
+        try {
+            if (body != null) {
+                connection.doOutput = true
+                connection.outputStream.use { it.write(body.toByteArray()) }
+            }
+            check(connection.responseCode == HttpURLConnection.HTTP_OK) { "$command: ${connection.responseCode}" }
+            return connection.inputStream.bufferedReader().readText()
+        } finally {
+            connection.disconnect()
+        }
+    }
+}

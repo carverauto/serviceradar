@@ -2178,7 +2178,8 @@ print(open(sys.argv[2]).read().strip())
         cache key. The next pull request then reanalyzes //... . This step
         uses its own output base and shuts that server down after the tests,
         including when they fail. The base sits on the runner home, outside
-        the workspace recycle limit.
+        the workspace recycle limit. The last command uses the default
+        server, because ci_runner repeats its startup options after the action.
         """
         action = named_action("BazelCI")
         output_base = "/home/buildbuddy/output-base-race"
@@ -2224,6 +2225,7 @@ print(open(sys.argv[2]).read().strip())
                 "status=$?",
                 "set -e",
                 shutdown,
+                "bazel info workspace",
                 'exit "$status"',
             ),
             lines,

@@ -1,0 +1,50 @@
+import Foundation
+
+/// The stub server that `open_installation.py` started. See `mobile/stubserver/stub_server.py`.
+enum StubServer {
+    /// What the app has asked.
+    struct Request: Decodable {
+        let path: String
+    }
+
+    private struct Requests: Decodable {
+        let requests: [Request]
+    }
+
+    private struct Refused: Error {
+        let status: Int
+    }
+
+    static let address = "localhost:8443"
+    /// The same server under a second name, which the app takes for another installation.
+    static let otherAddress = "127.0.0.1:8443"
+    /// Nothing listens there.
+    static let deadAddress = "localhost:9"
+
+    static let bootstrap = "/api/mobile/v1/bootstrap"
+
+    /// Ends every session, and forgets the faults and the requests.
+    static func reset() throws { try send("POST", "reset", Data("{}".utf8)) }
+
+    /// From the oldest to the newest since the last reset.
+    static func requests() throws -> [Request] {
+        try JSONDecoder().decode(Requests.self, from: try send("GET", "requests")).requests
+    }
+
+    /// Waits for the answer, because a failure cannot end a test that is asynchronous.
+    @discardableResult
+    private static func send(_ method: String, _ command: String, _ body: Data? = nil) throws -> Data {
+        var request = URLRequest(url: URL(string: "https://\(address)/_stub/\(command)")!)
+        request.httpMethod = method
+        request.httpBody = body
+        let answered = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) var answer: (content: Data?, status: Int?, error: (any Error)?) = (nil, nil, nil)
+        URLSession.shared.dataTask(with: request) { content, response, error in
+            answer = (content, (response as? HTTPURLResponse)?.statusCode, error)
+            answered.signal()
+        }.resume()
+        answered.wait()
+        guard answer.status == 200 else { throw answer.error ?? Refused(status: answer.status ?? 0) }
+        return answer.content ?? Data()
+    }
+}
