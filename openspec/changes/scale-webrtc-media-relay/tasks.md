@@ -4,9 +4,10 @@ Slices 1 to 3 must land in this order. Several replicas before slice 1 break rel
 video.
 
 ## 0. Before starting
-- [ ] 0.1 Archive `add-webrtc-turn-relay` so `webrtc-ice-relay` exists as a spec
+- [ ] 0.1 Archive `add-webrtc-turn-relay` before this change is archived, because this change
+      modifies its `webrtc-ice-relay` spec. Building slices 1 to 3 does not wait for it
 - [x] 0.2 Owner decisions in design.md, "Decisions by the owner"
-- [ ] 0.3 Land sender pacing; it is required for media through the shared gateway
+- [x] 0.3 Sender pacing (#7660); it is required for media through the shared gateway
 
 ## 1. Single hop
 - [ ] 1.1 Pass `ice_port_range` and `ice_ip_filter` from configuration through

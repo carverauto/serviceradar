@@ -44,7 +44,7 @@ does not end it, so the design also offers a dedicated UDP load balancer for med
 
 ## Impact
 - Affected specs: `webrtc-ice-relay` (created by `add-webrtc-turn-relay`, which
-  must be archived first), `camera-streaming`, new `webrtc-media-plane`
+  must be archived before this change is), `camera-streaming`, new `webrtc-media-plane`
 - Related changes: `add-scalable-camera-recording-plane` owns the one-source,
   one-uplink rule. Slice 5 builds on it and must not add a second fan-out design.
 - Affected code: `elixir/serviceradar_core_elx/lib/serviceradar_core_elx/camera_relay/`,
