@@ -138,16 +138,16 @@ Shared rules for every client below:
   `/.well-known/oauth-protected-resource` and
   `/.well-known/oauth-authorization-server`.
 
-Access tokens last **one hour**. A refresh token is issued only when
-ServiceRadar can keep the grant bound to the IdP session:
+Access tokens last **one hour**. Refresh behavior depends on the sign-in method.
 
-- Local-password logins: refresh is TTL + rotation (default 8 hours).
+- Local password and Gateway Proxy logins use rotating refresh tokens
+  that expire after 8 hours by default.
 - OIDC: the grant stores the IdP `sid` and, when the
   IdP issued one, an encrypted IdP refresh token. Each MCP refresh confirms
   that IdP session is still alive. Sign out of Authentik, or an IdP
   back-channel logout, and the next refresh is `invalid_grant` — run
   `mcp login` again.
-- If the SSO grant has no IdP refresh token, even with a session ID, ServiceRadar
+- If the OIDC grant has no IdP refresh token, even with a session ID, ServiceRadar
   issues the 1 hour access token only (fail closed). Add `offline_access`
   to the web OIDC scopes (Settings → Authentication) so Authentik issues a
   refresh token, and include the `sid` claim on the id_token.

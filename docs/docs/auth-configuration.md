@@ -207,8 +207,10 @@ mobile and MCP grants and records each revocation in the audit log.
 The server accepts `serviceradar-mobile` even when MCP is off. The client
 opens `GET /oauth/authorize` on the installation URL with `response_type=code`,
 `client_id=serviceradar-mobile`, `scope=mobile`, the exact redirect URI
-`com.serviceradar.mobile:/oauth/callback`, an S256 code challenge, an
-`installation_id` (UUID) and a printable `device_name` (1 to 120 characters).
+`com.serviceradar.mobile:/oauth/callback`, `code_challenge_method=S256`, a fresh
+`code_challenge`, an `installation_id` (UUID) and a printable `device_name`
+(1 to 120 Unicode code points after trimming). Once the app exchanges a code,
+the same user cannot approve that challenge again, even on another installation.
 The user signs in with a local account or SSO and approves every request.
 Approval replaces only that user's prior grant for the same installation.
 ServiceRadar tracks the device name and last use for each grant.

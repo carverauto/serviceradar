@@ -154,10 +154,8 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
     end
   end
 
-  # A claim that is still live belongs to another grant, so this one goes on
-  # without the token, under the client's limit for an SSO sign-in it cannot
-  # re-check. The claim expires with the browser session that holds the login
-  # token.
+  # Count a full browser session lifetime from the claim so the login cookie
+  # cannot supply the same token to a second grant after the claim expires.
   defp claim_idp_token(%{idp_refresh_token: token} = attrs) when is_binary(token) and token != "" do
     expires_at = DateTime.shift(DateTime.utc_now(), second: Guardian.session_absolute_timeout_seconds())
 
