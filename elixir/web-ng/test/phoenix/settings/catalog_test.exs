@@ -516,6 +516,32 @@ defmodule ServiceRadarWebNGWeb.Settings.CatalogTest do
                )
       end
     end
+
+    test "Stream Metadata & POS is discoverable by pos/shopify/webhook keywords and gated by recording permissions" do
+      unpermitted_scope = %Scope{permissions: MapSet.new(["devices.cameras.recordings.view"])}
+      refute :camera_metadata in Enum.map(Catalog.visible_views(unpermitted_scope, :system), & &1.id)
+
+      refute Enum.any?(
+               Catalog.palette_index(unpermitted_scope),
+               &(&1.route == "/settings/cameras/metadata")
+             )
+
+      for perm <- [
+            "settings.recording.view",
+            "settings.recording.manage",
+            "settings.recording.operate"
+          ] do
+        scope = %Scope{permissions: MapSet.new([perm])}
+        assert :camera_metadata in Enum.map(Catalog.visible_views(scope, :system), & &1.id)
+
+        entry = Enum.find(Catalog.palette_index(scope), &(&1.route == "/settings/cameras/metadata"))
+        assert entry
+        assert entry.view_title == "Stream Metadata & POS"
+        assert "pos" in entry.keywords
+        assert "shopify" in entry.keywords
+        assert "webhook" in entry.keywords
+      end
+    end
   end
 
   describe "2-level tree model" do
@@ -560,7 +586,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CatalogTest do
 
     test "only views that render their own metrics are flagged has_own_stats" do
       own_stats = Catalog.views() |> Enum.filter(& &1.has_own_stats) |> Enum.map(& &1.id) |> Enum.sort()
-      assert own_stats == [:camera_recording, :cluster_status]
+      assert own_stats == [:camera_metadata, :camera_recording, :cluster_status]
     end
 
     test "the dropped System Event Logs view is gone and no view routes to /logs" do
