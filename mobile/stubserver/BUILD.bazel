@@ -50,6 +50,7 @@ py_library(
     srcs = [
         "arrow_file.py",
         "catalog.py",
+        "connections.py",
         "stub_server.py",
         "tiles.py",
     ],

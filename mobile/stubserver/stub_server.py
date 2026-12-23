@@ -3,7 +3,8 @@
 It listens on 127.0.0.1 only and prints its port, alone on the first line. Sign-in needs no
 user: /oauth/authorize goes straight back to the app with a code. With --sign-in-page it shows a
 page with a link "Allow" first, because browsers open an app only after a tap. With --certificate
-and --key it answers https, which is all the apps accept.
+and --key it answers https, which is all the apps accept. --log-connections writes the log that
+connections.py describes to the standard error.
 
 These endpoints are for the test itself:
 
@@ -40,18 +41,18 @@ And for the cameras. No video flows over WebRTC, so live view stays at "Connecti
 import argparse
 from dataclasses import dataclass, field
 from html import escape
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
 import socket
 import ssl
-import sys
 import threading
 import time
 from urllib.parse import parse_qsl, urlsplit
 
 from cameras import Cameras
 from catalog import Catalog
+from connections import ConnectionServer
 from errors import BadRequest, NotFound, Rejected
 from explore import Explore
 from recordings import Recordings
@@ -300,20 +301,24 @@ def read_json(body: bytes) -> dict | None:
 
 class Handler(BaseHTTPRequestHandler):
     server: "StubServer"
+    # Keeps connections open between requests, as a real installation does.
+    protocol_version = "HTTP/1.1"
+    # The head and the body of an answer are two writes. The second must not wait for the client.
+    disable_nagle_algorithm = True
 
     def do_GET(self):
-        self._handle(b"")
+        self._handle()
 
     def do_DELETE(self):
-        self._handle(b"")
+        self._handle()
 
     def do_POST(self):
-        self._handle(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+        self._handle()
 
-    def _handle(self, body: bytes):
+    def _handle(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
         url = urlsplit(self.path)
-        if self.server.logs_paths:
-            print(f"{time.strftime('%H:%M:%S')} {self.command} {url.path}", file=sys.stderr, flush=True)
+        self.server.note(self.client_address, f"{self.command} {url.path}")
         if url.path.startswith("/_stub/"):
             return self._send(self._control(url.path, body))
 
@@ -337,6 +342,7 @@ class Handler(BaseHTTPRequestHandler):
             reply = installation.answer(self.command, url.path, dict(parse_qsl(url.query)), body, bearer)
         if fault.drop:
             self.connection.shutdown(socket.SHUT_RDWR)
+            self.close_connection = True
         else:
             self._send(reply)
 
@@ -383,23 +389,16 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+        self.server.note(self.client_address, f"answered {reply.status}")
 
     def log_message(self, *_):
-        """Request lines hold authorization codes, so at most their paths are logged."""
+        """Request lines hold authorization codes. The log of the connections has only their paths."""
 
 
-class StubServer(ThreadingHTTPServer):
-    daemon_threads = True
-    # A phone opens several connections at once.
-    request_queue_size = 32
-
-    def __init__(self, port: int, installation: Installation, tls: ssl.SSLContext | None, logs_paths: bool):
-        super().__init__(("127.0.0.1", port), Handler)
+class StubServer(ConnectionServer):
+    def __init__(self, port: int, installation: Installation, tls: ssl.SSLContext | None, logs: bool):
+        super().__init__(port, Handler, tls, logs)
         self.installation = installation
-        self.logs_paths = logs_paths
-        if tls:
-            # The handshake is left to the thread of the request, so that no client can hold up the others.
-            self.socket = tls.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
 
 
 def main():
@@ -407,7 +406,7 @@ def main():
     parser.add_argument("--data", type=Path, default=Path(__file__).parent / "data")
     parser.add_argument("--port", type=int, default=0)
     parser.add_argument("--sign-in-page", action="store_true")
-    parser.add_argument("--log-paths", action="store_true")
+    parser.add_argument("--log-connections", action="store_true")
     parser.add_argument("--certificate", type=Path)
     parser.add_argument("--key", type=Path)
     options = parser.parse_args()
@@ -415,7 +414,7 @@ def main():
     if options.certificate:
         tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         tls.load_cert_chain(options.certificate, options.key)
-    server = StubServer(options.port, Installation(options.data, options.sign_in_page), tls, options.log_paths)
+    server = StubServer(options.port, Installation(options.data, options.sign_in_page), tls, options.log_connections)
     print(server.server_port, flush=True)
     server.serve_forever()
 
