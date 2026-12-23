@@ -90,6 +90,10 @@ func (p *preparer) prepare(ctx context.Context, clip Clip) error {
 
 	p.encoding.Lock()
 	defer p.encoding.Unlock()
+	// Another clip may have failed while this one waited for its turn.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("%w %s: %w", errPrepare, clip.Name, err)
+	}
 	if err := os.MkdirAll(p.dir, 0o755); err != nil {
 		return fmt.Errorf("%w %s: %w", errPrepare, clip.Name, err)
 	}
