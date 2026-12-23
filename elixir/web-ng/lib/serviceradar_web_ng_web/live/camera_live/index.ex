@@ -692,10 +692,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   def handle_info({:camera_layout_candidates, _request, _candidates}, socket), do: {:noreply, socket}
 
   # A slot's camera failed to open: name the spare opened in its place.
-  def handle_info(
-        {:camera_layout_spare, request, slot, spare},
-        %{assigns: %{camera_layout_request: request}} = socket
-      ) do
+  def handle_info({:camera_layout_spare, request, slot, spare}, %{assigns: %{camera_layout_request: request}} = socket) do
     removed = socket.assigns.removed_camera_ids
     {:noreply, update(socket, :camera_tiles, &LayoutOpening.show_spare(&1, slot, spare, removed))}
   end
@@ -953,8 +950,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
         |> assign(:recording_access_request, request)
         |> assign(:pending_layout_request, nil)
         |> start_async(:camera_layout_open, fn ->
-          {count,
-           CameraMultiview.open_preview_tiles(scope, count, [quality: quality] ++ reporters)}
+          {count, CameraMultiview.open_preview_tiles(scope, count, [quality: quality] ++ reporters)}
         end)
       end
     else

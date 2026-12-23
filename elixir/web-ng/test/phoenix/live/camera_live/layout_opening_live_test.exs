@@ -81,12 +81,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningLiveTest do
     send(await_open("camera-a"), {:answer, {:error, :timeout}})
     spare = await_open("camera-e")
 
-    assert eventually(fn -> cell_stills(view) |> hd() == still("camera-e") end)
+    assert eventually(fn -> view |> cell_stills() |> hd() == still("camera-e") end)
     refute has_element?(view, still("camera-a"))
     assert has_element?(view, "#camera-multiview-tile-link-camera-e", "Camera camera-e")
 
     session = answer(spare)
-    assert eventually(fn -> slots(view) |> hd() == session end)
+    assert eventually(fn -> view |> slots() |> hd() == session end)
   end
 
   test "the single-camera page names its camera with its still before the relay answers, and keeps both when it fails",

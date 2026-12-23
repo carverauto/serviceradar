@@ -153,8 +153,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
   @impl true
   # Access lost while the camera opened: its result does not bring it back.
   def handle_async(:camera_source_open, _result, %{assigns: %{camera_tile: tile}} = socket)
-      when not is_map_key(tile, :opening),
-      do: {:noreply, socket}
+      when not is_map_key(tile, :opening), do: {:noreply, socket}
 
   def handle_async(:camera_source_open, {:ok, tile}, socket) do
     schedule_camera_refresh(tile)
