@@ -85,6 +85,16 @@ defmodule ServiceRadar.Camera.PtzSessionTest do
       find = fn _agent_id -> {:error, :agent_upgrade_required} end
       assert {:error, :agent_upgrade_required} = open(ctx, find_control_session: find)
     end
+
+    test "is refused as agent_offline when the agent's control stream has just ended", ctx do
+      GenServer.stop(ctx.stream)
+
+      assert {:error, :agent_offline} = open(ctx)
+      assert_receive {:audit, %{event_kind: :control_taken}}
+      assert_receive {:audit, %{event_kind: :control_released, reason: "agent_offline"}}
+      assert_receive {:audit, %{event_kind: :refused, reason: "agent_offline"}}
+      refute_received {:camera_ptz, _id, _event}
+    end
   end
 
   describe "permission" do
@@ -123,6 +133,37 @@ defmodule ServiceRadar.Camera.PtzSessionTest do
       assert_receive {:audit, %{event_kind: :refused, reason: "forbidden"}}
       assert_receive {:audit, %{event_kind: :movement, reason: "forbidden"}}
       assert_receive {:audit, %{event_kind: :control_released, reason: "forbidden"}}
+    end
+
+    test "lost while a move waits for the agent to open sends no move", ctx do
+      session = open!(ctx)
+      assert next_action(:open)
+      :ok = PtzSession.move(session, move("press-1", pan: -40))
+
+      operator!("user-a", "Operator A", [view()])
+      agent_event(ctx, 1, {:opened, %CameraPtzOpened{}})
+
+      assert {:close, _close} = next_action()
+      assert_receive {:camera_ptz, _id, {:closed, :forbidden}}
+      assert_receive {:audit, %{event_kind: :refused, reason: "forbidden"}}
+    end
+
+    test "lost while a move waits for the rate limit sends no further move", ctx do
+      session = opened!(ctx, timing: [move_interval_ms: 60_000])
+      :ok = PtzSession.move(session, move("press-1", pan: -40))
+      :ok = PtzSession.move(session, move("press-1", pan: 40))
+      assert {:move, %{pan: -40}} = next_action()
+
+      operator!("user-a", "Operator A", [view()])
+
+      # The interval ends now, instead of a minute from now.
+      :sys.replace_state(session, &%{&1 | next_move_at: &1.next_move_at - 60_000})
+      send(session, :send_pending)
+
+      assert {:close, _close} = next_action()
+      assert_receive {:camera_ptz, _id, {:closed, :forbidden}}
+      assert_receive {:audit, %{event_kind: :refused, reason: "forbidden"}}
+      assert_receive {:audit, %{event_kind: :movement, pan: -40, reason: "forbidden"}}
     end
   end
 
@@ -199,6 +240,21 @@ defmodule ServiceRadar.Camera.PtzSessionTest do
 
       :ok = PtzSession.hold(session, "press-2")
       assert [{:move, _}, {:stop, _}, {:move, _}, {:hold, _}] = for(_ <- 1..4, do: next_action())
+    end
+
+    test "a late answer to an earlier move of the same press does not end it", ctx do
+      session = opened!(ctx, timing: [move_interval_ms: 0])
+      :ok = PtzSession.move(session, move("press-1", pan: 10))
+      :ok = PtzSession.move(session, move("press-1", pan: 20))
+
+      agent_event(ctx, 2, {:failed, %CameraPtzFailed{failure_class: "timeout"}})
+      assert_receive {:camera_ptz, _id, {:failed, :timeout}}
+
+      :ok = PtzSession.hold(session, "press-1")
+      assert [{:move, _}, {:move, _}, {:hold, _}] = for(_ <- 1..3, do: next_action())
+
+      agent_event(ctx, 3, {:stopped, %CameraPtzStopped{reason: "dead_man", confirmed: true}})
+      assert_receive {:audit, %{event_kind: :movement, pan: 20, reason: "dead_man"}}
     end
   end
 
