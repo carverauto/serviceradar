@@ -78,8 +78,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
 
   @doc "Gives up control and removes the controls."
   @spec leave(Socket.t()) :: Socket.t()
-  def leave(%{assigns: %{ptz: %{session: session}}} = socket) do
-    if session, do: deps(socket).session.release(session)
+  def leave(%{assigns: %{ptz: %{session: session, camera_source_id: id}}} = socket) do
+    if session do
+      deps(socket).session.release(session)
+      drop_session_events(id)
+    end
+
     assign(socket, :ptz, nil)
   end
 
@@ -111,6 +115,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
 
   def handle_event("ptz_release", _params, %{assigns: %{ptz: %{session: session}}} = socket) when is_pid(session) do
     deps(socket).session.release(session)
+    drop_session_events(socket.assigns.ptz.camera_source_id)
     update_ptz(socket, Map.put(ended(), :controller, nil))
   end
 
@@ -245,7 +250,18 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
     case fun.(session) do
       :ok -> update_ptz(socket, on_success)
       {:error, reason} when reason in [:not_ready, :preset_not_found, :rate_limited] -> refused(socket, reason)
-      {:error, reason} -> socket |> update_ptz(ended()) |> refused(reason)
+      {:error, reason} ->
+        drop_session_events(socket.assigns.ptz.camera_source_id)
+        socket |> update_ptz(ended()) |> refused(reason)
+    end
+  end
+
+  # A session sends its last event before it answers, so none arrives later.
+  defp drop_session_events(id) do
+    receive do
+      {:camera_ptz, ^id, _event} -> drop_session_events(id)
+    after
+      0 -> :ok
     end
   end
 

@@ -251,6 +251,22 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
       assert status(page) == "Hold a button to move the camera."
     end
 
+    test "the last event of a released session does not end the next one" do
+      page = controlling()
+      # The session's closing event is queued before its release returns.
+      send(self(), {:camera_ptz, @camera_id, {:closed, :released}})
+      page = event(page, "ptz_release", %{})
+      assert_received {:ptz, :release}
+
+      page = event(page, "ptz_move", %{@left | "hold_id" => "hold-2"})
+      assert_received {:ptz, {:open, @camera_id}}
+
+      page = handle_session_events(page)
+      assert status(page) == "You are in control."
+      event(page, "ptz_hold", %{"hold_id" => "hold-2"})
+      assert_received {:ptz, {:hold, "hold-2"}}
+    end
+
     test "showing another camera releases it, and its late messages change nothing" do
       page = assign(controlling(), camera_source_id: @other_camera_id, source: source(id: @other_camera_id))
       page = PtzControl.sync(page)
@@ -349,6 +365,14 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
   defp opened(presets), do: %{presets: presets, capabilities: @all}
   defp event(page, name, params), do: PtzControl.handle_event(name, params, page)
   defp session(page, event), do: PtzControl.handle_info({:camera_ptz, @camera_id, event}, page)
+
+  defp handle_session_events(page) do
+    receive do
+      {:camera_ptz, _id, _event} = message -> message |> PtzControl.handle_info(page) |> handle_session_events()
+    after
+      0 -> page
+    end
+  end
 
   defp shown(source \\ []), do: [source: source] |> page() |> PtzControl.sync() |> html()
 
