@@ -743,7 +743,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
               >
                 <.link
                   id={"camera-switcher-item-#{cam.id}"}
-                  patch={~p"/cameras/#{cam.id}/recordings?mode=timeline"}
+                  patch={
+                    ~p"/cameras/#{cam.id}/recordings?mode=#{if(@live_mode?, do: "live", else: "timeline")}"
+                  }
                   class="flex items-center justify-between gap-2 rounded-lg border border-transparent px-2.5 py-1.5 text-left transition-colors hover:border-sr-line hover:bg-sr-canvas"
                 >
                   <div class="min-w-0">
@@ -1504,6 +1506,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                   poster_url={@live_poster_url}
                   liveview_webrtc_signaling={true}
                   notify_viewer_ready={true}
+                  fullscreen={true}
                 />
                 <div
                   :if={@live_tile && @live_tile[:retired]}

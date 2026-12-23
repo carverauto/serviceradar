@@ -16,6 +16,7 @@ defmodule ServiceRadarWebNGWeb.CameraStillComponents do
   attr(:id_prefix, :string, required: true)
   attr(:tile, :map, required: true, doc: "`:session`, `:error` and, when a camera is assigned, `:camera_source_id`")
   attr(:timezone, :string, required: true)
+  attr(:fullscreen, :boolean, default: false)
 
   def camera_stage(assigns) do
     assigns = assign(assigns, :camera_source_id, camera_source_id(assigns.tile))
@@ -42,6 +43,7 @@ defmodule ServiceRadarWebNGWeb.CameraStillComponents do
         :if={@tile.session}
         session={@tile.session}
         id_prefix={"#{@id_prefix}-relay"}
+        fullscreen={@fullscreen}
       />
       <div :if={!@tile.session} class="sr-camera-cell-empty">
         <.icon name="hero-video-camera-slash" class="size-8" />

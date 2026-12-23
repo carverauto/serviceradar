@@ -522,11 +522,25 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                 </button>
               </div>
             </header>
-            <CameraStillComponents.camera_stage
-              id_prefix="camera-multiview"
-              tile={tile}
-              timezone={@timezone}
-            />
+            <div class="sr-camera-cell-view">
+              <CameraStillComponents.camera_stage
+                id_prefix="camera-multiview"
+                tile={tile}
+                timezone={@timezone}
+              />
+              <%!-- The tile's name is the same link for keyboards and screen readers. --%>
+              <.link
+                :if={is_binary(Map.get(tile, :camera_source_id))}
+                id={"camera-multiview-view-link-#{tile.camera_source_id}"}
+                navigate={camera_workspace_path(tile.camera_source_id, @recording_camera_ids)}
+                title={"Open #{tile.label}"}
+                tabindex="-1"
+                aria-hidden="true"
+                class="sr-camera-cell-link"
+              >
+                <span class="sr-only">Open {tile.label}</span>
+              </.link>
+            </div>
           </article>
         </section>
       </div>
@@ -985,7 +999,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
   defp camera_workspace_path(camera_source_id, recording_camera_ids) do
     if MapSet.member?(recording_camera_ids, camera_source_id),
-      do: ~p"/cameras/#{camera_source_id}/recordings?mode=timeline",
+      do: ~p"/cameras/#{camera_source_id}/recordings?mode=live",
       else: ~p"/cameras/#{camera_source_id}"
   end
 

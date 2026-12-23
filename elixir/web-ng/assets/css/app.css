@@ -5113,6 +5113,38 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   object-fit: contain;
 }
 
+.sr-camera-relay-fullscreen {
+  position: absolute;
+  right: 0.5rem;
+  bottom: 0.5rem;
+  z-index: 11;
+  display: none;
+  border-radius: 0.375rem;
+  background: rgba(8, 14, 16, 0.78);
+  color: #f8fafc;
+  padding: 0.4rem;
+}
+
+.sr-camera-relay-fullscreen:hover {
+  background: rgba(8, 14, 16, 0.95);
+}
+
+.is-playing .sr-camera-relay-fullscreen,
+.sr-camera-relay-frame:fullscreen .sr-camera-relay-fullscreen {
+  display: grid;
+}
+
+.sr-camera-relay-frame:fullscreen {
+  border: 0;
+  border-radius: 0;
+}
+
+.sr-camera-relay-frame:fullscreen .sr-camera-relay-canvas,
+.sr-camera-relay-frame:fullscreen .sr-camera-relay-video {
+  height: 100%;
+  aspect-ratio: auto;
+}
+
 .sr-camera-relay-canvas.hidden,
 .sr-camera-relay-video.hidden {
   display: none;
@@ -5250,6 +5282,19 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   color: #8fa39a;
   text-align: center;
   font-size: 0.74rem;
+}
+
+/* The whole viewport opens its camera. */
+.sr-camera-cell-view {
+  position: relative;
+  min-width: 0;
+}
+
+.sr-camera-cell-link {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: 0.375rem;
 }
 
 /* A camera's viewport: its latest still, with the live player or the reason

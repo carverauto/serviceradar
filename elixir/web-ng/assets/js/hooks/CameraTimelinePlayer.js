@@ -1,5 +1,7 @@
 import Hls from "hls.js/light"
 
+import {toggleFullscreen} from "../lib/fullscreen"
+
 const loadPolicy = () => ({
   default: {
     maxTimeToFirstByteMs: 12_000,
@@ -1673,13 +1675,7 @@ export default {
   },
 
   toggleFullscreen() {
-    const target = this.videoContainer || this.video
-    if (!target) return
-    if (typeof document !== "undefined" && document.fullscreenElement) {
-      document.exitFullscreen?.()?.catch?.(() => {})
-    } else {
-      target.requestFullscreen?.()?.catch?.(() => {})
-    }
+    toggleFullscreen(this.videoContainer || this.video, this.video)
   },
 
   syncTransportControls() {

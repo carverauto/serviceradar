@@ -12,6 +12,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayComponents do
   attr(:poster_url, :string, default: nil)
   attr(:liveview_webrtc_signaling, :boolean, default: false)
   attr(:notify_viewer_ready, :boolean, default: false)
+  attr(:fullscreen, :boolean, default: false, doc: "offers full screen while video plays")
 
   def relay_player(assigns) do
     ~H"""
@@ -50,6 +51,16 @@ defmodule ServiceRadarWebNGWeb.CameraRelayComponents do
           playsinline
           autoplay
         />
+        <button
+          :if={@fullscreen}
+          type="button"
+          data-role="live-fullscreen"
+          title="Full screen"
+          aria-label="Full screen"
+          class="sr-camera-relay-fullscreen"
+        >
+          <.icon name="hero-arrows-pointing-out" class="size-5" />
+        </button>
       </div>
       <div
         :if={@compact}

@@ -391,12 +391,15 @@ defmodule ServiceRadarWebNGWeb.CameraAccessLiveTest do
     # Wait again because layout candidates can start :camera_recording_access during the first wait.
     render_async(view)
 
-    assert has_element?(view, "#camera-multiview-tile-link-#{ctx.granted.id}[href='/cameras/#{ctx.granted.id}']")
+    # The name and the picture of a tile open the same live page.
+    for link <- ["tile-link", "view-link"] do
+      assert has_element?(view, "#camera-multiview-#{link}-#{ctx.granted.id}[href='/cameras/#{ctx.granted.id}']")
 
-    assert has_element?(
-             view,
-             "#camera-multiview-tile-link-#{both.id}[href='/cameras/#{both.id}/recordings?mode=timeline']"
-           )
+      assert has_element?(
+               view,
+               "#camera-multiview-#{link}-#{both.id}[href='/cameras/#{both.id}/recordings?mode=live']"
+             )
+    end
 
     revoke!(ctx.member, recordings_grant)
     send(view.pid, :recheck_camera_access)

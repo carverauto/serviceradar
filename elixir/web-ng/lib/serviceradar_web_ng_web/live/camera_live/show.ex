@@ -91,6 +91,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
             id_prefix="camera-detail"
             tile={@camera_tile || %{session: nil, error: nil}}
             timezone={(@current_scope.user && @current_scope.user.timezone) || "Etc/UTC"}
+            fullscreen={true}
           />
         </section>
       </div>

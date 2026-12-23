@@ -99,6 +99,11 @@ plays, it replaces the still and timestamp, and snapshot requests stop.
 If playback fails, the error appears over the still when one is available.
 Changing video quality on `/cameras` fetches the stills again.
 
+Select a camera's picture or name on `/cameras` to open its page with live
+video playing. While video plays there, use the full screen button in the
+corner of the picture. Picking another camera from the list beside the video
+keeps you on live video.
+
 ## Missing and removed cameras
 
 On `/cameras`, choose **Remove camera** on an open tile to remove the
