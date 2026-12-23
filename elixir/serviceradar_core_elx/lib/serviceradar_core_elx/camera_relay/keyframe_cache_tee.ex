@@ -16,8 +16,9 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeCacheTee do
     * A request is not answered while the camera's own next keyframe is at most
       `@recovery_interval` away, or when the cached GOP has a gap. Otherwise a
       pad gets one replay per `pli_cooldown_ms`.
-    * A connecting viewer gets the whole GOP only if it is small, or if the next
-      keyframe may be far away. Otherwise it gets the keyframe alone.
+    * A connecting viewer gets the whole GOP only when the cache has no gap and
+      the GOP is small or the next keyframe may be far away. Otherwise it gets
+      the keyframe alone.
 
   Live deltas that refer to pictures a pad never got cannot be decoded, so a pad
   that was sent an incomplete GOP is held until the next keyframe.
@@ -64,7 +65,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.KeyframeCacheTee do
     pli_cooldown_ms: [
       spec: non_neg_integer(),
       default: @default_pli_cooldown_ms,
-      description: "Minimum interval in milliseconds between cached GOP replays per pad."
+      description: "Minimum interval in milliseconds between cached replays per pad."
     ]
   )
 
