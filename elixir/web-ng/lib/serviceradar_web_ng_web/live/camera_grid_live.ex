@@ -115,7 +115,12 @@ defmodule ServiceRadarWebNGWeb.CameraGridLive do
             <small>{tile.detail}</small>
           </header>
           <div class="sr-camera-grid-view">
-            <CameraStillComponents.camera_stage id_prefix={@dom_id} tile={tile} timezone={@timezone} />
+            <CameraStillComponents.camera_stage
+              id_prefix={@dom_id}
+              tile={tile}
+              timezone={@timezone}
+              fallback_error={nil}
+            />
             <%!-- The tile's name is the same link for keyboards and screen readers. --%>
             <.link
               id={"#{@dom_id}-picture-#{tile.camera_source_id}"}

@@ -16,6 +16,10 @@ defmodule ServiceRadarWebNGWeb.CameraStillComponents do
   attr(:id_prefix, :string, required: true)
   attr(:tile, :map, required: true, doc: "`:session`, `:error` and, when a camera is assigned, `:camera_source_id`")
   attr(:timezone, :string, required: true)
+  attr(:fallback_error, :string,
+    default: "No live relay available",
+    doc: "the caption of a tile without video or `:error`"
+  )
 
   def camera_stage(assigns) do
     assigns = assign(assigns, :camera_source_id, camera_source_id(assigns.tile))
@@ -43,9 +47,9 @@ defmodule ServiceRadarWebNGWeb.CameraStillComponents do
         session={@tile.session}
         id_prefix={"#{@id_prefix}-relay"}
       />
-      <div :if={!@tile.session} class="sr-camera-cell-empty">
+      <div :if={!@tile.session && (@tile.error || @fallback_error)} class="sr-camera-cell-empty">
         <.icon name="hero-video-camera-slash" class="size-8" />
-        <span>{@tile.error || "No live relay available"}</span>
+        <span>{@tile.error || @fallback_error}</span>
       </div>
     </div>
     """
