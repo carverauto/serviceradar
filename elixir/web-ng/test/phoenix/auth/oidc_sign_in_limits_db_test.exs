@@ -10,7 +10,7 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCSignInLimitsDbTest do
 
   @address "192.0.2.10"
   @issuer "https://idp.example.com"
-  @jwks_uri "https://idp.example.com/jwks"
+  @jwks_uri "https://example.com/jwks"
 
   setup do
     previous = Application.get_env(:serviceradar_web_ng, :oidc_token_poster)
@@ -102,8 +102,8 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCSignInLimitsDbTest do
 
     metadata = %{
       "issuer" => @issuer,
-      "authorization_endpoint" => "https://idp.example.com/authorize",
-      "token_endpoint" => "https://idp.example.com/token",
+      "authorization_endpoint" => "https://example.com/authorize",
+      "token_endpoint" => "https://example.com/token",
       "jwks_uri" => @jwks_uri
     }
 
