@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries do
 
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Dashboards.Definition
+  alias ServiceRadarWebNG.Dashboards.QueryTokens
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.LayoutHelpers
 
   @source_key "source_queries"
@@ -748,7 +749,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries do
     {tokens, replaced?} =
       query
       |> to_string()
-      |> split_srql_tokens()
+      |> QueryTokens.split()
       |> Enum.map_reduce(false, fn
         token, false ->
           if time_token?(token), do: {trend_time, true}, else: {token, false}
@@ -765,54 +766,6 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries do
       end
 
     Enum.join(tokens, " ")
-  end
-
-  defp split_srql_tokens(query) do
-    {tokens, current, _quote, _escaped?} =
-      query
-      |> String.graphemes()
-      |> Enum.reduce({[], "", nil, false}, &split_srql_token/2)
-
-    tokens =
-      if current == "" do
-        tokens
-      else
-        [current | tokens]
-      end
-
-    Enum.reverse(tokens)
-  end
-
-  defp split_srql_token(char, {tokens, current, quote, true}) do
-    {tokens, current <> char, quote, false}
-  end
-
-  defp split_srql_token("\\", {tokens, current, quote, false}) when not is_nil(quote) do
-    {tokens, current <> "\\", quote, true}
-  end
-
-  defp split_srql_token(char, {tokens, current, quote, false}) when char == quote and not is_nil(quote) do
-    {tokens, current <> char, nil, false}
-  end
-
-  defp split_srql_token(char, {tokens, current, quote, false}) when not is_nil(quote) do
-    {tokens, current <> char, quote, false}
-  end
-
-  defp split_srql_token(char, {tokens, current, nil, false}) when char in ["\"", "'"] do
-    {tokens, current <> char, char, false}
-  end
-
-  defp split_srql_token(char, {tokens, current, nil, false}) when char in [" ", "\n", "\r", "\t"] do
-    if current == "" do
-      {tokens, "", nil, false}
-    else
-      {[current | tokens], "", nil, false}
-    end
-  end
-
-  defp split_srql_token(char, {tokens, current, quote, escaped?}) do
-    {tokens, current <> char, quote, escaped?}
   end
 
   defp time_token?(token), do: String.starts_with?(token, "time:")

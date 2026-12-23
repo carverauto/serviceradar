@@ -118,6 +118,28 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCache do
   end
 
   @doc """
+  Whether an upstream gateway authenticates users on this deployment.
+
+  In this mode a bearer token on a request belongs to the gateway, so
+  ServiceRadar's own access tokens are not accepted.
+
+  Settings that were never saved mean normal sign-in. When they could not be
+  read, the answer is unknown and the error is returned.
+  """
+  @spec fetch_passive_proxy() :: {:ok, boolean()} | {:error, term()}
+  def fetch_passive_proxy do
+    case get_config() do
+      {:ok, settings} -> {:ok, match?(%{is_enabled: true, mode: :passive_proxy}, settings)}
+      {:error, :not_configured} -> {:ok, false}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc "Like `fetch_passive_proxy/0`, but false when the settings could not be read."
+  @spec passive_proxy?() :: boolean()
+  def passive_proxy?, do: fetch_passive_proxy() == {:ok, true}
+
+  @doc """
   Alias for get_config/0 for consistency with other code.
   """
   def get_settings do

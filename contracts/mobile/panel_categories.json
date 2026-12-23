@@ -1,0 +1,25 @@
+{
+  "data": {
+    "items": [
+      {
+        "label": "router",
+        "severity": null,
+        "text": "12",
+        "value": 12
+      },
+      {
+        "label": "switch",
+        "severity": null,
+        "text": "30",
+        "value": 30
+      }
+    ],
+    "kind": "categories",
+    "truncated": false,
+    "unit": null
+  },
+  "error": null,
+  "generated_at": "2026-06-12T12:00:05Z",
+  "panel_id": "00000000-0000-4000-8000-0000000000a0",
+  "type": "bar"
+}

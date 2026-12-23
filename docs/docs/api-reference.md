@@ -37,12 +37,12 @@ Signed-in API requests count per user. Each user has a budget of 600 requests a
 minute (`api_user`), kept for each combination of client IP and authenticated
 user, so people behind one office address do not use up each other's budget.
 The budget covers queries, the SRQL catalog, devices, camera and Proxmox console
-sessions, recordings and their playlists, spatial endpoints, `/api/horizon/*`
-and dashboard proxy requests, `/api/v2` declarative checks and catalog requests,
-session keepalive, and `/api/remote-access/*` session, WebRTC signaling,
-file-transfer, host-key, recording, and desktop-target requests. Changing
-endpoints or tokens does not create a separate allowance: an API token counts
-for the user it acts as.
+sessions, recordings and their playlists, spatial endpoints, `/api/mobile/v1/*`
+mobile app endpoints, `/api/horizon/*` and dashboard proxy requests, `/api/v2`
+declarative checks and catalog requests, session keepalive, and
+`/api/remote-access/*` session, WebRTC signaling, file-transfer, host-key,
+recording, and desktop-target requests. Changing endpoints or tokens does not
+create a separate allowance: an API token counts for the user it acts as.
 
 Content security policy reports and northbound action callbacks carry no
 signed-in user. Together they share 120 requests a minute per client IP
@@ -202,7 +202,8 @@ require an operator or administrator, with the internal system bypass.
 OAuth2 API bearer grants are enforced at the shared API boundary before
 JSON:API dispatch and before every `:api_key_auth` controller. A `read` grant
 permits `GET`, `HEAD`, and `OPTIONS` plus the audited read-only `POST`
-exceptions (`/api/query`, `/api/admin/topology/route-analysis`, and
+exceptions (`/api/query`, `/api/admin/topology/route-analysis`,
+`/api/mobile/v1/dashboards/authored/{id}/panels/{panel_id}/data`, and
 `/api/v1/identity/resolve` batch resolution), except the FieldSurvey ingest
 upgrades (`GET /v1/field-survey/:session/rf-observations`, `pose-samples`,
 and `spectrum-observations`), which require `write` or `admin` because the

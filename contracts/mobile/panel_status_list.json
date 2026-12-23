@@ -1,0 +1,36 @@
+{
+  "data": {
+    "items": [
+      {
+        "detail": null,
+        "label": "host01.example.com",
+        "status": "ok",
+        "status_text": "ok"
+      },
+      {
+        "detail": "High latency",
+        "label": "host02.example.com",
+        "status": "warning",
+        "status_text": "degraded"
+      },
+      {
+        "detail": "No answer",
+        "label": "host03.example.com",
+        "status": "critical",
+        "status_text": "down"
+      },
+      {
+        "detail": null,
+        "label": "host04.example.com",
+        "status": "unknown",
+        "status_text": "maintenance"
+      }
+    ],
+    "kind": "status_list",
+    "truncated": false
+  },
+  "error": null,
+  "generated_at": "2026-06-12T12:00:05Z",
+  "panel_id": "00000000-0000-4000-8000-0000000000a0",
+  "type": "status_list"
+}

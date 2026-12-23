@@ -1,0 +1,85 @@
+{
+  "about": "The user closes the browser, then refuses on the page. Neither is a failure.",
+  "steps": [
+    {
+      "answers": {
+        "GET /.well-known/serviceradar/mobile": {
+          "file": "discovery.json"
+        },
+        "GET /api/mobile/v1/bootstrap": {
+          "file": "bootstrap.json"
+        },
+        "POST /oauth/token": {
+          "json": {
+            "access_token": "access-1",
+            "refresh_token": "refresh-1",
+            "token_type": "Bearer",
+            "expires_in": 3600
+          }
+        }
+      }
+    },
+    {
+      "do": "start"
+    },
+    {
+      "do": "connect",
+      "address": "host01.example.com"
+    },
+    {
+      "do": "sign_in",
+      "browser": "close"
+    },
+    {
+      "expect": {
+        "screen": "sign_in",
+        "notice": null,
+        "installations": [
+          "host01.example.com"
+        ],
+        "signed_in": false,
+        "sent": [
+          {
+            "request": "GET /.well-known/serviceradar/mobile"
+          }
+        ]
+      }
+    },
+    {
+      "do": "sign_in",
+      "browser": "refuse"
+    },
+    {
+      "expect": {
+        "screen": "sign_in",
+        "notice": null,
+        "signed_in": false,
+        "sent": []
+      }
+    },
+    {
+      "do": "sign_in",
+      "browser": "approve"
+    },
+    {
+      "expect": {
+        "screen": "ready",
+        "signed_in": true,
+        "sent": [
+          {
+            "request": "POST /oauth/token",
+            "form": {
+              "grant_type": "authorization_code",
+              "code": "code-1",
+              "redirect_uri": "com.serviceradar.mobile:/oauth/callback",
+              "client_id": "serviceradar-mobile"
+            }
+          },
+          {
+            "request": "GET /api/mobile/v1/bootstrap"
+          }
+        ]
+      }
+    }
+  ]
+}

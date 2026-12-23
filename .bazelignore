@@ -34,3 +34,4 @@ elixir/datasvc/_build
 elixir/palisade/_build
 elixir/serviceradar_srql/_build
 dashboard-packages/service-availability-noc/node_modules
+mobile

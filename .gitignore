@@ -338,3 +338,6 @@ __pycache__/
 
 # Vendored third-party source tarballs (a Bazel distdir; see third_party/source_mirror/README.md).
 !third_party/source_mirror/*.tar.gz
+
+# iOS provisioning profiles
+*.mobileprovision

@@ -1,0 +1,106 @@
+name: Mobile Android
+
+# The tests on an emulator. It needs KVM, which GitHub's Linux runners have. BazelCI Mobile builds
+# the app and runs every other test.
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [staging]
+    paths:
+      - 'mobile/**'
+      - 'contracts/mobile/**'
+      - '.github/workflows/mobile-android.yml'
+      # Docs-only changes skip this workflow: Markdown is docs unless a build reads it.
+      # Derived from build/ci/detect_docs_only.py (--print-github-paths <these paths>) and
+      # checked by //build/contracts:docs_only_ci_contract_test.
+      - '!**/*.md'
+      - 'docs/sigstore/**/*.md'
+      - 'docs/docs/**/*.md'
+      - 'openspec/changes/parallelize-core-integration-tests/benchmark.md'
+      - 'third_party/**/*.md'
+      - '**/vendor/**/*.md'
+      - 'swift/FieldSurvey/LocalPackages/**/*.md'
+      - '**/priv/**/*.md'
+      - '**/testdata/**/*.md'
+      - 'js/cli/templates/**/*.md'
+      - 'go/cmd/wasm-plugins/axis/EXTRACTION_MANIFEST.md'
+      - 'go/cmd/wasm-plugins/opentext-nom/docs/configuration.md'
+      - 'demo/README.md'
+      - 'k8s/starrocks/README.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mobile-android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ui-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      # avdmanager and the emulator have different defaults.
+      ANDROID_AVD_HOME: /home/runner/.android/avd
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # Only root may use KVM by default.
+      - name: Allow the emulator to use KVM
+        run: |
+          set -euo pipefail
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' |
+            sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      # Only for the processor of the emulator, which takes a third of the time.
+      - name: Build the app and its tests
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          bazelisk build --android_platforms=@@//platforms:android_x86_64 \
+            //android/app:EmulatorApp.apk //android/app:UiTests.apk
+
+      # google_apis images have Chrome and allow adb root. The runner image has accepted the
+      # licence of the SDK, so sdkmanager has nothing to ask.
+      - name: Start an emulator
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          image='system-images;android-35;google_apis;x86_64'
+          sdkmanager --install emulator platform-tools "$image" < /dev/null > /dev/null
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --name ui --package "$image" --device pixel_6
+          nohup emulator -avd ui -no-window -gpu swiftshader_indirect -no-audio -no-boot-anim \
+            -no-snapshot -memory 4096 -cores 4 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          timeout 300 adb wait-for-device
+          for _ in $(seq 100); do
+            [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ] && exit 0
+            sleep 3
+          done
+          tail -50 "$RUNNER_TEMP/emulator.log"
+          exit 1
+
+      # A real browser signs in to the stub server. The tests bring its certificate authority.
+      - name: Test the app on the emulator
+        working-directory: mobile
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          bazelisk test --android_platforms=@@//platforms:android_x86_64 --test_env=PATH \
+            --experimental_convenience_symlinks=normal --nozip_undeclared_test_outputs //android/app:ui_test
+
+      - name: Keep the screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: android-ui-tests
+          path: |
+            mobile/bazel-testlogs/android/app/ui_test/test.outputs/
+            mobile/bazel-testlogs/android/app/ui_test/test.log
+            ${{ runner.temp }}/emulator.log
+          retention-days: 14
