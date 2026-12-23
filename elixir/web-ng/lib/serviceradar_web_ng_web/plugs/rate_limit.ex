@@ -110,6 +110,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.RateLimit do
         conn |> hold(places) |> put_limit_headers(first, elem(RateLimiter.resolve_bucket(elem(first, 0)), 1))
 
       {:error, limit, retry_after} ->
+        # A refused request uses up nothing, not even a place it took before.
+        conn |> held() |> RateLimiter.give_back()
         emit_denied(conn, limit, retry_after)
 
         conn
@@ -167,9 +169,16 @@ defmodule ServiceRadarWebNGWeb.Plugs.RateLimit do
     Enum.each(held(conn, bucket), fn {^bucket, key, _at} -> RateLimiter.clear(bucket, key) end)
   end
 
-  defp hold(conn, places), do: put_private(conn, @places, places ++ Map.get(conn.private, @places, []))
+  @doc "Keeps places the caller took from the limiter itself with the request."
+  @spec hold(Plug.Conn.t(), [RateLimiter.place()]) :: Plug.Conn.t()
+  def hold(conn, places), do: put_private(conn, @places, places ++ held(conn))
 
-  defp held(conn, bucket), do: conn.private |> Map.get(@places, []) |> Enum.filter(&(elem(&1, 0) == bucket))
+  @doc "Whether this request holds a place in `bucket`."
+  @spec holds?(Plug.Conn.t(), RateLimiter.bucket()) :: boolean()
+  def holds?(conn, bucket), do: held(conn, bucket) != []
+
+  defp held(conn), do: Map.get(conn.private, @places, [])
+  defp held(conn, bucket), do: conn |> held() |> Enum.filter(&(elem(&1, 0) == bucket))
 
   defp put_limit_headers(conn, {bucket, key}, reset_in) do
     {limit, _window} = RateLimiter.resolve_bucket(bucket)

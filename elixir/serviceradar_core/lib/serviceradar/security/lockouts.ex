@@ -15,6 +15,9 @@ defmodule ServiceRadar.Security.Lockouts do
        and the actor is not already locked, opens a new `AuthLockout`
        row with a default expiration.
 
+  Failures from before the actor's last unlock do not count, and neither do those
+  of a known browser (`record_known_browser_failure/2`).
+
   The threshold and window are those of the `:auth_account_lockout`
   bucket of `ServiceRadar.Security.RateLimiter`; `:threshold` and
   `:window_seconds` in this module's own configuration win over them.
@@ -35,6 +38,7 @@ defmodule ServiceRadar.Security.Lockouts do
   alias ServiceRadar.Security.SecurityEvent
 
   require Ash.Query
+  require Logger
 
   @failure_bucket :auth_account_lockout
   @default_lock_seconds 3_600
@@ -76,17 +80,17 @@ defmodule ServiceRadar.Security.Lockouts do
   def record_failed_login(actor_id, metadata \\ %{}) when is_binary(actor_id) do
     actor_id = account_key(actor_id)
 
-    Events.record(%{
-      kind: :login_failed,
-      severity: :warning,
-      actor_id: actor_id,
-      ip: Map.get(metadata, :ip),
-      route: Map.get(metadata, :route),
-      details: Map.drop(metadata, [:ip, :route])
-    })
-
+    record_failure_event(actor_id, metadata)
     maybe_trigger_lockout(actor_id, metadata)
   end
+
+  @doc """
+  Records a failed login of a browser that has its own limit on failures. It is
+  visible to administrators and does not count towards a lockout.
+  """
+  @spec record_known_browser_failure(String.t(), map()) :: :ok
+  def record_known_browser_failure(actor_id, metadata \\ %{}) when is_binary(actor_id),
+    do: actor_id |> account_key() |> record_failure_event(Map.put(metadata, :known_browser, true))
 
   @doc """
   Returns the currently-active lockout for `actor_id`, or nil.
@@ -138,6 +142,17 @@ defmodule ServiceRadar.Security.Lockouts do
 
   ## Internals
 
+  defp record_failure_event(actor_id, metadata) do
+    Events.record(%{
+      kind: :login_failed,
+      severity: :warning,
+      actor_id: actor_id,
+      ip: Map.get(metadata, :ip),
+      route: Map.get(metadata, :route),
+      details: Map.drop(metadata, [:ip, :route])
+    })
+  end
+
   defp maybe_trigger_lockout(actor_id, metadata) do
     config = config()
     lock_seconds = Keyword.get(config, :lock_seconds, @default_lock_seconds)
@@ -172,20 +187,41 @@ defmodule ServiceRadar.Security.Lockouts do
 
   defp recent_failed_login_count(actor_id, window_seconds) do
     actor = SystemActor.system(:lockouts)
-    cutoff = DateTime.shift(DateTime.utc_now(), second: -window_seconds)
+    window_start = DateTime.shift(DateTime.utc_now(), second: -window_seconds)
+    cutoff = Enum.max([window_start | unlocked_at(actor_id, actor)], DateTime)
 
     case SecurityEvent
          |> Ash.Query.filter(
-           expr(kind == :login_failed and actor_id == ^actor_id and occurred_at >= ^cutoff)
+           expr(
+             kind == :login_failed and actor_id == ^actor_id and occurred_at >= ^cutoff and
+               fragment("(? ->> 'known_browser') IS DISTINCT FROM 'true'", details)
+           )
          )
          |> Ash.count(actor: actor) do
       {:ok, count} -> count
-      _ -> 0
+      {:error, error} -> uncounted(error)
     end
   rescue
-    # If SecurityEvent storage is unreachable, fall back to not locking
-    # rather than crashing the auth flow.
-    _ -> 0
+    error -> uncounted(error)
+  end
+
+  # If the stored failures cannot be read, the limiter's count alone decides,
+  # rather than crashing the auth flow.
+  defp uncounted(error) do
+    Logger.warning("Stored sign-in failures could not be counted: #{Exception.message(error)}")
+    0
+  end
+
+  # When the account was last unlocked, as a list of at most one time. The stored
+  # time has whole seconds, so the next one is the first that is surely later. The
+  # limiter still counts the failures in between.
+  defp unlocked_at(actor_id, actor) do
+    AuthLockout
+    |> Ash.Query.filter(expr(actor_id == ^actor_id and not is_nil(cleared_at)))
+    |> Ash.Query.sort(cleared_at: :desc)
+    |> Ash.Query.limit(1)
+    |> Ash.read!(actor: actor)
+    |> Enum.map(&DateTime.shift(&1.cleared_at, second: 1))
   end
 
   defp lock_if_not_already_locked(actor_id, lock_seconds, metadata) do

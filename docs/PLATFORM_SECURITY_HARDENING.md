@@ -101,8 +101,40 @@ them.
 ## 4. Unlocking an account
 
 Anybody who knows the name of an account can lock it with 20 wrong passwords,
-also for `/auth/local` and also the emergency administrator. Keep a second
-administrator account, and restrict `/auth/local` at the network.
+also for `/auth/local` and also the emergency administrator. This does not stop
+a browser that has signed in to the account with its password on a web form
+within the last 90 days. Such a browser has a limit of its own, 10 wrong
+passwords an hour (`auth_known_browser`), and is locked out like any other when
+it has used them up.
+
+So sign in once as the emergency administrator from the browser you would use in
+an emergency, and again after each change of the password or the email address,
+which makes every browser unknown. A new browser, a private window, deleted
+cookies and the OAuth password grant are not covered. Keep a second administrator
+account, and restrict `/auth/local` at the network.
+
+A known browser still shares the limit of its address: while somebody at the same
+address sends 100 wrong passwords a minute (`auth_password_address`), it is
+refused too. Behind an ingress or gateway that hides client addresses, web-ng
+sees one address for everybody, so anybody on the internet can do this. Set
+`webNg.clientIp.trustXForwardedFor: true` and list the proxy in
+`webNg.clientIp.trustedProxyCidrs`.
+
+The browser is recognised by the cookie `_serviceradar_web_ng_known_browser`. It
+is encrypted with `SECRET_KEY_BASE`, `HttpOnly`, `SameSite=Lax`, limited to
+`/auth`, and `Secure` when the session cookie is. It holds, for at most 5
+accounts, a digest of the account name, a random browser id, a digest of the
+stored password hash and the time of the last sign-in. Changing
+`SECRET_KEY_BASE` makes every browser unknown. Signing out keeps the cookie. If
+somebody may have copied it, set a new password: until then the copy has the same
+10 attempts an hour and can use them up for the owner's browser.
+
+A lockout is therefore no way to keep a person out, also not one without an end.
+Deactivate the account or set a new password instead.
+
+Wrong passwords of a known browser appear under `Settings → Audit → Events` as
+`login_failed` with `known_browser: true` in the details. They do not count
+towards a lockout.
 
 1. `Settings → Audit → Lockouts`.
 2. Confirm the actor in the table (a lockout row also lists the
@@ -110,12 +142,13 @@ administrator account, and restrict `/auth/local` at the network.
 3. Click **Unlock**. Requires `settings.audit.manage`.
 4. A `:lockout_cleared` SecurityEvent records the admin who cleared
    it. The lockout row stays in the table with `cleared_at` /
-   `cleared_by` populated for audit history.
+   `cleared_by` populated for audit history. Failures from before the
+   unlock no longer count.
 
-Automatic expiration: lockouts default to a 1h `expires_at`. If you
-want a tenant-wide permanent lockout, drop a row directly via
-`ServiceRadar.Security.AuthLockout.lock_actor/2` with
-`expires_at: nil`. Accounts are compared in lower case and without surrounding
+Automatic expiration: lockouts default to a 1h `expires_at`. A lockout
+added with `ServiceRadar.Security.AuthLockout.lock_actor/2` and
+`expires_at: nil` stays until it is unlocked, and known browsers pass it
+like any other. Accounts are compared in lower case and without surrounding
 space. `lock_actor/2` stores them that way; a row an earlier release stored in
 another spelling no longer locks the account and must be added again.
 

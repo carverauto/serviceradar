@@ -52,6 +52,8 @@ defmodule ServiceRadar.Security.RateLimiter do
     auth_password_account: [limit: 5, window_seconds: 60],
     # Failed passwords, per address over all accounts.
     auth_password_address: [limit: 100, window_seconds: 60],
+    # Failed passwords of a browser that knows the account, per browser and account.
+    auth_known_browser: [limit: 10, window_seconds: 3_600],
     # Failed sign-ins that lock an account, over all addresses. Read by `Lockouts`.
     auth_account_lockout: [limit: 20, window_seconds: 3_600],
     auth_password_reset: [limit: 5, window_seconds: 300],
@@ -450,9 +452,11 @@ defmodule ServiceRadar.Security.RateLimiter do
     end
   end
 
+  # Attempts in the same second have equal timestamps and are still separate
+  # attempts, so each timestamp stays as often as the side with more of them has it.
   defp merge_timestamps(bucket, key, incoming) do
     existing = get_attempts({bucket, key}, 0)
-    (existing ++ incoming) |> Enum.uniq() |> Enum.sort(:desc)
+    Enum.sort(existing ++ (incoming -- existing), :desc)
   end
 
   defp peer_pids do

@@ -17,8 +17,12 @@
 - [x] 3.2 One key for every spelling of an account, long names included
 - [x] 3.3 Several open lockouts still lock
 - [x] 3.4 Count failures at once, before their events are stored
+- [x] 3.5 Let known browsers through a lockout, with their own limit on wrong passwords
+- [x] 3.6 Count only failures after the last unlock
+- [x] 3.7 Keep attempts of the same second apart when a node joins
 
 ## 4. Checks
-- [x] 4.1 Tests without a database for the limiter, the pipelines and `/auth/local`
-- [ ] 4.2 Database tests for the lockout and the OAuth token endpoints pass in CI
+- [x] 4.1 Tests without a database for the limiter, the pipelines, `/auth/local`
+      and the known-browser cookie
+- [ ] 4.2 Database tests for the lockout, known browsers and the OAuth token endpoints pass in CI
 - [x] 4.3 API reference and hardening guide

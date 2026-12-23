@@ -2,15 +2,19 @@ defmodule ServiceRadarWebNGWeb.PasswordLogin do
   @moduledoc """
   Checks a password for the sign-in forms and the OAuth password grant.
 
-  The caller has taken the places of `SignInLimits.password/2` and refused a
-  locked account. A right password returns the places, and so does a check that
+  The caller has taken the places of the attempt (see `SignInLimits`) and refused
+  a locked account. A right password returns the places, and so does a check that
   failed before it could judge the password. A wrong password keeps them.
+
+  The lockout does not apply to a known browser (see `KnownBrowser`), and its
+  wrong passwords do not count towards it.
   """
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Security.Lockouts
   alias ServiceRadarWebNGWeb.ClientIP
+  alias ServiceRadarWebNGWeb.KnownBrowser
   alias ServiceRadarWebNGWeb.SignInLimits
 
   @spec verify(Plug.Conn.t(), String.t(), String.t(), String.t()) ::
@@ -21,7 +25,7 @@ defmodule ServiceRadarWebNGWeb.PasswordLogin do
         accept(conn, account, user)
 
       {:error, %Ash.Error.Invalid{}} ->
-        Lockouts.record_failed_login(account, %{ip: ClientIP.get(conn), route: conn.request_path, method: method})
+        record_failure(conn, account, %{ip: ClientIP.get(conn), route: conn.request_path, method: method})
         {:error, :invalid_credentials}
 
       {:error, reason} ->
@@ -40,14 +44,20 @@ defmodule ServiceRadarWebNGWeb.PasswordLogin do
       :erlang.raise(kind, reason, __STACKTRACE__)
   end
 
+  defp record_failure(conn, account, metadata) do
+    if KnownBrowser.known?(conn),
+      do: Lockouts.record_known_browser_failure(account, metadata),
+      else: Lockouts.record_failed_login(account, metadata)
+  end
+
   # Failures at other addresses can lock the account while the password is checked.
   # The answer is that of a wrong password: any other would show it was right.
   defp accept(conn, account, user) do
-    if Lockouts.active_lockout(account) do
-      {:error, :invalid_credentials}
-    else
+    if KnownBrowser.known?(conn) or is_nil(Lockouts.active_lockout(account)) do
       SignInLimits.accept_password(conn)
       {:ok, user}
+    else
+      {:error, :invalid_credentials}
     end
   end
 end

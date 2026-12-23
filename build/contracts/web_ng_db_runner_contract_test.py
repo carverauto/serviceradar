@@ -69,6 +69,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/auth/guardian_test.exs",
     "test/phoenix/auth/hooks_test.exs",
     "test/phoenix/auth/jit_provisioning_test.exs",
+    "test/phoenix/auth/known_browser_sign_in_db_test.exs",
     "test/phoenix/auth/oidc_sign_in_limits_db_test.exs",
     "test/phoenix/auth/password_sign_in_limits_db_test.exs",
     "test/phoenix/auth/sso_provisioning_test.exs",

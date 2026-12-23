@@ -70,13 +70,15 @@ inside an established stream.
 ### Sign-in and token requests
 
 These limits count failures, single devices or single login attempts, so people
-behind one office address do not block each other. All windows are one minute.
+behind one office address do not block each other. All windows are one minute
+unless the table says otherwise.
 An IPv6 address counts as its /64 network.
 
 | Request | Limit | Bucket |
 | --- | --- | --- |
 | Password sign-in, on the web or with the OAuth password grant | 5 failures for one account from one address | `auth_password_account` |
 | | 100 failures from one address over all accounts | `auth_password_address` |
+| | 10 failures an hour for one known browser and account, in place of the 5 | `auth_known_browser` |
 | Single sign-on callback | 5 for one login attempt | `auth_oidc_attempt` |
 | | 100 from one address that sign nobody in | `auth_oidc_failure` |
 | `/oauth/authorize` | 60 for one user at one address | `oauth_authorize` |
@@ -93,6 +95,11 @@ attempts sent at the same moment cannot pass a limit together.
 Separately, 20 failed sign-ins for one account within an hour, over all
 addresses, lock the account for an hour. An account that does not exist is
 limited, locked and answered like one that does.
+
+A browser that has signed in to an account with its password on a web form is
+known for 90 days, by an encrypted cookie. A lockout does not stop it, and its
+wrong passwords do not count towards one. Setting a new password ends this. The
+OAuth password grant knows no browsers, so a lockout always applies to it.
 
 A request over its limit receives `429` with `error: "slow_down"` and a
 `retry-after` header from the OAuth endpoints. The web forms and the single

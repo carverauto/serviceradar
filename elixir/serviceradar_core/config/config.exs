@@ -177,6 +177,7 @@ config :serviceradar_core, ServiceRadar.Security.RateLimiter,
   buckets: %{
     auth_password_account: [limit: 5, window_seconds: 60],
     auth_password_address: [limit: 100, window_seconds: 60],
+    auth_known_browser: [limit: 10, window_seconds: 3_600],
     auth_account_lockout: [limit: 20, window_seconds: 3_600],
     auth_password_reset: [limit: 5, window_seconds: 300],
     auth_oidc_attempt: [limit: 5, window_seconds: 60],

@@ -35,4 +35,15 @@ defmodule ServiceRadar.Security.LockoutFailureCountTest do
 
     refute inspect(:ets.tab2list(RateLimiter.__table__())) =~ "alice"
   end
+
+  test "failures of a known browser do not count" do
+    for _ <- 1..20, do: assert(:ok = Lockouts.record_known_browser_failure("alice@example.com"))
+
+    assert :ok = Lockouts.record_failed_login("alice@example.com")
+
+    assert RateLimiter.remaining(
+             :auth_account_lockout,
+             Lockouts.account_digest("alice@example.com")
+           ) == 19
+  end
 end

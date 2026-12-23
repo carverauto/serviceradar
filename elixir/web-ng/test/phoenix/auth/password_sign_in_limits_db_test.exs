@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.Auth.PasswordSignInLimitsDbTest do
   use ServiceRadarWebNG.AshTestHelpers
 
   alias ServiceRadar.Security.AuthLockout
+  alias ServiceRadar.Security.Events
   alias ServiceRadar.Security.Lockouts
   alias ServiceRadar.Security.RateLimiter
 
@@ -42,6 +43,23 @@ defmodule ServiceRadarWebNGWeb.Auth.PasswordSignInLimitsDbTest do
 
     assert {:locked, _lockout} = Lockouts.record_failed_login(email, %{ip: @address})
     assert Lockouts.active_lockout(email)
+  end
+
+  test "stored failures lock the account when the limiter has lost its count", %{email: email} do
+    for n <- 1..19, do: Lockouts.record_failed_login(email, %{ip: "198.51.100.#{n}"})
+    Events.flush()
+    :ets.delete_all_objects(RateLimiter.__table__())
+
+    assert {:locked, _lockout} = Lockouts.record_failed_login(email, %{ip: @address})
+  end
+
+  test "failures from before an unlock do not lock the account again", %{email: email} do
+    for n <- 1..20, do: Lockouts.record_failed_login(email, %{ip: "198.51.100.#{n}"})
+    Events.flush()
+    assert {:ok, _lockout} = email |> Lockouts.active_lockout() |> Lockouts.unlock("test")
+
+    assert :ok = Lockouts.record_failed_login(email, %{ip: @address})
+    refute Lockouts.active_lockout(email)
   end
 
   test "an account that does not exist answers like one that does", %{email: email} do

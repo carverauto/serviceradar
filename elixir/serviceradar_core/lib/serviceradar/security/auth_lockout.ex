@@ -5,7 +5,9 @@ defmodule ServiceRadar.Security.AuthLockout do
   rolling 1-hour window. Subsequent auth attempts for that actor are
   short-circuited by `ServiceRadarWebNGWeb.Plugs.LockoutCheck` with a
   generic "account temporarily locked" message — no information leak
-  about the lockout reason.
+  about the lockout reason. The web sign-in forms let a browser through that
+  signed in to the account before (`ServiceRadarWebNGWeb.KnownBrowser`), also when
+  the lockout was added by hand or has no end.
 
   Unlock requires the `:security_admin` capability. Lockouts may also
   expire automatically when `expires_at` is set and reached.

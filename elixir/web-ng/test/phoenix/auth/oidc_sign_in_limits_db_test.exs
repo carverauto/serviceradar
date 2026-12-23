@@ -36,7 +36,10 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCSignInLimitsDbTest do
     assert RateLimiter.remaining(:auth_oidc_failure, @address) == 99
 
     answer_with(claims)
-    assert claims |> callback() |> get_session("user_token")
+    signed_in = callback(claims)
+    assert get_session(signed_in, "user_token")
+    # Only a password makes a browser known.
+    refute Enum.any?(Map.keys(signed_in.resp_cookies), &(&1 =~ "known_browser"))
     assert RateLimiter.remaining(:auth_oidc_failure, @address) == 99
   end
 

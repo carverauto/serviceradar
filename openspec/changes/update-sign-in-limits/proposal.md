@@ -13,6 +13,10 @@ and it has gaps: the web forms never reach it, because it reads another
 parameter name; it treats two spellings of one account as two accounts; and two
 lockouts opened at the same moment cancel each other.
 
+A lockout that works also gives a stranger a way to keep somebody out: 20 wrong
+passwords for a known email address are enough, also for the emergency
+administrator.
+
 ## What Changes
 
 - Passwords: at most 5 failures a minute for one account from one address and
@@ -30,6 +34,13 @@ lockouts opened at the same moment cancel each other.
 - The account lockout works on both web forms, for every spelling of the
   account, and with several open lockouts. Failures count for it at once, not
   only when their events are stored.
+- A browser that signed in to an account with its password on a web form is known
+  for 90 days, by an encrypted cookie (the device cookies OWASP describes). A
+  lockout does not stop it, and it has its own limit of 10 wrong passwords an
+  hour. These do not count towards the lockout. Setting a password ends all
+  earlier cookies of the account. A browser that deletes the cookie is a stranger
+  again and gains nothing.
+- After an administrator unlocks an account, only later failures count.
 - An account without a password costs a sign-in the same work as any other, and
   a long password costs no more than a short one. Sign-in and `/oauth` bodies are
   limited to 64 KiB.
@@ -44,14 +55,14 @@ lockouts opened at the same moment cancel each other.
   overrides one of them in its configuration.
 
 Not changed: password reset, client credentials, CLI device codes, the lockout
-threshold, and what clients receive when they are refused.
+threshold, the lockout on the OAuth password grant, and what clients receive when they are refused.
 
 ## Impact
 
 - Affected specs: `platform-security`
 - Affected code: `ServiceRadar.Security.RateLimiter`, `Lockouts`, `AuthLockout`;
   `PasswordHash`; web-ng `RateLimit`, `LockoutCheck` and `SafeParsers` plugs,
-  sign-in and OAuth controllers, `OIDCClient`, `/auth/local`
+  sign-in and OAuth controllers, the new `KnownBrowser`, `OIDCClient`, `/auth/local`
 - `remove-saml-authentication` also modifies "Pipeline-attached rate-limiting on
   auth surfaces". This change builds on its text, without SAML. Archive that
   change first.

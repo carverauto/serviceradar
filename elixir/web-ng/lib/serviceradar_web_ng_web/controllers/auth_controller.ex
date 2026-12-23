@@ -29,6 +29,7 @@ defmodule ServiceRadarWebNGWeb.AuthController do
   alias ServiceRadarWebNGWeb.Auth.LoginPolicy
   alias ServiceRadarWebNGWeb.AuthURL
   alias ServiceRadarWebNGWeb.ClientIP
+  alias ServiceRadarWebNGWeb.KnownBrowser
   alias ServiceRadarWebNGWeb.PasswordLogin
   alias ServiceRadarWebNGWeb.UserAuth
 
@@ -68,6 +69,7 @@ defmodule ServiceRadarWebNGWeb.AuthController do
             case record_successful_auth(conn, user, :password, break_glass?: LoginPolicy.force_local_login?()) do
               {:ok, user} ->
                 conn
+                |> KnownBrowser.remember(user)
                 |> put_flash(:info, "Signed in successfully.")
                 |> UserAuth.log_in_user(user)
 
@@ -121,6 +123,7 @@ defmodule ServiceRadarWebNGWeb.AuthController do
                  ) do
               {:ok, user} ->
                 conn
+                |> KnownBrowser.remember(user)
                 |> put_flash(:info, "Signed in successfully.")
                 |> UserAuth.log_in_user(user)
 

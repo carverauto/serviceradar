@@ -13,14 +13,23 @@ defmodule ServiceRadarWebNGWeb.SignInLimits do
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.OAuth
   alias ServiceRadarWebNGWeb.ClientIP
+  alias ServiceRadarWebNGWeb.KnownBrowser
   alias ServiceRadarWebNGWeb.Plugs.RateLimit
 
   @type limits :: [{RateLimiter.bucket(), RateLimiter.subject_key()}]
 
-  @doc "The limits of a password sign-in form."
+  @doc """
+  The limits of a password sign-in form.
+
+  A known browser holds a place of its own instead of one for account and
+  address, so nobody else at its address can use that one up.
+  """
   @spec password_form(Plug.Conn.t()) :: limits()
-  def password_form(%{params: %{"user" => %{"email" => email}}} = conn) when is_binary(email), do: password(conn, email)
-  def password_form(conn), do: password(conn, "")
+  def password_form(conn) do
+    if KnownBrowser.known?(conn),
+      do: [auth_password_address: address(conn)],
+      else: password(conn, form_account(conn))
+  end
 
   @doc "The limits of a password sign-in as `account`, whether or not it exists."
   @spec password(Plug.Conn.t(), String.t()) :: limits()
@@ -33,6 +42,7 @@ defmodule ServiceRadarWebNGWeb.SignInLimits do
   @spec accept_password(Plug.Conn.t()) :: :ok
   def accept_password(conn) do
     RateLimit.clear(conn, :auth_password_account)
+    KnownBrowser.give_back(conn)
     RateLimit.give_back(conn, :auth_password_address)
   end
 
@@ -40,6 +50,7 @@ defmodule ServiceRadarWebNGWeb.SignInLimits do
   @spec return_password(Plug.Conn.t()) :: :ok
   def return_password(conn) do
     RateLimit.give_back(conn, :auth_password_account)
+    KnownBrowser.give_back(conn)
     RateLimit.give_back(conn, :auth_password_address)
   end
 
@@ -103,6 +114,9 @@ defmodule ServiceRadarWebNGWeb.SignInLimits do
       _ipv4_or_unknown -> client_ip
     end
   end
+
+  defp form_account(%{params: %{"user" => %{"email" => email}}}) when is_binary(email), do: email
+  defp form_account(_conn), do: ""
 
   defp address(conn), do: conn |> ClientIP.get() |> address_key()
 end

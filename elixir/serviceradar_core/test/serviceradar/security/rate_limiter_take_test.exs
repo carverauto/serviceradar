@@ -67,6 +67,19 @@ defmodule ServiceRadar.Security.RateLimiterTakeTest do
     assert Enum.sort(:ets.tab2list(RateLimiter.__table__())) == Enum.sort(tl(entries))
   end
 
+  test "a node that joins frees no places of attempts made in the same second" do
+    now = System.system_time(:second)
+    key = {:auth_known_browser, "browser-1"}
+    :ets.insert(RateLimiter.__table__(), {key, List.duplicate(now, 7)})
+
+    # Snapshots of a peer that saw the same attempts, three more, and fewer.
+    for {attempts, left} <- [{7, 3}, {10, 0}, {2, 0}] do
+      GenServer.cast(RateLimiter, {:snapshot_merge, [{key, List.duplicate(now, attempts)}]})
+      :sys.get_state(RateLimiter)
+      assert RateLimiter.remaining(:auth_known_browser, "browser-1") == left
+    end
+  end
+
   test "a place given back at a peer is free here" do
     {:ok, places} = RateLimiter.take(auth_password_account: "a")
 

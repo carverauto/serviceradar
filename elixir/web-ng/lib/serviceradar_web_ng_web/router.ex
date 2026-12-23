@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNGWeb.Router do
 
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Mcp
+  alias ServiceRadarWebNGWeb.KnownBrowser
   alias ServiceRadarWebNGWeb.Plugs.ApiAuth
   alias ServiceRadarWebNGWeb.Plugs.ApiSourceContext
   alias ServiceRadarWebNGWeb.Plugs.ConfineNarrowScope
@@ -372,6 +373,9 @@ defmodule ServiceRadarWebNGWeb.Router do
   # Wiring onto specific routes happens alongside the per-controller
   # migration that removes inline RateLimiter checks (rollout step).
   pipeline :rate_limit_auth_local do
+    # First: the limits and the lockout below depend on what it finds.
+    plug(KnownBrowser)
+
     plug(RateLimit,
       limits: &SignInLimits.password_form/1,
       response_mode: :auto,
@@ -381,6 +385,7 @@ defmodule ServiceRadarWebNGWeb.Router do
 
     plug(LockoutCheck,
       actor_id_param: ["user", "email"],
+      unless: &KnownBrowser.known?/1,
       response_mode: :auto,
       html_redirect_to: "/users/log-in"
     )

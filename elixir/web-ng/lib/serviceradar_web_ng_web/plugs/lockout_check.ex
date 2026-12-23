@@ -39,6 +39,9 @@ defmodule ServiceRadarWebNGWeb.Plugs.LockoutCheck do
       `{"error":"account_temporarily_locked"}`. Builder failures
       fall back to the default body and emit a logger warning.
 
+    * `:unless` — optional 1-arity function of the conn. The lockout does
+      not apply to a request for which it returns `true`.
+
   At least one of `:actor_id_param` / `:actor_id_assign` is required.
   """
 
@@ -83,12 +86,19 @@ defmodule ServiceRadarWebNGWeb.Plugs.LockoutCheck do
       response_mode: response_mode,
       html_redirect_to: Keyword.get(opts, :html_redirect_to, @default_html_redirect),
       html_flash: Keyword.get(opts, :html_flash, @default_html_flash),
-      json_body_builder: body_builder
+      json_body_builder: body_builder,
+      unless: Keyword.get(opts, :unless)
     }
   end
 
   @impl true
-  def call(conn, config) do
+  def call(conn, %{unless: unless} = config) when is_function(unless, 1) do
+    if unless.(conn), do: conn, else: check(conn, config)
+  end
+
+  def call(conn, config), do: check(conn, config)
+
+  defp check(conn, config) do
     case actor_id(conn, config) do
       nil ->
         conn

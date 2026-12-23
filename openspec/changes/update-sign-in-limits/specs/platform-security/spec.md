@@ -2,7 +2,7 @@
 
 ### Requirement: Password sign-in limits
 
-Every way to sign in with a password (`POST /auth/sign-in`, `POST /auth/local/sign-in` and the OAuth password grant) SHALL share two limits: 5 failures a minute for one account from one address, and 100 failures a minute from one address over all accounts. An attempt MUST count before its password is checked. A right password MUST return the attempt's place for the address and clear the account's count at that address. The account MUST be normalised as sign-in normalises it and MUST enter limiter state and rate-limit events only as a digest. An account that does not exist MUST behave like one that does in answer, limit and work, whatever the length of the password. An attempt whose password could not be checked, because the check itself failed, MUST return its places. An IPv6 address SHALL count as its /64 network in every limit of an address. The limits are exact on one node; requests at the same moment on several nodes MAY fill a limit once on each.
+Every way to sign in with a password (`POST /auth/sign-in`, `POST /auth/local/sign-in` and the OAuth password grant) SHALL share two limits, except for known browsers (see "Known browsers during a lockout"): 5 failures a minute for one account from one address, and 100 failures a minute from one address over all accounts. An attempt MUST count before its password is checked. A right password MUST return the attempt's place for the address and clear the account's count at that address. The account MUST be normalised as sign-in normalises it and MUST enter limiter state and rate-limit events only as a digest. An account that does not exist MUST behave like one that does in answer, limit and work, whatever the length of the password. An attempt whose password could not be checked, because the check itself failed, MUST return its places. An IPv6 address SHALL count as its /64 network in every limit of an address. The limits are exact on one node; requests at the same moment on several nodes MAY fill a limit once on each. A node that joins MUST NOT free places: attempts in the same second still count one by one.
 
 #### Scenario: Colleagues behind one address do not block each other
 - **WHEN** more than 100 people at one address sign in within a minute with right passwords, one after another
@@ -61,7 +61,7 @@ The system SHALL limit `/oauth/authorize` to 60 requests a minute for one user a
 
 ### Requirement: Account lockout covers every password route
 
-Failures SHALL count towards the lockout when they happen, whether or not their events are stored. An account with an open `AuthLockout` SHALL be refused on both web sign-in forms and on the OAuth password grant, in every spelling that sign-in accepts for it, and also when more than one lockout is open. A lockout that opens while a password is being checked MUST refuse that sign-in with the answer of a wrong password.
+Failures SHALL count towards the lockout when they happen, whether or not their events are stored. An account with an open `AuthLockout` SHALL be refused on both web sign-in forms and on the OAuth password grant, in every spelling that sign-in accepts for it, and also when more than one lockout is open. The only exception is a known browser on a web form (see "Known browsers during a lockout"). After an administrator unlocks an account, failures from before the unlock MUST NOT count towards a new lockout. A lockout that opens while a password is being checked MUST refuse that sign-in with the answer of a wrong password.
 
 #### Scenario: Locked account on the web forms
 - **WHEN** a locked account signs in with its right password on `POST /auth/sign-in` or `POST /auth/local/sign-in`, in upper case or with surrounding space
@@ -75,6 +75,37 @@ Failures SHALL count towards the lockout when they happen, whether or not their 
 - **WHEN** two failures at the same moment each opened a lockout for one account
 - **THEN** the account is locked
 
+#### Scenario: One more failure after an unlock
+- **WHEN** 20 failures locked an account, an administrator unlocks it, and another sign-in fails
+- **THEN** the account stays unlocked
+
+### Requirement: Known browsers during a lockout
+
+A successful password sign-in on a web form SHALL give the browser a cookie that makes it known for that account. Nothing else may give one: not single sign-on, not the OAuth password grant, not a password reset. The cookie MUST be encrypted and authenticated with the endpoint's secret, MUST be `HttpOnly` and `SameSite=Lax`, MUST be `Secure` when the session cookie is, and MUST NOT show an account in its name or value. It MUST hold for one account, one random browser id and the account's present password, and end 90 days after the last sign-in to that account. One browser SHALL be known for at most the 5 accounts it signed in to last. A cookie that is missing, unreadable, too old, for another account or from before the last password change MUST have the same effect as none and MUST NOT cause an error. The account MUST be read only for a cookie that names it. A form that carries no password MUST be treated as one of an unknown browser, so that its answer shows nobody whether an old cookie still holds.
+
+A lockout MUST NOT stop a known browser on `POST /auth/sign-in` and `POST /auth/local/sign-in`; every other rule of signing in still applies. A known browser SHALL have 10 wrong passwords an hour, counted by its browser id before the password is checked, in place of the limit for account and address. The limit of its address still applies, and a lockout added by hand has the same exception. Its wrong passwords MUST NOT count towards the lockout, and each MUST be recorded as a security event. With no attempt left, the browser MUST be treated as unknown until the hour is over, also after a successful sign-in.
+
+#### Scenario: A stranger locks an account
+- **WHEN** a stranger has locked an account, and its owner signs in with the right password from a browser that signed in to it before
+- **THEN** the owner is signed in
+- **AND** every other browser still receives the answer for a locked account
+
+#### Scenario: Cookies are deleted
+- **WHEN** a browser deletes the cookie
+- **THEN** it is unknown: the lockout and the limit for account and address apply to it, and its wrong passwords count towards the lockout
+
+#### Scenario: Guessing from a known browser
+- **WHEN** a known browser has sent 10 wrong passwords within an hour while the account is locked
+- **THEN** its next attempt is refused as locked, even with the right password
+
+#### Scenario: Others at the same address
+- **WHEN** somebody at the same address has used up the 5 failures of the account
+- **THEN** a known browser can still sign in
+
+#### Scenario: Somebody who knew an old password
+- **WHEN** the password of an account is set again, even to the same value
+- **THEN** cookies from before no longer make any browser known
+
 ## MODIFIED Requirements
 
 ### Requirement: Pipeline-attached rate-limiting on auth surfaces
@@ -84,7 +115,8 @@ requests in the shared `ServiceRadar.Security.RateLimiter`. A route
 that serves one kind of credential MUST do so in a named pipeline in
 `router.ex`:
 
-- `:rate_limit_auth_local` — `POST /auth/sign-in`, `POST /auth/local/sign-in`
+- `:rate_limit_auth_local` — `POST /auth/sign-in`, `POST /auth/local/sign-in`;
+  `KnownBrowser` runs first in it
 - `:rate_limit_password_reset` — password reset request + reset routes
 - `:rate_limit_auth_oidc` — `GET /auth/oidc/callback`
 
@@ -106,4 +138,4 @@ separate change.
 - **WHEN** a web form accepts a password
 - **THEN** its pipeline includes `LockoutCheck` with the
   `actor_id_param` path the form sends, so locked actors are
-  short-circuited at the pipeline boundary
+  short-circuited at the pipeline boundary, unless the browser is known
