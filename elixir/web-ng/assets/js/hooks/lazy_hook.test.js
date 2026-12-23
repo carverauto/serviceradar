@@ -63,18 +63,14 @@ describe("lazyHook", () => {
     expect(error).toHaveBeenCalledWith(expect.stringContaining('"undeclared"'))
   })
 
-  it("mounts only when the hook and its libraries are both loaded", async () => {
+  it("starts its libraries with the hook and mounts without waiting for them", async () => {
     const mounted = vi.fn()
-    let finishLibrary
-    const {finishLoading} = mountLazily(
-      {mounted},
-      {libraries: () => [new Promise(resolve => (finishLibrary = resolve))]},
-    )
+    const library = vi.fn(() => new Promise(() => {}))
+    const {finishLoading} = mountLazily({mounted}, {libraries: () => [library()]})
 
-    await finishLoading()
+    expect(library).toHaveBeenCalledOnce()
     expect(mounted).not.toHaveBeenCalled()
-    finishLibrary({})
-    await flush()
+    await finishLoading()
     expect(mounted).toHaveBeenCalledOnce()
   })
 

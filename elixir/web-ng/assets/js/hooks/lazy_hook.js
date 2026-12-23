@@ -2,8 +2,9 @@ import {loadChunk} from "../utils/load_chunk"
 
 // Registers a LiveView hook whose code is fetched when its element first mounts.
 //
-// `load` imports the hook module. `libraries` returns further imports to fetch
-// alongside it, for libraries the hook itself loads with import().
+// `load` imports the hook module. `libraries` returns further imports to start
+// alongside it, for libraries the hook itself loads with import(); the hook
+// mounts without waiting for them, and its own import() reports a failure.
 //
 // `events` must name every event the hook passes to handleEvent: LiveView
 // delivers a push_event only to handlers that already exist, so these are held
@@ -13,7 +14,8 @@ export function lazyHook(load, {events = [], libraries = () => []} = {}) {
     async mounted() {
       holdEvents(this, events)
 
-      const [module] = await loadChunk(() => Promise.all([load(), ...libraries()]))
+      loadChunk(() => Promise.all(libraries())).catch(() => {})
+      const module = await loadChunk(load)
       if (this.lazyDestroyed) return
 
       // LiveView calls lifecycle callbacks on this instance, so from here on it
