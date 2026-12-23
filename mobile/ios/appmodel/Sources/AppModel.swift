@@ -370,9 +370,11 @@ public final class AppModel {
     private func deleteLeftovers(of installation: Installation) async throws {
         // Work the user left may learn this late, when the user has signed in again.
         guard !Task.isCancelled else { return }
-        try storage.tokens(for: installation.id).clear()
-        try storage.deleteData(for: installation.id)
+        let tokens = Result { try storage.tokens(for: installation.id).clear() }
+        let data = Result { try storage.deleteData(for: installation.id) }
         try await storage.deleteMapTiles()
+        try tokens.get()
+        try data.get()
     }
 
     /// Ends the session on the server when that can be reached, and deletes the tokens and

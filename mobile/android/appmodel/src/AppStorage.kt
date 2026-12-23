@@ -44,8 +44,14 @@ class FileStorage(private val root: File, private val io: CoroutineDispatcher, p
 /** [files], and the pictures of background maps, which the phone keeps for all installations in a place of its own. */
 class MapTileStorage(private val files: AppStorage, private val deleteTiles: suspend () -> Unit) : AppStorage by files {
     override suspend fun deleteCache(id: UUID) {
-        files.deleteCache(id)
+        val cache = try {
+            files.deleteCache(id)
+            null
+        } catch (e: IOException) {
+            e
+        }
         deleteTiles()
+        cache?.let { throw it }
     }
 
     override suspend fun deleteEverything() {

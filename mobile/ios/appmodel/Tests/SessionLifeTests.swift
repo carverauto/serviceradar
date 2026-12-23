@@ -77,6 +77,18 @@ import Testing
         #expect(Set(device.storage.content.tokens.keys) == [other.id])
     }
 
+    @Test func anEndedSessionDeletesTheMapTilesAlthoughItsDataStays() async throws {
+        let installation = try await device.signIn(to: host)
+        let deletions = device.storage.content.tileDeletions
+        device.network.revokeAll(at: host)
+        device.storage.lock(.data)
+        device.relaunch()
+        app.start()
+        try await device.wait { app.state == .failed(.storageUnavailable, during: .signOut(installation)) }
+        #expect(device.storage.content.tileDeletions == deletions + 1)
+        #expect(device.storage.content.tokens[installation.id] == nil)
+    }
+
     @Test func aRefreshThatFailsKeepsTheScreen() async throws {
         try await device.signIn(to: host)
         device.network.set(.offline, for: host)
