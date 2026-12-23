@@ -62,7 +62,7 @@ The app SHALL provide logs, events, traces, metrics and flows with time range, f
 - **THEN** the app says flows require StarRocks and shows no stale rows
 
 ### Requirement: Users can act on alerts
-The app SHALL let a permitted user acknowledge, snooze and resolve an alert, and SHALL show the result the server recorded.
+The app SHALL let a permitted user acknowledge, snooze, unsnooze and resolve an alert through `POST /api/mobile/v1/alerts/:id/{acknowledge,snooze,unsnooze,resolve}`, and SHALL show the result the server recorded.
 
 #### Scenario: Already acknowledged
 - **GIVEN** an alert another operator just acknowledged

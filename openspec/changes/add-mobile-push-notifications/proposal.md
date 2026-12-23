@@ -15,17 +15,22 @@ to every user.
   message content, and does not need an account for each installation.
 - **Mobile push channel.** A new `:native` provider in the notification
   platform. Routing, escalation, suppression and the delivery log apply as they
-  do to Slack or email.
+  do to Slack or email. The mobile push provider states that its messages
+  cannot carry action links, so `ServiceRadar.Notifications.ActionLinks` issues
+  no action link or action token for its deliveries, whatever its
+  `provider_type` is.
 - **Device registration**, per user and installation, tied to the mobile grant.
 - **In the apps:** categories, deep links to the alert, and acknowledge or
-  snooze from the notification.
+  snooze from the notification. A tap opens the alert in the app, and the
+  signed-in user acts through `POST /api/mobile/v1/alerts/:id/...`.
 - Self-hosted operators can turn push off, or run their own relay with their own
   app build.
 
 ## Impact
 
 - Affected specs: new `mobile-push`.
-- Affected code: `ServiceRadar.Notifications.Transports`, provider seeding, new
+- Affected code: `ServiceRadar.Notifications.Transports`,
+  `ServiceRadar.Notifications.ActionLinks`, provider seeding, new
   device registration resource, notification settings UI, new
   `go/cmd/push-relay`, `mobile/`, gitops deployment for the relay.
 - `add-notification-platform` lists "mobile push with retry-until-acknowledged"

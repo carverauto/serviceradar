@@ -17,12 +17,18 @@ pinned by version and digest and listed in the licence notices. Task 1.1 picks
 them, and must confirm H.264 decoding on both platforms and record what happens
 with H.265, which the relay can also carry.
 
-### D3. The server's live budget decides
+### D3. The phone limits its own live sessions
 
-The app asks for the budget and holds live sessions only for visible tiles.
-Phones use a lower ceiling, the smaller of the server's budget and four, because
-decoding and battery are the limit. Other tiles show posters. Sessions close
-when the app goes to the background unless picture in picture is active.
+The server has no limit on live cameras for each user (branch
+`fix/remove-live-camera-limit`). The limit on a phone is decoding and battery,
+so the app sets it. The app holds live sessions only for visible tiles, and at
+most four at once. Other tiles show posters. A session closes when its tile
+leaves the screen, and when the app goes to the background without picture in
+picture.
+
+After a lost connection the app tries again with growing pauses, up to 30
+seconds, with a random spread. Then many phones do not return at the same
+moment after a server restart.
 
 ### D4. Playback tickets
 
@@ -30,6 +36,12 @@ when the app goes to the background unless picture in picture is active.
 bound to the user, grant, camera and range, valid for up to 15 minutes and
 renewable. It authorizes media reads only. The playlist's own URLs carry the
 ticket. Tickets are redacted from logs. Revoking the grant invalidates them.
+
+A ticket does not replace the permission check. Every request made with a
+ticket (playlist, init segment, media segment, thumbnail) also checks the
+user's current camera and recording permission through `CameraArchiveAccess`,
+as the bearer routes do today. Taking away a permission or a device-group grant
+stops playback at the next request; it does not wait for the ticket to expire.
 Attaching headers through undocumented AVFoundation options was rejected.
 
 ### D5. Cellular data

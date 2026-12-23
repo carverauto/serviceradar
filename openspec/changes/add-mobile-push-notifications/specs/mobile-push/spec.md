@@ -33,6 +33,15 @@ The payload MUST NOT contain credentials or signed action links.
 - **WHEN** the phone cannot decrypt a message
 - **THEN** it shows a generic notification that opens the app
 
+### Requirement: Mobile push deliveries carry no action tokens
+A provider SHALL state whether its messages can carry action links, and the mobile push provider SHALL state that they cannot.
+For such a provider the system MUST NOT create, store, send or offer to the message template any action link or action token, whatever its provider type is.
+
+#### Scenario: Push delivery leaves no token
+- **WHEN** an alert is delivered through a mobile push channel
+- **THEN** no row is added to `notification_action_tokens` for that delivery
+- **AND** the message template receives no action links
+
 ### Requirement: The relay accepts only enrolled senders
 The push relay SHALL deliver a message only when it carries the send secret issued for that handle, SHALL register handles only for attested app builds, and SHALL rate-limit senders.
 It MUST NOT require or record the identity of the installation's operator or the phone's user.
@@ -53,7 +62,7 @@ The system SHALL bind a phone's registration to its mobile grant and SHALL delet
 - **THEN** the app tells the user that notifications will stop unless they sign in again
 
 ### Requirement: Users can act from a notification
-The app SHALL open the alert on the installation that sent it and SHALL offer acknowledge and snooze to permitted users after device authentication.
+The app SHALL open the alert on the installation that sent it and SHALL offer acknowledge and snooze to permitted users after device authentication, acting through `POST /api/mobile/v1/alerts/:id/{acknowledge,snooze}` with the user's session.
 
 #### Scenario: Notification from another installation
 - **GIVEN** two saved installations with the first active

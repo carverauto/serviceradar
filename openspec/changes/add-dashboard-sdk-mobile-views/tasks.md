@@ -8,7 +8,7 @@
 - [ ] 2.3 Layer rows through the JSON path, number conversion, Arrow encoding, truncation and error codes; short-lived frame cache.
 - [ ] 2.4 `native` flag, definition, panel data and Arrow layer data for packages; OpenAPI and the `mobile` scope allowlist.
 - [ ] 2.5 Instance settings as variable defaults; refusal of secret and upstream names.
-- [ ] 2.6 Tile source setting with key and attribution.
+- [ ] 2.6 Tile source setting with key and attribution in `platform.mapbox_settings`; the settings page says to use a public key restricted at the provider and that every signed-in user can read it. Tests: the key is absent from `/.well-known/serviceradar/mobile` and every answer without a sign-in, and from logs and audit text.
 - [ ] 2.7 Tests: private and shared instances, disabled and revoked packages, a viewer without permission for one frame, a stale panel ID, an `in:wifi_sites` layer, a numeric column stored as decimal, a filtered layer, one row over the limit, the same version with a new view, every import path refusing a bad view.
 
 ## 3. SDK and CLI
@@ -16,6 +16,7 @@
 - [ ] 3.2 `mobile` in `dashboard.config` (an object, a module or an exported JSON file), the JSON schema, and `--no-mobile-view`.
 - [ ] 3.3 Phone preview in `dashboard dev`: a deck.gl renderer for the map format and simple renderers for the other panels, sample frames, light and dark, reload when the view changes.
 - [ ] 3.4 A map template with a mobile view, and an author guide that says how to move JavaScript calculations to SRQL.
+- [ ] 3.6 Administrator documentation for the tile source: use a public key restricted at the provider, never a secret key, and every signed-in user can read it.
 - [ ] 3.5 Release the SDK and CLI after a server release that accepts the key.
 
 ## 4. Apps (both platforms)

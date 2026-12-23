@@ -20,6 +20,8 @@ look like the rest of the app.
   Map layers travel to the phone as Arrow; charts and tables are resolved on the server.
 - **CLI:** validation with precise errors, and a phone preview in `dashboard dev`.
 - **Background map:** country outlines in the apps, or a tile source the administrator sets.
+  Its key is a public, provider-restricted key stored in `platform.mapbox_settings` and sent
+  only to signed-in users; this one value is an approved exception to the credential rule.
 - **Server:** checks the view at import and serves it through the mobile dashboard API.
 - **Built-in dashboards** get mobile views, Service Availability first.
 - A package without a mobile view still opens in the browser.
@@ -30,7 +32,7 @@ look like the rest of the app.
 - Affected code: the repository `carverauto/serviceradar-sdk-dashboard`, `js/cli`,
   `elixir/serviceradar_core` (manifest), `elixir/web-ng` (definition, mobile API,
   built-in packages) and the `mobile/` apps.
-- The stored manifest is already a JSON map. The tile source is a new setting and needs a migration.
+- The stored manifest is already a JSON map. The tile source is a new setting in `platform.mapbox_settings` and needs a migration.
 - Existing packages keep working. Their authors have to add a mobile view to get one.
 - Depends on: `add-mobile-oauth-and-api`, `add-mobile-dashboards-and-observability`.
   Archive those first; this change modifies a requirement they add.

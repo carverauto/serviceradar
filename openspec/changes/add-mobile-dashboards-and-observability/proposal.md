@@ -4,7 +4,8 @@
 
 The first thing an operator needs from a phone is to see what is wrong and look
 into it: open the right dashboard, find a device, read its state, search logs
-and handle an alert. All of this data is available through SRQL or JSON:API.
+and handle an alert. All of this data can be read through SRQL or JSON:API.
+Alert actions go through routes of the mobile API.
 
 ## What Changes
 
@@ -16,13 +17,15 @@ and handle an alert. All of this data is available through SRQL or JSON:API.
   metrics, related alerts, logs and cameras.
 - **Observe:** logs, events, traces, metrics and flows, with time range, filters
   and an SRQL editor with catalog-driven completion.
-- **Alerts:** list, detail, acknowledge, snooze and resolve.
+- **Alerts:** list, detail, acknowledge, snooze, unsnooze and resolve. The
+  actions use the mobile routes
+  `POST /api/mobile/v1/alerts/:id/{acknowledge,snooze,unsnooze,resolve}`.
 - SRQL is extended only where a screen shows a gap. Each gap is recorded and
   fixed in SRQL, not worked around in an app.
 
 ## Impact
 
 - Affected specs: new `mobile-observability`.
-- Affected code: `mobile/`, the `mobile` scope allowlist, `Alert` JSON:API (a
-  snooze route, which exists as an action but has no route today).
+- Affected code: `mobile/`, the `mobile` scope allowlist, the alert action
+  routes under `/api/mobile/v1/alerts`.
 - Depends on: `add-mobile-oauth-and-api`, `add-mobile-app-foundation`, PR #7594.

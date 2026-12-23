@@ -32,17 +32,30 @@ The app SHALL render `camera_grid` panels in any dashboard, with the wall's quer
 - **WHEN** the wall renders on a phone
 - **THEN** it shows B12's cameras, pinned cameras first, paged to fit the screen
 
-### Requirement: Live sessions stay within budget
-The app SHALL hold live sessions only for visible tiles, within the smaller of the server's live budget and the device limit, and SHALL show posters in other tiles.
+### Requirement: The app limits its live sessions
+The app SHALL hold live sessions only for visible tiles and at most four at once, and SHALL show posters in other tiles.
+The app SHALL close a session when its tile leaves the screen, and SHALL close its sessions when it goes to the background without picture in picture.
 
-#### Scenario: Budget exhausted elsewhere
-- **GIVEN** the user's budget is in use in a web browser
-- **WHEN** they open a wall in the app
-- **THEN** tiles show posters and say the live limit is reached
+#### Scenario: More than four visible tiles
+- **GIVEN** a wall with six tiles visible on the screen
+- **WHEN** the wall renders
+- **THEN** four tiles play live and the other two show posters
+
+#### Scenario: Tile scrolled away
+- **WHEN** a live tile leaves the screen
+- **THEN** its session closes
 
 #### Scenario: App in the background
 - **WHEN** the app goes to the background without picture in picture
 - **THEN** its live sessions close
+
+### Requirement: Live view reconnects with backoff
+After a lost connection the app SHALL try again with growing pauses of at most 30 seconds, each with a random spread.
+
+#### Scenario: Server restart
+- **GIVEN** many phones watching cameras
+- **WHEN** the server restarts
+- **THEN** each phone retries after growing, randomly spread pauses of at most 30 seconds, so they do not all return at the same moment
 
 ### Requirement: Users can play recordings
 The app SHALL play recordings and let the user move along the timeline, for users with recording permission.
@@ -54,7 +67,13 @@ The app SHALL play recordings and let the user move along the timeline, for user
 ### Requirement: Media playback uses scoped tickets
 The system SHALL issue short-lived playback tickets bound to the user, grant, camera and time range, which authorize only reading that media.
 A ticket MUST be rejected after expiry, for another camera or range, and once the grant is revoked, and MUST NOT appear in logs.
+Every request made with a ticket (playlist, init segment, media segment, thumbnail) SHALL also check the user's current camera and recording permission (`CameraArchiveAccess`).
 
 #### Scenario: Ticket reused for another camera
 - **WHEN** a ticket for one camera is used in a request for another
 - **THEN** the request is rejected
+
+#### Scenario: Permission removed during playback
+- **GIVEN** a user playing a recording with a valid ticket
+- **WHEN** an administrator removes the user's recording permission or the device-group grant for that camera
+- **THEN** the next playlist, segment or thumbnail request is rejected, before the ticket expires

@@ -95,6 +95,19 @@ a key: the provider now answers with an "API KEY REQUIRED" picture and status 20
 
 Mapbox styles need Mapbox's own SDK and are not used. The web fallback is a separate bug.
 
+**The tile key.** The key of the tile source is part of the tile address. It is stored in
+`platform.mapbox_settings`, not encrypted, and sent to signed-in phones, because phones load tiles
+directly from the provider. This is an approved exception to the rule that integration credentials
+live in `platform.network_credential_secrets`, for this one value only. The credential store does
+not fit: a value that every signed-in user can read is not a secret. The conditions:
+
+- the settings page and the documentation tell administrators to use a public key that is
+  restricted at the provider, and that every signed-in user can read it. A secret key must not
+  be put there;
+- the key is never in the public discovery document (`/.well-known/serviceradar/mobile`) or in
+  any other answer given without a sign-in;
+- the key is never written to logs or to the audit text.
+
 ### D4. Arrow on the phone
 
 The server runs every frame through its JSON path, which unwraps, projects and pages the rows, and

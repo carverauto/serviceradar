@@ -38,6 +38,22 @@ Payloads carry identifiers, severity, title and a short summary within the 4 KB
 platform limit. They never carry signed action links: the app acts through its
 own session.
 
+### D3a. No action tokens for mobile push
+
+Today `ServiceRadar.Notifications.ActionLinks` mints and stores a token in
+`notification_action_tokens` for every delivery whose provider type is
+`:native`, `:declarative` or `:wasm_plugin`, and offers the links to the message
+template. A token that is never sent is still a live capability in the
+database, so not sending it is not enough.
+
+A provider therefore states whether its messages can carry action links. The
+mobile push provider states no. `ActionLinks` issues nothing for such a
+provider, whatever its `provider_type` is: no token is created or stored, and
+the template gets no links. The provider stays `:native`; it is not disguised
+as `:stream` to avoid the minting. A tap opens the alert in the app, where the
+signed-in user acts through
+`POST /api/mobile/v1/alerts/:id/{acknowledge,snooze,unsnooze,resolve}`.
+
 ### D4. A channel in the notification platform
 
 A mobile push channel names recipients (users and role profiles). At dispatch it

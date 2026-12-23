@@ -7,16 +7,17 @@ logs and cameras on a phone, from any installation they use. The only native
 code today is FieldSurvey, an iOS survey tool with its own password log-in, no
 Bazel app build and no CI.
 
-This change is the first of six. It delivers two installable apps that connect
+This change is the second of seven. It delivers two installable apps that connect
 to an installation, sign in and show a home screen, together with the build,
 test and release path the later changes rely on:
 
 1. `add-mobile-oauth-and-api`: server sign-in and API
 2. `add-mobile-app-foundation`: this change
 3. `add-mobile-dashboards-and-observability`
-4. `add-mobile-cameras`
-5. `add-mobile-push-notifications`
-6. `integrate-fieldsurvey-into-mobile-app`
+4. `add-dashboard-sdk-mobile-views`
+5. `add-mobile-cameras`
+6. `add-mobile-push-notifications`
+7. `integrate-fieldsurvey-into-mobile-app`
 
 ## What Changes
 

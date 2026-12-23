@@ -70,6 +70,20 @@ Clients MUST NOT be able to supply a query, and the server MUST NOT send an inst
 - **WHEN** a viewer may not query one of the frames
 - **THEN** panels that use it report missing permission and the others show their data
 
+### Requirement: The tile source key reaches only signed-in users
+The system SHALL store the tile source key in `platform.mapbox_settings` as part of the tile address and SHALL send it only to signed-in users, because phones load tiles directly from the provider.
+The settings page SHALL tell administrators to use a public key restricted at the provider, and that every signed-in user can read it.
+The key MUST NOT appear in `/.well-known/serviceradar/mobile` or any other answer given without a sign-in, and MUST NOT appear in logs or audit text.
+
+#### Scenario: Signed out
+- **GIVEN** an administrator has set a tile source with a key
+- **WHEN** a client without a sign-in reads `/.well-known/serviceradar/mobile` or any other unauthenticated route
+- **THEN** the answer does not contain the key
+
+#### Scenario: Logs and audit
+- **WHEN** an administrator saves the tile source or a signed-in phone loads a map
+- **THEN** neither the logs nor the audit text contain the key
+
 ### Requirement: Built-in dashboards have mobile views
 Every dashboard package that ships with ServiceRadar SHALL include a mobile view.
 
