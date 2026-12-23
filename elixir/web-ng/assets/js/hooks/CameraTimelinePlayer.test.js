@@ -1250,3 +1250,45 @@ it("does not double-count overlay frames inside a coalesced window event or keep
   expect(merged.tooltip).toContain("Person (5x)")
   expect(merged.tooltip).not.toContain("(+2)")
 })
+
+it("buckets dense timed labels and coalesces dense events on long (>2m) playback scrubbers without covering the bar", () => {
+  const winStartUs = 1_700_000_000_000_000
+  const durationSec = 3600
+  // 200 POS timed labels spaced 18s apart across a 1-hour window
+  const timedLabels = Array.from({length: 200}, (_, idx) => ({
+    timed_label: "Sale $12.50",
+    timeline_ts_us: winStartUs + idx * 18 * 1_000_000,
+  }))
+  // 120 MQTT camera events spaced 30s apart across the same 1-hour window
+  const windowEvents = parseScrubberEvents(
+    JSON.stringify(
+      Array.from({length: 120}, (_, idx) => ({
+        category: "camera_event",
+        source_kind: "mqtt",
+        label: "MotionAlarm",
+        severity_id: 2,
+        occurrence_count: 1,
+        start_offset_seconds: idx * 30,
+        end_offset_seconds: idx * 30 + 2,
+      }))
+    )
+  )
+
+  const segments = buildScrubberEventSegments([], windowEvents, durationSec, {
+    timedLabels,
+    windowStartUs: winStartUs,
+  })
+
+  const metaSegs = segments.filter(s => s.category === "metadata")
+  expect(metaSegs.length).toBeGreaterThan(0)
+  expect(metaSegs.length).toBeLessThanOrEqual(24)
+  expect(metaSegs.reduce((sum, s) => sum + s.occurrenceCount, 0)).toBe(200)
+  expect(metaSegs.every(s => s.widthPct <= 0.7)).toBe(true)
+  expect(metaSegs[0].tooltip).toContain("Sale $12.50 (")
+
+  const eventSegs = segments.filter(s => s.category === "camera_event")
+  expect(eventSegs.length).toBeGreaterThan(0)
+  expect(eventSegs.length).toBeLessThanOrEqual(40)
+  expect(eventSegs.reduce((sum, s) => sum + s.occurrenceCount, 0)).toBe(120)
+  expect(eventSegs.every(s => s.widthPct <= 3.5)).toBe(true)
+})

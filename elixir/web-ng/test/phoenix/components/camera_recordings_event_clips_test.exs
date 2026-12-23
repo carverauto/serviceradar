@@ -1117,11 +1117,11 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
       |> base_assigns()
       |> render_recordings_doc()
 
-    # Vertical markers stay bounded and preserve total event count across clusters
+    # Vertical markers stay bounded (min 5.5% spacing) and preserve total event count across clusters
     markers = LazyHTML.query(doc, "#camera-timeline-coverage-bar [data-role='event-clip-marker']")
     marker_count = Enum.count(markers)
     assert marker_count > 0
-    assert marker_count <= 50
+    assert marker_count <= 20
 
     total_represented =
       markers
@@ -1139,10 +1139,10 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
 
     assert has_selector?(doc, "#camera-timeline-coverage-bar [data-role='event-clip-marker'][data-severity-id='4']")
 
-    # Horizontal scrubber caps dense events at 60 buckets while preserving total occurrence counts
+    # Horizontal scrubber caps dense events at 24 spaced buckets while preserving total occurrence counts
     [scrubber_json] = attr_of(doc, "#camera-timeline-player", "data-window-events")
     scrubber_events = Jason.decode!(scrubber_json)
-    assert length(scrubber_events) <= 60
+    assert length(scrubber_events) <= 24
     assert Enum.sum(Enum.map(scrubber_events, & &1["occurrence_count"])) == 121
   end
 
