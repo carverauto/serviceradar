@@ -293,6 +293,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries do
   def visual_atom("category"), do: :category
   def visual_atom("status_list"), do: :status_list
   def visual_atom("pivot"), do: :pivot
+  def visual_atom("camera_grid"), do: :camera_grid
   def visual_atom(_value), do: :table
 
   def field_label(field), do: "#{humanize_field(field_name(field))} (#{field_type(field)})"
@@ -460,6 +461,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries do
   defp intent_for_visual(:category), do: "category_breakdown"
   defp intent_for_visual(:status_list), do: "status_grid"
   defp intent_for_visual(:pivot), do: "pivot_table"
+  defp intent_for_visual(:camera_grid), do: "camera_grid"
   defp intent_for_visual(:table), do: "detail_rows"
   defp intent_for_visual(_visual), do: "detail_rows"
 
@@ -470,6 +472,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries do
   end
 
   defp output_description(:pivot), do: "Cross-tab table using two dimensions and one numeric measure."
+  defp output_description(:camera_grid), do: "Pages of live camera tiles."
   defp output_description(:availability), do: "Availability ratio from explicit or grouped count fields."
   defp output_description(:gauge), do: "Bounded metric with optional lookback comparison."
   defp output_description(:count), do: "Single count or numeric KPI with optional lookback comparison."
@@ -642,6 +645,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries do
     }
   end
 
+  defp binding_for_visual(:camera_grid, _fields), do: %{"dataset" => "source"}
+
   defp binding_for_visual(_visual, fields) do
     %{
       "value_field" => first_field_of_type(fields, :number),
@@ -721,8 +726,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries do
   end
 
   defp default_layout(visual, position) do
-    width = if visual in ["table", "pivot", "line", "area"], do: 12, else: 4
-    height = if visual in ["table", "pivot"], do: 8, else: 4
+    width = if visual in ["table", "pivot", "line", "area", "camera_grid"], do: 12, else: 4
+    height = Map.get(%{"table" => 8, "pivot" => 8, "camera_grid" => 14}, visual, 4)
 
     %{"w" => width, "h" => height}
     |> next_panel_layout(position)

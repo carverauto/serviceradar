@@ -20,7 +20,7 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Preview do
         if query == "" do
           {:error, :empty_query}
         else
-          bounded_query = bound_authored_query(query, limit)
+          bounded_query = bound_authored_query(query, limit, Keyword.get(opts, :default_time?, true))
 
           case srql_module.query(bounded_query, %{scope: scope, limit: limit}) do
             {:ok, %{"results" => results} = response} ->
@@ -33,7 +33,7 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Preview do
                  rows: rows,
                  row_count: length(rows),
                  fields: fields,
-                 compatible_visuals: Visuals.compatible_visuals(rows, fields),
+                 compatible_visuals: Visuals.compatible_visuals(rows, fields, query),
                  viz: Map.get(response, "viz"),
                  pagination: Map.get(response, "pagination")
                }}
@@ -57,9 +57,9 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Preview do
 
       def preview_query(_scope, _srql_query, _opts), do: {:error, :empty_query}
 
-      defp bound_authored_query(query, limit) when is_binary(query) do
+      defp bound_authored_query(query, limit, default_time?) when is_binary(query) do
         tokens = QueryTokens.split(query)
-        has_time? = Enum.any?(tokens, &time_token?/1)
+        has_time? = not default_time? or Enum.any?(tokens, &time_token?/1)
 
         tokens
         |> Enum.reject(&limit_token?/1)

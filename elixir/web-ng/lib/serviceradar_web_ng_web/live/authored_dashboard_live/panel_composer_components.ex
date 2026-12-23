@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComposerComponents do
   attr :panel_form, :any, required: true
   attr :panel_preview, :any, default: nil
   attr :panel_results, :map, default: %{}
+  attr :current_scope, :any, required: true
   attr :clone_targets, :list, default: []
   attr :clone_target_id, :string, default: ""
 
@@ -55,6 +56,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComposerComponents do
               panel={CanvasState.editing_panel(@dashboard, @editing_panel_id)}
               preview={@panel_preview}
               panel_results={@panel_results}
+              current_scope={@current_scope}
             />
           </.form>
 

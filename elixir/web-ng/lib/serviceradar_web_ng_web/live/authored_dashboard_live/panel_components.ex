@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComponents do
   alias ServiceRadarWebNG.Dashboards.PanelData.Stat
   alias ServiceRadarWebNG.Dashboards.PanelData.Table
   alias ServiceRadarWebNG.Dashboards.PanelData.Values
+  alias ServiceRadarWebNGWeb.CameraGridLive
 
   attr(:panel, :map, required: true)
   attr(:result, :any, default: nil)
@@ -19,6 +20,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComponents do
   attr(:can_manage?, :boolean, default: false)
   attr(:csv_data_url, :string, default: nil)
   attr(:timezone, :string, default: "Etc/UTC")
+  attr(:socket, :any, default: nil, doc: "the dashboard's socket, which a camera grid is mounted in")
 
   def panel_result(%{result: {:ok, preview}} = assigns) do
     assigns =
@@ -60,7 +62,16 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComponents do
         <pre class="overflow-x-auto whitespace-pre-wrap font-mono text-xs"><%= @panel.srql_query %></pre>
       </div>
       <div class="sr-authored-dashboard-panel-body p-4">
+        <CameraGridLive.grid
+          :if={@panel.visual_type in [:camera_grid, "camera_grid"]}
+          socket={@socket}
+          panel_id={@panel.id}
+          query={@result |> elem(1) |> Map.fetch!(:query)}
+          config={@panel.visual_config || %{}}
+          timezone={@timezone}
+        />
         <.render_visual
+          :if={@panel.visual_type not in [:camera_grid, "camera_grid"]}
           panel={@panel}
           rows={@rows}
           fields={@fields}

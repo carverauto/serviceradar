@@ -1,6 +1,7 @@
 defmodule ServiceRadarWebNG.Dashboards.Authored.Visuals do
   @moduledoc false
 
+  alias ServiceRadar.Dashboards.CameraGrid
   alias ServiceRadarWebNG.Dashboards.Authored.VisualOptions
 
   @spec visual_options() :: [map()]
@@ -45,6 +46,17 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Visuals do
   end
 
   def compatible_visuals(_rows, _fields), do: [:table]
+
+  @doc """
+  `compatible_visuals/2` plus the camera grid, which depends on the query and
+  not on its rows: a wall is valid while no camera matches it yet.
+  """
+  @spec compatible_visuals([map()], [map()], String.t()) :: [atom()]
+  def compatible_visuals(rows, fields, query) do
+    rows
+    |> compatible_visuals(fields)
+    |> maybe_add_visual(:camera_grid, CameraGrid.validate(query, %{}) == :ok)
+  end
 
   @spec infer_fields([map()], map() | nil) :: [map()]
   def infer_fields(rows, viz \\ nil)
