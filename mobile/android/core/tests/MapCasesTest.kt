@@ -54,6 +54,11 @@ class MapCasesTest {
             mapStyle(listOf(layer(case.getValue(key))), MapPalette.Light, null, "asset://map"),
         )
         assertSame(style("drawn_as"), style("layer"), "style")
+        val rows = case["rows"]?.jsonArray?.map { it.jsonObject } ?: return@forEach
+        fun features(key: String) = Json.parseToJsonElement(
+            MapFeatures.of(layer(case.getValue(key)), JsonRows(rows), MapPalette.Light).geoJson,
+        )
+        assertSame(features("drawn_as"), features("layer"), "features")
     }
 
     @Test

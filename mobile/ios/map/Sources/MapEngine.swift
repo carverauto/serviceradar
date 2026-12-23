@@ -16,8 +16,8 @@ final class MapEngine: NSObject {
     private var style: MLNStyle?
     /// What each source of `style` contains, or will contain once it is parsed.
     private var sent: [String: DrawnLayer] = [:]
-    /// The rows each source of `style` shows. Taps are resolved against them.
-    private var rendered: [String: MapLayerRows] = [:]
+    /// What each source of `style` shows. Taps are resolved against its rows.
+    private var rendered: [String: DrawnLayer] = [:]
     /// The layers still to be parsed, in order. One worker fills the sources one after the other: a parsed layer of
     /// 20,000 rows takes many times the memory of its text.
     private var pending: [DrawnLayer] = []
@@ -85,6 +85,8 @@ final class MapEngine: NSObject {
 
     /// The map left the screen: nothing more is parsed or shown.
     func stop() {
+        view.delegate = nil
+        onTap = { _, _ in }
         filling?.cancel()
         filling = nil
         pending = []
@@ -99,18 +101,19 @@ final class MapEngine: NSObject {
     /// Parses the rows away from the main thread, and drops them when newer ones have arrived meanwhile.
     private func fill(_ layer: DrawnLayer) async {
         let id = layer.source.layer.id
-        guard !Task.isCancelled, sent[id] === layer else { return }
+        guard !Task.isCancelled, sent[id] === layer, rendered[id] !== layer else { return }
         let parsed = await Task.detached { ParsedShape(layer.features.geoJSON) }.value
         guard !Task.isCancelled, sent[id] === layer, let source = style?.source(withIdentifier: id) as? MLNShapeSource
         else { return }
         source.shape = parsed.shape
-        rendered[id] = layer.source
+        rendered[id] = layer
     }
 
     private func move(_ drawing: MapDrawing) {
-        guard !movedByUser, !view.bounds.isEmpty,
-            let next = camera.map(Place.camera) ?? drawing.bounds.map(Place.bounds), next != place
+        guard !movedByUser, let next = camera.map(Place.camera) ?? drawing.bounds.map(Place.bounds), next != place
         else { return }
+        // Fitting bounds needs a map larger than the space around them.
+        if case .bounds = next, view.bounds.width <= 2 * fitPadding || view.bounds.height <= 2 * fitPadding { return }
         place = next
         switch next {
         case .camera(let camera):
@@ -121,7 +124,7 @@ final class MapEngine: NSObject {
             let area = MLNCoordinateBounds(
                 sw: CLLocationCoordinate2D(latitude: bounds.south, longitude: bounds.west),
                 ne: CLLocationCoordinate2D(latitude: bounds.north, longitude: bounds.east))
-            let padding = UIEdgeInsets(top: 32, left: 32, bottom: 32, right: 32)
+            let padding = UIEdgeInsets(top: fitPadding, left: fitPadding, bottom: fitPadding, right: fitPadding)
             view.setVisibleCoordinateBounds(area, edgePadding: padding, animated: false, completionHandler: nil)
         }
     }
@@ -145,7 +148,7 @@ final class MapEngine: NSObject {
             return true
         }
         // For a moment after new rows arrived, the map still shows the ones before them.
-        guard let feature, let shown = rendered[source.layer.id],
+        guard let feature, let shown = rendered[source.layer.id]?.source,
             let row = (feature.attribute(forKey: MapFeatures.row) as? NSNumber)?.intValue
         else { return false }
         if (0..<shown.rows.count).contains(row) { onTap(shown, row) }
@@ -163,9 +166,16 @@ final class MapEngine: NSObject {
 
 // MapLibre calls its delegate on the main thread, but its Objective-C protocol does not say so.
 extension MapEngine: MLNMapViewDelegate {
+    /// A style that was replaced before it finished loading lacks the sources of the requested one, and is ignored.
     nonisolated func mapView(_ mapView: MLNMapView, didFinishLoading style: MLNStyle) {
         MainActor.assumeIsolated {
-            self.style = view.style
+            guard requestedStyle != nil, let drawing, let style = view.style,
+                drawing.layers.allSatisfy({ style.source(withIdentifier: $0.source.layer.id) is MLNShapeSource })
+            else { return }
+            self.style = style
+            sent = [:]
+            rendered = [:]
+            pending = []
             update()
         }
     }
@@ -187,6 +197,8 @@ extension MapEngine: MLNMapViewDelegate {
         }
     }
 }
+
+private let fitPadding: CGFloat = 32
 
 /// A shape that one task makes and hands over to the main thread.
 private struct ParsedShape: @unchecked Sendable {

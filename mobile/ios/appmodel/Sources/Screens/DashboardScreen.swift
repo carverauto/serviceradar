@@ -19,6 +19,7 @@ public final class DashboardScreen: ScreenModel {
     @ObservationIgnored private let api: DashboardsAPI
     @ObservationIgnored private let onMissing: @MainActor () -> Void
     @ObservationIgnored private var request: Task<Void, Never>?
+    @ObservationIgnored private var isClosed = false
 
     /// Calls `onMissing` when the server has no such dashboard for the app.
     init(
@@ -44,7 +45,7 @@ public final class DashboardScreen: ScreenModel {
     }
 
     private func ask() {
-        guard request == nil else { return }
+        guard request == nil, !isClosed else { return }
         failure = nil
         // Goes on when the user is on another screen for a moment.
         request = Task {
@@ -71,6 +72,7 @@ public final class DashboardScreen: ScreenModel {
     }
 
     func close() {
+        isClosed = true
         request?.cancel()
         request = nil
         open?.close()

@@ -130,7 +130,9 @@ class OpenDashboard(
         inputs: PanelInputs,
     ) {
         val drawable = (result.data as? MapData)?.drawable.orEmpty()
-        val layers = drawable.associate { it.id to (before[it.id] ?: LayerState(it)) }
+        val layers = drawable.associate { layer ->
+            layer.id to (before[layer.id]?.takeIf { it.drawn.layer == layer } ?: LayerState(layer))
+        }
         update(panelId, PanelState(result, loading = layers.isNotEmpty(), layers = layers))
         coroutineScope {
             for (definition in drawable) {
@@ -160,7 +162,7 @@ class OpenDashboard(
 
     /** Data for the inputs before would be misleading, so it goes at once. */
     private fun change(inputs: PanelInputs) {
-        if (inputs == current.value.inputs) return
+        if (isClosed || inputs == current.value.inputs) return
         requests.values.forEach { it.cancel() }
         current.value = OpenDashboardState(inputs, current.value.panels.mapValues { PanelState() })
         reload()

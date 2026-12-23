@@ -11,7 +11,7 @@ data class PositionFields(val longitude: String, val latitude: String)
 /** Which zoom levels show a layer; null means no limit. */
 data class ZoomRange(val min: Double?, val max: Double?)
 
-class ClusterRule(
+data class ClusterRule(
     val radius: Double,
     /** From this zoom level on, every point is drawn by itself. */
     val disableAtZoom: Int,
@@ -27,7 +27,7 @@ sealed interface MapLayer {
     /** Null when the author names no details for a row. */
     val sheet: MapSheet?
 
-    class Points(
+    data class Points(
         override val id: String,
         override val zoom: ZoomRange,
         override val sheet: MapSheet?,
@@ -37,7 +37,7 @@ sealed interface MapLayer {
         val cluster: ClusterRule?,
     ) : MapLayer
 
-    class Labels(
+    data class Labels(
         override val id: String,
         override val zoom: ZoomRange,
         override val sheet: MapSheet?,
@@ -47,7 +47,7 @@ sealed interface MapLayer {
         val color: ColorRule,
     ) : MapLayer
 
-    class Lines(
+    data class Lines(
         override val id: String,
         override val zoom: ZoomRange,
         override val sheet: MapSheet?,
@@ -65,7 +65,9 @@ sealed interface MapLayer {
          */
         fun parse(json: JsonObject): MapLayer? {
             val id = json.string("id")?.takeIf(LAYER_ID::matches) ?: return null
-            val zoom = ZoomRange(json.within("min_zoom", ZOOM_LIMITS), json.within("max_zoom", ZOOM_LIMITS))
+            val low = json.within("min_zoom", ZOOM_LIMITS)
+            val high = json.within("max_zoom", ZOOM_LIMITS)
+            val zoom = if (low != null && high != null && low > high) ZoomRange(high, low) else ZoomRange(low, high)
             val sheet = (json["sheet"] as? JsonObject)?.let(MapSheet::parse)
             return when (val type = json.string("type")) {
                 "scatterplot" -> Points(

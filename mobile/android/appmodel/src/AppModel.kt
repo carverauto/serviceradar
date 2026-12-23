@@ -20,6 +20,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -357,6 +358,7 @@ class AppModel(
 
     /** Whoever sees the sign-in screen has nothing of the server left on the phone. */
     private suspend fun showSignIn(installation: Installation, notice: SignInNotice?) {
+        currentCoroutineContext().ensureActive()
         connections.signOut(installation)
         replace(AppState.SignIn(installation, notice))
     }

@@ -133,4 +133,9 @@ public struct Panel: Decodable, Equatable, Sendable {
         case id, title, type, layout
         case refresh = "refreshSeconds"
     }
+
+    public static func == (lhs: Panel, rhs: Panel) -> Bool {
+        lhs.id == rhs.id && lhs.title == rhs.title && lhs.type == rhs.type && lhs.layout == rhs.layout
+            && lhs.refreshSeconds == rhs.refreshSeconds
+    }
 }

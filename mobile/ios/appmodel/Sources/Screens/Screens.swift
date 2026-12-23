@@ -17,7 +17,7 @@ public final class Screens {
     var paths: [AppTab: [Screen]]
     @ObservationIgnored private var home: Home
     @ObservationIgnored private let api: DashboardsAPI
-    @ObservationIgnored private var changing: Set<Change> = []
+    @ObservationIgnored private var changing: [Change: Task<Void, Never>] = [:]
 
     init(api: DashboardsAPI, home: Home) {
         self.api = api
@@ -78,16 +78,22 @@ public final class Screens {
     /// Does nothing while the last change of the same dashboard is on its way.
     public func setFavorite(_ isFavorite: Bool, _ type: DashboardType, id: String) {
         let change = Change(type: type, id: id)
-        guard changing.insert(change).inserted else { return }
+        guard changing[change] == nil else { return }
         favoriteNotSaved = nil
-        Task {
+        changing[change] = Task {
+            let answer: Result<Bool, APIError>
             do throws(APIError) {
-                let saved = try await api.setFavorite(isFavorite, type, id: id)
-                for screen in paths.values.joined() { screen.favoriteChanged(saved, type, id: id) }
+                answer = .success(try await api.setFavorite(isFavorite, type, id: id))
             } catch {
-                favoriteNotSaved = error
+                answer = .failure(error)
             }
-            changing.remove(change)
+            guard !Task.isCancelled else { return }
+            changing[change] = nil
+            switch answer {
+            case .success(let saved):
+                for screen in paths.values.joined() { screen.favoriteChanged(saved, type, id: id) }
+            case .failure(let error): favoriteNotSaved = error
+            }
         }
     }
 
@@ -106,6 +112,8 @@ public final class Screens {
 
     /// Stops what every screen is waiting for. Called when the user leaves the installation.
     func close() {
+        for task in changing.values { task.cancel() }
+        changing = [:]
         for screen in paths.values.joined() { screen.close() }
     }
 

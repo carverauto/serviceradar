@@ -18,9 +18,13 @@ suspend fun deleteMapTiles(context: Context) {
     suspendCancellableCoroutine { done ->
         OfflineManager.getInstance(context).clearAmbientCache(
             object : OfflineManager.FileSourceCallback {
-                override fun onSuccess() = done.resume(Unit)
+                override fun onSuccess() {
+                    if (done.isActive) done.resume(Unit)
+                }
 
-                override fun onError(message: String) = done.resumeWithException(IOException(message))
+                override fun onError(message: String) {
+                    if (done.isActive) done.resumeWithException(IOException(message))
+                }
             },
         )
     }

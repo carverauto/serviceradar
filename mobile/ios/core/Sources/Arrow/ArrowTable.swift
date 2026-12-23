@@ -43,7 +43,8 @@ public struct ArrowValues<Element: Sendable>: Sendable {
     @inlinable public subscript(row: Int) -> Element? { isNull(row) ? nil : elements[row] }
 
     @inlinable public func isNull(_ row: Int) -> Bool {
-        if let validity { !validity[row] } else { false }
+        precondition(elements.indices.contains(row), "row outside the table")
+        return if let validity { !validity[row] } else { false }
     }
 }
 
@@ -59,6 +60,7 @@ public struct ArrowText: Sendable {
     }
 
     public func isNull(_ row: Int) -> Bool {
-        if let validity { !validity[row] } else { false }
+        precondition(row >= 0 && row + 1 < offsets.count, "row outside the table")
+        return if let validity { !validity[row] } else { false }
     }
 }

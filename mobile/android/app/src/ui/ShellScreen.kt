@@ -19,6 +19,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -211,7 +212,7 @@ private fun RowScope.ScreenActions(tab: Tab, screen: Screen?, state: AppState.Re
             Icon(painterResource(R.drawable.ic_search), stringResource(R.string.search))
         }
 
-        is DashboardScreen -> {
+        is DashboardScreen -> key(screen.key) {
             val dashboard by screen.state.collectAsState()
             dashboard.isFavorite?.let { isFavorite ->
                 FavoriteButton(dashboard.title, isFavorite) {
@@ -237,7 +238,7 @@ private fun FavoriteNotSaved(screens: Screens, installation: String) {
 private fun title(tab: Tab, screen: Screen?): String {
     val own =
         when (screen) {
-            is DashboardScreen -> screen.state.collectAsState().value.title
+            is DashboardScreen -> key(screen.key) { screen.state.collectAsState().value.title }
             is FolderScreen -> screen.title
             is SearchScreen -> stringResource(R.string.search)
             is FavoritesScreen, is NoDashboardsScreen, null -> ""

@@ -27,6 +27,96 @@ def challenge(verifier: str) -> str:
     return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
 
 
+class _Table:
+    """A table of a FlatBuffer: its slots are found through the list of offsets that it points to."""
+
+    def __init__(self, data: bytes, place: int):
+        self.data, self.place = data, place
+        slots = place - struct.unpack_from("<i", data, place)[0]
+        size = struct.unpack_from("<H", data, slots)[0]
+        self.slots = struct.unpack_from(f"<{(size - 4) // 2}H", data, slots + 4)
+
+    def _at(self, slot: int) -> int | None:
+        return self.place + self.slots[slot] if slot < len(self.slots) and self.slots[slot] else None
+
+    def number(self, slot: int, form: str, default=0):
+        at = self._at(slot)
+        return default if at is None else struct.unpack_from(form, self.data, at)[0]
+
+    def _target(self, slot: int) -> int:
+        at = self._at(slot)
+        return at + struct.unpack_from("<I", self.data, at)[0]
+
+    def table(self, slot: int) -> "_Table":
+        return _Table(self.data, self._target(slot))
+
+    def text(self, slot: int) -> str:
+        at = self._target(slot)
+        return self.data[at + 4 : at + 4 + struct.unpack_from("<I", self.data, at)[0]].decode()
+
+    def tables(self, slot: int) -> list["_Table"]:
+        at = self._target(slot)
+        count = struct.unpack_from("<I", self.data, at)[0]
+        places = (at + 4 + 4 * index for index in range(count))
+        return [_Table(self.data, place + struct.unpack_from("<I", self.data, place)[0]) for place in places]
+
+    def structs(self, slot: int, form: str) -> list[tuple]:
+        at = self._target(slot)
+        count, size = struct.unpack_from("<I", self.data, at)[0], struct.calcsize(form)
+        return [struct.unpack_from(form, self.data, at + 4 + size * index) for index in range(count)]
+
+
+def _root(data: bytes, start: int) -> _Table:
+    return _Table(data, start + struct.unpack_from("<I", data, start)[0])
+
+
+# Type numbers and slots from Schema.fbs and Message.fbs of https://github.com/apache/arrow/tree/main/format.
+_TYPES = {(2, 64): "Int64", (3, 2): "Float64", 5: "Utf8", 6: "Boolean"}
+
+
+def read_arrow(content: bytes) -> tuple[list[dict], list[list]]:
+    """Reads an Arrow file with one record batch, written apart from the server's writer as a check of it."""
+    assert content[:6] == content[-6:] == b"ARROW1"
+    footer_length = struct.unpack_from("<i", content, len(content) - 10)[0]
+    footer = _root(content, len(content) - 10 - footer_length)
+    columns = []
+    for field in footer.table(1).tables(1):
+        number = field.number(2, "<B")
+        detail = field.table(3)
+        key = {2: (2, detail.number(0, "<i")), 3: (3, detail.number(0, "<h"))}.get(number, number)
+        columns.append({"name": field.text(0), "type": _TYPES[key]})
+    [(offset, metadata_length, _, _)] = footer.structs(3, "<qiiq")
+    assert struct.unpack_from("<i", content, offset)[0] == -1
+    message = _root(content, offset + 8)
+    assert message.number(1, "<B") == 3
+    batch = message.table(2)
+    count, body = batch.number(0, "<q"), offset + metadata_length
+    buffers = iter(batch.structs(2, "<qq"))
+
+    def buffer() -> bytes:
+        start, length = next(buffers)
+        return content[body + start : body + start + length]
+
+    def bit(bits: bytes, row: int) -> bool:
+        return bool(bits[row // 8] >> (row % 8) & 1)
+
+    cells = []
+    for column, (length, nulls) in zip(columns, batch.structs(1, "<qq"), strict=True):
+        assert length == count
+        valid = buffer()
+        match column["type"]:
+            case "Int64" | "Float64":
+                values = struct.unpack(f"<{count}{'q' if column['type'] == 'Int64' else 'd'}", buffer()[: 8 * count])
+            case "Boolean":
+                flags = buffer()
+                values = [bit(flags, row) for row in range(count)]
+            case "Utf8":
+                ends, texts = struct.unpack(f"<{count + 1}i", buffer()[: 4 * (count + 1)]), buffer()
+                values = [texts[ends[row] : ends[row + 1]].decode() for row in range(count)]
+        cells.append([values[row] if not nulls or bit(valid, row) else None for row in range(count)])
+    return columns, [list(row) for row in zip(*cells)] if cells else []
+
+
 class StubServerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -144,6 +234,15 @@ class StubServerTest(unittest.TestCase):
                 self.call(method, path, status=401)
                 self.call(method, path, token="unknown", status=401)
 
+    def test_a_token_counts_only_after_the_bearer_scheme(self):
+        token = self.sign_in()["access_token"]
+        for header in (token, f"Basic {token}", f"bearer {token}"):
+            with self.subTest(header=header.split(" ")[0]):
+                response = self.request("GET", BOOTSTRAP, headers={"Authorization": header})
+                response.read()
+                self.assertEqual(401, response.status)
+        self.call("GET", BOOTSTRAP, token=token)
+
     def test_browsing_reaches_every_dashboard_and_panel(self):
         token = self.sign_in()["access_token"]
         pending, seen = [None], []
@@ -188,18 +287,13 @@ class StubServerTest(unittest.TestCase):
         content = response.read()
         self.assertEqual(200, response.status, path)
         self.assertEqual("application/vnd.apache.arrow.file", response.headers["Content-Type"], path)
-        self.assertEqual((b"ARROW1", b"ARROW1"), (content[:6], content[-6:]), path)
         if source.with_name(source.name + ".arrow").exists():
             self.assertEqual(source.with_name(source.name + ".arrow").read_bytes(), content, path)
             self.assertEqual("0", response.headers["x-serviceradar-unplaced"], path)
             return
         table = json.loads(source.with_name(source.name + ".json").read_text("utf-8"))
         self.assertEqual(str(table.get("unplaced", 0)), response.headers["x-serviceradar-unplaced"], path)
-        # Arrow keeps the texts of a column one after the other, in the order of the rows.
-        for index, column in enumerate(table["columns"]):
-            if column["type"] == "Utf8":
-                texts = b"".join((row[index] or "").encode() for row in table["rows"])
-                self.assertIn(texts, content, f"{column['name']} in {path}")
+        self.assertEqual((table["columns"], table["rows"]), read_arrow(content), path)
 
     def test_dashboards_answer_only_under_their_own_address(self):
         token = self.sign_in()["access_token"]
@@ -213,7 +307,7 @@ class StubServerTest(unittest.TestCase):
     def test_a_tile_is_a_picture(self):
         response = self.request("GET", "/tiles/light/2/1/1.png")
         content = response.read()
-        self.assertEqual("image/png", response.headers["Content-Type"])
+        self.assertEqual((200, "image/png"), (response.status, response.headers["Content-Type"]))
         self.assertEqual((b"\x89PNG\r\n\x1a\n", (256, 256)), (content[:8], struct.unpack(">II", content[16:24])))
 
     def test_a_favourite_shows_everywhere_until_a_reset(self):

@@ -219,7 +219,9 @@ class Handler(BaseHTTPRequestHandler):
         if fault.status:
             reply = fault.reply()
         else:
-            bearer = self.headers.get("Authorization", "").removeprefix("Bearer ")
+            scheme, _, bearer = self.headers.get("Authorization", "").partition(" ")
+            if scheme != "Bearer":
+                bearer = ""
             reply = installation.answer(self.command, url.path, dict(parse_qsl(url.query)), body, bearer)
         if fault.drop:
             self.connection.shutdown(socket.SHUT_RDWR)

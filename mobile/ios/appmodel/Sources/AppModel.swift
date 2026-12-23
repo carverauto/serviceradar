@@ -97,6 +97,7 @@ public final class AppModel {
         run(.starting) {
             do {
                 try await self.storage.deleteMapTiles()
+                guard !Task.isCancelled else { return self.state }
                 try self.storage.deleteAll()
             } catch {
                 return .failed(.storageUnavailable, during: .start)
@@ -116,7 +117,10 @@ public final class AppModel {
 
     // MARK: Installations
 
-    public func addInstallation() { showConnect() }
+    public func addInstallation() {
+        if case .starting = state { return }
+        showConnect()
+    }
 
     /// Stops the check of an address, so the user can correct it. Without one, leaves the
     /// connect screen for the active installation.

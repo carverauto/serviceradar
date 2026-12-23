@@ -33,6 +33,12 @@ struct MapCasesTests {
                 return try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))
             }
             #expect(differences(styles[0], styles[1]) == [], "\(item.name)")
+            guard let rows = item.rows else { continue }
+            let features = try [item.drawnAs, item.layer].map {
+                let json = MapFeatures(layer: $0, rows: JSONRows(rows: rows), palette: .light).geoJSON
+                return try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))
+            }
+            #expect(differences(features[0], features[1]) == [], "\(item.name)")
         }
     }
 
@@ -102,9 +108,10 @@ private struct SharedCases: Decodable {
         let name: String
         let layer: MapLayer
         let drawnAs: MapLayer
+        let rows: [[String: JSONValue]]?
 
         private enum CodingKeys: String, CodingKey {
-            case name, layer
+            case name, layer, rows
             case drawnAs = "drawn_as"
         }
     }

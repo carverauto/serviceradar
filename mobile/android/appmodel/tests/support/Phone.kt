@@ -35,6 +35,9 @@ class Phone(private val test: TestScope, private val internet: HttpTransport) {
     /** While this is set, the map tiles cannot be deleted. */
     var areTilesStuck = false
 
+    /** What happens while the map tiles are being deleted. */
+    var whileTilesAreDeleted: suspend () -> Unit = {}
+
     /** What the clock says that the lock uses, and what the user does when the phone asks for the passcode. */
     var time = DeviceTime("boot-1", 1_000_000)
     var passcodeAnswer = DeviceAuthentication.Answer.PASSED
@@ -112,7 +115,10 @@ class Phone(private val test: TestScope, private val internet: HttpTransport) {
                 passcodeAnswer
             }
         val clock = VirtualClock(test.testScheduler)
-        val tiles = MapTileStorage(storage) { if (areTilesStuck) throw IOException("tiles") }
+        val tiles = MapTileStorage(storage) {
+            whileTilesAreDeleted()
+            if (areTilesStuck) throw IOException("tiles")
+        }
         return AppModel(internet, tiles, process, "Phone", lock, clock, Dispatchers.Unconfined)
     }
 }

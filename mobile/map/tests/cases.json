@@ -370,7 +370,75 @@
     {
       "name": "a number too large for the app",
       "layer": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "min_zoom": 1e999, "radius": 1e999},
-      "drawn_as": {"id": "a", "type": "scatterplot", "position": ["x", "y"]}
+      "drawn_as": {"id": "a", "type": "scatterplot", "position": ["x", "y"]},
+      "rows": [{"x": 0, "y": 0}]
+    },
+    {
+      "name": "zoom levels the wrong way round",
+      "layer": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "min_zoom": 9, "max_zoom": 3},
+      "drawn_as": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "min_zoom": 3, "max_zoom": 9}
+    },
+    {
+      "name": "radius bounds the wrong way round",
+      "layer": {
+        "id": "a",
+        "type": "scatterplot",
+        "position": ["x", "y"],
+        "radius_field": "n",
+        "radius_min": 30,
+        "radius_max": 10,
+        "radius_sqrt": false
+      },
+      "drawn_as": {
+        "id": "a",
+        "type": "scatterplot",
+        "position": ["x", "y"],
+        "radius_field": "n",
+        "radius_min": 10,
+        "radius_max": 30,
+        "radius_sqrt": false
+      },
+      "rows": [{"x": 0, "y": 0, "n": 0}, {"x": 0, "y": 0, "n": 20}, {"x": 0, "y": 0, "n": 100}]
+    },
+    {
+      "name": "a radius scale below the server's rules",
+      "layer": {
+        "id": "a",
+        "type": "scatterplot",
+        "position": ["x", "y"],
+        "radius_field": "n",
+        "radius_scale": -4,
+        "radius_sqrt": false
+      },
+      "drawn_as": {
+        "id": "a",
+        "type": "scatterplot",
+        "position": ["x", "y"],
+        "radius_field": "n",
+        "radius_scale": 0,
+        "radius_sqrt": false
+      },
+      "rows": [{"x": 0, "y": 0, "n": -5}, {"x": 0, "y": 0, "n": 5}]
+    },
+    {
+      "name": "a radius scale above the server's rules",
+      "layer": {
+        "id": "a",
+        "type": "scatterplot",
+        "position": ["x", "y"],
+        "radius_field": "n",
+        "radius_scale": 1e7,
+        "radius_sqrt": false
+      },
+      "drawn_as": {
+        "id": "a",
+        "type": "scatterplot",
+        "position": ["x", "y"],
+        "radius_field": "n",
+        "radius_scale": 1e6,
+        "radius_sqrt": false
+      },
+      "rows": [{"x": 0, "y": 0, "n": 0.00001}]
     }
   ],
   "arcs": [

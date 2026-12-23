@@ -36,7 +36,11 @@ sealed interface MapColor {
 }
 
 /** One colour for every row, or a colour for each value of [field]. */
-class ColorRule(val field: String?, private val colors: Map<String, MapColor>, private val default: MapColor) {
+data class ColorRule(
+    val field: String?,
+    private val colors: Map<String, MapColor>,
+    private val default: MapColor,
+) {
     /** [value] is the text of the row's [field]. */
     fun color(value: String?, palette: MapPalette): String = (colors[value] ?: default).value(palette)
 
@@ -55,7 +59,7 @@ class ColorRule(val field: String?, private val colors: Map<String, MapColor>, p
 }
 
 /** One radius for every row, or a radius computed from the number in [field]. In points. */
-class RadiusRule(
+data class RadiusRule(
     val field: String?,
     private val fixed: Double,
     private val min: Double,
@@ -67,23 +71,31 @@ class RadiusRule(
         if (field == null) return fixed
         val number = value ?: 0.0
         val size = if (squareRoot) sqrt(maxOf(number, 0.0)) else number
-        return maxOf(min, minOf(max, size * scale))
+        val radius = size * scale
+        return if (radius.isNaN()) min else radius.coerceIn(min, max)
     }
 
     companion object {
-        internal fun parse(layer: JsonObject): RadiusRule = RadiusRule(
-            field = layer.string("radius_field"),
-            fixed = layer.within("radius", RADIUS_LIMITS) ?: 5.0,
-            min = layer.within("radius_min", RADIUS_LIMITS) ?: 5.0,
-            max = layer.within("radius_max", RADIUS_LIMITS) ?: 24.0,
-            scale = layer.double("radius_scale") ?: 1.0,
-            squareRoot = layer.boolean("radius_sqrt") ?: true,
-        )
+        internal fun parse(layer: JsonObject): RadiusRule {
+            val low = layer.within("radius_min", RADIUS_LIMITS) ?: 5.0
+            val high = layer.within("radius_max", RADIUS_LIMITS) ?: 24.0
+            return RadiusRule(
+                field = layer.string("radius_field"),
+                fixed = layer.within("radius", RADIUS_LIMITS) ?: 5.0,
+                min = minOf(low, high),
+                max = maxOf(low, high),
+                scale = layer.within("radius_scale", RADIUS_SCALE_LIMITS) ?: 1.0,
+                squareRoot = layer.boolean("radius_sqrt") ?: true,
+            )
+        }
     }
 }
 
 /** The radius of a point, in points, as the server's rules allow it. */
 private val RADIUS_LIMITS = 1.0..64.0
+
+/** The factor from a row's number to a radius, as the server's rules allow it. */
+private val RADIUS_SCALE_LIMITS = 0.0..1_000_000.0
 
 /** The number in [name], moved into [limits] as the server's rules for a mobile view allow it. */
 internal fun JsonObject.within(name: String, limits: ClosedFloatingPointRange<Double>): Double? =

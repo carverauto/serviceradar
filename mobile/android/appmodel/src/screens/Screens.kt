@@ -119,7 +119,7 @@ class Screens internal constructor(
         // Only the server knows whether the app can show it.
         is Home.Package ->
             dashboard(DashboardType.PACKAGE, home.id, home.link.title, null, Feature.HOME_DASHBOARD) {
-                replaceHome(favorites(home.link))
+                if (this.home == home) replaceHome(favorites(home.link))
             }
 
         is Home.Favorites -> favorites(home.link)

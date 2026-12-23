@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -44,7 +45,7 @@ fun DashboardInputs(open: OpenDashboard, inputs: PanelInputs, modifier: Modifier
     verticalArrangement = Arrangement.spacedBy(Spacing.xsmall),
 ) {
     Choice(stringResource(R.string.time_range), inputs.time, TIME_RANGES, { it.label }, onChoose = open::setTimeRange)
-    for (variable in open.dashboard.variables) {
+    for (variable in open.dashboard.variables) key(variable.name) {
         val value = inputs.variables.getValue(variable.name)
         if (variable.choices.isEmpty()) {
             TextValue(variable, value) { open.setVariable(variable.name, it) }

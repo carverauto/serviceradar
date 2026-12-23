@@ -10,6 +10,7 @@ public final class FolderScreen: ScreenModel {
     public let list = PagedList<FolderPage>()
 
     @ObservationIgnored private let api: DashboardsAPI
+    /// Also after `close`, so that nothing loads any more.
     @ObservationIgnored private var isOpen = false
 
     init(id: String?, title: String, api: DashboardsAPI) {
@@ -26,7 +27,10 @@ public final class FolderScreen: ScreenModel {
         await list.open { page async throws(APIError) in try await api.folder(id, page: page ?? 0) }
     }
 
-    func close() { list.close() }
+    func close() {
+        isOpen = true
+        list.close()
+    }
 
     func favoriteChanged(_ isFavorite: Bool, _ type: DashboardType, id: String) {
         list.change { $0.with(favorite: isFavorite, type, id: id) }

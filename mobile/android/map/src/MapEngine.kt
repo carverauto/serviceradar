@@ -3,6 +3,7 @@ package com.serviceradar.mobile.map
 import android.content.Context
 import android.graphics.RectF
 import android.view.MotionEvent
+import android.view.View
 import androidx.lifecycle.Lifecycle
 import com.serviceradar.mobile.core.map.DrawnLayer
 import com.serviceradar.mobile.core.map.MAX_MAP_ZOOM
@@ -49,6 +50,15 @@ internal class MapEngine(context: Context) {
     /** How far [view] has come in its life. It is destroyed when this is [Lifecycle.State.DESTROYED]. */
     private var state = Lifecycle.State.CREATED
 
+    /**
+     * The map gets its surface just before a window is drawn, but Compose may give it a size only while drawing.
+     * Without another frame it would stay empty. And a map shown before it had a size could not fit its rows yet.
+     */
+    private val layoutListener = View.OnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+        view.postInvalidateOnAnimation()
+        if (place == null) update()
+    }
+
     init {
         MapLibre.getInstance(context)
         val options = MapLibreMapOptions.createFromAttributes(context)
@@ -65,12 +75,7 @@ internal class MapEngine(context: Context) {
             if (isSecondFinger) view.parent?.requestDisallowInterceptTouchEvent(true)
             false
         }
-        // The map gets its surface just before a window is drawn, but Compose may give it a size only while drawing.
-        // Without another frame it would stay empty. And a map shown before it had a size could not fit its rows yet.
-        view.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
-            view.postInvalidateOnAnimation()
-            if (place == null) update()
-        }
+        view.addOnLayoutChangeListener(layoutListener)
         view.onCreate(null)
         view.getMapAsync(::start)
     }
@@ -109,6 +114,11 @@ internal class MapEngine(context: Context) {
         map = null
         style = null
         sent.clear()
+        drawing = null
+        camera = null
+        onTap = { _, _ -> }
+        view.setOnTouchListener(null)
+        view.removeOnLayoutChangeListener(layoutListener)
         view.onDestroy()
     }
 
@@ -142,7 +152,8 @@ internal class MapEngine(context: Context) {
         for (layer in drawing.layers) {
             val id = layer.source.layer.id
             if (sent[id]?.features === layer.features) continue
-            style.getSourceAs<GeoJsonSource>(id)?.setGeoJson(layer.features.geoJson)
+            val source = style.getSourceAs<GeoJsonSource>(id) ?: continue
+            source.setGeoJson(layer.features.geoJson)
             sent[id] = layer
         }
     }
@@ -152,14 +163,15 @@ internal class MapEngine(context: Context) {
         if (movedByUser || next == place) return
         val start = camera
         val bounds = drawing.bounds
-        // Fitting bounds needs the size of the map.
-        if (start == null && (view.width <= 0 || view.height <= 0)) return
+        // Fitting bounds needs a map larger than the space around them.
+        val padding = (FIT_PADDING_DP * density).toInt()
+        if (start == null && (view.width <= 2 * padding || view.height <= 2 * padding)) return
         place = next
         if (start != null) {
             map.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(start.latitude, start.longitude), start.zoom))
         } else if (bounds != null) {
             val area = LatLngBounds.from(bounds.north, bounds.east, bounds.south, bounds.west)
-            map.moveCamera(CameraUpdateFactory.newLatLngBounds(area, (FIT_PADDING_DP * density).toInt()))
+            map.moveCamera(CameraUpdateFactory.newLatLngBounds(area, padding))
         }
     }
 

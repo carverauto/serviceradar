@@ -72,20 +72,26 @@ public struct RadiusRule: Equatable, Sendable {
     init(_ layer: KeyedDecodingContainer<LayerKey>) {
         field = layer.optional("radius_field")
         fixed = layer.number("radius", within: Self.limits) ?? 5
-        minimum = layer.number("radius_min", within: Self.limits) ?? 5
-        maximum = layer.number("radius_max", within: Self.limits) ?? 24
-        scale = layer.optional("radius_scale") ?? 1
+        let low = layer.number("radius_min", within: Self.limits) ?? 5
+        let high = layer.number("radius_max", within: Self.limits) ?? 24
+        minimum = min(low, high)
+        maximum = max(low, high)
+        scale = layer.number("radius_scale", within: Self.scaleLimits) ?? 1
         squareRoot = layer.optional("radius_sqrt") ?? true
     }
 
     /// The radius of a point, in points, as the server's rules allow it.
     private static let limits = 1.0...64.0
 
+    /// The factor from a row's number to a radius, as the server's rules allow it.
+    private static let scaleLimits = 0.0...1_000_000.0
+
     public func radius(_ value: Double?) -> Double {
         guard field != nil else { return fixed }
         let number = value ?? 0
         let size = squareRoot ? max(number, 0).squareRoot() : number
-        return max(minimum, min(maximum, size * scale))
+        let radius = size * scale
+        return radius.isNaN ? minimum : max(minimum, min(maximum, radius))
     }
 }
 

@@ -62,7 +62,9 @@ fun DashboardContent(
     val open = state.open
     val failure = state.failure
     when {
-        open != null -> Panels(open, state.fullDashboard, screen.details, describe, onOpenPage, links, modifier)
+        open != null -> key(open) {
+            Panels(open, state.fullDashboard, screen.details, describe, onOpenPage, links, modifier)
+        }
 
         failure != null -> Column(modifier.verticalScroll(rememberScrollState())) {
             TabText(describe(failure))

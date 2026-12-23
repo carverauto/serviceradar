@@ -32,6 +32,7 @@ public final class SearchScreen: ScreenModel {
         let api = api
         pause = Task {
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            guard !Task.isCancelled else { return }
             query = next
             await list.open { page async throws(APIError) in try await api.search(next, page: page ?? 0) }
         }

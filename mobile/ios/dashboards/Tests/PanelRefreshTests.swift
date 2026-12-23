@@ -67,6 +67,27 @@ import Testing
         await screen.value
     }
 
+    /// The pause starts when the answer arrives, however long it took.
+    @Test func waitsFromTheAnswerOfASlowServer() async throws {
+        let dashboard = try open([10])
+        await transport.fail(with: HTTPResponse(status: 503, headers: ["Retry-After": "30"]))
+        await transport.answer(after: .seconds(20), on: time)
+        await dashboard.reload()
+        _ = await transport.takeLoads()
+        await transport.fail(with: nil)
+        await transport.answer(after: .zero, on: time)
+
+        let screen = Task { await dashboard.keepFresh() }
+        try await time.pass(.seconds(29))
+        await dashboard.finishLoading()
+        #expect(await transport.takeLoads() == [])
+        try await time.pass(.seconds(1))
+        await dashboard.finishLoading()
+        #expect(await transport.takeLoads() == ["0"])
+        screen.cancel()
+        await screen.value
+    }
+
     /// Without this the task would wake up again and again for nothing.
     @Test func endsWhenNoPanelRefreshes() async throws {
         let dashboard = try open([0, 0])
@@ -85,8 +106,12 @@ extension OpenDashboard {
 private actor AnsweringTransport: HTTPTransport {
     private var loads: [String] = []
     private var failure: HTTPResponse?
+    private var slowness: (clock: HandClock, duration: Duration)?
 
     func fail(with response: HTTPResponse?) { failure = response }
+
+    /// Each answer takes `duration` on `clock`.
+    func answer(after duration: Duration, on clock: HandClock) { slowness = (clock, duration) }
 
     /// The panels that were asked for since the last call.
     func takeLoads() -> [String] {
@@ -97,6 +122,7 @@ private actor AnsweringTransport: HTTPTransport {
     func send(_ request: HTTPRequest) async throws(TransportError) -> HTTPResponse {
         let id = request.url.pathComponents.suffix(2).first ?? ""
         loads.append(id)
+        if let slowness { slowness.clock.jump(slowness.duration) }
         let body =
             #"{"panel_id":"\#(id)","type":"stat","generated_at":"2027-01-02T00:00:00Z","data":null,"error":null}"#
         return failure ?? HTTPResponse(status: 200, body: Data(body.utf8))

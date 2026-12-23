@@ -59,7 +59,13 @@ public struct MapLayer: Decodable, Equatable, Sendable {
             throw DecodingError.dataCorruptedError(forKey: "id", in: layer, debugDescription: "not a layer ID")
         }
         let zooms = 0...MapStyle.maxZoom
-        zoom = ZoomRange(min: layer.number("min_zoom", within: zooms), max: layer.number("max_zoom", within: zooms))
+        let low = layer.number("min_zoom", within: zooms)
+        let high = layer.number("max_zoom", within: zooms)
+        if let low, let high, low > high {
+            zoom = ZoomRange(min: high, max: low)
+        } else {
+            zoom = ZoomRange(min: low, max: high)
+        }
         sheet = layer.optional("sheet")
         let type = try layer.decode(String.self, forKey: "type")
         switch type {
@@ -129,7 +135,7 @@ extension KeyedDecodingContainer<LayerKey> {
 
     /// The number in `key`, moved into `limits` as the server's rules for a mobile view allow it.
     func number(_ key: String, within limits: ClosedRange<Double>) -> Double? {
-        guard let value: Double = optional(key) else { return nil }
+        guard let value: Double = optional(key), value.isFinite else { return nil }
         return max(limits.lowerBound, min(limits.upperBound, value))
     }
 }
