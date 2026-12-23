@@ -1,0 +1,106 @@
+# The pods of one benchmark run: a relay and a loader on the same node. Both
+# hold only invented data. Use a namespace of its own and delete it afterwards.
+#
+#   kubectl create namespace turn-bench
+#   kubectl -n turn-bench create secret generic turn-bench \
+#     --from-literal=shared-secret="$(openssl rand -hex 32)"
+#   kubectl -n turn-bench apply -f go/tools/turnbench/bench.yaml
+#   bazel build --config=remote --remote_download_outputs=toplevel //go/tools/turnbench
+#   kubectl -n turn-bench cp bazel-bin/go/tools/turnbench/turnbench_/turnbench loader:/out/turnbench
+#   relay=$(kubectl -n turn-bench get pod relay -o jsonpath='{.status.podIP}')
+#   kubectl -n turn-bench exec loader -- sh -c \
+#     '/out/turnbench -media "$POD_IP" -server '"$relay"':3478 -status http://'"$relay"':9478/status'
+#
+# Set the relay image before you apply. Run it three times, each time with new
+# pods, and also with -pace and with -front set to the proxy in use.
+apiVersion: v1
+kind: Service
+metadata:
+  name: loader
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector: {app: turn-bench-loader}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: loader
+  labels: {app: turn-bench-loader}
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: loader
+      image: docker.io/library/busybox:1.37
+      command: [sleep, "7200"]
+      env:
+        - name: POD_IP
+          valueFrom: {fieldRef: {fieldPath: status.podIP}}
+        - name: TURN_SECRET
+          valueFrom: {secretKeyRef: {name: turn-bench, key: shared-secret}}
+      resources:
+        requests: {cpu: "4", memory: 512Mi}
+        limits: {cpu: "16", memory: 4Gi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      volumeMounts:
+        - {name: out, mountPath: /out}
+  volumes:
+    - name: out
+      emptyDir: {}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: relay
+  labels: {app: turn-bench-relay}
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile: {type: RuntimeDefault}
+  # One node, so that no network card limits the run.
+  affinity:
+    podAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        - topologyKey: kubernetes.io/hostname
+          labelSelector:
+            matchLabels: {app: turn-bench-loader}
+  containers:
+    - name: relay
+      image: registry.carverauto.dev/serviceradar/serviceradar-turn-relay:SET-A-TAG
+      env:
+        - {name: TURN_RELAY_REALM, value: turn.example.com}
+        - {name: TURN_RELAY_SHARED_SECRET_FILE, value: /etc/turn-relay/shared-secret}
+        - {name: TURN_RELAY_MEDIA_HOST, value: loader}
+        - {name: TURN_RELAY_MEDIA_PORT_MIN, value: "50000"}
+        - {name: TURN_RELAY_MEDIA_PORT_MAX, value: "50999"}
+        - name: TURN_RELAY_ADDRESS
+          valueFrom: {fieldRef: {fieldPath: status.podIP}}
+      readinessProbe:
+        httpGet: {path: /readyz, port: 9478}
+      resources:
+        requests: {cpu: 500m, memory: 256Mi}
+        limits: {cpu: "2", memory: 2Gi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: [ALL]}
+      volumeMounts:
+        - {name: secret, mountPath: /etc/turn-relay, readOnly: true}
+  volumes:
+    - name: secret
+      secret: {secretName: turn-bench}
