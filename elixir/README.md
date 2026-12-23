@@ -202,11 +202,11 @@ Three consequences that bite:
   longer resolve, and `gen_test` fails if one is still checked in. Hand-written stubs are
   recognised by the absence of the generated marker and left alone.
 
-`bundlex` and `ex_turn` are pinned from git rather than Hex. Each is a `git_pkg` in
+`bundlex`, `ex_turn` and `ex_webrtc` are pinned from git rather than Hex. Each is a `git_pkg` in
 `//third_party/hex:extensions.bzl`, in the same extension as the fetched packages, so sibling
-stubs can name `@hex_bundlex` and `@hex_ex_turn`. Each has a hand-written stub listed in
+stubs can name `@hex_bundlex`, `@hex_ex_turn` and `@hex_ex_webrtc`. Each has a hand-written stub listed in
 `HAND_WRITTEN` in `third_party/hex/BUILD.bazel`, and an entry in that file's `path_deps`
-map so edges to it are not dropped. Why `ex_turn` is pinned is next to its `git_pkg`.
+map so edges to it are not dropped. Why each fork is pinned is next to its `git_pkg`.
 
 ### Compile-time config a dependency reads
 
@@ -607,7 +607,7 @@ stub you write in `//third_party/hex`, add the stub name to `HAND_WRITTEN` in
 `third_party/hex/BUILD.bazel`, and add the package to the `path_deps` map on
 `//third_party/hex:stubs` so edges to it resolve. Keep the stub free of the
 `do not edit by hand` marker, or `gen` will prune it as a package that left the closure.
-`bundlex` and `ex_turn` are the worked examples.
+`bundlex`, `ex_turn` and `ex_webrtc` are the worked examples.
 
 ### If the package will not build
 
