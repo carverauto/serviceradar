@@ -162,6 +162,7 @@ func TestAxisPTZCommands(t *testing.T) {
 		zoomOnlyLocator    = `{"host":"192.0.2.20","ptz":{"zoom":true}}`
 		presetsOnlyLocator = `{"host":"192.0.2.20","ptz":{"presets":true}}`
 		wantStopTravel     = "GET /axis-cgi/com/ptz.cgi?move=stop"
+		wantStopZoom       = "GET /axis-cgi/com/ptz.cgi?continuouszoommove=0"
 	)
 	accepted := fakeAxisRoute{status: http.StatusNoContent}
 	refused := func(text string) fakeAxisRoute { return fakeAxisRoute{status: http.StatusOK, body: "Error: " + text} }
@@ -185,6 +186,14 @@ func TestAxisPTZCommands(t *testing.T) {
 			request:      map[string]any{"action": "stop"},
 			routes:       map[string]fakeAxisRoute{wantAxisPTZStop: accepted},
 			wantRequests: []string{wantAxisPTZStop},
+		},
+		{
+			// It may refuse move=stop, and with it the zoom stop beside it.
+			name:         "stop on a zoom-only camera names zoom alone",
+			locator:      zoomOnlyLocator,
+			request:      map[string]any{"action": "stop"},
+			routes:       map[string]fakeAxisRoute{wantStopZoom: accepted},
+			wantRequests: []string{wantStopZoom},
 		},
 		{
 			name:         "stop interrupts the preset travel of a presets-only camera",

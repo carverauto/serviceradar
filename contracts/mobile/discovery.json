@@ -1,0 +1,16 @@
+{
+  "api_level": 1,
+  "oauth": {
+    "authorization_path": "/oauth/authorize",
+    "client_id": "serviceradar-mobile",
+    "redirect_uri": "com.serviceradar.mobile:/oauth/callback",
+    "revocation_path": "/oauth/revoke",
+    "scope": "mobile",
+    "token_path": "/oauth/token"
+  },
+  "product": "serviceradar",
+  "sign_in": {
+    "available": true,
+    "reason": null
+  }
+}

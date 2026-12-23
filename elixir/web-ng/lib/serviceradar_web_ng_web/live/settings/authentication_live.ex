@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AuthenticationLive do
   - OIDC provider settings
   - Gateway/Proxy JWT settings
   - Claim mappings
+  - How long mobile sign-ins last
   """
   use ServiceRadarWebNGWeb, :live_view
 
@@ -16,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AuthenticationLive do
 
   alias ServiceRadar.Identity.AuthSettings
   alias ServiceRadarWebNGWeb.Auth.ConfigCache
+  alias ServiceRadarWebNGWeb.Settings.AuthenticationLive.MobileSessions
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   require Logger
@@ -335,6 +337,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AuthenticationLive do
 
             <.claim_mappings_panel form={@form} />
 
+            <MobileSessions.mobile_sessions_panel form={@form} />
+
             <div class="flex justify-end gap-3">
               <.ui_button type="button" phx-click="reset" size="sm" variant="ghost">
                 Reset
@@ -500,7 +504,8 @@ defmodule ServiceRadarWebNGWeb.Settings.AuthenticationLive do
             <span class="text-xs text-sr-muted">
               Space-separated list of OAuth scopes. Include
               <code class="font-mono">offline_access</code>
-              so MCP refresh can confirm the IdP session is still alive.
+              so ServiceRadar can check that the account is still allowed when a phone
+              or MCP client renews its sign-in.
             </span>
           </label>
         </div>
@@ -854,8 +859,13 @@ defmodule ServiceRadarWebNGWeb.Settings.AuthenticationLive do
 
           {:error, error} ->
             Logger.error("Failed to save auth settings: #{inspect(error)}")
+            form_data = merge_form_params(socket.assigns.form.source, params)
+            errors = MobileSessions.form_errors(error)
 
-            {:noreply, put_flash(socket, :error, "Failed to save settings. Please check your configuration.")}
+            {:noreply,
+             socket
+             |> assign(:form, to_form(form_data, as: :settings, errors: errors))
+             |> put_flash(:error, "Failed to save settings. Please check your configuration.")}
         end
 
       {:error, message} ->
@@ -1002,7 +1012,9 @@ defmodule ServiceRadarWebNGWeb.Settings.AuthenticationLive do
   defp settings_to_form_data(settings) when is_map(settings) do
     mode = Map.get(settings, :mode, :password_only)
 
-    %{
+    settings
+    |> MobileSessions.form_data()
+    |> Map.merge(%{
       "is_enabled" => sso_enabled?(Map.get(settings, :is_enabled, false), mode),
       "sso_auto_provision" => Map.get(settings, :sso_auto_provision, false),
       "mode" => mode,
@@ -1019,7 +1031,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AuthenticationLive do
       "jwt_issuer" => Map.get(settings, :jwt_issuer),
       "jwt_audience" => Map.get(settings, :jwt_audience),
       "claim_mappings" => Map.get(settings, :claim_mappings, %{"email" => "email", "name" => "name", "sub" => "sub"})
-    }
+    })
   end
 
   defp merge_form_params(existing, new_params) do
@@ -1083,7 +1095,9 @@ defmodule ServiceRadarWebNGWeb.Settings.AuthenticationLive do
       "sub" => params["claim_sub"] || "sub"
     }
 
-    Map.put(base, :claim_mappings, claim_mappings)
+    base
+    |> Map.put(:claim_mappings, claim_mappings)
+    |> Map.merge(MobileSessions.update_params(params))
   end
 
   defp maybe_put(map, _key, nil), do: map

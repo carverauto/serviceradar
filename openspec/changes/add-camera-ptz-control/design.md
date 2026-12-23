@@ -157,8 +157,10 @@ sessions per agent.
 - A failed stop is retried every 500 ms, then every 5 seconds after 30 seconds,
   until the camera accepts it. The UI says "Camera may still be moving".
 - Stop also interrupts travel to a preset, so a camera with presets only can be
-  told to stop. AXIS sends `move=stop` whatever axes the camera has, and zero
-  zoom speed with it when the camera has zoom.
+  told to stop. AXIS sends `move=stop`, and zero zoom speed with it when the
+  camera has zoom. A camera that can only zoom gets just the zero zoom speed:
+  `move=stop` is documented for pan/tilt, and a refusal rejects the whole
+  request.
 - The one stop failure that is not retried is `ptz_unsupported`: the plugin says
   that this camera has no such stop, so asking again changes nothing. The
   operator is still told that the stop was not confirmed. A plugin reports a

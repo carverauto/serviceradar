@@ -42,10 +42,11 @@ const (
 	cameraPTZTimeout       = 1800 * time.Millisecond
 	cameraPTZLocateTimeout = 9 * time.Second
 
-	axisPTZPath        = "/axis-cgi/com/ptz.cgi?"
-	axisPTZPresetsPath = axisPTZPath + "query=presetposall"
-	axisPTZHomePath    = axisPTZPath + "move=home"
-	axisPTZStopPath    = axisPTZPath + "move=stop"
+	axisPTZPath         = "/axis-cgi/com/ptz.cgi?"
+	axisPTZPresetsPath  = axisPTZPath + "query=presetposall"
+	axisPTZHomePath     = axisPTZPath + "move=home"
+	axisPTZStopPath     = axisPTZPath + "move=stop"
+	axisPTZZoomStopPath = axisPTZPath + "continuouszoommove=0"
 
 	axisPresetsHeader = "Preset Positions for camera"
 )
@@ -216,8 +217,12 @@ func describeAxisPTZ(ctx context.Context, client cameraHTTPGetter, locator axisP
 func axisPTZCommandPath(request cameraPTZRequest, ptz CameraPTZ) string {
 	switch request.Action {
 	case cameraPTZActionStop:
-		// Every camera is asked, because a preset travel can be stopped too.
-		// VAPIX documents move=stop for pan and tilt only.
+		// VAPIX documents move=stop for pan and tilt only, and a refusal rejects
+		// the whole request. A camera that can only zoom gets just the zoom stop;
+		// every other camera is asked, because a preset travel can be stopped too.
+		if ptz.Zoom && !ptz.PanTilt && !ptz.Presets {
+			return axisPTZZoomStopPath
+		}
 		if ptz.Zoom {
 			return axisPTZStopPath + "&continuouszoommove=0"
 		}

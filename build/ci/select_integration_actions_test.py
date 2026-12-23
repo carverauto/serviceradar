@@ -156,6 +156,20 @@ class SelectIntegrationActionsTest(unittest.TestCase):
                     self.runs(["go/scanner.go"], GraphQuery(fail=failure)),
                 )
 
+    def test_mobile_runs_for_its_own_inputs_only_and_never_queries_this_graph(self):
+        for paths, expected in (
+            (["mobile/ios/core/Sources/Removed.swift"], True),
+            (["contracts/mobile/discovery.json", "web/live.ex"], True),
+            (["buildbuddy.yaml"], True),
+            (["build/ci/select_integration_actions.py"], True),
+            (["mobile/README.md"], False),
+            (["core/device.ex", "MODULE.bazel", "contracts/mobile.ex", "swift/mobile/App.swift"], False),
+        ):
+            with self.subTest(paths=paths):
+                query = GraphQuery()
+                self.assertIs(expected, decide("mobile", paths, self.root, query)[0])
+                self.assertEqual([], query.calls)
+
 
 class MainEventTest(unittest.TestCase):
     """main() skips only on a pull request or when no event is set, as detect_docs_only does."""

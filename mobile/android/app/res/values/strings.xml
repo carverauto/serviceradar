@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name" translatable="false">ServiceRadar</string>
+
+    <string name="loading">Loading</string>
+    <string name="opening">Connecting to %1$s</string>
+    <string name="signing_out">Signing out of %1$s</string>
+    <string name="cancel">Cancel</string>
+    <string name="back">Back</string>
+    <string name="try_again">Try again</string>
+
+    <string name="installation_address">Installation address</string>
+    <string name="address_example" translatable="false">serviceradar.example.com</string>
+    <string name="address_hint">The address you use to open ServiceRadar in the browser.</string>
+    <string name="connect">Connect</string>
+    <string name="checking_address">Checking the address</string>
+
+    <string name="sign_in">Sign in</string>
+    <string name="sign_in_title">Sign in to %1$s</string>
+    <string name="sign_in_hint">The browser opens the sign-in page of this installation.</string>
+
+    <string name="installations">Installations</string>
+    <string name="add_installation">Add installation</string>
+    <string name="switch_installation">Switch installation</string>
+    <string name="active">Current</string>
+    <string name="open_installation">Open</string>
+    <string name="remove">Remove</string>
+    <string name="removing">Removing</string>
+    <string name="remove_label">Remove %1$s</string>
+    <string name="remove_title">Remove this installation?</string>
+    <string name="remove_message">This signs you out of %1$s and deletes its data from this device.</string>
+    <string name="not_removed_title">Not removed</string>
+    <string name="not_removed">The data of %1$s could not be deleted from this device. Try again.</string>
+    <string name="ok">OK</string>
+
+    <string name="app_lock">App lock</string>
+    <string name="app_lock_hint">Asks for your face, fingerprint or device passcode when you come back. The app switcher does not show what is in the app.</string>
+    <string name="locked_title">ServiceRadar is locked</string>
+    <string name="locked_hint">Use your face, fingerprint or device passcode to go on.</string>
+    <string name="unlock">Unlock</string>
+
+    <string name="account">Account</string>
+    <string name="signed_in">Signed in</string>
+    <string name="sign_out">Sign out</string>
+
+    <string name="not_built_yet">This part of the app is not ready yet. Use ServiceRadar in the browser.</string>
+
+    <string name="this_device">This device</string>
+    <string name="start_over">Start over</string>
+    <string name="start_over_title">Remove all installations from this device?</string>
+    <string name="start_over_message">You are signed out of all of them, and their data is deleted from this device.</string>
+    <string name="remove_all">Remove all</string>
+</resources>

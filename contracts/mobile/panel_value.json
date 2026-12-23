@@ -1,0 +1,28 @@
+{
+  "data": {
+    "kind": "value",
+    "label": "Devices online",
+    "severity": null,
+    "text": "42.00",
+    "trend": [
+      [
+        "2026-06-12T10:00:00Z",
+        40
+      ],
+      [
+        "2026-06-12T11:00:00Z",
+        38
+      ],
+      [
+        "2026-06-12T12:00:00Z",
+        42
+      ]
+    ],
+    "unit": null,
+    "value": 42
+  },
+  "error": null,
+  "generated_at": "2026-06-12T12:00:05Z",
+  "panel_id": "00000000-0000-4000-8000-0000000000a0",
+  "type": "stat"
+}

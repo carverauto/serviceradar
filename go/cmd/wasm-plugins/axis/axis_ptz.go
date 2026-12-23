@@ -157,14 +157,7 @@ func axisPTZFromEndpoint(res EndpointResult) *CameraPTZ {
 // the answer does not say whether the camera is PTZ or a flag it needs cannot
 // be read.
 func parseAxisPTZ(body string) *CameraPTZ {
-	params := map[string]string{}
-	for _, line := range strings.Split(body, "\n") {
-		// A line without "=" is a VAPIX error comment for one group.
-		if key, value, ok := strings.Cut(line, "="); ok {
-			key = strings.TrimPrefix(strings.TrimSpace(key), "root.")
-			params[key] = strings.ToLower(strings.TrimSpace(value))
-		}
-	}
+	params := parseAxisParams(body)
 
 	isPTZ, ok := axisYesNo(params, "Properties.PTZ.PTZ")
 	if !ok {
@@ -193,6 +186,20 @@ func parseAxisPTZ(body string) *CameraPTZ {
 		}
 	}
 	return &CameraPTZ{PanTilt: flags[0] && flags[1], Zoom: flags[2], Presets: flags[3]}
+}
+
+// parseAxisParams reads a param.cgi list answer into lower case values by
+// parameter name without the leading "root.".
+func parseAxisParams(body string) map[string]string {
+	params := map[string]string{}
+	for _, line := range strings.Split(body, "\n") {
+		// A line without "=" is a VAPIX error comment for one group.
+		if key, value, ok := strings.Cut(line, "="); ok {
+			key = strings.TrimPrefix(strings.TrimSpace(key), "root.")
+			params[key] = strings.ToLower(strings.TrimSpace(value))
+		}
+	}
+	return params
 }
 
 func axisYesNo(params map[string]string, key string) (value, ok bool) {

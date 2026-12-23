@@ -988,8 +988,8 @@ config :serviceradar_core,
          turn_urls_json: System.get_env("SERVICERADAR_WEBRTC_TURN_URLS_JSON")
        )
 
-# UDP ports and local networks camera WebRTC peers bind. Unset: ephemeral ports
-# on every address.
+# UDP ports and local networks camera and remote desktop WebRTC peers bind.
+# Unset: ephemeral ports on every address.
 config :serviceradar_core_elx,
        MediaPorts,
        port_range: System.get_env("SERVICERADAR_WEBRTC_MEDIA_PORT_RANGE"),
@@ -1010,6 +1010,11 @@ config :serviceradar_core_elx,
       parse_int_env.("SERVICERADAR_REMOTE_ACCESS_DESKTOP_INGRESS_IDLE_TIMEOUT_MS", 60_000),
       1_000
     )
+
+# Host of the TURN server that relays straight to the media ports. Remote desktop
+# peers get the browser's ICE servers and must not allocate on this one.
+config :serviceradar_core_elx,
+  webrtc_single_hop_turn_host: System.get_env("SERVICERADAR_WEBRTC_SINGLE_HOP_TURN_HOST")
 
 if config_env() == :prod do
   cloak_key =

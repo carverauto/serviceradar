@@ -543,7 +543,7 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
     assert core_config[FileCallbackResponsePolicyProvider] == [path: policy_path]
   end
 
-  test "prod config bounds the camera media ports only when a range is set" do
+  test "prod config bounds the WebRTC media ports only when a range is set" do
     with_env("SERVICERADAR_WEBRTC_MEDIA_PORT_RANGE", nil)
     with_env("SERVICERADAR_WEBRTC_MEDIA_CIDRS", nil)
     assert read_prod_config()[:serviceradar_core_elx][MediaPorts] == [port_range: nil, cidrs: nil]
@@ -553,6 +553,14 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
 
     assert read_prod_config()[:serviceradar_core_elx][MediaPorts] ==
              [port_range: "20000-20499", cidrs: "192.0.2.0/24"]
+  end
+
+  test "prod config names the single-hop TURN server only when one is set" do
+    with_env("SERVICERADAR_WEBRTC_SINGLE_HOP_TURN_HOST", nil)
+    assert read_prod_config()[:serviceradar_core_elx][:webrtc_single_hop_turn_host] == nil
+
+    with_env("SERVICERADAR_WEBRTC_SINGLE_HOP_TURN_HOST", "turn.example.com")
+    assert read_prod_config()[:serviceradar_core_elx][:webrtc_single_hop_turn_host] == "turn.example.com"
   end
 
   # Module-scoped blocks are the drift this file was written to catch, but the
