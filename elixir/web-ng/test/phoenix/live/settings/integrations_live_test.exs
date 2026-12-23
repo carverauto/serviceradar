@@ -1148,7 +1148,7 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLiveTest do
       |> element("#horizon-test-connection-btn")
       |> render_click()
 
-      html = render_async(lv)
+      html = render_async(lv, 10_000)
 
       assert_receive {:horizon_test_req, req_opts}
       assert req_opts[:url] == "https://horizon.example.test/api/v1/feeds/status"

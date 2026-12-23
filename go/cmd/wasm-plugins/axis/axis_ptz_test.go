@@ -342,3 +342,47 @@ func TestAxisPTZQueuedRequestsShareTheTimeLeft(t *testing.T) {
 		t.Fatalf("ptz requests = %v with a spent budget, want none", ptzTimeouts)
 	}
 }
+
+// A camera whose rule binding sets a shorter timeout than the fleet default
+// gets PTZ probes bounded by its own timeout.
+func TestAxisPTZProbeUsesTheCameraTimeout(t *testing.T) {
+	fleet := &fleetMockHandler{cameras: map[string]fleetMockCamera{
+		"192.0.2.55": {serial: "INVENTED0055", mac: "02:00:5E:10:00:55", model: "Q3999-TEST"},
+		"192.0.2.56": {serial: "INVENTED0056", mac: "02:00:5E:10:00:56", model: "Q3998-TEST"},
+	}}
+	ptzTimeouts := map[string]int{}
+	installNativeHostABI(t, &nativeHostABIHooks{
+		httpRequestBatch: batchHTTPHandlerFromSingle(func(ctx context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+			if strings.HasSuffix(req.URL, axisParamPTZPath) {
+				ptzTimeouts[req.URL] = req.TimeoutMS
+				return nil, errors.New("invented: request timed out")
+			}
+			return fleet.handle(ctx, req)
+		}, nil),
+	})
+
+	cfg := defaultConfig()
+	cfg.Scheme = "https"
+	cfg.RuleBindings = map[string]json.RawMessage{"rule-fast": json.RawMessage(`{"timeout_ms": 500}`)}
+	executor := newBatchHTTPExecutor(cfg)
+	targets := []axisTarget{
+		{Host: "192.0.2.55", CredentialRuleID: "rule-fast"},
+		{Host: "192.0.2.56", CredentialRuleID: "rule-fast"},
+	}
+	cameras, err := executor.pollPage(context.Background(), targets, axisEventModeDisabled, len(targets))
+	if err != nil {
+		t.Fatalf("pollPage: %v", err)
+	}
+
+	executor.budget = axisFleetBudget{deadline: time.Now().Add(time.Minute)}
+	executor.collectPTZBatch(cameras, executor.budget)
+
+	if len(ptzTimeouts) != 2 {
+		t.Fatalf("ptz request timeouts = %v, want one per camera", ptzTimeouts)
+	}
+	for url, timeout := range ptzTimeouts {
+		if timeout <= 0 || timeout > 500 {
+			t.Fatalf("ptz request %s timeout = %dms, want at most the camera's 500ms", url, timeout)
+		}
+	}
+}

@@ -114,7 +114,8 @@ func locatePagedAxisTarget(
 		return ctx, baseCfg, notFound
 	}
 
-	pager := newHostTargetPager(layout, clampTargetPageSize(baseCfg.BatchSize))
+	pageSize, _ := effectiveFleetBatchSettings(baseCfg)
+	pager := newHostTargetPager(layout, pageSize)
 	var maclessCandidates []axisTarget
 	var sawAnyTarget bool
 
@@ -131,8 +132,10 @@ func locatePagedAxisTarget(
 		}
 		sawAnyTarget = true
 		if target, found := newAxisTargetBatch(page.Targets).lookup(vendorCameraID); found {
-			targetCfg := baseCfg
-			targetCfg.Host = target.Host
+			targetCfg, resolveErr := resolveTargetConfig(baseCfg, target)
+			if resolveErr != nil {
+				return ctx, baseCfg, &axisSourceFailure{sdk.CameraSourceFailureAuthentication, "no credential binding is configured for this camera"}
+			}
 			return ctx, targetCfg, nil
 		}
 		for _, target := range page.Targets {
@@ -168,8 +171,10 @@ func locateAxisFleetTarget(
 		return ctx, baseCfg, notFound
 	}
 	if target, ok := batch.lookup(vendorCameraID); ok {
-		targetCfg := baseCfg
-		targetCfg.Host = target.Host
+		targetCfg, resolveErr := resolveTargetConfig(baseCfg, target)
+		if resolveErr != nil {
+			return ctx, baseCfg, &axisSourceFailure{sdk.CameraSourceFailureAuthentication, "no credential binding is configured for this camera"}
+		}
 		return ctx, targetCfg, nil
 	}
 
@@ -190,8 +195,13 @@ func locateAxisFleetTarget(
 		if i > 0 {
 			runtime.GC()
 		}
-		targetCfg := baseCfg
-		targetCfg.Host = target.Host
+		targetCfg, resolveErr := resolveTargetConfig(baseCfg, target)
+		if resolveErr != nil {
+			if firstFailure == nil {
+				firstFailure = &axisSourceFailure{sdk.CameraSourceFailureAuthentication, "no credential binding is configured for this camera"}
+			}
+			continue
+		}
 		probeCtx, probeCfg, ok := budget.cameraWindow(ctx, targetCfg, len(candidates)-i)
 		if !ok {
 			break

@@ -32,6 +32,48 @@ defmodule ServiceRadar.Plugins.AssignmentOwner do
   """
 
   @rule_prefix "network-credential-rule:"
+  @consolidated_prefix "network-credential-plugin:"
+
+  @doc """
+  The policy id of the assignment that consolidates every credential rule of
+  one plugin and purpose on an agent. Its rules are the keys of
+  `template.rule_bindings`; see `binding_rule_ids/2`.
+  """
+  @spec consolidated_policy_id(String.t(), String.t()) :: String.t()
+  def consolidated_policy_id(plugin_id, purpose),
+    do: @consolidated_prefix <> "#{plugin_id}:#{purpose}"
+
+  @spec consolidated_policy_prefix() :: String.t()
+  def consolidated_policy_prefix, do: @consolidated_prefix
+
+  @spec consolidated?(String.t() | nil) :: boolean()
+  def consolidated?(policy_id) when is_binary(policy_id),
+    do: String.starts_with?(String.trim(policy_id), @consolidated_prefix)
+
+  def consolidated?(_policy_id), do: false
+
+  @doc """
+  The credential rule ids a consolidated assignment carries bindings for, or
+  `[]` for any other assignment.
+  """
+  @spec binding_rule_ids(String.t() | nil, map() | nil) :: [String.t()]
+  def binding_rule_ids(policy_id, params) do
+    with true <- consolidated?(policy_id),
+         %{} = bindings <- rule_bindings(params) do
+      bindings |> Map.keys() |> Enum.map(&to_string/1) |> Enum.sort()
+    else
+      _ -> []
+    end
+  end
+
+  defp rule_bindings(%{} = params) do
+    case Map.get(params, "template") || Map.get(params, :template) do
+      %{} = template -> Map.get(template, "rule_bindings") || Map.get(template, :rule_bindings)
+      _ -> nil
+    end
+  end
+
+  defp rule_bindings(_params), do: nil
 
   @type owner :: :manual | {:rule, String.t()} | {:policy, String.t()}
 

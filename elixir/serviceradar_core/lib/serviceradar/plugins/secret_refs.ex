@@ -575,9 +575,24 @@ defmodule ServiceRadar.Plugins.SecretRefs do
     template = Map.get(params, "template")
 
     if plugin_inputs_payload?(params) and is_map(template) do
-      schema
-      |> secret_ref_fields()
-      |> referenced_network_credential_bindings(stringify_keys(template), "template.")
+      template = stringify_keys(template)
+      fields = secret_ref_fields(schema)
+
+      direct = referenced_network_credential_bindings(fields, template, "template.")
+
+      rule_bindings =
+        template
+        |> Map.get("rule_bindings")
+        |> rule_binding_entries()
+        |> Enum.reduce(MapSet.new(), fn {rule_id, binding}, acc ->
+          prefix = "template.rule_bindings.#{rule_id}."
+
+          fields
+          |> referenced_network_credential_bindings(stringify_keys(binding), prefix)
+          |> MapSet.union(acc)
+        end)
+
+      MapSet.union(direct, rule_bindings)
     else
       MapSet.new()
     end
@@ -601,13 +616,34 @@ defmodule ServiceRadar.Plugins.SecretRefs do
     template = Map.get(params, "template")
 
     if plugin_inputs_payload?(params) and is_map(template) do
-      schema
-      |> secret_ref_fields()
-      |> referenced_network_credential_grants(stringify_keys(template), "template.")
+      template = stringify_keys(template)
+      fields = secret_ref_fields(schema)
+
+      direct = referenced_network_credential_grants(fields, template, "template.")
+
+      rule_bindings =
+        template
+        |> Map.get("rule_bindings")
+        |> rule_binding_entries()
+        |> Enum.reduce(MapSet.new(), fn {rule_id, binding}, acc ->
+          prefix = "template.rule_bindings.#{rule_id}."
+
+          fields
+          |> referenced_network_credential_grants(stringify_keys(binding), prefix)
+          |> MapSet.union(acc)
+        end)
+
+      MapSet.union(direct, rule_bindings)
     else
       MapSet.new()
     end
   end
+
+  defp rule_binding_entries(bindings) when is_map(bindings) do
+    Enum.filter(bindings, fn {_rule_id, binding} -> is_map(binding) end)
+  end
+
+  defp rule_binding_entries(_bindings), do: []
 
   defp plugin_inputs_payload?(params) when is_map(params) do
     Map.get(params, "schema") == "serviceradar.plugin_inputs.v1" or Map.has_key?(params, "inputs")

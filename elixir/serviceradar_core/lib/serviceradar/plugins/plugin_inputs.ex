@@ -20,6 +20,7 @@ defmodule ServiceRadar.Plugins.PluginInputs do
   @hard_limit_bytes 1_000_000
   @wasm_payload_limit_bytes 2_097_152
   @single_target_page_overhead_bytes 256
+  @rule_binding_delivery_reserve_bytes 16_896
   @paginated_hard_limit_bytes 16_000_000
   @max_items_per_input 500
   @paginated_max_items_per_input 10_000
@@ -313,6 +314,7 @@ defmodule ServiceRadar.Plugins.PluginInputs do
           )
 
         payload_base
+        |> prune_rule_bindings_for_chunk(chunk)
         |> Map.put("schema", @schema_id)
         |> Map.put("inputs", [input_entry])
       end)
@@ -376,6 +378,23 @@ defmodule ServiceRadar.Plugins.PluginInputs do
     |> then(
       &enforce_size_chunks(base_payload, input, &1, hard_limit, max_items, paginated_targets?)
     )
+  end
+
+  defp prune_rule_bindings_for_chunk(payload_base, chunk) do
+    case get_in(payload_base, ["template", "rule_bindings"]) do
+      bindings when is_map(bindings) ->
+        referenced =
+          chunk
+          |> Enum.map(&Map.get(&1, "credential_rule_id"))
+          |> Enum.reject(&(&1 in [nil, ""]))
+          |> MapSet.new()
+
+        pruned = Map.take(bindings, MapSet.to_list(referenced))
+        put_in(payload_base, ["template", "rule_bindings"], pruned)
+
+      _ ->
+        payload_base
+    end
   end
 
   # A single-chunk input must never be split: each extra chunk is an extra
@@ -460,6 +479,7 @@ defmodule ServiceRadar.Plugins.PluginInputs do
       )
 
     payload_base
+    |> prune_rule_bindings_for_chunk(chunk)
     |> Map.put("schema", @schema_id)
     |> Map.put("inputs", [input_entry])
   end
@@ -477,12 +497,15 @@ defmodule ServiceRadar.Plugins.PluginInputs do
         validate_paginated_wasm_bounds(params)
       end
     else
-      PayloadUtils.validate_schema_and_size(
-        params,
-        @schema,
-        @hard_limit_bytes,
-        "plugin inputs payload exceeds hard size limit of #{@hard_limit_bytes} bytes"
-      )
+      with :ok <-
+             PayloadUtils.validate_schema_and_size(
+               params,
+               @schema,
+               @hard_limit_bytes,
+               "plugin inputs payload exceeds hard size limit of #{@hard_limit_bytes} bytes"
+             ) do
+        validate_wasm_config_size(params, rule_binding_delivery_reserve(params))
+      end
     end
   end
 
@@ -533,7 +556,19 @@ defmodule ServiceRadar.Plugins.PluginInputs do
 
   defp validate_paginated_wasm_bounds(params) do
     {wasm_params, _host_params} = externalize_paginated_targets(params)
-    validate_wasm_config_size(wasm_params)
+    validate_wasm_config_size(wasm_params, rule_binding_delivery_reserve(params))
+  end
+
+  defp rule_binding_delivery_reserve(params) do
+    case get_in(params, ["template", "rule_bindings"]) do
+      bindings when is_map(bindings) ->
+        Enum.count(bindings, fn {_rule_id, binding} ->
+          is_map(binding) and is_map(Map.get(binding, "credential_broker"))
+        end) * @rule_binding_delivery_reserve_bytes
+
+      _ ->
+        0
+    end
   end
 
   @doc """
@@ -544,17 +579,18 @@ defmodule ServiceRadar.Plugins.PluginInputs do
   @spec validate_externalized_wasm_config(map(), map() | nil) :: :ok | {:error, [String.t()]}
   def validate_externalized_wasm_config(wasm_params, %{"schema" => @target_pages_schema_id})
       when is_map(wasm_params),
-      do: validate_wasm_config_size(wasm_params)
+      do: validate_wasm_config_size(wasm_params, 0)
 
   def validate_externalized_wasm_config(_wasm_params, _host_params), do: :ok
 
-  defp validate_wasm_config_size(wasm_params) do
+  defp validate_wasm_config_size(wasm_params, delivery_reserve) do
     compact_size = PayloadUtils.payload_size_bytes(wasm_params)
 
-    if compact_size > @wasm_payload_limit_bytes do
+    if compact_size + delivery_reserve > @wasm_payload_limit_bytes do
       {:error,
        [
-         "paginated plugin config is #{compact_size} bytes after externalizing targets, " <>
+         "plugin config is #{compact_size} bytes after externalizing targets, plus " <>
+           "#{delivery_reserve} bytes reserved for delivered rule-binding credentials, " <>
            "exceeding the #{@wasm_payload_limit_bytes} byte Wasm payload limit"
        ]}
     else

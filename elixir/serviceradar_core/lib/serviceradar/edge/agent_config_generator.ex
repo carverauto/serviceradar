@@ -2432,6 +2432,7 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
     else
       config_schema = maybe_add_policy_credential_secret_fields(config_schema, params, assignment)
       params = materialize_controller_credentials(params, assignment)
+      params = materialize_rule_binding_credentials(config_schema, params, assignment)
       {params, resolve_opts} = materialize_credential_broker_grant(params, assignment)
 
       case SecretRefs.resolve_runtime_params(config_schema, params, resolve_opts) do
@@ -2603,6 +2604,81 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
   defp materialize_controller_credentials(params, _assignment), do: params
 
+  defp materialize_rule_binding_credentials(
+         config_schema,
+         params,
+         %PluginAssignment{source: source} = assignment
+       )
+       when source in [:policy, "policy"] do
+    {params, grants} =
+      CredentialBrokerDelivery.refresh_rule_binding_grants(params,
+        agent_id: assignment.agent_uid,
+        consumer_id: logical_plugin_id(assignment)
+      )
+
+    resolve_rule_binding_credentials(config_schema, params, grants, assignment)
+  end
+
+  defp materialize_rule_binding_credentials(_config_schema, params, _assignment), do: params
+
+  defp resolve_rule_binding_credentials(_config_schema, params, [], _assignment), do: params
+
+  defp resolve_rule_binding_credentials(config_schema, params, grants, assignment) do
+    grants_by_rule_id = Map.new(grants)
+
+    case get_in(params, ["template", "rule_bindings"]) do
+      bindings when is_map(bindings) ->
+        resolved_bindings =
+          Map.new(bindings, fn {rule_id, binding} ->
+            {rule_id,
+             resolve_rule_binding_credential(
+               config_schema,
+               binding,
+               Map.get(grants_by_rule_id, rule_id),
+               assignment,
+               rule_id
+             )}
+          end)
+
+        put_in(params, ["template", "rule_bindings"], resolved_bindings)
+
+      _ ->
+        params
+    end
+  end
+
+  defp resolve_rule_binding_credential(_config_schema, binding, nil, _assignment, _rule_id),
+    do: binding
+
+  defp resolve_rule_binding_credential(config_schema, binding, grant, assignment, rule_id)
+       when is_map(binding) do
+    binding_schema = maybe_add_policy_secret_field_from_params(config_schema, binding)
+
+    resolve_opts = [
+      grant: grant,
+      broker_opts:
+        grant
+        |> CredentialBrokerDelivery.broker_resolution_opts(agent_id: assignment.agent_uid)
+        |> with_audit_sink()
+    ]
+
+    case SecretRefs.resolve_runtime_params(binding_schema, binding, resolve_opts) do
+      {:ok, resolved} ->
+        resolved
+
+      {:error, errors} ->
+        Logger.warning(
+          "Failed to resolve rule-binding plugin secret refs for assignment #{assignment.id}: #{Enum.join(errors, "; ")}",
+          rule_id: rule_id
+        )
+
+        SecretRefs.public_params(binding)
+    end
+  end
+
+  defp resolve_rule_binding_credential(_config_schema, binding, _grant, _assignment, _rule_id),
+    do: binding
+
   defp resolve_controller_credentials(params, [], _assignment), do: params
 
   defp resolve_controller_credentials(params, grants, assignment) do
@@ -2721,7 +2797,24 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
     credential_broker_params?(params, broker) or
       (map_present?(template) and
-         credential_broker_params?(template, fetch_map_value(template, :credential_broker, %{})))
+         (credential_broker_params?(template, fetch_map_value(template, :credential_broker, %{})) or
+            rule_bindings_credential_broker?(template)))
+  end
+
+  defp rule_bindings_credential_broker?(template) do
+    case fetch_map_value(template, :rule_bindings) do
+      bindings when is_map(bindings) ->
+        Enum.any?(bindings, fn {_rule_id, binding} ->
+          is_map(binding) and
+            credential_broker_params?(
+              normalize_map(binding),
+              fetch_map_value(binding, :credential_broker, %{})
+            )
+        end)
+
+      _ ->
+        false
+    end
   end
 
   defp credential_broker_params?(params, broker) do
@@ -3575,7 +3668,10 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
 
     case Map.get(params, "template") || Map.get(params, :template) do
       template when is_map(template) ->
-        stable_template = Map.drop(template, [:credential_broker, "credential_broker"])
+        stable_template =
+          template
+          |> Map.drop([:credential_broker, "credential_broker"])
+          |> strip_rule_binding_credential_broker_payloads()
 
         params
         |> Map.replace("template", stable_template)
@@ -3584,6 +3680,33 @@ defmodule ServiceRadar.Edge.AgentConfigGenerator do
       _ ->
         params
     end
+  end
+
+  defp strip_rule_binding_credential_broker_payloads(template) do
+    cond do
+      is_map(Map.get(template, "rule_bindings")) ->
+        Map.put(
+          template,
+          "rule_bindings",
+          strip_rule_binding_map_brokers(Map.fetch!(template, "rule_bindings"))
+        )
+
+      is_map(Map.get(template, :rule_bindings)) ->
+        Map.put(
+          template,
+          :rule_bindings,
+          strip_rule_binding_map_brokers(Map.fetch!(template, :rule_bindings))
+        )
+
+      true ->
+        template
+    end
+  end
+
+  defp strip_rule_binding_map_brokers(bindings) do
+    Map.new(bindings, fn {rule_id, binding} ->
+      {rule_id, strip_nested_credential_broker_payload(binding)}
+    end)
   end
 
   defp strip_controller_credential_broker_payloads(params) do

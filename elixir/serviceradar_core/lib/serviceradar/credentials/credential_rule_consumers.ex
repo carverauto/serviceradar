@@ -3,13 +3,13 @@ defmodule ServiceRadar.Credentials.CredentialRuleConsumers do
   Derives per-rule materialization consumers from existing policy-derived
   plugin assignments.
 
-  The materializer stamps every assignment it writes with
-  `policy_id: "network-credential-rule:<rule id>[:<purpose>]"`, so a rule's
-  current consumers (agents, plugins, purposes, last materialization time) can
-  be answered from the `plugin_assignments` table alone — no new state.
+  The `plugin_assignments` table records the rule in the policy ID for
+  per-rule assignments and in `template.rule_bindings` for consolidated
+  assignments. Each bound rule counts the shared assignment as a consumer.
   """
 
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Plugins.AssignmentOwner
   alias ServiceRadar.Plugins.PluginAssignment
 
   require Ash.Query
@@ -39,19 +39,23 @@ defmodule ServiceRadar.Credentials.CredentialRuleConsumers do
   @doc """
   Lists the agents/plugins a credential rule currently materializes for.
 
-  Queries policy assignments by the `network-credential-rule:<rule id>` prefix
-  (rule ids are fixed-length UUIDs, so a prefix match cannot collide with a
-  different rule).
+  Includes disabled assignments in the total and counts enabled ones separately.
   """
   @spec list_for_rule(String.t(), keyword()) :: {:ok, summary()} | {:error, term()}
   def list_for_rule(rule_id, opts \\ []) when is_binary(rule_id) do
     actor = Keyword.get(opts, :actor, SystemActor.system(:credential_rule_consumers))
     prefix = @policy_prefix <> rule_id
     pattern = prefix <> "%"
+    consolidated = AssignmentOwner.consolidated_policy_prefix() <> "%"
 
     PluginAssignment
     |> Ash.Query.for_read(:read)
-    |> Ash.Query.filter(source == :policy and like(policy_id, ^pattern))
+    |> Ash.Query.filter(
+      source == :policy and
+        (like(policy_id, ^pattern) or
+           (like(policy_id, ^consolidated) and
+              fragment("jsonb_exists(? -> 'template' -> 'rule_bindings', ?)", params, ^rule_id)))
+    )
     |> Ash.Query.load(:plugin_package)
     |> Ash.read(actor: actor)
     |> case do
@@ -90,14 +94,22 @@ defmodule ServiceRadar.Credentials.CredentialRuleConsumers do
   end
 
   defp purpose_from_policy_id(prefix, policy_id) when is_binary(policy_id) do
+    if AssignmentOwner.consolidated?(policy_id) do
+      policy_id |> String.split(":") |> List.last()
+    else
+      rule_purpose_from_policy_id(prefix, policy_id)
+    end
+  end
+
+  defp purpose_from_policy_id(_prefix, _policy_id), do: nil
+
+  defp rule_purpose_from_policy_id(prefix, policy_id) do
     case String.replace_prefix(policy_id, prefix, "") do
       "" -> "inventory_enrichment"
       ":" <> purpose -> purpose
       _other -> nil
     end
   end
-
-  defp purpose_from_policy_id(_prefix, _policy_id), do: nil
 
   defp uniq_strings(values) do
     values

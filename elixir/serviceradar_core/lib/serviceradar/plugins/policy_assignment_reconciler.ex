@@ -606,13 +606,14 @@ defmodule ServiceRadar.Plugins.PolicyAssignmentReconciler do
     # been disabled, deleted or narrowed, its own action already retracted the
     # assignment, and writing it back enabled would leave an orphan that no
     # later reconcile visits. The check share-locks the owner row in this
-    # transaction; see OwnedAssignmentRetraction.admit_enabled_assignment/3.
+    # transaction; see OwnedAssignmentRetraction.admit_enabled_assignment/4.
     defp admit_owner(%{enabled: true} = spec) do
       with :ok <-
              OwnedAssignmentRetraction.admit_enabled_assignment(
                spec.metadata["policy_id"],
                spec.agent_uid,
-               spec.partition_id
+               spec.partition_id,
+               spec.params
              ) do
         admit_owner_package(spec.metadata["policy_id"], spec.plugin_package_id)
       end

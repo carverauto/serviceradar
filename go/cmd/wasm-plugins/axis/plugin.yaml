@@ -1,6 +1,6 @@
 id: axis-camera
 name: AXIS Camera
-version: 0.2.2
+version: 0.3.0
 description: Collects AXIS VAPIX camera health, inventory, stream metadata, and dual-mode events at fleet scale
 entrypoint: run_check
 runtime: wasi-preview1
@@ -106,6 +106,7 @@ integrations:
         consumers:
           - purpose: camera_inventory
             plugin_id: axis-camera
+            consolidate_rules: true
             auth_methods:
               - username_password
             constraints: {}
@@ -224,6 +225,7 @@ integrations:
                 $source: public_username
           - purpose: camera_stream
             plugin_id: axis-camera-stream
+            consolidate_rules: true
             auth_methods:
               - username_password
             constraints: {}

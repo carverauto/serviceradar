@@ -2,7 +2,7 @@
 
 ServiceRadar TinyGo/WASM plugin for AXIS cameras running AXIS OS 10, 11, 12 or legacy firmware.
 
-## Current Scope (v0.2.2)
+## Current Scope (v0.3.0)
 - [Fleet polling and streaming inventory](#config) with batched VAPIX requests
 - VAPIX prefers SHA-256 Digest over MD5 Digest (including batched 401 challenge/response retries per page). It accepts challenges that offer `qop="auth"` or omit `qop`, skips challenges that offer only `auth-int`, and falls back to Basic if no supported Digest challenge remains.
 - Basic device identity polling via JSON-RPC `POST /axis-cgi/basicdeviceinfo.cgi` (`getAllProperties` with `getAllUnrestrictedProperties` fallback), enriched with `param.cgi` (`MACAddress`, `Soc`, `Architecture`) and legacy `GET` fallback
@@ -59,8 +59,13 @@ For multiple targets, each capability has its own fallback:
   that grant the plugin embeds descriptors in `details.camera_descriptors`.
   Check `details.metadata.inventory_truncated` for incomplete embedded inventory.
 
-See the [configuration schema](config.schema.json) for page size and
-`http_batch_concurrency` limits and defaults.
+For [consolidated rules](../../../../docs/docs/wasm-plugins.md#consolidated-credential-rules),
+each camera's binding overrides the template defaults before the plugin
+applies the target address. The fleet shares one page size and one HTTP
+concurrency limit. For each of `batch_size` and `http_batch_concurrency`,
+a positive template value takes precedence. Otherwise the plugin uses the
+smallest positive value across bindings. See the
+[configuration schema](config.schema.json) for limits and defaults.
 
 Only cameras reporting `OK` or `WARNING` contribute camera descriptors. Each
 descriptor carries its own `availability_status` (`available` for `OK`,
@@ -111,6 +116,10 @@ status. See
 [Missing and removed cameras](../../../../docs/docs/vantage.md#missing-and-removed-cameras).
 
 ## Stream Source Resolution
+
+For consolidated assignments, the `stream_camera` relay matches the source
+URL host to a target address, including on paginated inputs. The identifier
+aliases below apply only to camera lookup by vendor ID.
 
 When a camera stream opens, the agent runs `run_check` with the host-owned
 config key `_serviceradar_camera_source_resolution_request`

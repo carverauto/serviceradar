@@ -513,4 +513,439 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializerTest do
 
     put_in(profile, ["provisioning", "consumers"], consumers)
   end
+
+  defp consolidated_profile do
+    profile = profile()
+
+    consumers =
+      Enum.map(
+        profile["provisioning"]["consumers"],
+        &Map.put(&1, "consolidate_rules", true)
+      )
+
+    put_in(profile, ["provisioning", "consumers"], consumers)
+  end
+
+  defmodule MultiRuleFixture do
+    @moduledoc false
+    def resolve([%{query: query}], opts) do
+      rows_by_query = Keyword.fetch!(opts, :rows_by_query)
+
+      {:ok,
+       [
+         %{
+           name: "targets",
+           entity: "devices",
+           query: query,
+           rows: Map.get(rows_by_query, query, [])
+         }
+       ]}
+    end
+
+    def list_policy_assignments(policy_id, _actor, _opts) do
+      case Map.get(Process.get(:legacy_assignments, %{}), policy_id, []) do
+        {:error, _reason} = error -> error
+        rows -> {:ok, rows}
+      end
+    end
+
+    def create_assignment(attrs, _actor) do
+      send(self(), {:created_consolidated, attrs})
+      {:ok, Map.put(attrs, :id, "consolidated-1")}
+    end
+
+    def update_assignment(existing, attrs, _actor) do
+      {:ok, Map.merge(existing, attrs)}
+    end
+
+    def disable_assignment(existing, _actor) do
+      send(self(), {:disabled_legacy, existing.id})
+      {:ok, Map.put(existing, :enabled, false)}
+    end
+
+    def list_enabled_assignments(_agent_uid, _plugin_id, _exclude_id, _actor), do: {:ok, []}
+  end
+
+  test "consolidates multiple distinct credential rules into one assignment, resolves overlaps by priority, and retracts legacy per-rule rows" do
+    rule_a =
+      credential_rule(%{
+        id: "rule-a",
+        priority: 10,
+        secret_id: "00000000-0000-0000-0000-000000000001",
+        target_query: "in:devices ip:192.0.2.10"
+      })
+
+    rule_b =
+      credential_rule(%{
+        id: "rule-b",
+        priority: 20,
+        secret_id: "00000000-0000-0000-0000-000000000002",
+        target_query: "in:devices ip:192.0.2.11"
+      })
+
+    rule_c =
+      credential_rule(%{
+        id: "rule-c",
+        priority: 20,
+        secret_id: "00000000-0000-0000-0000-000000000003",
+        target_query: "in:devices ip:192.0.2.12"
+      })
+
+    rule_empty =
+      credential_rule(%{
+        id: "rule-empty",
+        priority: 30,
+        secret_id: "00000000-0000-0000-0000-000000000004",
+        target_query: "in:devices ip:192.0.2.99"
+      })
+
+    rows_by_query = %{
+      "in:devices ip:192.0.2.10" => [
+        %{"uid" => "sr:dev:1", "ip" => "192.0.2.10"},
+        %{"uid" => "sr:dev:overlap-prio", "ip" => "192.0.2.20"}
+      ],
+      "in:devices ip:192.0.2.11" => [
+        %{"uid" => "sr:dev:2", "ip" => "192.0.2.11"},
+        %{"uid" => "sr:dev:overlap-prio", "ip" => "192.0.2.20"},
+        %{"uid" => "sr:dev:overlap-equal", "ip" => "192.0.2.30"}
+      ],
+      "in:devices ip:192.0.2.12" => [
+        %{"uid" => "sr:dev:3", "ip" => "192.0.2.12"},
+        %{"uid" => "sr:dev:overlap-equal", "ip" => "192.0.2.30"}
+      ],
+      "in:devices ip:192.0.2.99" => []
+    }
+
+    Process.put(:legacy_assignments, %{
+      "network-credential-rule:rule-a:device_inventory" => [
+        %{id: "legacy-a", agent_uid: "agent-a", enabled: true}
+      ],
+      "network-credential-rule:rule-b:device_inventory" => [
+        %{id: "legacy-b", agent_uid: "agent-a", enabled: true}
+      ]
+    })
+
+    on_exit(fn -> Process.delete(:legacy_assignments) end)
+
+    assert {:ok, summary} =
+             PluginAssignmentMaterializer.reconcile_provider_for_agent(
+               consolidated_profile(),
+               "agent-a",
+               "device_inventory",
+               rules: [rule_a, rule_b, rule_c, rule_empty],
+               plugin_package: consolidated_package(),
+               resolver: MultiRuleFixture,
+               rows_by_query: rows_by_query,
+               store: MultiRuleFixture,
+               partition_resolver: partition_resolver(),
+               paginated_agent?: fn _uid -> {:ok, true} end
+             )
+
+    assert summary.desired_assignments == 1
+    assert summary.upserted == 1
+    assert summary.disabled == 2
+    assert summary.skips == %{conflicting_target_credential_rules: 1}
+
+    assert_receive {:created_consolidated, attrs}
+
+    assert attrs.params["policy_id"] ==
+             "network-credential-plugin:example-network-inventory:device_inventory"
+
+    bindings = get_in(attrs.params, ["template", "rule_bindings"])
+    assert Enum.sort(Map.keys(bindings)) == ["rule-a", "rule-b", "rule-c"]
+    refute Map.has_key?(bindings, "rule-empty")
+
+    [%{"items" => items}] = attrs.params["inputs"]
+    items_by_uid = Map.new(items, &{&1["uid"], &1["credential_rule_id"]})
+
+    assert items_by_uid == %{
+             "sr:dev:1" => "rule-a",
+             "sr:dev:2" => "rule-b",
+             "sr:dev:3" => "rule-c",
+             "sr:dev:overlap-prio" => "rule-a"
+           }
+
+    assert_receive {:disabled_legacy, "legacy-a"}
+    assert_receive {:disabled_legacy, "legacy-b"}
+  end
+
+  test "mixed-fleet fallback keeps per-rule assignments when the selected package manifest does not opt into consolidate_rules" do
+    rule_a = credential_rule(%{id: "rule-a", target_query: "in:devices ip:192.0.2.10"})
+    rule_b = credential_rule(%{id: "rule-b", target_query: "in:devices ip:192.0.2.11"})
+
+    legacy_package = %{
+      id: "pkg-legacy",
+      manifest: %{
+        "integrations" => %{
+          "credential_profiles" => [profile()]
+        }
+      }
+    }
+
+    assert {:ok, _summary} =
+             materialize([rule_a, rule_b],
+               profile: consolidated_profile(),
+               plugin_package: legacy_package
+             )
+
+    assert_receive {:reconcile, %{policy_id: "network-credential-rule:rule-a:device_inventory"},
+                    _, _}
+
+    assert_receive {:reconcile, %{policy_id: "network-credential-rule:rule-b:device_inventory"},
+                    _, _}
+  end
+
+  defp consolidated_package(manifest \\ nil) do
+    %{
+      id: "pkg-consolidated",
+      approved_capabilities: ["get_config", "get_target_page", "submit_result"],
+      manifest:
+        manifest ||
+          %{
+            "capabilities" => ["get_config", "get_target_page", "submit_result"],
+            "integrations" => %{"credential_profiles" => [consolidated_profile()]}
+          }
+    }
+  end
+
+  defp reconcile_consolidated(rules, rows_by_query) do
+    PluginAssignmentMaterializer.reconcile_provider_for_agent(
+      consolidated_profile(),
+      "agent-a",
+      "device_inventory",
+      rules: rules,
+      plugin_package: consolidated_package(),
+      resolver: MultiRuleFixture,
+      rows_by_query: rows_by_query,
+      store: MultiRuleFixture,
+      partition_resolver: partition_resolver(),
+      paginated_agent?: fn _uid -> {:ok, true} end
+    )
+  end
+
+  test "a target goes to the lowest priority value rule even when two higher-value rules tie on it" do
+    rules = [
+      credential_rule(%{id: "rule-x", priority: 20, target_query: "in:devices ip:192.0.2.40"}),
+      credential_rule(%{id: "rule-y", priority: 20, target_query: "in:devices ip:192.0.2.41"}),
+      credential_rule(%{id: "rule-z", priority: 10, target_query: "in:devices ip:192.0.2.42"})
+    ]
+
+    shared = %{"uid" => "sr:dev:shared", "ip" => "192.0.2.40"}
+
+    rows_by_query = %{
+      "in:devices ip:192.0.2.40" => [shared],
+      "in:devices ip:192.0.2.41" => [shared],
+      "in:devices ip:192.0.2.42" => [shared]
+    }
+
+    assert {:ok, summary} = reconcile_consolidated(rules, rows_by_query)
+    assert summary.skips == %{}
+
+    assert_receive {:created_consolidated, attrs}
+    [%{"items" => [item]}] = attrs.params["inputs"]
+    assert item["credential_rule_id"] == "rule-z"
+    assert Map.keys(get_in(attrs.params, ["template", "rule_bindings"])) == ["rule-z"]
+  end
+
+  test "resolved targets that all conflict retract the consolidated assignment instead of holding it" do
+    rules = [
+      credential_rule(%{id: "rule-a", priority: 20, target_query: "in:devices ip:192.0.2.50"}),
+      credential_rule(%{id: "rule-b", priority: 20, target_query: "in:devices ip:192.0.2.51"})
+    ]
+
+    camera = %{"uid" => "sr:dev:only", "ip" => "192.0.2.50"}
+
+    Process.put(:legacy_assignments, %{
+      "network-credential-plugin:example-network-inventory:device_inventory" => [
+        %{
+          id: "consolidated-old",
+          agent_uid: "agent-a",
+          partition_id: "site-west",
+          source_key: "stale-key",
+          enabled: true
+        }
+      ]
+    })
+
+    on_exit(fn -> Process.delete(:legacy_assignments) end)
+
+    assert {:ok, summary} =
+             reconcile_consolidated(rules, %{
+               "in:devices ip:192.0.2.50" => [camera],
+               "in:devices ip:192.0.2.51" => [camera]
+             })
+
+    assert summary.desired_assignments == 0
+    assert summary.disabled == 1
+    assert summary.skips == %{conflicting_target_credential_rules: 1}
+    assert_receive {:disabled_legacy, "consolidated-old"}
+  end
+
+  test "target queries that resolve no rows hold the consolidated and legacy assignments" do
+    rules = [credential_rule(%{id: "rule-a", target_query: "in:devices ip:192.0.2.60"})]
+
+    Process.put(:legacy_assignments, %{
+      "network-credential-plugin:example-network-inventory:device_inventory" => [
+        %{
+          id: "consolidated-old",
+          agent_uid: "agent-a",
+          partition_id: "site-west",
+          source_key: "held-key",
+          enabled: true
+        }
+      ],
+      "network-credential-rule:rule-a:device_inventory" => [
+        %{id: "legacy-a", agent_uid: "agent-a", enabled: true}
+      ]
+    })
+
+    on_exit(fn -> Process.delete(:legacy_assignments) end)
+
+    assert {:ok, summary} = reconcile_consolidated(rules, %{})
+    assert summary.disabled == 0
+    assert summary.skips == %{targets_unresolved: 1}
+    refute_received {:disabled_legacy, _id}
+  end
+
+  test "a legacy assignment lookup failure fails the consolidated reconcile before any write" do
+    rules = [credential_rule(%{id: "rule-a", target_query: "in:devices ip:192.0.2.70"})]
+
+    Process.put(:legacy_assignments, %{
+      "network-credential-rule:rule-a:device_inventory" => {:error, :lookup_failed}
+    })
+
+    on_exit(fn -> Process.delete(:legacy_assignments) end)
+
+    assert {:error, :lookup_failed} =
+             reconcile_consolidated(rules, %{
+               "in:devices ip:192.0.2.70" => [%{"uid" => "sr:dev:70", "ip" => "192.0.2.70"}]
+             })
+
+    refute_received {:created_consolidated, _attrs}
+  end
+
+  test "consolidation retracts the legacy row of an in-scope rule that selection superseded" do
+    superseded =
+      credential_rule(%{id: "rule-old", priority: 20, target_query: "in:devices ip:192.0.2.80"})
+
+    winner =
+      credential_rule(%{id: "rule-new", priority: 10, target_query: "in:devices ip:192.0.2.80"})
+
+    Process.put(:legacy_assignments, %{
+      "network-credential-rule:rule-old:device_inventory" => [
+        %{id: "legacy-old", agent_uid: "agent-a", enabled: true}
+      ]
+    })
+
+    on_exit(fn -> Process.delete(:legacy_assignments) end)
+
+    assert {:ok, summary} =
+             reconcile_consolidated([superseded, winner], %{
+               "in:devices ip:192.0.2.80" => [%{"uid" => "sr:dev:80", "ip" => "192.0.2.80"}]
+             })
+
+    assert summary.disabled == 1
+    assert_receive {:disabled_legacy, "legacy-old"}
+    assert_receive {:created_consolidated, attrs}
+    assert Map.keys(get_in(attrs.params, ["template", "rule_bindings"])) == ["rule-new"]
+  end
+
+  test "falling back to per-rule assignments retracts an earlier consolidated assignment" do
+    Process.put(:legacy_assignments, %{
+      "network-credential-plugin:example-network-inventory:device_inventory" => [
+        %{id: "consolidated-old", agent_uid: "agent-a", enabled: true}
+      ]
+    })
+
+    on_exit(fn -> Process.delete(:legacy_assignments) end)
+
+    assert {:ok, summary} =
+             fallback_materialize(%{
+               "in:devices ip:192.0.2.10" => [%{"uid" => "sr:dev:10", "ip" => "192.0.2.10"}]
+             })
+
+    assert summary.disabled == 1
+    assert_receive {:disabled_legacy, "consolidated-old"}
+
+    assert_receive {:reconcile, %{policy_id: "network-credential-rule:rule-a:device_inventory"},
+                    _, _}
+  end
+
+  test "falling back to per-rule assignments holds the consolidated assignment while targets are unresolved" do
+    Process.put(:legacy_assignments, %{
+      "network-credential-plugin:example-network-inventory:device_inventory" => [
+        %{id: "consolidated-old", agent_uid: "agent-a", enabled: true}
+      ]
+    })
+
+    on_exit(fn -> Process.delete(:legacy_assignments) end)
+
+    assert {:ok, summary} = fallback_materialize(%{})
+    assert summary.disabled == 0
+    assert summary.skips == %{targets_unresolved: 1}
+    refute_received {:disabled_legacy, _id}
+    refute_received {:reconcile, _policy, _input_defs, _opts}
+  end
+
+  defp fallback_materialize(rows_by_query) do
+    materialize(
+      [credential_rule(%{id: "rule-a", target_query: "in:devices ip:192.0.2.10"})],
+      profile: consolidated_profile(),
+      plugin_package: %{
+        id: "pkg-legacy",
+        manifest: %{"integrations" => %{"credential_profiles" => [profile()]}}
+      },
+      resolver: MultiRuleFixture,
+      rows_by_query: rows_by_query,
+      store: MultiRuleFixture
+    )
+  end
+
+  test "a selected package that only declares paginated targets keeps per-rule assignments" do
+    rule_a = credential_rule(%{id: "rule-a", target_query: "in:devices ip:192.0.2.10"})
+    rule_b = credential_rule(%{id: "rule-b", target_query: "in:devices ip:192.0.2.11"})
+
+    assert {:ok, _summary} =
+             materialize([rule_a, rule_b],
+               profile: consolidated_profile(),
+               plugin_package:
+                 consolidated_package(%{
+                   "capabilities" => ["get_config", "get_target_page", "submit_result"]
+                 })
+             )
+
+    assert_receive {:reconcile, %{policy_id: "network-credential-rule:rule-a:device_inventory"},
+                    _, _}
+
+    assert_receive {:reconcile, %{policy_id: "network-credential-rule:rule-b:device_inventory"},
+                    _, _}
+  end
+
+  test "a companion package declaring the purpose under consolidated_rule_purposes consolidates" do
+    rule_a = credential_rule(%{id: "rule-a", target_query: "in:devices ip:192.0.2.10"})
+    rule_b = credential_rule(%{id: "rule-b", target_query: "in:devices ip:192.0.2.11"})
+
+    assert {:ok, _summary} =
+             materialize([rule_a, rule_b],
+               profile: consolidated_profile(),
+               plugin_package:
+                 consolidated_package(%{
+                   "capabilities" => ["get_config", "get_target_page"],
+                   "integrations" => %{"consolidated_rule_purposes" => ["device_inventory"]}
+                 }),
+               resolver: MultiRuleFixture,
+               rows_by_query: %{
+                 "in:devices ip:192.0.2.10" => [%{"uid" => "sr:dev:10", "ip" => "192.0.2.10"}],
+                 "in:devices ip:192.0.2.11" => [%{"uid" => "sr:dev:11", "ip" => "192.0.2.11"}]
+               }
+             )
+
+    assert_receive {:reconcile,
+                    %{
+                      policy_id:
+                        "network-credential-plugin:example-network-inventory:device_inventory"
+                    }, _, _}
+
+    refute_received {:reconcile, %{policy_id: "network-credential-rule:" <> _}, _, _}
+  end
 end

@@ -187,8 +187,10 @@ defmodule ServiceRadarCoreElx.CameraStorageLongshoreTest do
   test "verifies init, multi-chunk >4 MiB media, and manifest via Longshore with canonical-v1 evidence and omitted provider SHA-256",
        ctx do
     for kind <- [:init, :media, :manifest] do
+      await_session_idle!()
       assert {:ok, %{status: 200, body: body}} = upload_role(ctx, kind)
       assert Jason.decode!(body)["status"] == "#{kind}_verified"
+      await_session_idle!()
       assert {:ok, %{status: 503}} = upload_role(ctx, kind)
     end
 
@@ -662,6 +664,19 @@ defmodule ServiceRadarCoreElx.CameraStorageLongshoreTest do
       ])
 
     socket
+  end
+
+  defp await_session_idle! do
+    assert eventually(fn ->
+             case Process.whereis(Session) do
+               nil ->
+                 true
+
+               pid ->
+                 state = :sys.get_state(pid)
+                 state.stage == nil and state.task == nil and state.draining_token == nil
+             end
+           end)
   end
 
   defp upload_role(ctx, :init) do

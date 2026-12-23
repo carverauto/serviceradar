@@ -352,4 +352,87 @@ defmodule ServiceRadar.Plugins.PluginInputsTest do
 
     assert Enum.any?(item_errors, &(&1 =~ "Wasm page payload limit"))
   end
+
+  test "a single-chunk consolidated input keeps every target of 300 rules in one payload and drops unreferenced rule_bindings" do
+    rule_ids = Enum.map(1..300, &"rule-#{&1}")
+
+    base = %{
+      "policy_id" => "network-credential-plugin:axis-camera:camera_inventory",
+      "policy_version" => 1,
+      "agent_id" => "agent-1",
+      "generated_at" => "2026-12-22T00:00:00Z",
+      "template" => %{
+        "rule_bindings" =>
+          Map.new(["rule-unused" | rule_ids], &{&1, %{"username" => "user-#{&1}"}})
+      }
+    }
+
+    input = %{name: "targets", entity: "devices", query: "in:devices"}
+
+    items =
+      Enum.map(1..300, fn n ->
+        %{
+          "uid" => "sr:dev:#{n}",
+          "ip" => "192.0.2.#{rem(n, 250) + 1}",
+          "credential_rule_id" => "rule-#{n}"
+        }
+      end)
+
+    assert {:ok, [payload]} =
+             PluginInputs.chunk_single_input_payloads(
+               base,
+               input,
+               items,
+               paginated_targets: true,
+               single_chunk: true
+             )
+
+    [%{"items" => delivered}] = payload["inputs"]
+    assert length(delivered) == 300
+
+    bindings = get_in(payload, ["template", "rule_bindings"])
+    assert bindings |> Map.keys() |> Enum.sort() == Enum.sort(rule_ids)
+    refute Map.has_key?(bindings, "rule-unused")
+  end
+
+  test "a consolidated payload reserves Wasm room for the credentials each brokered rule binding receives at delivery" do
+    input = %{name: "targets", entity: "devices", query: "in:devices"}
+
+    plan = fn rule_count, binding ->
+      rule_ids = Enum.map(1..rule_count, &"rule-#{&1}")
+
+      base = %{
+        "policy_id" => "network-credential-plugin:axis-camera:camera_inventory",
+        "policy_version" => 1,
+        "agent_id" => "agent-1",
+        "generated_at" => "2026-12-22T00:00:00Z",
+        "template" => %{"rule_bindings" => Map.new(rule_ids, &{&1, binding})}
+      }
+
+      items =
+        Enum.map(1..rule_count, fn n ->
+          %{
+            "uid" => "sr:dev:#{n}",
+            "ip" => "192.0.2.#{rem(n, 250) + 1}",
+            "credential_rule_id" => "rule-#{n}"
+          }
+        end)
+
+      PluginInputs.chunk_single_input_payloads(base, input, items,
+        paginated_targets: true,
+        single_chunk: true
+      )
+    end
+
+    brokered = %{
+      "credential_broker" => %{"schema" => "serviceradar.edge_credential_broker_grant.v1"},
+      "api_token_secret_ref" => "credentialref:network-credential-secret:example"
+    }
+
+    assert {:ok, [_payload]} = plan.(100, brokered)
+    assert {:ok, [_payload]} = plan.(200, %{"username" => "user"})
+
+    assert {:error, errors} = plan.(200, brokered)
+    assert Enum.any?(errors, &(&1 =~ "Wasm payload limit"))
+  end
 end
