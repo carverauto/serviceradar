@@ -447,8 +447,15 @@ defmodule ServiceRadarWebNGWeb.Router do
     )
   end
 
+  # Per address: only for routes that take no signed-in user.
   pipeline :rate_limit_api_default do
     plug(RateLimit, bucket: :api_default, subject: :ip)
+  end
+
+  # Per user as well as per address: everyone in one office shares an address.
+  # Pipe it after a pipeline that requires a signed-in user.
+  pipeline :rate_limit_api_user do
+    plug(RateLimit, bucket: :api_user, subject: :ip_and_actor)
   end
 
   # Per user as well as per address: walls behind one office address must not
@@ -658,7 +665,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   end
 
   scope "/api", ServiceRadarWebNGWeb.Api do
-    pipe_through([:archive_media_api, :rate_limit_api_default])
+    pipe_through([:archive_media_api, :rate_limit_api_user])
 
     get("/cameras/:camera_source_id/recordings/:id/init", CameraRecordingController, :init_object)
     get("/cameras/:camera_source_id/recordings/:id/fragments/:index", CameraRecordingController, :fragment)
@@ -674,7 +681,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   end
 
   scope "/api", ServiceRadarWebNGWeb.Api do
-    pipe_through([:archive_playlist_api, :rate_limit_api_default])
+    pipe_through([:archive_playlist_api, :rate_limit_api_user])
 
     get("/cameras/:camera_source_id/recordings/:id/playlist.m3u8", CameraRecordingController, :playlist)
     get("/cameras/:camera_source_id/timeline/playlist.m3u8", CameraTimelineController, :playlist)
@@ -682,7 +689,7 @@ defmodule ServiceRadarWebNGWeb.Router do
 
   # Other scopes may use custom stacks.
   scope "/api", ServiceRadarWebNGWeb.Api do
-    pipe_through([:api_auth, :rate_limit_api_default])
+    pipe_through([:api_auth, :rate_limit_api_user])
 
     post("/query", QueryController, :execute)
     get("/srql/catalog", SrqlCatalogController, :show)
@@ -801,7 +808,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   end
 
   scope "/api", ServiceRadarWebNGWeb.Api do
-    pipe_through([:horizon_proxy_api, :rate_limit_api_default])
+    pipe_through([:horizon_proxy_api, :rate_limit_api_user])
 
     get("/horizon/:version/*path", HorizonProxyController, :proxy)
     post("/horizon/:version/*path", HorizonProxyController, :proxy)
@@ -1088,10 +1095,10 @@ defmodule ServiceRadarWebNGWeb.Router do
 
   # Declarative service and posture checks REST/JSON API (`/api/v2/declarative-checks*`).
   # Defined before the JSON:API data forward below so `/api/v2/declarative-checks`
-  # resolves here, authenticated via session cookie or bearer token with default API
+  # resolves here, authenticated via session cookie or bearer token with per-user API
   # rate limiting and per-action RBAC (`declarative_checks.view|manage|evaluate`).
   scope "/api/v2", ServiceRadarWebNGWeb.Api do
-    pipe_through([:api_auth, :rate_limit_api_default])
+    pipe_through([:api_auth, :rate_limit_api_user])
 
     get("/declarative-checks", DeclarativeCheckController, :index)
     post("/declarative-checks", DeclarativeCheckController, :create)
@@ -1276,7 +1283,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   # routes stay in the unmetered `:browser` scope.
 
   scope "/auth", ServiceRadarWebNGWeb do
-    pipe_through([:session_keepalive, :rate_limit_api_default])
+    pipe_through([:session_keepalive, :rate_limit_api_user])
 
     post("/session/keepalive", UserSessionController, :keepalive)
   end
