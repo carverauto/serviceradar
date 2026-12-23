@@ -148,6 +148,7 @@ jobs:
           echo "Resolved build digest: ${digest}"
 
           source ./scripts/ci/prepare-openbao-cosign-env.sh
+          export REGISTRY_HOST="${OCI_REGISTRY}"
           python3 "${HARBOR_PUBLISH_TOOL}" build \
             bash -euo pipefail -c 'source ./scripts/cosign_common.sh && trap cosign_cleanup_temp_files EXIT && cosign_init_sign_args && attach_legacy_signature "$1"' _ \
             "${OCI_REGISTRY}/serviceradar-builds/${repo}@${digest}"
