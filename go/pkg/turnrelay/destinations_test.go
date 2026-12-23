@@ -1,0 +1,62 @@
+package turnrelay
+
+import (
+	"net/netip"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+)
+
+func TestLastKnownMediaPodsExpireForPermissions(t *testing.T) {
+	f := startRelay(t, nil) // stale after a minute
+	pod := loopback(2)
+
+	f.media.Store(nil)
+	f.advance(59 * time.Second)
+	require.ErrorIs(t, f.destinations.refresh(f.ctx), errLookup)
+	require.True(t, f.destinations.allowPermission(pod), "a short DNS fault changes nothing")
+
+	f.advance(2 * time.Second)
+	require.False(t, f.destinations.allowPermission(pod))
+	require.True(t, f.destinations.allowDatagram(netip.AddrPortFrom(pod, testMediaPorts.Min)),
+		"running viewers end when they cannot renew, not at once")
+	require.True(t, f.destinations.status().Stale)
+
+	f.setMedia(pod)
+	require.NoError(t, f.destinations.refresh(f.ctx))
+	require.True(t, f.destinations.allowPermission(pod))
+}
+
+func TestAnEmptyAnswerKeepsTheLastKnownSet(t *testing.T) {
+	f := startRelay(t, nil)
+
+	f.setMedia()
+	require.ErrorIs(t, f.destinations.refresh(f.ctx), errNoMediaAddress)
+	require.True(t, f.destinations.allowPermission(loopback(2)))
+	require.EqualValues(t, 1, f.destinations.status().LookupFailures)
+}
+
+// Whatever DNS answers, these can never be media pods.
+func TestUnusableAnswersAreIgnored(t *testing.T) {
+	f := startRelay(t, nil)
+	f.destinations.usable = podAddress
+
+	pod := netip.MustParseAddr("192.0.2.20")
+	refused := []netip.Addr{
+		netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("::1"),
+		netip.MustParseAddr("169.254.169.254"), netip.MustParseAddr("fe80::1"),
+		netip.MustParseAddr("0.0.0.0"), netip.MustParseAddr("::"),
+		netip.MustParseAddr("224.0.0.1"), netip.MustParseAddr("255.255.255.255"),
+		netip.MustParseAddr("::ffff:127.0.0.1"),
+	}
+
+	f.setMedia(append(refused, netip.AddrFrom16(pod.As16()))...)
+	require.NoError(t, f.destinations.refresh(f.ctx))
+	require.Equal(t, 1, f.destinations.status().Addresses)
+	require.True(t, f.destinations.allowPermission(pod), "a mapped answer names an IPv4 pod")
+
+	for _, addr := range refused {
+		require.False(t, f.destinations.allowPermission(addr), addr)
+	}
+}
