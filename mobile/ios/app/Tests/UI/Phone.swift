@@ -41,12 +41,16 @@ import XCTest
     private func leaveInstallations() {
         let connect = app.buttons["Connect"]
         let installations = app.buttons["Installations"]
-        waitUntil("the app shows a first screen") { connect.exists || installations.exists || isLocked }
+        // While the app connects, a tap can meet the change to the sign-in and be lost.
+        let isSettled = { [self] in
+            connect.exists || installations.exists && !labelled("Connecting to ").exists
+        }
+        waitUntil("the app shows a first screen") { isLocked || isSettled() }
         // A test that failed can leave the lock on.
         let wasLocked = isLocked
         if wasLocked {
             unlock()
-            waitUntil("the app shows a first screen behind the lock") { connect.exists || installations.exists }
+            waitUntil("the app shows a first screen behind the lock", isSettled)
         }
         guard installations.exists else { return }
         installations.tap()
