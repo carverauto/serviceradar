@@ -6,15 +6,15 @@ checks use the owner's cameras with their approval.
 ## 1. Capability, switches, permissions
 - [ ] 1.1 Migration and ingest: nullable `camera_sources.audio_capabilities`; a malformed report leaves the stored value.
 - [ ] 1.2 Plugins report `audio`: UniFi Protect (`hasMic`, `hasSpeaker`), AXIS (`Properties.Audio`), ONVIF (audio sources and outputs).
-- [ ] 1.3 `platform.camera_audio_settings` and `platform.camera_audio_audits` (append-only, 90 days, read with `settings.audit.view`).
+- [ ] 1.3 `platform.camera_audio_settings` and `platform.camera_audio_audits` (trigger refuses every update and any delete younger than 90 days; daily prune worker removes older rows; read with `settings.audit.view`).
 - [ ] 1.4 Permission keys in the catalog, scopable list and `device_group_grants` constraint; amend `add-device-group-grants` in the same PR.
-- [ ] 1.5 Tests: descriptors with, without and with malformed audio; defaults are off; scoped and unscoped users; audit rows hidden from a user who may listen but lacks `settings.audit.view`. Unboxed tests delete what they create.
+- [ ] 1.5 Tests: descriptors with, without and with malformed audio; defaults are off; scoped and unscoped users; audit rows hidden from a user who may listen but lacks `settings.audit.view`. Audit tests run in the boxed sandbox and cover the trigger and the prune; unboxed tests delete the other rows they create.
 
 Ship 1.1 and 1.2 as their own PR. The switches get no page until sound works.
 
 ## 2. Audio on the relay
-- [ ] 2.1 Core first: split chunks by `track_id` in the media session and pipeline, and drop audio. Test that an audio chunk leaves recording, sequence tracking, caches and websocket viewers untouched.
-- [ ] 2.2 Agent: second RTSP media for Opus, G.711 or AAC; 90 kHz PTS; own sequence; batch rule; `camera_audio` capability.
+- [ ] 2.1 Core first: split chunks by `track_id` in the media session and pipeline, and drop audio; `last_sequence` in `CameraMediaSession` (chunks and heartbeats), `CameraMediaIngressSession` and the gateway's `CameraMediaSessionTracker` counts video only. Test that an audio chunk leaves recording, sequence tracking, caches and websocket viewers untouched.
+- [ ] 2.2 Agent: second RTSP media for Opus, G.711 or AAC; 90 kHz PTS; own sequence, with the upload acknowledgement and `RelayHeartbeat.last_sequence` tracking video only; `publishAccessUnitDigest` for video only; batch rule; `camera_audio` capability.
 - [ ] 2.3 Core sends `audio: true` only to capable agents with listening on; reopen the relay when a switch changes.
 - [ ] 2.4 Tests against a synthetic RTSP server: each codec, no audio track, unsupported codec, audio that stops while video goes on.
 
@@ -42,10 +42,10 @@ Ship 1.1 and 1.2 as their own PR. The switches get no page until sound works.
 - [ ] 5.6 Measure speech gaps while a large config push runs on the same stream.
 
 ## 6. Talk: core session
-- [ ] 6.1 `Camera.TalkSession`: one talker, 15 second release, holds, 60 second limit, owner monitor, refusals, audit before sound.
+- [ ] 6.1 `Camera.TalkSession`: one talker, 15 second release, holds that re-check the talk permission, camera access and `talk_enabled` every 250 ms, 60 second limit, owner monitor, refusals, audit before sound.
 - [ ] 6.2 WebRTC receive session for the microphone; conversion to the camera's codec.
-- [ ] 6.3 Close when the switch or permission is withdrawn, or the camera is retired or missing.
-- [ ] 6.4 Tests: two talkers, closed browser, lost holds, limit reached, revoked while talking.
+- [ ] 6.3 Close when the switch or permission is withdrawn (found by the hold re-check while talking), or the camera is retired or missing.
+- [ ] 6.4 Tests: two talkers, closed browser, lost holds, limit reached, permission revoked and `talk_enabled` switched off while talking (speech stops within 1 second).
 
 ## 7. Talk: browser
 - [ ] 7.1 `microphone=(self)` in the web-ng `SecurityHeaders` default and its test; camera, geolocation, payment and the other denied features stay denied. In the same PR, amend the desktop-session header scenario in `harden-remote-access-security`.

@@ -88,6 +88,7 @@ Sound SHALL be sent only to viewer sessions created for listening.
 ### Requirement: Separate permissions to listen and to talk
 The system SHALL require `devices.cameras.audio.listen` to hear a camera and `devices.cameras.audio.talk` to speak through it, each in addition to live access to that camera and each grantable for a device group. By default only administrators SHALL hold them.
 The system SHALL check the permission on every open and every press to talk, and SHALL end a listening session within 60 seconds after access is withdrawn.
+While an operator talks, the system SHALL re-check the talk permission, live access to the camera and the camera's talk switch with every hold confirmation, and SHALL stop sending speech within 1 second after any of them is withdrawn.
 
 #### Scenario: Viewer without listen permission
 - **GIVEN** a user who may view a camera but not listen to it
@@ -99,6 +100,18 @@ The system SHALL check the permission on every open and every press to talk, and
 - **GIVEN** a user granted live viewing and talk on the device group "Entrances"
 - **WHEN** they open a camera outside that group and its descendants
 - **THEN** they cannot talk through it
+
+#### Scenario: Talk permission revoked during a press
+- **GIVEN** an operator is talking through a camera
+- **WHEN** their talk permission or their live access to that camera is withdrawn
+- **THEN** no further speech is sent to the camera after 1 second
+- **AND** the talk session closes
+
+#### Scenario: Talk switched off during a press
+- **GIVEN** an operator is talking through a camera
+- **WHEN** an administrator switches talk off for that camera
+- **THEN** no further speech is sent to the camera after 1 second
+- **AND** the talk session closes
 
 ### Requirement: Push to talk with one talker per camera
 The system SHALL let one operator at a time speak through a camera, only while they hold the talk control, and SHALL show the talker's name to other users who may talk through that camera.
@@ -156,6 +169,7 @@ Access to the user's camera and screen SHALL stay denied.
 The system SHALL record in an append-only audit who listened to and who talked through which camera and when, each refusal, and each change to a camera's sound switches, and SHALL NOT store any sound or transcript in it.
 The system SHALL write the record before sound flows and SHALL refuse the request if it cannot.
 Reading the audit SHALL require `settings.audit.view`; permission to listen, talk or manage recording SHALL NOT grant it.
+The system SHALL refuse every change to an audit record and every deletion of a record younger than 90 days, and SHALL delete records older than 90 days.
 
 #### Scenario: Talk is recorded
 - **WHEN** an operator talks through a camera and releases it
@@ -169,6 +183,12 @@ Reading the audit SHALL require `settings.audit.view`; permission to listen, tal
 #### Scenario: Audit unavailable
 - **WHEN** the audit record cannot be written
 - **THEN** listening or talking does not start
+
+#### Scenario: Audit retention
+- **GIVEN** one audit record 91 days old and one 89 days old
+- **WHEN** the daily prune runs
+- **THEN** the older record is deleted and the newer one remains
+- **AND** an attempt to change or delete the newer record is refused
 
 ### Requirement: Recorded sound is separate from recorded video
 The system SHALL store recorded sound separately from recorded video, SHALL keep and delete it with the video it belongs to, and SHALL serve it only to users who may both view recordings and listen to that camera.

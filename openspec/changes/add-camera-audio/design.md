@@ -98,11 +98,15 @@ configured in Helm.
   one timeline; the agent rescales. So `MediaChunk` needs no new field, and an
   older gateway passes audio through.
 - **Audio has its own sequence numbers.** Sharing them would look like lost video
-  to the recorders.
+  to the recorders. `last_sequence` stays the video counter everywhere it is
+  kept: the agent's upload acknowledgement and `RelayHeartbeat`, the gateway's
+  `CameraMediaSessionTracker`, `CameraMediaIngressSession` and the chunk and
+  heartbeat handlers of `CameraMediaSession` read it from video chunks only.
 - Audio is dropped until the first video keyframe, and does not count towards
   the eight-chunk upload batch. It leaves with the next video chunk, or after
   100 ms.
-- The media digest feed stays video only.
+- The media digest feed stays video only: `publishAccessUnitDigest` is called
+  for video chunks only.
 
 A switch takes effect by reopening the relay, since the relay is shared and may
 never close by itself on a recorded camera. **This leaves a short gap in the
@@ -119,6 +123,8 @@ avoids the gap but needs a new command and a second RTSP session.
 `CameraMediaSession` and `CameraRelay.Pipeline` separate chunks by track before
 anything else reads them. The recorder, GOP caches, `KeyframeCacheTee`, analysis
 branches and websocket fan-out keep receiving video only and do not change.
+Sequence tracking is video only as well (D3): an audio chunk never moves
+`last_sequence` in the session, the ingress acknowledgement or the heartbeat.
 Audio needs no keyframe cache: any packet can start playback.
 
 ### D5. Convert once per relay, in core, to Opus
@@ -189,8 +195,11 @@ to others ("In use by <name>").
   crash marker, retry or stop priority in the agent. It closes the camera side
   when the session closes, the control stream drops, or 20 seconds pass without
   audio.
-- Permission is checked on open and on every press, and an open session closes
-  when the switch or the permission is withdrawn.
+- Permission is checked on open, on every press and on every hold confirmation.
+  `Camera.TalkSession` re-checks `devices.cameras.audio.talk`, the live camera
+  access behind it and `talk_enabled` with each 250 ms confirmation. If any is
+  gone, the session stops forwarding audio and closes, so speech stops within
+  about one second, as it does for a lost hold.
 
 ### D8. Transport for the operator's voice
 
@@ -282,7 +291,12 @@ every 60 seconds and closed if access is gone.
 ### D13. Audit
 
 New append-only `platform.camera_audio_audits`, with the trigger and 90-day
-retention of `camera_ptz_audits`. Rows: listening started
+retention of `camera_ptz_audits`: a `BEFORE UPDATE OR DELETE` trigger refuses
+every update, and every delete of a row younger than 90 days, measured by the
+database clock. A daily Oban prune worker, like `PtzAuditPruneWorker`, deletes
+rows older than 90 days. Tests use the boxed sandbox, whose rollback the trigger
+does not see, and age rows by inserting an old `inserted_at`; they never delete
+a young row. Rows: listening started
 and ended, talk taken, each press (start, end, reason), talk released, refused,
 and settings changed with old and new values.
 
