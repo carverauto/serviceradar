@@ -8,6 +8,7 @@ import com.serviceradar.mobile.core.map.MapLinkType
 import com.serviceradar.mobile.core.map.MapRows
 import com.serviceradar.mobile.core.map.text
 import com.serviceradar.mobile.dashboards.DashboardType
+import com.serviceradar.mobile.dashboards.DashboardsApi
 import com.serviceradar.mobile.dashboards.LayerState
 import com.serviceradar.mobile.dashboards.MapData
 import com.serviceradar.mobile.dashboards.PanelError
@@ -92,7 +93,9 @@ data class MapView(
             formats: Formats,
             describe: (ApiException) -> String,
         ): List<String> {
-            if (map.drawable.isEmpty()) return emptyList()
+            val omitted = "Not all layers are shown, because a map can have at most ${MapData.MAX_LAYERS}."
+                .takeIf { map.omittedLayers > 0 }
+            if (map.drawable.isEmpty()) return listOfNotNull(omitted)
             val notes = map.layers.flatMap { layer ->
                 when (layer) {
                     is MapData.Layer.Unsupported -> listOf(unsupported(layer))
@@ -104,8 +107,10 @@ data class MapView(
                     }
                 }
             }
-            val isEmpty = state.layers.values.all { it.isComplete && it.drawn.rows.count == 0 && it.unplaced == 0 }
-            return if (isEmpty) notes + "There is nothing to show on this map." else notes
+            val isEmpty = map.drawable.all { layer ->
+                state.layers[layer.id]?.let { it.isComplete && it.drawn.rows.count == 0 && it.unplaced == 0 } == true
+            }
+            return notes + listOfNotNull(omitted, "There is nothing to show on this map.".takeIf { isEmpty })
         }
 
         private fun notes(layer: LayerState, formats: Formats, describe: (ApiException) -> String): List<String> {
@@ -177,7 +182,11 @@ sealed interface MapLink {
 
                 // Packages are known by a name, and all others by a number.
                 MapLinkType.DASHBOARD ->
-                    OfDashboard(if (UUID.matches(id)) DashboardType.AUTHORED else DashboardType.PACKAGE, id)
+                    if (!DashboardsApi.isSegment(id)) {
+                        null
+                    } else {
+                        OfDashboard(if (UUID.matches(id)) DashboardType.AUTHORED else DashboardType.PACKAGE, id)
+                    }
             }
         }
     }

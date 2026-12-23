@@ -110,7 +110,10 @@ struct FavoriteButton: View {
         Button {
             change(!isFavorite)
         } label: {
+            // Next to the row, a finger needs the room of a whole button.
             Image(systemName: isFavorite ? "star.fill" : "star")
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
         .foregroundStyle(Palette.brand)
         .accessibilityLabel(Text(verbatim: isFavorite ? "Remove favorite \(title)" : "Favorite \(title)"))

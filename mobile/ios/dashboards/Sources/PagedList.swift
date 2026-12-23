@@ -59,6 +59,12 @@ public final class PagedList<Page: ResultPage> {
         phase = .idle
     }
 
+    /// Stops the request that is under way, and every later one. The pages stay.
+    public func close() {
+        request?.cancel()
+        load = nil
+    }
+
     /// Changes the pages that are here, for example after the user changed an entry.
     public func change(_ edit: (Page) -> Page) { pages = pages.map(edit) }
 

@@ -79,6 +79,12 @@ class OpenDashboard(
         }
     }
 
+    /** Stops every request. For use when another definition of the dashboard takes its place. */
+    fun close() {
+        requests.values.forEach { it.cancel() }
+        requests.clear()
+    }
+
     private fun isDue(panel: Panel): Boolean {
         val due = due[panel.id] ?: return true
         return panel.refreshSeconds != null && clock.instant() >= due
@@ -90,11 +96,13 @@ class OpenDashboard(
     /** Loads one panel again. The old data stays until the answer arrives. */
     fun reload(panelId: String) {
         val inputs = current.value.inputs
-        val panel = current.value.panels[panelId] ?: return
+        val before = current.value.panels[panelId] ?: return
         val refreshSeconds = dashboard.panels.first { it.id == panelId }.refreshSeconds ?: 0
         due[panelId] = clock.instant().plusSeconds(refreshSeconds.toLong())
-        if (panel.loading) return
-        update(panelId, panel.copy(loading = true, failure = null))
+        if (before.loading) return
+        // The failures were about the requests before.
+        val panel = before.copy(failure = null, layers = before.layers.mapValues { it.value.copy(failure = null) })
+        update(panelId, panel.copy(loading = true))
         requests[panelId] =
             scope.launch {
                 val answer = attempt { api.panel(dashboard, panelId, inputs) }
@@ -116,7 +124,7 @@ class OpenDashboard(
         inputs: PanelInputs,
     ) {
         val drawable = (result.data as? MapData)?.drawable.orEmpty()
-        val layers = drawable.associate { it.id to (before[it.id]?.copy(failure = null) ?: LayerState(it)) }
+        val layers = drawable.associate { it.id to (before[it.id] ?: LayerState(it)) }
         update(panelId, PanelState(result, loading = layers.isNotEmpty(), layers = layers))
         coroutineScope {
             for (definition in drawable) {

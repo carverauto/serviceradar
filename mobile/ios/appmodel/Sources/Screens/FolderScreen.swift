@@ -26,6 +26,8 @@ public final class FolderScreen: ScreenModel {
         await list.open { page async throws(APIError) in try await api.folder(id, page: page ?? 0) }
     }
 
+    func close() { list.close() }
+
     func favoriteChanged(_ isFavorite: Bool, _ type: DashboardType, id: String) {
         list.change { $0.with(favorite: isFavorite, type, id: id) }
         // Only the server knows where a new favorite goes. A user who is further down stays there.

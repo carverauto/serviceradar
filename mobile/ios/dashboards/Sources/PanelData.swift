@@ -77,6 +77,16 @@ public struct ValueData: Decodable, Equatable, Sendable {
     }
 }
 
+/// Where `value` lies from `low` to `high`, from 0 to 1. Nil when they span nothing or `value` is
+/// no number.
+func fractionBetween(_ value: Double, _ low: Double, _ high: Double) -> Double? {
+    guard low < high, !value.isNaN else { return nil }
+    let span = high - low
+    // Halves, because the difference of two large numbers can be too large for a Double.
+    let fraction = span.isFinite ? (value - low) / span : (value / 2 - low / 2) / (high / 2 - low / 2)
+    return min(max(fraction, 0), 1)
+}
+
 public struct GaugeData: Decodable, Equatable, Sendable {
     public let value: Double?
     public let min: Double
@@ -88,9 +98,7 @@ public struct GaugeData: Decodable, Equatable, Sendable {
 
     /// How full the gauge is, from 0 to 1. Nil when there is nothing to draw.
     public var fraction: Double? {
-        guard let value, max > min else { return nil }
-        let fraction = (value - min) / (max - min)
-        return fraction.isNaN ? nil : Swift.min(Swift.max(fraction, 0), 1)
+        value.flatMap { fractionBetween($0, min, max) }
     }
 
     /// The values that the percentage comes from. Nil when the panel shows no trend.
@@ -107,8 +115,9 @@ public struct GaugeData: Decodable, Equatable, Sendable {
 public struct AvailabilityData: Decodable, Equatable, Sendable {
     /// From 0 to 1.
     public let ratio: Double?
-    public let available: Int?
-    public let total: Int?
+    /// Not always whole: the server can measure parts of a total.
+    public let available: Double?
+    public let total: Double?
     public let text: String
     public let label: String?
     public let severity: Severity?

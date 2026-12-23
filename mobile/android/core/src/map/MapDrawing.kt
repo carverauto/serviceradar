@@ -26,7 +26,7 @@ class MapDrawing private constructor(
             assets: String,
             previous: MapDrawing?,
         ): MapDrawing {
-            val reusable = previous?.takeIf { it.palette === palette }?.layers.orEmpty()
+            val reusable = previous?.takeIf { it.palette == palette }?.layers.orEmpty()
             val drawn = layers.map { source ->
                 reusable.find { it.source === source }
                     ?: DrawnLayer(source, MapFeatures.of(source.layer, source.rows, palette))

@@ -102,9 +102,10 @@ class MapCasesTest {
         val text = mapStyle(case.getValue("layers").jsonArray.map(::layer), MapPalette.Light, address, "asset://map")
         val style = Json.parseToJsonElement(text).jsonObject
         assertSame(case.getValue("source"), style.getValue("sources").jsonObject.getValue("map:tiles"), "source")
-        val layers = style.getValue("layers").jsonArray.associateBy { it.jsonObject.getValue("id") }
-        assertEquals(case.getValue("order").jsonArray.toList(), layers.keys.toList())
-        assertSame(case.getValue("style_layer"), layers.getValue(JsonPrimitive("map:tiles")), "style layer")
+        val layers = style.getValue("layers").jsonArray.map { it.jsonObject }
+        assertEquals(case.getValue("order").jsonArray.toList(), layers.map { it.getValue("id") })
+        val tiles = layers.single { it.getValue("id") == JsonPrimitive("map:tiles") }
+        assertSame(case.getValue("style_layer"), tiles, "style layer")
     }
 
     private val cases = read("cases.json")

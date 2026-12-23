@@ -34,7 +34,8 @@ public final class Screens {
 
     /// The user went back.
     public func setPath(_ path: [Screen], of tab: AppTab) {
-        if let first = first(of: tab) { paths[tab] = [first] + path }
+        guard let first = first(of: tab) else { return }
+        replace(tab, with: [first] + path)
     }
 
     /// Opens a dashboard. One that runs only in the browser has no screen.
@@ -62,8 +63,8 @@ public final class Screens {
         let place = paths[tab]?.lastIndex {
             if case .folder(let folder) = $0 { folder.id == id } else { false }
         }
-        if let place {
-            paths[tab]?.removeSubrange((place + 1)...)
+        if let place, let path = paths[tab] {
+            replace(tab, with: Array(path[...place]))
         } else {
             paths[tab]?.append(.folder(FolderScreen(id: id, title: title, api: api)))
         }
@@ -96,7 +97,22 @@ public final class Screens {
     func show(_ next: Home) {
         guard next != home else { return }
         home = next
-        paths[.home] = [first(next)]
+        replace(.home, with: [first(next)])
+        // Nothing of the dashboards stays while the user may not see them.
+        if case .noDashboards = next {
+            replace(.dashboards, with: [.folder(FolderScreen(id: nil, title: "", api: api))])
+        }
+    }
+
+    /// Stops what every screen is waiting for. Called when the user leaves the installation.
+    func close() {
+        for screen in paths.values.joined() { screen.close() }
+    }
+
+    /// The screens that are no longer in the path stop what they are waiting for.
+    private func replace(_ tab: AppTab, with path: [Screen]) {
+        for screen in paths[tab, default: []] where !path.contains(screen) { screen.close() }
+        paths[tab] = path
     }
 
     private func first(_ home: Home) -> Screen {
@@ -107,8 +123,8 @@ public final class Screens {
             // Only the server knows whether the app can show it.
             .home(
                 DashboardScreen(.package, id: id, title: link.title, folderID: nil, api: api) { [weak self] in
-                    guard let self, self.home == home else { return }
-                    paths[.home]?[0] = favorites(link)
+                    guard let self, self.home == home, let path = paths[.home] else { return }
+                    replace(.home, with: [favorites(link)] + path.dropFirst())
                 })
         case .favorites(let link): favorites(link)
         case .noDashboards(let reason): .noDashboards(reason)

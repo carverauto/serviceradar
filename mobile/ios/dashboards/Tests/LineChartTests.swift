@@ -86,6 +86,16 @@ import Testing
         #expect(try chart([line(nil, nil)]) == nil)
     }
 
+    /// Lines that the app puts together itself can hold any number.
+    @Test func aValueThatIsNoNumberIsAGap() throws {
+        let points = ([1, .nan, 3, .infinity] as [Double]).enumerated().map {
+            SeriesPoint(time: Date(timeIntervalSince1970: 1_777_888_800 + Double($0.offset * 60)), value: $0.element)
+        }
+        let chart = try #require(LineChart(lines: [(name: "in", points: points)], unit: nil, berlin))
+        #expect(chart.lines.first?.parts.map(\.count) == [1, 1])
+        #expect(chart.description.hasSuffix("in: latest 3, lowest 1, highest 3."))
+    }
+
     @Test func aColorIsNeverUsedTwice() throws {
         let lines = try chart((0..<8).map { line(1, name: "line \($0)") })?.lines
         #expect(lines?.map(\.color) == [0, 1, 2, 3, 4, 5, nil, nil])

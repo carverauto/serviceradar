@@ -84,7 +84,7 @@ internal fun <T> Choice(
 @Composable
 private fun TextValue(variable: DashboardVariable, value: String, onChange: (String) -> Unit) {
     var isOpen by rememberSaveable { mutableStateOf(false) }
-    OutlinedButton({ isOpen = true }) { Text(stringResource(R.string.choice, variable.label, value)) }
+    OutlinedButton({ isOpen = true }) { Text(stringResource(R.string.choice, variable.label, choiceLabel(value))) }
     if (!isOpen) return
 
     var text by rememberSaveable { mutableStateOf(value) }

@@ -5,6 +5,7 @@ import hashlib
 import http.client
 import json
 import os
+from pathlib import Path
 import socket
 import struct
 import subprocess
@@ -18,6 +19,8 @@ HOME = "00000000-0000-4000-8000-000000000002"
 SITE01 = "00000000-0000-4000-8000-000000000010"
 BOOTSTRAP = "/api/mobile/v1/bootstrap"
 DASHBOARDS = "/api/mobile/v1/dashboards"
+# What the server answers from. Bazel runs the test in the root of the module.
+DATA = Path("stubserver/data")
 
 
 def challenge(verifier: str) -> str:
@@ -154,7 +157,7 @@ class StubServerTest(unittest.TestCase):
                 seen += [(entry, entry["folder_id"]) for entry in level["dashboards"] + level["templates"]]
                 page = level["next_page"]
 
-        kinds = set()
+        kinds, layers = set(), 0
         for entry, folder in seen:
             if entry["type"] == "package" and not entry["native"]:
                 continue
@@ -170,15 +173,42 @@ class StubServerTest(unittest.TestCase):
                 if panel["type"] == "map":
                     for layer in answer["data"]["layers"]:
                         if layer["type"] in ("scatterplot", "text", "line", "arc"):
-                            self.check_layer(f"{path}/panels/{panel['id']}/layers/{layer['id']}/data", body, token)
+                            address = f"{path}/panels/{panel['id']}/layers/{layer['id']}/data"
+                            self.check_layer(address, (entry["id"], panel["id"], layer["id"]), body, token)
+                            layers += 1
         contract = {"value", "gauge", "availability", "series", "categories", "status_list", "table", "pivot", "map"}
         self.assertEqual(contract | {"radar", "starrocks_required"}, kinds)
+        self.assertGreater(layers, 0)
 
-    def check_layer(self, path, body, token):
+    def check_layer(self, path, names, body, token):
+        """Compares the answer with the file in the data directory that it is made from."""
+        dashboard, panel, layer = names
+        source = DATA / "layers" / dashboard / f"{panel}.{layer}"
         response = self.request("POST", path, json.dumps(body), {"Authorization": f"Bearer {token}"})
         content = response.read()
+        self.assertEqual(200, response.status, path)
         self.assertEqual("application/vnd.apache.arrow.file", response.headers["Content-Type"], path)
         self.assertEqual((b"ARROW1", b"ARROW1"), (content[:6], content[-6:]), path)
+        if source.with_name(source.name + ".arrow").exists():
+            self.assertEqual(source.with_name(source.name + ".arrow").read_bytes(), content, path)
+            self.assertEqual("0", response.headers["x-serviceradar-unplaced"], path)
+            return
+        table = json.loads(source.with_name(source.name + ".json").read_text("utf-8"))
+        self.assertEqual(str(table.get("unplaced", 0)), response.headers["x-serviceradar-unplaced"], path)
+        # Arrow keeps the texts of a column one after the other, in the order of the rows.
+        for index, column in enumerate(table["columns"]):
+            if column["type"] == "Utf8":
+                texts = b"".join((row[index] or "").encode() for row in table["rows"])
+                self.assertIn(texts, content, f"{column['name']} in {path}")
+
+    def test_dashboards_answer_only_under_their_own_address(self):
+        token = self.sign_in()["access_token"]
+        body = {"variables": {}, "time": None}
+        self.call("GET", f"/authored/{HOME}", status=404)
+        self.call("GET", f"{DASHBOARDS}//tiles/light/2/1/1.png", token=token, status=404)
+        self.call("POST", f"{DASHBOARDS}/package/{HOME}/panels/cpu/data", body, token, status=404)
+        self.call("POST", f"{DASHBOARDS}/authored/site-map/panels/sites-map/data", body, token, status=404)
+        self.call("POST", f"{DASHBOARDS}/package/site-map/panels/sites-map/data", body, token)
 
     def test_a_tile_is_a_picture(self):
         response = self.request("GET", "/tiles/light/2/1/1.png")

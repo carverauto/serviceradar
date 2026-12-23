@@ -22,4 +22,10 @@ class ChoicesTest {
         assertEquals(listOf("true", "false"), variable(VariableType.BOOLEAN, emptyList(), "true").choices)
         assertEquals(emptyList<String>(), variable(VariableType.STRING, emptyList(), "").choices)
     }
+
+    @Test
+    fun aTruthValueWithAnEmptyDefaultCanGoBackToAll() {
+        val choices = variable(VariableType.BOOLEAN, emptyList(), "").choices
+        assertEquals(listOf("All", "true", "false"), choices.map(::choiceLabel))
+    }
 }

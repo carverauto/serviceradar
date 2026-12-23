@@ -7,12 +7,39 @@ public struct DashboardFolder: Decodable, Equatable, Sendable {
 }
 
 /// Pictures of a map to draw below the layers of a map panel. `{z}`, `{x}` and `{y}` in the addresses stand for a tile.
+/// Both are HTTPS addresses, and the attribution is never blank.
 public struct Basemap: Decodable, Equatable, Sendable {
     public let attribution: String
     private let lightUrl: String
     private let darkUrl: String
 
+    private enum CodingKeys: CodingKey { case attribution, lightUrl, darkUrl }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        attribution = try container.decode(String.self, forKey: .attribution)
+        lightUrl = try container.decode(String.self, forKey: .lightUrl)
+        darkUrl = try container.decode(String.self, forKey: .darkUrl)
+        guard !attribution.allSatisfy(\.isWhitespace), Self.isTiles(lightUrl), Self.isTiles(darkUrl) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Not safe"))
+        }
+    }
+
     public func tiles(isDark: Bool) -> String { isDark ? darkUrl : lightUrl }
+
+    /// Without a host, user or password in the address.
+    private static func isTiles(_ address: String) -> Bool {
+        address.wholeMatch(of: /https:\/\/[A-Za-z0-9][A-Za-z0-9.-]*(:[0-9]{1,5})?([\/?#]\S*)?/) != nil
+    }
+}
+
+/// A basemap that is missing a part or is unsafe is no basemap: maps show the app's own outline.
+private struct OptionalBasemap: Decodable, Equatable, Sendable {
+    let value: Basemap?
+
+    init(from decoder: any Decoder) {
+        value = try? Basemap(from: decoder)
+    }
 }
 
 /// An authored dashboard at the folder it was opened from, or the mobile view of a package. Without the panels' data.
@@ -27,18 +54,27 @@ public struct Dashboard: ServerDocument, Equatable {
     public let webPath: String
     public let folder: DashboardFolder?
     @LenientList private var listedVariables: [DashboardVariable]
-    /// In stored order. `phoneRows` and `tabletGrid` arrange them.
-    @LenientList public var panels: [Panel]
-    /// Nil when maps have only the app's own outline.
-    public let basemap: Basemap?
+    @LenientList private var listedPanels: [Panel]
+    private let background: OptionalBasemap?
 
     private enum CodingKeys: String, CodingKey {
         case id, title, description
         case isFavorite = "favorite"
         case isTemplate = "template"
-        case webPath, folder, panels, basemap
+        case webPath, folder
+        case listedPanels = "panels"
         case listedVariables = "variables"
+        case background = "basemap"
     }
+
+    /// In stored order, the first of each ID. `phoneRows` and `tabletGrid` arrange them.
+    public var panels: [Panel] {
+        var ids: Set<String> = []
+        return listedPanels.filter { ids.insert($0.id).inserted }
+    }
+
+    /// Nil when maps have only the app's own outline.
+    public var basemap: Basemap? { background?.value }
 
     /// Of two variables with one name, the first counts.
     public var variables: [DashboardVariable] {
@@ -80,8 +116,11 @@ public struct Panel: Decodable, Equatable, Sendable {
     public let type: String
     public internal(set) var layout: PanelLayout
 
-    /// Nil when the panel does not refresh by itself.
-    public var refreshSeconds: Int? { refresh.flatMap { $0 > 0 ? $0 : nil } }
+    /// A day, the longest the server accepts.
+    public static let longestRefresh = 86_400
+
+    /// Nil when the panel does not refresh by itself. At most `longestRefresh`.
+    public var refreshSeconds: Int? { refresh.flatMap { $0 > 0 ? min($0, Self.longestRefresh) : nil } }
 
     /// Shows one small value, so two of these fit side by side on a phone.
     public var isValue: Bool { type == "stat" || type == "count" }

@@ -16,6 +16,10 @@ final class MapEngine: NSObject {
     private var style: MLNStyle?
     /// What each source of `style` contains, or will contain once it is parsed.
     private var sent: [String: DrawnLayer] = [:]
+    /// The rows each source of `style` shows. Taps are resolved against them.
+    private var rendered: [String: MapLayerRows] = [:]
+    /// Fills the sources one after the other: a parsed layer of 20,000 rows takes many times the memory of its text.
+    private var filling: Task<Void, Never>?
 
     private var place: Place?
     private var movedByUser = false
@@ -60,22 +64,35 @@ final class MapEngine: NSObject {
             requestedStyle = drawing.style
             style = nil
             sent = [:]
+            rendered = [:]
             view.styleJSON = drawing.style
         }
         guard style != nil else { return }
         let changed = drawing.layers.filter { sent[$0.source.layer.id] !== $0 }
+        guard !changed.isEmpty else { return }
         for layer in changed { sent[layer.source.layer.id] = layer }
-        // One after the other: a parsed layer of 20,000 rows takes many times the memory of its text.
-        Task { for layer in changed { await fill(layer) } }
+        let earlier = filling
+        filling = Task {
+            await earlier?.value
+            for layer in changed { await fill(layer) }
+        }
+    }
+
+    /// The map left the screen: what is still to be parsed is no longer needed.
+    func stop() {
+        filling?.cancel()
+        filling = nil
     }
 
     /// Parses the rows away from the main thread, and drops them when newer ones have arrived meanwhile.
     private func fill(_ layer: DrawnLayer) async {
         let id = layer.source.layer.id
-        guard sent[id] === layer else { return }
+        guard !Task.isCancelled, sent[id] === layer else { return }
         let parsed = await Task.detached { ParsedShape(layer.features.geoJSON) }.value
-        guard sent[id] === layer, let source = style?.source(withIdentifier: id) as? MLNShapeSource else { return }
+        guard !Task.isCancelled, sent[id] === layer, let source = style?.source(withIdentifier: id) as? MLNShapeSource
+        else { return }
         source.shape = parsed.shape
+        rendered[id] = layer.source
     }
 
     private func move(_ drawing: MapDrawing) {
@@ -115,10 +132,11 @@ final class MapEngine: NSObject {
             zoom(into: cluster, of: source.layer.id)
             return true
         }
-        guard let feature, let row = feature.attribute(forKey: MapFeatures.row) as? NSNumber
-        else { return false }
         // For a moment after new rows arrived, the map still shows the ones before them.
-        if row.intValue < source.rows.count { onTap(source, row.intValue) }
+        guard let feature, let shown = rendered[source.layer.id],
+            let row = (feature.attribute(forKey: MapFeatures.row) as? NSNumber)?.intValue
+        else { return false }
+        if (0..<shown.rows.count).contains(row) { onTap(shown, row) }
         return true
     }
 
@@ -148,6 +166,13 @@ extension MapEngine: MLNMapViewDelegate {
         ]
         if reason.isDisjoint(with: gestures) { return }
         MainActor.assumeIsolated { movedByUser = true }
+    }
+
+    /// A map shown before it had a size could not fit its rows yet.
+    nonisolated func mapViewDidFinishRenderingFrame(_ mapView: MLNMapView, fullyRendered: Bool) {
+        MainActor.assumeIsolated {
+            if place == nil, let drawing { move(drawing) }
+        }
     }
 }
 

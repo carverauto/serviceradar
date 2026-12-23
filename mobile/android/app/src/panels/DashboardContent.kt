@@ -19,6 +19,7 @@ import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.Layout
@@ -145,7 +146,9 @@ private fun Panels(
                     verticalArrangement = Arrangement.spacedBy(Spacing.medium),
                 ) {
                     Header()
-                    PanelGrid(panels.map { it.layout }) { for (panel in panels) Card(panel, Modifier, isInGrid = true) }
+                    PanelGrid(panels.map { it.layout }) {
+                        for (panel in panels) key(panel.id) { Card(panel, Modifier, isInGrid = true) }
+                    }
                 }
             } else {
                 val rows = remember(dashboard, textScale) { dashboard.panels.rows(textScale) }
@@ -155,9 +158,10 @@ private fun Panels(
                     verticalArrangement = Arrangement.spacedBy(Spacing.medium),
                 ) {
                     item { Header() }
-                    items(rows) { row ->
+                    // What a panel keeps, such as whether all its rows show, stays with it when the rows change.
+                    items(rows, key = { row -> row.first().id }) { row ->
                         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(Spacing.medium)) {
-                            for (panel in row) Card(panel, Modifier.weight(1f), isInGrid = false)
+                            for (panel in row) key(panel.id) { Card(panel, Modifier.weight(1f), isInGrid = false) }
                         }
                     }
                 }

@@ -95,9 +95,18 @@ class PanelViewTest {
         assertNull(figure(gauge.copy(value = null, text = "No data")).meter)
     }
 
+    /** The ends of a gauge can be as far apart as a number allows. */
+    @Test
+    fun aGaugeBetweenTheLargestNumbersIsFilled() {
+        val largest = Double.MAX_VALUE
+        fun filled(value: Double) =
+            figure(PanelData.Gauge(value, -largest, largest, "$value", null, null, null)).meter?.filled
+        assertEquals(listOf(0.5f, 1f, 0f), listOf(filled(0.0), filled(largest), filled(-largest)))
+    }
+
     @Test
     fun availabilityCountsWhatIsThere() {
-        val shown = figure(PanelData.Availability(0.75, 9, 12, "75%", null, Severity.CRITICAL))
+        val shown = figure(PanelData.Availability(0.75, 9.0, 12.0, "75%", null, Severity.CRITICAL))
         assertEquals("9 of 12", shown.detail)
         assertEquals(PanelView.Meter(0.75f, "Availability 75%, from 0% to 100%."), shown.meter)
         assertNull(figure(PanelData.Availability(null, null, null, "No data", null, null)).meter)
@@ -140,6 +149,8 @@ class PanelViewTest {
         assertEquals(listOf(RowView.Bar(0f, 0f)), bars(0.0))
         val largest = Double.MAX_VALUE
         assertEquals(listOf(RowView.Bar(0f, 0.5f), RowView.Bar(0.5f, 1f)), bars(-largest, largest))
+        // The smallest number above zero still fills its bar.
+        assertEquals(listOf(RowView.Bar(0f, 1f)), bars(Double.MIN_VALUE))
     }
 
     @Test

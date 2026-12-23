@@ -16,6 +16,11 @@ public final class SearchScreen: ScreenModel {
 
     init(api: DashboardsAPI) { self.api = api }
 
+    func close() {
+        pause?.cancel()
+        list.close()
+    }
+
     private func search() {
         pause?.cancel()
         let next = text.trimmingCharacters(in: .whitespacesAndNewlines)

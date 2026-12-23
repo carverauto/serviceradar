@@ -67,6 +67,14 @@ fun ShellScreen(state: AppState.Ready, isCovered: Boolean, onOpen: (Feature) -> 
     val screens = state.screens
     val paths by screens.paths.collectAsState()
     val saved = rememberSaveableStateHolder()
+    val kept = remember { mutableSetOf<String>() }
+    LaunchedEffect(paths) {
+        // A screen that left its path never comes back, and neither may what it saved.
+        val live = paths.values.flatMap { path -> path.map { it.key } }.toSet()
+        (kept - live).forEach(saved::removeState)
+        kept.retainAll(live)
+        kept.addAll(live)
+    }
     var chosen by rememberSaveable { mutableStateOf(Tab.HOME) }
     // A refresh can take the permission for the chosen tab away.
     val tab = chosen.takeIf { it in state.areas.tabs } ?: Tab.HOME

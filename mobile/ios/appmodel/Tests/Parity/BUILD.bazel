@@ -25,6 +25,7 @@ swift_test(
         "//:features.json",
         "@mobile_contracts//:BUILD.bazel",
         "@mobile_contracts//:files",
+        "@mobile_contracts//arrow",
     ],
     discover_tests = False,
     env = {

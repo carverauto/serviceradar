@@ -76,9 +76,9 @@ swift_test(
 genrule(
     name = "arrow_seeds",
     testonly = True,
-    srcs = ["@arrow_files"],
+    srcs = ["@mobile_contracts//arrow:files"],
     outs = ["arrow_seeds.txt"],
-    cmd = "printf %s '$(rootpaths @arrow_files)' | tr ' ' ',' > $@",
+    cmd = "printf %s '$(rootpaths @mobile_contracts//arrow:files)' | tr ' ' ',' > $@",
 )
 
 # The largest seed is cut off by max_len. The others have every type of column.
@@ -95,7 +95,7 @@ swift_test(
     copts = FUZZ_COPTS,
     data = [
         ":arrow_seeds",
-        "@arrow_files",
+        "@mobile_contracts//arrow:files",
     ],
     discover_tests = False,
     linkopts = ["-fsanitize=fuzzer"],

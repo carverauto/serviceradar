@@ -1,7 +1,6 @@
 package com.serviceradar.mobile.dashboards
 
 import com.serviceradar.mobile.core.double
-import com.serviceradar.mobile.core.long
 import com.serviceradar.mobile.core.string
 import com.serviceradar.mobile.dashboards.PanelData.Table.ColumnType
 import kotlinx.serialization.json.JsonArray
@@ -46,8 +45,8 @@ private fun gauge(data: JsonObject) = PanelData.Gauge(
 
 private fun availability(data: JsonObject) = PanelData.Availability(
     ratio = data.double("ratio"),
-    available = data.long("available"),
-    total = data.long("total"),
+    available = data.double("available"),
+    total = data.double("total"),
     text = data.text("text"),
     label = data.string("label"),
     severity = data.severity("severity"),

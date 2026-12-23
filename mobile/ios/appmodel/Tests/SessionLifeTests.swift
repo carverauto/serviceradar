@@ -9,6 +9,23 @@ import Testing
     var app: AppModel { device.app }
     private let host = "host01.example.com"
 
+    @Test func aRefreshThatIsUnderWayIsNotStartedAgain() async throws {
+        try await device.signIn(to: host)
+        let requests = device.network.requestedHosts.count
+        device.network.isHolding = true
+        app.refresh()
+        try await device.wait { device.network.heldPaths.count == 1 }
+        // Another panel learns at the same time that the session ended.
+        app.refresh()
+        device.network.displayName = "Example Operator 2"
+        device.network.isHolding = false
+        try await device.wait {
+            guard case .ready(_, let bootstrap) = app.state else { return false }
+            return bootstrap.account.name == "Example Operator 2"
+        }
+        #expect(device.network.requestedHosts.count == requests + 1)
+    }
+
     @Test func aRelaunchOpensTheInstallationWithoutAsking() async throws {
         let installation = try await device.signIn(to: host)
         device.relaunch()

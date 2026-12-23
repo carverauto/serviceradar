@@ -135,6 +135,22 @@ class MapLayersTest {
     }
 
     @Test
+    fun aGoneLayerIsNotReportedAgainWhenThePanelCannotBeAsked() = runTest {
+        server.answers["links"] = { HttpResponse(404, emptyMap(), ByteArray(0)) }
+        val open = open()
+        open.reload("map-1")
+        delay(200)
+        assertEquals(1, panelsGone)
+
+        server.answers["map-1"] = { throw IOException("request lost") }
+        open.reload("map-1")
+        delay(200)
+        assertTrue(open.map.failure is ApiException.Offline)
+        assertNull(open.layer("links").failure)
+        assertEquals(1, panelsGone)
+    }
+
+    @Test
     fun aBusyServerIsLeftAloneAlsoWhenOnlyALayerSaysSo() = runTest {
         server.answers["links"] = { HttpResponse(503, mapOf("Retry-After" to "300"), ByteArray(0)) }
         val open = open()

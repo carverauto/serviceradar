@@ -41,6 +41,21 @@ object StubServer {
         return List(list.length()) { list.getJSONObject(it).getString("path") }
     }
 
+    /** The ids of the panels of [dashboard] that the app asked for since the reset, each with the inputs it sent. */
+    fun panelRequests(dashboard: String): List<Pair<String, JSONObject>> {
+        val list = JSONObject(send("requests", body = null)).getJSONArray("requests")
+        val prefix = "$dashboard/panels/"
+        return List(list.length()) { list.getJSONObject(it) }.mapNotNull { request ->
+            val path = request.getString("path")
+            val body = request.optJSONObject("body")
+            if (path.startsWith(prefix) && path.endsWith("/data") && body != null) {
+                path.removePrefix(prefix).removeSuffix("/data") to body
+            } else {
+                null
+            }
+        }
+    }
+
     /** With a [body] it is a POST. Returns the answer. */
     private fun send(command: String, body: String?): String {
         val connection = URL("https://$ADDRESS/_stub/$command").openConnection() as HttpURLConnection

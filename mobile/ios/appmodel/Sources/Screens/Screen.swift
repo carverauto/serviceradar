@@ -30,6 +30,16 @@ public enum Screen: Hashable, Sendable {
         case .home(let screen), .dashboard(let screen): screen.favoriteChanged(isFavorite, type, id: id)
         }
     }
+
+    /// The screen left its path and stops what it is waiting for.
+    @MainActor func close() {
+        switch self {
+        case .noDashboards: break
+        case .folder(let screen), .favorites(_, let screen): screen.close()
+        case .search(let screen): screen.close()
+        case .home(let screen), .dashboard(let screen): screen.close()
+        }
+    }
 }
 
 /// A screen with a state of its own. Two screens of one dashboard are different screens.

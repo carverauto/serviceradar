@@ -55,11 +55,12 @@ public struct FolderPage: ServerDocument, ResultPage, Equatable {
     @LenientList public var templates: [DashboardEntry]
     /// Only at the root.
     @LenientList public var favorites: [DashboardEntry]
-    public let next: Int?
+    /// Pages count from 0, so a page after this one is never 0 or less.
+    public var next: Int? { nextPage.flatMap { $0 > 0 ? $0 : nil } }
+    private let nextPage: Int?
 
     private enum CodingKeys: String, CodingKey {
-        case folder, breadcrumbs, folders, dashboards, templates, favorites
-        case next = "nextPage"
+        case folder, breadcrumbs, folders, dashboards, templates, favorites, nextPage
     }
 
     /// The page after the user changed a favorite. One that is new at the root comes with the next
@@ -76,11 +77,12 @@ public struct FolderPage: ServerDocument, ResultPage, Equatable {
 public struct SearchPage: ServerDocument, ResultPage, Equatable {
     @LenientList public var folders: [Folder]
     @LenientList public var dashboards: [DashboardEntry]
-    public let next: Int?
+    /// Pages count from 0, so a page after this one is never 0 or less.
+    public var next: Int? { nextPage.flatMap { $0 > 0 ? $0 : nil } }
+    private let nextPage: Int?
 
     private enum CodingKeys: String, CodingKey {
-        case folders, dashboards
-        case next = "nextPage"
+        case folders, dashboards, nextPage
     }
 
     public func with(favorite isFavorite: Bool, _ type: DashboardType, id: String) -> Self {

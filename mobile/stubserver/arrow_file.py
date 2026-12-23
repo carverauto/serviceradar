@@ -41,11 +41,11 @@ def _values(kind: str, cells: list) -> list[bytes]:
         case "Boolean":
             return [_bits(cells)]
         case "Int64":
-            return [struct.pack(f"<{len(cells)}q", *(cell or 0 for cell in cells))]
+            return [struct.pack(f"<{len(cells)}q", *(0 if cell is None else cell for cell in cells))]
         case "Float64":
-            return [struct.pack(f"<{len(cells)}d", *(cell or 0 for cell in cells))]
+            return [struct.pack(f"<{len(cells)}d", *(0.0 if cell is None else cell for cell in cells))]
         case "Utf8":
-            texts = [(cell or "").encode() for cell in cells]
+            texts = [("" if cell is None else cell).encode() for cell in cells]
             ends = [0]
             for text in texts:
                 ends.append(ends[-1] + len(text))

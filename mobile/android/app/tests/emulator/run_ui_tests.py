@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 import installation
@@ -22,6 +23,8 @@ PIN = "1234"
 RUNNER = "com.serviceradar.mobile.uitests/.UiTests"
 # Ends before the job does, so that the pictures of a run that hangs are kept.
 LIMIT_SECONDS = 40 * 60
+# How long the emulator may take to let adb in as root.
+ROOT_SECONDS = 120
 
 
 def adb(*arguments: str) -> str:
@@ -32,15 +35,18 @@ def adb(*arguments: str) -> str:
 
 
 def become_root() -> None:
-    """The emulator can drop the connection while it still starts, also in the middle of `adb root`."""
+    """The emulator can drop the connection while it still starts, also in the middle of `adb root`.
+
+    `adb root` returns before adbd has started again, so each try first waits for the device to come back.
+    """
     answers = []
-    for _ in range(5):
-        root = subprocess.run(["adb", "root"], capture_output=True, text=True)
-        adb("wait-for-device")
-        user = subprocess.run(["adb", "shell", "id -u"], capture_output=True, text=True)
+    end = time.monotonic() + ROOT_SECONDS
+    while time.monotonic() < end:
+        user = subprocess.run(["adb", "wait-for-device", "shell", "id -u"], capture_output=True, text=True)
         if user.stdout.strip() == "0":
             return
-        answers += [root.stdout, root.stderr, user.stdout, user.stderr]
+        root = subprocess.run(["adb", "root"], capture_output=True, text=True)
+        answers = [user.stdout, user.stderr, root.stdout, root.stderr]
     raise RuntimeError(f"the emulator does not allow adb root: {''.join(answers)}")
 
 

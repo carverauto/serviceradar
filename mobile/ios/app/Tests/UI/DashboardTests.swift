@@ -47,10 +47,29 @@ final class DashboardTests: XCTestCase {
         phone.see(phone.app.buttons["Rows: 25"])
 
         phone.tap("Time: Default time")
+        let panels = try Self.panels { _ in true }
         phone.tap("Last 24 hours")
         phone.see(phone.app.buttons["Time: Last 24 hours"])
-        // Every panel was loaded again for the new inputs.
+        XCTAssertFalse(panels.isEmpty)
+        phone.waitUntil("every panel asked again for the new inputs") {
+            let asked = try? Self.panels { body in
+                body.variables?["site"] == "SITE02" && body.variables?["limit"] == "25" && body.time == "last_24h"
+            }
+            return asked?.isSuperset(of: panels) == true
+        }
         phone.see(text: "42")
+    }
+
+    /// The ids of the panels of the home dashboard that the app asked for with such inputs.
+    private static func panels(askedWith isRight: (StubServer.Request.Body) -> Bool) throws -> Set<String> {
+        let prefix = StubServer.home + "/panels/"
+        return Set(
+            try StubServer.requests().compactMap { request in
+                guard request.path.hasPrefix(prefix), request.path.hasSuffix("/data"),
+                    let body = request.body, isRight(body)
+                else { return nil }
+                return String(request.path.dropFirst(prefix.count).dropLast("/data".count))
+            })
     }
 
     @MainActor func testAFailedPanelAndAFailedDashboardCanBeTriedAgain() throws {

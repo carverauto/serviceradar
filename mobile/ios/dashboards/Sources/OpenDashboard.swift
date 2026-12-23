@@ -19,6 +19,7 @@ public final class OpenDashboard {
     @ObservationIgnored private let time: ScreenTime
     /// When each panel was loaded last.
     @ObservationIgnored private var loadedAt: [String: ContinuousClock.Instant] = [:]
+    @ObservationIgnored private var isClosed = false
 
     /// Calls `onPanelGone` when the server no longer has a panel, because somebody changed the dashboard.
     public init(
@@ -81,6 +82,14 @@ public final class OpenDashboard {
         }
     }
 
+    /// Stops every request, and loads nothing more. For use when the dashboard is gone, or when
+    /// another definition of it takes its place.
+    public func close() {
+        isClosed = true
+        for request in requests.values { request.cancel() }
+        requests = [:]
+    }
+
     private func wait(for panel: Panel, at now: ContinuousClock.Instant) -> Duration {
         guard let last = loadedAt[panel.id], let seconds = panel.refreshSeconds else { return .zero }
         let pause = max(Double(seconds), states[panel.id]?.pause ?? 0)
@@ -90,11 +99,14 @@ public final class OpenDashboard {
     @discardableResult
     private func load(_ panel: Panel) -> Task<Void, Never> {
         if let request = requests[panel.id] { return request }
+        guard !isClosed else { return Task {} }
         loadedAt[panel.id] = time.now()
         let inputs = inputs
         var state = states[panel.id] ?? PanelState()
         state.isLoading = true
+        // The failures were about the requests before.
         state.failure = nil
+        for id in state.layers.keys { state.layers[id]?.failure = nil }
         states[panel.id] = state
         let request = Task {
             let answer: Result<PanelResult, APIError>

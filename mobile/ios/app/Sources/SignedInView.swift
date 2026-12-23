@@ -26,10 +26,13 @@ struct SignedInView: View {
             if !tabs.contains(selection) { selection = .home }
         }
         .alert(
-            "Favorite not saved", isPresented: .constant(screens.favoriteNotSaved != nil),
+            "Favorite not saved",
+            isPresented: Binding(
+                get: { screens.favoriteNotSaved != nil },
+                set: { if !$0 { screens.dismissFavoriteNotSaved() } }),
             presenting: screens.favoriteNotSaved
         ) { _ in
-            Button("OK") { screens.dismissFavoriteNotSaved() }
+            Button("OK") {}
         } message: { error in
             Text(error.message(for: installation.name))
         }

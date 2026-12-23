@@ -1,5 +1,7 @@
 package com.serviceradar.mobile.uitests
 
+import org.json.JSONObject
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DashboardTest {
@@ -52,10 +54,22 @@ class DashboardTest {
         phone.see("Rows: 25")
 
         phone.tap("Time: Default time")
+        val panels = StubServer.panelRequests(StubServer.HOME).map { it.first }.toSet()
         phone.tap("Last 24 hours")
         phone.see("Time: Last 24 hours")
-        // Every panel was loaded again for the new inputs.
+        assertTrue(panels.isNotEmpty())
+        phone.waitUntil("every panel asked again for the new inputs") {
+            val asked = StubServer.panelRequests(StubServer.HOME).filter { (_, body) -> hasNewInputs(body) }
+            asked.map { it.first }.containsAll(panels)
+        }
         phone.see("42")
+    }
+
+    private fun hasNewInputs(body: JSONObject): Boolean {
+        val variables = body.optJSONObject("variables") ?: return false
+        return variables.optString("site") == "SITE02" &&
+            variables.optString("limit") == "25" &&
+            body.optString("time") == "last_24h"
     }
 
     @Test

@@ -70,16 +70,27 @@ class Screen(private val automation: UiAutomation) {
         run("screencap -p /data/local/tmp/ui_tests/$name.png")
     }
 
-    /** Whether some pixel in the middle of [bounds] has the colour. */
+    /** Whether some pixel in the middle of [bounds] has the colour. False while there is no screenshot. */
     fun shows(color: Int, bounds: Rect): Boolean {
-        val picture = automation.takeScreenshot().copy(Bitmap.Config.ARGB_8888, false)
-        val side = bounds.width() / 10
-        val (left, top) = bounds.centerX() - side / 2 to bounds.centerY() - side / 2
-        return (0 until side * side).any { place ->
-            val pixel = picture.getPixel(left + place % side, top + place / side)
-            listOf(Color::red, Color::green, Color::blue).all { part ->
-                abs(part(pixel) - part(color)) < COLOR_TOLERANCE
+        val screenshot = automation.takeScreenshot() ?: return false
+        val picture = screenshot.copy(Bitmap.Config.ARGB_8888, false)
+        screenshot.recycle()
+        try {
+            val side = bounds.width() / 10
+            val middle = Rect(bounds.centerX() - side / 2, bounds.centerY() - side / 2, 0, 0)
+            middle.right = middle.left + side
+            middle.bottom = middle.top + side
+            if (!middle.intersect(0, 0, picture.width, picture.height)) return false
+            return (middle.top until middle.bottom).any { y ->
+                (middle.left until middle.right).any { x ->
+                    val pixel = picture.getPixel(x, y)
+                    listOf(Color::red, Color::green, Color::blue).all { part ->
+                        abs(part(pixel) - part(color)) < COLOR_TOLERANCE
+                    }
+                }
             }
+        } finally {
+            picture.recycle()
         }
     }
 

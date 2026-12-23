@@ -173,6 +173,46 @@
       "bounds": [0, 0, 0, 0]
     },
     {
+      "name": "radius limits outside the server's rules are moved inside them",
+      "theme": "light",
+      "layer": {
+        "id": "sites",
+        "type": "scatterplot",
+        "position": ["longitude", "latitude"],
+        "radius_field": "ap_count",
+        "radius_min": -5,
+        "radius_max": 1000,
+        "radius_sqrt": false
+      },
+      "rows": [
+        {"longitude": 0, "latitude": 0, "ap_count": 0},
+        {"longitude": 0, "latitude": 0, "ap_count": 30},
+        {"longitude": 0, "latitude": 0, "ap_count": 10000}
+      ],
+      "features": [
+        {"properties": {"row": 0, "color": "#076b3e", "radius": 1}, "coordinates": [0, 0]},
+        {"properties": {"row": 1, "color": "#076b3e", "radius": 30}, "coordinates": [0, 0]},
+        {"properties": {"row": 2, "color": "#076b3e", "radius": 64}, "coordinates": [0, 0]}
+      ],
+      "bounds": [0, 0, 0, 0]
+    },
+    {
+      "name": "a fixed radius above the server's rules is moved inside them",
+      "theme": "light",
+      "layer": {"id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"], "radius": 1000},
+      "rows": [{"longitude": 0, "latitude": 0}],
+      "features": [{"properties": {"row": 0, "color": "#076b3e", "radius": 64}, "coordinates": [0, 0]}],
+      "bounds": [0, 0, 0, 0]
+    },
+    {
+      "name": "a negative fixed radius is moved inside the server's rules",
+      "theme": "light",
+      "layer": {"id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"], "radius": -2},
+      "rows": [{"longitude": 0, "latitude": 0}],
+      "features": [{"properties": {"row": 0, "color": "#076b3e", "radius": 1}, "coordinates": [0, 0]}],
+      "bounds": [0, 0, 0, 0]
+    },
+    {
       "name": "rows without a usable position are left out and the others keep their row number",
       "theme": "light",
       "layer": {
@@ -254,7 +294,12 @@
     {"id": "sites", "type": "scatterplot", "position": ["longitude"]},
     {"id": "sites", "type": "scatterplot", "position": ["longitude", "latitude", "height"]},
     {"id": "names", "type": "text", "position": ["longitude", "latitude"]},
-    {"id": "links", "type": "arc", "source_position": ["a_lng", "a_lat"]}
+    {"id": "links", "type": "arc", "source_position": ["a_lng", "a_lat"]},
+    {"id": "", "type": "scatterplot", "position": ["longitude", "latitude"]},
+    {"id": "sites:clusters", "type": "scatterplot", "position": ["longitude", "latitude"]},
+    {"id": "site map", "type": "scatterplot", "position": ["longitude", "latitude"]},
+    {"id": "sites", "type": "scatterplot", "position": ["longitude", 123, "latitude"]},
+    {"id": "sites", "type": "scatterplot", "position": ["longitude", 123]}
   ],
   "limited": [
     {
@@ -276,6 +321,51 @@
       "name": "clusters above every zoom level",
       "layer": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "cluster": {"disable_at_zoom": 1e12}},
       "drawn_as": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "cluster": {"disable_at_zoom": 22}}
+    },
+    {
+      "name": "lines thinner than the server's rules",
+      "layer": {"id": "a", "type": "line", "source_position": ["x", "y"], "target_position": ["u", "v"], "width": -3},
+      "drawn_as": {"id": "a", "type": "line", "source_position": ["x", "y"], "target_position": ["u", "v"], "width": 1}
+    },
+    {
+      "name": "arcs wider than the server's rules",
+      "layer": {"id": "a", "type": "arc", "source_position": ["x", "y"], "target_position": ["u", "v"], "width": 100},
+      "drawn_as": {"id": "a", "type": "arc", "source_position": ["x", "y"], "target_position": ["u", "v"], "width": 16}
+    },
+    {
+      "name": "zoom levels outside the map",
+      "layer": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "min_zoom": -1, "max_zoom": 1e12},
+      "drawn_as": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "min_zoom": 0, "max_zoom": 22}
+    },
+    {
+      "name": "clusters smaller than the server's rules",
+      "layer": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "cluster": {"radius_pixels": 0}},
+      "drawn_as": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "cluster": {"radius_pixels": 8}}
+    },
+    {
+      "name": "clusters larger than the server's rules",
+      "layer": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "cluster": {"radius_pixels": 1e6}},
+      "drawn_as": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "cluster": {"radius_pixels": 200}}
+    },
+    {
+      "name": "sums named by something other than a field",
+      "layer": {
+        "id": "a",
+        "type": "scatterplot",
+        "position": ["x", "y"],
+        "cluster": {"aggregate_fields": ["down_count", 1]}
+      },
+      "drawn_as": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "cluster": {}}
+    },
+    {
+      "name": "a colour with digits that are not ASCII",
+      "layer": {
+        "id": "a",
+        "type": "scatterplot",
+        "position": ["x", "y"],
+        "cluster": {"fill_color": {"light": "#\uff21\uff22", "dark": "#000000"}}
+      },
+      "drawn_as": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "cluster": {}}
     },
     {
       "name": "a number too large for the app",
@@ -380,6 +470,8 @@
     ["dark", "#3ecf87", "#062b1a"],
     ["light", "#f1ca78", "#0b1720"],
     ["dark", "#c23b42", "#edf5f1"],
-    ["light", "#ffffff", "#0b1720"]
+    ["light", "#ffffff", "#0b1720"],
+    ["light", "#\uff21\uff22", "#f8fffb"],
+    ["light", "not a colour", "#f8fffb"]
   ]
 }

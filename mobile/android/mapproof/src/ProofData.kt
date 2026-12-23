@@ -3,6 +3,7 @@ package com.serviceradar.mobile.mapproof
 import com.serviceradar.mobile.core.map.MapLayer
 import com.serviceradar.mobile.core.map.MapLayerRows
 import com.serviceradar.mobile.core.map.MapRows
+import java.util.Locale
 import java.util.Random
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
@@ -39,7 +40,7 @@ private class SiteRows(seed: Long) : MapRows {
     override fun value(field: String, row: Int): Any? = when (field) {
         "longitude" -> longitudes[row]
         "latitude" -> latitudes[row]
-        "name" -> "SITE%05d".format(row)
+        "name" -> "SITE%05d".format(Locale.ROOT, row)
         "status" -> if (down[row] > 0) "down" else "up"
         "ap_count" -> accessPoints[row]
         "down_count" -> down[row]

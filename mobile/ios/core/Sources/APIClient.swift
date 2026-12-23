@@ -30,13 +30,16 @@ public struct APIClient: Sendable {
         return try await answer(.post, path, body: body)
     }
 
-    /// The answer to a JSON body, whatever its status. For a file of the media type `type`, whose headers
-    /// count and whose request can fail with a reason of its own.
+    /// The answer to a JSON body, whatever its status apart from 401. For a file of the media type `type`, whose
+    /// headers count and whose request can fail with a reason of its own.
     public func postForFile(
         _ path: String, json: some Encodable, type: String, maximumBytes: Int
     ) async throws(APIError) -> HTTPResponse {
         guard let body = try? JSONEncoder().encode(json) else { throw .unexpected(status: nil) }
-        return try await response(.post, path, body: body, type: type, maximumBytes: maximumBytes)
+        let response = try await response(.post, path, body: body, type: type, maximumBytes: maximumBytes)
+        // The server refused the new token too.
+        if response.status == 401 { throw .unexpected(status: 401) }
+        return response
     }
 
     private func answer(

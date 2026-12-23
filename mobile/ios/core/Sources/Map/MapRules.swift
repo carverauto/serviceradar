@@ -19,7 +19,7 @@ public enum MapColor: Decodable, Equatable, Sendable {
         let themes = try decoder.container(keyedBy: CodingKeys.self)
         func color(_ key: CodingKeys) throws -> String {
             let value = try themes.decode(String.self, forKey: key)
-            guard value.utf8.count == 7, value.hasPrefix("#"), value.dropFirst().allSatisfy(\.isHexDigit) else {
+            guard value.isHexColor else {
                 throw DecodingError.dataCorruptedError(forKey: key, in: themes, debugDescription: "not #rrggbb")
             }
             return value
@@ -71,17 +71,27 @@ public struct RadiusRule: Equatable, Sendable {
 
     init(_ layer: KeyedDecodingContainer<LayerKey>) {
         field = layer.optional("radius_field")
-        fixed = layer.optional("radius") ?? 5
-        minimum = layer.optional("radius_min") ?? 5
-        maximum = layer.optional("radius_max") ?? 24
+        fixed = layer.number("radius", within: Self.limits) ?? 5
+        minimum = layer.number("radius_min", within: Self.limits) ?? 5
+        maximum = layer.number("radius_max", within: Self.limits) ?? 24
         scale = layer.optional("radius_scale") ?? 1
         squareRoot = layer.optional("radius_sqrt") ?? true
     }
+
+    /// The radius of a point, in points, as the server's rules allow it.
+    private static let limits = 1.0...64.0
 
     public func radius(_ value: Double?) -> Double {
         guard field != nil else { return fixed }
         let number = value ?? 0
         let size = squareRoot ? max(number, 0).squareRoot() : number
         return max(minimum, min(maximum, size * scale))
+    }
+}
+
+extension String {
+    /// `#rrggbb` with ASCII digits.
+    var isHexColor: Bool {
+        utf8.count == 7 && hasPrefix("#") && dropFirst().allSatisfy { $0.isASCII && $0.isHexDigit }
     }
 }

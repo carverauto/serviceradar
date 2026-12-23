@@ -45,7 +45,7 @@ private struct Input: Equatable {
 }
 
 /// The files of mobile/map in the app.
-private let mapAssets = Bundle.main.bundleURL.appending(path: "map").absoluteString
+private let mapAssets = Bundle.main.bundleURL.appending(path: "map", directoryHint: .notDirectory).absoluteString
 
 private struct EngineView: UIViewRepresentable {
     let drawing: MapDrawing?
@@ -60,4 +60,6 @@ private struct EngineView: UIViewRepresentable {
         context.coordinator.onTap = onTap
         if let drawing { context.coordinator.show(drawing, camera: camera) }
     }
+
+    static func dismantleUIView(_ view: UIView, coordinator: MapEngine) { coordinator.stop() }
 }

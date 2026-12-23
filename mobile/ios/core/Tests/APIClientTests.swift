@@ -112,6 +112,16 @@ import Testing
         #expect(app.store.tokens?.accessToken == "access-2")
     }
 
+    @Test func aFileIsNoAnswerWhenANewTokenIsRefusedToo() async throws {
+        let app = try await SignedInFixture()
+        let refusing = RefusingAPI()
+        let client = APIClient(address: host01, transport: refusing, session: app.session)
+        await #expect(throws: APIError.unexpected(status: 401)) {
+            try await client.postForFile("/api/file", json: ["a": 1], type: "text/plain", maximumBytes: 1024)
+        }
+        #expect(await refusing.requests == 2)
+    }
+
     @Test func secretsStayOutOfPrintedValues() async throws {
         let transport = StubTransport(200, body: Data("private-body".utf8))
         let store = MemoryStore()

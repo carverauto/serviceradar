@@ -126,7 +126,7 @@ extension GaugeData {
 extension AvailabilityData {
     fileprivate func figure(_ formats: Formats) -> PanelView.Figure {
         var detail: String?
-        if let available, let total { detail = "\(available) of \(total)" }
+        if let available, let total { detail = "\(numberText(available)) of \(numberText(total))" }
         return PanelView.Figure(
             text: text, label: label, detail: detail, status: severity,
             meter: ratio.map {

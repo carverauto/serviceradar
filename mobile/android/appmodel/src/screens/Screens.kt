@@ -104,6 +104,11 @@ class Screens internal constructor(
         home = next
         path(Tab.HOME).forEach { it.close() }
         current.update { it + (Tab.HOME to listOf(first(next))) }
+        // Nothing of the dashboards stays while the user may not see them.
+        if (next is Home.NoDashboards) {
+            path(Tab.DASHBOARDS).forEach { it.close() }
+            current.update { it + (Tab.DASHBOARDS to listOf(folder(null, ""))) }
+        }
     }
 
     internal fun close() = scope.cancel()

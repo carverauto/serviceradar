@@ -3,6 +3,8 @@ package com.serviceradar.mobile.map
 import android.content.Context
 import android.graphics.RectF
 import android.view.MotionEvent
+import androidx.lifecycle.Lifecycle
+import com.serviceradar.mobile.core.map.DrawnLayer
 import com.serviceradar.mobile.core.map.MAX_MAP_ZOOM
 import com.serviceradar.mobile.core.map.MapCamera
 import com.serviceradar.mobile.core.map.MapDrawing
@@ -37,12 +39,15 @@ internal class MapEngine(context: Context) {
     private var requestedStyle: String? = null
     private var style: Style? = null
 
-    /** What each source of [style] contains. */
-    private val sent = mutableMapOf<String, MapFeatures>()
+    /** What each source of [style] contains. Taps are resolved against it, since the map shows these rows. */
+    private val sent = mutableMapOf<String, DrawnLayer>()
 
     /** The camera or the bounds the map was last moved to. */
     private var place: Any? = null
     private var movedByUser = false
+
+    /** How far [view] has come in its life. It is destroyed when this is [Lifecycle.State.DESTROYED]. */
+    private var state = Lifecycle.State.CREATED
 
     init {
         MapLibre.getInstance(context)
@@ -61,8 +66,11 @@ internal class MapEngine(context: Context) {
             false
         }
         // The map gets its surface just before a window is drawn, but Compose may give it a size only while drawing.
-        // Without another frame it would stay empty.
-        view.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ -> view.postInvalidateOnAnimation() }
+        // Without another frame it would stay empty. And a map shown before it had a size could not fit its rows yet.
+        view.addOnLayoutChangeListener { view, _, _, _, _, _, _, _, _ ->
+            view.postInvalidateOnAnimation()
+            if (place == null) update()
+        }
         view.onCreate(null)
         view.getMapAsync(::start)
     }
@@ -73,7 +81,39 @@ internal class MapEngine(context: Context) {
         update()
     }
 
+    /** Brings [view] to [target] one step at a time, as an activity would, but never beyond resumed or stopped. */
+    fun follow(target: Lifecycle.State) {
+        if (state == Lifecycle.State.DESTROYED) return
+        if (state < Lifecycle.State.STARTED && target >= Lifecycle.State.STARTED) {
+            view.onStart()
+            state = Lifecycle.State.STARTED
+        }
+        if (state == Lifecycle.State.STARTED && target == Lifecycle.State.RESUMED) {
+            view.onResume()
+            state = Lifecycle.State.RESUMED
+        }
+        if (state == Lifecycle.State.RESUMED && target < Lifecycle.State.RESUMED) {
+            view.onPause()
+            state = Lifecycle.State.STARTED
+        }
+        if (state == Lifecycle.State.STARTED && target < Lifecycle.State.STARTED) {
+            view.onStop()
+            state = Lifecycle.State.CREATED
+        }
+    }
+
+    fun destroy() {
+        follow(Lifecycle.State.CREATED)
+        if (state == Lifecycle.State.DESTROYED) return
+        state = Lifecycle.State.DESTROYED
+        map = null
+        style = null
+        sent.clear()
+        view.onDestroy()
+    }
+
     private fun start(map: MapLibreMap) {
+        if (state == Lifecycle.State.DESTROYED) return
         this.map = map
         map.setMaxZoomPreference(MAX_MAP_ZOOM)
         map.addOnCameraMoveStartedListener { reason ->
@@ -92,25 +132,29 @@ internal class MapEngine(context: Context) {
             style = null
             sent.clear()
             map.setStyle(Style.Builder().fromJson(drawing.style)) {
-                style = it
-                update()
+                if (state != Lifecycle.State.DESTROYED && requestedStyle == drawing.style) {
+                    style = it
+                    update()
+                }
             }
         }
         val style = style ?: return
         for (layer in drawing.layers) {
             val id = layer.source.layer.id
-            if (sent[id] === layer.features) continue
+            if (sent[id]?.features === layer.features) continue
             style.getSourceAs<GeoJsonSource>(id)?.setGeoJson(layer.features.geoJson)
-            sent[id] = layer.features
+            sent[id] = layer
         }
     }
 
     private fun move(map: MapLibreMap, drawing: MapDrawing) {
         val next = camera ?: drawing.bounds ?: return
         if (movedByUser || next == place) return
-        place = next
         val start = camera
         val bounds = drawing.bounds
+        // Fitting bounds needs the size of the map.
+        if (start == null && (view.width <= 0 || view.height <= 0)) return
+        place = next
         if (start != null) {
             map.moveCamera(CameraUpdateFactory.newLatLngZoom(LatLng(start.latitude, start.longitude), start.zoom))
         } else if (bounds != null) {
@@ -136,15 +180,17 @@ internal class MapEngine(context: Context) {
             zoomInto(map, source.layer.id, feature)
             return true
         }
-        val row = feature.getNumberProperty(MapFeatures.ROW).toInt()
         // For a moment after new rows arrived, the map still shows the ones before them.
-        if (row < source.rows.count) onTap(source, row)
+        val shown = sent[source.layer.id]?.source ?: return false
+        val row = feature.getNumberProperty(MapFeatures.ROW)?.toInt() ?: return false
+        if (row in 0 until shown.rows.count) onTap(shown, row)
         return true
     }
 
     private fun zoomInto(map: MapLibreMap, sourceId: String, cluster: Feature) {
         val center = cluster.geometry() as? Point ?: return
         val zoom = style?.getSourceAs<GeoJsonSource>(sourceId)?.getClusterExpansionZoom(cluster) ?: return
+        if (zoom < 0) return
         movedByUser = true
         map.animateCamera(
             CameraUpdateFactory.newLatLngZoom(LatLng(center.latitude(), center.longitude()), zoom.toDouble()),

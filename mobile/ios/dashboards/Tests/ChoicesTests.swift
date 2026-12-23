@@ -19,4 +19,9 @@ import Testing
         #expect(try variable("boolean", "[]", "true").choices == ["true", "false"])
         #expect(try variable("string", "[]", "").choices.isEmpty)
     }
+
+    @Test func aTruthValueWithAnEmptyDefaultCanGoBackToAll() throws {
+        let choices = try variable("boolean", "[]", "").choices
+        #expect(choices.map(DashboardVariable.label(ofChoice:)) == ["All", "true", "false"])
+    }
 }

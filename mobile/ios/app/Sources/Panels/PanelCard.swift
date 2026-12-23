@@ -18,7 +18,7 @@ struct PanelCard: View {
                 if view.isLoading { ProgressView().controlSize(.small).accessibilityLabel("Loading") }
             }
             content
-            ForEach(view.notes, id: \.self) { note in
+            ForEach(Array(view.notes.enumerated()), id: \.offset) { _, note in
                 Text(note).font(TypeScale.caption).foregroundStyle(Palette.muted)
             }
             if view.canRetry { Button("Try again") { retry() }.foregroundStyle(Palette.brand) }

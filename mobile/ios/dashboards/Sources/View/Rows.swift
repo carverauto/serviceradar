@@ -66,10 +66,7 @@ extension CategoriesData {
     var rowViews: [RowView] {
         let values = items.compactMap(\.value) + [0]
         let (low, high) = (values.min() ?? 0, values.max() ?? 0)
-        // Halves, because the difference of two large numbers can be too large for a Double.
-        func position(_ value: Double) -> Double {
-            low == high ? 0 : min(max((value / 2 - low / 2) / (high / 2 - low / 2), 0), 1)
-        }
+        func position(_ value: Double) -> Double { fractionBetween(value, low, high) ?? 0 }
         return items.map { item in
             RowView(
                 title: item.label, value: item.value == nil ? item.text : withUnit(item.text, unit),

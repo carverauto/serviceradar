@@ -9,13 +9,20 @@ import com.serviceradar.mobile.appmodel.displayName
 import com.serviceradar.mobile.core.SignInAttempt
 import com.serviceradar.mobile.dashboards.DashboardsApi
 import com.serviceradar.mobile.dashboards.FolderPage
+import com.serviceradar.mobile.dashboards.MapData
 import com.serviceradar.mobile.dashboards.OpenDashboard
 import com.serviceradar.mobile.dashboards.PagedList
 import com.serviceradar.mobile.dashboards.PanelData
 import com.serviceradar.mobile.dashboards.PanelState
+import com.serviceradar.mobile.dashboards.view.Formats
+import com.serviceradar.mobile.dashboards.view.PanelView
+import java.time.ZoneOffset
+import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.job
 import kotlinx.coroutines.test.TestScope
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -30,7 +37,9 @@ import kotlinx.serialization.json.jsonPrimitive
 class ScenarioPhone(test: TestScope) {
     val server = ScenarioServer()
     private val phone = Phone(test, server)
-    private val screens = CoroutineScope(test.coroutineContext + SupervisorJob())
+
+    /** Ends with the test. */
+    private val screens = test.backgroundScope.coroutineContext.let { CoroutineScope(it + SupervisorJob(it.job)) }
     private var codes = 0
     private var folder: PagedList<Int, FolderPage>? = null
     private var dashboard: OpenDashboard? = null
@@ -48,6 +57,7 @@ class ScenarioPhone(test: TestScope) {
             "start" -> phone.app.start()
 
             "restart" -> {
+                forgetScreens()
                 phone.restart()
                 phone.app.start()
             }
@@ -69,7 +79,10 @@ class ScenarioPhone(test: TestScope) {
 
             "unlock" -> phone.app.lock.unlock()
 
-            "sign_out" -> phone.app.signOut()
+            "sign_out" -> {
+                forgetScreens()
+                phone.app.signOut()
+            }
 
             "open_folder" -> {
                 val (id, api) = parameter("folder") to dashboards()
@@ -106,6 +119,13 @@ class ScenarioPhone(test: TestScope) {
             "close" -> phone.app.browserClosed()
             else -> error("unknown browser answer $answer")
         }
+    }
+
+    /** What the user had open belongs to the app before. */
+    private fun forgetScreens() {
+        screens.coroutineContext.cancelChildren()
+        folder = null
+        dashboard = null
     }
 
     /** The dashboards of the installation the user is signed in to. */
@@ -170,6 +190,10 @@ class ScenarioPhone(test: TestScope) {
     private fun describe(panel: PanelState): JsonElement {
         panel.failure?.let { return fields("failure" to it.toString()) }
         panel.result?.error?.let { return fields("error" to it.code.name.lowercase(), "message" to it.message) }
+        (panel.result?.data as? MapData)?.let { map ->
+            val notes = PanelView.of(panel, Formats(ZoneOffset.UTC, Locale.ROOT)) { it.toString() }.notes
+            return JsonObject(mapOf("layers" to texts(map.layers.map { it.id }), "notes" to texts(notes)))
+        }
         val value = panel.result?.data as? PanelData.Value ?: return JsonNull
         return fields("text" to value.text)
     }

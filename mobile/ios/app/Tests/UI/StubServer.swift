@@ -11,7 +11,14 @@ enum StubServer {
 
     /// What the app has asked.
     struct Request: Decodable {
+        /// The inputs of a request for data.
+        struct Body: Decodable {
+            let variables: [String: String]?
+            let time: String?
+        }
+
         let path: String
+        let body: Body?
     }
 
     private struct Requests: Decodable {

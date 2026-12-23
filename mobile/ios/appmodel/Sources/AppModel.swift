@@ -14,7 +14,12 @@ public final class AppModel {
         let client: APIClient
     }
 
-    public private(set) var state = AppState.starting { didSet { updateScreens() } }
+    public private(set) var state = AppState.starting {
+        didSet {
+            isRefreshing = false
+            updateScreens()
+        }
+    }
     /// The screens of the installation that is `ready`.
     public private(set) var screens: Screens?
     public private(set) var list = InstallationList()
@@ -45,6 +50,8 @@ public final class AppModel {
 
     /// The work that decides the next screen. Cancelled when the user goes elsewhere.
     @ObservationIgnored private var work: Task<Void, Never>?
+    /// The work asks the server again what the user may do. Ends with the next state.
+    @ObservationIgnored private var isRefreshing = false
     /// Kept until the app stops: two sessions of one installation would use the same refresh token.
     @ObservationIgnored private var connections: [UUID: Connection] = [:]
     /// The last sign-in of each installation, whose tokens may still be on the way.
@@ -180,9 +187,9 @@ public final class AppModel {
     /// Asks again what the user may do. Called when the app comes back to the front, and when
     /// a request of any screen ends with `APIError.sessionEnded`.
     public func refresh() {
-        guard case .ready(let installation, let known) = state, let connection = connections[installation.id] else {
-            return
-        }
+        guard case .ready(let installation, let known) = state, let connection = connections[installation.id],
+            !isRefreshing
+        else { return }
         run(state) {
             do throws(APIError) {
                 return .ready(installation, try await connection.client.bootstrap())
@@ -195,6 +202,12 @@ public final class AppModel {
                 }
             }
         }
+        isRefreshing = true
+    }
+
+    /// Does nothing when the installation is no longer shown.
+    private func refresh(_ id: UUID) {
+        if state.installation?.id == id { refresh() }
     }
 
     // MARK: Steps
@@ -219,13 +232,15 @@ public final class AppModel {
     private func updateScreens() {
         guard case .ready(let installation, let bootstrap) = state, let connection = connections[installation.id]
         else {
+            screens?.close()
             screens = nil
             return
         }
         let home = Home(bootstrap)
         if let screens { return screens.show(home) }
+        let id = installation.id
         let onSessionEnded: @Sendable () -> Void = { [weak self] in
-            Task { @MainActor in self?.refresh() }
+            Task { @MainActor in self?.refresh(id) }
         }
         screens = Screens(
             api: DashboardsAPI(client: connection.client, onSessionEnded: onSessionEnded), home: home)

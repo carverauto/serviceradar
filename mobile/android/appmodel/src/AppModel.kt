@@ -74,6 +74,9 @@ class AppModel(
     val browserPage: StateFlow<String?> = page.asStateFlow()
 
     private var work: Job? = null
+
+    /** The [work] that asks the server again what the user may do, while it is under way. */
+    private var refreshing: Job? = null
     private var isStarted = false
     private var pending: PendingSignIn? = null
     private var isBrowserOpen = false
@@ -227,7 +230,7 @@ class AppModel(
     }
 
     private fun ready(installation: Installation, bootstrap: Bootstrap, session: Session): AppState.Ready {
-        val services = Services(session, decoding, clock, onSessionEnded = ::refresh)
+        val services = Services(session, decoding, clock) { refresh(installation.id) }
         return AppState.Ready(installation, bootstrap, session, Screens(services, Home.of(bootstrap), scope.child()))
     }
 
@@ -280,7 +283,13 @@ class AppModel(
      * a request of any screen ends with [ApiException.SessionEnded].
      */
     fun refresh() {
-        val ready = shown.value as? AppState.Ready ?: return
+        (shown.value as? AppState.Ready)?.let { refresh(it.installation.id) }
+    }
+
+    /** Does nothing when [id] is no longer shown, or while the same question is on its way. */
+    private fun refresh(id: UUID) {
+        val ready = (shown.value as? AppState.Ready)?.takeIf { it.installation.id == id } ?: return
+        if (refreshing?.isActive == true && refreshing === work) return
         begin(ready) {
             try {
                 val bootstrap = ready.session.bootstrap()
@@ -293,6 +302,7 @@ class AppModel(
                 if (e is ApiException.Forbidden) throw e
             }
         }
+        refreshing = work
     }
 
     private fun leaveBrowser(notice: SignInNotice?) {

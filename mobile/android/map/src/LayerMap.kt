@@ -1,5 +1,7 @@
 package com.serviceradar.mobile.map
 
+import android.content.ComponentCallbacks2
+import android.content.res.Configuration
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -53,26 +55,37 @@ fun LayerMap(
     }
     LaunchedEffect(drawing, camera) { drawing?.let { engine.show(it, camera) } }
 
-    val lifecycle = LocalLifecycleOwner.current.lifecycle
-    DisposableEffect(lifecycle) {
-        // A new observer first gets the events that led to the current state.
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_START -> engine.view.onStart()
-                Lifecycle.Event.ON_RESUME -> engine.view.onResume()
-                Lifecycle.Event.ON_PAUSE -> engine.view.onPause()
-                Lifecycle.Event.ON_STOP -> engine.view.onStop()
-                else -> Unit
-            }
+    DisposableEffect(engine) {
+        val memory = LowMemory(engine)
+        context.registerComponentCallbacks(memory)
+        onDispose {
+            context.unregisterComponentCallbacks(memory)
+            engine.destroy()
         }
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(engine, lifecycle) {
+        // A new observer first gets the events that led to the current state.
+        val observer = LifecycleEventObserver { _, event -> engine.follow(event.targetState) }
         lifecycle.addObserver(observer)
         onDispose {
             lifecycle.removeObserver(observer)
-            engine.view.onPause()
-            engine.view.onStop()
+            engine.follow(Lifecycle.State.CREATED)
         }
     }
-    AndroidView(factory = { engine.view }, modifier = modifier, onRelease = { it.onDestroy() })
+    AndroidView(factory = { engine.view }, modifier = modifier)
+}
+
+/** Hands the warnings of the system about memory to the map, which then drops what it can load again. */
+private class LowMemory(private val engine: MapEngine) : ComponentCallbacks2 {
+    override fun onTrimMemory(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND) engine.view.onLowMemory()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) = Unit
+
+    @Deprecated("The system calls onTrimMemory as well.")
+    override fun onLowMemory() = engine.view.onLowMemory()
 }
 
 /** The files of mobile/map in the app's assets. */

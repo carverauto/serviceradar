@@ -195,8 +195,11 @@ private func close(_ expected: [Double]?, _ actual: [Double]?) -> Bool {
 private func differences(_ expected: JSONValue, _ actual: JSONValue, _ path: String = "$") -> [String] {
     switch (expected, actual) {
     case (.object(let left), .object(let right)):
-        return Set(left.keys).union(right.keys).sorted().flatMap { key in
-            differences(left[key] ?? .null, right[key] ?? .null, "\(path).\(key)")
+        return Set(left.keys).union(right.keys).sorted().flatMap { key -> [String] in
+            guard let expected = left[key], let actual = right[key] else {
+                return ["\(path).\(key): \(left[key] == nil ? "unexpected" : "missing")"]
+            }
+            return differences(expected, actual, "\(path).\(key)")
         }
     case (.array(let left), .array(let right)) where left.count == right.count:
         return zip(left, right).enumerated().flatMap { differences($1.0, $1.1, "\(path)[\($0)]") }

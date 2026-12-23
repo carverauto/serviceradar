@@ -91,6 +91,42 @@
       "description": "Map. Sites: 0 rows. Names: 0 rows.",
       "notes": [],
       "can_retry": false
+    },
+    {
+      "name": "a map shows its first six layers and says that the others are missing",
+      "data": {
+        "kind": "map", "fit": true, "view": null,
+        "layers": [
+          {"id": "first", "type": "scatterplot", "position": ["longitude", "latitude"]},
+          {"id": "second", "type": "scatterplot", "position": ["longitude", "latitude"]},
+          {"id": "third", "type": "scatterplot", "position": ["longitude", "latitude"]},
+          {"id": "fourth", "type": "scatterplot", "position": ["longitude", "latitude"]},
+          {"id": "fifth", "type": "scatterplot", "position": ["longitude", "latitude"]},
+          {"id": "sixth", "type": "scatterplot", "position": ["longitude", "latitude"]},
+          {"id": "seventh", "type": "scatterplot", "position": ["longitude", "latitude"]}
+        ]
+      },
+      "answers": {
+        "first": {"count": 1}, "second": {"count": 1}, "third": {"count": 1},
+        "fourth": {"count": 1}, "fifth": {"count": 1}, "sixth": {"count": 1}, "seventh": {"count": 1}
+      },
+      "description": "Map. First: 1 row. Second: 1 row. Third: 1 row. Fourth: 1 row. Fifth: 1 row. Sixth: 1 row.",
+      "notes": ["Not all layers are shown, because a map can have at most 6."],
+      "can_retry": false
+    },
+    {
+      "name": "a layer with the ID of one before it is not drawn",
+      "data": {
+        "kind": "map", "fit": true, "view": null,
+        "layers": [
+          {"id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"]},
+          {"id": "sites", "type": "text", "position": ["longitude", "latitude"], "text_field": "name"}
+        ]
+      },
+      "answers": {"sites": {"count": 2}},
+      "description": "Map. Sites: 2 rows.",
+      "notes": [],
+      "can_retry": false
     }
   ],
   "only_newer_layers": {
@@ -173,6 +209,18 @@
         "sheet": {"fields": [], "link": {"type": "device", "field": "device_uid"}}
       },
       "row": {"device_uid": "../settings"},
+      "title": "Sites 1",
+      "detail": null,
+      "fields": [],
+      "link": null
+    },
+    {
+      "name": "a dashboard is known only by letters, digits, '-' and '_'",
+      "layer": {
+        "id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"],
+        "sheet": {"fields": [], "link": {"type": "dashboard", "field": "target"}}
+      },
+      "row": {"target": "example.package:v2"},
       "title": "Sites 1",
       "detail": null,
       "fields": [],

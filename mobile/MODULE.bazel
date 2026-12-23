@@ -79,16 +79,6 @@ mobile_contracts = use_repo_rule("//parity:contracts.bzl", "mobile_contracts")
 
 mobile_contracts(name = "mobile_contracts")
 
-new_local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "new_local_repository")
-
-# Arrow files written by the server's encoder. They are outside this module, and their own
-# BUILD file belongs to the root module.
-new_local_repository(
-    name = "arrow_files",
-    build_file = "//third_party/arrow_files:BUILD.overlay",
-    path = "../contracts/mobile/arrow",
-)
-
 register_toolchains(
     "//toolchains:android_cc",
     "//toolchains:kotlin",

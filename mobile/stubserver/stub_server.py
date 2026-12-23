@@ -40,6 +40,8 @@ from sign_in import Refused, SignIn
 from tiles import tile
 
 DASHBOARDS = "/api/mobile/v1/dashboards"
+# The tiles of the background, at an address of their own like those of a tile server.
+TILES = "/tiles/"
 # What the apps open in the browser.
 WEB_PAGES = ("/dashboard/", "/dashboards/")
 
@@ -146,17 +148,22 @@ class Installation:
         if method == "GET" and path.startswith(WEB_PAGES):
             # The path is the title, because Android sometimes gets no more than that of a page.
             return Reply(200, page(escape(path), "ServiceRadar in the browser"))
+        if path.startswith(TILES):
+            match method, path.removeprefix(TILES).split("/"):
+                case "GET", [("light" | "dark") as theme, _, _, _]:
+                    return Reply(200, tile(theme), {"Content-Type": "image/png"})
+            raise NotFound
+        if not path.startswith(DASHBOARDS + "/"):
+            raise NotFound
         match method, path.removeprefix(DASHBOARDS + "/").split("/"):
             case "GET", [("authored" | "package") as kind, dashboard]:
                 return Reply(200, catalog.definition(kind, dashboard))
-            case "POST", ["authored" | "package", dashboard, "panels", panel, "data"]:
-                return Reply(200, catalog.panel(dashboard, panel, parse_json(body)))
+            case "POST", [("authored" | "package") as kind, dashboard, "panels", panel, "data"]:
+                return Reply(200, catalog.panel(kind, dashboard, panel, parse_json(body)))
             case "POST", ["package", dashboard, "panels", panel, "layers", layer, "data"]:
                 content, unplaced = catalog.layer(dashboard, panel, layer, parse_json(body))
                 headers = {"x-serviceradar-truncated": "false", "x-serviceradar-unplaced": str(unplaced)}
                 return Reply(200, content, headers | {"Content-Type": "application/vnd.apache.arrow.file"})
-            case "GET", ["", "tiles", ("light" | "dark") as theme, _, _, _]:
-                return Reply(200, tile(theme), {"Content-Type": "image/png"})
         raise NotFound
 
 

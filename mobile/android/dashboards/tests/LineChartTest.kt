@@ -97,6 +97,25 @@ class LineChartTest {
     }
 
     @Test
+    fun aValueThatIsNoNumberIsAGap() {
+        val chart = shown(1.0, Double.NaN, 3.0, Double.POSITIVE_INFINITY)
+        assertEquals(listOf(1, 1), chart.lines.single().parts.map { it.size })
+        assertEquals("in: latest 3, lowest 1, highest 3.", chart.description.substringAfter(". "))
+    }
+
+    @Test
+    fun timesFarApartOrCloseTogetherHaveTheirPlace() {
+        fun xs(vararg times: Instant) =
+            checkNotNull(chart(listOf(PanelData.Series.Line("", times.map { Point(it, 1.0) }))))
+                .lines.single().parts.single().map { it.x }
+        // Their span in milliseconds is too large for a Long.
+        val first = Instant.parse("-200000000-01-01T00:00:00Z")
+        val last = Instant.parse("+200000000-01-01T00:00:00Z")
+        assertEquals(listOf(0f, 1f), xs(first, last))
+        assertEquals(listOf(0f, 0.5f, 1f), xs(start, start.plusNanos(500_000), start.plusNanos(1_000_000)))
+    }
+
+    @Test
     fun coloursAreNeverUsedTwice() {
         val lines = checkNotNull(chart(List(8) { line("line $it", 1.0) })).lines
         assertEquals(listOf(0, 1, 2, 3, 4, 5, null, null), lines.map { it.color })

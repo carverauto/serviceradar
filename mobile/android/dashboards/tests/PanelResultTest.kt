@@ -24,7 +24,7 @@ class PanelResultTest {
         val value = PanelData.Value(1532.5, "1.5 k", "bps", "Uplink", Severity.WARNING, trend)
         assertEquals(value, data("value"))
         assertEquals(PanelData.Gauge(75.0, 50.0, 100.0, "75 %", "%", "CPU", Severity.OK), data("gauge"))
-        val availability = PanelData.Availability(0.995, 199, 200, "99.5 %", "Devices", Severity.CRITICAL)
+        val availability = PanelData.Availability(0.995, 199.0, 200.0, "99.5 %", "Devices", Severity.CRITICAL)
         assertEquals(availability, data("availability"))
     }
 

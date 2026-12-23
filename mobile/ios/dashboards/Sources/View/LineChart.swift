@@ -55,9 +55,16 @@ public struct LineChart: Equatable, Sendable {
     }
 
     private init?(
-        _ series: [(name: String, points: [SeriesPoint])], unit: String?, isArea: Bool, kind: String,
+        _ drawn: [(name: String, points: [SeriesPoint])], unit: String?, isArea: Bool, kind: String,
         _ formats: Formats
     ) {
+        // A value that is no finite number has no place on the axis, so it is a gap.
+        let series: [(name: String, points: [SeriesPoint])] = drawn.map { line in
+            let points = line.points.map { point in
+                SeriesPoint(time: point.time, value: point.value.flatMap { $0.isFinite ? $0 : nil })
+            }
+            return (name: line.name, points: points)
+        }
         let times = series.flatMap { $0.points.map(\.time) }
         let values = series.flatMap { $0.points.compactMap(\.value) }
         guard let start = times.min(), let end = times.max(), !values.isEmpty else { return nil }
