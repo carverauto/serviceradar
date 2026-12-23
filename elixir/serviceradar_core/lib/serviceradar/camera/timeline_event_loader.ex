@@ -78,6 +78,7 @@ defmodule ServiceRadar.Camera.TimelineEventLoader do
     FROM events
     WHERE time >= '#{from_dt}'
       AND time <= '#{to_dt}'
+      AND COALESCE(log_name, '') NOT LIKE 'camera.relay.%'
       AND (#{match_clause})
     ORDER BY time DESC
     LIMIT #{limit}
@@ -118,6 +119,7 @@ defmodule ServiceRadar.Camera.TimelineEventLoader do
     FROM platform.ocsf_events
     WHERE time >= $1
       AND time <= $2
+      AND COALESCE(log_name, '') NOT LIKE 'camera.relay.%'
       AND (#{match_clause})
     ORDER BY time DESC
     LIMIT $#{limit_idx}

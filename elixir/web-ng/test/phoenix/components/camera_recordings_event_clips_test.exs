@@ -1172,11 +1172,11 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
       %{
         id: "evt-mqtt-1",
         camera_source_id: @source_id,
-        started_at: DateTime.from_unix!(@base_us + 180_000_000, :microsecond),
-        ended_at: DateTime.from_unix!(@base_us + 195_000_000, :microsecond),
-        start_us: @base_us + 180_000_000,
-        end_us: @base_us + 195_000_000,
-        peak_ts_us: @base_us + 185_000_000,
+        started_at: DateTime.from_unix!(@base_us + 600_000_000, :microsecond),
+        ended_at: DateTime.from_unix!(@base_us + 615_000_000, :microsecond),
+        start_us: @base_us + 600_000_000,
+        end_us: @base_us + 615_000_000,
+        peak_ts_us: @base_us + 605_000_000,
         duration_seconds: 15,
         category: :camera_event,
         smart_type: :basic,
@@ -1225,6 +1225,79 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
 
     assert attr_of(unfiltered_doc, "#camera-clip-event-link-evt-mqtt-1", "href") == [
              "/events/00000000-0000-4000-8000-000000000333"
+           ]
+
+    # Single coalesced MQTT burst (occurrence_count: 4, merged_count: 1) stays clickable via select_event_clip
+    assert has_selector?(
+             unfiltered_doc,
+             "#camera-timeline-coverage-bar [data-role='event-clip-marker'][data-clip-category='camera_event'][phx-click='select_event_clip'][data-merged-count='1'][data-cluster-count='4']"
+           )
+
+    # Plugin source toggle is rendered in visibility filter bar
+    assert has_selector?(doc, "#camera-timeline-source-toggle-plugin")
+
+    # Save as camera default remains enabled when clearing previously saved defaults (dirty vs source metadata)
+    saved_source = %{
+      id: @source_id,
+      device_uid: "sr:synthetic-cam-clips",
+      display_name: "Synthetic Entry Camera",
+      metadata: %{
+        "timeline_visibility" => %{"muted_labels" => ["person"], "muted_sources" => [], "min_severity" => 0}
+      }
+    }
+
+    cleared_dirty_doc =
+      clips
+      |> page_assigns(%{
+        source: saved_source,
+        timeline_muted_labels: [],
+        timeline_muted_sources: [],
+        timeline_min_severity: 0,
+        can_edit_detection_zones: true
+      })
+      |> base_assigns()
+      |> render_recordings_doc()
+
+    assert has_selector?(cleared_dirty_doc, "#camera-timeline-visibility-save")
+
+    # Clip playback modal renders source tag, occurrence count, high-severity badge, and /events link
+    sdk_modal = %{
+      kind: :clip,
+      clip_id: "evt-sdk-ppe-1",
+      camera_name: "Synthetic Warehouse Aisle",
+      category: :custom_detection,
+      source_kind: :vantage_sdk,
+      severity_id: 4,
+      occurrence_count: 3,
+      event_id: "00000000-0000-4000-8000-000000000222",
+      label: "PPE Missing: Hard Hat",
+      confidence: 0.96,
+      timestamp_us: @base_us + 120_000_000,
+      started_at: DateTime.from_unix!(@base_us + 120_000_000, :microsecond),
+      start_us: @base_us + 120_000_000,
+      end_us: @base_us + 125_000_000,
+      play_from_us: @base_us + 115_000_000,
+      play_to_us: @base_us + 135_000_000,
+      playlist_origin_us: @base_us + 115_000_000,
+      playlist_path: "/api/cameras/#{@source_id}/timeline/playlist.m3u8?from=1&to=2&source=auto",
+      seek_us: @base_us + 122_000_000,
+      seek_offset_seconds: 7.0,
+      highlight_frame_id: nil,
+      overlay_detections: [],
+      clip: nil
+    }
+
+    modal_doc =
+      %{clip_modal: sdk_modal}
+      |> base_assigns()
+      |> render_recordings_doc()
+
+    assert text_of(modal_doc, "#camera-clip-modal-source-tag") == "SDK"
+    assert text_of(modal_doc, "#camera-clip-modal-occurrence-count") =~ "3"
+    assert has_selector?(modal_doc, "#camera-clip-modal-class-badge.bg-rose-600\\/90")
+
+    assert attr_of(modal_doc, "#camera-clip-modal-event-link", "href") == [
+             "/events/00000000-0000-4000-8000-000000000222"
            ]
   end
 

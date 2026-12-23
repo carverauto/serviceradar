@@ -47,6 +47,7 @@
          "kind": "ppe_violation",
          "label": "PPE Missing: Hard Hat",
          "confidence": 0.94,
+         "severity_id": 4,
          "bbox": {"x": 0.41, "y": 0.18, "w": 0.12, "h": 0.28},
          "attributes": {"zone": "aisle-4", "missing_items": ["hard_hat"]}
        }

@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
 
   alias ServiceRadar.Camera.PtzCapabilities
   alias ServiceRadar.Camera.Thumbnail
+  alias ServiceRadar.Camera.TimelineVisibility
   alias ServiceRadarWebNG.CameraRecordingEvidence
   alias ServiceRadarWebNGWeb.CameraLifecycleView
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
@@ -636,6 +637,20 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
         MapSet.size(muted_sources_set) > 0 or
         (assigns.timeline_min_severity || 0) > 0
 
+    current_visibility =
+      TimelineVisibility.normalize(%{
+        muted_labels: assigns.timeline_muted_labels || [],
+        muted_sources: assigns.timeline_muted_sources || [],
+        min_severity: assigns.timeline_min_severity || 0
+      })
+
+    saved_visibility = TimelineVisibility.from_source(assigns.source)
+
+    visibility_dirty? =
+      Enum.sort(current_visibility.muted_labels) != Enum.sort(saved_visibility.muted_labels) or
+        Enum.sort(current_visibility.muted_sources) != Enum.sort(saved_visibility.muted_sources) or
+        current_visibility.min_severity != saved_visibility.min_severity
+
     roi_total_cells = (assigns.roi_grid_cols || 12) * (assigns.roi_grid_rows || 8)
 
     assigns =
@@ -643,6 +658,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
       |> assign(:muted_labels_set, muted_labels_set)
       |> assign(:muted_sources_set, muted_sources_set)
       |> assign(:has_active_visibility_filters?, has_active_visibility_filters?)
+      |> assign(:visibility_dirty?, visibility_dirty?)
       |> assign(:coverage, coverage)
       |> assign(:buckets, buckets)
       |> assign(:vertical_buckets, vertical_buckets)
@@ -1201,10 +1217,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 data-role="event-clip-marker"
                 data-clip-category={to_string(marker.category)}
                 data-event-ts-us={marker.ts_us}
+                data-merged-count={marker.merged_count}
                 data-cluster-count={marker.cluster_count}
                 data-severity-id={marker.max_severity_id}
                 phx-click={
-                  if(marker.cluster_count > 1, do: "select_event_cluster", else: "select_event_clip")
+                  if(marker.merged_count > 1, do: "select_event_cluster", else: "select_event_clip")
                 }
                 phx-value-clip_id={marker.clip_id}
                 phx-value-start_us={marker.range_start_us}
@@ -1213,7 +1230,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 style={"top: #{marker.top_pct}%"}
                 class={[
                   "absolute left-[7px] z-[7] -translate-y-1/2 rounded-full shadow-xs ring-1 ring-black/60 transition-all hover:scale-125 hover:ring-white",
-                  if(marker.cluster_count > 1,
+                  if(marker.merged_count > 1,
                     do:
                       "inline-flex h-4 min-w-[1.25rem] items-center justify-center px-1 font-mono text-[8px] font-bold leading-none text-zinc-950",
                     else: "h-2 w-[12px]"
@@ -1221,7 +1238,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                   event_marker_color_class(marker.category, marker.max_severity_id)
                 ]}
               >
-                <span :if={marker.cluster_count > 1} data-role="event-cluster-count">
+                <span :if={marker.merged_count > 1} data-role="event-cluster-count">
                   {marker.cluster_count}
                 </span>
                 <span class="sr-only">{marker.title}</span>
@@ -2394,7 +2411,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
               Clear mutes
             </.ui_button>
             <.ui_button
-              :if={@can_edit_detection_zones and @has_active_visibility_filters?}
+              :if={@can_edit_detection_zones and @visibility_dirty?}
               id="camera-timeline-visibility-save"
               type="button"
               phx-click="save_timeline_visibility_defaults"
@@ -3139,7 +3156,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
               id="camera-clip-modal-class-badge"
               class={[
                 "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium leading-none text-white",
-                clip_badge_bg_class(@modal.category)
+                clip_badge_bg_class(@modal.category, Map.get(@modal, :severity_id, 1))
               ]}
             >
               <.icon name={clip_category_icon(@modal.category)} class="size-3 shrink-0" />
@@ -3151,6 +3168,20 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
               >
                 {format_confidence_pct(@modal.confidence)}
               </span>
+            </span>
+            <span
+              :if={source_tag = clip_source_tag(Map.get(@modal, :source_kind))}
+              id="camera-clip-modal-source-tag"
+              class="rounded border border-sr-line bg-sr-canvas px-1.5 py-0.5 font-mono text-[10px] text-sr-muted"
+            >
+              {source_tag}
+            </span>
+            <span
+              :if={(Map.get(@modal, :occurrence_count) || 1) > 1}
+              id="camera-clip-modal-occurrence-count"
+              class="rounded bg-amber-500/90 px-1.5 py-0.5 font-mono text-[10px] font-bold leading-none text-zinc-950"
+            >
+              {@modal.occurrence_count}&times;
             </span>
             <span
               :if={Map.get(@modal, :started_at)}
@@ -3834,7 +3865,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
       {"visual_ai", "Visual AI", :visual_ai},
       {"vantage_sdk", "Custom SDK", :vantage_sdk},
       {"mqtt", "MQTT", :mqtt},
-      {"vapix", "VAPIX", :vapix}
+      {"vapix", "VAPIX", :vapix},
+      {"plugin", "Plugin", :plugin}
     ]
   end
 
@@ -3848,7 +3880,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   defp clip_category_icon(:recording), do: "hero-video-camera"
   defp clip_category_icon(_), do: "hero-film"
 
-  defp clip_badge_bg_class(category, severity_id \\ 1)
   defp clip_badge_bg_class(_category, sev) when is_integer(sev) and sev >= 4, do: "bg-rose-600/90"
   defp clip_badge_bg_class(:person, _sev), do: "bg-sky-600/85"
   defp clip_badge_bg_class(:vehicle, _sev), do: "bg-emerald-600/85"
@@ -3948,6 +3979,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
         range_start_us: start_us,
         range_end_us: end_us,
         top_pct: top_pct,
+        merged_count: 1,
         cluster_count: occ,
         max_severity_id: sev,
         labels: %{to_string(clip.label || clip.category) => occ},
@@ -3992,6 +4024,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
       cluster
       | category: dominant_category,
         max_severity_id: next_sev,
+        merged_count: cluster.merged_count + candidate.merged_count,
         cluster_count: cluster.cluster_count + candidate.cluster_count,
         range_start_us: min(cluster.range_start_us, candidate.range_start_us),
         range_end_us: max(cluster.range_end_us, candidate.range_end_us),
@@ -3999,7 +4032,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
     }
   end
 
-  defp finalize_vertical_marker_title(%{cluster_count: count} = marker, now_us) when count > 1 do
+  defp finalize_vertical_marker_title(%{merged_count: merged, cluster_count: count} = marker, now_us) when merged > 1 do
     summary =
       marker.labels
       |> Enum.sort_by(fn {label, cnt} -> {-cnt, label} end)
@@ -4008,6 +4041,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
 
     age_label = format_relative_age(marker.ts_us, now_us)
     %{marker | title: "#{count} events: #{summary} — #{age_label} (click to zoom)"}
+  end
+
+  defp finalize_vertical_marker_title(%{cluster_count: count} = marker, now_us) when count > 1 do
+    age_label = format_relative_age(marker.ts_us, now_us)
+    %{marker | title: "#{marker.label} (#{count}x) — #{age_label}"}
   end
 
   defp finalize_vertical_marker_title(marker, _now_us), do: marker

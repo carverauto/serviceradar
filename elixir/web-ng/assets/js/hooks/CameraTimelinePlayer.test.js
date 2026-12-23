@@ -1169,3 +1169,46 @@ it("renders escaped timed labels independently of boxes within a half-open inter
   })
   expect(segments[0].startSec).toBeCloseTo(33, 3)
 })
+
+it("preserves custom_detection and camera_event labels, cluster occurrence counts, and high-severity styling on the scrubber", () => {
+  const windowEvents = parseScrubberEvents(
+    JSON.stringify([
+      {
+        category: "custom_detection",
+        source_kind: "vantage_sdk",
+        label: "PPE Missing: Hard Hat",
+        severity_id: 4,
+        occurrence_count: 3,
+        start_offset_seconds: 12.0,
+        end_offset_seconds: 16.0,
+        confidence: 0.95,
+      },
+      {
+        category: "camera_event",
+        source_kind: "mqtt",
+        label: "MotionAlarm (+5)",
+        severity_id: 2,
+        occurrence_count: 6,
+        start_offset_seconds: 40.0,
+        end_offset_seconds: 44.0,
+      },
+    ])
+  )
+
+  const segments = buildScrubberEventSegments([], windowEvents, 120)
+  expect(segments).toHaveLength(2)
+
+  const ppe = segments.find(s => s.category === "custom_detection")
+  expect(ppe).toBeDefined()
+  expect(ppe.label).toBe("PPE Missing: Hard Hat")
+  expect(ppe.severityId).toBe(4)
+  expect(ppe.occurrenceCount).toBe(3)
+  expect(ppe.tooltip).toContain("PPE Missing: Hard Hat (3x)")
+
+  const mqtt = segments.find(s => s.category === "camera_event")
+  expect(mqtt).toBeDefined()
+  expect(mqtt.label).toBe("MotionAlarm (+5)")
+  expect(mqtt.occurrenceCount).toBe(6)
+  expect(mqtt.tooltip).toContain("MotionAlarm (+5)")
+  expect(mqtt.tooltip).not.toContain("(6x)")
+})

@@ -2,6 +2,7 @@ defmodule ServiceRadar.Camera.RecordingEventClipsTest do
   use ExUnit.Case, async: true
 
   alias Ash.Error.Forbidden
+  alias ServiceRadar.Camera.AnalysisResultIngestor
   alias ServiceRadar.Camera.InventoryIngestor
   alias ServiceRadar.Camera.RecordingEventClips
   alias ServiceRadar.Camera.TimelineEventLoader
@@ -766,6 +767,91 @@ defmodule ServiceRadar.Camera.RecordingEventClipsTest do
                "muted_sources" => ["mqtt"],
                "min_severity" => 3
              }
+    end
+
+    test "AnalysisResultIngestor accepts documented PPE payload and RecordingEventClips retains nil/string confidence custom detections" do
+      captured = self()
+
+      payload = %{
+        "schema" => "camera_analysis_result.v1",
+        "relay_session_id" => "relay-session-01",
+        "branch_id" => "ppe-compliance-branch-1",
+        "camera_source_id" => @camera_id,
+        "camera_device_uid" => "sr:synthetic-cam-warehouse-01",
+        "worker_id" => "ppe-compliance-worker-1",
+        "observed_at" => "2026-08-30T18:01:04Z",
+        "detection" => %{
+          "kind" => "ppe_violation",
+          "label" => "PPE Missing: Hard Hat",
+          "confidence" => 0.94,
+          "severity_id" => 4,
+          "bbox" => [0.22, 0.14, 0.39, 0.61],
+          "attributes" => %{"zone" => "warehouse-aisle-3"}
+        }
+      }
+
+      assert :ok =
+               AnalysisResultIngestor.ingest(payload,
+                 publish_event: fn attrs ->
+                   send(captured, {:ocsf_event, attrs})
+                   {:ok, attrs}
+                 end
+               )
+
+      assert_receive {:ocsf_event, attrs}
+      assert attrs.severity_id == 4
+      assert attrs.severity == "High"
+      assert DateTime.compare(attrs.time, ~U[2026-08-30 18:01:04Z]) == :eq
+      assert attrs.unmapped["detection"]["bbox"] == [0.22, 0.14, 0.39, 0.61]
+
+      nil_conf_event = %{
+        id: "00000000-0000-0000-0000-000000000950",
+        time_us: @base_us + 20_000_000,
+        log_provider: "ppe-compliance-worker-1",
+        log_name: "camera.analysis.detection",
+        severity_id: 4,
+        message: "Camera analysis detection: PPE Missing: Vest",
+        metadata: %{
+          "camera_source_id" => @camera_id,
+          "detection_kind" => "ppe_violation",
+          "detection_label" => "PPE Missing: Vest",
+          "detection_confidence" => nil
+        },
+        unmapped: %{}
+      }
+
+      str_conf_event = %{
+        id: "00000000-0000-0000-0000-000000000951",
+        time_us: @base_us + 40_000_000,
+        log_provider: "ppe-compliance-worker-1",
+        log_name: "camera.analysis.detection",
+        severity_id: 3,
+        message: "Camera analysis detection: Forklift Zone",
+        metadata: %{
+          "camera_source_id" => @camera_id,
+          "detection_kind" => "zone_alert",
+          "detection_label" => "Forklift Zone",
+          "detection_confidence" => "0.88"
+        },
+        unmapped: %{}
+      }
+
+      {:ok, page} =
+        RecordingEventClips.list_page(
+          @camera_id,
+          %{from_us: @base_us, to_us: @base_us + 120_000_000, min_confidence: 0.5},
+          loaders: %{
+            catalog_loader: fn _, _, _, _ -> {:ok, []} end,
+            visual_frames_loader: fn _, _, _, _ -> {:ok, []} end,
+            camera_events_loader: fn _, _, _ -> {:ok, [nil_conf_event, str_conf_event]} end
+          }
+        )
+
+      labels = Enum.map(page.clips, & &1.label)
+      assert "PPE Missing: Vest" in labels
+      assert "Forklift Zone" in labels
+      forklift = Enum.find(page.clips, &(&1.label == "Forklift Zone"))
+      assert forklift.confidence == 0.88
     end
   end
 

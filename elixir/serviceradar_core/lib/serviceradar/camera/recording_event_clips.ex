@@ -996,7 +996,11 @@ defmodule ServiceRadar.Camera.RecordingEventClips do
       | last_ts_us: max(cluster.last_ts_us, ev.time_us),
         peak_ts_us: if(better_peak?, do: ev.time_us, else: cluster.peak_ts_us),
         max_severity_id: max(cluster.max_severity_id, ev.severity_id),
-        best_confidence: if(better_peak?, do: ev.confidence, else: cluster.best_confidence),
+        best_confidence:
+          if(better_peak?,
+            do: ev.confidence || cluster.best_confidence,
+            else: cluster.best_confidence || ev.confidence
+          ),
         best_bbox:
           if(better_peak?, do: ev.bbox || cluster.best_bbox, else: cluster.best_bbox || ev.bbox),
         representative_event_id:
@@ -1245,6 +1249,14 @@ defmodule ServiceRadar.Camera.RecordingEventClips do
     Float.round(val * 1.0, 4)
   end
 
+  defp normalize_confidence(val) when is_binary(val) do
+    case Float.parse(String.trim(val)) do
+      {num, ""} when num >= 0.0 and num <= 1.0 -> Float.round(num * 1.0, 4)
+      {num, ""} when num > 1.0 and num <= 100.0 -> Float.round(num / 100.0, 4)
+      _ -> nil
+    end
+  end
+
   defp normalize_confidence(_), do: nil
 
   defp normalize_min_confidence(nil), do: nil
@@ -1275,6 +1287,9 @@ defmodule ServiceRadar.Camera.RecordingEventClips do
   end
 
   defp confidence_matches?(_clip, nil), do: true
+
+  defp confidence_matches?(%{category: :custom_detection, confidence: nil}, _min_confidence),
+    do: true
 
   defp confidence_matches?(%{smart_type: :smart, confidence: conf}, min_confidence)
        when is_number(conf) and is_number(min_confidence) do

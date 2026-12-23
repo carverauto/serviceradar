@@ -302,6 +302,8 @@ Example synthetic PPE compliance detection payload for camera
 ```json
 {
   "schema": "camera_analysis_result.v1",
+  "relay_session_id": "relay-session-01",
+  "branch_id": "ppe-compliance-branch-1",
   "camera_source_id": "00000000-0000-4000-8000-000000000001",
   "camera_device_uid": "sr:synthetic-cam-warehouse-01",
   "worker_id": "ppe-compliance-worker-1",
