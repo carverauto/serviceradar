@@ -136,10 +136,15 @@ def _markdown_inputs_within(scope: Iterable[str]) -> list[str]:
 
     One that starts with a wildcard may be in any directory and stays as it is.
     """
+    for entry in scope:
+        if entry.endswith(".md") or (entry.endswith("/**") and "*" in entry.removesuffix("/**")):
+            raise ValueError(f"unsupported scope entry {entry!r}: name a fixed directory/** or a non-Markdown file")
     directories = [entry.removesuffix("**") for entry in scope if entry.endswith("/**")]
     inputs: list[str] = []
     for pattern in BUILD_INPUT_PATTERNS:
         if pattern.startswith("**/"):
+            if pattern.endswith(".md"):
+                raise ValueError(f"unsupported build input {pattern!r}: a **/ input must be a directory/** or not Markdown")
             inputs += [f"{pattern}/*.md"] if pattern.endswith("/**") else []
         elif pattern.endswith("/**"):
             root = pattern.removesuffix("**")

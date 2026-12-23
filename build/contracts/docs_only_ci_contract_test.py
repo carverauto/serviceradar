@@ -12,6 +12,7 @@ diffs.
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -189,6 +190,11 @@ class DocsOnlyCiContractTest(unittest.TestCase):
                 expected = scope
             with self.subTest(workflow=name, event=event):
                 self.assertEqual(expected, filter_patterns)
+
+    def test_scope_the_filter_cannot_narrow_is_refused(self):
+        for entry in ("docs/docs/guide.md", "docs/*/**", "**/LocalPackages/**"):
+            with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, re.escape(repr(entry))):
+                github_paths_filter(["mobile/**", entry])
 
     def test_docs_only_diff_skips_every_gated_workflow(self):
         self.assertTrue(all(is_docs_only_path(path) for path in DOCS_ONLY_DIFF))
