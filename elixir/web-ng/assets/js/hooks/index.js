@@ -1,6 +1,7 @@
 import AllMetadataCard from "./AllMetadataCard"
 import BulkEditTagsToggle from "./BulkEditTagsToggle"
 import CameraArchivePlayer from "./CameraArchivePlayer"
+import CameraGridViewport from "./CameraGridViewport"
 import CameraRelayStatusStream from "./CameraRelayStatusStream"
 import CameraStill from "./CameraStill"
 import CameraTimelinePlayer from "./CameraTimelinePlayer"
@@ -59,6 +60,7 @@ export default {
   AllMetadataCard,
   BulkEditTagsToggle,
   CameraArchivePlayer,
+  CameraGridViewport,
   CameraRelayStatusStream,
   CameraStill,
   CameraTimelinePlayer,

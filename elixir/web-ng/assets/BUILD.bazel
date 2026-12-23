@@ -362,6 +362,7 @@ vitest_bin.vitest_test(
         "run",
         "js/lib/camera_relay/player.test.js",
         "js/lib/camera_relay/dashboard_camera.test.js",
+        "js/hooks/CameraGridViewport.test.js",
         "js/hooks/CameraRelayStatusStream.test.js",
         "js/hooks/CameraStill.test.js",
         "js/hooks/CameraTimelinePlayer.test.js",
@@ -369,6 +370,8 @@ vitest_bin.vitest_test(
     ],
     chdir = package_name(),
     data = glob(["js/lib/camera_relay/*.js"]) + [
+        "js/hooks/CameraGridViewport.js",
+        "js/hooks/CameraGridViewport.test.js",
         "js/hooks/CameraRelayStatusStream.js",
         "js/hooks/CameraRelayStatusStream.test.js",
         "js/hooks/CameraStill.js",

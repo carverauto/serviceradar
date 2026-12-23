@@ -453,7 +453,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
     case require_record(panel) do
       {:ok, panel} ->
         result =
-          RuntimeData.preview_panel_query(
+          RuntimeData.panel_result(
             socket.assigns.current_scope,
             panel,
             socket.assigns.variable_values,
@@ -869,6 +869,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
           panel_form={@panel_form}
           panel_preview={@panel_preview}
           panel_results={@panel_results}
+          current_scope={@current_scope}
           clone_targets={@clone_targets}
           clone_target_id={@clone_target_id}
         />
@@ -893,6 +894,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
         >
           <.panel_result
             :for={entry <- LayoutHelpers.dashboard_panel_entries(@dashboard)}
+            socket={@socket}
             panel={entry.panel}
             result={Map.get(@panel_results, entry.panel.id)}
             trend={Map.get(@trend_results, entry.panel.id)}
