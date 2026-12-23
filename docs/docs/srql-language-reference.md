@@ -1282,9 +1282,23 @@ in:horizon_isp_accountability asn:64512 target_id:tgt-1 first_blame_tier:isp_tra
 | `resolved_by` | Who resolved the alert |
 | `escalation_reason` | Escalation reason |
 
-Sort alerts by `triggered_at` (alias `timestamp`), `severity`, `status`, or `title`.
-To break ties by descending alert ID, use exactly `sort:triggered_at:desc,id:desc`
-or `sort:timestamp:desc,id:desc`. Other sort combinations ignore `id`.
+Sort alerts by `triggered_at` (alias `timestamp`), `resolved_at`, `severity`, `status`,
+or `title`. `time:` on alerts means the time an alert was raised (`triggered_at`), so
+`time:last_7d` leaves out an alert that was raised ten days ago and resolved today.
+
+`sort:severity` follows how severe an alert is, not the text. `desc` puts the worst
+first: `emergency`, `critical`, `warning`, `info`, then any other value. That is also
+the order when no direction is written. `asc` is the reverse, so `info` comes before
+`emergency`.
+
+`sort:resolved_at` puts alerts without a resolved time last in both directions.
+
+To break ties by descending alert ID, use exactly one of these. Other sort
+combinations ignore `id`:
+
+- `sort:triggered_at:desc,id:desc`
+- `sort:timestamp:desc,id:desc`
+- `sort:resolved_at:desc,triggered_at:desc,id:desc`
 
 ### cpu_metrics
 
