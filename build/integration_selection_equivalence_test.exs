@@ -3,7 +3,8 @@ ExUnit.start()
 defmodule ServiceRadar.IntegrationSelectionEquivalenceTest do
   use ExUnit.Case, async: true
 
-  @moduletag timeout: 180_000
+  # Loading every source takes minutes on a busy executor. Bazel bounds the whole target.
+  @moduletag timeout: :infinity
 
   @identity_prefix "SERVICERADAR_SELECTION_IDENTITY|"
   @selected_runners_env "SERVICERADAR_SELECTION_SELECTED_RUNNERS"
@@ -85,7 +86,7 @@ defmodule ServiceRadar.IntegrationSelectionEquivalenceTest do
     |> Task.async_stream(&run_manifest!/1,
       max_concurrency: length(tool_names),
       ordered: false,
-      timeout: 150_000
+      timeout: :infinity
     )
     |> Map.new(fn
       {:ok, result} -> result

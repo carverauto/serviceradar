@@ -351,7 +351,6 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistryTest do
     missing = "relay-idle-missing-#{System.unique_integer([:positive])}"
     test_pid = self()
     {:ok, script} = Agent.start_link(fn -> :refuse end)
-    on_exit(fn -> if Process.alive?(script), do: Agent.stop(script) end)
 
     :sys.replace_state(ViewerRegistry, fn state ->
       %{
@@ -403,8 +402,6 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistryTest do
 
     {:ok, script} =
       Agent.start_link(fn -> %{raised => :fail, exited => :fail, cancelled => :fail} end)
-
-    on_exit(fn -> if Process.alive?(script), do: Agent.stop(script) end)
 
     :sys.replace_state(ViewerRegistry, fn state ->
       %{
