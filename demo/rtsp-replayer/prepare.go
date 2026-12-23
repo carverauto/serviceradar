@@ -56,13 +56,12 @@ func h264Args(width, height, rate, buffer string) []string {
 	}
 }
 
-// preparer encodes clips into dir, one at a time.
+// preparer encodes clips into dir.
 type preparer struct {
 	ffmpeg   string
 	clipsDir string
 	dir      string
 	log      *log.Logger
-	encoding sync.Mutex
 }
 
 // file is where a finished rendition lives. The name covers the source digest
@@ -72,28 +71,30 @@ func (p *preparer) file(clip Clip, r Rendition) string {
 	return filepath.Join(p.dir, fmt.Sprintf("%s-%s-%s.mp4", clip.Name, r, hex.EncodeToString(sum[:8])))
 }
 
-// prepare makes every rendition of clip available. A file only gets its final
-// name once ffmpeg has succeeded, so an existing file is a complete one.
-func (p *preparer) prepare(ctx context.Context, clip Clip) error {
-	missing := false
+// prepared reports whether every rendition of clip exists. A file only gets
+// its final name once ffmpeg has succeeded, so an existing file is a complete
+// one.
+func (p *preparer) prepared(clip Clip) (bool, error) {
 	for _, r := range renditions {
 		if _, err := os.Stat(p.file(clip, r)); errors.Is(err, os.ErrNotExist) {
-			missing = true
+			return false, nil
 		} else if err != nil {
-			return fmt.Errorf("%w %s: %w", errPrepare, clip.Name, err)
+			return false, fmt.Errorf("%w %s: %w", errPrepare, clip.Name, err)
 		}
 	}
-	if !missing {
-		p.log.Printf("clip %s already prepared, keeping", clip.Name)
-		return nil
+	return true, nil
+}
+
+// prepare makes every rendition of clip available, encoding it unless it is
+// already prepared.
+func (p *preparer) prepare(ctx context.Context, clip Clip) error {
+	if ready, err := p.prepared(clip); err != nil || ready {
+		if ready {
+			p.log.Printf("clip %s already prepared, keeping", clip.Name)
+		}
+		return err
 	}
 
-	p.encoding.Lock()
-	defer p.encoding.Unlock()
-	// Another clip may have failed while this one waited for its turn.
-	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("%w %s: %w", errPrepare, clip.Name, err)
-	}
 	if err := os.MkdirAll(p.dir, 0o755); err != nil {
 		return fmt.Errorf("%w %s: %w", errPrepare, clip.Name, err)
 	}
@@ -136,16 +137,30 @@ func install(tmp, final string) error {
 	return os.Rename(tmp, final)
 }
 
-// publish prepares each clip and starts its publishers as soon as that clip is
-// ready, whatever the others are doing. The renditions of a clip become ready
-// together, so paths with equal offsets show the same moment. It returns when
-// the first clip fails or a publisher exits, after stopping the rest.
+// publish starts the publishers of each prepared clip at once and encodes the
+// others one after another, starting each clip's publishers as soon as its own
+// encode finishes. The renditions of a clip become ready together, so paths
+// with equal offsets show the same moment. It returns when an encode fails or
+// a publisher exits, after stopping the rest; no encode starts after a failed
+// one.
 func (p *preparer) publish(ctx context.Context, lock *Lock, paths *Paths, rtspBase string) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
 	var wg sync.WaitGroup
-	errs := make(chan error, len(lock.Clips))
+	errs := make(chan error, len(lock.Clips)+1)
+	start := func(publishers []Child) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs <- Supervise(ctx, p.log, publishers)
+		}()
+	}
+	type pendingClip struct {
+		clip       Clip
+		publishers []Child
+	}
+	var pending []pendingClip
 	for _, clip := range lock.Clips {
 		var publishers []Child
 		for _, path := range paths.Paths {
@@ -162,16 +177,25 @@ func (p *preparer) publish(ctx context.Context, lock *Lock, paths *Paths, rtspBa
 		if len(publishers) == 0 {
 			continue
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			if err := p.prepare(ctx, clip); err != nil {
+		if ready, err := p.prepared(clip); err == nil && ready {
+			p.log.Printf("clip %s already prepared, keeping", clip.Name)
+			start(publishers)
+		} else {
+			pending = append(pending, pendingClip{clip: clip, publishers: publishers})
+		}
+	}
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for _, c := range pending {
+			if err := p.prepare(ctx, c.clip); err != nil {
 				errs <- err
 				return
 			}
-			errs <- Supervise(ctx, p.log, publishers)
-		}()
-	}
+			start(c.publishers)
+		}
+	}()
 
 	err := <-errs
 	cancel()

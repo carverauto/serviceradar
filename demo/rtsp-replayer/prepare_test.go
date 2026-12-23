@@ -208,12 +208,9 @@ func TestPublishStartsReadyClipWhileAnotherEncodes(t *testing.T) {
 		return lines
 	}
 
-	// Either clip may be encoded first.
+	// Clips are encoded one at a time, in lock order.
 	encode := nextCall(t, calls, done)
 	first, second := lock.Clips[0], lock.Clips[1]
-	if encode.line == "encode road.mp4" {
-		first, second = second, first
-	}
 	if want := "encode " + first.Key; encode.line != want {
 		t.Fatalf("first ffmpeg call = %q, want %q", encode.line, want)
 	}
@@ -251,11 +248,18 @@ func TestPublishStartsReadyClipWhileAnotherEncodes(t *testing.T) {
 
 func TestPublishFailsWhenAnEncodeFails(t *testing.T) {
 	p, calls := fakePreparer(t)
-	clip := fakeClip("yard", "ab")
-	paths := &Paths{Paths: []RTSPPath{{Path: "yard-main", Clip: "yard", Rendition: RenditionMain}}}
+	yard, road := fakeClip("yard", "ab"), fakeClip("road", "cd")
+	paths := &Paths{Paths: []RTSPPath{
+		{Path: "yard-main", Clip: "yard", Rendition: RenditionMain},
+		{Path: "road-main", Clip: "road", Rendition: RenditionMain},
+	}}
 	done := make(chan error, 1)
-	go func() { done <- p.publish(t.Context(), &Lock{Clips: []Clip{clip}}, paths, "rtsp://127.0.0.1:1") }()
-	nextCall(t, calls, done).reply(t, "fail")
+	go func() { done <- p.publish(t.Context(), &Lock{Clips: []Clip{yard, road}}, paths, "rtsp://127.0.0.1:1") }()
+	encode := nextCall(t, calls, done)
+	if want := "encode " + yard.Key; encode.line != want {
+		t.Fatalf("first ffmpeg call = %q, want %q", encode.line, want)
+	}
+	encode.reply(t, "fail")
 	select {
 	case err := <-done:
 		if err == nil || !strings.Contains(err.Error(), "yard") {
@@ -263,5 +267,17 @@ func TestPublishFailsWhenAnEncodeFails(t *testing.T) {
 		}
 	case call := <-calls:
 		t.Fatalf("ran ffmpeg after a failed encode: %s", call.line)
+	}
+
+	// The fake encoder writes its output before reporting in, and publish has
+	// waited for every child, so any started encode of road left a file.
+	entries, err := os.ReadDir(p.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), road.Name+"-") {
+			t.Fatalf("road was encoded after yard failed: %s", entry.Name())
+		}
 	}
 }
