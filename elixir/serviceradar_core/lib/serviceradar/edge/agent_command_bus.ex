@@ -44,6 +44,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   # A lease push writes megabytes of chunks inside the call.
   @sweep_lease_send_timeout 30_000
   @sweep_lease_capability "sweep_lease_v1"
+  @camera_ptz_capability "camera_ptz"
   @sweep_dispatch_max_concurrency 8
   @sweep_cancel_command_type "sweep.cancel_group"
   @sweep_cancel_capability "sweep_cancel"
@@ -1329,6 +1330,26 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
       do: :ok,
       else: {:error, :sweep_lease_unsupported}
   end
+
+  @doc "The control session of an agent that can move cameras."
+  @spec camera_ptz_control_session(String.t()) ::
+          {:ok, pid()} | {:error, :agent_offline | :agent_upgrade_required}
+  def camera_ptz_control_session(agent_id) when is_binary(agent_id) do
+    case lookup_control_session(agent_id, nil, nil) do
+      {:ok, pid, metadata} ->
+        if @camera_ptz_capability in capabilities_from_metadata(metadata),
+          do: {:ok, pid},
+          else: {:error, :agent_upgrade_required}
+
+      {:error, _reason} ->
+        {:error, :agent_offline}
+    end
+  end
+
+  @doc "Sends one camera control frame to exactly the control session `pid`."
+  @spec send_camera_ptz_request(pid(), Monitoring.CameraPtzRequest.t()) :: :ok | {:error, term()}
+  def send_camera_ptz_request(pid, %Monitoring.CameraPtzRequest{} = request) when is_pid(pid),
+    do: call_exact_control_session(pid, {:send_camera_ptz_request, request})
 
   # The agent's last acknowledged config version — what it is actually running.
   # Used to decide whether a dependency-triggered push would change anything.

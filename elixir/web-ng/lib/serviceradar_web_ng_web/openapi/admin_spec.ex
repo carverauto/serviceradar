@@ -172,7 +172,8 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.AdminSpec do
             response: "AnyObject",
             description:
               "Grants a user group scoped permissions over a device group and its descendants. " <>
-                "Only devices.update, devices.cameras.view and devices.cameras.recordings.view are scopable."
+                "Only devices.update, devices.cameras.view, devices.cameras.recordings.view and " <>
+                "devices.cameras.ptz.control are scopable."
           )
       },
       "/api/admin/device-group-grants/{id}" => %{

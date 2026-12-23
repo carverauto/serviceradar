@@ -1,0 +1,56 @@
+{
+  "about": "The device does not trust the certificate. The address stays in its field, and nothing is saved.",
+  "steps": [
+    {
+      "answers": {
+        "GET /.well-known/serviceradar/mobile": {
+          "failure": "untrusted_certificate"
+        }
+      }
+    },
+    {
+      "do": "start"
+    },
+    {
+      "do": "connect",
+      "address": "host01.example.com"
+    },
+    {
+      "expect": {
+        "screen": "connect",
+        "address": "host01.example.com",
+        "problem": "untrusted_certificate",
+        "installations": [],
+        "sent": [
+          {
+            "request": "GET /.well-known/serviceradar/mobile"
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "GET /.well-known/serviceradar/mobile": {
+          "file": "discovery.json"
+        }
+      }
+    },
+    {
+      "do": "connect",
+      "address": "host01.example.com"
+    },
+    {
+      "expect": {
+        "screen": "sign_in",
+        "installations": [
+          "host01.example.com"
+        ],
+        "sent": [
+          {
+            "request": "GET /.well-known/serviceradar/mobile"
+          }
+        ]
+      }
+    }
+  ]
+}

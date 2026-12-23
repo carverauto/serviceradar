@@ -33,6 +33,7 @@ py_test(
 py_library(
     name = "select_integration_actions_lib",
     srcs = ["select_integration_actions.py"],
+    visibility = ["//visibility:public"],
     deps = [":detect_docs_only_lib"],
 )
 

@@ -106,7 +106,7 @@ defmodule ServiceRadar.NATS.MqttClientAuthenticator do
   defp fetch_secret_credentials([], _actor), do: {:ok, []}
 
   defp fetch_secret_credentials(ids, actor) do
-    NetworkCredentialSecret.list_secrets_by_ids(ids, actor: actor)
+    NetworkCredentialSecret.list_secrets_by_ids(ids, actor: actor, load: [:secret_payload])
   end
 
   defp verify_credentials(username, password, opts) do

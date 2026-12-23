@@ -1,0 +1,147 @@
+"""ServiceRadar mobile apps.
+
+A nested module: the apps need rules_java 10 and rules_kotlin 2.x, which the
+server graph in the repository root does not use.
+"""
+
+module(name = "serviceradar_mobile")
+
+bazel_dep(name = "bazel_skylib", version = "1.9.0")
+bazel_dep(name = "hermetic_android_toolchains", version = "0.6.0")
+bazel_dep(name = "platforms", version = "1.0.0")
+bazel_dep(name = "rules_android", version = "0.8.3")
+bazel_dep(name = "rules_apple", version = "5.5.0")
+bazel_dep(name = "rules_cc", version = "0.2.29")
+bazel_dep(name = "rules_java", version = "10.0.0")
+bazel_dep(name = "rules_jvm_external", version = "7.3")
+bazel_dep(name = "rules_kotlin", version = "2.5.0")
+bazel_dep(name = "rules_python", version = "1.7.0")
+bazel_dep(name = "rules_swift", version = "4.5.0")
+
+# The ubuntu24.04 toolchain matches the RBE image (//docker/Dockerfile.rbe in the root module).
+swift = use_extension("@rules_swift//swift:extensions.bzl", "swift")
+swift.toolchain(
+    name = "swift_toolchain",
+    swift_version = "6.4.3",
+)
+use_repo(
+    swift,
+    "swift_toolchain",
+    "swift_toolchain_ubuntu24.04",
+)
+
+register_toolchains(
+    "@swift_toolchain//:cc_toolchain_exec_ubuntu24.04",
+    "@swift_toolchain//:swift_toolchain_exec_ubuntu24.04",
+)
+
+http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+
+http_archive(
+    name = "swift_property_based",
+    build_file = "//third_party/swift_property_based:BUILD.overlay",
+    sha256 = "b653b66083cdbd1485b436196a3e4018385309bc9ecd67e1524246b5883323dd",
+    strip_prefix = "swift-property-based-2.1.0",
+    urls = ["https://github.com/x-sheep/swift-property-based/archive/refs/tags/2.1.0.tar.gz"],
+)
+
+http_jar = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_jar")
+
+http_jar(
+    name = "bundletool",
+    sha256 = "a099cfa1543f55593bc2ed16a70a7c67fe54b1747bb7301f37fdfd6d91028e29",
+    urls = ["https://github.com/google/bundletool/releases/download/1.18.3/bundletool-all-1.18.3.jar"],
+)
+
+http_jar(
+    name = "ktlint",
+    sha256 = "369ad2b789f95a011f807e1fcb690ccef80bd7cd014fd139e73ae82dcc0baeab",
+    urls = ["https://repo1.maven.org/maven2/com/pinterest/ktlint/ktlint-cli/1.8.0/ktlint-cli-1.8.0-all.jar"],
+)
+
+mobile_sources = use_repo_rule("//quality:sources.bzl", "mobile_sources")
+
+mobile_sources(name = "mobile_sources")
+
+mobile_contracts = use_repo_rule("//parity:contracts.bzl", "mobile_contracts")
+
+mobile_contracts(name = "mobile_contracts")
+
+register_toolchains(
+    "//toolchains:android_cc",
+    "//toolchains:kotlin",
+)
+
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(
+    name = "mobile_maven",
+    aar_import_bzl_label = "@rules_android//rules:rules.bzl",
+    artifacts = [
+        # AndroidX libraries depend on each other by exact version, and Coursier does not
+        # read the Gradle metadata that aligns them. So the Compose versions from
+        # androidx.compose:compose-bom:2026.12.00, and every library that would
+        # otherwise conflict, are pinned here.
+        "androidx.activity:activity-compose:1.13.1",
+        "androidx.activity:activity:1.13.1",
+        "androidx.collection:collection-jvm:1.6.0",
+        "androidx.compose.animation:animation-core:1.13.1",
+        "androidx.compose.animation:animation:1.13.1",
+        "androidx.compose.foundation:foundation-layout:1.13.1",
+        "androidx.compose.foundation:foundation:1.13.1",
+        "androidx.compose.material3:material3:1.5.0",
+        "androidx.compose.material:material-ripple:1.13.1",
+        "androidx.compose.runtime:runtime-saveable:1.13.1",
+        "androidx.compose.runtime:runtime:1.13.1",
+        "androidx.compose.ui:ui-geometry:1.13.1",
+        "androidx.compose.ui:ui-graphics:1.13.1",
+        "androidx.compose.ui:ui-text:1.13.1",
+        "androidx.compose.ui:ui-unit:1.13.1",
+        "androidx.compose.ui:ui-util:1.13.1",
+        "androidx.compose.ui:ui:1.13.1",
+        "androidx.lifecycle:lifecycle-common:2.10.0",
+        "androidx.lifecycle:lifecycle-runtime:2.10.0",
+        "androidx.lifecycle:lifecycle-viewmodel:2.10.0",
+        "androidx.navigationevent:navigationevent-android:1.1.0",
+        "androidx.savedstate:savedstate:1.5.0",
+
+        "com.code-intelligence:jazzer-api:0.30.0",
+        "com.code-intelligence:jazzer:0.30.0",
+        "io.kotest:kotest-property-jvm:6.3.0",
+        "junit:junit:4.13.2",
+        "org.jetbrains.kotlin:kotlin-compose-compiler-plugin-embeddable:2.5.0",
+        "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2",
+        "org.jetbrains.kotlinx:kotlinx-coroutines-test-jvm:1.10.2",
+        # The version of kotlinx-serialization-core that AndroidX already brings in.
+        "org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:1.9.0",
+    ],
+    lock_file = "//:maven_install.json",
+    repositories = [
+        "https://repo1.maven.org/maven2",
+        "https://maven.google.com",
+    ],
+    version_conflict_policy = "pinned",
+    use_starlark_android_rules = True,
+)
+use_repo(maven, "mobile_maven")
+
+# The extension accepts only dev_dependency usages from the root module.
+android = use_extension("@hermetic_android_toolchains//:extensions.bzl", "android", dev_dependency = True)
+android.sdk(
+    build_tools_version = "37.0.0",
+    version = "37.0",
+)
+use_repo(android, "androidsdk")
+
+# rules_android otherwise looks for an SDK in ANDROID_HOME.
+rules_android_sdk = use_extension(
+    "@rules_android//rules/android_sdk_repository:rule.bzl",
+    "android_sdk_repository_extension",
+    dev_dependency = True,
+)
+
+override_repo(rules_android_sdk, "androidsdk")
+
+register_toolchains(
+    "@androidsdk//:all",
+    dev_dependency = True,
+)

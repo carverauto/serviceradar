@@ -1,0 +1,266 @@
+"""A ServiceRadar installation for UI tests: stub_server.py [--data DIR] [--port N]
+
+It listens on 127.0.0.1 only and prints its port, alone on the first line. Sign-in needs no
+user: /oauth/authorize goes straight back to the app with a code. With --sign-in-page it shows a
+page with a link "Allow" first, because browsers open an app only after a tap. With --certificate
+and --key it answers https, which is all the apps accept.
+
+Three endpoints are for the test itself:
+
+  POST /_stub/faults    makes requests to one path fail:
+      {"path": "/oauth/token",
+       "delay_ms": 500,          wait before answering
+       "status": 503,            answer this instead of doing the work
+       "error": "invalid_grant", the error code in that answer
+       "retry_after": 5,         the Retry-After header of that answer
+       "drop": true,             do the work, then close the connection without an answer
+       "times": 1}               how many requests; without it, every one until a reset
+  GET  /_stub/requests  the requests since the reset, from the first one, also those that failed:
+      {"requests": [{"method": "GET", "path": "/api/mobile/v1/bootstrap", "query": {}, "body": null}]}
+      Those that are not to /api/ hold secrets, and have only a method and a path.
+  POST /_stub/reset     forgets the faults, sessions and requests
+
+discovery.json and bootstrap.json in the data directory are the answers to the requests with these names.
+"""
+
+import argparse
+from dataclasses import dataclass, field
+from html import escape
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import socket
+import ssl
+import sys
+import threading
+import time
+from urllib.parse import parse_qsl, urlsplit
+
+from errors import BadRequest, NotFound
+from sign_in import Refused, SignIn
+
+
+@dataclass
+class Reply:
+    status: int
+    # JSON, or the HTML of a page.
+    body: dict | str | None = None
+    headers: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class Fault:
+    path: str
+    delay_ms: int = 0
+    status: int | None = None
+    error: str = "stub_fault"
+    retry_after: int | None = None
+    drop: bool = False
+    times: int | None = None
+
+    def reply(self) -> Reply:
+        headers = {} if self.retry_after is None else {"Retry-After": str(self.retry_after)}
+        return Reply(self.status, {"error": self.error}, headers)
+
+
+class Installation:
+    """What the server remembers between requests. Handlers run in threads of their own."""
+
+    def __init__(self, data: Path, asks: bool):
+        self._data = data
+        self._asks = asks
+        self._lock = threading.Lock()
+        self.reset()
+
+    def reset(self):
+        with self._lock:
+            self._sign_in = SignIn()
+            self._faults: list[Fault] = []
+            self._requests: list[dict] = []
+
+    def add_fault(self, fault: Fault):
+        with self._lock:
+            self._faults.append(fault)
+
+    @property
+    def requests(self) -> list[dict]:
+        with self._lock:
+            return list(self._requests)
+
+    def record(self, request: dict):
+        with self._lock:
+            self._requests.append(request)
+
+    def take_fault(self, path: str) -> Fault | None:
+        with self._lock:
+            fault = next((fault for fault in self._faults if fault.path == path), None)
+            if fault and fault.times is not None:
+                fault.times -= 1
+                if fault.times <= 0:
+                    self._faults.remove(fault)
+            return fault
+
+    def answer(self, method: str, path: str, query: dict, body: bytes, bearer: str) -> Reply:
+        with self._lock:
+            try:
+                if path.startswith("/api/") and not self._sign_in.accepts(bearer):
+                    return Reply(401, {"error": "unauthorized", "message": "Invalid or missing authentication"})
+                return self._route(method, path, query, body)
+            except Refused as refusal:
+                return Reply(refusal.status, {"error": refusal.error, "error_description": refusal.description})
+            except NotFound:
+                return Reply(404, {"error": "not_found"})
+            except BadRequest as problem:
+                return Reply(400, {"error": str(problem)})
+
+    def _route(self, method, path, query, body) -> Reply:
+        match method, path:
+            case "GET", "/.well-known/serviceradar/mobile":
+                return Reply(200, self._read("discovery"))
+            case "GET", "/oauth/authorize":
+                callback = self._sign_in.authorize(query)
+                if self._asks:
+                    # The link covers the page, because Chrome does not always tell an Android test where it is.
+                    link = f'<a href="{escape(callback)}" style="position: fixed; inset: 0; padding: 6em 1em">Allow</a>'
+                    return Reply(200, page("Sign in to the example", link))
+                return Reply(302, headers={"Location": callback})
+            case "POST", "/oauth/token":
+                return Reply(200, self._sign_in.token(parse_form(body)), {"Cache-Control": "no-store"})
+            case "POST", "/oauth/revoke":
+                self._sign_in.revoke(parse_form(body))
+                return Reply(200)
+            case "GET", "/api/mobile/v1/bootstrap":
+                return Reply(200, self._read("bootstrap"))
+        raise NotFound
+
+    def _read(self, name: str) -> dict:
+        return json.loads((self._data / f"{name}.json").read_text("utf-8"))
+
+
+def page(title: str, content: str) -> str:
+    return (
+        '<!doctype html><html lang="en"><meta name="viewport" content="width=device-width">'
+        f"<title>{title}</title><h1>{title}</h1><p>{content}</p></html>"
+    )
+
+
+def parse_form(body: bytes) -> dict[str, str]:
+    return dict(parse_qsl(body.decode("utf-8", "replace")))
+
+
+def parse_json(body: bytes) -> dict:
+    value = read_json(body)
+    if value is None:
+        raise BadRequest("expected a JSON object")
+    return value
+
+
+def read_json(body: bytes) -> dict | None:
+    try:
+        value = json.loads(body)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: "StubServer"
+
+    def do_GET(self):
+        self._handle(b"")
+
+    def do_POST(self):
+        self._handle(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+
+    def _handle(self, body: bytes):
+        url = urlsplit(self.path)
+        if self.server.logs_paths:
+            print(f"{time.strftime('%H:%M:%S')} {self.command} {url.path}", file=sys.stderr, flush=True)
+        if url.path.startswith("/_stub/"):
+            return self._send(self._control(url.path, body))
+
+        installation = self.server.installation
+        request = {"method": self.command, "path": url.path}
+        if url.path.startswith("/api/"):
+            request |= {"query": dict(parse_qsl(url.query)), "body": read_json(body)}
+        installation.record(request)
+        fault = installation.take_fault(url.path) or Fault(url.path)
+        time.sleep(fault.delay_ms / 1000)
+        if fault.status:
+            reply = fault.reply()
+        else:
+            bearer = self.headers.get("Authorization", "").removeprefix("Bearer ")
+            reply = installation.answer(self.command, url.path, dict(parse_qsl(url.query)), body, bearer)
+        if fault.drop:
+            self.connection.shutdown(socket.SHUT_RDWR)
+        else:
+            self._send(reply)
+
+    def _control(self, path: str, body: bytes) -> Reply:
+        try:
+            match self.command, path:
+                case "POST", "/_stub/faults":
+                    self.server.installation.add_fault(Fault(**parse_json(body)))
+                case "GET", "/_stub/requests":
+                    return Reply(200, {"requests": self.server.installation.requests})
+                case "POST", "/_stub/reset":
+                    self.server.installation.reset()
+                case _:
+                    return Reply(404, {"error": "not_found"})
+        except (BadRequest, TypeError) as problem:
+            return Reply(400, {"error": str(problem)})
+        return Reply(200)
+
+    def _send(self, reply: Reply):
+        match reply.body:
+            case None:
+                body, content_type = b"", "application/json"
+            case str():
+                body, content_type = reply.body.encode(), "text/html; charset=utf-8"
+            case _:
+                body, content_type = json.dumps(reply.body).encode(), "application/json"
+        self.send_response(reply.status)
+        for name, value in ({"Content-Type": content_type} | reply.headers).items():
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        """Request lines hold authorization codes, so at most their paths are logged."""
+
+
+class StubServer(ThreadingHTTPServer):
+    daemon_threads = True
+    # A phone opens several connections at once.
+    request_queue_size = 32
+
+    def __init__(self, port: int, installation: Installation, tls: ssl.SSLContext | None, logs_paths: bool):
+        super().__init__(("127.0.0.1", port), Handler)
+        self.installation = installation
+        self.logs_paths = logs_paths
+        if tls:
+            # The handshake is left to the thread of the request, so that no client can hold up the others.
+            self.socket = tls.wrap_socket(self.socket, server_side=True, do_handshake_on_connect=False)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--data", type=Path, default=Path(__file__).parent / "data")
+    parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--sign-in-page", action="store_true")
+    parser.add_argument("--log-paths", action="store_true")
+    parser.add_argument("--certificate", type=Path)
+    parser.add_argument("--key", type=Path)
+    options = parser.parse_args()
+    tls = None
+    if options.certificate:
+        tls = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
+        tls.load_cert_chain(options.certificate, options.key)
+    server = StubServer(options.port, Installation(options.data, options.sign_in_page), tls, options.log_paths)
+    print(server.server_port, flush=True)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

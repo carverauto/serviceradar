@@ -184,10 +184,11 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.CanvasState do
 
   defp compatible_visuals(_metadata), do: []
 
-  defp default_width(visual_type) when visual_type in ["table", "pivot", "line", "area"], do: 12
+  defp default_width(visual_type) when visual_type in ["table", "pivot", "line", "area", "camera_grid"], do: 12
   defp default_width("status_list"), do: 8
   defp default_width(_visual_type), do: 4
 
+  defp default_height("camera_grid"), do: 14
   defp default_height(visual_type) when visual_type in ["table", "pivot"], do: 8
   defp default_height(visual_type) when visual_type in ["line", "area", "bar", "category"], do: 6
   defp default_height(_visual_type), do: 4
