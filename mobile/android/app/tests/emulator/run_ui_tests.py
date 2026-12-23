@@ -135,19 +135,24 @@ class UiTest(unittest.TestCase):
 
     def test_a_probe(self):
         adb("logcat", "-G", "64M")
-        self.run_on_device("-e", "test", f"PictureProbe#{os.environ['PROBE']}")
+        self.run_on_device("-e", "test", "PictureProbe#all")
 
     def test_b_recording(self):
         """Every one counts, also after one that failed."""
-        good = []
-        for _ in range(8):
-            try:
-                self.run_on_device("-e", "test", "RecordingTest#playsUpToAGapAndGoesOnAfterIt")
-                good.append(True)
-            except AssertionError:
-                good.append(False)
-        print(f"RECORDING TESTS {good}", flush=True)
-        self.assertTrue(all(good))
+        results = {}
+        for _ in range(5):
+            for fixed in ("no", "yes"):
+                for late in ("no", "yes"):
+                    good = True
+                    try:
+                        test = "RecordingTest#playsUpToAGapAndGoesOnAfterIt"
+                        self.run_on_device("-e", "test", test, "-e", "fixed", fixed, "-e", "late", late)
+                    except AssertionError:
+                        good = False
+                    results.setdefault(f"fixed={fixed} late={late}", []).append(good)
+        print(f"RECORDING TESTS {results}", flush=True)
+        self.assertTrue(all(results["fixed=yes late=no"] + results["fixed=yes late=yes"]))
+        self.assertFalse(any(results["fixed=no late=yes"]))
 
 
 if __name__ == "__main__":

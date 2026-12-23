@@ -9,9 +9,7 @@ import android.util.Base64
 import android.util.Log
 import android.view.PixelCopy
 import android.view.SurfaceView
-import android.view.TextureView
 import com.serviceradar.mobile.media.PictureTrial
-import com.serviceradar.mobile.media.PictureTrial.SurfaceTime
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.TimeUnit
@@ -22,23 +20,17 @@ private const val HEIGHT = 180
 
 /** Throwaway: which part of the way from the decoder to the screen loses the picture. */
 class PictureProbe {
-    private enum class Variant(val isSoftware: Boolean, val isTexture: Boolean, val time: SurfaceTime) {
-        HARD_SURFACE(false, false, SurfaceTime.NATURAL),
-        HARD_SURFACE_LATE(false, false, SurfaceTime.LATE),
-        HARD_SURFACE_NEVER(false, false, SurfaceTime.NEVER_CHANGED),
-        HARD_TEXTURE(false, true, SurfaceTime.NATURAL),
-        HARD_TEXTURE_LATE(false, true, SurfaceTime.LATE),
-        SOFT_SURFACE(true, false, SurfaceTime.NATURAL),
-        SOFT_SURFACE_LATE(true, false, SurfaceTime.LATE),
+    private enum class Variant(val isFixed: Boolean, val isLate: Boolean) {
+        OLD(false, false),
+        OLD_LATE(false, true),
+        NEW(true, false),
+        NEW_LATE(true, true),
     }
 
     private val phone = Phone()
 
     @Test
     fun all() = probe(Variant.entries)
-
-    @Test
-    fun natural() = probe(listOf(Variant.HARD_SURFACE, Variant.HARD_SURFACE_LATE))
 
     private fun probe(variants: List<Variant>) {
         phone.reset()
@@ -50,9 +42,8 @@ class PictureProbe {
         phone.scrollTo("Timeline")
         var isBack = true
         for (turn in 1..TURNS) for (variant in variants) {
-            PictureTrial.isSoftware = variant.isSoftware
-            PictureTrial.isTexture = variant.isTexture
-            PictureTrial.surfaceTime = variant.time
+            PictureTrial.isFixed = variant.isFixed
+            PictureTrial.isLate = variant.isLate
             // Another day has another player and view.
             val day = phone.seePart("Day: ").label
             phone.tap(if (isBack) "Previous day" else "Next day")
@@ -119,7 +110,6 @@ class PictureProbe {
             try {
                 when (val view = PictureTrial.shown) {
                     is SurfaceView -> PixelCopy.request(view, picture, done::complete, main)
-                    is TextureView -> done.complete(if (view.isAvailable) 0.also { view.getBitmap(picture) } else -1)
                     else -> done.complete(-2)
                 }
             } catch (_: IllegalArgumentException) {

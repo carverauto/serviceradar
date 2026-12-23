@@ -1,7 +1,6 @@
 package com.serviceradar.mobile.media
 
 import android.view.SurfaceView
-import android.view.TextureView
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.runtime.Composable
@@ -42,9 +41,7 @@ fun LiveVideoView(viewer: LiveViewer, modifier: Modifier = Modifier) = key(viewe
 fun RecordingVideoView(player: RecordingPlayer, modifier: Modifier = Modifier) = key(player) {
     Fitted(player.aspectRatio, modifier) { fitted ->
         AndroidView(
-            factory = { context ->
-                (if (PictureTrial.isTexture) TextureView(context) else SurfaceView(context)).also(player::show)
-            },
+            factory = { context -> SurfaceView(context).also(player::show) },
             modifier = fitted,
             onRelease = player::hide,
         )

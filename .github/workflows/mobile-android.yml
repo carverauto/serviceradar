@@ -43,13 +43,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: plain, gpu: swiftshader_indirect, decoder: hardware, probe: all }
-          - { name: software-decoder, gpu: swiftshader_indirect, decoder: software, probe: natural }
-          - { name: swangle, gpu: swangle_indirect, decoder: hardware, probe: natural }
+          - { name: plain, gpu: swiftshader_indirect, decoder: hardware }
+          - { name: software-decoder, gpu: swiftshader_indirect, decoder: software }
+          - { name: swangle, gpu: swangle_indirect, decoder: hardware }
     env:
       GPU: ${{ matrix.gpu }}
       DECODER: ${{ matrix.decoder }}
-      PROBE: ${{ matrix.probe }}
       # avdmanager and the emulator have different defaults.
       ANDROID_AVD_HOME: /home/runner/.android/avd
     steps:
@@ -104,7 +103,7 @@ jobs:
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$PATH"
-          bazelisk test --android_platforms=@@//platforms:android_x86_64 --test_env=PATH --test_env=DECODER --test_env=PROBE \
+          bazelisk test --android_platforms=@@//platforms:android_x86_64 --test_env=PATH --test_env=DECODER \
             --experimental_convenience_symlinks=normal --nozip_undeclared_test_outputs //android/app:ui_test
 
       - name: Keep the screenshots
