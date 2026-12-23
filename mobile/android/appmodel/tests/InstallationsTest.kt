@@ -1,10 +1,13 @@
 package com.serviceradar.mobile.appmodel
 
+import com.serviceradar.mobile.core.HttpRequest
+import com.serviceradar.mobile.core.HttpResponse
+import com.serviceradar.mobile.core.HttpTransport
 import java.util.UUID
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
-import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -18,8 +21,8 @@ class InstallationsTest {
     private val other = FakeInstallation("host02.example.com")
 
     /** A phone signed in to [host] and then to [other]. */
-    private fun TestScope.phone(): Phone {
-        val phone = Phone(this, FakeInternet(host, other))
+    private fun TestScope.phone(internet: HttpTransport = FakeInternet(host, other)): Phone {
+        val phone = Phone(this, internet)
         phone.app.start()
         phone.settle()
         phone.signInTo(host)
@@ -225,28 +228,51 @@ class InstallationsTest {
         assertEquals(null, (phone.settle() as AppState.SignIn).notice)
     }
 
+    /** Holds the next revocation until the test releases it. */
+    private class HeldRevocation(private val internet: HttpTransport) : HttpTransport {
+        var isHolding = false
+        val sent = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+
+        override suspend fun send(request: HttpRequest): HttpResponse {
+            if (isHolding && request.url.endsWith("/oauth/revoke")) {
+                isHolding = false
+                sent.complete(Unit)
+                release.await()
+            }
+            return internet.send(request)
+        }
+    }
+
     @Test
     fun aSignOutWhileAnEarlierOneIsUnderWayEndsTheNewSession() = runTest {
-        val phone = phone()
+        val internet = HeldRevocation(FakeInternet(host, other))
+        val phone = phone(internet)
         val (first, second) = phone.ids()
+        internet.isHolding = true
         phone.app.signOut()
-        // The revocation of the first session is on its way.
-        advanceTimeBy(FakeInternet.ONE_WAY_MILLIS / 2)
+        internet.sent.await()
         phone.app.open(first)
-        runCurrent()
+        phone.settle()
         phone.app.open(second)
-        runCurrent()
+        assertTrue(phone.settle() is AppState.SignIn)
         phone.app.signIn()
-        runCurrent()
+        phone.settle()
         phone.app.browserAnswered(other.approve(phone.openBrowser()))
         assertTrue(phone.settle() is AppState.Ready)
         phone.storage.cached += second
 
         phone.app.signOut()
         assertEquals(null, (phone.settle() as AppState.SignIn).notice)
+        // Only the session of the first sign-in is left, as its revocation is still held.
+        assertEquals(1, other.sessions)
+        internet.release.complete(Unit)
+        assertEquals(null, (phone.settle() as AppState.SignIn).notice)
         assertEquals(0, other.sessions)
         assertTrue(!phone.hasTokens(second))
         assertEquals(setOf(first), phone.storage.cached)
+        assertTrue(phone.hasTokens(first))
+        assertEquals(1, host.sessions)
     }
 
     @Test
