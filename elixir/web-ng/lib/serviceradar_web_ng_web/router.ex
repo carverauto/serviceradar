@@ -837,7 +837,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   # The iOS and Android apps. A new route also needs an entry in the `mobile`
   # allowlist of `Auth.NarrowScopes`, or the apps' tokens cannot reach it.
   scope "/api/mobile/v1", ServiceRadarWebNGWeb.Api do
-    pipe_through([:api_auth, :rate_limit_api_default])
+    pipe_through([:api_auth, :rate_limit_api_user])
 
     get("/bootstrap", MobileController, :bootstrap)
     get("/dashboards", MobileDashboardController, :index)
