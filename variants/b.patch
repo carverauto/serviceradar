@@ -1,0 +1,12 @@
+diff --git a/mobile/ios/app/Sources/Alerts/AlertPageView.swift b/mobile/ios/app/Sources/Alerts/AlertPageView.swift
+index 382516f4a3..ba65bcd198 100644
+--- a/mobile/ios/app/Sources/Alerts/AlertPageView.swift
++++ b/mobile/ios/app/Sources/Alerts/AlertPageView.swift
+@@ -48,6 +48,7 @@ struct AlertPageView: View {
+             }
+             .navigationTitle(isFieldGone ? title : "")
+             .navigationBarTitleDisplayMode(.inline)
++            .toolbar(isTablet ? .automatic : .hidden, for: .tabBar)
+             .toolbarColorScheme(ground == .critical && !isFieldGone && !isTablet ? .dark : nil, for: .navigationBar)
+     }
+ 

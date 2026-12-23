@@ -1,0 +1,26 @@
+diff --git a/mobile/ios/app/Sources/SignedInView.swift b/mobile/ios/app/Sources/SignedInView.swift
+index 8f46ceefef..7e9a808ed5 100644
+--- a/mobile/ios/app/Sources/SignedInView.swift
++++ b/mobile/ios/app/Sources/SignedInView.swift
+@@ -14,6 +14,7 @@ struct SignedInView: View {
+     let openInstallations: () -> Void
+     @State private var selection = AppTab.home
+     @State private var homeTone = HomeTone.canvas
++    @State private var hiddenBars: Set<AppTab> = []
+     @Environment(\.horizontalSizeClass) private var width
+     @Environment(\.verticalSizeClass) private var height
+     @Environment(\.dynamicTypeSize) private var textSize
+@@ -61,7 +62,12 @@ struct SignedInView: View {
+                         openInstallations: openInstallations, select: { selection = $0 })
+                 }
+         }
+-        .toolbar(isBarHidden ? .hidden : .automatic, for: .tabBar)
++        .toolbar(hiddenBars.contains(tab) ? .hidden : .automatic, for: .tabBar)
++        .task(id: isBarHidden) {
++            // After the red bar has gone.
++            try? await Task.sleep(for: .milliseconds(600))
++            if isBarHidden { hiddenBars.insert(tab) } else { hiddenBars.remove(tab) }
++        }
+         .stateStrips(screens, on: tab)
+     }
+ 

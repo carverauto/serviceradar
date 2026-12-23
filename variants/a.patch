@@ -1,0 +1,22 @@
+diff --git a/mobile/ios/app/Sources/Alerts/RedBar.swift b/mobile/ios/app/Sources/Alerts/RedBar.swift
+index 80d5339375..8f7cb68061 100644
+--- a/mobile/ios/app/Sources/Alerts/RedBar.swift
++++ b/mobile/ios/app/Sources/Alerts/RedBar.swift
+@@ -28,7 +28,7 @@ private struct RedBarAccessory: ViewModifier {
+     }
+ 
+     func body(content: Content) -> some View {
+-        if #available(iOS 26.1, *) {
++        if #available(iOS 27, *) {
+             let bar = screens.barAlert(on: tab, reading.context)
+             content.tabViewBottomAccessory(isEnabled: bar != nil) {
+                 if let bar { RedBar(bar: bar, screens: screens, tab: tab) }
+@@ -71,7 +71,7 @@ private struct StateStrips: ViewModifier {
+ 
+     /// Nil where the tab bar has it.
+     private var ownBar: ServiceRadarExplore.AlertBand? {
+-        if #available(iOS 26.1, *) { nil } else { screens.barAlert(on: tab, reading.context) }
++        if #available(iOS 27, *) { nil } else { screens.barAlert(on: tab, reading.context) }
+     }
+ }
+ 

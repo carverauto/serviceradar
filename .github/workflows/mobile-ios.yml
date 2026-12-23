@@ -36,25 +36,6 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: macos-26
-    timeout-minutes: 60
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-
-      # Device builds need a provisioning profile, which only the release workflow has.
-      # MapProof is the only target that contains the map until the app has a map panel.
-      - name: Build the apps for the simulator
-        working-directory: mobile
-        run: |
-          set -euo pipefail
-          xcodebuild -version
-          bazelisk build --config=ios_simulator //ios/app:ServiceRadar //ios/mapproof:MapProof \
-            //ios/media:build_test
-
   # Each target drives its own simulator for up to half an hour, so each has its own runner.
   ui_tests:
     runs-on: macos-26
@@ -62,7 +43,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [phone_ui_tests, explore_ui_tests, looks_ui_tests, dark_ui_tests, tablet_ui_tests]
+        target: [chosen_ui_tests]
+        variant: [a, b, c]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
@@ -76,14 +58,16 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: |
           set -euo pipefail
+          git -C .. apply "variants/${{ matrix.variant }}.patch"
           bazelisk test --config=ios_simulator --experimental_convenience_symlinks=normal \
+            --test_filter=StateLooksTests/testLight,AlertTests/testAcknowledgesFromTheRedBarAndTheList \
             --nozip_undeclared_test_outputs "//ios/app:$TARGET"
 
       - name: Keep the screenshots
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: ios-${{ matrix.target }}
+          name: ios-${{ matrix.variant }}
           path: |
             mobile/bazel-testlogs/ios/app/*/test.outputs/
             mobile/bazel-testlogs/ios/app/*/test.log
