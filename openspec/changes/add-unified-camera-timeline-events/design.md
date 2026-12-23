@@ -22,7 +22,6 @@
      - Filter parameters supported by `RecordingEventClips.list_page/3` and `/cameras/:camera_source_id/recordings`:
        - `sources`: comma-separated active source layers (`visual_ai`, `mqtt`, `vapix`, `vantage_sdk`, `plugin`)
        - `muted_labels`: comma-separated `label_key` values to exclude from the rail and clips strip (for example `muted_labels=person,motion`)
-       - `only_labels`: optional positive allowlist of `label_key` values
        - `min_severity`: minimum OCSF `severity_id` (`0` = All, `2` = Low+, `3` = Medium+, `4` = High+)
      - Dynamic label facet counts returned in `list_page/3` (`label_counts: [%{label_key, label, source_kind, count, max_severity_id}]`) allow the UI to render clickable mute/filter chips for whatever labels exist in the window (including newly deployed Vantage SDK PPE labels) without hardcoding them.
    - **Layer 3: Resolution-aware rail clustering**

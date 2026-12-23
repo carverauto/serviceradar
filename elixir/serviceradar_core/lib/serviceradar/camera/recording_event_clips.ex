@@ -263,7 +263,7 @@ defmodule ServiceRadar.Camera.RecordingEventClips do
   Filters a list of clip maps in-memory by `mode` (`:all | :smart | :basic`),
   `category` (`:all | category()`), optional `min_confidence`, and timeline
   visibility controls (`sources`, `muted_sources`, `muted_labels`,
-  `only_labels`, `min_severity`).
+  `min_severity`).
   """
   @spec filter_clips([map()], map() | keyword()) :: [map()]
   def filter_clips(clips, filters \\ %{}) when is_list(clips) do
@@ -1082,12 +1082,11 @@ defmodule ServiceRadar.Camera.RecordingEventClips do
     allowed_sources = TimelineVisibility.normalize_source_list(fetch_val(attrs, :sources))
     muted_sources = TimelineVisibility.normalize_source_list(fetch_val(attrs, :muted_sources))
     muted_labels = TimelineVisibility.normalize_label_list(fetch_val(attrs, :muted_labels))
-    only_labels = TimelineVisibility.normalize_label_list(fetch_val(attrs, :only_labels))
     min_severity = TimelineVisibility.normalize_min_severity(fetch_val(attrs, :min_severity))
 
     Enum.filter(clips, fn clip ->
       if clip[:category] == :recording do
-        min_severity == 0 and only_labels == []
+        min_severity == 0
       else
         source_str = to_string(Map.get(clip, :source_kind, default_source_kind(clip[:category])))
 
@@ -1100,7 +1099,6 @@ defmodule ServiceRadar.Camera.RecordingEventClips do
         (allowed_sources == [] or source_str in allowed_sources) and
           source_str not in muted_sources and
           label_k not in muted_labels and
-          (only_labels == [] or label_k in only_labels) and
           (min_severity == 0 or sev >= min_severity)
       end
     end)

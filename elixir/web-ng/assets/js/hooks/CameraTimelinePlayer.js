@@ -992,6 +992,24 @@ export function buildScrubberEventSegments(
     byCategory.get(pt.category).push(pt)
   }
 
+  const pointOccurrence = pt =>
+    Number.isFinite(pt.occurrenceCount) && pt.occurrenceCount >= 1 ? pt.occurrenceCount : 1
+  const newScrubberSegment = (category, pt) => ({
+    category,
+    label: pt.label || SCRUBBER_CATEGORY_STYLES[category]?.label || "Event",
+    startSec: pt.startSec,
+    endSec: pt.endSec,
+    maxScore: pt.score,
+    severityId: Number.isFinite(pt.severityId) ? pt.severityId : 1,
+    windowOccurrence: pt.fromWindowEvent ? pointOccurrence(pt) : 0,
+    windowEventCount: pt.fromWindowEvent ? 1 : 0,
+    detectionCount: pt.fromWindowEvent ? 0 : 1,
+    fromWindowEvent: Boolean(pt.fromWindowEvent),
+    showOccurrenceCount: Boolean(pt.explicitOccurrence),
+    thumbnailUrl: pt.thumbnailUrl || null,
+    count: 1,
+  })
+
   const segments = []
   for (const [category, pts] of byCategory.entries()) {
     pts.sort((a, b) => a.startSec - b.startSec)
@@ -999,19 +1017,7 @@ export function buildScrubberEventSegments(
 
     for (const pt of pts) {
       if (!current) {
-        current = {
-          category,
-          label: pt.label || SCRUBBER_CATEGORY_STYLES[category]?.label || "Event",
-          startSec: pt.startSec,
-          endSec: pt.endSec,
-          maxScore: pt.score,
-          severityId: Number.isFinite(pt.severityId) ? pt.severityId : 1,
-          occurrenceCount: Number.isFinite(pt.occurrenceCount) && pt.occurrenceCount >= 1 ? pt.occurrenceCount : 1,
-          fromWindowEvent: Boolean(pt.fromWindowEvent),
-          showOccurrenceCount: Boolean(pt.explicitOccurrence),
-          thumbnailUrl: pt.thumbnailUrl || null,
-          count: 1,
-        }
+        current = newScrubberSegment(category, pt)
       } else if (pt.startSec <= current.endSec + mergeGapSeconds) {
         current.endSec = Math.max(current.endSec, pt.endSec)
         const ptSev = Number.isFinite(pt.severityId) ? pt.severityId : 1
@@ -1025,8 +1031,12 @@ export function buildScrubberEventSegments(
         } else if (!current.thumbnailUrl && pt.thumbnailUrl) {
           current.thumbnailUrl = pt.thumbnailUrl
         }
-        current.occurrenceCount +=
-          Number.isFinite(pt.occurrenceCount) && pt.occurrenceCount >= 1 ? pt.occurrenceCount : 1
+        if (pt.fromWindowEvent) {
+          current.windowOccurrence += pointOccurrence(pt)
+          current.windowEventCount += 1
+        } else {
+          current.detectionCount += 1
+        }
         if (pt.explicitOccurrence || (current.fromWindowEvent && pt.fromWindowEvent)) {
           current.showOccurrenceCount = true
         }
@@ -1034,19 +1044,7 @@ export function buildScrubberEventSegments(
         current.count += 1
       } else {
         segments.push(current)
-        current = {
-          category,
-          label: pt.label || SCRUBBER_CATEGORY_STYLES[category]?.label || "Event",
-          startSec: pt.startSec,
-          endSec: pt.endSec,
-          maxScore: pt.score,
-          severityId: Number.isFinite(pt.severityId) ? pt.severityId : 1,
-          occurrenceCount: Number.isFinite(pt.occurrenceCount) && pt.occurrenceCount >= 1 ? pt.occurrenceCount : 1,
-          fromWindowEvent: Boolean(pt.fromWindowEvent),
-          showOccurrenceCount: Boolean(pt.explicitOccurrence),
-          thumbnailUrl: pt.thumbnailUrl || null,
-          count: 1,
-        }
+        current = newScrubberSegment(category, pt)
       }
     }
     if (current) segments.push(current)
@@ -1074,17 +1072,21 @@ export function buildScrubberEventSegments(
     const leftPct = Math.min(Math.max(0, rawLeft), Math.max(0, 100 - widthPct))
     const scorePart = seg.maxScore !== null ? ` · ${Math.round(seg.maxScore * 100)}%` : ""
     const timePart = formatScrubberTime(seg.startSec)
-    const occ = Number.isFinite(seg.occurrenceCount) && seg.occurrenceCount >= 1 ? seg.occurrenceCount : seg.count || 1
-    const hasCountSuffix = /\(\+\d+\)|\(\d+x\)/.test(seg.label || "")
+    const {windowOccurrence, windowEventCount, detectionCount, ...rest} = seg
+    const occ = windowOccurrence > 0 ? windowOccurrence : detectionCount || seg.count || 1
+    const label =
+      windowEventCount > 1 ? (seg.label || "").replace(/\s*\((?:\+\d+|\d+x)\)\s*$/, "") : seg.label
+    const hasCountSuffix = /\(\+\d+\)|\(\d+x\)/.test(label || "")
     const countPart = seg.showOccurrenceCount && occ > 1 && !hasCountSuffix ? ` (${occ}x)` : ""
     return {
-      ...seg,
+      ...rest,
+      label,
       severityId: Number.isFinite(seg.severityId) ? seg.severityId : 1,
       occurrenceCount: occ,
       tier: style.tier || "smart",
       leftPct: Number(leftPct.toFixed(3)),
       widthPct: Number(widthPct.toFixed(3)),
-      tooltip: `${seg.label}${countPart} · ${timePart}${scorePart}`,
+      tooltip: `${label}${countPart} · ${timePart}${scorePart}`,
     }
   })
 }

@@ -144,6 +144,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         timeline_min_severity: 0,
         timeline_visibility_user_set?: false,
         timeline_visibility_feedback: nil,
+        timeline_visibility_patch_to: nil,
         timeline_selected_clip_id: nil,
         clip_modal: nil,
         live_mode?: false,
@@ -190,7 +191,25 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   end
 
   @impl true
-  def handle_params(params, _uri, socket) do
+  def handle_params(params, uri, socket) do
+    pending_patch = socket.assigns[:timeline_visibility_patch_to]
+    socket = assign(socket, timeline_visibility_patch_to: nil)
+
+    if is_binary(pending_patch) and patch_target(uri) == pending_patch do
+      {:noreply, socket}
+    else
+      apply_params(params, socket)
+    end
+  end
+
+  defp patch_target(uri) do
+    case URI.parse(uri) do
+      %URI{path: path, query: query} when query in [nil, ""] -> path
+      %URI{path: path, query: query} -> path <> "?" <> query
+    end
+  end
+
+  defp apply_params(params, socket) do
     source_id =
       case params["camera_source_id"] do
         id when is_binary(id) and id != "" -> id
@@ -3759,6 +3778,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
             socket.assigns.timeline_highlight_frame_id,
             socket.assigns.timeline_search_results
           )
+          |> maybe_append_clip_bbox_overlay(
+            find_event_clip(socket.assigns.timeline_event_clips, socket.assigns.timeline_selected_clip_id) ||
+              find_event_clip(socket.assigns.timeline_event_markers, socket.assigns.timeline_selected_clip_id)
+          )
 
         assign(socket, timeline_overlay_detections: overlay_detections)
 
@@ -5054,7 +5077,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
           base <> "?" <> URI.encode_query(Enum.reverse(query_params))
         end
 
-      push_patch(socket, to: to, replace: true)
+      socket
+      |> assign(timeline_visibility_patch_to: to)
+      |> push_patch(to: to, replace: true)
     else
       socket
     end

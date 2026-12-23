@@ -2,7 +2,7 @@
 - [x] 1.1 Add a dual-backend bounded camera OCSF event loader (`ServiceRadar.Camera.TimelineEventLoader`) that reads camera-attributed events (`device_uid` / `camera_source_id`) in `[from_us, to_us]` from StarRocks `events` when StarRocks is enabled and CNPG `platform.ocsf_events` otherwise.
 - [x] 1.2 Extend `ServiceRadar.Camera.RecordingEventClips` with `:camera_events_loader` support, normalizing MQTT (`mqtt_events`), VAPIX/plugin (`vapix_events`), and Vantage SDK (`camera.analysis.detection`) events into timeline clips with `:camera_event` and `:custom_detection` categories, `source_kind`, `label_key`, `severity_id`, `occurrence_count`, `event_id`, and optional `bbox`.
 - [x] 1.3 Implement server-side burst coalescing by `{source_kind, label_key}` within configurable `event_coalesce_gap_us` (default 15s) and return dynamic `label_counts` and `source_counts` facets in `list_page/3`.
-- [x] 1.4 Implement server-side filtering in `RecordingEventClips.list_page/3` for `sources`, `muted_labels`, `only_labels`, and `min_severity`.
+- [x] 1.4 Implement server-side filtering in `RecordingEventClips.list_page/3` for `sources`, `muted_sources`, `muted_labels`, and `min_severity`.
 - [x] 1.5 Add DB-free unit tests for coalescing, dynamic labels (including custom Vantage SDK PPE detections), severity/source/label filtering, and StarRocks/CNPG backend routing.
 
 ## 2. Per-Camera Timeline Visibility Defaults (`serviceradar_core` + `web-ng`)

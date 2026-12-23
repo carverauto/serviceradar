@@ -725,7 +725,7 @@ together:
   (for example `4x`).
 - **Interactive & per-camera visibility filters:** The filter bar above the
   clips grid provides source-layer toggles (`Visual AI`, `Custom SDK`, `MQTT`,
-  `VAPIX`), a minimum severity threshold (`All`, `Low+`, `Med+`, `High+`), and
+  `VAPIX`, `Plugin`), a minimum severity threshold (`All`, `Low+`, `Med+`, `High+`), and
   dynamic clickable label chips (`Person`, `PPE Missing: Hard Hat`, `Motion`,
   and any custom label observed in the window). Filters can be shared via URL
   query parameters (`sources`, `muted_sources`, `muted_labels`, `min_severity`),
