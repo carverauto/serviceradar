@@ -68,10 +68,12 @@ defmodule ServiceRadarWebNG.Dashboards.PanelDataTest do
 
     test "a gauge has the points of its trend query, and none without one" do
       panel = panel(:gauge, %{"value_field" => "used", "denominator_field" => "size"})
+
       rows = [
         %{"timestamp" => "2026-06-12T12:00:00Z", "used" => 7},
         %{"timestamp" => "2026-06-11T12:00:00Z", "used" => 5}
       ]
+
       trend = {:ok, %{rows: rows, fields: Visuals.infer_fields(rows)}}
 
       assert {:gauge, %{trend: [{"2026-06-11T12:00:00Z", 5.0}, {"2026-06-12T12:00:00Z", 7.0}]}} =
