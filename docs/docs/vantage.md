@@ -134,7 +134,7 @@ stream without requiring operators to memorize SRQL syntax:
 On a camera's live page, a camera that can pan, tilt or zoom shows its controls
 below the video, also in full screen. You need the
 [**Move cameras**](./rbac-and-roles.md) permission and live view for that
-camera; otherwise the controls do not appear. Recorded playback has none.
+camera; without the permission the controls are disabled. Recorded playback has none.
 
 Hold a direction or zoom button to move the camera and let go to stop it. Slide
 to another direction without letting go to change course. After you click the

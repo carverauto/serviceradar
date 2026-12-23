@@ -4,8 +4,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
   D11): the page's side of `ServiceRadar.Camera.PtzSession`.
 
   The LiveView owns the session and keeps its state in the `:ptz` assign, which is
-  `nil` when the page offers no controls: outside live mode, for a camera that
-  cannot move, and for a viewer who may not move it. The page calls `sync/1` after
+  `nil` when the page offers no controls: outside live mode, and for a camera that
+  cannot move. A viewer who may not move it sees them disabled. The page calls `sync/1` after
   anything that can change that, and passes on the pad's `ptz_*` events and the
   session's messages.
 
@@ -88,6 +88,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
   @doc "Handles an event of the pad. Every value in it comes from the browser."
   @spec handle_event(String.t(), map(), Socket.t()) :: Socket.t()
   def handle_event(_event, _params, %{assigns: %{ptz: nil}} = socket), do: socket
+  def handle_event(_event, _params, %{assigns: %{ptz: %{unavailable: :forbidden}}} = socket), do: socket
 
   def handle_event("ptz_move", params, %{assigns: %{ptz: ptz}} = socket) do
     case parse_move(params, ptz.capabilities) do
@@ -140,7 +141,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
   defp if_allowed(socket, source, show) do
     case deps(socket).can_move?.(socket.assigns.current_scope, source.id) do
       {:ok, true} -> show.(socket, source)
-      {:ok, false} -> leave(socket)
+      {:ok, false} -> socket |> leave() |> assign(:ptz, controls(socket, source, :forbidden, nil))
       # What the page shows stays until the next check.
       {:error, _reason} -> socket
     end
@@ -149,26 +150,29 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
   defp enter(socket, source) do
     socket = subscribe(socket, source.id)
 
-    assign(
-      socket,
-      :ptz,
-      Map.merge(ended(), %{
-        camera_source_id: source.id,
-        user_id: socket.assigns.current_scope.user.id,
-        capabilities: source.ptz_capabilities,
-        unavailable: unavailable(socket, source),
-        controller: deps(socket).session.controller(source.id),
-        hold_id: nil,
-        may_be_moving?: false,
-        notice: nil
-      })
-    )
+    controller = deps(socket).session.controller(source.id)
+    assign(socket, :ptz, controls(socket, source, unavailable(socket, source), controller))
+  end
+
+  defp controls(socket, source, unavailable, controller) do
+    Map.merge(ended(), %{
+      camera_source_id: source.id,
+      user_id: socket.assigns.current_scope.user.id,
+      capabilities: source.ptz_capabilities,
+      unavailable: unavailable,
+      controller: controller,
+      hold_id: nil,
+      may_be_moving?: false,
+      notice: nil
+    })
   end
 
   defp refresh(%{assigns: %{ptz: %{session: session}}} = socket, _source) when is_pid(session), do: socket
 
   defp refresh(socket, source) do
-    update_ptz(socket, %{
+    socket
+    |> subscribe(source.id)
+    |> update_ptz(%{
       capabilities: source.ptz_capabilities,
       unavailable: unavailable(socket, source),
       controller: deps(socket).session.controller(source.id)

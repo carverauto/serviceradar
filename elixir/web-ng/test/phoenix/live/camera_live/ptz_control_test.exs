@@ -40,20 +40,31 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
       assert count(presets_only, "[data-ptz-home]") == 1
     end
 
-    test "nothing for a fixed camera, outside live mode, or to a viewer who may not move it" do
-      not_allowed = %{can_move?: fn _scope, @camera_id -> {:ok, false} end}
-
-      for socket <- [
-            page(source: [ptz_capabilities: nil]),
-            page(live_mode?: false),
-            page(deps: not_allowed)
-          ] do
+    test "nothing for a fixed camera or outside live mode" do
+      for socket <- [page(source: [ptz_capabilities: nil]), page(live_mode?: false)] do
         socket = PtzControl.sync(socket)
         assert socket.assigns.ptz == nil
         assert PtzControl.handle_event("ptz_move", @left, socket).assigns.ptz == nil
       end
 
       refute_received {:ptz, _call}
+    end
+
+    test "a disabled pad to a viewer who may not move the camera, until that changes" do
+      page = [deps: %{can_move?: fn _scope, @camera_id -> {:ok, false} end}] |> page() |> PtzControl.sync()
+      assert disabled?(page)
+      assert status(page) == "You may not move this camera."
+
+      # A crafted request reaches neither the session nor the camera.
+      for {name, params} <- [{"ptz_move", @left}, {"ptz_take", %{}}, {"ptz_preset", %{"id" => "home"}}] do
+        assert event(page, name, params).assigns.ptz == page.assigns.ptz
+      end
+
+      refute_received {:ptz, _call}
+
+      page = page |> assign(ptz_deps: deps()) |> PtzControl.sync()
+      refute disabled?(page)
+      assert_received {:ptz, {:subscribe, @camera_id}}
     end
 
     test "a disabled pad with the reason while the camera cannot be used" do
@@ -99,7 +110,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
       refute_received {:ptz, :release}
 
       page = page |> with_access({:ok, false}) |> PtzControl.sync()
-      assert page.assigns.ptz == nil
+      assert disabled?(page)
+      assert status(page) == "You may not move this camera."
       assert_received {:ptz, :release}
     end
   end
