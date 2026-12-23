@@ -104,6 +104,11 @@ video playing. While video plays there, use the full screen button in the
 corner of the picture. Picking another camera from the list beside the video
 keeps you on live video.
 
+**Full screen** on `/cameras` hides everything except the cameras and their
+names, for a wall display. Press Esc to leave. Choose the number of cameras
+first. iPhone browsers cannot show a page full screen, so the button is hidden
+there.
+
 ## Missing and removed cameras
 
 On `/cameras`, choose **Remove camera** on an open tile to remove the

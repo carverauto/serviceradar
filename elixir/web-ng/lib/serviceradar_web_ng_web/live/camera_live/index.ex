@@ -169,6 +169,17 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                 </button>
               </div>
             </div>
+            <.ui_button
+              id="camera-wall-fullscreen"
+              phx-hook="FullscreenToggle"
+              data-target="camera-wall"
+              type="button"
+              variant="outline"
+              size="sm"
+              title="Show only the cameras, full screen"
+            >
+              <.icon name="hero-arrows-pointing-out" class="size-4" /> Full screen
+            </.ui_button>
           </div>
         </header>
 
@@ -466,6 +477,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
         </div>
 
         <section
+          id="camera-wall"
           class={[
             "sr-camera-multiview",
             "sr-camera-multiview-#{@layout_count}"

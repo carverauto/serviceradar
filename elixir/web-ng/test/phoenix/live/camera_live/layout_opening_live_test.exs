@@ -163,6 +163,20 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LayoutOpeningLiveTest do
     assert slots(view) == [nil, waiting_session, shown_session, nil]
   end
 
+  test "the full screen button shows the element that holds the cameras", %{conn: conn} do
+    put_cameras(["camera-a"])
+    {:ok, view, _html} = live(conn, ~p"/cameras")
+
+    [target] =
+      view
+      |> element("#camera-wall-fullscreen")
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.attribute("data-target")
+
+    assert has_element?(view, "##{target} .sr-camera-cell")
+  end
+
   test "a layout change keeps each camera on the page once, in the slot it had", %{conn: conn} do
     put_cameras(["camera-a", "camera-b"])
     {:ok, view, _html} = live(conn, ~p"/cameras")

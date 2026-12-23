@@ -18,6 +18,7 @@ import DashboardWindowSelect from "./DashboardWindowSelect"
 import DashboardWasmHost from "./DashboardWasmHost"
 import DeclarativeCheckCanvasHook from "./DeclarativeCheckCanvasHook"
 import DetailsState from "./DetailsState"
+import FullscreenToggle from "./FullscreenToggle"
 import JdmEditorHook from "./JdmEditorHook"
 import UserTime from "./UserTime"
 import MapboxFlowMap from "./MapboxFlowMap"
@@ -76,6 +77,7 @@ export default {
   DashboardWasmHost,
   DeclarativeCheckCanvasHook,
   DetailsState,
+  FullscreenToggle,
   JdmEditorHook,
   UserTime,
   MapboxFlowMap,

@@ -5384,6 +5384,11 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   display: none;
 }
 
+/* On the wall, video that plays needs no status text. */
+.sr-camera-multiview .is-playing .sr-camera-relay-meta {
+  display: none;
+}
+
 /* A player whose video failed lays its status over the still, as an empty
    viewport lays its reason. */
 .sr-camera-stage > .sr-camera-relay-player.is-failed .sr-camera-relay-meta {
@@ -5403,6 +5408,55 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
     [data-role="player-status"],
     [data-role="failure-reason"]
   ) {
+  display: none;
+}
+
+/* The wall full screen: only pictures and names, as large as fit in square
+   grids of 16:9 tiles. */
+.sr-camera-multiview:fullscreen {
+  --wall-side: 2;
+  --wall-tile: min(100vw / var(--wall-side), 100vh / var(--wall-side) * 16 / 9);
+  grid-template-columns: repeat(var(--wall-side), var(--wall-tile));
+  place-content: center;
+  gap: 0;
+  background: #000;
+}
+
+.sr-camera-multiview-8:fullscreen {
+  --wall-side: 3;
+}
+
+.sr-camera-multiview-16:fullscreen {
+  --wall-side: 4;
+}
+
+.sr-camera-multiview-32:fullscreen {
+  --wall-side: 6;
+}
+
+.sr-camera-multiview:fullscreen .sr-camera-cell {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  display: block;
+  border: 1px solid #000;
+  border-radius: 0;
+  background: #000;
+  padding: 0;
+}
+
+.sr-camera-multiview:fullscreen .sr-camera-cell header {
+  position: absolute;
+  bottom: 0.4rem;
+  left: 0.4rem;
+  z-index: 4;
+  max-width: calc(100% - 0.8rem);
+  border-radius: 0.25rem;
+  background: rgba(8, 14, 16, 0.78);
+  padding: 0.2rem 0.4rem;
+}
+
+.sr-camera-multiview:fullscreen .sr-camera-cell header > :last-child {
   display: none;
 }
 
