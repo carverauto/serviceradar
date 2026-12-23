@@ -79,6 +79,19 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzLivePageTest do
     assert_received {:coverage, @camera_id}
   end
 
+  test "losing access to the camera during a refresh releases control and removes the pad", %{scope: scope} do
+    page = scope |> open(@camera_id, "live") |> event("ptz_take", %{})
+    assert_received {:ptz, {:open, @camera_id}}
+    assert is_pid(page.assigns.ptz.session)
+
+    denied = %{page.assigns.recordings_deps | authorize_timeline_view: fn _socket -> {:error, :forbidden} end}
+    page = page |> assign(recordings_deps: denied) |> refresh(make_ref())
+
+    assert_received {:ptz, :release}
+    assert page.assigns.source == nil
+    assert page.assigns.ptz == nil
+  end
+
   test "the pad is on the stage that is shown full screen, outside the player", %{scope: scope} do
     page = open(scope, @camera_id, "live")
 

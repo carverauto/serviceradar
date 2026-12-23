@@ -272,7 +272,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
     if stopped.reason == :dead_man, do: refused(socket, :dead_man), else: socket
   end
 
-  defp session_event({:failed, failure_class}, socket), do: refused(socket, failure_class)
+  defp session_event({:failed, failure_class}, socket), do: update_ptz(socket, %{notice: failure_class})
   defp session_event({:closed, reason}, socket), do: socket |> update_ptz(ended()) |> refused(reason)
 
   defp ended, do: %{session: nil, presets: nil, moving?: false, home_waiting?: false}

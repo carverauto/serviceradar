@@ -196,6 +196,24 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
       event(page, "ptz_hold", %{"hold_id" => "hold-2"})
       assert_received {:ptz, {:hold, "hold-2"}}
     end
+
+    test "a failure reported during a press keeps control and the pad" do
+      for {failure, text} <- [
+            {:assignment_not_found, "The camera plugin that found this camera is not running on its agent."},
+            {:ptz_unsupported, "This camera cannot be moved."},
+            {:timeout, "The camera did not answer in time."}
+          ] do
+        page = session(controlling(), {:failed, failure})
+
+        assert LazyHTML.text(html(page)) =~ text
+        assert status(page) == "You are in control."
+        refute disabled?(page)
+        assert PtzControl.moving?(page)
+
+        event(page, "ptz_hold", %{"hold_id" => "hold-1"})
+        assert_received {:ptz, {:hold, "hold-1"}}
+      end
+    end
   end
 
   describe "the end of control" do

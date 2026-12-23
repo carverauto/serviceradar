@@ -158,6 +158,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzComponents do
             type="button"
             phx-click="ptz_preset"
             phx-value-id={preset.id}
+            disabled={@disabled?}
             variant="outline"
             size="xs"
           >

@@ -2434,7 +2434,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         socket
       end
 
-    assign(socket,
+    socket
+    |> assign(
       source: nil,
       items: [],
       next_cursor: nil,
@@ -2463,6 +2464,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       loading: false,
       error: message(reason)
     )
+    |> PtzControl.leave()
   end
 
   defp maybe_rearm_live_refresh(socket, source_id) do
