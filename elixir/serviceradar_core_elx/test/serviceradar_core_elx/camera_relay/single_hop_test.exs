@@ -3,15 +3,12 @@ defmodule ServiceRadarCoreElx.CameraRelay.SingleHopTest do
   # pipeline through the signaling manager.
   use ExUnit.Case, async: false
 
-  alias ExWebRTC.ICECandidate
-  alias ExWebRTC.PeerConnection
-  alias ExWebRTC.SessionDescription
   alias ServiceRadar.WebRTC.IceCredentials
   alias ServiceRadar.WebRTC.IceCredentials.MintLimiter
-  alias ServiceRadar.WebRTC.IceCredentials.StaticSecret
   alias ServiceRadarCoreElx.CameraRelay.MediaPorts
   alias ServiceRadarCoreElx.CameraRelay.PipelineManager
   alias ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManager
+  alias ServiceRadarCoreElx.Test.RelayOnlyBrowser
   alias ServiceRadarCoreElx.Test.TurnServerFixture
 
   # Below the ephemeral range, so nothing takes one of these ports by chance.
@@ -33,7 +30,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.SingleHopTest do
         else: Application.delete_env(:serviceradar_core, IceCredentials)
     end)
 
-    address = local_ipv4()
+    address = RelayOnlyBrowser.local_ipv4()
     turn = start_supervised!({TurnServerFixture, ip: address, secret: @secret, peer_allowed?: &(&1 == address)})
     relay_session_id = "relay-single-hop-#{System.unique_integer([:positive])}"
     {:ok, _pipeline} = PipelineManager.open_session(%{relay_session_id: relay_session_id})
@@ -45,20 +42,14 @@ defmodule ServiceRadarCoreElx.CameraRelay.SingleHopTest do
   test "a relay-only browser connects straight to a media port, and core-elx allocates nothing", context do
     manager = start_manager(port_range: "21100-21199", cidrs: "#{:inet.ntoa(context.address)}/32")
     {session, viewer} = create_viewer(manager, context)
-    browser = start_browser(context, session.offer_sdp)
-    answer(manager, session, browser)
-
+    browser = RelayOnlyBrowser.start(context.turn, @secret, context.address, session.offer_sdp)
+    answer = RelayOnlyBrowser.answer(browser)
+    {:ok, _} = WebRTCSignalingManager.submit_answer(relay_id(session), viewer_id(session), answer, server: manager)
     connect(manager, session, viewer, browser)
 
     assert [_browser_only] = TurnServerFixture.allocations(context.turn)
-
-    stats = PeerConnection.get_stats(browser)
-    local = for {_id, %{type: :local_candidate} = candidate} <- stats, do: candidate.candidate_type
-    assert Enum.uniq(local) == [:relay]
-
-    # Nomination may still be pending when the connection opens.
-    remote = for {_id, %{type: :candidate_pair, state: :succeeded} = pair} <- stats, do: stats[pair.remote_candidate_id]
-    assert [_ | _] = remote
+    assert RelayOnlyBrowser.local_candidate_types(browser) == [:relay]
+    assert [_ | _] = remote = RelayOnlyBrowser.reached(browser)
     assert Enum.all?(remote, &(&1.address == context.address and &1.port in @media_ports))
 
     assert {:ok, %{remote_ice_candidates: candidates}} =
@@ -140,74 +131,22 @@ defmodule ServiceRadarCoreElx.CameraRelay.SingleHopTest do
     {Map.put(session, :relay_session_id, context.relay_session_id), viewer}
   end
 
-  defp start_browser(context, offer_sdp) do
-    username = "1900000000:browser"
-    address = context.address
-
-    # Linked to the test, so it ends with it.
-    {:ok, browser} =
-      PeerConnection.start_link(
-        ice_transport_policy: :relay,
-        ice_ip_filter: &(&1 == address),
-        ice_servers: [
-          %{
-            urls: TurnServerFixture.url(context.turn),
-            username: username,
-            credential: StaticSecret.turn_credential(@secret, username)
-          }
-        ]
-      )
-
-    :ok = PeerConnection.set_remote_description(browser, %SessionDescription{type: :offer, sdp: offer_sdp})
-    browser
-  end
-
-  defp answer(manager, session, browser) do
-    {:ok, answer} = PeerConnection.create_answer(browser)
-    :ok = PeerConnection.set_local_description(browser, answer)
-
-    {:ok, _} =
-      WebRTCSignalingManager.submit_answer(session.relay_session_id, session.viewer_session_id, answer.sdp,
-        server: manager
-      )
-  end
-
   defp connect(manager, session, viewer, browser) do
-    {:ok, %{remote_ice_candidates: gathered}} =
-      WebRTCSignalingManager.get_session(session.relay_session_id, session.viewer_session_id, server: manager)
-
-    Enum.each(gathered, &add_core_candidate(browser, &1))
-    relay_signals(manager, session, viewer, browser)
-  end
-
-  defp relay_signals(manager, session, viewer, browser) do
-    receive do
-      {:ex_webrtc, ^browser, {:connection_state_change, :connected}} ->
-        :ok
-
-      {:ex_webrtc, ^browser, {:ice_candidate, candidate}} ->
-        {:ok, _} =
-          WebRTCSignalingManager.add_ice_candidate(
-            session.relay_session_id,
-            session.viewer_session_id,
-            ICECandidate.to_json(candidate),
-            server: manager
-          )
-
-        relay_signals(manager, session, viewer, browser)
-
-      {:trace, ^viewer, :receive,
-       {:membrane_webrtc_signaling, _pid, %{"type" => "ice_candidate", "data" => candidate}, _metadata}} ->
-        add_core_candidate(browser, candidate)
-        relay_signals(manager, session, viewer, browser)
-    after
-      30_000 -> flunk("the browser did not connect through its relay")
+    core_candidates = fn ->
+      {:ok, response} = WebRTCSignalingManager.get_session(relay_id(session), viewer_id(session), server: manager)
+      response.remote_ice_candidates
     end
+
+    send_candidate = fn candidate ->
+      {:ok, _} =
+        WebRTCSignalingManager.add_ice_candidate(relay_id(session), viewer_id(session), candidate, server: manager)
+    end
+
+    :ok = RelayOnlyBrowser.connect(browser, viewer, core_candidates, send_candidate)
   end
 
-  defp add_core_candidate(browser, candidate) do
-    :ok = PeerConnection.add_ice_candidate(browser, ICECandidate.from_json(candidate))
-  end
+  defp relay_id(session), do: session.relay_session_id
+  defp viewer_id(session), do: session.viewer_session_id
 
   defp await_core_candidate(viewer, type) do
     %{remote_candidates: gathered} = :sys.get_state(viewer)
@@ -220,16 +159,5 @@ defmodule ServiceRadarCoreElx.CameraRelay.SingleHopTest do
         30_000 -> flunk("core-elx gathered no candidate matching #{inspect(type)}")
       end
     end
-  end
-
-  defp local_ipv4 do
-    {:ok, interfaces} = :inet.getifaddrs()
-
-    hd(
-      for {_name, options} <- interfaces,
-          :loopback not in options[:flags],
-          {_, _, _, _} = address <- Keyword.get_values(options, :addr),
-          do: address
-    )
   end
 end

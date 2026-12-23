@@ -3058,7 +3058,7 @@ automationCallbacks:
   # for at least the maximum outstanding callback-grant TTL before removing it.
   # The chart validates but never silently replaces an existing keyring.
 
-# WebRTC connectivity for camera relay viewers (and, later, remote desktop):
+# WebRTC connectivity for camera relay viewers and remote desktop:
 # the shared ICE credential provider and an optional chart-managed TURN relay.
 # Browsers cannot reach core-elx's ExWebRTC peer inside the cluster, so without
 # a TURN relay camera viewers fall back to the websocket transports after the
@@ -3085,8 +3085,9 @@ webrtc:
     # The chart-managed turnServer below adds its own URLs to both lists.
     turnUrls: []
     peerTurnUrls: []
-  # UDP ports core-elx binds for camera WebRTC viewers, one per viewer; a viewer
-  # that finds none free plays over the websocket instead. Used with
+  # UDP ports core-elx binds for camera WebRTC viewers and remote desktop
+  # sessions, one each. A camera viewer that finds none free plays over the
+  # websocket instead; a remote desktop session does not open. Used with
   # turnServer.singleHop. Without it core-elx binds ephemeral ports.
   media:
     portRange:

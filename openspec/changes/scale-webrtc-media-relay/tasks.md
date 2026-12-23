@@ -46,7 +46,7 @@ can still cross the relay twice; slice 2 removes that mode, so slice 3 follows i
       relay destination; remove the old image and its init-time configuration, the
       double hop, the `singleHop` value and peer credentials for the chart-managed server
 - [ ] 2.9 Browser matrix: UDP, TCP and TLS relay in the supported browsers
-- [ ] 2.10 Remote desktop peers in core-elx bind inside the media port range and pair with
+- [x] 2.10 Remote desktop peers in core-elx bind inside the media port range and pair with
       the browser's relay address, like camera peers. Without this, remote desktop loses
       the chart-managed relay when 2.8 removes the double hop. Must land before 2.8
 
