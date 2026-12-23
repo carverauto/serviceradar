@@ -27,6 +27,12 @@ WASM_BUILD_TARGETS = [
         "tags": [],
     },
     {
+        "name": "onvif_camera",
+        "srcs": ["//go/cmd/wasm-plugins/onvif:srcs"],
+        "main_go": "//go/cmd/wasm-plugins/onvif:main.go",
+        "tags": [],
+    },
+    {
         "name": "dusk_checker",
         "srcs": ["//go/cmd/wasm-plugins/dusk-checker:srcs"],
         "main_go": "//go/cmd/wasm-plugins/dusk-checker:main.go",
@@ -169,6 +175,28 @@ WASM_PLUGIN_BUNDLES = [
             ("plugin.yaml", "//go/cmd/wasm-plugins/rtsp-camera:plugin.stream.yaml"),
             ("plugin.wasm", ":rtsp_camera_wasm"),
             ("config.schema.json", "//go/cmd/wasm-plugins/rtsp-camera:config.stream.schema.json"),
+        ],
+    },
+    {
+        "name": "onvif_camera_bundle",
+        "plugin_id": "onvif-camera",
+        "repository_name": "wasm-plugin-onvif-camera",
+        "wasm_target": ":onvif_camera_wasm",
+        "entries": [
+            ("plugin.yaml", "//go/cmd/wasm-plugins/onvif:plugin.yaml"),
+            ("plugin.wasm", ":onvif_camera_wasm"),
+            ("config.schema.json", "//go/cmd/wasm-plugins/onvif:config.schema.json"),
+        ],
+    },
+    {
+        "name": "onvif_camera_stream_bundle",
+        "plugin_id": "onvif-camera-stream",
+        "repository_name": "wasm-plugin-onvif-camera-stream",
+        "wasm_target": ":onvif_camera_wasm",
+        "entries": [
+            ("plugin.yaml", "//go/cmd/wasm-plugins/onvif:plugin.stream.yaml"),
+            ("plugin.wasm", ":onvif_camera_wasm"),
+            ("config.schema.json", "//go/cmd/wasm-plugins/onvif:config.stream.schema.json"),
         ],
     },
     {
