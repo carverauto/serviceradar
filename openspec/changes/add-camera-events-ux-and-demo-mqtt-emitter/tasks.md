@@ -8,9 +8,9 @@
 ## 2. Vantage Camera Events & Ingestion Status UX (`elixir/web-ng`)
 - [x] 2.1 Include `device_uid` and normalized `event_ingestion` metadata on camera tiles built in `CameraMultiview`.
 - [x] 2.2 Add a **Camera Events** link to the `/cameras` toolbar (`CameraLive.Index`).
-- [x] 2.3 Add a per-camera **Events** link and **Event Ingestion** badge (`VAPIX WebSocket`, `MQTT Connected`, `MQTT Disconnected`, `MQTT Push`, `Events Disabled`) to `/cameras/:id` (`CameraLive.Show`).
+- [x] 2.3 Add a per-camera **Events** link and **Event Ingestion** badge (`VAPIX WebSocket`, `MQTT Connected`, `MQTT Disconnected`, `MQTT Unsupported`, `MQTT Push`, `Events Disabled`) to `/cameras/:id` (`CameraLive.Show`).
 - [x] 2.4 Add focused tests in `CameraMultiview` verifying normalized `event_ingestion` badge states.
-- [ ] 2.5 Add LiveView tests in `CameraLive.Show` / `CameraLive.Index` verifying the events links and event-ingestion badge rendering.
+- [x] 2.5 Add LiveView tests in `CameraLive.Show` / `CameraLive.Index` verifying the events links and event-ingestion badge rendering.
 
 ## 3. Axis Plugin Descriptor `event_mode` Metadata (`go/cmd/wasm-plugins/axis`)
 - [x] 3.1 Update `attachMQTTDescriptorMetadata` in `go/cmd/wasm-plugins/axis/mqtt_config.go` to attach `event_mode` for `pull_websocket`, `mqtt_push`, and `disabled`.
@@ -18,8 +18,8 @@
 
 ## 4. Demo Replayer Synthetic MQTT Event Emitter (`demo/`)
 - [x] 4.1 Implement stdlib-only MQTT 3.1.1 over TLS publisher and synthetic Axis MQTT event generator in `demo/mqttemitter/` with Bazel targets and unit tests against a mock broker.
-- [x] 4.2 Wire opt-in MQTT emitter startup into `demo/onvif-replayer` (`config.go`, `replayer.go`, `BUILD.bazel`); env config parsing is covered by `demo/mqttemitter` tests.
-- [x] 4.3 Wire opt-in MQTT emitter startup into `demo/rtsp-replayer` (`replayer.go`, `BUILD.bazel`); env config parsing is covered by `demo/mqttemitter` tests.
+- [x] 4.2 Wire opt-in MQTT emitter startup into `demo/onvif-replayer` (`config.go`, `replayer.go`, `BUILD.bazel`, `onvif_test.go`, `README.md`).
+- [x] 4.3 Wire opt-in MQTT emitter startup into `demo/rtsp-replayer` (`replayer.go`, `BUILD.bazel`, `lock_test.go`, `README.md`).
 
 ## 5. Operator & SRQL Documentation (`docs/docs/`)
 - [x] 5.1 Update `docs/docs/srql-language-reference.md` and `docs/docs/srql-cookbook.md` with `in:events` default time window, camera event SRQL filters (`log_provider:axis-camera`, `log_name:vapix_events`, `log_name:mqtt_events`), and camera inventory examples.

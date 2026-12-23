@@ -172,8 +172,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.EventSummary do
   end
 
   @doc """
-  Returns `{:ok, token}` when `query` carries an explicit SRQL `time:` token,
-  or `:none` when SRQL will fall back to its implicit `last_1h` events window.
+  Returns `{:ok, token}` when `query` carries an explicit SRQL `time:` (or
+  `timeFrame:`) token, or `:none` when SRQL will fall back to its implicit
+  `last_1h` events window.
   """
   @spec explicit_time_token(String.t() | nil) :: {:ok, String.t()} | :none
   def explicit_time_token(query) when is_binary(query) do

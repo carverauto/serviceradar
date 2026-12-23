@@ -124,7 +124,8 @@ stream without requiring operators to memorize SRQL syntax:
   **Events** to open `/observability/events` filtered to that camera's
   `device_uid`. When the camera plugin reports event-ingestion metadata, a
   status badge next to the camera title shows its active mode (`MQTT Connected`,
-  `MQTT Disconnected`, `MQTT Push`, `VAPIX WebSocket`, or `Events Disabled`).
+  `MQTT Disconnected`, `MQTT Unsupported`, `MQTT Push`, `VAPIX WebSocket`, or
+  `Events Disabled`).
 - **SRQL queries:** See the [SRQL Cookbook camera recipes](./srql-cookbook.md#camera-inventory-and-camera-events)
   for custom event filters and alert rules.
 

@@ -10,7 +10,7 @@ Operators who do not already know exact SRQL tokens (`in:events log_provider:axi
 - **Vantage Camera UI (`elixir/web-ng`)**:
   - Add a **Camera Events** link on `/cameras` opening `/observability/events` pre-filtered to camera events over `last_24h`.
   - Add a per-camera **Events** link on `/cameras/:id` pre-filtered to that camera's `device_uid` over `last_24h`.
-  - Render an event-ingestion mode/status badge (`VAPIX WebSocket`, `MQTT Connected`, `MQTT Disconnected`, `MQTT Push`, `Events Disabled`) on `/cameras/:id` from `camera_sources.metadata`.
+  - Render an event-ingestion mode/status badge (`VAPIX WebSocket`, `MQTT Connected`, `MQTT Disconnected`, `MQTT Unsupported`, `MQTT Push`, `Events Disabled`) on `/cameras/:id` from `camera_sources.metadata`.
 - **Axis Plugin Descriptor Metadata (`go/cmd/wasm-plugins/axis`)**:
   - Always attach `event_mode` on emitted camera descriptors (`pull_websocket`, `mqtt_push`, or `disabled`), not only when `event_mode == "mqtt_push"`.
 - **Demo Camera Replayer MQTT Emitter (`demo/mqttemitter`, `demo/onvif-replayer`, `demo/rtsp-replayer`)**:

@@ -270,6 +270,7 @@ func TestAxisEventModeRouting(t *testing.T) {
 	cases := []struct {
 		name           string
 		eventMode      string
+		wantEventMode  string
 		collectEvents  bool
 		wantWSConnect  bool
 		wantMQTTCalled bool
@@ -277,6 +278,7 @@ func TestAxisEventModeRouting(t *testing.T) {
 		{
 			name:           "omitted defaults to pull_websocket",
 			eventMode:      "",
+			wantEventMode:  axisEventModePullWebSocket,
 			collectEvents:  true,
 			wantWSConnect:  true,
 			wantMQTTCalled: false,
@@ -284,6 +286,7 @@ func TestAxisEventModeRouting(t *testing.T) {
 		{
 			name:           "explicit pull_websocket opens websocket",
 			eventMode:      "pull_websocket",
+			wantEventMode:  axisEventModePullWebSocket,
 			collectEvents:  true,
 			wantWSConnect:  true,
 			wantMQTTCalled: false,
@@ -291,6 +294,7 @@ func TestAxisEventModeRouting(t *testing.T) {
 		{
 			name:           "mqtt_push suppresses websocket even when collect_events is true",
 			eventMode:      "mqtt_push",
+			wantEventMode:  axisEventModeMQTTPush,
 			collectEvents:  true,
 			wantWSConnect:  false,
 			wantMQTTCalled: true,
@@ -298,6 +302,7 @@ func TestAxisEventModeRouting(t *testing.T) {
 		{
 			name:           "disabled suppresses both websocket and mqtt",
 			eventMode:      "disabled",
+			wantEventMode:  axisEventModeDisabled,
 			collectEvents:  true,
 			wantWSConnect:  false,
 			wantMQTTCalled: false,
@@ -357,6 +362,22 @@ func TestAxisEventModeRouting(t *testing.T) {
 			_ = json.Unmarshal(capture.ResultJSON, &result)
 			if result.Status != string(sdk.StatusOK) {
 				t.Fatalf("status = %q, want OK", result.Status)
+			}
+
+			details := decodeAxisInventoryDetails(t, capture)
+			if len(details.CameraDescriptors) != 1 {
+				t.Fatalf("camera descriptors = %d, want 1", len(details.CameraDescriptors))
+			}
+			descMeta := details.CameraDescriptors[0].Metadata
+			if descMeta["event_mode"] != tc.wantEventMode {
+				t.Fatalf("descriptor metadata event_mode = %v, want %q", descMeta["event_mode"], tc.wantEventMode)
+			}
+			if tc.wantEventMode == axisEventModeMQTTPush {
+				if descMeta["mqtt_connection_status"] != "connected" {
+					t.Fatalf("mqtt_push descriptor mqtt_connection_status = %v, want connected", descMeta["mqtt_connection_status"])
+				}
+			} else if _, exists := descMeta["mqtt_connection_status"]; exists {
+				t.Fatalf("%s descriptor must not carry mqtt_connection_status", tc.wantEventMode)
 			}
 		})
 	}
@@ -853,7 +874,7 @@ func TestAxisMQTTFleetCountsDisconnectedActiveClients(t *testing.T) {
 	}
 }
 
-func TestAttachMQTTDescriptorMetadataSetsEventModeAcrossModes(t *testing.T) {
+func TestAxisEventModeDescriptorMetadataAcrossModes(t *testing.T) {
 	wsDescriptors := []CameraDescriptor{{CameraID: "02005E100070"}}
 	attachMQTTDescriptorMetadata(wsDescriptors, axisEventModePullWebSocket, axisMQTTStatus{State: "active", ConnectionStatus: "connected"})
 	if wsDescriptors[0].Metadata["event_mode"] != axisEventModePullWebSocket {

@@ -12,4 +12,4 @@ ServiceRadar Vantage (`/cameras` and `/cameras/:camera_source_id`) SHALL provide
 - **GIVEN** an operator opens `/cameras/:camera_source_id` for a camera with `device_uid` and event-ingestion metadata
 - **WHEN** the camera detail header renders
 - **THEN** an `Events` link navigates to `/observability/events` pre-filtered to that camera's `device_uid` over `time:last_24h`
-- **AND** a compact status badge displays the camera's event-ingestion state (`MQTT Connected`, `MQTT Disconnected`, `MQTT Push`, `VAPIX WebSocket`, or `Events Disabled`).
+- **AND** a compact status badge displays the camera's event-ingestion state (`MQTT Connected`, `MQTT Disconnected`, `MQTT Unsupported`, `MQTT Push`, `VAPIX WebSocket`, or `Events Disabled`).

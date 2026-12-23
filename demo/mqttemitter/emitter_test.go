@@ -3,12 +3,22 @@ package mqttemitter
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/binary"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
 	"log"
+	"math/big"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -239,6 +249,239 @@ func TestRunConnectsAuthenticatesAndPublishesAxisEvents(t *testing.T) {
 	}
 	if !seenSerials["SYNTH-CAM-01"] || !seenSerials["SYNTH-CAM-02"] {
 		t.Fatalf("expected events for both synthetic serials, got %v", seenSerials)
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("emitter did not stop cleanly on context cancel")
+	}
+}
+
+func TestRunUsesTLSWithCustomCAAndMTLS(t *testing.T) {
+	dir := t.TempDir()
+
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate CA key: %v", err)
+	}
+	caTmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "synthetic-mqtt-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, caTmpl, caTmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("create CA cert: %v", err)
+	}
+	caCert, err := x509.ParseCertificate(caDER)
+	if err != nil {
+		t.Fatalf("parse CA cert: %v", err)
+	}
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
+	caFile := filepath.Join(dir, "ca.pem")
+	if err := os.WriteFile(caFile, caPEM, 0o600); err != nil {
+		t.Fatalf("write CA cert: %v", err)
+	}
+
+	issueCert := func(serial int64, cn string, eku x509.ExtKeyUsage, ips []net.IP) (tls.Certificate, string, string) {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			t.Fatalf("generate %s key: %v", cn, err)
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(serial),
+			Subject:      pkix.Name{CommonName: cn},
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     time.Now().Add(time.Hour),
+			KeyUsage:     x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:  []x509.ExtKeyUsage{eku},
+			IPAddresses:  ips,
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, caCert, &key.PublicKey, caKey)
+		if err != nil {
+			t.Fatalf("create %s cert: %v", cn, err)
+		}
+		keyDER, err := x509.MarshalECPrivateKey(key)
+		if err != nil {
+			t.Fatalf("marshal %s key: %v", cn, err)
+		}
+		certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+		keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+		certPath := filepath.Join(dir, cn+".crt")
+		keyPath := filepath.Join(dir, cn+".key")
+		if err := os.WriteFile(certPath, certPEM, 0o600); err != nil {
+			t.Fatalf("write %s cert: %v", cn, err)
+		}
+		if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+			t.Fatalf("write %s key: %v", cn, err)
+		}
+		pair, err := tls.X509KeyPair(certPEM, keyPEM)
+		if err != nil {
+			t.Fatalf("load %s keypair: %v", cn, err)
+		}
+		return pair, certPath, keyPath
+	}
+
+	serverPair, _, _ := issueCert(2, "mqtt-broker", x509.ExtKeyUsageServerAuth, []net.IP{net.ParseIP("127.0.0.1")})
+	_, clientCertPath, clientKeyPath := issueCert(3, "mqtt-emitter", x509.ExtKeyUsageClientAuth, nil)
+
+	caPool := x509.NewCertPool()
+	caPool.AppendCertsFromPEM(caPEM)
+	serverTLS := &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{serverPair},
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    caPool,
+	}
+
+	ln, err := tls.Listen("tcp", "127.0.0.1:0", serverTLS)
+	if err != nil {
+		t.Fatalf("listen mTLS mock broker: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	connects := make(chan capturedConnect, 4)
+	publishes := make(chan capturedPublish, 8)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go handleMockMQTTConn(conn, connects, publishes)
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := Config{
+		BrokerAddr:    ln.Addr().String(),
+		TopicPrefix:   "mqtt/events/axis",
+		Site:          "demo",
+		ClientID:      "demo-mtls-test",
+		CameraSerials: []string{"SYNTH-MTLS-01"},
+		Interval:      50 * time.Millisecond,
+		DialTimeout:   2 * time.Second,
+		KeepAlive:     30 * time.Second,
+		TLSEnabled:    true,
+		TLSCAFile:     caFile,
+		TLSCertFile:   clientCertPath,
+		TLSKeyFile:    clientKeyPath,
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Run(ctx, cfg, log.New(io.Discard, "", 0))
+	}()
+
+	select {
+	case conn := <-connects:
+		if conn.clientID != cfg.ClientID {
+			t.Fatalf("unexpected mTLS CONNECT clientID: %+v", conn)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for mTLS MQTT CONNECT")
+	}
+
+	select {
+	case pub := <-publishes:
+		if pub.topic != "mqtt/events/axis/demo/SYNTH-MTLS-01/vmd" {
+			t.Fatalf("unexpected mTLS topic: %q", pub.topic)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for mTLS MQTT PUBLISH")
+	}
+
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("mTLS emitter did not stop cleanly on context cancel")
+	}
+}
+
+func TestRunExponentialBackoffWhenBrokerDropsAfterConnect(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen drop broker: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	connectTimes := make(chan time.Time, 8)
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer func() { _ = c.Close() }()
+				r := bufio.NewReader(c)
+				pktType, err := r.ReadByte()
+				if err != nil || pktType&0xF0 != mqttPacketConnect {
+					return
+				}
+				remLen, err := readRemainingLength(r)
+				if err != nil {
+					return
+				}
+				if _, err := io.CopyN(io.Discard, r, int64(remLen)); err != nil {
+					return
+				}
+				connectTimes <- time.Now()
+				_, _ = c.Write([]byte{mqttPacketConnAck, 0x02, 0x00, 0x00})
+				// Immediately drop the connection as a broker does on publish-ACL denial
+				// after accepting CONNECT, forcing emitLoop to fail on subsequent write/ping.
+				_, _ = r.ReadByte()
+			}(conn)
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	cfg := Config{
+		BrokerAddr:    ln.Addr().String(),
+		TopicPrefix:   "mqtt/events/axis",
+		Site:          "demo",
+		ClientID:      "demo-backoff-test",
+		CameraSerials: []string{"SYNTH-BACKOFF-01"},
+		Interval:      25 * time.Millisecond,
+		DialTimeout:   time.Second,
+		KeepAlive:     20 * time.Second,
+		TLSEnabled:    false,
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Run(ctx, cfg, log.New(io.Discard, "", 0))
+	}()
+
+	times := make([]time.Time, 0, 3)
+	deadline := time.After(6 * time.Second)
+	for len(times) < 3 {
+		select {
+		case ts := <-connectTimes:
+			times = append(times, ts)
+		case <-deadline:
+			t.Fatalf("timed out waiting for 3 reconnect attempts, got %d", len(times))
+		}
+	}
+
+	gap1 := times[1].Sub(times[0])
+	gap2 := times[2].Sub(times[1])
+	// First backoff is ~1s; second must double to ~2s rather than resetting to 1s.
+	if gap2 < 1700*time.Millisecond || gap2 <= gap1 {
+		t.Fatalf("expected exponential backoff after immediate post-CONNECT drop: gap1=%s gap2=%s", gap1, gap2)
 	}
 
 	cancel()
