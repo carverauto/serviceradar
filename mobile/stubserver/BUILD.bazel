@@ -1,0 +1,70 @@
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
+
+# For tests only: testonly makes Bazel refuse any app target that depends on it.
+package(default_testonly = True)
+
+py_library(
+    name = "sign_in",
+    srcs = ["sign_in.py"],
+    imports = ["."],
+)
+
+py_library(
+    name = "errors",
+    srcs = ["errors.py"],
+    imports = ["."],
+)
+
+py_library(
+    name = "server",
+    srcs = ["stub_server.py"],
+    data = glob(["data/**"]),
+    imports = ["."],
+    deps = [
+        ":errors",
+        ":sign_in",
+    ],
+)
+
+py_binary(
+    name = "stub_server",
+    srcs = ["stub_server.py"],
+    visibility = ["//visibility:public"],
+    deps = [":server"],
+)
+
+# For the UI tests of both apps. It runs openssl, which macOS and Ubuntu have.
+py_library(
+    name = "installation",
+    srcs = ["installation.py"],
+    imports = ["."],
+    visibility = [
+        "//android/app:__pkg__",
+        "//ios/app:__pkg__",
+    ],
+    deps = [":server"],
+)
+
+py_test(
+    name = "installation_test",
+    size = "small",
+    srcs = ["installation_test.py"],
+    deps = [":installation"],
+)
+
+py_test(
+    name = "sign_in_test",
+    size = "small",
+    srcs = ["sign_in_test.py"],
+    deps = [":sign_in"],
+)
+
+py_test(
+    name = "stub_server_test",
+    size = "small",
+    srcs = ["stub_server_test.py"],
+    data = [":stub_server"],
+    env = {"STUB_SERVER": "$(rootpath :stub_server)"},
+)

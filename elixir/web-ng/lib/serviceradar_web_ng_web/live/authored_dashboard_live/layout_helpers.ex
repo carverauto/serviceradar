@@ -4,10 +4,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.LayoutHelpers do
   def dashboard_panel_entries(nil), do: []
 
   def dashboard_panel_entries(%{panels: panels}) when is_list(panels) do
-    layouts =
-      panels
-      |> Map.new(&{&1.id, normalized_panel_layout(&1)})
-      |> fill_final_orphan_layout(panels)
+    layouts = panel_layouts(panels)
 
     Enum.map(panels, fn panel ->
       %{panel: panel, style: panel_grid_style(panel, Map.get(layouts, panel.id))}
@@ -15,6 +12,13 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.LayoutHelpers do
   end
 
   def dashboard_panel_entries(_dashboard), do: []
+
+  @doc "Where each panel sits in the 12-column grid, by panel id."
+  def panel_layouts(panels) do
+    panels
+    |> Map.new(&{&1.id, normalized_panel_layout(&1)})
+    |> fill_final_orphan_layout(panels)
+  end
 
   def panel_grid_style(panel, layout_override) do
     layout = layout_override || panel.layout || %{}

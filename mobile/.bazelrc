@@ -1,0 +1,55 @@
+common --noannounce_rc
+common --color=yes
+build --keep_going
+common --experimental_convenience_symlinks=clean
+common --java_runtime_version=remotejdk_21
+common --tool_java_runtime_version=remotejdk_21
+common --java_language_version=17
+common --tool_java_language_version=17
+common --incompatible_enable_proto_toolchain_resolution
+
+# The repository owner accepted the Android SDK License Agreement for this version
+# on 2026-12-22. A new SDK version needs a new acceptance.
+common --repo_env=ACCEPTED_ANDROID_SDK_LICENSE_VERSION=37.0
+
+# Without this, an app only gets the native libraries of the build machine's processor.
+# rules_android reads these labels as its own, unless they start with @@.
+common --android_platforms=@@//platforms:android_arm64,@@//platforms:android_armv7,@@//platforms:android_x86_64
+
+test --test_output=errors
+
+# Linux executors. Apple targets build on macOS runners and do not use this config.
+build:remote --bes_backend=grpcs://carverauto.buildbuddy.io
+build:remote --bes_results_url=https://carverauto.buildbuddy.io/invocation/
+build:remote --remote_cache=grpcs://cache-proxy.carverauto.dev:443
+build:remote --remote_bytestream_uri_prefix=carverauto.buildbuddy.io
+build:remote --remote_executor=grpcs://carverauto.buildbuddy.io
+build:remote --remote_cache_compression
+build:remote --remote_download_minimal
+build:remote --remote_timeout=15m
+build:remote --jobs=50
+build:remote --host_platform=//platforms:rbe_linux
+build:remote --platforms=//platforms:rbe_linux
+build:remote --extra_execution_platforms=//platforms:rbe_linux
+build:remote --repo_env=BAZEL_DO_NOT_DETECT_CPP_TOOLCHAIN=1
+build:remote --incompatible_strict_action_env
+build:remote --@rules_swift//swift/toolchains:linux_sysroot_feature=//platforms:image_sysroot
+
+# Pull request CI: the "BazelCI Mobile" action in the root buildbuddy.yaml. It reaches the
+# caches and executors as the root module's ci configuration does; the reasons are there.
+# There is no disk cache: the root module's server, left idle on the same runner, deletes
+# from that directory while other servers read it. Outputs come from the remote cache.
+build:ci --config=remote
+build:ci --remote_cache=grpc://bb-cache-proxy-buildbuddy-enterprise-cache-proxy.buildbuddy.svc.cluster.local:1985
+build:ci --repository_cache=/bazel-cache/repo
+build:ci --repo_contents_cache=/bazel-cache/repo-contents
+build:ci --build_metadata=REPO_URL=https://github.com/carverauto/serviceradar.git
+build:ci --build_metadata=ROLE=CI
+build:ci --build_metadata=VISIBILITY=PUBLIC
+build:ci --build_metadata=USER=gh
+
+# Credentials: the same gitignored file the root module uses.
+try-import %workspace%/../.bazelrc.remote
+
+# Apple targets, on a macOS host with Xcode.
+build:ios_simulator --ios_multi_cpus=sim_arm64

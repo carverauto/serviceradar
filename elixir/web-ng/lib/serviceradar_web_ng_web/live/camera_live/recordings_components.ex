@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   alias ServiceRadarWebNG.CameraRecordingEvidence
   alias ServiceRadarWebNGWeb.CameraLifecycleView
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
+  alias ServiceRadarWebNGWeb.CameraLive.PtzComponents
   alias ServiceRadarWebNGWeb.CameraLive.RecordingEvidenceComponents, as: Evidence
   alias ServiceRadarWebNGWeb.CameraRelayComponents
   alias ServiceRadarWebNGWeb.CameraSensorComponents
@@ -28,6 +29,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   attr :stream_profiles, :list, default: []
   attr :live_mode?, :boolean, default: false
   attr :live_tile, :map, default: nil
+  attr :ptz, :map, default: nil
   attr :roi_drawer_open?, :boolean, default: false
   attr :roi_paint_mode, :string, default: "focus"
   attr :roi_focus_cells, :any, default: nil
@@ -250,6 +252,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
         stream_profiles={@stream_profiles}
         live_mode?={@live_mode?}
         live_tile={@live_tile}
+        ptz={@ptz}
         roi_drawer_open?={@roi_drawer_open?}
         roi_paint_mode={@roi_paint_mode}
         roi_focus_cells={@roi_focus_cells}
@@ -475,6 +478,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   attr :stream_profiles, :list, required: true
   attr :live_mode?, :boolean, default: false
   attr :live_tile, :map, default: nil
+  attr :ptz, :map, default: nil
   attr :roi_drawer_open?, :boolean, default: false
   attr :roi_paint_mode, :string, default: "focus"
   attr :roi_focus_cells, :any, default: nil
@@ -1577,7 +1581,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 </button>
               </div>
 
-              <div class="overflow-hidden rounded-lg border border-sr-line bg-black">
+              <div
+                id="camera-timeline-live-screen"
+                data-fullscreen-stage
+                class="sr-camera-live-stage overflow-hidden rounded-lg border border-sr-line bg-black"
+              >
                 <CameraRelayComponents.relay_player
                   :if={@live_tile && @live_tile.session}
                   session={@live_tile.session}
@@ -1622,6 +1630,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                     <span>{(@live_tile && @live_tile.error) || "Opening live camera relay..."}</span>
                   </div>
                 </div>
+                <PtzComponents.pad :if={@ptz} ptz={@ptz} />
               </div>
             </div>
 

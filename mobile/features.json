@@ -1,0 +1,108 @@
+{
+  "features": [
+    {
+      "id": "installations.manage",
+      "title": "Add, switch and remove installations",
+      "requirement": "mobile-app: Several installations can be saved",
+      "scenarios": [
+        "certificate_refused.json",
+        "not_serviceradar.json",
+        "app_too_old.json",
+        "offline.json"
+      ],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/InstallationsTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/InstallationsTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "signin.browser",
+      "title": "Sign in with the browser",
+      "requirement": "mobile-app: Users sign in with their normal account",
+      "scenarios": [
+        "sign_in.json",
+        "sign_in_cancelled.json",
+        "sign_in_unanswered.json"
+      ],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/SessionTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/SessionTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "session.end",
+      "title": "Sign out, and learn that a session has ended",
+      "requirement": "mobile-app: Users sign in with their normal account",
+      "scenarios": [
+        "refresh_refused.json",
+        "refresh_unanswered.json"
+      ],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/SessionTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/SessionTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "app.lock",
+      "title": "Lock the app with the passcode of the device",
+      "requirement": "mobile-app: Credentials and cached data are protected",
+      "scenarios": [
+        "app_lock.json",
+        "app_lock_during_requests.json"
+      ],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/LockTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/LockTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "fieldsurvey",
+      "title": "Capture, review, import and upload surveys",
+      "requirement": "mobile-field-survey: FieldSurvey is part of the iOS app",
+      "scenarios": [],
+      "ios": {
+        "state": "planned",
+        "issue": null
+      },
+      "android": {
+        "state": "exception_pending",
+        "reason": "owner_decision",
+        "instead": "The app does not mention surveys. They can be reviewed in the browser.",
+        "approval": null,
+        "review_by": "2027-06-30"
+      }
+    }
+  ]
+}

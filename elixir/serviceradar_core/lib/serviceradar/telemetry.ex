@@ -179,7 +179,8 @@ defmodule ServiceRadar.Telemetry do
   end
 
   @doc """
-  Emits a viewer that was refused before it got a session, with the `:reason`.
+  Emits a camera or remote desktop viewer that was refused before it got a
+  session, with the `:reason` and the `:transport`.
   """
   @spec emit_camera_viewer_refused(map()) :: :ok
   def emit_camera_viewer_refused(metadata) do

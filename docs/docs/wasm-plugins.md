@@ -670,7 +670,7 @@ Start with 500-2,000 cameras per discovery-only agent or 100-250 per recording
 agent and adjust for site capacity. The edge agent handles continuous
 RTSP/H.264/H.265 recording through `camera_relay_rtsp`.
 
-`axis-camera` 0.3.0 and `axis-camera-stream` 0.2.0 support
+`axis-camera` 0.3.0 or later and `axis-camera-stream` 0.2.0 or later support
 [consolidated credential rules](#consolidated-credential-rules). Expect
 separate inventory and streaming assignments on each agent. A missing
 binding fails only the affected camera. Streaming stops if the relay

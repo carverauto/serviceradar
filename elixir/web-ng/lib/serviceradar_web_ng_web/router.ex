@@ -675,6 +675,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     get("/oauth-protected-resource", OAuthMetadataController, :protected_resource)
     get("/oauth-protected-resource/mcp", OAuthMetadataController, :protected_resource)
     get("/oauth-authorization-server", OAuthMetadataController, :authorization_server)
+    get("/serviceradar/mobile", Api.MobileController, :discovery)
   end
 
   scope "/mcp" do
@@ -831,6 +832,19 @@ defmodule ServiceRadarWebNGWeb.Router do
     get("/spatial/room-artifacts", SpatialController, :room_artifacts)
     get("/spatial/room-artifacts/:id/download", SpatialController, :download_room_artifact)
     get("/spatial/field-surveys/:session_id/export", SpatialController, :field_survey_export)
+  end
+
+  # The iOS and Android apps. A new route also needs an entry in the `mobile`
+  # allowlist of `Auth.NarrowScopes`, or the apps' tokens cannot reach it.
+  scope "/api/mobile/v1", ServiceRadarWebNGWeb.Api do
+    pipe_through([:api_auth, :rate_limit_api_user])
+
+    get("/bootstrap", MobileController, :bootstrap)
+    get("/dashboards", MobileDashboardController, :index)
+    get("/dashboards/search", MobileDashboardController, :search)
+    post("/dashboards/favorite", MobileDashboardController, :favorite)
+    get("/dashboards/authored/:id", MobileDashboardController, :show)
+    post("/dashboards/authored/:id/panels/:panel_id/data", MobileDashboardController, :panel_data)
   end
 
   scope "/api", ServiceRadarWebNGWeb.Api do
@@ -1505,6 +1519,7 @@ defmodule ServiceRadarWebNGWeb.Router do
       live("/settings/profile", UserLive.Settings, :edit)
       live("/settings/api-credentials", UserLive.ApiCredentials, :index)
       live("/settings/mcp-sessions", Settings.McpSessionsLive, :index)
+      live("/settings/mobile-devices", Settings.MobileDevicesLive, :index)
       live("/settings/cli-sessions", Settings.CliSessionsLive, :index)
       live("/oauth/consent", OAuthConsentLive)
       live("/settings/cli-auth", Settings.CliAuthPolicyLive, :index)

@@ -5130,7 +5130,8 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
 }
 
 .is-playing .sr-camera-relay-fullscreen,
-.sr-camera-relay-frame:fullscreen .sr-camera-relay-fullscreen {
+.sr-camera-relay-frame:fullscreen .sr-camera-relay-fullscreen,
+.sr-camera-live-stage:fullscreen .sr-camera-relay-fullscreen {
   display: grid;
 }
 
@@ -5141,6 +5142,31 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
 
 .sr-camera-relay-frame:fullscreen .sr-camera-relay-canvas,
 .sr-camera-relay-frame:fullscreen .sr-camera-relay-video {
+  height: 100%;
+  aspect-ratio: auto;
+}
+
+/* The live page full screen: the picture takes what the stream status and the
+   camera controls below it leave, so neither covers the other. */
+.sr-camera-live-stage:fullscreen {
+  display: flex;
+  flex-direction: column;
+  border: 0;
+  border-radius: 0;
+}
+
+.sr-camera-live-stage:fullscreen > :first-child {
+  flex: 1 1 0;
+  min-height: 0;
+  aspect-ratio: auto;
+}
+
+.sr-camera-live-stage:fullscreen .sr-camera-relay-player {
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+.sr-camera-live-stage:fullscreen .sr-camera-relay-canvas,
+.sr-camera-live-stage:fullscreen .sr-camera-relay-video {
   height: 100%;
   aspect-ratio: auto;
 }

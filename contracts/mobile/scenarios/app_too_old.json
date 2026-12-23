@@ -1,0 +1,59 @@
+{
+  "about": "The installation speaks a newer API level, whose other fields the app may not know.",
+  "steps": [
+    {
+      "answers": {
+        "GET /.well-known/serviceradar/mobile": {
+          "json": {
+            "product": "serviceradar",
+            "api_level": 2
+          }
+        }
+      }
+    },
+    {
+      "do": "start"
+    },
+    {
+      "do": "connect",
+      "address": "host01.example.com"
+    },
+    {
+      "expect": {
+        "screen": "connect",
+        "address": "host01.example.com",
+        "problem": "app_too_old",
+        "installations": [],
+        "sent": [
+          {
+            "request": "GET /.well-known/serviceradar/mobile"
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "GET /.well-known/serviceradar/mobile": {
+          "file": "discovery.json"
+        }
+      }
+    },
+    {
+      "do": "connect",
+      "address": "host01.example.com"
+    },
+    {
+      "expect": {
+        "screen": "sign_in",
+        "installations": [
+          "host01.example.com"
+        ],
+        "sent": [
+          {
+            "request": "GET /.well-known/serviceradar/mobile"
+          }
+        ]
+      }
+    }
+  ]
+}

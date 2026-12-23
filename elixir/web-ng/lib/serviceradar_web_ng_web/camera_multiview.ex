@@ -479,6 +479,8 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
       cond do
         String.contains?(label, "high") -> :high
         String.contains?(label, "main") -> :main
+        # A camera without stream profiles of its own reports its full picture as "default".
+        label == "default" -> :main
         String.contains?(label, "medium") or String.contains?(label, "med") -> :medium
         String.contains?(label, "low") or String.contains?(label, "sub") -> :low
         String.contains?(label, "package") -> :package

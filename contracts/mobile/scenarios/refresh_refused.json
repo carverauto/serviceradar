@@ -1,0 +1,48 @@
+{
+  "about": "The server ended the session. The app says so and deletes the tokens.",
+  "after": "sign_in.json",
+  "steps": [
+    {
+      "answers": {
+        "GET /api/mobile/v1/bootstrap": {
+          "status": 401,
+          "json": {
+            "error": "invalid_token"
+          }
+        },
+        "POST /oauth/token": {
+          "status": 400,
+          "json": {
+            "error": "invalid_grant"
+          }
+        }
+      }
+    },
+    {
+      "do": "refresh"
+    },
+    {
+      "expect": {
+        "screen": "sign_in",
+        "notice": "session_ended",
+        "installations": [
+          "host01.example.com"
+        ],
+        "signed_in": false,
+        "sent": [
+          {
+            "request": "GET /api/mobile/v1/bootstrap"
+          },
+          {
+            "request": "POST /oauth/token",
+            "form": {
+              "grant_type": "refresh_token",
+              "refresh_token": "refresh-1",
+              "client_id": "serviceradar-mobile"
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
