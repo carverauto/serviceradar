@@ -88,8 +88,8 @@ config:
 
 ### Node Affinity
 
-Preferred only: one executor per node, and away from the three `k8s-cp2` workers, which share an
-overloaded Proxmox host (see `values.yaml`). No node is excluded. `k8s-cp3-worker3` was excluded after the 2026-08-09 DiskPressure incident
+At most one executor per node (required), preferably away from the three `k8s-cp2` workers, which
+share an overloaded Proxmox host (see `values.yaml`). No node is excluded. `k8s-cp3-worker3` was excluded after the 2026-08-09 DiskPressure incident
 (BuildBuddy hostPath on `/var/lib/buildbuddy` filling the OS disk). That cache
 was purged and moved to `/mnt/buildbuddy`; kubelet DiskPressure on that node is
 False. Re-adding a `NotIn` here strands a 1.2T cache disk. Keep caches off root.
