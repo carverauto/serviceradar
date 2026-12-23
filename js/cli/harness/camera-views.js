@@ -61,7 +61,7 @@ export function dispatchState(listeners, event, latest) {
   }
 }
 
-export function createHarnessCameraViews({documentRef, onCall, capabilityAllowed, findCamera, resolveSet, openLive, liveRoom, now}) {
+export function createHarnessCameraViews({documentRef, onCall, capabilityAllowed, findCamera, resolveSet, openLive, now}) {
   const views = new Set()
 
   // A view handle replays its latest event to each new listener, so a package
@@ -169,8 +169,8 @@ export function createHarnessCameraViews({documentRef, onCall, capabilityAllowed
     return view.handle
   }
 
-  // One page of the wall's first panel. Active cameras go live while the
-  // viewer's live budget has room; the rest show posters or a missing card.
+  // One page of the wall's first panel. Active cameras go live; missing ones
+  // show a card.
   const renderWallTiles = (container, cameras, sessions) => {
     for (const camera of cameras) {
       const tile = documentRef.createElement("div")
@@ -182,10 +182,8 @@ export function createHarnessCameraViews({documentRef, onCall, capabilityAllowed
         const canvas = mountCanvas(documentRef, tile)
         const context = canvas?.getContext?.("2d")
         if (context) drawCard(context, canvas.width, canvas.height, [camera.label, `missing since ${camera.missing_since}`])
-      } else if (liveRoom() > 0) {
-        sessions.push(openLive(camera).attach(tile))
       } else {
-        drawPoster(tile, camera.camera_source_id)
+        sessions.push(openLive(camera).attach(tile))
       }
     }
   }

@@ -133,4 +133,93 @@ defmodule ServiceRadarWebNGWeb.LogLive.EventSummaryTest do
 
     assert summary == %{EventSummary.empty() | time: "last_24h"}
   end
+
+  describe "camera presets and time-window rewriting" do
+    test "effective_list_time/1 reports implicit last_1h when no explicit time token is present" do
+      assert EventSummary.effective_list_time("in:events log_provider:axis-camera") == "last_1h"
+      assert EventSummary.effective_list_time("in:events log_provider:axis-camera time:last_7d") == "last_7d"
+    end
+
+    test "replace_time_window/2 updates or inserts time while preserving existing filters and sort" do
+      assert EventSummary.replace_time_window("in:events log_provider:axis-camera", "last_24h") ==
+               "in:events log_provider:axis-camera time:last_24h"
+
+      assert EventSummary.replace_time_window(
+               "in:events log_provider:axis-camera time:last_1h sort:time:desc limit:50",
+               "last_7d"
+             ) == "in:events log_provider:axis-camera time:last_7d sort:time:desc limit:50"
+
+      assert EventSummary.replace_time_window(~s(in:events time:"last 2 days" severity:High), "last_24h") ==
+               "in:events severity:High time:last_24h"
+    end
+
+    test "camera_events_query/2 defaults to last_24h and preserves explicit time windows from an existing query" do
+      assert EventSummary.camera_events_query(:all_camera) ==
+               "in:events log_provider:axis-camera time:last_24h sort:time:desc"
+
+      assert EventSummary.camera_events_query(:axis_vapix, "in:events log_provider:axis-camera") ==
+               "in:events log_provider:axis-camera log_name:vapix_events time:last_24h sort:time:desc"
+
+      assert EventSummary.camera_events_query(:axis_mqtt, "in:events time:last_7d") ==
+               "in:events log_provider:axis-camera log_name:mqtt_events time:last_7d sort:time:desc"
+    end
+
+    test "device_events_query/2 scopes to device_uid and falls back to all camera events when blank" do
+      assert EventSummary.device_events_query("sr:cam-01", "last_24h") ==
+               "in:events device_uid:sr:cam-01 time:last_24h sort:time:desc"
+
+      assert EventSummary.device_events_query(nil, "last_24h") ==
+               "in:events log_provider:axis-camera time:last_24h sort:time:desc"
+    end
+
+    test "active_camera_preset/1 distinguishes all camera, VAPIX, MQTT, and unrelated queries" do
+      assert EventSummary.active_camera_preset("in:events log_provider:axis-camera") == :all_camera
+
+      assert EventSummary.active_camera_preset("in:events log_provider:axis-camera log_name:vapix_events") ==
+               :axis_vapix
+
+      assert EventSummary.active_camera_preset("in:events log_provider:axis-camera log_name:mqtt_events") == :axis_mqtt
+      assert EventSummary.active_camera_preset("in:events severity:High") == nil
+    end
+
+    test "quoted values and stats group-by buckets are never mistaken for the time filter" do
+      assert EventSummary.replace_time_window(~s(in:events message:"rate limit: exceeded"), "last_24h") ==
+               ~s(in:events message:"rate limit: exceeded" time:last_24h)
+
+      assert EventSummary.replace_time_window(~s(in:events message:"x time:last_1h" time:last_1h), "last_7d") ==
+               ~s(in:events message:"x time:last_1h" time:last_7d)
+
+      assert EventSummary.replace_time_window(~s[in:events stats:"count() as n by time:5m"], "last_24h") ==
+               ~s[in:events time:last_24h stats:"count() as n by time:5m"]
+
+      assert EventSummary.replace_time_window("in:events time:last_1h stats:count() as n by time:5m", "last_7d") ==
+               "in:events time:last_7d stats:count() as n by time:5m"
+
+      assert EventSummary.explicit_time_token("in:events stats:count() as n by time:5m") == :none
+      assert EventSummary.explicit_time_token(~s(in:events message:"time:last_7d")) == :none
+    end
+
+    test "the time filter is read and replaced under every spelling SRQL accepts" do
+      for query <- ["in:events TIME:last_7d", "in:events timeFrame:last_7d", "in:events timeframe:last_7d"] do
+        assert EventSummary.explicit_time_token(query) == {:ok, "last_7d"}
+        assert EventSummary.effective_list_time(query) == "last_7d"
+        assert EventSummary.replace_time_window(query, "last_24h") == "in:events time:last_24h"
+      end
+
+      assert EventSummary.explicit_time_token("in:events time:[2032-03-01 00:00:00,2032-03-02 12:00:00]") ==
+               {:ok, "[2032-03-01 00:00:00,2032-03-02 12:00:00]"}
+
+      assert {"last_7d", _start, _end} = EventSummary.window("in:events timeFrame:last_7d")
+    end
+
+    test "active_camera_preset/1 ignores negated filters and reads quoted values" do
+      assert EventSummary.active_camera_preset("in:events !log_provider:axis-camera") == nil
+
+      assert EventSummary.active_camera_preset(~s(in:events log_provider:"axis-camera" log_name:"mqtt_events")) ==
+               :axis_mqtt
+
+      assert EventSummary.active_camera_preset(~s(in:events log_provider:axis-camera log_name:"vapix_events")) ==
+               :axis_vapix
+    end
+  end
 end

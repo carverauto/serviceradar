@@ -1,0 +1,22 @@
+# gazelle:ignore
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+package(default_visibility = ["//demo:__subpackages__"])
+
+go_library(
+    name = "mqttemitter",
+    srcs = [
+        "emitter.go",
+        "mqtt.go",
+    ],
+    importpath = "github.com/carverauto/serviceradar/demo/mqttemitter",
+)
+
+go_test(
+    name = "mqttemitter_test",
+    size = "small",
+    srcs = [
+        "emitter_test.go",
+    ],
+    embed = [":mqttemitter"],
+)

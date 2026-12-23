@@ -128,3 +128,43 @@ func TestClipByName(t *testing.T) {
 		t.Fatalf("unexpected hit")
 	}
 }
+
+func TestConfigFromEnvMQTTWiring(t *testing.T) {
+	t.Setenv("REPLAYER_S3_ENDPOINT", "https://s3.example.test")
+	t.Setenv("REPLAYER_S3_BUCKET", "synthetic-bucket")
+	t.Setenv("REPLAYER_S3_ACCESS_KEY", "synth-ak")
+	t.Setenv("REPLAYER_S3_SECRET_KEY", "synth-sk")
+	t.Setenv("MQTT_BROKER_ADDR", "")
+
+	cfg, err := ConfigFromEnv()
+	if err != nil {
+		t.Fatalf("ConfigFromEnv (mqtt disabled): %v", err)
+	}
+	if cfg.MQTT.Enabled() {
+		t.Fatal("expected MQTT emitter to remain opt-in disabled when MQTT_BROKER_ADDR is empty")
+	}
+
+	t.Setenv("MQTT_BROKER_ADDR", "broker.example.test:8883")
+	t.Setenv("MQTT_CAMERA_SERIALS", "")
+	t.Setenv("MQTT_USERNAME", "")
+	t.Setenv("MQTT_PASSWORD", "")
+
+	cfg, err = ConfigFromEnv()
+	if err != nil {
+		t.Fatalf("ConfigFromEnv (mqtt enabled): %v", err)
+	}
+	if !cfg.MQTT.Enabled() {
+		t.Fatal("expected MQTT emitter to be enabled when MQTT_BROKER_ADDR is set")
+	}
+	if cfg.MQTT.ClientID != "rtsp-replayer" {
+		t.Fatalf("ClientID = %q, want rtsp-replayer", cfg.MQTT.ClientID)
+	}
+	if len(cfg.MQTT.CameraSerials) != 6 || cfg.MQTT.CameraSerials[0] != "drone-highway" {
+		t.Fatalf("CameraSerials = %v, want 6 embedded paths starting with drone-highway", cfg.MQTT.CameraSerials)
+	}
+
+	t.Setenv("MQTT_PASSWORD", "secret-without-user")
+	if _, err := ConfigFromEnv(); err == nil {
+		t.Fatal("expected ConfigFromEnv to reject MQTT_PASSWORD without MQTT_USERNAME")
+	}
+}

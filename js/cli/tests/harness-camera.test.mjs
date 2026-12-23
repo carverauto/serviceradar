@@ -45,57 +45,19 @@ test("harness camera mock plays attached tiles and logs open and close", () => {
   assert.equal(camera.activeCount(), 0)
 })
 
-// camera-walls spec: an open beyond the viewer's live budget is refused with
-// live_budget_exhausted; only a host without a budget keeps the nine-session cap.
-test("an issued budget is the only cap; a host without one throws session_limit on the tenth open", async () => {
-  const budgeted = createHarnessCameraApi({budget: 4, documentRef: fakeDocument()})
-  assert.equal((await budgeted.budget()).limit, 4)
-  for (let i = 0; i < 4; i += 1) assert.equal(openAndWatch(budgeted, request).handle.state, "playing")
-  const fifth = openAndWatch(budgeted, request)
-  const retired = openAndWatch(budgeted, {...request, camera_source_id: "harness-cam-017"})
+test("every camera opened plays; an open without a profile is rejected", () => {
+  const camera = createHarnessCameraApi({documentRef: fakeDocument()})
+  const handles = Array.from({length: 100}, () => openAndWatch(camera, request).handle)
 
-  const empty = createHarnessCameraApi({budget: 0, documentRef: fakeDocument()})
-  const first = openAndWatch(empty, request)
-  await settle()
-
-  assert.equal(fifth.states.at(-1).reason, CAMERA_API_ERRORS.LIVE_BUDGET_EXHAUSTED)
-  assert.equal(retired.states.at(-1).reason, CAMERA_API_ERRORS.CAMERA_RETIRED)
-  assert.equal(first.states.at(-1).reason, CAMERA_API_ERRORS.LIVE_BUDGET_EXHAUSTED)
-  assert.equal(budgeted.activeCount(), 4)
-
-  const unbudgeted = createHarnessCameraApi({budget: null, documentRef: fakeDocument()})
-  assert.equal(unbudgeted.budget, undefined)
-  for (let i = 0; i < 9; i += 1) unbudgeted.open(request)
-  assert.throws(() => unbudgeted.open(request), (error) => error.code === CAMERA_API_ERRORS.SESSION_LIMIT)
-  const retiredAtCap = openAndWatch(unbudgeted, {...request, camera_source_id: "harness-cam-017"})
-  await settle()
-  assert.equal(retiredAtCap.states.at(-1).reason, CAMERA_API_ERRORS.CAMERA_RETIRED)
-
-  unbudgeted.closeAll()
-  assert.equal(unbudgeted.activeCount(), 0)
-
+  assert.ok(handles.every((handle) => handle.state === "playing"))
+  assert.equal(camera.activeCount(), 100)
+  assert.equal(camera.maxSessions, Infinity)
+  assert.equal(camera.errors.SESSION_LIMIT, "session_limit")
+  assert.equal(camera.budget, undefined)
   assert.throws(
-    () => createHarnessCameraApi().open({camera_source_id: "cam-1"}),
+    () => camera.open({camera_source_id: "cam-1"}),
     (error) => error.code === CAMERA_API_ERRORS.INVALID_REQUEST
   )
-})
-
-test("opens past the budget left by other tabs are refused with live_budget_exhausted", async () => {
-  const camera = createHarnessCameraApi({budget: 4, heldElsewhere: 2, documentRef: fakeDocument()})
-  const first = openAndWatch(camera, {...request, camera_source_id: "cam-1"})
-  openAndWatch(camera, {...request, camera_source_id: "cam-2"})
-  const refused = openAndWatch(camera, {...request, camera_source_id: "cam-3"})
-  await settle()
-
-  assert.equal(first.handle.state, "playing")
-  assert.deepEqual(
-    refused.states.map(({state, reason}) => [state, reason]),
-    [["requesting", undefined], ["failed", "live_budget_exhausted"]]
-  )
-  assert.equal(camera.activeCount(), 2)
-
-  first.handle.close()
-  assert.equal(openAndWatch(camera, {...request, camera_source_id: "cam-3"}).handle.state, "playing")
 })
 
 // The synthetic estate (README): three cameras per gate across terminals A, B
@@ -188,12 +150,11 @@ test("a live handle closed by its first listener delivers closed once and never 
 })
 
 test("closeAll closes refused opens before their failure arrives, and no failure follows", async () => {
-  const camera = createHarnessCameraApi({budget: 4, heldElsewhere: 3, documentRef: fakeDocument()})
+  const camera = createHarnessCameraApi({documentRef: fakeDocument()})
   const live = openAndWatch(camera, {...request, camera_source_id: "cam-1"})
   const refused = {
     retired: openAndWatch(camera, {...request, camera_source_id: "harness-cam-017"}),
     missing: openAndWatch(camera, {...request, camera_source_id: "harness-cam-011"}),
-    overBudget: openAndWatch(camera, {...request, camera_source_id: "cam-2"}),
   }
 
   camera.closeAll()
@@ -207,17 +168,16 @@ test("closeAll closes refused opens before their failure arrives, and no failure
 })
 
 test("a refused open never reports a relay session, from requesting through close", async () => {
-  const camera = createHarnessCameraApi({budget: 1, heldElsewhere: 1, documentRef: fakeDocument()})
+  const camera = createHarnessCameraApi({documentRef: fakeDocument()})
   const refused = {
     retired: openAndWatch(camera, {...request, camera_source_id: "harness-cam-017"}),
     missing: openAndWatch(camera, {...request, camera_source_id: "harness-cam-011"}),
-    overBudget: openAndWatch(camera, {...request, camera_source_id: "cam-1"}),
   }
   const ids = Object.values(refused).map(({handle}) => handle.relaySessionId)
   await settle()
   for (const {handle} of Object.values(refused)) handle.close()
 
-  assert.deepEqual(ids, [null, null, null])
+  assert.deepEqual(ids, [null, null])
   for (const [kind, {handle, states}] of Object.entries(refused)) {
     assert.deepEqual(states.map((event) => event.state), ["requesting", "failed", "closed"], kind)
     assert.ok(states.every((event) => event.relay_session_id === null), kind)

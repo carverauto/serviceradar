@@ -2,15 +2,26 @@
 
 ### Requirement: Optional chart-managed TURN server
 The Helm chart SHALL offer an optional TURN server, disabled by default.
-When enabled, it SHALL expose UDP and TCP 3478 and, optionally, TLS 5349 to clients, through a LoadBalancer Service whose ports are `externalPorts` or through the shared Gateway API gateway. `service.type` other than LoadBalancer SHALL fail rendering and direct the operator to gateway exposure.
+When enabled, it SHALL expose UDP and TCP 3478 and, optionally, TLS 5349 to clients in one of three ways: all through a LoadBalancer Service whose ports are `externalPorts`, all through the shared Gateway API gateway, or UDP through a dedicated LoadBalancer Service with TCP and TLS through the shared gateway. `service.type` other than LoadBalancer SHALL fail rendering and direct the operator to gateway exposure.
 Its relay port range SHALL be bounded and reachable only from inside the cluster.
-It SHALL require an explicit external hostname and authenticate with the same shared-secret Secret as the `static_secret` backend.
+It SHALL require an explicit external hostname, `webrtc.turnServer.externalHostname`, and authenticate with the same shared-secret Secret as the `static_secret` backend.
+It SHALL accept an optional `webrtc.turnServer.udpExternalHostname`, defaulting to `externalHostname`. The UDP TURN URL SHALL use `udpExternalHostname`; the TCP and TLS TURN URLs SHALL use `externalHostname`. Rendering a dedicated UDP LoadBalancer Service next to the shared gateway SHALL fail when `udpExternalHostname` is not set.
 It SHALL relay only to the current addresses of media-serving pods, on the configured media port range, and SHALL deny every other destination, including loopback, link-local, RFC 1918, CGNAT, ULA, public and cluster addresses.
 Relayed media SHALL cross the TURN server once: the media-serving peer SHALL send from its own media socket to the browser's relay address and SHALL NOT hold an allocation on that server.
 
 #### Scenario: Enabled without an external hostname
 - **WHEN** an operator enables the TURN server without setting its external hostname
 - **THEN** chart rendering SHALL fail with an error naming the missing value
+
+#### Scenario: Split exposure without a UDP hostname
+- **WHEN** an operator exposes UDP through a dedicated LoadBalancer Service and TCP and TLS through the shared gateway without setting `udpExternalHostname`
+- **THEN** chart rendering SHALL fail with an error naming `udpExternalHostname`
+
+#### Scenario: Split exposure with a UDP hostname
+- **GIVEN** UDP exposed through a dedicated LoadBalancer Service and TCP and TLS through the shared gateway, with `udpExternalHostname` set
+- **WHEN** a viewer receives its ICE servers
+- **THEN** the UDP TURN URL SHALL name `udpExternalHostname`
+- **AND** the TCP and TLS TURN URLs SHALL name `externalHostname`
 
 #### Scenario: Relay to an unrelated cluster address is refused
 - **GIVEN** the chart-managed TURN server is running
@@ -70,7 +81,6 @@ It SHALL report the listener count and the buffer size the kernel granted.
 ### Requirement: Several TURN replicas by default
 The chart SHALL run three TURN server replicas by default when the TURN server is enabled, and a viewer's relay SHALL work on whichever replica holds its allocation.
 Replicas SHALL be spread across nodes, protected by a PodDisruptionBudget that allows at most one voluntary disruption at a time, and rolled with `maxUnavailable: 0` and `maxSurge: 1`.
-Chart rendering SHALL fail when more than one replica is configured while media still crosses the TURN server twice.
 The Docker Compose stack SHALL run one TURN server.
 
 #### Scenario: Two viewers land on different replicas
@@ -87,10 +97,6 @@ The Docker Compose stack SHALL run one TURN server.
 - **GIVEN** a cluster with one schedulable node
 - **WHEN** the TURN server is enabled or rolled with default values
 - **THEN** every replica SHALL be scheduled
-
-#### Scenario: Two hops with several replicas
-- **WHEN** an operator configures several replicas with single-hop relaying off
-- **THEN** rendering SHALL fail with an error that names single-hop relaying as the requirement
 
 ### Requirement: One client flow stays on one replica
 Every datagram of one client source address and port SHALL reach the replica that holds its allocation for as long as that replica is serving, both through the shared gateway's UDP listener and through a dedicated LoadBalancer Service.
@@ -153,11 +159,12 @@ The relay container SHALL share a network only with the media-serving container.
 - **THEN** the TURN server SHALL refuse it
 
 ### Requirement: Media path in front of the relay is loss-aware
-The chart SHALL offer a dedicated LoadBalancer Service for the relay's UDP port in addition to exposure through the shared gateway, and SHALL allow TCP and TLS relay to stay on the shared gateway at the same time.
+The chart SHALL offer a dedicated LoadBalancer Service for the relay's UDP port, reached through `udpExternalHostname`, while TCP and TLS relay stay on the shared gateway under `externalHostname`.
 Media senders SHALL pace keyframes.
 The system SHALL report receive-buffer errors of the shared gateway separately from those of the relay when it can read them, and documentation SHALL state that relay metrics do not show loss in the gateway.
 
 #### Scenario: Dedicated load balancer for media
+- **GIVEN** `udpExternalHostname` resolves to the dedicated UDP Service and `externalHostname` to the shared gateway
 - **WHEN** an operator enables the dedicated UDP Service and keeps TLS relay on the shared gateway
 - **THEN** relayed UDP media SHALL NOT pass through the shared gateway
 - **AND** clients on networks that block UDP SHALL still reach the relay over TLS

@@ -111,7 +111,7 @@ Selecting a drone on the map SHALL highlight its tile, and selecting a tile SHAL
 
 #### Scenario: Overlay toggled on
 - **WHEN** the user enables the camera overlay
-- **THEN** the dashboard SHALL open streams for the visible drones up to the tile limit and play them concurrently
+- **THEN** the dashboard SHALL open streams for the visible drones and play them concurrently
 
 #### Scenario: Overlay toggled off
 - **WHEN** the user hides the overlay
