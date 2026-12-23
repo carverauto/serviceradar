@@ -94,21 +94,17 @@ public final class AppModel {
     /// Gives up a saved list that cannot be read, with the tokens and data of its installations.
     public func startOver() {
         guard case .failed(.savedListUnreadable, _) = state else { return }
-        do {
-            try storage.deleteAll()
-        } catch {
-            return show(.failed(.storageUnavailable, during: .start))
-        }
-        lock.switchOff()
-        list = InstallationList()
-        addressInput = ""
         run(.starting) {
             do {
                 try await self.storage.deleteMapTiles()
-                return .connect
+                try self.storage.deleteAll()
             } catch {
                 return .failed(.storageUnavailable, during: .start)
             }
+            self.lock.switchOff()
+            self.list = InstallationList()
+            self.addressInput = ""
+            return .connect
         }
     }
 

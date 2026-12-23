@@ -337,4 +337,22 @@ import Testing
         try await device.settle()
         try device.shown(host)
     }
+
+    @Test func anUnreadableListStaysUntilTheMapTilesAreGone() async throws {
+        let stored = Data("[]".utf8)
+        device.storage.change { $0.list = stored }
+        device.storage.lock(.tiles)
+        app.start()
+        app.startOver()
+        try await device.settle()
+        #expect(app.state == .failed(.storageUnavailable, during: .start))
+        app.retry()
+        #expect(app.state == .failed(.savedListUnreadable, during: .start))
+        #expect(device.storage.content.list == stored)
+
+        device.storage.unlock()
+        app.startOver()
+        try await device.settle()
+        #expect(app.state == .connect && device.storage.content.list == nil)
+    }
 }

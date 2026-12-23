@@ -14,26 +14,30 @@ class ScenarioTest(private val name: String) {
     @Test
     fun appAnswersAsTheScenarioSays() = runTest {
         val phone = ScenarioPhone(this)
-        Scenario.read(name).steps.forEachIndexed { number, step ->
-            when (step) {
-                is Scenario.Step.Answers -> phone.server.change(step.byRequest)
+        try {
+            Scenario.read(name).steps.forEachIndexed { number, step ->
+                when (step) {
+                    is Scenario.Step.Answers -> phone.server.change(step.byRequest)
 
-                is Scenario.Step.Action -> phone.perform(step.name, step.parameters)
+                    is Scenario.Step.Action -> phone.perform(step.name, step.parameters)
 
-                is Scenario.Step.Expect -> {
-                    // Read also when it is not expected, so that the next step starts from here.
-                    val sent = phone.value("sent")
-                    for ((key, expected) in step.values) {
-                        val at = "$name, step $number: $key"
-                        if (key == "sent") {
-                            assertEquals(at, inAnyOrder(expected), inAnyOrder(sent))
-                        } else {
-                            assertEquals(at, expected, phone.value(key))
+                    is Scenario.Step.Expect -> {
+                        // Read also when it is not expected, so that the next step starts from here.
+                        val sent = phone.value("sent")
+                        for ((key, expected) in step.values) {
+                            val at = "$name, step $number: $key"
+                            if (key == "sent") {
+                                assertEquals(at, inAnyOrder(expected), inAnyOrder(sent))
+                            } else {
+                                assertEquals(at, expected, phone.value(key))
+                            }
                         }
                     }
                 }
+                assertEquals("$name, step $number", emptyList<String>(), phone.server.problems)
             }
-            assertEquals("$name, step $number", emptyList<String>(), phone.server.problems)
+        } finally {
+            phone.close()
         }
     }
 

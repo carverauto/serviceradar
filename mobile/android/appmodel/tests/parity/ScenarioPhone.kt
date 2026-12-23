@@ -21,6 +21,7 @@ import java.util.Locale
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelChildren
 import kotlinx.coroutines.job
 import kotlinx.coroutines.test.TestScope
@@ -38,8 +39,8 @@ class ScenarioPhone(test: TestScope) {
     val server = ScenarioServer()
     private val phone = Phone(test, server)
 
-    /** Ends with the test. */
-    private val screens = test.backgroundScope.coroutineContext.let { CoroutineScope(it + SupervisorJob(it.job)) }
+    /** Ends with [close]. */
+    private val screens = test.coroutineContext.let { CoroutineScope(it + SupervisorJob(it.job)) }
     private var codes = 0
     private var folder: PagedList<Int, FolderPage>? = null
     private var dashboard: OpenDashboard? = null
@@ -120,6 +121,9 @@ class ScenarioPhone(test: TestScope) {
             else -> error("unknown browser answer $answer")
         }
     }
+
+    /** The test is over. */
+    fun close() = screens.cancel()
 
     /** What the user had open belongs to the app before. */
     private fun forgetScreens() {
