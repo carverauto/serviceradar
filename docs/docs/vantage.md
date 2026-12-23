@@ -131,8 +131,8 @@ stream without requiring operators to memorize SRQL syntax:
 
 ## Moving a camera
 
-On a camera's live page, a camera that can pan, tilt or zoom shows its controls
-below the video, also in full screen. You need the
+On a camera's live page, a camera that can pan, tilt, zoom or use presets shows
+its controls below the video, also in full screen. You need the
 [**Move cameras**](./rbac-and-roles.md) permission and live view for that
 camera; without the permission the controls are disabled. Recorded playback has none.
 

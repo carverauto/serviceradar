@@ -248,8 +248,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
 
   defp request(%{assigns: %{ptz: %{session: session}}} = socket, fun, on_success) do
     case fun.(session) do
-      :ok -> update_ptz(socket, on_success)
-      {:error, reason} when reason in [:not_ready, :preset_not_found, :rate_limited] -> refused(socket, reason)
+      :ok ->
+        update_ptz(socket, on_success)
+
+      {:error, reason} when reason in [:not_ready, :preset_not_found, :rate_limited] ->
+        refused(socket, reason)
+
       {:error, reason} ->
         drop_session_events(socket.assigns.ptz.camera_source_id)
         socket |> update_ptz(ended()) |> refused(reason)
