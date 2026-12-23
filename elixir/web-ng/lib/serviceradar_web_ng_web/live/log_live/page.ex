@@ -47,7 +47,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Page do
 
   def render(assigns) do
     pagination = get_in(assigns, [:srql, :pagination]) || %{}
-    assigns = assign(assigns, :pagination, pagination)
+
+    assigns =
+      assigns
+      |> assign(:pagination, pagination)
+      |> assign_new(:event_type_picker, &EventTypePicker.initial_state/0)
 
     ~H"""
     <Layouts.app flash={@flash} current_scope={@current_scope} srql={@srql}>
