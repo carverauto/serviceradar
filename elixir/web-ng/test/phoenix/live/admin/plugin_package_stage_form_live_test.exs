@@ -54,7 +54,29 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginPackageStageFormLiveTest do
       )
 
     assert html =~ "Validation errors"
-    assert html =~ "fields[2].control contains an unsupported value"
+    assert html =~ "fields[2].control must be one of: text, password, textarea"
+    assert Packages.list(%{"plugin_id" => plugin_id}, actor: actor) == []
+  end
+
+  test "rejects an explicitly empty tls_policies list and stages nothing", %{
+    conn: conn,
+    actor: actor,
+    plugin_id: plugin_id
+  } do
+    {:ok, lv, _html} = live(conn, ~p"/settings/agents/plugins/new")
+
+    html =
+      submit_manifest(
+        lv,
+        String.replace(
+          manifest_yaml(plugin_id),
+          "credential_kind: username_password\n",
+          "credential_kind: username_password\n          tls_policies: []\n"
+        )
+      )
+
+    assert html =~ "Validation errors"
+    assert html =~ "tls_policies must be a non-empty list"
     assert Packages.list(%{"plugin_id" => plugin_id}, actor: actor) == []
   end
 
