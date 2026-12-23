@@ -511,6 +511,14 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
       assert %{id: "p-default"} = CameraMultiview.select_profile_for_quality(profiles, "high", 1)
       assert %{id: "p-tile"} = CameraMultiview.select_profile_for_quality(profiles, "auto", 4)
       assert %{id: "p-tile"} = CameraMultiview.select_profile_for_quality(profiles, "auto", 16)
+
+      # Only an exact "default" label ranks as main; a name that merely contains "default" does not.
+      named_default_low = [
+        %{id: "p-tile", profile_name: "medium-1280x720", relay_eligible: true},
+        %{id: "p-default-low", profile_name: "default-low", relay_eligible: true}
+      ]
+
+      assert %{id: "p-tile"} = CameraMultiview.select_profile_for_quality(named_default_low, "high", 1)
     end
   end
 

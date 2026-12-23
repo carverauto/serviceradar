@@ -63,6 +63,11 @@ func TestAxisDefaultStreams(t *testing.T) {
 			if !details.InventoryComplete {
 				t.Fatal("inventory_complete = false, want true")
 			}
+			for _, ep := range details.Endpoints {
+				if ep.Path == axisParamImageSizePath {
+					t.Fatalf("optional size request %q was listed as an endpoint", axisParamImageSizePath)
+				}
+			}
 			if len(details.CameraDescriptors) != 1 {
 				t.Fatalf("descriptors = %d, want 1", len(details.CameraDescriptors))
 			}
@@ -71,6 +76,23 @@ func TestAxisDefaultStreams(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("camera with configured stream profiles skips image size request", func(t *testing.T) {
+		camera := newFakeAxisCamera(nil)
+		details := decodeAxisInventoryDetails(t, runAxisCheck(t, axisConfig(true), camera))
+		if !details.InventoryComplete {
+			t.Fatal("inventory_complete = false, want true")
+		}
+		for _, req := range camera.requests {
+			if req == "GET "+axisParamImageSizePath {
+				t.Fatalf("configured-profile camera issued unexpected size request: %v", camera.requests)
+			}
+		}
+		want := map[string][2]any{"InventedMain": {1920.0, 1080.0}, "InventedSub": {640.0, 360.0}}
+		if got := axisProfileSizes(details.CameraDescriptors[0]); !reflect.DeepEqual(got, want) {
+			t.Fatalf("streams = %v, want %v", got, want)
+		}
+	})
 }
 
 func TestAxisDefaultStreamsInBatchedFleetPoll(t *testing.T) {

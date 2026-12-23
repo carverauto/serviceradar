@@ -181,6 +181,21 @@ func TestAxisCameraSourceResolution(t *testing.T) {
 			wantClass: sdk.CameraSourceFailureNotFound,
 		},
 		{
+			name:      "non-canonical smaller stream id is source_not_found",
+			config:    axisConfig(false),
+			profileID: "medium-01280x720",
+			routes: map[string]fakeAxisRoute{
+				"POST " + axisStreamProfilePath: {status: http.StatusOK, body: axisNoStreamProfiles},
+			},
+			wantClass: sdk.CameraSourceFailureNotFound,
+		},
+		{
+			name:      "synthetic smaller stream id is source_not_found when camera has stream profiles",
+			config:    axisConfig(false),
+			profileID: "medium-1280x720",
+			wantClass: sdk.CameraSourceFailureNotFound,
+		},
+		{
 			name:      "camera 401 is authentication_failed",
 			config:    axisConfig(true),
 			profileID: "InventedMain",

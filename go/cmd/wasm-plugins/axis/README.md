@@ -10,7 +10,7 @@ ServiceRadar TinyGo/WASM plugin for AXIS cameras running AXIS OS 10, 11, 12 or l
 - API discovery probe via `POST /axis-cgi/apidiscovery.cgi` (`getApiList`) with legacy `GET` fallback
 - Stream endpoint discovery via `POST /axis-cgi/streamprofile.cgi` (`list`) with `param.cgi` / legacy `streamprofile.cgi?list` fallbacks
 - A camera without stream profiles reports a `default` H.264 stream at full size. One additional `param.cgi` request reads its picture sizes and adds a smaller `medium-<width>x<height>` stream for camera grids: the largest size of the same shape that is at most 1280 pixels wide. Without a usable answer only `default` is reported.
-- Stream profile metadata includes `width` and `height` when the profile specifies a resolution. The `bitrate` field gives the MBR maximum or ABR target in bits per second. VBR and camera defaults have no explicit limit to report.
+- Stream profile metadata includes `width` and `height` when the profile specifies a resolution or the camera reports its default picture size. The `bitrate` field gives the MBR maximum or ABR target in bits per second. VBR and camera defaults have no explicit limit to report.
 - [Event collection](../../../../docs/docs/wasm-plugins.md#axis-camera-fleets) via WebSocket or native MQTT. WebSocket requests to `/vapix/ws-data-stream` use Digest or Basic `Authorization` headers (never URL userinfo) and honor `insecure_skip_verify` and `event_topic_filters`.
 - Emits compact `serviceradar.plugin_result.v1` summaries, streamed `serviceradar.camera_descriptor.v1` batches (`emit_inventory_batch` with non-secret `source_origin`), and canonical `serviceradar.metric.v1` telemetry for AXIS health metrics
 - The [streaming package](plugin.stream.yaml) runs `stream_camera`. It checks device identity over VAPIX before relaying a single H.264 track over RTSP/TCP with interleaved RTP. RTSP negotiates authentication separately from HTTP.
@@ -133,7 +133,9 @@ plugin match an AXIS serial derived from the MAC without an identity probe.
 The plugin reads the selected camera's stream profiles, rebuilds the address for
 the requested `vendor_profile_id` (an empty id selects the first profile), puts
 the configured `username`/`password` in the URL userinfo, percent-encoded, and
-submits only a `serviceradar.camera_source_resolution.v1` document. Without
+submits only a `serviceradar.camera_source_resolution.v1` document. For a camera
+without stream profiles, `default` (or an empty id) and `medium-<width>x<height>`
+are rebuilt directly without another `param.cgi` request. Without
 configured credentials the address has no userinfo. An unknown profile is
 `source_not_found`, HTTP 401/403 is `authentication_failed`, a host-reported
 timeout is `connect_timeout`, and any other transport failure is
