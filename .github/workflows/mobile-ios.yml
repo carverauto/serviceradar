@@ -52,7 +52,8 @@ jobs:
         run: |
           set -euo pipefail
           xcodebuild -version
-          bazelisk build --config=ios_simulator //ios/app:ServiceRadar //ios/mapproof:MapProof
+          bazelisk build --config=ios_simulator //ios/app:ServiceRadar //ios/mapproof:MapProof \
+            //ios/media:build_test
 
   # Each target drives its own simulator for up to half an hour, so each has its own runner.
   ui_tests:

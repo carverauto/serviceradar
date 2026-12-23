@@ -93,7 +93,7 @@
 
     ["androidx.compose.ui:ui:1.13.1@aar","da8a37ff8f6e419db5eb381cc2b16435860351284cd0106601cba2188bc072a1",2114098996,{"requests":[{"force_version":true}]}],
 
-    ["androidx.concurrent:concurrent-futures:1.1.0","0ce067c514a0d1049d1bebdf709e344ed3266fe9744275682937cdcb13334e9e",232473009],
+    ["androidx.concurrent:concurrent-futures:1.2.0","4810315a798690b5d3bb40c92bcd41c045fd2c36bbfc50b27cbac3d6a0eda190",-1321647298],
 
     ["androidx.core:core-ktx:1.18.0@aar","c7c511e3df838fcbcb61ace36944de6bb7c10eb597be546974f001119939c85d",551763304],
 
@@ -106,6 +106,8 @@
     ["androidx.customview:customview:1.0.0@aar","20e5b8f6526a34595a604f56718da81167c0b40a7a94a57daa355663f2594df2",301801202],
 
     ["androidx.emoji2:emoji2:1.7.0@aar","121738bd60060c7bb3742f10c034edc93f2a38b6de8ca8648bc799eda65b1bbf",467351470],
+
+    ["androidx.exifinterface:exifinterface:1.3.6@aar","1804105e9e05fdd8f760413bad5de498c381aa329f4f9d94c851bc891ac654c6",1655565363],
 
     ["androidx.fragment:fragment:1.8.9@aar","12de5b89ab6641c1d8da82b63dc816652622b06d2781b949b6fbd2dff9fac492",-733106328],
 
@@ -153,6 +155,22 @@
 
     ["androidx.loader:loader:1.0.0@aar","11f735cb3b55c458d470bed9e25254375b518b4b1bad6926783a7026db0f5025",-974940521],
 
+    ["androidx.media3:media3-common:1.11.2@aar","0a0a63a7b8a04373dcec765d9172c3b5013f3945ffe5dc98192bbadc4f9f6d8e",1155625848,{"requests":[{"force_version":true}]}],
+
+    ["androidx.media3:media3-container:1.11.2@aar","930fca2f018f06f1d08c12599f8c97f31eddbd728edee5de06eb53a882f8fc54",668329553],
+
+    ["androidx.media3:media3-database:1.11.2@aar","520e6f814e42a7d428db187ac073b453c0fcba0f4f5f4edd1cf33fafd2cfb740",-1416111130],
+
+    ["androidx.media3:media3-datasource:1.11.2@aar","490fd23c7562a6a1183d63bf854b291ae3a77dce5a151450aa1937148c80c60b",2286951,{"requests":[{"force_version":true}]}],
+
+    ["androidx.media3:media3-decoder:1.11.2@aar","c3bcd704959026e0d644b0260f9e682a2e26e7357c2cf82d990bcb323f800d49",-1379489852],
+
+    ["androidx.media3:media3-exoplayer-hls:1.11.2@aar","bd7aeac8dc60b3ee926eddbe05e29f27dc53c81514cae3271b2edab693f34262",-1780895468,{"requests":[{"force_version":true}]}],
+
+    ["androidx.media3:media3-exoplayer:1.11.2@aar","80f9c174ffd0fbdda8aa0078cd48c756a1954ec11b289a1e6fac41f6d02c8f17",-334581712,{"requests":[{"force_version":true}]}],
+
+    ["androidx.media3:media3-extractor:1.11.2@aar","6b2d58d23a0c53425249d8b7c945600019d61a8b404c8fb8cd9ca860c5738508",-110228256],
+
     ["androidx.navigationevent:navigationevent-android:1.1.0@aar","ea7943bc61d52b42a7a2cbcbde14c9b10e7baf9e09a8fe54d8cb17d3bb5dbfd9",1636481565,{"requests":[{"force_version":true}]}],
 
     ["androidx.navigationevent:navigationevent-compose-android:1.0.0@aar","5cee018dbe130b538d2c43cc6f383a109a98f19ba9c8d7a6dda8ca90a2034671",776884715],
@@ -195,7 +213,11 @@
 
     ["com.google.code.gson:gson:2.10.1","4241c14a7727c34feea6507ec801318a3d4a90f070e4525681079fb94ee4c593",-2041295660],
 
-    ["com.google.guava:listenablefuture:1.0","e4ad7607e5c0477c6f890ef26a49cb8d1bb4dffb650bab4502afee64644e3069",-448226012],
+    ["com.google.guava:failureaccess:1.0.2","8a8f81cf9b359e3f6dfa691a1e776985c061ef2f223c9b2c80753e1b458e8064",-1421506776],
+
+    ["com.google.guava:guava:33.3.1-android","2c3e41d1b380f2044d257947a3aa82dabf3ae4b978622745254aa18b6cf89ab0",228005309],
+
+    ["com.google.guava:listenablefuture:9999.0-empty-to-avoid-conflict-with-guava","b372a037d4230aa57fbeffdef30fd6123f9c0c2db85d0aced00c91b974f33f99",-631423410],
 
     ["com.jakewharton.timber:timber:5.0.1@aar","c6edddfcc8eff42a1604c8577fcfa4b4ffd9f252122c52ea36cfe7967f512f71",108999680],
 
@@ -705,6 +727,9 @@
       "org.jetbrains.kotlin:kotlin-stdlib",
       "org.jspecify:jspecify"
     ],
+    "androidx.exifinterface:exifinterface:aar": [
+      "androidx.annotation:annotation"
+    ],
     "androidx.fragment:fragment:aar": [
       "androidx.activity:activity:aar",
       "androidx.annotation:annotation",
@@ -859,6 +884,50 @@
       "androidx.lifecycle:lifecycle-livedata:aar",
       "androidx.lifecycle:lifecycle-viewmodel:aar"
     ],
+    "androidx.media3:media3-common:aar": [
+      "androidx.annotation:annotation",
+      "androidx.annotation:annotation-experimental:aar",
+      "com.google.guava:guava"
+    ],
+    "androidx.media3:media3-container:aar": [
+      "androidx.annotation:annotation",
+      "androidx.media3:media3-common:aar"
+    ],
+    "androidx.media3:media3-database:aar": [
+      "androidx.annotation:annotation",
+      "androidx.media3:media3-common:aar"
+    ],
+    "androidx.media3:media3-datasource:aar": [
+      "androidx.annotation:annotation",
+      "androidx.exifinterface:exifinterface:aar",
+      "androidx.media3:media3-common:aar",
+      "androidx.media3:media3-database:aar"
+    ],
+    "androidx.media3:media3-decoder:aar": [
+      "androidx.annotation:annotation",
+      "androidx.media3:media3-common:aar"
+    ],
+    "androidx.media3:media3-exoplayer-hls:aar": [
+      "androidx.annotation:annotation",
+      "androidx.concurrent:concurrent-futures",
+      "androidx.media3:media3-exoplayer:aar"
+    ],
+    "androidx.media3:media3-exoplayer:aar": [
+      "androidx.annotation:annotation",
+      "androidx.exifinterface:exifinterface:aar",
+      "androidx.media3:media3-common:aar",
+      "androidx.media3:media3-container:aar",
+      "androidx.media3:media3-database:aar",
+      "androidx.media3:media3-datasource:aar",
+      "androidx.media3:media3-decoder:aar",
+      "androidx.media3:media3-extractor:aar"
+    ],
+    "androidx.media3:media3-extractor:aar": [
+      "androidx.annotation:annotation",
+      "androidx.media3:media3-common:aar",
+      "androidx.media3:media3-container:aar",
+      "androidx.media3:media3-decoder:aar"
+    ],
     "androidx.navigationevent:navigationevent-android:aar": [
       "androidx.annotation:annotation-jvm",
       "androidx.collection:collection-jvm",
@@ -966,6 +1035,10 @@
     ],
     "com.code-intelligence:jazzer": [
       "com.code-intelligence:jazzer-api"
+    ],
+    "com.google.guava:guava": [
+      "com.google.guava:failureaccess",
+      "com.google.guava:listenablefuture"
     ],
     "com.jakewharton.timber:timber:aar": [
       "org.jetbrains.kotlin:kotlin-stdlib",
@@ -1181,6 +1254,7 @@
       "androidx.customview:customview-poolingcontainer:aar",
       "androidx.customview:customview:aar",
       "androidx.emoji2:emoji2:aar",
+      "androidx.exifinterface:exifinterface:aar",
       "androidx.fragment:fragment:aar",
       "androidx.graphics:graphics-path:aar",
       "androidx.graphics:graphics-shapes-android:aar",
@@ -1204,6 +1278,14 @@
       "androidx.lifecycle:lifecycle-viewmodel-savedstate:aar",
       "androidx.lifecycle:lifecycle-viewmodel:aar",
       "androidx.loader:loader:aar",
+      "androidx.media3:media3-common:aar",
+      "androidx.media3:media3-container:aar",
+      "androidx.media3:media3-database:aar",
+      "androidx.media3:media3-datasource:aar",
+      "androidx.media3:media3-decoder:aar",
+      "androidx.media3:media3-exoplayer-hls:aar",
+      "androidx.media3:media3-exoplayer:aar",
+      "androidx.media3:media3-extractor:aar",
       "androidx.navigationevent:navigationevent-android:aar",
       "androidx.navigationevent:navigationevent-compose-android:aar",
       "androidx.navigationevent:navigationevent-compose:aar",
@@ -1225,6 +1307,8 @@
       "com.code-intelligence:jazzer-api",
       "com.github.curious-odd-man:rgxgen",
       "com.google.code.gson:gson",
+      "com.google.guava:failureaccess",
+      "com.google.guava:guava",
       "com.google.guava:listenablefuture",
       "com.jakewharton.timber:timber:aar",
       "com.squareup.okhttp3:okhttp",
@@ -1325,6 +1409,7 @@
       "androidx.customview:customview-poolingcontainer:aar",
       "androidx.customview:customview:aar",
       "androidx.emoji2:emoji2:aar",
+      "androidx.exifinterface:exifinterface:aar",
       "androidx.fragment:fragment:aar",
       "androidx.graphics:graphics-path:aar",
       "androidx.graphics:graphics-shapes-android:aar",
@@ -1348,6 +1433,14 @@
       "androidx.lifecycle:lifecycle-viewmodel-savedstate:aar",
       "androidx.lifecycle:lifecycle-viewmodel:aar",
       "androidx.loader:loader:aar",
+      "androidx.media3:media3-common:aar",
+      "androidx.media3:media3-container:aar",
+      "androidx.media3:media3-database:aar",
+      "androidx.media3:media3-datasource:aar",
+      "androidx.media3:media3-decoder:aar",
+      "androidx.media3:media3-exoplayer-hls:aar",
+      "androidx.media3:media3-exoplayer:aar",
+      "androidx.media3:media3-extractor:aar",
       "androidx.navigationevent:navigationevent-android:aar",
       "androidx.navigationevent:navigationevent-compose-android:aar",
       "androidx.navigationevent:navigationevent-compose:aar",
@@ -1369,6 +1462,8 @@
       "com.code-intelligence:jazzer-api",
       "com.github.curious-odd-man:rgxgen",
       "com.google.code.gson:gson",
+      "com.google.guava:failureaccess",
+      "com.google.guava:guava",
       "com.google.guava:listenablefuture",
       "com.jakewharton.timber:timber:aar",
       "com.squareup.okhttp3:okhttp",

@@ -1,0 +1,66 @@
+load("@rules_android//android:rules.bzl", "android_binary")
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library", "kt_jvm_test")
+load("@rules_python//python:py_test.bzl", "py_test")
+
+# Live and recorded camera video. An app with it must ask for INTERNET and ACCESS_NETWORK_STATE in
+# its own manifest. Bazel does not take permissions over from libraries.
+kt_android_library(
+    name = "media",
+    srcs = glob(["src/**/*.kt"]),
+    custom_package = "com.serviceradar.mobile.media",
+    manifest = "AndroidManifest.xml",
+    plugins = ["//android/app:compose_compiler"],
+    visibility = ["//android:__subpackages__"],
+    deps = [
+        ":addresses",
+        "//third_party/webrtc:android",
+        "//third_party/webrtc:android_license",
+        "@mobile_maven//:androidx_compose_foundation_foundation_layout",
+        "@mobile_maven//:androidx_compose_runtime_runtime",
+        "@mobile_maven//:androidx_compose_ui_ui",
+        "@mobile_maven//:androidx_media3_media3_common",
+        "@mobile_maven//:androidx_media3_media3_datasource",
+        "@mobile_maven//:androidx_media3_media3_exoplayer",
+        "@mobile_maven//:androidx_media3_media3_exoplayer_hls",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+    ],
+)
+
+# Without Android, so its test runs on a plain JVM.
+kt_jvm_library(
+    name = "addresses",
+    srcs = ["addresses/SameServer.kt"],
+)
+
+kt_jvm_test(
+    name = "SameServerTest",
+    size = "small",
+    srcs = ["tests/SameServerTest.kt"],
+    test_class = "com.serviceradar.mobile.media.SameServerTest",
+    deps = [
+        ":addresses",
+        "@mobile_maven//:junit_junit",
+    ],
+)
+
+# An app of this library alone that asks for nothing itself. It is only looked at, never run.
+android_binary(
+    name = "MediaOnly",
+    testonly = True,
+    manifest = "tests/AndroidManifest.xml",
+    manifest_values = {
+        "applicationId": "com.serviceradar.mobile.mediaonly",
+        "versionCode": "1",
+        "versionName": "1",
+    },
+    deps = [":media"],
+)
+
+py_test(
+    name = "apk_test",
+    size = "small",
+    srcs = ["tests/apk_test.py"],
+    data = [":MediaOnly.apk"],
+    env = {"APK": "$(rootpath :MediaOnly.apk)"},
+)
