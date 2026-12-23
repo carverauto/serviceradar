@@ -129,6 +129,9 @@ def _triggers(filter_patterns: list[str], diff) -> bool:
     return any(github_filter_matches(filter_patterns, path) for path in diff)
 
 
+BUILD_INPUTS_ANYWHERE = [pattern for pattern in BUILD_INPUT_PATTERNS if pattern.startswith("**/")]
+
+
 class DocsOnlyCiContractTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -207,13 +210,13 @@ class DocsOnlyCiContractTest(unittest.TestCase):
                     if github_filter_matches(scope, path) and not github_filter_matches(filter_patterns, path)
                 ]
                 self.assertEqual([], dropped[:20], "the docs-only tail suppressed a code path")
-                # Re-included build-input Markdown may reach outside the scope; nothing else may.
+                # Only Markdown that is a build input in any directory may start it from outside.
                 widened = [
                     path
                     for path in self.corpus
                     if github_filter_matches(filter_patterns, path)
                     and not github_filter_matches(scope, path)
-                    and not (path.endswith(".md") and not is_docs_only_path(path))
+                    and not (path.endswith(".md") and github_filter_matches(BUILD_INPUTS_ANYWHERE, path))
                 ]
                 self.assertEqual([], widened[:20], "the docs-only tail added paths outside the scope")
                 in_scope_code = next(
