@@ -59,6 +59,7 @@ type rtspCameraRelayStream struct {
 	terminal   chan error
 	done       chan struct{}
 	closeOnce  sync.Once
+	failed     atomic.Bool
 	terminalMu sync.Mutex
 	closed     bool
 }
@@ -150,6 +151,10 @@ func newRTSPCameraRelayStream(spec cameraRelaySessionSpec, log logger.Logger) (c
 	// for a camera that never sets the RTP marker that packet belongs to the
 	// next unit, a constant one-frame offset on the same timeline.
 	client.OnPacketRTP(media, h264Format, func(pkt *rtp.Packet) {
+		if stream.failed.Load() {
+			return
+		}
+
 		pts, ok := client.PacketPTS(media, pkt)
 		if !ok {
 			gate.droppedPackets.Add(1)
@@ -162,6 +167,20 @@ func newRTSPCameraRelayStream(spec cameraRelaySessionSpec, log logger.Logger) (c
 				errors.Is(decodeErr, rtph264.ErrMorePacketsNeeded) {
 				return
 			}
+			if isRecoverableH264PacketLoss(decodeErr) {
+				now := time.Now()
+				firstLoss, resyncElapsed := gate.notePacketLoss(now)
+				if firstLoss {
+					log.Warn().
+						Err(decodeErr).
+						Str("relay_session_id", spec.RelaySessionID).
+						Msg("Camera relay RTSP packet loss; waiting for next H264 keyframe")
+				}
+				if resyncElapsed >= cameraRelayFirstKeyframeTimeout {
+					stream.fail(fmt.Errorf("%w: decode h264 access unit: %w", errCameraRelayMediaDecodeFailed, decodeErr))
+				}
+				return
+			}
 
 			stream.fail(fmt.Errorf("%w: decode h264 access unit: %w", errCameraRelayMediaDecodeFailed, decodeErr))
 			return
@@ -170,6 +189,10 @@ func newRTSPCameraRelayStream(spec cameraRelaySessionSpec, log logger.Logger) (c
 		acquiring := !gate.acquired.Load()
 		accessUnit, ok = gate.admit(accessUnit)
 		if !ok {
+			if gate.resyncTimedOut(time.Now(), cameraRelayFirstKeyframeTimeout) {
+				stream.fail(fmt.Errorf("%w within %s after packet loss (%d access units before a usable IDR)",
+					errCameraRelayNoKeyframe, cameraRelayFirstKeyframeTimeout, gate.droppedUnits.Load()))
+			}
 			return
 		}
 		if acquiring {
@@ -336,10 +359,31 @@ func (s *rtspCameraRelayStream) fail(err error) {
 		return
 	}
 
+	s.failed.Store(true)
 	// Record the cause before closing: Close ends client.Wait, whose generic
 	// termination error would otherwise race this one into the terminal slot.
 	s.finish(err)
-	_ = s.Close()
+	// Close asynchronously: fail may be invoked from gortsplib's OnPacketRTP
+	// callback goroutine, and client.Close() waits for that reader goroutine to
+	// exit. Calling Close synchronously here self-deadlocks closeOnce.Do and
+	// blocks runSession's defer stream.Close(), leaking the active source entry.
+	go func() {
+		_ = s.Close()
+	}()
+}
+
+// isRecoverableH264PacketLoss reports whether err is one of gortsplib's
+// fragmented FU-A packet-loss discard errors (missing sequence number or
+// trailing non-starting FU-A fragment after a discarded frame). Rather than
+// tearing down the relay session on transient jitter or replayer wraparound,
+// the receiver drops the broken GOP and resyncs on the next IDR.
+func isRecoverableH264PacketLoss(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "discarding frame since a RTP packet is missing") ||
+		strings.Contains(msg, "invalid FU-A packet (non-starting)")
 }
 
 func (s *rtspCameraRelayStream) finish(err error) {
@@ -388,10 +432,28 @@ type cameraRelayKeyframeGate struct {
 	acquired       atomic.Bool
 	droppedPackets atomic.Uint64
 	droppedUnits   atomic.Uint64
+	resyncSince    time.Time
 }
 
 func newCameraRelayKeyframeGate(sps, pps []byte) *cameraRelayKeyframeGate {
 	return &cameraRelayKeyframeGate{sps: bytes.Clone(sps), pps: bytes.Clone(pps)}
+}
+
+// notePacketLoss drops the gate back to keyframe-acquisition mode after a
+// missing RTP packet while keeping cached SPS/PPS intact. Returns whether this
+// packet initiated a new resync window and how long resync has been waiting.
+func (g *cameraRelayKeyframeGate) notePacketLoss(now time.Time) (bool, time.Duration) {
+	g.droppedPackets.Add(1)
+	firstLoss := false
+	if g.acquired.Swap(false) || g.resyncSince.IsZero() {
+		g.resyncSince = now
+		firstLoss = true
+	}
+	return firstLoss, now.Sub(g.resyncSince)
+}
+
+func (g *cameraRelayKeyframeGate) resyncTimedOut(now time.Time, limit time.Duration) bool {
+	return !g.resyncSince.IsZero() && now.Sub(g.resyncSince) >= limit
 }
 
 // admit returns false until an IDR and both parameter sets are available.
@@ -417,6 +479,7 @@ func (g *cameraRelayKeyframeGate) admit(au [][]byte) ([][]byte, bool) {
 			g.droppedUnits.Add(1)
 			return nil, false
 		}
+		g.resyncSince = time.Time{}
 		g.acquired.Store(true)
 	}
 

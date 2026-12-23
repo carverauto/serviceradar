@@ -5,6 +5,7 @@ logDestinations: [stdout]
 rtsp: true
 rtspAddress: :{{.RTSPPort}}
 rtspTransports: [tcp]
+writeQueueSize: 4096
 
 authMethod: internal
 authInternalUsers:
