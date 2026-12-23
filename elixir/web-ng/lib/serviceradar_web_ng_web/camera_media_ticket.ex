@@ -1,0 +1,69 @@
+defmodule ServiceRadarWebNGWeb.CameraMediaTicket do
+  @moduledoc """
+  The ticket a phone's video player uses to fetch one window of a camera's recordings.
+
+  A player cannot send the app's access token with every request it makes, so the app
+  gets a ticket for one camera and window and the URLs carry it. The ticket is a
+  Guardian token of its own type, which every other route refuses. It names the
+  sign-in (`McpOAuthGrant`) it was issued under: verification is Guardian's, so a
+  revoked sign-in, a user who is no longer active and a user whose tokens were
+  revoked are refused as they are for the access token.
+
+  It proves who is asking and for which window. Whether that user may see the
+  camera's recordings is checked when they are read.
+  """
+
+  alias ServiceRadar.Identity.User
+  alias ServiceRadarWebNG.Auth.Guardian
+
+  @token_type "camera_media"
+  @ttl {15, :minute}
+
+  @type window :: %{
+          camera_source_id: String.t(),
+          stream_profile_id: String.t() | nil,
+          from_us: non_neg_integer(),
+          to_us: pos_integer()
+        }
+
+  @spec issue(User.t(), String.t(), window()) :: {:ok, String.t(), DateTime.t()} | {:error, term()}
+  def issue(%User{} = user, grant_id, window) when is_binary(grant_id) do
+    claims = %{
+      "grant_id" => grant_id,
+      "camera" => window.camera_source_id,
+      "profile" => window.stream_profile_id,
+      "from_us" => window.from_us,
+      "to_us" => window.to_us
+    }
+
+    with {:ok, ticket, %{"exp" => expires_at}} <-
+           Guardian.encode_and_sign(user, claims, token_type: @token_type, ttl: @ttl) do
+      {:ok, ticket, DateTime.from_unix!(expires_at)}
+    end
+  end
+
+  @doc """
+  The user and window of a ticket for this camera. `:unavailable` means that the
+  sign-in could not be read, so the ticket may still be good.
+  """
+  @spec verify(term(), String.t()) :: {:ok, User.t(), window()} | {:error, :refused | :unavailable}
+  def verify(ticket, camera_source_id) when is_binary(ticket) do
+    with {:ok, claims} <-
+           Guardian.decode_and_verify(ticket, %{"camera" => camera_source_id}, token_type: @token_type),
+         {:ok, user} <- Guardian.resource_from_claims(claims) do
+      {:ok, user,
+       %{
+         camera_source_id: claims["camera"],
+         stream_profile_id: claims["profile"],
+         from_us: claims["from_us"],
+         to_us: claims["to_us"]
+       }}
+    else
+      # Guardian returns an exception raised by the lookup as the reason.
+      {:error, reason} when reason == :grant_unavailable or is_exception(reason) -> {:error, :unavailable}
+      {:error, _reason} -> {:error, :refused}
+    end
+  end
+
+  def verify(_missing, _camera_source_id), do: {:error, :refused}
+end

@@ -66,11 +66,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraSnapshotController do
     conn
     |> put_resp_header("retry-after", if(reason == "pending", do: "5", else: "60"))
     |> put_status(:not_found)
-    |> json(%{
-      error: "snapshot_not_available",
-      reason: reason,
-      availability_status: CameraLifecycleView.availability_status(source, source.availability_status)
-    })
+    |> json(not_available_json(reason, source))
   end
 
   defp respond({:error, :camera_retired}, conn, _source) do
@@ -81,6 +77,15 @@ defmodule ServiceRadarWebNGWeb.Api.CameraSnapshotController do
 
   defp respond({:error, _reason}, conn, _source) do
     conn |> put_status(:service_unavailable) |> json(%{error: "snapshot_unavailable"})
+  end
+
+  @doc "The answer for a camera that has no still."
+  def not_available_json(reason, source) do
+    %{
+      error: "snapshot_not_available",
+      reason: reason,
+      availability_status: CameraLifecycleView.availability_status(source, source.availability_status)
+    }
   end
 
   defp put_json_format(conn, _opts), do: put_format(conn, "json")
