@@ -129,6 +129,28 @@ stream without requiring operators to memorize SRQL syntax:
 - **SRQL queries:** See the [SRQL Cookbook camera recipes](./srql-cookbook.md#camera-inventory-and-camera-events)
   for custom event filters and alert rules.
 
+## Moving a camera
+
+On a camera's live page, a camera that can pan, tilt, zoom or use presets shows
+its controls below the video, also in full screen. You need the
+[**Move cameras**](./rbac-and-roles.md) permission and live view for that
+camera; without the permission the controls are disabled. Recorded playback has none.
+
+Hold a direction or zoom button to move the camera and let go to stop it. Slide
+to another direction without letting go to change course. After you click the
+controls, the arrow keys, `+`, `-` and `H` (home) work too, and Esc stops.
+**Speed** has three steps.
+
+Your first press takes control. Others then see your name and wait until you
+choose **Release**, leave the page, or do nothing for 15 seconds. To see the
+camera's presets, choose **Take control to see presets**.
+
+The camera also stops when the browser window loses focus, or about a second
+after your connection drops. **The camera may still be moving** means it has not
+confirmed the stop; its agent keeps trying. When the controls are disabled, the
+text beside them says why, for example that the agent is offline or must be
+upgraded.
+
 ## Missing and removed cameras
 
 On `/cameras`, choose **Remove camera** on an open tile to remove the
