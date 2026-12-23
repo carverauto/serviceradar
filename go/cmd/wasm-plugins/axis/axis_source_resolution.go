@@ -277,8 +277,8 @@ func resolveAxisSourceFromCamera(
 
 	profileID = strings.TrimSpace(profileID)
 	if len(profiles) == 0 {
-		if profileID == "" || strings.EqualFold(profileID, axisDefaultProfileID) {
-			return buildResolvedAxisRTSPURL(cfg, defaultAxisStreamProfile())
+		if profile, ok := axisDefaultStreamProfileByID(profileID); ok {
+			return buildResolvedAxisRTSPURL(cfg, profile)
 		}
 		return "", &axisSourceFailure{sdk.CameraSourceFailureNotFound, "the camera has no such stream profile"}
 	}

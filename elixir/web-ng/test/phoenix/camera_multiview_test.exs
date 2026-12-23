@@ -501,6 +501,17 @@ defmodule ServiceRadarWebNGWeb.CameraMultiviewTest do
       # Explicit profile id wins when eligible
       assert %{id: "p-low"} = CameraMultiview.select_profile_for_quality(profiles, "high", 1, "p-low")
     end
+
+    test "shows a camera's default stream full size and its smaller stream in a grid" do
+      profiles = [
+        %{id: "p-tile", profile_name: "medium-1280x720", relay_eligible: true},
+        %{id: "p-default", profile_name: "default", relay_eligible: true}
+      ]
+
+      assert %{id: "p-default"} = CameraMultiview.select_profile_for_quality(profiles, "high", 1)
+      assert %{id: "p-tile"} = CameraMultiview.select_profile_for_quality(profiles, "auto", 4)
+      assert %{id: "p-tile"} = CameraMultiview.select_profile_for_quality(profiles, "auto", 16)
+    end
   end
 
   describe "event_ingestion_summary/1" do
