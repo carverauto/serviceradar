@@ -144,3 +144,23 @@ TABLET_TESTS = ["TabletTests"]
         ("tablet_ui_tests", ":tablet_simulator", ",".join(["LooksTests/testLight"] + TABLET_TESTS)),
     ]
 ]
+
+# The files of the app. The app itself stands for the script that starts it.
+filegroup(
+    name = "simulator_app_files",
+    testonly = True,
+    srcs = [":SimulatorApp"],
+    tags = ["manual"],
+)
+
+py_binary(
+    name = "save_app",
+    testonly = True,
+    srcs = ["Tests/simulator/save_app.py"],
+    args = ["$(rootpaths :simulator_app_files)"],
+    data = [
+        ":SimulatorApp",
+        ":simulator_app_files",
+    ],
+    tags = ["manual"],
+)
