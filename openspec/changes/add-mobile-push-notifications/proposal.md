@@ -39,4 +39,5 @@ to every user.
   answer for on-call rotation.
 - New outbound dependency: installations with push enabled connect to the relay
   over HTTPS.
-- Depends on: `add-mobile-oauth-and-api`, `add-mobile-app-foundation`.
+- Depends on: `add-mobile-oauth-and-api`, `add-mobile-app-foundation`,
+  `add-mobile-dashboards-and-observability`.
