@@ -8,8 +8,6 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.res.stringResource
-import com.serviceradar.mobile.R
 import com.serviceradar.mobile.appmodel.AppState
 import com.serviceradar.mobile.appmodel.Tab
 import com.serviceradar.mobile.appmodel.displayName
@@ -101,13 +99,7 @@ fun ScreenContent(screen: Screen, opened: Screen?, frame: Frame) {
         isPageMissing = page == null || activity?.openInBrowser(page.on(address)) != true
     }
 
-    if (isPageMissing) {
-        MessageDialog(
-            stringResource(R.string.page_not_opened_title),
-            stringResource(R.string.page_not_opened),
-            onDismiss = { isPageMissing = false },
-        )
-    }
+    if (isPageMissing) PageNotOpened { isPageMissing = false }
 
     val (tab, screens) = frame.tab to state.screens
     val describe = remember(address, screen) {

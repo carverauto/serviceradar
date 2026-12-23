@@ -15,7 +15,8 @@ import (
 
 var errSupervise = errors.New("supervise")
 
-// Child is one supervised process: MediaMTX or an ffmpeg publisher.
+// Child is one supervised process: MediaMTX, an ffmpeg encoder, or an ffmpeg
+// publisher.
 type Child struct {
 	Name       string
 	Bin        string

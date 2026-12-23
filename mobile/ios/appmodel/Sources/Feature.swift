@@ -15,6 +15,7 @@ public enum Feature: String, CaseIterable, Sendable {
     case packageDashboardLink = "dashboards.package_link"
     case dashboardMap = "dashboards.map"
     case appLock = "app.lock"
+    case about = "app.about"
     case deviceList = "devices.list"
     case deviceDetail = "devices.detail"
     case logs = "observe.logs"

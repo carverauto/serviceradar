@@ -18,6 +18,7 @@ defmodule ServiceRadarWebNGWeb.Api.OpenApiV2Controller do
 
   alias ServiceRadarWebNGWeb.AshJsonApiRouter
   alias ServiceRadarWebNGWeb.OpenAPI.DeclarativeCheckSpec
+  alias ServiceRadarWebNGWeb.OpenAPI.MobileSpec
   alias ServiceRadarWebNGWeb.OpenAPI.SolutionPackSpec
 
   def show(conn, _params) do
@@ -46,6 +47,7 @@ defmodule ServiceRadarWebNGWeb.Api.OpenApiV2Controller do
     spec
     |> DeclarativeCheckSpec.merge_spec(conn, opts)
     |> SolutionPackSpec.merge_spec(conn, opts)
+    |> MobileSpec.merge_spec()
     |> seamless_session_auth(conn, opts)
   end
 

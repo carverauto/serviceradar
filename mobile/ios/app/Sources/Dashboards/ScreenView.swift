@@ -20,11 +20,7 @@ struct ScreenView: View {
 
     var body: some View {
         page
-            .alert("Page not opened", isPresented: $isPageMissing) {
-                Button("OK") {}
-            } message: {
-                Text("The page could not be opened. Try again.")
-            }
+            .pageNotOpenedAlert(isPresented: $isPageMissing)
     }
 
     @ViewBuilder private var page: some View {

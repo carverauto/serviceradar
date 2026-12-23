@@ -12,6 +12,7 @@ struct SignedInView: View {
     let bootstrap: Bootstrap
     let screens: Screens
     let openInstallations: () -> Void
+    let openAbout: () -> Void
     @State private var selection = AppTab.home
     @State private var homeTone = HomeTone.canvas
     @Environment(\.horizontalSizeClass) private var width
@@ -145,8 +146,8 @@ struct SignedInView: View {
     private var homeBar: some ToolbarContent {
         HomeBar(
             name: installation.name, account: bootstrap.account, tone: homeTone, isTablet: isTablet,
-            openInstallations: openInstallations,
-            addInstallation: { model.addInstallation() }, signOut: { model.signOut() })
+            hasLargestText: textSize.isAccessibilitySize, openInstallations: openInstallations,
+            addInstallation: { model.addInstallation() }, openAbout: openAbout, signOut: { model.signOut() })
     }
 }
 

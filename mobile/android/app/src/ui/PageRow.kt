@@ -25,7 +25,8 @@ import com.serviceradar.mobile.design.TypeScale
 
 /**
  * A row that opens another page. [onOpen] is null when it leads nowhere. [trailing] stands in place of the arrow at its
- * end, and [iconLabel] says what the symbol tells beyond the title.
+ * end, and [iconLabel] says what the symbol tells beyond the title. A screen reader says [openLabel] when a tap does more
+ * than that.
  */
 @Composable
 fun PageRow(
@@ -36,11 +37,16 @@ fun PageRow(
     @DrawableRes icon: Int? = null,
     iconLabel: String? = null,
     isFault: Boolean = false,
+    openLabel: String? = null,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val palette = LocalPalette.current
     val side = LocalPageSide.current
-    val press = if (onOpen == null) Modifier.semantics { disabled() } else Modifier.clickable(onClick = onOpen)
+    val press = if (onOpen == null) {
+        Modifier.semantics { disabled() }
+    } else {
+        Modifier.clickable(onClickLabel = openLabel, onClick = onOpen)
+    }
     val hasIcon = icon != null && !isLargeText()
     val ink = if (onOpen == null) palette.muted else palette.ink
     Column(modifier.fillMaxWidth().background(palette.canvas)) {

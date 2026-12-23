@@ -9,7 +9,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.RequireConfigurationScope do
   to verified API bearer tokens before an actor reaches controllers or Ash
   JSON:API, and the `:api_key_auth` pipeline applies it to every route it
   authenticates. Audited read-only POST endpoints are passed as decoded path
-  segments in `:read_only_post_paths`; configuration routes have no exceptions.
+  segments in `:read_only_post_paths`, where `:any` stands for one segment such
+  as an ID; configuration routes have no exceptions.
   `:path_prefixes` confines API grants to data routes, so they cannot authorize a
   browser flow that mints credentials with the owner's broader permissions.
   `:allow_api_key_auth` keeps legacy static keys reachable on the general
@@ -112,10 +113,14 @@ defmodule ServiceRadarWebNGWeb.Plugs.RequireConfigurationScope do
 
   defp read_only_post?(%{method: "POST"} = conn, opts) do
     path = Enum.map(conn.path_info, &URI.decode/1)
-    path in Keyword.get(opts, :read_only_post_paths, [])
+    opts |> Keyword.get(:read_only_post_paths, []) |> Enum.any?(&path_matches?(&1, path))
   end
 
   defp read_only_post?(_conn, _opts), do: false
+
+  defp path_matches?([:any | pattern], [_segment | path]), do: path_matches?(pattern, path)
+  defp path_matches?([segment | pattern], [segment | path]), do: path_matches?(pattern, path)
+  defp path_matches?(pattern, path), do: pattern == [] and path == []
 
   defp reject(conn, status, error, message) do
     conn

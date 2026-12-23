@@ -56,6 +56,11 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.VisualOptions do
       type: :pivot,
       label: "Pivot Table",
       description: "Cross-tab analysis from row, column, and aggregate bindings."
+    },
+    %{
+      type: :camera_grid,
+      label: "Camera Grid",
+      description: "Pages of live camera tiles from an in:cameras query, with pinned cameras and tours."
     }
   ]
 

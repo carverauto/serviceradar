@@ -129,6 +129,28 @@ stream without requiring operators to memorize SRQL syntax:
 - **SRQL queries:** See the [SRQL Cookbook camera recipes](./srql-cookbook.md#camera-inventory-and-camera-events)
   for custom event filters and alert rules.
 
+## Moving a camera
+
+On a camera's live page, a camera that can pan, tilt, zoom or use presets shows
+its controls below the video, also in full screen. You need the
+[**Move cameras**](./rbac-and-roles.md) permission and live view for that
+camera; without the permission the controls are disabled. Recorded playback has none.
+
+Hold a direction or zoom button to move the camera and let go to stop it. Slide
+to another direction without letting go to change course. After you click the
+controls, the arrow keys, `+`, `-` and `H` (home) work too, and Esc stops.
+**Speed** has three steps.
+
+Your first press takes control. Others then see your name and wait until you
+choose **Release**, leave the page, or do nothing for 15 seconds. To see the
+camera's presets, choose **Take control to see presets**.
+
+The camera also stops when the browser window loses focus, or about a second
+after your connection drops. **The camera may still be moving** means it has not
+confirmed the stop; its agent keeps trying. When the controls are disabled, the
+text beside them says why, for example that the agent is offline or must be
+upgraded.
+
 ## Missing and removed cameras
 
 On `/cameras`, choose **Remove camera** on an open tile to remove the
@@ -185,9 +207,18 @@ viewing with noise-reduced event triage and precision scrubbing:
   objects -- such as parked vehicles sitting in a driveway or lot -- while still
   triggering promptly when a vehicle arrives, moves, or departs.
 - **Tiered Smart and Basic Event Rail:** Events are organized into **Smart**
-  (`Person`, `Vehicle`, `Animal`, `Package`) and **Basic** (`Motion`,
-  `Recording`) rails so high-volume background motion never buries actionable
-  security events.
+  (`Person`, `Vehicle`, `Animal`, `Package`, `Custom SDK`) and **Basic**
+  (`Motion`, `Events`, `Recording`) rails so high-volume background motion never
+  buries actionable security or safety events. Camera MQTT/VAPIX events and
+  custom Vantage SDK detections automatically appear on both `/observability/events`
+  and the camera recording timeline.
+- **Noise Control for High-Traffic Cameras:** Burst coalescing merges rapid
+  repeated events with the same source and label (within 15 s), resolution-aware
+  clustering summarizes dense intervals into clickable zoom badges instead of
+  stacking or dropping markers, and operators can mute noisy labels (such as
+  `Person` on a busy lobby camera) or filter by source layer and minimum
+  severity -- including saving per-camera timeline defaults without ever
+  suppressing event ingestion or alerting.
 - **Precision Timeline, Filmstrip, and Overlays:** Scrub across `15m`, `1h`,
   `6h`, `24h`, and `7d` windows with a synchronized thumbnail filmstrip,
   `+`/`-` zoom, and frame-synchronized playback overlays during play, pause, and
@@ -276,6 +307,54 @@ ServiceRadar ships an Apache-2.0 reference pack, `io.serviceradar.vantage-alpr`,
 demonstrating how declarative pipelines, custom schemas, and OCSF alert rules
 bundle into a single signed `.srpack` that can upgrade seamlessly from Ramp 1 to
 a dedicated Ramp 2 worker without changing downstream queries or alerts.
+
+### Publishing Custom Detections to the Camera Timeline (`camera_analysis_result.v1`)
+
+Any custom detector built with `serviceradar-sdk-vantage` -- such as a warehouse
+PPE compliance worker checking whether workers are wearing hard hats or safety
+vests -- appears automatically on both `/observability/events` (queryable in
+SRQL) and `/cameras/:camera_source_id/recordings` (timeline markers, horizontal
+scrubber bars, optional bounding-box overlay, and clip cards) when it emits a
+standard `camera_analysis_result.v1` payload. No custom UI code or per-detector
+timeline registration is required.
+
+Example synthetic PPE compliance detection payload for camera
+`00000000-0000-4000-8000-000000000001` (`cam-warehouse-aisle-01`, `site-a`):
+
+```json
+{
+  "schema": "camera_analysis_result.v1",
+  "relay_session_id": "relay-session-01",
+  "branch_id": "ppe-compliance-branch-1",
+  "camera_source_id": "00000000-0000-4000-8000-000000000001",
+  "camera_device_uid": "sr:synthetic-cam-warehouse-01",
+  "worker_id": "ppe-compliance-worker-1",
+  "observed_at": "2026-12-22T15:10:04Z",
+  "detection": {
+    "kind": "ppe_violation",
+    "label": "PPE Missing: Hard Hat",
+    "confidence": 0.94,
+    "severity_id": 4,
+    "bbox": [0.22, 0.14, 0.39, 0.61],
+    "attributes": {
+      "zone": "warehouse-aisle-3",
+      "missing_items": ["hard_hat"],
+      "pack": "io.example.warehouse-ppe"
+    }
+  }
+}
+```
+
+When ingested by `AnalysisResultIngestor`, the detection is stored as an OCSF
+event (`log_name: "camera.analysis.detection"`) with `device.uid`,
+`metadata.camera_source_id`, `metadata.detection_kind`,
+`metadata.detection_label`, `metadata.detection_confidence`, and optional
+`unmapped.detection.bbox`. The camera timeline loads these events alongside
+Visual AI detections, Axis/ONVIF MQTT events (`mqtt_events`), VAPIX events
+(`vapix_events`), and other camera-attributed plugin events, projects them into
+the **Custom SDK** (`custom_detection`) category, displays a direct **Inspect
+event** link to `/events/:event_id`, and exposes the normalized label
+(`ppe_missing_hard_hat`) in the interactive timeline label filter bar.
 
 ### Querying Camera Observations with SRQL (`in:camera_observations`)
 

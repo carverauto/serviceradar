@@ -1330,14 +1330,21 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
                               </option>
                             </.ui_inline_select>
                           <% else %>
+                            <% field_values =
+                              Map.get(Map.get(@config, :known_values, %{}), filter["field"] || "", []) %>
+                            <% datalist_id = if field_values != [], do: "srql-builder-values-#{idx}" %>
                             <.ui_inline_input
                               type="text"
                               name={"builder[filters][#{idx}][value]"}
                               value={filter["value"] || ""}
                               placeholder="value"
+                              list={datalist_id}
                               class="placeholder:text-sr-muted w-56"
                               disabled={not @supported}
                             />
+                            <datalist :if={datalist_id} id={datalist_id}>
+                              <option :for={val <- field_values} value={val} />
+                            </datalist>
                           <% end %>
                         </.query_builder_pill>
 

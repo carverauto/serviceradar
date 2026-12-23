@@ -44,24 +44,29 @@ defmodule ServiceRadarWebNG.Homepage do
 
   @type result :: %{
           path: String.t(),
+          dashboard: dashboard() | nil,
           source: :user | :group | :deployment | :fallback,
           user_homepage_unavailable?: boolean()
         }
+
+  @typedoc "The dashboard a homepage leads to. The overview and the dashboards list are pages, not dashboards."
+  @type dashboard :: {:authored, struct()} | {:package, struct()}
 
   @doc "The path used when nothing else applies."
   @spec fallback_path() :: String.t()
   def fallback_path, do: @fallback_path
 
   @doc """
-  Resolves the landing path for `scope.user`, ignoring any return path.
+  Resolves the landing path for `scope.user`, ignoring any return path, and the
+  dashboard behind it when it is one.
   """
   @spec resolve(term()) :: result()
   def resolve(%{user: %{id: _} = user} = scope) do
     user_homepage = Homepage.stored(Map.get(user, :homepage))
 
-    case candidate_path(user_homepage, scope) do
-      {:ok, path} ->
-        %{path: path, source: :user, user_homepage_unavailable?: false}
+    case candidate(user_homepage, scope) do
+      {:ok, landing} ->
+        Map.merge(landing, %{source: :user, user_homepage_unavailable?: false})
 
       :error ->
         user_unavailable? = not is_nil(user_homepage)
@@ -72,47 +77,45 @@ defmodule ServiceRadarWebNG.Homepage do
     end
   end
 
-  def resolve(_scope), do: %{path: @fallback_path, source: :fallback, user_homepage_unavailable?: false}
+  def resolve(_scope), do: Map.put(fallback(), :user_homepage_unavailable?, false)
 
-  @doc """
-  The path a homepage leads to for `scope`, or `:error` when it is unset or
-  its dashboard is not readable by `scope` at this moment.
-  """
-  @spec candidate_path(Homepage.t() | nil, term()) :: {:ok, String.t()} | :error
-  def candidate_path(nil, _scope), do: :error
-  def candidate_path(%{"kind" => "overview"}, _scope), do: {:ok, @overview_path}
-  def candidate_path(%{"kind" => "dashboards_index"}, _scope), do: {:ok, @dashboards_index_path}
+  @doc "The web path of a resolved dashboard."
+  @spec dashboard_path(dashboard()) :: String.t()
+  def dashboard_path({:authored, dashboard}),
+    do: "/dashboard/" <> segment(Dashboards.authored_dashboard_route_ref(dashboard))
 
-  def candidate_path(%{"kind" => "dashboard"} = homepage, scope) do
-    case Homepage.load_target(homepage, scope: scope) do
-      {:ok, {:authored, dashboard}} ->
-        {:ok, "/dashboard/" <> segment(Dashboards.authored_dashboard_route_ref(dashboard))}
+  def dashboard_path({:package, instance}), do: "/dashboards/" <> segment(instance.route_slug)
 
-      {:ok, {:package, instance}} ->
-        {:ok, "/dashboards/" <> segment(instance.route_slug)}
+  # Where a homepage leads for `scope`, or `:error` when it is unset or its
+  # dashboard is not readable by `scope` at this moment.
+  defp candidate(%{"kind" => "overview"}, _scope), do: {:ok, %{path: @overview_path, dashboard: nil}}
+  defp candidate(%{"kind" => "dashboards_index"}, _scope), do: {:ok, %{path: @dashboards_index_path, dashboard: nil}}
 
-      :error ->
-        :error
+  defp candidate(%{"kind" => "dashboard"} = homepage, scope) do
+    with {:ok, dashboard} <- Homepage.load_target(homepage, scope: scope) do
+      {:ok, %{path: dashboard_path(dashboard), dashboard: dashboard}}
     end
   end
 
-  def candidate_path(_homepage, _scope), do: :error
+  defp candidate(_homepage, _scope), do: :error
 
   defp inherited(scope, user) do
-    with :error <- group_path(scope, user),
-         :error <- deployment_path(scope) do
-      %{path: @fallback_path, source: :fallback}
+    with :error <- group_landing(scope, user),
+         :error <- deployment_landing(scope) do
+      fallback()
     else
-      {:ok, path, source} -> %{path: path, source: source}
+      {:ok, landing} -> landing
     end
   end
 
-  defp group_path(scope, user) do
+  defp fallback, do: %{path: @fallback_path, dashboard: nil, source: :fallback}
+
+  defp group_landing(scope, user) do
     user
     |> ranked_group_homepages()
     |> Enum.find_value(:error, fn homepage ->
-      case candidate_path(homepage, scope) do
-        {:ok, path} -> {:ok, path, :group}
+      case candidate(homepage, scope) do
+        {:ok, landing} -> {:ok, Map.put(landing, :source, :group)}
         :error -> nil
       end
     end)
@@ -149,16 +152,9 @@ defmodule ServiceRadarWebNG.Homepage do
     {group.homepage_priority || 100, String.downcase(group.name || ""), to_string(group.id)}
   end
 
-  defp deployment_path(scope) do
-    case deployment_homepage() do
-      nil ->
-        :error
-
-      homepage ->
-        case candidate_path(homepage, scope) do
-          {:ok, path} -> {:ok, path, :deployment}
-          :error -> :error
-        end
+  defp deployment_landing(scope) do
+    with {:ok, landing} <- candidate(deployment_homepage(), scope) do
+      {:ok, Map.put(landing, :source, :deployment)}
     end
   end
 
