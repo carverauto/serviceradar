@@ -92,6 +92,16 @@ public struct GaugeData: Decodable, Equatable, Sendable {
         let fraction = (value - min) / (max - min)
         return fraction.isNaN ? nil : Swift.min(Swift.max(fraction, 0), 1)
     }
+
+    /// The values that the percentage comes from. Nil when the panel shows no trend.
+    public var trend: [SeriesPoint]? { points?.wrappedValue }
+
+    private let points: LenientList<SeriesPoint>?
+
+    private enum CodingKeys: String, CodingKey {
+        case value, min, max, text, unit, label, severity
+        case points = "trend"
+    }
 }
 
 public struct AvailabilityData: Decodable, Equatable, Sendable {
@@ -102,6 +112,15 @@ public struct AvailabilityData: Decodable, Equatable, Sendable {
     public let text: String
     public let label: String?
     public let severity: Severity?
+    /// The values that the percentage comes from. Nil when the panel shows no trend.
+    public var trend: [SeriesPoint]? { points?.wrappedValue }
+
+    private let points: LenientList<SeriesPoint>?
+
+    private enum CodingKeys: String, CodingKey {
+        case ratio, available, total, text, label, severity
+        case points = "trend"
+    }
 }
 
 public struct SeriesData: Decodable, Equatable, Sendable {

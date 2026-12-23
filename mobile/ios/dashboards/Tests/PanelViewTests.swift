@@ -90,6 +90,20 @@ import Testing
         #expect(unknown.meter == nil && unknown.detail == nil)
     }
 
+    /// The percentage comes from other values, so the trend does not have the unit.
+    @Test(arguments: [
+        #""kind":"gauge","value":76,"min":0,"max":100,"unit":"%""#, #""kind":"availability","ratio":0.76"#,
+    ])
+    func aPercentageHasATrendOfItsValues(data: String) throws {
+        func trend(_ points: String) throws -> LineChart? {
+            try figure(#"{\#(data),"text":"76","trend":\#(points)}"#).trend
+        }
+        let points = #"[["2026-06-11T12:00:00Z",700],["2026-06-12T12:00:00Z",760]]"#
+        let value = try figure(#"{"kind":"value","value":760,"text":"760","trend":\#(points)}"#)
+        #expect(try trend(points) == value.trend && value.trend != nil)
+        #expect(try trend("null") == nil)
+    }
+
     /// Bars below zero go to the other side.
     @Test(
         arguments: [

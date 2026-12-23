@@ -29,6 +29,8 @@ sealed interface PanelData {
         val unit: String?,
         val label: String?,
         val severity: Severity?,
+        /** The values that the percentage comes from. */
+        val trend: List<Point>? = null,
     ) : PanelData {
         /** How full the gauge is, from 0 to 1. Null when there is nothing to draw. */
         val fraction: Double?
@@ -43,6 +45,8 @@ sealed interface PanelData {
         val text: String,
         val label: String?,
         val severity: Severity?,
+        /** The values that the percentage comes from. */
+        val trend: List<Point>? = null,
     ) : PanelData
 
     data class Series(val style: Style, val unit: String?, val series: List<Line>, val truncated: Boolean) : PanelData {

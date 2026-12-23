@@ -103,6 +103,31 @@ class PanelViewTest {
         assertNull(figure(PanelData.Availability(null, null, null, "No data", null, null)).meter)
     }
 
+    /** The percentage comes from other values, so the trend does not have the unit. */
+    @Test
+    fun aPercentageHasATrendOfItsValues() {
+        fun trend(data: String, points: String) = figure(
+            checkNotNull(
+                PanelResult.decode(
+                    """
+                    {"panel_id":"panel-1","type":"gauge","generated_at":"$generatedAt","error":null,
+                     "data":{$data,"text":"76","trend":$points}}
+                    """.toByteArray(),
+                ).data,
+            ),
+        ).trend
+
+        val points = """[["2026-06-11T12:00:00Z",700],["2026-06-12T12:00:00Z",760]]"""
+        val expected = checkNotNull(trend(""""kind":"value","value":760""", points))
+        for (data in listOf(
+            """"kind":"gauge","value":76,"min":0,"max":100,"unit":"%"""",
+            """"kind":"availability","ratio":0.76""",
+        )) {
+            assertEquals(expected, trend(data, points))
+            assertNull(trend(data, "null"))
+        }
+    }
+
     @Test
     fun barsStartAtZero() {
         fun bars(vararg values: Double?): List<RowView.Bar?> {

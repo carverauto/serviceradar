@@ -101,9 +101,9 @@ private fun body(data: PanelData, state: PanelState, formats: Formats): PanelVie
         trend = data.trend?.let { LineChart.trend(it, data.unit, formats) },
     )
 
-    is PanelData.Gauge -> gauge(data)
+    is PanelData.Gauge -> gauge(data, formats)
 
-    is PanelData.Availability -> availability(data)
+    is PanelData.Availability -> availability(data, formats)
 
     is PanelData.Series -> LineChart.of(data, formats)?.let { PanelView.Body.Chart(it) }
         ?: PanelView.Body.Message(NO_DATA)
@@ -122,18 +122,21 @@ private fun body(data: PanelData, state: PanelState, formats: Formats): PanelVie
         PanelView.Body.Message("This app cannot show a panel of the type \"${data.kind}\" yet.", opensInBrowser = true)
 }
 
-private fun gauge(data: PanelData.Gauge): PanelView.Body {
+private fun gauge(data: PanelData.Gauge, formats: Formats): PanelView.Body {
     val text = if (data.value == null) data.text else withUnit(data.text, data.unit)
     val (min, max) = listOf(data.min, data.max).map { withUnit(numberText(it), data.unit) }
     val meter = data.fraction?.let { PanelView.Meter(it.toFloat(), "Gauge at $text, from $min to $max.") }
-    return figure(text, data.label, data.severity, "$min to $max", meter)
+    // Of values that need not be percentages, so without the unit of the gauge.
+    val trend = data.trend?.let { LineChart.trend(it, unit = null, formats) }
+    return figure(text, data.label, data.severity, "$min to $max", meter, trend)
 }
 
-private fun availability(data: PanelData.Availability): PanelView.Body {
+private fun availability(data: PanelData.Availability, formats: Formats): PanelView.Body {
     val detail = if (data.available == null || data.total == null) null else "${data.available} of ${data.total}"
     val filled = data.ratio?.coerceIn(0.0, 1.0)?.toFloat()
     val meter = filled?.let { PanelView.Meter(it, "Availability ${data.text}, from 0% to 100%.") }
-    return figure(data.text, data.label, data.severity, detail, meter)
+    val trend = data.trend?.let { LineChart.trend(it, unit = null, formats) }
+    return figure(data.text, data.label, data.severity, detail, meter, trend)
 }
 
 private fun figure(

@@ -30,7 +30,7 @@ private fun value(data: JsonObject) = PanelData.Value(
     unit = data.string("unit"),
     label = data.string("label"),
     severity = data.severity("severity"),
-    trend = (data["trend"] as? JsonArray)?.decodeEach(::point),
+    trend = trend(data),
 )
 
 private fun gauge(data: JsonObject) = PanelData.Gauge(
@@ -41,6 +41,7 @@ private fun gauge(data: JsonObject) = PanelData.Gauge(
     unit = data.string("unit"),
     label = data.string("label"),
     severity = data.severity("severity"),
+    trend = trend(data),
 )
 
 private fun availability(data: JsonObject) = PanelData.Availability(
@@ -50,6 +51,7 @@ private fun availability(data: JsonObject) = PanelData.Availability(
     text = data.text("text"),
     label = data.string("label"),
     severity = data.severity("severity"),
+    trend = trend(data),
 )
 
 private fun series(data: JsonObject) = PanelData.Series(
@@ -111,6 +113,8 @@ private fun cells(row: JsonElement?, count: Int): List<Cell> {
     if (row !is JsonArray || row.size != count) malformed()
     return row.map(Cell::of)
 }
+
+private fun trend(data: JsonObject): List<Point>? = (data["trend"] as? JsonArray)?.decodeEach(::point)
 
 private fun point(element: JsonElement): Point {
     if (element !is JsonArray || element.size != 2) malformed()

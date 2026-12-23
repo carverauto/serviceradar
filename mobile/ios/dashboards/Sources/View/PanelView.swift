@@ -83,8 +83,8 @@ extension PanelData {
     fileprivate func body(_ state: OpenDashboard.PanelState, _ formats: Formats) -> PanelView.Body {
         switch self {
         case .value(let data): .figure(data.figure(formats))
-        case .gauge(let data): .figure(data.figure)
-        case .availability(let data): .figure(data.figure)
+        case .gauge(let data): .figure(data.figure(formats))
+        case .availability(let data): .figure(data.figure(formats))
         case .series(let data): LineChart(data, formats).map(PanelView.Body.chart) ?? .message(noData)
         case .categories(let data): Self.list(data.rowViews, description: data.summary)
         case .statusList(let data): Self.list(data.rowViews)
@@ -110,19 +110,21 @@ extension ValueData {
 }
 
 extension GaugeData {
-    fileprivate var figure: PanelView.Figure {
+    fileprivate func figure(_ formats: Formats) -> PanelView.Figure {
         let shown = value == nil ? text : withUnit(text, unit)
         let (least, most) = (withUnit(numberText(min), unit), withUnit(numberText(max), unit))
         return PanelView.Figure(
             text: shown, label: label, detail: "\(least) to \(most)", status: severity,
             meter: fraction.map {
                 PanelView.Meter(filled: $0, description: "Gauge at \(shown), from \(least) to \(most).")
-            })
+            },
+            // Of values that need not be percentages, so without the unit of the gauge.
+            trend: trend.flatMap { LineChart(trend: $0, unit: nil, formats) })
     }
 }
 
 extension AvailabilityData {
-    fileprivate var figure: PanelView.Figure {
+    fileprivate func figure(_ formats: Formats) -> PanelView.Figure {
         var detail: String?
         if let available, let total { detail = "\(available) of \(total)" }
         return PanelView.Figure(
@@ -130,6 +132,7 @@ extension AvailabilityData {
             meter: ratio.map {
                 PanelView.Meter(
                     filled: min(max($0, 0), 1), description: "Availability \(text), from 0% to 100%.")
-            })
+            },
+            trend: trend.flatMap { LineChart(trend: $0, unit: nil, formats) })
     }
 }
