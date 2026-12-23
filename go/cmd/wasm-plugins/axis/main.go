@@ -260,7 +260,7 @@ func collectSingleCamera(ctx context.Context, cfg Config) (ResultDetails, []sdk.
 					axisHTTPBaseHost(cfg),
 					authHeader,
 					cfg.EventSources,
-					cfg.EventTopicFilters,
+					axisWebSocketTopicFilters(cfg.EventTopicFilters, details.DeviceInfo),
 					client.Timeout(),
 					cfg.InsecureSkipVerify,
 				)
