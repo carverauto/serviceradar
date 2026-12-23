@@ -824,6 +824,83 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializerTest do
     refute_received {:created_consolidated, _attrs}
   end
 
+  test "consolidation retracts the legacy row of an in-scope rule that selection superseded" do
+    superseded =
+      credential_rule(%{id: "rule-old", priority: 20, target_query: "in:devices ip:192.0.2.80"})
+
+    winner =
+      credential_rule(%{id: "rule-new", priority: 10, target_query: "in:devices ip:192.0.2.80"})
+
+    Process.put(:legacy_assignments, %{
+      "network-credential-rule:rule-old:device_inventory" => [
+        %{id: "legacy-old", agent_uid: "agent-a", enabled: true}
+      ]
+    })
+
+    on_exit(fn -> Process.delete(:legacy_assignments) end)
+
+    assert {:ok, summary} =
+             reconcile_consolidated([superseded, winner], %{
+               "in:devices ip:192.0.2.80" => [%{"uid" => "sr:dev:80", "ip" => "192.0.2.80"}]
+             })
+
+    assert summary.disabled == 1
+    assert_receive {:disabled_legacy, "legacy-old"}
+    assert_receive {:created_consolidated, attrs}
+    assert Map.keys(get_in(attrs.params, ["template", "rule_bindings"])) == ["rule-new"]
+  end
+
+  test "falling back to per-rule assignments retracts an earlier consolidated assignment" do
+    Process.put(:legacy_assignments, %{
+      "network-credential-plugin:example-network-inventory:device_inventory" => [
+        %{id: "consolidated-old", agent_uid: "agent-a", enabled: true}
+      ]
+    })
+
+    on_exit(fn -> Process.delete(:legacy_assignments) end)
+
+    assert {:ok, summary} =
+             fallback_materialize(%{
+               "in:devices ip:192.0.2.10" => [%{"uid" => "sr:dev:10", "ip" => "192.0.2.10"}]
+             })
+
+    assert summary.disabled == 1
+    assert_receive {:disabled_legacy, "consolidated-old"}
+
+    assert_receive {:reconcile, %{policy_id: "network-credential-rule:rule-a:device_inventory"},
+                    _, _}
+  end
+
+  test "falling back to per-rule assignments holds the consolidated assignment while targets are unresolved" do
+    Process.put(:legacy_assignments, %{
+      "network-credential-plugin:example-network-inventory:device_inventory" => [
+        %{id: "consolidated-old", agent_uid: "agent-a", enabled: true}
+      ]
+    })
+
+    on_exit(fn -> Process.delete(:legacy_assignments) end)
+
+    assert {:ok, summary} = fallback_materialize(%{})
+    assert summary.disabled == 0
+    assert summary.skips == %{targets_unresolved: 1}
+    refute_received {:disabled_legacy, _id}
+    refute_received {:reconcile, _policy, _input_defs, _opts}
+  end
+
+  defp fallback_materialize(rows_by_query) do
+    materialize(
+      [credential_rule(%{id: "rule-a", target_query: "in:devices ip:192.0.2.10"})],
+      profile: consolidated_profile(),
+      plugin_package: %{
+        id: "pkg-legacy",
+        manifest: %{"integrations" => %{"credential_profiles" => [profile()]}}
+      },
+      resolver: MultiRuleFixture,
+      rows_by_query: rows_by_query,
+      store: MultiRuleFixture
+    )
+  end
+
   test "a selected package that only declares paginated targets keeps per-rule assignments" do
     rule_a = credential_rule(%{id: "rule-a", target_query: "in:devices ip:192.0.2.10"})
     rule_b = credential_rule(%{id: "rule-b", target_query: "in:devices ip:192.0.2.11"})

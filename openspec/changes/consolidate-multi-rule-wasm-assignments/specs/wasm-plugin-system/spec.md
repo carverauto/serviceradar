@@ -45,6 +45,11 @@ The control plane SHALL consolidate multiple `network_credential_rules` matching
 - **WHEN** `ServiceRadar.Plugins.Manifest` validates the manifest
 - **THEN** validation fails with a manifest error rejecting the incompatible combination
 
+#### Scenario: A plugin consolidates rules for one purpose only
+- **GIVEN** a plugin manifest whose provisioning consumers for one `plugin_id` set `consolidate_rules: true` for more than one purpose, or set it on some of that plugin's consumers but not others, or that lists more than one purpose (or any purpose alongside its own `credential_profiles`) under `integrations.consolidated_rule_purposes`
+- **WHEN** `ServiceRadar.Plugins.Manifest` validates the manifest
+- **THEN** validation fails, because a consolidated assignment is owned by its plugin and cannot be enabled next to another assignment of the same plugin on an agent
+
 ### Requirement: Multi-Rule Credential Broker Delivery and Hash Stability
 The control plane SHALL independently refresh, resolve, and audit each `credential_broker` grant inside `template.rule_bindings` during agent config generation while stripping rotating broker grant payloads from config-version hashing.
 

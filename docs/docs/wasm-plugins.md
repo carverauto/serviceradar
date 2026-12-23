@@ -642,6 +642,8 @@ on the `per_target` provisioning consumer. A companion package without its
 own credential profile lists supported purposes under
 `integrations.consolidated_rule_purposes`. Agents whose selected package
 lacks this opt-in keep per-rule assignments, even with `get_target_page`.
+A plugin can consolidate only one purpose, and every consumer of that plugin
+must opt in. A companion package lists exactly one purpose.
 
 In `serviceradar.plugin_inputs.v1`, use each inline or paginated target's
 `credential_rule_id` to look up its settings in `template.rule_bindings`.

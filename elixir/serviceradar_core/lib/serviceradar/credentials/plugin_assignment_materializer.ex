@@ -168,6 +168,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
 
           reconcile_selected_rules(
             rules_to_reconcile,
+            rules,
             agent_id,
             profile,
             purpose,
@@ -196,7 +197,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
           {:ok, skip_summary(:no_matching_rules)}
 
         _ ->
-          reconcile_selected_rules(rules, agent_id, profile, purpose, actor, opts)
+          reconcile_selected_rules(rules, rules, agent_id, profile, purpose, actor, opts)
       end
     end
   end
@@ -442,7 +443,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
     end
   end
 
-  defp reconcile_selected_rules(rules, agent_id, profile, purpose, actor, opts) do
+  defp reconcile_selected_rules(rules, scope_rules, agent_id, profile, purpose, actor, opts) do
     reconciler = Keyword.get(opts, :reconciler, PolicyAssignmentReconciler)
 
     with {:ok, selected_rules} <- selected_rules_for_agent(profile, rules, agent_id, purpose),
@@ -454,6 +455,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
           reconcile_consolidated_group(
             plugin_id,
             entries,
+            superseded_legacy_rules(profile, scope_rules, plugin_id, purpose),
             agent_id,
             profile,
             purpose,
@@ -463,10 +465,10 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
             opts
           )
 
-        {:per_rule, consumer, rule}, {:ok, acc} ->
-          reconcile_selected_rule(
-            consumer,
-            rule,
+        {:per_rule, plugin_id, entries}, {:ok, acc} ->
+          reconcile_rules_individually(
+            plugin_id,
+            entries,
             agent_id,
             profile,
             purpose,
@@ -489,29 +491,20 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
   end
 
   defp group_rule_entries_for_reconcile(rule_entries) do
-    {items, _seen} =
-      Enum.reduce(rule_entries, {[], MapSet.new()}, fn {consumer, rule}, {acc, seen} ->
-        plugin_id = CredentialIntegration.plugin_id(consumer)
-
-        cond do
-          not consolidatable_consumer?(consumer) ->
-            {[{:per_rule, consumer, rule} | acc], seen}
-
-          MapSet.member?(seen, plugin_id) ->
-            {acc, seen}
-
-          true ->
-            entries =
-              Enum.filter(rule_entries, fn {entry_consumer, _entry_rule} ->
-                consolidatable_consumer?(entry_consumer) and
-                  CredentialIntegration.plugin_id(entry_consumer) == plugin_id
-              end)
-
-            {[{:consolidated, plugin_id, entries} | acc], MapSet.put(seen, plugin_id)}
-        end
-      end)
-
-    Enum.reverse(items)
+    rule_entries
+    |> Enum.map(fn {consumer, _rule} = entry ->
+      mode = if consolidatable_consumer?(consumer), do: :consolidated, else: :per_rule
+      {{mode, CredentialIntegration.plugin_id(consumer)}, entry}
+    end)
+    |> Enum.reduce({[], %{}}, fn {key, entry}, {order, groups} ->
+      order = if Map.has_key?(groups, key), do: order, else: [key | order]
+      {order, Map.update(groups, key, [entry], &(&1 ++ [entry]))}
+    end)
+    |> then(fn {order, groups} ->
+      order
+      |> Enum.reverse()
+      |> Enum.map(fn {mode, plugin_id} = key -> {mode, plugin_id, Map.fetch!(groups, key)} end)
+    end)
   end
 
   defp consolidatable_consumer?(consumer) do
@@ -519,9 +512,23 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
       not CredentialIntegration.single_target_cardinality?(consumer)
   end
 
+  defp superseded_legacy_rules(profile, scope_rules, plugin_id, purpose) do
+    Enum.filter(scope_rules, fn rule ->
+      case CredentialIntegration.consumer_for_rule(profile, rule, purpose) do
+        {:ok, consumer} ->
+          consolidatable_consumer?(consumer) and
+            CredentialIntegration.plugin_id(consumer) == plugin_id
+
+        {:error, _reason} ->
+          false
+      end
+    end)
+  end
+
   defp reconcile_consolidated_group(
          plugin_id,
          entries,
+         legacy_rules,
          agent_id,
          profile,
          purpose,
@@ -543,6 +550,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
           reconcile_consolidated_rules(
             profile,
             entries,
+            legacy_rules,
             plugin_id,
             agent_id,
             resolved_package,
@@ -557,6 +565,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
           # not declare rule consolidation, so keep legacy per-rule assignments
           # for this agent.
           reconcile_rules_individually(
+            plugin_id,
             entries,
             agent_id,
             profile,
@@ -577,6 +586,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
   end
 
   defp reconcile_rules_individually(
+         plugin_id,
          entries,
          agent_id,
          profile,
@@ -586,25 +596,95 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
          acc,
          opts
        ) do
-    entries
-    |> restrict_to_recovery_rule(opts)
-    |> Enum.reduce_while({:ok, acc}, fn {consumer, rule}, {:ok, inner_acc} ->
-      reconcile_selected_rule(
-        consumer,
-        rule,
-        agent_id,
-        profile,
-        purpose,
-        actor,
-        reconciler,
-        inner_acc,
-        opts
-      )
-    end)
+    entries = restrict_to_recovery_rule(entries, opts)
+
+    reconcile_each = fn start ->
+      Enum.reduce_while(entries, {:ok, start}, fn {consumer, rule}, {:ok, inner_acc} ->
+        reconcile_selected_rule(
+          consumer,
+          rule,
+          agent_id,
+          profile,
+          purpose,
+          actor,
+          reconciler,
+          inner_acc,
+          opts
+        )
+      end)
+    end
+
+    plugin_id
+    |> consolidated_rows_to_reverse(purpose, agent_id, reconciler, actor, opts)
+    |> case do
+      {:ok, store, [_ | _] = rows} when entries != [] ->
+        reverse_consolidation(rows, entries, purpose, store, reconcile_each, acc, actor, opts)
+
+      {:ok, _store, _rows} ->
+        reconcile_each.(acc)
+
+      {:error, reason} ->
+        {:error, reason}
+    end
     |> case do
       {:ok, updated} -> {:cont, {:ok, updated}}
       {:error, reason} -> {:halt, {:error, reason}}
     end
+  end
+
+  defp consolidated_rows_to_reverse(plugin_id, purpose, agent_id, reconciler, actor, opts) do
+    case legacy_assignment_store(reconciler, opts) do
+      nil ->
+        {:ok, nil, []}
+
+      store ->
+        policy_id = policy_id_for_consolidated_plugin(plugin_id, purpose)
+        partition_id = Keyword.get(opts, :expected_partition_id)
+
+        case enabled_policy_rows_for_agent(policy_id, agent_id, partition_id, store, actor) do
+          {:ok, rows} -> {:ok, store, rows}
+          {:error, reason} -> {:error, reason}
+        end
+    end
+  end
+
+  defp reverse_consolidation(rows, entries, purpose, store, reconcile_each, acc, actor, opts) do
+    with {:ok, resolved?} <- any_rule_resolves_targets?(entries, purpose, actor, opts) do
+      if resolved? do
+        store
+        |> in_assignment_transaction(fn ->
+          with {:ok, retracted} <- disable_rows(rows, store, actor),
+               {:ok, summary} <- reconcile_each.(empty_summary()) do
+            {:ok, summary, retracted}
+          end
+        end)
+        |> case do
+          {:ok, summary, retracted} ->
+            {:ok, add_summaries(acc, %{summary | disabled: summary.disabled + retracted})}
+
+          {:error, reason} ->
+            {:error, reason}
+        end
+      else
+        {:ok, add_summaries(acc, skip_summary(:targets_unresolved))}
+      end
+    end
+  end
+
+  defp any_rule_resolves_targets?(entries, purpose, actor, opts) do
+    resolver = Keyword.get(opts, :resolver, SRQLInputResolver)
+
+    Enum.reduce_while(entries, {:ok, false}, fn {_consumer, rule}, {:ok, false} ->
+      with {:ok, input_defs} <- input_defs_for_rule(rule, purpose),
+           {:ok, resolved_inputs} <-
+             resolver.resolve(input_defs, Keyword.put(opts, :actor, actor)) do
+        if resolved_row_count(resolved_inputs) > 0,
+          do: {:halt, {:ok, true}},
+          else: {:cont, {:ok, false}}
+      else
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
   end
 
   defp restrict_to_recovery_rule(entries, opts) do
@@ -622,6 +702,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
   defp reconcile_consolidated_rules(
          profile,
          entries,
+         legacy_rules,
          plugin_id,
          agent_id,
          package,
@@ -647,7 +728,6 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
              actor,
              opts
            ) do
-      rules = Enum.map(valid_entries, fn {_consumer, rule} -> rule end)
       input_def = %{name: "targets", entity: "devices", query: @consolidated_targets_query}
 
       reconcile_opts =
@@ -670,7 +750,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
              policy,
              [input_def],
              reconcile_opts,
-             rules,
+             legacy_rules,
              purpose,
              agent_id,
              resolved_any?,
@@ -686,7 +766,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
             result
             |> Map.update(:disabled, retracted, &(&1 + retracted))
             |> Map.put(:skips, skips)
-            |> Map.put(:rules, length(rules))
+            |> Map.put(:rules, length(valid_entries))
 
           {:cont, {:ok, merge_consolidated_summary(acc, merged_result)}}
 
@@ -711,7 +791,7 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
          policy,
          input_defs,
          reconcile_opts,
-         rules,
+         legacy_rules,
          purpose,
          agent_id,
          resolved_any?,
@@ -723,7 +803,14 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
       {true, store} when not is_nil(store) ->
         in_assignment_transaction(store, fn ->
           with {:ok, retracted} <-
-                 retract_legacy_rule_assignments(rules, purpose, agent_id, store, actor, opts),
+                 retract_legacy_rule_assignments(
+                   legacy_rules,
+                   purpose,
+                   agent_id,
+                   store,
+                   actor,
+                   opts
+                 ),
                {:ok, result} <- reconciler.reconcile(policy, input_defs, reconcile_opts) do
             {:ok, result, retracted}
           end
@@ -942,22 +1029,32 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
   end
 
   defp disable_legacy_policy_for_agent(legacy_policy_id, agent_id, partition_id, store, actor) do
-    with {:ok, existing} <-
-           store.list_policy_assignments(legacy_policy_id, actor, partition_id: partition_id) do
-      existing
-      |> Enum.filter(fn row ->
-        value_string(row, [:agent_uid, "agent_uid"]) == agent_id and
-          (is_nil(partition_id) or
-             value_string(row, [:partition_id, "partition_id"]) == partition_id) and
-          ValueUtils.raw_value(row, [:enabled, "enabled"]) == true
-      end)
-      |> Enum.reduce_while({:ok, 0}, fn row, {:ok, disabled} ->
-        case store.disable_assignment(row, actor) do
-          {:ok, _row} -> {:cont, {:ok, disabled + 1}}
-          {:error, reason} -> {:halt, {:error, reason}}
-        end
-      end)
+    with {:ok, rows} <-
+           enabled_policy_rows_for_agent(legacy_policy_id, agent_id, partition_id, store, actor) do
+      disable_rows(rows, store, actor)
     end
+  end
+
+  defp enabled_policy_rows_for_agent(policy_id, agent_id, partition_id, store, actor) do
+    with {:ok, existing} <-
+           store.list_policy_assignments(policy_id, actor, partition_id: partition_id) do
+      {:ok,
+       Enum.filter(existing, fn row ->
+         value_string(row, [:agent_uid, "agent_uid"]) == agent_id and
+           (is_nil(partition_id) or
+              value_string(row, [:partition_id, "partition_id"]) == partition_id) and
+           ValueUtils.raw_value(row, [:enabled, "enabled"]) == true
+       end)}
+    end
+  end
+
+  defp disable_rows(rows, store, actor) do
+    Enum.reduce_while(rows, {:ok, 0}, fn row, {:ok, disabled} ->
+      case store.disable_assignment(row, actor) do
+        {:ok, _row} -> {:cont, {:ok, disabled + 1}}
+        {:error, reason} -> {:halt, {:error, reason}}
+      end
+    end)
   end
 
   # Consolidation is opted into by the package the agent actually selected:
@@ -971,14 +1068,19 @@ defmodule ServiceRadar.Credentials.PluginAssignmentMaterializer do
       %{} = manifest ->
         integrations = manifest_field(manifest, "integrations", :integrations) || %{}
 
-        manifest_consumer_consolidates?(integrations, profile, consumer, purpose) or
-          purpose in List.wrap(
-            manifest_field(
-              integrations,
-              "consolidated_rule_purposes",
-              :consolidated_rule_purposes
+        case List.wrap(manifest_field(integrations, "credential_profiles", :credential_profiles)) do
+          [] ->
+            purpose in List.wrap(
+              manifest_field(
+                integrations,
+                "consolidated_rule_purposes",
+                :consolidated_rule_purposes
+              )
             )
-          )
+
+          _profiles ->
+            manifest_consumer_consolidates?(integrations, profile, consumer, purpose)
+        end
 
       _ ->
         false

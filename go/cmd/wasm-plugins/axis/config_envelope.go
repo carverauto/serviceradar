@@ -132,6 +132,20 @@ func (b axisTargetBatch) lookup(vendorCameraID string) (axisTarget, bool) {
 	return axisTarget{}, false
 }
 
+// lookupHost returns the target whose address is host.
+func (b axisTargetBatch) lookupHost(host string) (axisTarget, bool) {
+	needle := strings.TrimSpace(host)
+	if needle == "" {
+		return axisTarget{}, false
+	}
+	for _, t := range b.Targets {
+		if strings.EqualFold(strings.TrimSpace(t.Host), needle) {
+			return t, true
+		}
+	}
+	return axisTarget{}, false
+}
+
 func normalizeHexIdentifier(raw string) string {
 	trimmed := strings.TrimSpace(raw)
 	if trimmed == "" {

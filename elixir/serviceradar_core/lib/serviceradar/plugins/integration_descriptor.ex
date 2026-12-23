@@ -126,6 +126,7 @@ defmodule ServiceRadar.Plugins.IntegrationDescriptor do
       errors
       |> duplicate_errors(credential_profiles, "provider", "integrations.credential_profiles")
       |> duplicate_errors(inventory_sources, "source", "integrations.inventory_sources")
+      |> consolidation_errors(credential_profiles, consolidated_rule_purposes)
 
     case errors do
       [] ->
@@ -146,6 +147,42 @@ defmodule ServiceRadar.Plugins.IntegrationDescriptor do
   end
 
   def validate(_value, _producer_schedules), do: {:error, ["integrations must be a map"]}
+
+  defp consolidation_errors(errors, credential_profiles, consolidated_rule_purposes) do
+    errors =
+      cond do
+        consolidated_rule_purposes != [] and credential_profiles != [] ->
+          [
+            "integrations.consolidated_rule_purposes is only allowed on a package without credential_profiles"
+            | errors
+          ]
+
+        length(consolidated_rule_purposes) > 1 ->
+          ["integrations.consolidated_rule_purposes must list exactly one purpose" | errors]
+
+        true ->
+          errors
+      end
+
+    credential_profiles
+    |> Enum.flat_map(&(get_in(&1, ["provisioning", "consumers"]) || []))
+    |> Enum.group_by(& &1["plugin_id"])
+    |> Enum.sort_by(fn {plugin_id, _consumers} -> plugin_id end)
+    |> Enum.reduce(errors, fn {plugin_id, consumers}, acc ->
+      consolidating = Enum.filter(consumers, &(&1["consolidate_rules"] == true))
+      purposes = consumers |> Enum.map(& &1["purpose"]) |> Enum.uniq()
+
+      if consolidating != [] and
+           (length(consolidating) != length(consumers) or length(purposes) > 1) do
+        [
+          "integrations consumers of plugin #{plugin_id} that set consolidate_rules must all set it, for exactly one purpose"
+          | acc
+        ]
+      else
+        acc
+      end
+    end)
+  end
 
   @spec empty() :: descriptor()
   def empty do

@@ -105,7 +105,7 @@ func findStreamTarget(raw []byte, baseCfg Config, batch axisTargetBatch, relayHo
 	if relayHost == "" {
 		return axisTarget{}, errStreamTargetNotFound
 	}
-	if target, ok := batch.lookup(relayHost); ok {
+	if target, ok := batch.lookupHost(relayHost); ok {
 		return target, nil
 	}
 	if len(batch.Targets) > 0 {
@@ -125,7 +125,7 @@ func findStreamTarget(raw []byte, baseCfg Config, batch axisTargetBatch, relayHo
 		if !ok {
 			return axisTarget{}, errStreamTargetNotFound
 		}
-		if target, found := newAxisTargetBatch(page.Targets).lookup(relayHost); found {
+		if target, found := (axisTargetBatch{Targets: page.Targets}).lookupHost(relayHost); found {
 			return target, nil
 		}
 	}

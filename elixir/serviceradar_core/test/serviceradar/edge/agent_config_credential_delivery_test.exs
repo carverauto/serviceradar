@@ -236,7 +236,7 @@ defmodule ServiceRadar.Edge.AgentConfigCredentialDeliveryTest do
     {:ok, _agent} = create_connected_agent(admin, agent_uid)
     package = create_approved_plugin_package!(admin, "#{unique_id}-multi", @proxmox_config_schema)
     secret_a = create_proxmox_secret!(admin, "#{unique_id}-a")
-    secret_b = create_proxmox_secret!(admin, "#{unique_id}-b")
+    secret_b = create_proxmox_secret!(admin, "#{unique_id}-b", @rotated_api_token_payload)
     stale_a = issue_expired_grant!(system, secret_a, agent_uid)
     stale_b = issue_expired_grant!(system, secret_b, agent_uid)
     payload_a = CredentialBrokerGrant.to_payload(stale_a)
@@ -302,7 +302,7 @@ defmodule ServiceRadar.Edge.AgentConfigCredentialDeliveryTest do
     bindings = get_in(plugin.params, ["template", "rule_bindings"])
 
     assert bindings["rule-a"]["api_token"] == @api_token_payload
-    assert bindings["rule-b"]["api_token"] == @api_token_payload
+    assert bindings["rule-b"]["api_token"] == @rotated_api_token_payload
     assert bindings["rule-a"]["credential_broker"]["grant_id"] != to_string(stale_a.id)
     assert bindings["rule-b"]["credential_broker"]["grant_id"] != to_string(stale_b.id)
 

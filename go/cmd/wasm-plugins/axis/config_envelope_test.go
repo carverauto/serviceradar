@@ -446,3 +446,31 @@ func TestDecodeStreamConfigRejectsUnmatchedConsolidatedRelayHost(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeStreamConfigMatchesRelayHostOnlyAgainstTargetAddresses(t *testing.T) {
+	aliased := map[string]any{
+		"uid": "relay01.example.com", "ip": "192.0.2.10", "hostname": "relay01.example.com",
+		"serial": "RELAY01", "credential_rule_id": "rule-a",
+	}
+	installNativeHostABI(t, &nativeHostABIHooks{
+		getTargetPage: paginatedTargetPageHandler([]map[string]any{aliased}),
+	})
+
+	relayURL := "rtsp://relay01.example.com:554/axis-media/media.amp"
+	cases := map[string][]byte{
+		"inline": consolidatedStreamEnvelope(t, []any{aliased}, "", relayURL),
+		"paged":  consolidatedStreamEnvelope(t, []any{}, "paginated", relayURL),
+	}
+
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			stream, err := decodeStreamConfig(raw)
+			if !errors.Is(err, errStreamTargetNotFound) {
+				t.Fatalf("decodeStreamConfig error = %v, want errStreamTargetNotFound", err)
+			}
+			if stream.Username != "" || stream.Password != "" {
+				t.Fatalf("a relay host matching only a camera identifier must not select its credentials, got user:%q", stream.Username)
+			}
+		})
+	}
+}

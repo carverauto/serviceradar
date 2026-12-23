@@ -78,11 +78,12 @@ func (b *batchHTTPExecutor) collectPTZBatch(cameras []*fleetCameraState, cutoff 
 		}
 		specs = picked
 	}
-	timeout, ok := cutoff.requestTimeout(time.Duration(b.timeoutMS)*time.Millisecond, b.requestRounds(len(specs)))
-	if !ok {
-		return
-	}
+	rounds := b.requestRounds(len(specs))
 	for i := range specs {
+		timeout, ok := cutoff.requestTimeout(cameras[specs[i].camIdx].client.Timeout(), rounds)
+		if !ok {
+			return
+		}
 		specs[i].req.TimeoutMS = int(timeout.Milliseconds())
 	}
 	results, err := b.executeBefore(cameras, specs, &cutoff)
@@ -120,11 +121,11 @@ func (b *batchHTTPExecutor) collectPagePTZ(cameras []*fleetCameraState, hasMore 
 		b.collectPTZBatch(cameras, b.budget)
 		return
 	}
-	if !b.baseCfg.CollectEvents || effectiveEventMode(b.baseCfg) != axisEventModePullWebSocket {
+	if !collectsWebSocketEvents(cameras) {
 		b.collectPTZBatch(cameras, axisFleetBudget{deadline: time.Now().Add(time.Until(b.budget.deadline) / 4)})
 		return
 	}
-	pageSize := clampTargetPageSize(b.baseCfg.BatchSize)
+	pageSize, _ := effectiveFleetBatchSettings(b.baseCfg)
 	pagesLeft := max((fleetCamerasLeft+pageSize-1)/pageSize, 2)
 	unspent := b.unspentPTZReserve()
 	started := time.Now()
@@ -134,6 +135,15 @@ func (b *batchHTTPExecutor) collectPagePTZ(cameras []*fleetCameraState, hasMore 
 	}
 	b.collectPTZBatch(cameras, cutoff)
 	b.ptzSpent += time.Since(started)
+}
+
+func collectsWebSocketEvents(cameras []*fleetCameraState) bool {
+	for _, cam := range cameras {
+		if cam.client != nil && cam.eventMode == axisEventModePullWebSocket && cam.cfg.CollectEvents {
+			return true
+		}
+	}
+	return false
 }
 
 func axisPTZFromEndpoint(res EndpointResult) *CameraPTZ {
