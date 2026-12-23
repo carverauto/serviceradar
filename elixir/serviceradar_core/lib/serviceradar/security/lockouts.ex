@@ -72,9 +72,9 @@ defmodule ServiceRadar.Security.Lockouts do
   Records a failed login and triggers a lockout if the actor has
   crossed the configured threshold.
 
-  `actor_id` is the string identifier (typically `to_string(user.id)`)
-  that ties failures to a single account across source IPs. `metadata`
-  is folded into the SecurityEvent `details`.
+  `actor_id` is the account identifier as the user typed it (normalized
+  with `account_key/1`) that ties failures to a single account across
+  source IPs. `metadata` is folded into the SecurityEvent `details`.
   """
   @spec record_failed_login(String.t(), map()) :: :ok | {:locked, AuthLockout.t()}
   def record_failed_login(actor_id, metadata \\ %{}) when is_binary(actor_id) do
