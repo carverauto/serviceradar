@@ -6,6 +6,9 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerBin do
   without `Membrane.Core.ProcessHelper` logging `Terminating with reason:
   {:membrane_child_crash, :webrtc, {:shutdown, :connection_failed}}` at error
   level.
+
+  It also paces H264 video: the sink's own payloader hands every packet of a
+  frame to the peer connection at once (see `RTPPacer`).
   """
 
   use Membrane.Bin
@@ -19,6 +22,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerBin do
   alias Membrane.WebRTC.Signaling
   alias Membrane.WebRTC.SimpleWebSocketServer
   alias Membrane.WebRTC.Sink, as: WebRTCSink
+  alias ServiceRadarCoreElx.CameraRelay.RTPPacer
 
   @internal_group :webrtc_viewer_internal
 
@@ -96,6 +100,21 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerBin do
       |> group_internal_specs()
 
     {actions ++ [notify_parent: :connected], next_state}
+  end
+
+  # The sink's own spec for this, with the pacer after the payloader. The sink
+  # ignores later stream formats once the payloader exists.
+  def handle_child_notification({:stream_format, _pad, %H264{}}, {:connector, pad_ref}, ctx, state)
+      when not is_map_key(ctx.children, {:rtp_payloader, pad_ref}) do
+    spec =
+      {:connector, pad_ref}
+      |> get_child()
+      |> child({:rtp_payloader, pad_ref}, %Membrane.RTP.H264.Payloader{max_payload_size: 1000})
+      |> child({:rtp_pacer, pad_ref}, RTPPacer)
+      |> via_in(pad_ref, options: [kind: :video, codec: :h264])
+      |> get_child(:webrtc)
+
+    group_internal_specs({[spec: spec], state})
   end
 
   def handle_child_notification(notification, child, ctx, state) do

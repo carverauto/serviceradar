@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Preview camera sets, live budgets, walls, playback and snapshots offline
+- Preview camera sets, walls, playback and snapshots offline
   in `dashboard dev`. See the [camera mock guide](README.md#harness-camera-mock).
 
 ## 0.3.0

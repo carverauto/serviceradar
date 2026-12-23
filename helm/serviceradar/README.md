@@ -193,7 +193,7 @@ all pods.
 | `webrtc.turnServer.enabled` | Deploy the chart-managed TURN relay (eturnal); requires `backend: static_secret` and `externalHostname` | `false` |
 | `webrtc.turnServer.exposure` | `gateway` (routes on `externalPorts`) or `service` (LoadBalancer only; other service types fail rendering). See [WebRTC TURN Relay](../../docs/docs/webrtc-turn-relay.md) | `gateway` |
 | `webrtc.turnServer.tls.enabled` | Serve TURNS on 5349 with a certificate for `externalHostname` | `false` |
-| `webrtc.turnServer.relayPortRange.min` / `.max` | In-cluster relay ports (never published), at most 1000 | `49160` / `49359` |
+| `webrtc.turnServer.relayPortRange.min` / `.max` | In-cluster relay ports (never published), at most 1000 | `49160` / `50159` |
 | `cnpg.localDevAccess.enabled` | Render a CNPG primary ingress NetworkPolicy for local developer workstation access | `false` |
 | `cnpg.localDevAccess.policyName` | Name for the local developer CNPG ingress NetworkPolicy | `cnpg-allow-local-dev-postgres` |
 | `cnpg.localDevAccess.allowedCIDRs` | CIDRs allowed to connect directly to the CNPG primary on TCP/5432 | `[]` |

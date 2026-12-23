@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.Api.RawBodyReaderTest do
 
   @northbound_prefix "/api/northbound/action-callbacks/"
   @notification_prefix "/api/notifications/callbacks/"
+  @stream_metadata_prefix "/api/cameras/metadata/webhooks/"
 
   test "captures exact northbound callback body bytes" do
     body = ~s({"status":"succeeded","result":{"message":"ok"}})
@@ -53,14 +54,28 @@ defmodule ServiceRadarWebNGWeb.Api.RawBodyReaderTest do
     assert RawBodyReader.raw_body(conn) == ""
   end
 
-  test "both callback prefixes are registered and nothing else is" do
-    assert RawBodyReader.callback_prefixes() == [@northbound_prefix, @notification_prefix]
+  test "captures exact stream metadata webhook body bytes" do
+    body = ~s({ "id" : 12345, "total_price" : "19.99" })
+    conn = Plug.Test.conn("POST", @stream_metadata_prefix <> "shopify-main", body)
+
+    assert {:ok, ^body, conn} = RawBodyReader.read_body(conn, [])
+    assert RawBodyReader.raw_body(conn) == body
+  end
+
+  test "registered callback prefixes are buffered and nothing else is" do
+    assert RawBodyReader.callback_prefixes() == [
+             @northbound_prefix,
+             @notification_prefix,
+             @stream_metadata_prefix
+           ]
 
     assert RawBodyReader.buffered?(@northbound_prefix <> "job-1")
     assert RawBodyReader.buffered?(@notification_prefix <> "pagerduty")
+    assert RawBodyReader.buffered?(@stream_metadata_prefix <> "shopify-main")
 
     refute RawBodyReader.buffered?("/api/notifications/actions/srn1.abc.def")
     refute RawBodyReader.buffered?("/api/northbound/action-callbacks")
+    refute RawBodyReader.buffered?("/api/cameras/metadata/webhooks")
     refute RawBodyReader.buffered?("/api/other")
     refute RawBodyReader.buffered?(nil)
   end

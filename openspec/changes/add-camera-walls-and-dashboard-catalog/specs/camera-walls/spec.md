@@ -58,24 +58,22 @@ The card's totals and per-state counts MUST cover every camera the user is autho
 - **WHEN** the card renders
 - **THEN** it reports 250 total and 30 offline
 
-### Requirement: The server issues a live budget per viewer
-The system SHALL enforce, when a relay viewer session is opened, a per-viewer limit on concurrent live camera sessions, set in camera settings stored in the database, and SHALL refuse an open beyond that limit with a distinguishable `live_budget_exhausted` error.
-The host SHALL expose the viewer's current budget to first-party pages and dashboard packages.
+### Requirement: Live viewing has no per-viewer limit
+The system SHALL NOT limit how many live cameras one person may watch, per page or across their tabs and devices.
+Viewers of the same camera and stream profile SHALL share one relay, so the camera is pulled once however many people watch it.
 
-#### Scenario: Budget reached
-- **GIVEN** a per-viewer limit of 16 and a user already holding 16 live sessions across tabs
-- **WHEN** another tile asks for a live session
-- **THEN** the open is refused with `live_budget_exhausted`
-- **AND** that tile shows a poster and the reason
+#### Scenario: One login on several control-room screens
+- **GIVEN** a user already watching 64 cameras on other screens
+- **WHEN** another page of theirs opens 16 more tiles
+- **THEN** all 16 play live
 
 ### Requirement: Only visible tiles hold live sessions
-A camera grid SHALL hold live sessions only for tiles inside the viewport and inside the live budget, SHALL release a tile's session after the hidden-tab grace period once it leaves the viewport or its page, and SHALL show a snapshot poster in every other tile.
+A camera grid SHALL hold live sessions only for tiles inside the viewport, SHALL play every one of them live, SHALL release a tile's session after the hidden-tab grace period once it leaves the viewport or its page, and SHALL show a snapshot poster in every other tile.
 A tile SHALL request the lowest relay-eligible stream profile whose resolution covers the tile's rendered size.
 
-#### Scenario: 64-tile page with a budget of 16
-- **WHEN** a user opens a 64-tile page with a live budget of 16
-- **THEN** at most 16 tiles play live and the rest show posters
-- **AND** the user can promote a poster tile to live, which demotes the least recently focused live tile
+#### Scenario: 64-tile page
+- **WHEN** a user opens a 64-tile page with every tile on screen
+- **THEN** all 64 tiles play live
 
 #### Scenario: Scrolling the browser
 - **WHEN** tiles scroll out of view

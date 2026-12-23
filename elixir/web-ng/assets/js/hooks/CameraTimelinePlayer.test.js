@@ -1149,6 +1149,23 @@ it("renders escaped timed labels independently of boxes within a half-open inter
   const payload = JSON.stringify([{timed_label: "<entry>", timeline_ts_us: 500}])
   expect(parseOverlayDetections(payload, {labels})).toEqual([])
   expect(buildTimedLabels(labels, 499)).toBe("")
-  expect(buildTimedLabels(labels, 500)).toContain("&lt;entry&gt;")
+  const rendered = buildTimedLabels(labels, 500)
+  expect(rendered).toContain("&lt;entry&gt;")
+  expect(rendered).toContain('data-role="timed-label-item"')
   expect(buildTimedLabels(labels, 2000500)).toBe("")
+  expect(buildTimedLabels(labels, 2500500, {windowUs: 4_000_000})).toContain("&lt;entry&gt;")
+
+  // Timed labels also produce clickable metadata markers on the scrubber bar.
+  const segments = buildScrubberEventSegments([], [], 60, {
+    timedLabels: [{timed_label: "Sale", timeline_ts_us: 1_033_000_000}],
+    windowStartUs: 1_000_000_000,
+  })
+  expect(segments).toHaveLength(1)
+  expect(segments[0]).toMatchObject({
+    category: "metadata",
+    tier: "metadata",
+    label: "Sale",
+    tooltip: "Sale · 00:33",
+  })
+  expect(segments[0].startSec).toBeCloseTo(33, 3)
 })

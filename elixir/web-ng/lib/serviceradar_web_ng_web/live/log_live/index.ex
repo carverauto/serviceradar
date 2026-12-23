@@ -1421,6 +1421,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   def render(assigns), do: ServiceRadarWebNGWeb.LogLive.Page.render(assigns)
 
   attr(:summary, :map, required: true)
+  attr(:query, :string, default: "")
 
   def event_summary(assigns) do
     total = Map.get(assigns.summary, :total, 0)
@@ -1429,6 +1430,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     medium = Map.get(assigns.summary, :medium, 0)
     low = Map.get(assigns.summary, :low, 0)
     time = Map.get(assigns.summary, :time, EventSummary.default_time())
+    camera_preset = EventSummary.active_camera_preset(assigns.query)
 
     assigns =
       assigns
@@ -1438,14 +1440,15 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       |> assign(:high, high)
       |> assign(:medium, medium)
       |> assign(:low, low)
+      |> assign(:camera_preset, camera_preset)
 
     ~H"""
     <div class="rounded-xl border border-sr-line bg-sr-surface p-4">
-      <div class="flex items-center justify-between mb-3">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div class="text-xs text-sr-muted uppercase tracking-wider">
           Event Severity Breakdown
         </div>
-        <div class="flex items-center gap-1">
+        <div class="flex flex-wrap items-center gap-1">
           <.ui_button patch={~p"/observability/events"} size="xs" variant="ghost">
             All Events
           </.ui_button>
@@ -1457,6 +1460,36 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
             variant="danger"
           >
             Critical/High
+          </.ui_button>
+          <.ui_button
+            id="events-filter-camera"
+            patch={
+              ~p"/observability/events?#{%{q: EventSummary.camera_events_query(:all_camera, @query)}}"
+            }
+            size="xs"
+            variant={if @camera_preset == :all_camera, do: "primary", else: "ghost"}
+          >
+            Camera Events
+          </.ui_button>
+          <.ui_button
+            id="events-filter-axis-vapix"
+            patch={
+              ~p"/observability/events?#{%{q: EventSummary.camera_events_query(:axis_vapix, @query)}}"
+            }
+            size="xs"
+            variant={if @camera_preset == :axis_vapix, do: "primary", else: "ghost"}
+          >
+            Axis VAPIX
+          </.ui_button>
+          <.ui_button
+            id="events-filter-axis-mqtt"
+            patch={
+              ~p"/observability/events?#{%{q: EventSummary.camera_events_query(:axis_mqtt, @query)}}"
+            }
+            size="xs"
+            variant={if @camera_preset == :axis_mqtt, do: "primary", else: "ghost"}
+          >
+            Axis MQTT
           </.ui_button>
         </div>
       </div>
@@ -1766,13 +1799,37 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     """
   end
 
-  # The events and alerts panes have no other header filters, so their panel
-  # controls are just the live toggle, right-aligned like the logs pane.
+  @event_window_options [
+    {"last_1h", "1h"},
+    {"last_24h", "24h"},
+    {"last_7d", "7d"}
+  ]
+
   attr(:live?, :boolean, default: false)
+  attr(:query, :string, default: "")
 
   def events_panel_controls(assigns) do
+    active_window = assigns.query |> EventSummary.effective_list_time() |> String.downcase()
+    assigns = assigns |> assign(:active_window, active_window) |> assign(:window_options, @event_window_options)
+
     ~H"""
     <div class="flex flex-wrap items-center justify-end gap-2">
+      <div
+        id="events-time-window-controls"
+        class="flex items-center gap-1 rounded-sr-control border border-sr-line bg-sr-subtle/40 p-0.5"
+        role="group"
+        aria-label="Events time window"
+      >
+        <.ui_button
+          :for={{token, label} <- @window_options}
+          id={"events-window-#{token}"}
+          patch={~p"/observability/events?#{%{q: EventSummary.replace_time_window(@query, token)}}"}
+          size="xs"
+          variant={if @active_window == token, do: "primary", else: "ghost"}
+        >
+          {label}
+        </.ui_button>
+      </div>
       <.live_toggle_button
         id="events-live-toggle"
         toggle_event="toggle_events_live"
@@ -2345,8 +2402,12 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   attr(:id, :string, required: true)
   attr(:events, :any, required: true)
   attr(:timezone, :string, required: true)
+  attr(:query, :string, default: "")
 
   def events_table(assigns) do
+    effective_window = assigns.query |> EventSummary.effective_list_time() |> String.downcase()
+    assigns = assign(assigns, :narrow_default_window?, effective_window == "last_1h")
+
     ~H"""
     <div class="sr-ui-table-shell">
       <table id={@id} class={ui_table_class(size: "sm", zebra: true, class: "w-full")}>
@@ -2369,7 +2430,38 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
         <tbody id={"#{@id}-rows"} phx-update="stream">
           <tr id={"#{@id}-rows-empty"} class="hidden only:table-row">
             <td colspan="4" class="text-sm text-sr-muted py-8 text-center">
-              No events found.
+              <div class="flex flex-col items-center justify-center gap-2">
+                <span>
+                  {if @narrow_default_window?,
+                    do: "No events found in the last 1h.",
+                    else: "No events found."}
+                </span>
+                <div
+                  :if={@narrow_default_window?}
+                  class="flex flex-wrap items-center justify-center gap-2"
+                >
+                  <.ui_button
+                    id="events-empty-expand-24h"
+                    patch={
+                      ~p"/observability/events?#{%{q: EventSummary.replace_time_window(@query, "last_24h")}}"
+                    }
+                    size="xs"
+                    variant="outline"
+                  >
+                    Expand to last 24h
+                  </.ui_button>
+                  <.ui_button
+                    id="events-empty-expand-7d"
+                    patch={
+                      ~p"/observability/events?#{%{q: EventSummary.replace_time_window(@query, "last_7d")}}"
+                    }
+                    size="xs"
+                    variant="outline"
+                  >
+                    Expand to last 7d
+                  </.ui_button>
+                </div>
+              </div>
             </td>
           </tr>
 

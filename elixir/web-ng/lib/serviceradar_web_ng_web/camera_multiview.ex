@@ -6,7 +6,6 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   alias ServiceRadar.Camera.RelaySourceFailure
   alias ServiceRadar.Camera.Source, as: CameraSource
   alias ServiceRadarWebNGWeb.CameraLifecycleView
-  alias ServiceRadarWebNGWeb.CameraLiveBudget
 
   @source_limit 96
   @quality_options ["auto", "low", "medium", "high"]
@@ -15,8 +14,6 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   # stale_pending_session?/1 times out after 45s. Tiles used to re-read their
   # session from the database every second, per tile, per viewer.
   @default_fallback_refresh_ms 15_000
-  @budget_settle_ms 2_000
-
   # Opening a relay reads the source, reserves the relay and dispatches an
   # agent command; that has no bound of its own.
   @open_timeout_ms 30_000
@@ -80,7 +77,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
     case CameraSource.get_by_id(camera_source_id, load: [:stream_profiles], scope: scope) do
       # A retired camera is never streamed; its page shows the removed state.
       {:ok, %{retired_at: %DateTime{}} = source} ->
-        CameraLifecycleView.retired_tile(source)
+        lifecycle_tile(source)
 
       {:ok, source} ->
         source
@@ -89,6 +86,9 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
           nil ->
             %{
               camera_source_id: source.id,
+              device_uid: Map.get(source, :device_uid),
+              vendor: Map.get(source, :vendor),
+              event_ingestion: event_ingestion_summary(source),
               label: camera_label(source),
               detail: "Primary stream",
               session: nil,
@@ -97,7 +97,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
 
           candidate ->
             on_source.(candidate)
-            open_tile_after_settling(candidate, scope)
+            open_tile(candidate, scope)
         end
 
       {:error, reason} ->
@@ -166,7 +166,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   end
 
   defp safe_open_tile(candidate, scope) do
-    open_tile_after_settling(candidate, scope)
+    open_tile(candidate, scope)
   rescue
     error -> failed_tile(candidate, Exception.message(error))
   catch
@@ -208,8 +208,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   end
 
   defp place(slot, tile, {running, rest, done}, ctx) do
-    # After a budget refusal every further candidate would be refused too.
-    if session_id(tile) || rest == [] || budget_refused?(tile) do
+    if session_id(tile) || rest == [] do
       ctx.on_tile.({slot, tile})
       {running, rest, Map.put(done, slot, tile)}
     else
@@ -221,28 +220,6 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   end
 
   defp failed_tile(candidate, error), do: candidate |> Map.put(:session, nil) |> Map.put(:error, error)
-
-  # A page that replaces another (navigation, a new quality) can ask before the
-  # old page's players have let go of their budget, so a refusal is asked again
-  # once. Only for use in a task: it waits.
-  defp open_tile_after_settling(candidate, scope) do
-    tile = open_tile(candidate, scope)
-
-    if budget_refused?(tile) do
-      :serviceradar_web_ng
-      |> Application.get_env(:camera_live_budget_settle_ms, @budget_settle_ms)
-      |> Process.sleep()
-
-      open_tile(candidate, scope)
-    else
-      tile
-    end
-  end
-
-  defp budget_refused?(tile), do: Map.get(tile, :refusal) == :live_budget_exhausted
-
-  defp refuse_tile(candidate, reason),
-    do: Map.merge(candidate, %{session: nil, refusal: reason, error: format_error(reason)})
 
   @doc """
   Subscribes the calling LiveView to relay state for the tile's session, once.
@@ -327,7 +304,6 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   def format_error({:agent_offline, _agent_id}), do: "Assigned agent is offline"
   def format_error(:forbidden), do: "Not authorized for camera relay access"
   def format_error(:camera_retired), do: CameraLifecycleView.relay_refused_message()
-  def format_error(:live_budget_exhausted), do: CameraLiveBudget.refused_message()
   def format_error(:invalid_uuid), do: "Invalid camera relay request"
   def format_error(reason) when is_binary(reason), do: RelaySourceFailure.describe(reason) || reason
   def format_error(reason), do: inspect(reason)
@@ -346,7 +322,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
         Map.put(candidate, :session, session)
 
       {:error, reason} ->
-        refuse_tile(candidate, reason)
+        failed_tile(candidate, format_error(reason))
     end
   end
 
@@ -376,7 +352,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
 
     cond do
       CameraLifecycleView.missing?(source) ->
-        CameraLifecycleView.missing_tile(source)
+        lifecycle_tile(source)
 
       is_nil(profile) ->
         nil
@@ -391,6 +367,9 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
         %{
           camera_source_id: source_id,
           stream_profile_id: profile.id,
+          device_uid: Map.get(source, :device_uid),
+          vendor: Map.get(source, :vendor),
+          event_ingestion: event_ingestion_summary(source),
           label: camera_label(source),
           detail: profile_label(profile),
           source_status: Map.get(source, :availability_status),
@@ -402,6 +381,32 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   end
 
   defp candidate_from_source(_source, _opts), do: nil
+
+  @doc """
+  The tile for a retired or missing camera source, carrying its `device_uid`,
+  `vendor` and `event_ingestion` summary, or `nil` for a camera that is neither.
+  """
+  @spec lifecycle_tile(map()) :: map() | nil
+  def lifecycle_tile(source) do
+    cond do
+      CameraLifecycleView.retired?(source) ->
+        source |> CameraLifecycleView.retired_tile() |> put_event_metadata(source)
+
+      CameraLifecycleView.missing?(source) ->
+        source |> CameraLifecycleView.missing_tile() |> put_event_metadata(source)
+
+      true ->
+        nil
+    end
+  end
+
+  defp put_event_metadata(tile, source) do
+    Map.merge(tile, %{
+      device_uid: Map.get(source, :device_uid),
+      vendor: Map.get(source, :vendor),
+      event_ingestion: event_ingestion_summary(source)
+    })
+  end
 
   @doc """
   Selects the best relay-eligible stream profile for the requested `quality`
@@ -572,6 +577,102 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
       _metadata -> nil
     end
   end
+
+  @doc """
+  Normalizes camera event-ingestion metadata (`event_mode`,
+  `mqtt_connection_status`, `mqtt_api_supported`, `mqtt_warning`) into a
+  compact display map for Vantage camera detail views, or `nil` when absent.
+  """
+  @spec event_ingestion_summary(map() | nil) :: map() | nil
+  def event_ingestion_summary(%{metadata: metadata}) when is_map(metadata) do
+    mode =
+      metadata
+      |> metadata_string("event_mode")
+      |> case do
+        nil -> nil
+        value -> String.downcase(value)
+      end
+
+    case mode do
+      "mqtt_push" ->
+        mqtt_event_ingestion_summary(metadata)
+
+      "pull_websocket" ->
+        %{
+          mode: "pull_websocket",
+          label: "VAPIX WebSocket",
+          variant: "info",
+          detail: "Collecting events via VAPIX WebSocket polling"
+        }
+
+      "disabled" ->
+        %{
+          mode: "disabled",
+          label: "Events Disabled",
+          variant: "ghost",
+          detail: "Camera event ingestion is disabled"
+        }
+
+      _other ->
+        nil
+    end
+  end
+
+  def event_ingestion_summary(_source), do: nil
+
+  defp mqtt_event_ingestion_summary(metadata) do
+    status = metadata |> metadata_string("mqtt_connection_status") |> normalize_lower()
+    api_supported = Map.get(metadata, "mqtt_api_supported")
+    warning = metadata_string(metadata, "mqtt_warning")
+
+    cond do
+      api_supported == false ->
+        %{
+          mode: "mqtt_push",
+          label: "MQTT Unsupported",
+          variant: "warning",
+          detail: warning || "Camera firmware does not expose the VAPIX MQTT API"
+        }
+
+      status == "connected" ->
+        %{
+          mode: "mqtt_push",
+          label: "MQTT Connected",
+          variant: "success",
+          detail: "Pushing events to NATS MQTT broker"
+        }
+
+      status in ["disconnected", "error", "connecting"] or present?(warning) ->
+        %{
+          mode: "mqtt_push",
+          label: "MQTT Disconnected",
+          variant: "warning",
+          detail: warning || "Camera MQTT client is not connected"
+        }
+
+      true ->
+        %{
+          mode: "mqtt_push",
+          label: "MQTT Push",
+          variant: "info",
+          detail: "Configured for native NATS MQTT event ingestion"
+        }
+    end
+  end
+
+  defp metadata_string(metadata, key) when is_map(metadata) do
+    case Map.get(metadata, key) do
+      value when is_binary(value) ->
+        trimmed = String.trim(value)
+        if trimmed == "", do: nil, else: trimmed
+
+      _other ->
+        nil
+    end
+  end
+
+  defp normalize_lower(nil), do: nil
+  defp normalize_lower(value) when is_binary(value), do: String.downcase(value)
 
   defp truthy?(true), do: true
   defp truthy?("true"), do: true

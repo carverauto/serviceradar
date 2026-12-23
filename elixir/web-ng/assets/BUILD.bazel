@@ -495,6 +495,26 @@ vitest_bin.vitest_test(
     tags = ["unit_test"],
 )
 
+# Loads hooks through the vendored LiveView client's own ViewHook class.
+vitest_bin.vitest_test(
+    name = "lazy_hook_test",
+    args = [
+        "run",
+        "js/hooks/lazy_hook.test.js",
+        "js/utils/load_chunk.test.js",
+    ],
+    chdir = package_name(),
+    data = [
+        "js/hooks/lazy_hook.js",
+        "js/hooks/lazy_hook.test.js",
+        "js/utils/load_chunk.js",
+        "js/utils/load_chunk.test.js",
+        "vendor/phoenix_live_view.esm.js",
+        ":node_modules",
+    ],
+    tags = ["unit_test"],
+)
+
 vitest_bin.vitest_test(
     name = "value_browser_test",
     args = ["run", "js/lib/value_browser.test.js", "js/hooks/DialogTopLayer.test.js"],
@@ -805,8 +825,9 @@ js_binary(
     entry_point = "esbuild.config.mjs",
 )
 
-# out_dirs, not outs: the `file` loaders make esbuild emit content-hashed copies of every
-# font and wasm blob it encounters, and those names cannot be predicted at analysis time.
+# out_dirs, not outs: esbuild emits content-hashed script chunks, and the `file`
+# loaders emit content-hashed copies of every font and wasm blob they encounter. Those
+# names cannot be predicted at analysis time.
 js_run_binary(
     name = "js_bundle",
     srcs = [
@@ -819,6 +840,15 @@ js_run_binary(
     chdir = package_name(),
     out_dirs = ["static/assets/js"],
     tool = ":bundler",
+)
+
+js_test(
+    name = "app_js_budget_test",
+    size = "small",
+    args = ["$(rootpath :js_bundle)"],
+    data = [":js_bundle"],
+    entry_point = "app_js_budget_test.mjs",
+    tags = ["unit_test"],
 )
 
 # The undigested static tree: generated bundles plus the files that are checked in

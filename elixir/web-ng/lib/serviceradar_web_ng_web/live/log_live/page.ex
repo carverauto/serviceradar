@@ -122,7 +122,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Page do
               summary={@summary}
               service_scope={@service_stats_scope}
             />
-            <.event_summary :if={@active_tab == "events"} summary={@event_summary} />
+            <.event_summary
+              :if={@active_tab == "events"}
+              summary={@event_summary}
+              query={Map.get(@srql, :query) || ""}
+            />
             <.alert_summary :if={@active_tab == "alerts"} summary={@alert_summary} />
             <.traces_summary
               :if={@active_tab == "traces"}
@@ -206,7 +210,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Page do
                   live?={@metrics_live?}
                   service_filter?={@service_filter_allowed?}
                 />
-                <.events_panel_controls :if={@active_tab == "events"} live?={@events_live?} />
+                <.events_panel_controls
+                  :if={@active_tab == "events"}
+                  live?={@events_live?}
+                  query={Map.get(@srql, :query) || ""}
+                />
                 <.alerts_panel_controls :if={@active_tab == "alerts"} live?={@alerts_live?} />
                 <.netflow_presets
                   :if={@active_tab == "netflows"}
@@ -273,6 +281,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Page do
                 id="events"
                 events={@streams.events}
                 timezone={@current_scope.user.timezone}
+                query={Map.get(@srql, :query) || ""}
               />
               <div
                 :if={@active_tab == "alerts" and @alert_evaluation_mode != :active}

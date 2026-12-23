@@ -15,6 +15,8 @@ import (
 	"strings"
 	"text/template"
 	"time"
+
+	"github.com/carverauto/serviceradar/demo/mqttemitter"
 )
 
 var errConfig = errors.New("configure replayer")
@@ -39,6 +41,8 @@ type Config struct {
 	ClipsDir    string
 	MediamtxBin string
 	FFmpegBin   string
+
+	MQTT mqttemitter.Config
 }
 
 // ConfigFromEnv reads configuration from the environment. Credentials come
@@ -72,7 +76,30 @@ func ConfigFromEnv() (Config, error) {
 	if cfg.AccessKey == "" || cfg.SecretKey == "" {
 		return Config{}, fmt.Errorf("%w: S3 credentials are required (REPLAYER_S3_ACCESS_KEY/SECRET_KEY or _FILE variants)", errConfig)
 	}
+	mqttCfg, err := mqttemitter.ConfigFromEnv("rtsp-replayer", defaultMQTTSerials())
+	if err != nil {
+		return Config{}, fmt.Errorf("%w: %w", errConfig, err)
+	}
+	cfg.MQTT = mqttCfg
 	return cfg, nil
+}
+
+func defaultMQTTSerials() []string {
+	lock, err := ParseLock(defaultLock)
+	if err != nil {
+		return nil
+	}
+	paths, err := ParsePaths(defaultPaths, lock)
+	if err != nil {
+		return nil
+	}
+	serials := make([]string, 0, len(paths.Paths))
+	for _, p := range paths.Paths {
+		if p.Path != "" {
+			serials = append(serials, p.Path)
+		}
+	}
+	return serials
 }
 
 func envOr(key, fallback string) string {
@@ -176,19 +203,27 @@ func Run(ctx context.Context, cfg Config, fetchOnly bool, stdout, stderr io.Writ
 	go func() {
 		ffmpegErr <- Supervise(runCtx, log, ffmpegChildren)
 	}()
+	mqttDone := make(chan struct{})
+	go func() {
+		defer close(mqttDone)
+		mqttemitter.Run(runCtx, cfg.MQTT, log)
+	}()
 	select {
 	case err := <-mediamtxErr:
 		stopAll()
 		<-ffmpegErr
+		<-mqttDone
 		return exitFor(err, ctx, stderr)
 	case err := <-ffmpegErr:
 		stopAll()
 		<-mediamtxErr
+		<-mqttDone
 		return exitFor(err, ctx, stderr)
 	case <-ctx.Done():
 		stopAll()
 		<-mediamtxErr
 		<-ffmpegErr
+		<-mqttDone
 		return 0
 	}
 }

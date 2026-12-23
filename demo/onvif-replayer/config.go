@@ -7,20 +7,23 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/carverauto/serviceradar/demo/mqttemitter"
 )
 
 var errConfig = errors.New("configure onvif-replayer")
 
 // ProfileSpec defines one virtual ONVIF media profile backed by an RTSP path.
 type ProfileSpec struct {
-	Token     string `json:"token"`
-	Name      string `json:"name"`
-	Path      string `json:"path"`
-	ClipPath  string `json:"clip_path,omitempty"`
-	Width     int    `json:"width"`
-	Height    int    `json:"height"`
-	Framerate int    `json:"framerate"`
-	Bitrate   int    `json:"bitrate"`
+	Token          string `json:"token"`
+	Name           string `json:"name"`
+	Path           string `json:"path"`
+	ClipPath       string `json:"clip_path,omitempty"`
+	ClipDurationMs int64  `json:"clip_duration_ms,omitempty"`
+	Width          int    `json:"width"`
+	Height         int    `json:"height"`
+	Framerate      int    `json:"framerate"`
+	Bitrate        int    `json:"bitrate"`
 }
 
 // Config is the runtime configuration for onvif-replayer.
@@ -43,6 +46,8 @@ type Config struct {
 	ClipsDir    string
 	MediamtxBin string
 	FFmpegBin   string
+
+	MQTT mqttemitter.Config
 }
 
 // DefaultProfiles returns a realistic dual-profile checkout camera layout.
@@ -136,6 +141,12 @@ func ConfigFromEnv() (Config, error) {
 		}
 	}
 
+	serialNumber := envOr("ONVIF_SERIAL_NUMBER", "SR-ONVIF-CHECKOUT-01")
+	mqttCfg, err := mqttemitter.ConfigFromEnv("onvif-replayer", []string{serialNumber})
+	if err != nil {
+		return Config{}, fmt.Errorf("%w: %w", errConfig, err)
+	}
+
 	return Config{
 		HTTPAddr:        envOr("ONVIF_HTTP_ADDR", ":8080"),
 		RTSPPort:        rtspPort,
@@ -145,7 +156,7 @@ func ConfigFromEnv() (Config, error) {
 		Manufacturer:    envOr("ONVIF_MANUFACTURER", "ServiceRadar"),
 		Model:           envOr("ONVIF_MODEL", "Demo-ONVIF-POS-1080"),
 		FirmwareVersion: envOr("ONVIF_FIRMWARE_VERSION", "1.0.0-demo"),
-		SerialNumber:    envOr("ONVIF_SERIAL_NUMBER", "SR-ONVIF-CHECKOUT-01"),
+		SerialNumber:    serialNumber,
 		HardwareID:      envOr("ONVIF_HARDWARE_ID", "sr-onvif-replayer-v1"),
 		MACAddress:      envOr("ONVIF_MAC_ADDRESS", "02:53:52:00:01:01"),
 		Username:        username,
@@ -154,6 +165,7 @@ func ConfigFromEnv() (Config, error) {
 		ClipsDir:        envOr("REPLAYER_CLIPS_DIR", "/var/lib/replayer/clips"),
 		MediamtxBin:     envOr("REPLAYER_MEDIAMTX_BIN", "/usr/local/bin/mediamtx"),
 		FFmpegBin:       envOr("REPLAYER_FFMPEG_BIN", "/usr/local/bin/ffmpeg"),
+		MQTT:            mqttCfg,
 	}, nil
 }
 

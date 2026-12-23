@@ -201,14 +201,31 @@ export function resolveTimelineUsToPlaybackSeconds(targetUs, fragmentPdtRanges) 
   return last.endSec + (ts - last.endUs) / 1_000_000
 }
 
-export function buildTimedLabels(labels, timelineUs) {
-  if (!Number.isFinite(timelineUs)) return ""
+export function buildTimedLabels(labels, timelineUs, {contentRect = null, windowUs = 2_000_000} = {}) {
+  if (!Number.isFinite(timelineUs) || !Array.isArray(labels) || labels.length === 0) return ""
+  const originX = contentRect && Number.isFinite(contentRect.x) ? contentRect.x + 14 : 16
+  const originY = contentRect && Number.isFinite(contentRect.y) ? contentRect.y + 14 : 16
   return labels
-    .filter(item => timelineUs >= item.timeline_ts_us && timelineUs - item.timeline_ts_us < 2_000_000)
+    .filter(item => timelineUs >= item.timeline_ts_us && timelineUs - item.timeline_ts_us < windowUs)
     .slice(-3)
-    .map(({timed_label: label}, i) =>
-      `<text x="16" y="${28 + i * 24}" fill="white" stroke="black" stroke-width="3" paint-order="stroke" font-size="18">${escapeOverlayText(label.slice(0, 48))}</text>`
-    ).join("")
+    .map(({timed_label: rawLabel}, i) => {
+      const label = escapeOverlayText(String(rawLabel).slice(0, 48))
+      const pillHeight = 26
+      const pillWidth = Math.max(88, label.length * 7.8 + 30)
+      const y = originY + i * (pillHeight + 6)
+      const dotX = (originX + 11).toFixed(2)
+      const dotY = (y + pillHeight / 2).toFixed(2)
+      const textX = (originX + 21).toFixed(2)
+      const textY = (y + 17).toFixed(2)
+      return (
+        `<g data-role="timed-label-item">` +
+        `<rect x="${originX.toFixed(2)}" y="${y.toFixed(2)}" width="${pillWidth.toFixed(2)}" height="${pillHeight}" rx="5" fill="rgba(9, 9, 11, 0.88)" stroke="#f59e0b" stroke-width="1.5" />` +
+        `<circle cx="${dotX}" cy="${dotY}" r="3.5" fill="#f59e0b" />` +
+        `<text x="${textX}" y="${textY}" fill="#fef3c7" font-size="12" font-weight="600" font-family="ui-monospace, SFMono-Regular, Menlo, monospace">${label}</text>` +
+        `</g>`
+      )
+    })
+    .join("")
 }
 
 export function parseOverlayDetections(rawJson, {windowStartUs = null, labels = []} = {}) {
@@ -502,8 +519,8 @@ export function createSerialFragmentLoader(BaseLoader = Hls.DefaultConfig.loader
 
 const ADJACENT_PREFETCH_THRESHOLD_SECONDS = 1.0
 
-const SMART_SCRUBBER_CATEGORIES = new Set(["person", "animal", "vehicle", "package", "object"])
-const SCRUBBER_EVENT_CATEGORIES = new Set(["person", "animal", "vehicle", "package", "object", "motion"])
+const SMART_SCRUBBER_CATEGORIES = new Set(["person", "animal", "vehicle", "package", "object", "metadata"])
+const SCRUBBER_EVENT_CATEGORIES = new Set(["person", "animal", "vehicle", "package", "object", "metadata", "motion"])
 
 const SCRUBBER_CATEGORY_STYLES = {
   person: {label: "Person", tier: "smart", bg: "bg-sky-400/90 hover:bg-sky-300", ring: "ring-sky-300/60"},
@@ -511,6 +528,7 @@ const SCRUBBER_CATEGORY_STYLES = {
   vehicle: {label: "Vehicle", tier: "smart", bg: "bg-cyan-400/90 hover:bg-cyan-300", ring: "ring-cyan-300/60"},
   package: {label: "Package", tier: "smart", bg: "bg-violet-400/90 hover:bg-violet-300", ring: "ring-violet-300/60"},
   object: {label: "Detection", tier: "smart", bg: "bg-emerald-400/90 hover:bg-emerald-300", ring: "ring-emerald-300/60"},
+  metadata: {label: "Event", tier: "metadata", bg: "bg-amber-400 hover:bg-amber-300", ring: "ring-amber-200/80"},
   motion: {label: "Motion", tier: "motion", bg: "bg-slate-200/55 hover:bg-white/90", ring: ""},
 }
 
@@ -832,13 +850,18 @@ export function buildScrubberEventSegments(
   detections = [],
   windowEvents = [],
   durationSeconds = 0,
-  {mergeGapSeconds = 2.0, minWidthPct = 1.4, fragmentPdtRanges = null} = {}
+  {mergeGapSeconds = 2.0, minWidthPct = 1.4, fragmentPdtRanges = null, timedLabels = [], windowStartUs = null} = {}
 ) {
   const duration = Number(durationSeconds)
   if (!Number.isFinite(duration) || duration <= 0) return []
 
   const hasPdt = Array.isArray(fragmentPdtRanges) && fragmentPdtRanges.length > 0
+  const winStart =
+    windowStartUs !== null && windowStartUs !== undefined && String(windowStartUs).trim() !== ""
+      ? Number(windowStartUs)
+      : Number.NaN
   const rawPoints = []
+  const metadataSegments = []
 
   if (Array.isArray(detections)) {
     for (const det of detections) {
@@ -890,7 +913,28 @@ export function buildScrubberEventSegments(
     }
   }
 
-  if (rawPoints.length === 0) return []
+  if (Array.isArray(timedLabels)) {
+    for (const item of timedLabels) {
+      if (!item || typeof item.timed_label !== "string" || !Number.isSafeInteger(item.timeline_ts_us)) continue
+      const mappedSec = hasPdt
+        ? resolveTimelineUsToPlaybackSeconds(item.timeline_ts_us, fragmentPdtRanges)
+        : Number.isFinite(winStart)
+          ? (item.timeline_ts_us - winStart) / 1_000_000
+          : Number.NaN
+      if (!Number.isFinite(mappedSec) || mappedSec < 0 || mappedSec > duration) continue
+      metadataSegments.push({
+        category: "metadata",
+        label: item.timed_label.trim() || "Event",
+        startSec: mappedSec,
+        endSec: mappedSec,
+        maxScore: null,
+        thumbnailUrl: null,
+        count: 1,
+      })
+    }
+  }
+
+  if (rawPoints.length === 0 && metadataSegments.length === 0) return []
 
   // Group by category and merge adjacent points within mergeGapSeconds
   const byCategory = new Map()
@@ -940,7 +984,14 @@ export function buildScrubberEventSegments(
     if (current) segments.push(current)
   }
 
-  const tierRank = seg => (SCRUBBER_CATEGORY_STYLES[seg.category]?.tier === "motion" ? 0 : 1)
+  segments.push(...metadataSegments)
+
+  const tierRank = seg => {
+    const tier = SCRUBBER_CATEGORY_STYLES[seg.category]?.tier
+    if (tier === "motion") return 0
+    if (tier === "metadata") return 2
+    return 1
+  }
   segments.sort((a, b) => {
     const tierDiff = tierRank(a) - tierRank(b)
     if (tierDiff !== 0) return tierDiff
@@ -1412,6 +1463,8 @@ export default {
     const duration = this.effectiveDurationSeconds()
     this.scrubberSegments = buildScrubberEventSegments(this.detections, this.windowEvents, duration, {
       fragmentPdtRanges: this.fragmentPdtRanges,
+      timedLabels: this.timedLabels,
+      windowStartUs: this.el.dataset.windowStartUs || null,
     })
     this.renderScrubberFilmstrip(duration)
 
@@ -1426,7 +1479,9 @@ export default {
           const barClass =
             tier === "motion"
               ? `absolute bottom-0 h-[2px] z-[3] cursor-pointer rounded-full ${style.bg} transition-colors`
-              : `absolute bottom-0.5 h-1.5 z-[4] cursor-pointer rounded-full ${style.bg} shadow-sm ring-1 ${style.ring} transition-transform hover:scale-y-125`
+              : tier === "metadata"
+                ? `absolute bottom-0.5 h-3 z-[5] cursor-pointer rounded-full ${style.bg} shadow-sm ring-1 ${style.ring} transition-transform hover:scale-y-125`
+                : `absolute bottom-0.5 h-1.5 z-[4] cursor-pointer rounded-full ${style.bg} shadow-sm ring-1 ${style.ring} transition-transform hover:scale-y-125`
           return (
             `<button type="button" data-role="scrubber-event-segment" ` +
             `data-event-tier="${tier}" data-event-category="${cat}" data-seek-seconds="${seekSec}" ` +
@@ -1777,7 +1832,9 @@ export default {
     })
 
     const timelineUs = currentTimelineUs ?? (Number(this.el.dataset.windowStartUs) + this.video.currentTime * 1e6)
-    const markup = buildOverlaySvgMarkup(active, contentRect) + buildTimedLabels(this.timedLabels || [], timelineUs)
+    const markup =
+      buildOverlaySvgMarkup(active, contentRect) +
+      buildTimedLabels(this.timedLabels || [], timelineUs, {contentRect, windowUs: 4_000_000})
     if (markup !== this.lastOverlayMarkup) {
       this.lastOverlayMarkup = markup
       this.overlay.innerHTML = markup
