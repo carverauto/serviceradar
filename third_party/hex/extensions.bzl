@@ -85,5 +85,14 @@ hex = hex_packages_extension(
             commit = "d1a3134180f97a9efe029071514721e530702eb4",
             build_file = _stub("ex_turn"),
         ),
+        # Pinned from git for the same reason: serviceradar_core_elx overrides it in mix.exs.
+        # ex_webrtc 0.15.1 keeps 200 packets for retransmission, a tenth of a second of a
+        # 20 Mbit/s camera. carverauto/ex_webrtc is 0.15.1 with about one second.
+        git_pkg(
+            name = "ex_webrtc",
+            remote = "https://github.com/carverauto/ex_webrtc.git",
+            commit = "7475bd9182bec9b23792e19639043cf69714631e",
+            build_file = _stub("ex_webrtc"),
+        ),
     ],
 )

@@ -107,6 +107,10 @@ defmodule ServiceRadarCoreElx.MixProject do
       # server refuses one peer. Pinned to carverauto/ex_turn, which carries the fixes
       # proposed upstream (elixir-webrtc/ex_turn#12, #13, #15), until a release has them.
       {:ex_turn, github: "carverauto/ex_turn", ref: "d1a3134180f97a9efe029071514721e530702eb4", override: true},
+      # ex_webrtc 0.15.1 can resend only the last 200 packets, a tenth of a second of a
+      # 20 Mbit/s camera, so a longer burst of loss freezes the picture. carverauto/ex_webrtc
+      # is 0.15.1 with about one second of history.
+      {:ex_webrtc, github: "carverauto/ex_webrtc", ref: "7475bd9182bec9b23792e19639043cf69714631e", override: true},
       {:elixir_uuid, "~> 1.2", override: true},
       {:protobuf, "~> 0.17.1", override: true},
       # credo must NOT carry an :only restriction here: membrane_opus_format
