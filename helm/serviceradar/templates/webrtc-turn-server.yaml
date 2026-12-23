@@ -169,6 +169,9 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       {{- include "serviceradar.imagePullSecrets" . | nindent 6 }}
+      {{- with $turn.affinity }}
+      affinity: {{ toYaml . | nindent 8 }}
+      {{- end }}
       initContainers:
       {{- if $ice.singleHop }}
       # A plugin that ignores NetworkPolicy would let a viewer's TURN credential
