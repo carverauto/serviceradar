@@ -45,9 +45,14 @@ defmodule ServiceRadarWebNG.Dashboards.QueryTokens do
   defp finish("", tokens), do: tokens
   defp finish(token, tokens), do: [token | tokens]
 
-  @doc "The lower-case key of a `key:value` token."
-  @spec key(String.t()) :: String.t()
-  def key(token), do: token |> String.split(":", parts: 2) |> hd() |> String.downcase()
+  @doc "The lower-case key of a `key:value` token, or nil for a token without a colon."
+  @spec key(String.t()) :: String.t() | nil
+  def key(token) do
+    case String.split(token, ":", parts: 2) do
+      [key, _value] -> String.downcase(key)
+      [_word] -> nil
+    end
+  end
 
   @doc "The time ranges a client may put in place of a query's own."
   @spec time_ranges() :: [String.t()]

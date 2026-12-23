@@ -27,9 +27,18 @@ defmodule ServiceRadarWebNG.Dashboards.QueryTokensTest do
           ~s(in:logs stats:"count(\) as n by time:5m"),
           "in:logs stats:count() as n by time:5m",
           "in:logs observed_time:last_7d",
-          "in:logs sort:time:desc"
+          "in:logs sort:time:desc",
+          "in:logs stats:avg(latency) as time",
+          "in:logs time timeframe"
         ] do
       assert QueryTokens.put_time(query, "last_6h") == query <> " time:last_6h"
     end
+  end
+
+  test "key is the lower-case part before the first colon, and nil for a bare word" do
+    assert QueryTokens.key("TIME:last_7d") == "time"
+    assert QueryTokens.key("sort:time:desc") == "sort"
+    assert QueryTokens.key("time") == nil
+    assert QueryTokens.key("first_seen") == nil
   end
 end

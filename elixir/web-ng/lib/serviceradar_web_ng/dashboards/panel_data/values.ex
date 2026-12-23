@@ -21,11 +21,11 @@ defmodule ServiceRadarWebNG.Dashboards.PanelData.Values do
   def numeric(_value), do: nil
 
   @doc """
-  The sample a chart draws for `field` in `row`. A null is `{:ok, nil}`; a value
-  that is not a number is `:error`.
+  The sample a chart draws for `field` in `row`. A null is `{:ok, nil}`; no
+  field, a field the row lacks, or a value that is not a number is `:error`.
   """
   @spec sample(map(), String.t() | nil) :: {:ok, float() | nil} | :error
-  def sample(_row, nil), do: {:ok, nil}
+  def sample(_row, nil), do: :error
 
   def sample(row, field) do
     case Map.fetch(row, field) do

@@ -128,6 +128,13 @@ defmodule ServiceRadarWebNG.Dashboards.PanelDataTest do
       assert Enum.map(points, &{&1.name, &1.value}) == [{"2026-06-12T10:00:00Z", 5.0}, {"Row 2", 9.0}]
     end
 
+    test "a chart without a number field has no points" do
+      rows = [%{"site" => "SITE01"}, %{"site" => "SITE02"}]
+
+      assert {:categories, %{points: []}} = build(panel(:bar, %{}), rows)
+      assert {:series, %{points: []}} = build(panel(:line, %{}), rows)
+    end
+
     test "true and false of an availability field become words" do
       rows = [%{"is_available" => true, "count" => 1}, %{"is_available" => false, "count" => 2}]
       panel = panel(:category, %{"label_field" => "is_available", "value_field" => "count"})
@@ -164,6 +171,16 @@ defmodule ServiceRadarWebNG.Dashboards.PanelDataTest do
       assert {:forecast, _} = build(panel(:area, %{}, %{"capacity_forecast" => true}), [])
       assert {:series, _} = build(panel(:line, %{}), Enum.map(@forecasts, &Map.delete(&1, "horizon_ends_at")))
       assert {:categories, _} = build(panel(:bar, %{}), @forecasts)
+    end
+
+    test "rows without a current or a projected field are no forecasts; one of the two is enough" do
+      forced = panel(:line, %{}, %{"capacity_forecast" => true})
+      rows = [%{"forecasted_at" => "2026-06-12T12:00:00Z", "resource_label" => "uplink-a"}]
+
+      assert {:forecast, %{rows: []}} = build(forced, rows)
+
+      assert {:forecast, %{rows: [%{current: nil, projected: 87.0}]}} =
+               build(forced, [Map.put(hd(rows), "projected_value", 87)])
     end
 
     test "is sorted by time and keeps bounds, threshold and exhaustion" do
