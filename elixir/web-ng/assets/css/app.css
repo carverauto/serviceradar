@@ -5267,6 +5267,11 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   white-space: nowrap;
 }
 
+.sr-camera-cell-name,
+.sr-camera-multiview:fullscreen .sr-camera-cell-name {
+  color: #f8fafc;
+}
+
 .sr-camera-cell header small {
   flex: 0 0 auto;
   color: #8fa39a;
@@ -6958,7 +6963,8 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
 }
 
 [data-theme="light"] .sr-camera-toolbar h2,
-[data-theme="light"] .sr-camera-cell header span {
+[data-theme="light"] .sr-camera-cell header span,
+[data-theme="light"] .sr-camera-cell-name {
   color: #0f172a;
 }
 
