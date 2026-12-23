@@ -42,9 +42,11 @@ func Run(ctx context.Context, cfg Config, stdout, stderr io.Writer) int {
 	runCtx, stopAll := context.WithCancel(ctx)
 	defer stopAll()
 
+	tracker := NewPlaybackTracker(cfg.Profiles)
+
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           NewHandler(cfg),
+		Handler:           NewHandlerWithTracker(cfg, tracker),
 		ReadHeaderTimeout: 10 * time.Second,
 	}
 	httpErr := make(chan error, 1)
@@ -80,11 +82,18 @@ func Run(ctx context.Context, cfg Config, stdout, stderr io.Writer) int {
 
 	publishers := make([]Child, 0, len(cfg.Profiles))
 	for i, prof := range cfg.Profiles {
+		profilePath := prof.Path
 		publishers = append(publishers, Child{
-			Name:       "ffmpeg/" + prof.Path,
+			Name:       "ffmpeg/" + profilePath,
 			Bin:        cfg.FFmpegBin,
 			Args:       FFmpegArgs(prof, publishURL.String()),
 			StartAfter: time.Duration(i) * time.Second,
+			OnStart: func() {
+				tracker.MarkStarted(profilePath, time.Now())
+			},
+			OnStdoutLine: func(line string) {
+				tracker.RecordProgressLine(profilePath, line, time.Now())
+			},
 		})
 	}
 

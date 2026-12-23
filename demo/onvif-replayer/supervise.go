@@ -18,10 +18,12 @@ var errSupervise = errors.New("supervise")
 
 // Child is one supervised child process (MediaMTX or an ffmpeg publisher).
 type Child struct {
-	Name       string
-	Bin        string
-	Args       []string
-	StartAfter time.Duration
+	Name         string
+	Bin          string
+	Args         []string
+	StartAfter   time.Duration
+	OnStart      func()
+	OnStdoutLine func(line string)
 }
 
 // FFmpegArgs builds ffmpeg arguments for one profile: when ClipPath is set and
@@ -33,6 +35,7 @@ func FFmpegArgs(profile ProfileSpec, rtspBase string) []string {
 		if _, err := os.Stat(profile.ClipPath); err == nil {
 			return []string{
 				"-hide_banner", "-loglevel", "warning",
+				"-nostats", "-progress", "pipe:1",
 				"-re",
 				"-stream_loop", "-1",
 				"-i", profile.ClipPath,
@@ -47,6 +50,7 @@ func FFmpegArgs(profile ProfileSpec, rtspBase string) []string {
 	gop := max(profile.Framerate*2, 30)
 	return []string{
 		"-hide_banner", "-loglevel", "warning",
+		"-nostats", "-progress", "pipe:1",
 		"-re",
 		"-f", "lavfi",
 		"-i", fmt.Sprintf("testsrc2=size=%dx%d:rate=%d", profile.Width, profile.Height, profile.Framerate),
@@ -68,6 +72,7 @@ type childLogWriter struct {
 	mu      sync.Mutex
 	log     *log.Logger
 	name    string
+	onLine  func(string)
 	pending []byte
 }
 
@@ -80,7 +85,12 @@ func (w *childLogWriter) Write(p []byte) (int, error) {
 		if i < 0 {
 			break
 		}
-		w.log.Printf("[%s] %s", w.name, w.pending[:i])
+		line := string(w.pending[:i])
+		if w.onLine != nil {
+			w.onLine(line)
+		} else {
+			w.log.Printf("[%s] %s", w.name, line)
+		}
 		w.pending = w.pending[i+1:]
 	}
 	return len(p), nil
@@ -90,7 +100,12 @@ func (w *childLogWriter) Flush() {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if len(w.pending) > 0 {
-		w.log.Printf("[%s] %s", w.name, w.pending)
+		line := string(w.pending)
+		if w.onLine != nil {
+			w.onLine(line)
+		} else {
+			w.log.Printf("[%s] %s", w.name, line)
+		}
 		w.pending = nil
 	}
 }
@@ -105,10 +120,17 @@ func Supervise(ctx context.Context, logger *log.Logger, children []Child) error 
 
 	for _, child := range children {
 		cmd := exec.CommandContext(ctx, child.Bin, child.Args...)
-		output := &childLogWriter{log: logger, name: child.Name}
-		cmd.Stdout, cmd.Stderr = output, output
+		stderrOut := &childLogWriter{log: logger, name: child.Name}
+		var stdoutOut *childLogWriter
+		if child.OnStdoutLine != nil {
+			stdoutOut = &childLogWriter{log: logger, name: child.Name, onLine: child.OnStdoutLine}
+			cmd.Stdout = stdoutOut
+			cmd.Stderr = stderrOut
+		} else {
+			cmd.Stdout, cmd.Stderr = stderrOut, stderrOut
+		}
 		wg.Add(1)
-		go func(c Child, command *exec.Cmd, out *childLogWriter) {
+		go func(c Child, command *exec.Cmd, outErr, outStd *childLogWriter) {
 			defer wg.Done()
 			if c.StartAfter > 0 {
 				timer := time.NewTimer(c.StartAfter)
@@ -123,14 +145,20 @@ func Supervise(ctx context.Context, logger *log.Logger, children []Child) error 
 				errs <- fmt.Errorf("%s start: %w", c.Name, err)
 				return
 			}
+			if c.OnStart != nil {
+				c.OnStart()
+			}
 			logger.Printf("started %s (pid %d)", c.Name, command.Process.Pid)
 			err := command.Wait()
-			out.Flush()
+			outErr.Flush()
+			if outStd != nil {
+				outStd.Flush()
+			}
 			select {
 			case errs <- fmt.Errorf("%s exited: %w", c.Name, err):
 			case <-ctx.Done():
 			}
-		}(child, cmd, output)
+		}(child, cmd, stderrOut, stdoutOut)
 	}
 
 	select {

@@ -13,14 +13,15 @@ var errConfig = errors.New("configure onvif-replayer")
 
 // ProfileSpec defines one virtual ONVIF media profile backed by an RTSP path.
 type ProfileSpec struct {
-	Token     string `json:"token"`
-	Name      string `json:"name"`
-	Path      string `json:"path"`
-	ClipPath  string `json:"clip_path,omitempty"`
-	Width     int    `json:"width"`
-	Height    int    `json:"height"`
-	Framerate int    `json:"framerate"`
-	Bitrate   int    `json:"bitrate"`
+	Token          string `json:"token"`
+	Name           string `json:"name"`
+	Path           string `json:"path"`
+	ClipPath       string `json:"clip_path,omitempty"`
+	ClipDurationMs int64  `json:"clip_duration_ms,omitempty"`
+	Width          int    `json:"width"`
+	Height         int    `json:"height"`
+	Framerate      int    `json:"framerate"`
+	Bitrate        int    `json:"bitrate"`
 }
 
 // Config is the runtime configuration for onvif-replayer.
