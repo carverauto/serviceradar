@@ -12,7 +12,7 @@ defmodule ServiceRadarWebNGWeb.Components.EventTypePicker do
   use ServiceRadarWebNGWeb, :html
 
   alias Phoenix.LiveView
-  alias ServiceRadarWebNGWeb.Live.LogLive.EventSummary
+  alias ServiceRadarWebNGWeb.LogLive.EventSummary
   alias ServiceRadarWebNGWeb.Observability.EventFilter
   alias ServiceRadarWebNGWeb.ObservabilityPaths
 
