@@ -25,8 +25,8 @@ metadata, but only to disable detection zones.
   and grantable per device group.
 - **Audit.** An append-only record of who controlled which camera, when, and how
   they moved it, including refusals.
-- **UI.** On-screen pad, zoom, speed, presets and keyboard control in the camera
-  workspace, then a compact pad on a selected `/cameras` tile.
+- **UI.** On-screen stick, zoom, presets, keyboard control, and USB joysticks and
+  game controllers in the camera workspace, then a compact pad on a selected `/cameras` tile.
 
 By vendor:
 

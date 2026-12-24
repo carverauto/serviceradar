@@ -5188,29 +5188,84 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   aspect-ratio: auto;
 }
 
-/* The live page full screen: the picture takes what the stream status and the
-   camera controls below it leave, so neither covers the other. */
+/* The live page full screen: the picture fills the screen. The camera controls
+   and the stream status lie on top of it, dark in either theme. */
 .sr-camera-live-stage:fullscreen {
-  display: flex;
-  flex-direction: column;
   border: 0;
   border-radius: 0;
 }
 
-.sr-camera-live-stage:fullscreen > :first-child {
-  flex: 1 1 0;
-  min-height: 0;
+.sr-camera-live-stage:fullscreen > #camera-timeline-live-placeholder,
+.sr-camera-live-stage:fullscreen .sr-camera-relay-player,
+.sr-camera-live-stage:fullscreen .sr-camera-relay-frame {
+  height: 100%;
   aspect-ratio: auto;
 }
 
-.sr-camera-live-stage:fullscreen .sr-camera-relay-player {
-  grid-template-rows: minmax(0, 1fr) auto;
+.sr-camera-live-stage:fullscreen .sr-camera-relay-player,
+.sr-camera-live-stage:fullscreen .sr-camera-relay-frame,
+.sr-camera-live-stage:fullscreen .sr-camera-relay-canvas,
+.sr-camera-live-stage:fullscreen .sr-camera-relay-video {
+  background: #000;
 }
 
 .sr-camera-live-stage:fullscreen .sr-camera-relay-canvas,
 .sr-camera-live-stage:fullscreen .sr-camera-relay-video {
   height: 100%;
   aspect-ratio: auto;
+}
+
+.sr-camera-live-stage:fullscreen [data-role="relay-compact-bar"],
+.sr-camera-live-stage:fullscreen [data-role="camera-ptz-pad"] {
+  --sr-color-ink: #f8fafc;
+  --sr-color-muted: #cbd5e1;
+  --sr-color-line: rgba(248, 250, 252, 0.28);
+  --sr-color-line-strong: rgba(248, 250, 252, 0.4);
+  --sr-color-line-hover: rgba(248, 250, 252, 0.7);
+  --sr-color-subtle: rgba(248, 250, 252, 0.14);
+  --sr-color-canvas: rgba(8, 14, 16, 0.35);
+  position: absolute;
+  z-index: 20;
+  border: 0;
+  border-radius: 0.75rem;
+  background: rgba(8, 14, 16, 0.5);
+}
+
+.sr-camera-live-stage:fullscreen [data-role="relay-compact-bar"] {
+  top: 0.75rem;
+  right: 0.75rem;
+}
+
+/* The light theme's status colours are too dark for the overlay. */
+.sr-camera-live-stage:fullscreen [data-role="relay-compact-bar"] span {
+  color: #e2e8f0;
+}
+
+.sr-camera-live-stage:fullscreen [data-role="relay-compact-bar"] [data-role="failure-reason"] {
+  color: #fda4af;
+}
+
+.sr-camera-live-stage:fullscreen #camera-ptz-may-be-moving {
+  color: #fcd34d;
+}
+
+/* Leaves the corner to the full screen button. */
+.sr-camera-live-stage:fullscreen [data-role="camera-ptz-pad"] {
+  bottom: 1rem;
+  left: 1rem;
+  max-width: min(36rem, calc(100% - 5rem));
+}
+
+/* The keys are listed below the picture; here they would only cover it. */
+.sr-camera-live-stage:fullscreen #camera-ptz-keys {
+  display: none;
+}
+
+.sr-camera-live-stage:fullscreen .sr-camera-relay-paused-badge {
+  top: 0.75rem;
+  bottom: auto;
+  left: 50%;
+  translate: -50%;
 }
 
 .sr-camera-relay-canvas.hidden,

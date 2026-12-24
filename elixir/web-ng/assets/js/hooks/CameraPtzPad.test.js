@@ -3,41 +3,43 @@ import {afterEach, beforeEach, describe, expect, it, vi} from "vitest"
 
 import CameraPtzPad from "./CameraPtzPad"
 
-const LEFT = {pan: -50, tilt: 0, zoom: 0}
-const UP = {pan: 0, tilt: 50, zoom: 0}
+const BOX = {left: 0, top: 0, width: 100, height: 100}
 
 let hook
 let pushed
 
-function mountPad() {
+function mountPad({stick = true, zoom = true} = {}) {
   document.body.innerHTML = `
     <div id="pad" tabindex="0">
-      <button id="left" data-ptz-move data-pan="-1" data-tilt="0" data-zoom="0"></button>
-      <button id="up" data-ptz-move data-pan="0" data-tilt="1" data-zoom="0"></button>
-      <button id="zoom-in" data-ptz-move data-pan="0" data-tilt="0" data-zoom="1"></button>
+      ${stick ? '<div id="stick" data-ptz-stick><span id="knob" data-ptz-knob></span></div>' : ""}
+      ${zoom ? '<div id="lever" data-ptz-zoom><span data-ptz-knob></span></div>' : ""}
       <button id="home" data-ptz-home></button>
-      <input id="speed" type="range" min="1" max="3" value="2" data-ptz-speed>
+      <button id="preset" data-ptz-preset="0"></button>
     </div>
-    <button id="outside"></button>`
+    <input id="search">
+    <button id="outside"></button>
+    <dialog id="dialog"></dialog>`
+  for (const control of document.querySelectorAll("#stick, #lever")) {
+    control.setPointerCapture = vi.fn()
+    control.getBoundingClientRect = () => BOX
+  }
   pushed = []
-  const el = document.querySelector("#pad")
-  el.setPointerCapture = vi.fn()
-  hook = {...CameraPtzPad, el, pushEvent: (event, payload) => pushed.push([event, payload])}
+  hook = {...CameraPtzPad, el: document.querySelector("#pad"), pushEvent: (event, payload) => pushed.push([event, payload])}
   hook.mounted()
 }
 
 const el = (id) => document.getElementById(id)
 const fire = (target, type, fields = {}) =>
   target.dispatchEvent(Object.assign(new Event(type, {bubbles: true, cancelable: true}), fields))
-const pointer = (target, type, fields = {}) => fire(target, type, {pointerId: 7, button: 0, ...fields})
-const key = (target, type, name, fields = {}) => fire(target, type, {key: name, code: name, repeat: false, ...fields})
+// Positions run from -1 to 1, right and up, over a control 100 pixels wide.
+const pointer = (id, type, x = 0, y = 0, fields = {}) =>
+  fire(el(id), type, {pointerId: 7, button: 0, clientX: 50 + 50 * x, clientY: 50 - 50 * y, ...fields})
+const key = (id, type, code, fields = {}) =>
+  fire(id === "body" ? document.body : el(id), type, {key: code, code, repeat: false, shiftKey: false, ...fields})
 const events = () => pushed.map(([event]) => event)
-const moves = () => pushed.filter(([event]) => event === "ptz_move").map(([, payload]) => payload)
-
-function slideTo(id) {
-  document.elementFromPoint = () => el(id)
-  pointer(el("pad"), "pointermove")
-}
+const moves = () =>
+  pushed.filter(([event]) => event === "ptz_move").map(([, {pan, tilt, zoom}]) => [pan, tilt, zoom])
+const knob = () => ["--ptz-x", "--ptz-y"].map((name) => Number(el("stick").style.getPropertyValue(name)))
 
 describe("CameraPtzPad", () => {
   beforeEach(() => {
@@ -48,30 +50,65 @@ describe("CameraPtzPad", () => {
   afterEach(() => {
     hook.destroyed()
     vi.useRealTimers()
+    vi.restoreAllMocks()
   })
 
-  it("sends one move for a press and confirms it every 250 ms until release", () => {
-    pointer(el("left"), "pointerdown")
-    const [{hold_id: holdId, ...speeds}] = moves()
-    expect(speeds).toEqual(LEFT)
+  it("sends one move for a held stick and confirms it every 250 ms until release", () => {
+    pointer("stick", "pointerdown", -1, 0)
+    expect(moves()).toEqual([[-100, 0, 0]])
+    const holdId = pushed[0][1].hold_id
 
     vi.advanceTimersByTime(1000)
     expect(pushed.slice(1)).toEqual(Array(4).fill(["ptz_hold", {hold_id: holdId}]))
 
-    pointer(el("pad"), "pointerup")
+    pointer("stick", "pointerup")
     vi.advanceTimersByTime(1000)
     expect(events()).toEqual(["ptz_move", "ptz_hold", "ptz_hold", "ptz_hold", "ptz_hold", "ptz_stop"])
 
-    pointer(el("left"), "pointerdown")
-    expect(moves()[1].hold_id).not.toBe(holdId)
+    pointer("stick", "pointerdown", -1, 0)
+    expect(pushed.at(-1)[1].hold_id).not.toBe(holdId)
+  })
+
+  it("goes faster the further the stick is pushed, in the same hold", () => {
+    pointer("stick", "pointerdown", 0, 0.5)
+    vi.advanceTimersByTime(100)
+    pointer("stick", "pointermove", 0, 1)
+
+    const [[, slow], [, fast]] = moves()
+    expect(slow).toBeGreaterThan(0)
+    expect(slow).toBeLessThan(fast)
+    expect(fast).toBe(100)
+    expect(new Set(pushed.map(([, {hold_id: holdId}]) => holdId)).size).toBe(1)
+  })
+
+  it("stops the camera when the stick is dragged back to its middle", () => {
+    pointer("stick", "pointerdown", 1, 0)
+    pointer("stick", "pointermove", 0, 0)
+    expect(events()).toEqual(["ptz_move", "ptz_stop"])
+  })
+
+  it("zooms with the lever while another finger holds the stick", () => {
+    pointer("stick", "pointerdown", 1, 0)
+    vi.advanceTimersByTime(100)
+    pointer("lever", "pointerdown", 0, 1, {pointerId: 8})
+    vi.advanceTimersByTime(100)
+    pointer("stick", "pointerup")
+    expect(moves()).toEqual([
+      [100, 0, 0],
+      [100, 0, 100],
+      [0, 0, 100],
+    ])
+
+    pointer("lever", "pointerup", 0, 0, {pointerId: 8})
+    expect(events().at(-1)).toBe("ptz_stop")
   })
 
   it.each([
-    ["pointerup", () => pointer(el("pad"), "pointerup")],
-    ["pointercancel", () => pointer(el("pad"), "pointercancel")],
-    ["lostpointercapture", () => pointer(el("pad"), "lostpointercapture")],
+    ["pointerup", () => pointer("stick", "pointerup")],
+    ["pointercancel", () => pointer("stick", "pointercancel")],
+    ["lostpointercapture", () => pointer("stick", "lostpointercapture")],
     ["window blur", () => fire(window, "blur")],
-    ["Escape", () => key(el("pad"), "keydown", "Escape")],
+    ["Escape", () => key("pad", "keydown", "Escape")],
     [
       "a hidden page",
       () => {
@@ -90,109 +127,119 @@ describe("CameraPtzPad", () => {
       },
     ],
   ])("stops once on %s and sends nothing afterwards", (_cause, release) => {
-    pointer(el("left"), "pointerdown")
+    pointer("stick", "pointerdown", -1, 0)
     release()
     release()
     vi.advanceTimersByTime(1000)
     expect(events()).toEqual(["ptz_move", "ptz_stop"])
   })
 
-  it("keeps a press through a server render that replaces the pressed button", () => {
-    pointer(el("left"), "pointerdown")
-    el("left").replaceWith(el("left").cloneNode(true))
-    hook.updated()
-
-    vi.advanceTimersByTime(250)
-    expect(events()).toEqual(["ptz_move", "ptz_hold"])
-    expect(el("pad").setPointerCapture).toHaveBeenCalledWith(7)
-  })
-
-  it("changes direction at most ten times a second, keeping the latest, in the same hold", () => {
-    pointer(el("left"), "pointerdown")
-    slideTo("zoom-in")
-    slideTo("up")
-    expect(moves()).toHaveLength(1)
+  it("changes the move at most ten times a second, keeping the latest", () => {
+    pointer("stick", "pointerdown", -1, 0)
+    pointer("stick", "pointermove", 1, 0)
+    pointer("stick", "pointermove", 0, 1)
 
     vi.advanceTimersByTime(99)
     expect(moves()).toHaveLength(1)
     vi.advanceTimersByTime(1)
-    const holdId = moves()[0].hold_id
     expect(moves()).toEqual([
-      {hold_id: holdId, ...LEFT},
-      {hold_id: holdId, ...UP},
+      [-100, 0, 0],
+      [0, 100, 0],
     ])
   })
 
-  it("stops at once and drops a direction change that was still waiting", () => {
-    pointer(el("left"), "pointerdown")
-    slideTo("up")
-    pointer(el("pad"), "pointerup")
-    expect(events()).toEqual(["ptz_move", "ptz_stop"])
-
+  it("stops at once and drops a change that was still waiting", () => {
+    pointer("stick", "pointerdown", -1, 0)
+    pointer("stick", "pointermove", 0, 1)
+    pointer("stick", "pointerup")
     vi.advanceTimersByTime(1000)
     expect(events()).toEqual(["ptz_move", "ptz_stop"])
   })
 
-  it("applies a new speed to a running hold", () => {
-    pointer(el("left"), "pointerdown")
+  it("moves with WASD from anywhere on the page, together and at full speed with Shift", () => {
+    key("body", "keydown", "KeyW")
+    key("body", "keydown", "KeyW", {repeat: true})
     vi.advanceTimersByTime(100)
-    el("speed").value = "3"
-    fire(el("speed"), "input")
-    expect(moves().map(({pan}) => pan)).toEqual([-50, -100])
-  })
-
-  it("combines held keys, ignores key repeat, and stops when the last is released", () => {
-    key(el("pad"), "keydown", "ArrowLeft")
-    key(el("pad"), "keydown", "ArrowLeft", {repeat: true})
+    key("body", "keydown", "KeyA")
     vi.advanceTimersByTime(100)
-    key(el("pad"), "keydown", "ArrowUp")
+    key("body", "keydown", "ShiftLeft", {shiftKey: true})
     vi.advanceTimersByTime(100)
-    key(el("pad"), "keyup", "ArrowLeft")
-    expect(moves().map(({pan, tilt}) => [pan, tilt])).toEqual([
-      [-50, 0],
-      [-50, 50],
-      [0, 50],
+    key("body", "keyup", "KeyW", {shiftKey: true})
+    vi.advanceTimersByTime(100)
+    key("body", "keyup", "ShiftLeft")
+    expect(moves()).toEqual([
+      [0, 50, 0],
+      [-50, 50, 0],
+      [-100, 100, 0],
+      [-100, 0, 0],
+      [-50, 0, 0],
     ])
 
-    key(el("pad"), "keyup", "ArrowUp")
+    key("body", "keyup", "KeyA")
     expect(events().at(-1)).toBe("ptz_stop")
   })
 
-  it("holds a focused button with Space and zooms with +", () => {
-    key(el("left"), "keydown", " ", {code: "Space"})
-    key(el("left"), "keyup", " ", {code: "Space"})
+  it("zooms with E and Q", () => {
+    key("body", "keydown", "KeyE")
+    key("body", "keyup", "KeyE")
     vi.advanceTimersByTime(100)
-    key(el("pad"), "keydown", "+", {code: "Equal"})
-    // Shift was let go first, so the same key comes up as another character.
-    key(el("pad"), "keyup", "=", {code: "Equal"})
-
-    expect(moves().map(({pan, zoom}) => [pan, zoom])).toEqual([
-      [-50, 0],
-      [0, 50],
+    key("body", "keydown", "KeyQ")
+    expect(moves()).toEqual([
+      [0, 0, 50],
+      [0, 0, -50],
     ])
-    expect(events()).toEqual(["ptz_move", "ptz_stop", "ptz_move", "ptz_stop"])
+  })
+
+  it("follows arrows, plus and H only while the pad has focus", () => {
+    const home = vi.fn()
+    el("home").addEventListener("click", home)
+    for (const [code, name] of [["ArrowLeft", "ArrowLeft"], ["Equal", "+"], ["KeyH", "h"]]) {
+      key("outside", "keydown", code, {key: name})
+      key("outside", "keyup", code, {key: name})
+    }
+    expect(pushed).toEqual([])
+    expect(home).not.toHaveBeenCalled()
+
+    key("pad", "keydown", "ArrowLeft")
+    key("pad", "keyup", "ArrowLeft")
+    vi.advanceTimersByTime(100)
+    key("pad", "keydown", "Equal", {key: "+"})
+    // Shift was let go first, so the same key comes up as another character.
+    key("pad", "keyup", "Equal", {key: "="})
+    key("pad", "keydown", "KeyH", {key: "h"})
+    expect(moves()).toEqual([
+      [-50, 0, 0],
+      [0, 0, 50],
+    ])
+    expect(events().at(-1)).toBe("ptz_stop")
+    expect(home).toHaveBeenCalledTimes(1)
   })
 
   it("releases held keys when focus leaves the pad", () => {
-    key(el("left"), "keydown", "ArrowLeft")
-    fire(el("left"), "focusout", {relatedTarget: el("up")})
+    key("pad", "keydown", "ArrowLeft")
+    fire(el("pad"), "focusout", {relatedTarget: el("home")})
     expect(events()).toEqual(["ptz_move"])
-    fire(el("left"), "focusout", {relatedTarget: el("outside")})
+    fire(el("pad"), "focusout", {relatedTarget: el("outside")})
     expect(events()).toEqual(["ptz_move", "ptz_stop"])
   })
 
   it.each([
-    ["a key pressed elsewhere", () => key(el("outside"), "keydown", "ArrowLeft")],
-    ["an arrow on the speed slider", () => key(el("speed"), "keydown", "ArrowLeft")],
-    ["a browser shortcut", () => key(el("pad"), "keydown", "-", {metaKey: true})],
-    ["a direction this camera lacks", () => key(el("pad"), "keydown", "ArrowRight")],
-    ["the right mouse button", () => pointer(el("left"), "pointerdown", {button: 2})],
+    ["typing in a field", () => key("search", "keydown", "KeyW")],
+    ["a browser shortcut", () => key("body", "keydown", "KeyA", {metaKey: true})],
     [
-      "a disabled button",
+      "a key while a dialog is open",
       () => {
-        el("left").disabled = true
-        pointer(el("left"), "pointerdown")
-        key(el("pad"), "keydown", "ArrowLeft")
+        el("dialog").setAttribute("open", "")
+        key("body", "keydown", "KeyW")
+      },
+    ],
+    ["the right mouse button", () => pointer("stick", "pointerdown", 1, 0, {button: 2})],
+    [
+      "a disabled pad",
+      () => {
+        el("pad").dataset.disabled = "true"
+        pointer("stick", "pointerdown", 1, 0)
+        key("body", "keydown", "KeyW")
       },
     ],
   ])("does not move the camera for %s", (_input, press) => {
@@ -201,10 +248,90 @@ describe("CameraPtzPad", () => {
     expect(pushed).toEqual([])
   })
 
-  it("goes home with H", () => {
-    const clicked = vi.fn()
-    el("home").addEventListener("click", clicked)
-    key(el("pad"), "keydown", "h")
-    expect(clicked).toHaveBeenCalledTimes(1)
+  it("ignores keys for what the camera cannot do", () => {
+    hook.destroyed()
+    mountPad({stick: false})
+    key("body", "keydown", "KeyW")
+    expect(pushed).toEqual([])
+    key("body", "keydown", "KeyE")
+    expect(moves()).toEqual([[0, 0, 50]])
+  })
+
+  it("shows the knob under the pointer, where the keys push it, and in the middle at rest", () => {
+    pointer("stick", "pointerdown", 0.5, 0.5)
+    expect(knob()).toEqual([0.5, -0.5])
+    pointer("stick", "pointermove", 0, 9)
+    expect(knob()).toEqual([0, -1])
+    pointer("stick", "pointerup")
+    expect(knob().map(Math.abs)).toEqual([0, 0])
+
+    key("body", "keydown", "KeyD")
+    expect(knob().map(Math.abs)).toEqual([0.5, 0])
+  })
+
+  describe("with a joystick", () => {
+    let gamepad
+    let focused
+
+    // One read of the joystick.
+    const push = (axes, pressed = false) => {
+      Object.assign(gamepad, {axes, buttons: [{pressed, value: Number(pressed)}]})
+      vi.advanceTimersByTime(30)
+    }
+
+    beforeEach(() => {
+      focused = true
+      gamepad = {id: "Example Joystick", index: 0, connected: true, mapping: "", axes: [0, 0, 0], buttons: []}
+      navigator.getGamepads = () => [gamepad]
+      vi.spyOn(document, "hasFocus").mockImplementation(() => focused)
+      fire(window, "gamepadconnected")
+      push([0, 0, 0])
+    })
+
+    afterEach(() => delete navigator.getGamepads)
+
+    it("pans, tilts and zooms together in one hold until it springs back", () => {
+      push([1, 0, 0])
+      vi.advanceTimersByTime(70)
+      push([0, -1, 1])
+      push([0, 0, 0])
+      expect(moves()).toEqual([
+        [100, 0, 0],
+        [0, 100, 100],
+      ])
+      expect(events().at(-1)).toBe("ptz_stop")
+    })
+
+    it.each([
+      ["the window loses focus", () => (focused = false), () => (focused = true)],
+      ["the server disables the pad", () => (el("pad").dataset.disabled = "true"), () => (el("pad").dataset.disabled = "false")],
+    ])("stops when %s and moves again only after it was let go", (_cause, leave, comeBack) => {
+      push([1, 0, 0])
+      leave()
+      push([1, 0, 0])
+      expect(events()).toEqual(["ptz_move", "ptz_stop"])
+      comeBack()
+      push([1, 0, 0])
+      expect(events()).toEqual(["ptz_move", "ptz_stop"])
+      push([0, 0, 0])
+      push([1, 0, 0])
+      vi.advanceTimersByTime(100)
+      expect(events().filter((event) => event === "ptz_move")).toHaveLength(2)
+    })
+
+    it("stops when it is unplugged", () => {
+      push([1, 0, 0])
+      gamepad = null
+      vi.advanceTimersByTime(1000)
+      expect(events()).toEqual(["ptz_move", "ptz_stop"])
+    })
+
+    it("goes to a preset with a button", () => {
+      const preset = vi.fn()
+      el("preset").addEventListener("click", preset)
+      push([0, 0, 0], true)
+      push([0, 0, 0], true)
+      expect(preset).toHaveBeenCalledTimes(1)
+    })
   })
 })
