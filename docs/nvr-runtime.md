@@ -857,8 +857,10 @@ Media content, object keys and storage credentials stay out of the event.
 
 - `block.cataloged` uses the block seal time as `occurred_at`.
 - `block.archive_verified` normally uses the archive transition time as `occurred_at`
-  and adds `verified_at` and `receipt_sha256`. A null digest means there was
-  no matching receipt for that block and archive binding. See the
+  and adds `verified_at`, `receipt_sha256` and `sealed_at`. A null digest means there was
+  no matching receipt for that block and archive binding. `sealed_at` is the block seal time,
+  the `occurred_at` of its `block.cataloged`. Events queued before the field was added lack
+  it, so treat it as optional. See the
   [replay rules](#replaying-recording-block-events) for historical verification times.
 
 The migration fills missing `run_id` values from `clock_epoch` for

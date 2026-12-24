@@ -59,6 +59,15 @@ defmodule ServiceRadarWebNG.CameraTimelinePlaylist do
     end
   end
 
+  @doc """
+  Adds `media_token` to every address in a rendered playlist, for a player that
+  authenticates with nothing else. The size limit applies to the playlist without it.
+  """
+  @spec put_media_token(binary(), String.t()) :: binary()
+  def put_media_token(playlist, token) when is_binary(playlist) and is_binary(token) do
+    String.replace(playlist, ~w(?source=auto ?source=local ?source=archive), &(&1 <> "&media_token=" <> token))
+  end
+
   defp normalize_source(source) when source in [:auto, "auto", nil, ""], do: {:ok, "auto"}
   defp normalize_source(source) when source in [:local, "local"], do: {:ok, "local"}
   defp normalize_source(source) when source in [:archive, "archive"], do: {:ok, "archive"}

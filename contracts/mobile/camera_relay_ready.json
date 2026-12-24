@@ -1,0 +1,50 @@
+{
+  "data": {
+    "agent_id": "agent-site01",
+    "available_playback_transports": [
+      "membrane_webrtc",
+      "websocket_h264_annexb_webcodecs",
+      "websocket_h264_annexb_jmuxer_mse"
+    ],
+    "camera_source_id": "00000000-0000-4000-8000-0000000000c1",
+    "close_reason": null,
+    "failure_reason": null,
+    "gateway_id": "gateway-site01",
+    "id": "00000000-0000-4000-8000-0000000000f1",
+    "inserted_at": "2026-06-12T12:00:00.000000Z",
+    "lease_expires_at": "2026-06-12T12:01:00.000000Z",
+    "media_ingest_id": "00000000-0000-4000-8000-0000000000f4",
+    "playback_codec_hint": "h264",
+    "playback_container_hint": "annexb",
+    "playback_state": "ready",
+    "playback_transport_requirements": {
+      "websocket_h264_annexb_jmuxer_mse": [
+        "websocket",
+        "media_source",
+        "mse_h264"
+      ],
+      "websocket_h264_annexb_webcodecs": [
+        "websocket",
+        "webcodecs",
+        "video_decoder"
+      ]
+    },
+    "preferred_playback_transport": "membrane_webrtc",
+    "status": "active",
+    "stream_profile_id": "00000000-0000-4000-8000-0000000000c9",
+    "termination_kind": null,
+    "updated_at": "2026-06-12T12:00:02.000000Z",
+    "viewer_count": 0,
+    "viewer_stream_path": "/v1/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/stream",
+    "webrtc_enabled": true,
+    "webrtc_ice_servers": [
+      {
+        "urls": [
+          "stun:stun.example.com:3478"
+        ]
+      }
+    ],
+    "webrtc_playback_transport": "membrane_webrtc",
+    "webrtc_signaling_path": "/api/camera-relay-sessions/00000000-0000-4000-8000-0000000000f1/webrtc/session"
+  }
+}

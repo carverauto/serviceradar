@@ -67,7 +67,14 @@ The app SHALL play recordings and let the user move along the timeline, for user
 ### Requirement: Media playback uses scoped tickets
 The system SHALL issue short-lived playback tickets bound to the user, grant, camera and time range, which authorize only reading that media.
 A ticket MUST be rejected after expiry, for another camera or range, and once the grant is revoked, and MUST NOT appear in logs.
-Every request made with a ticket (playlist, init segment, media segment, thumbnail) SHALL also check the user's current camera and recording permission (`CameraArchiveAccess`).
+Every request made with a ticket (playlist, init segment, media segment) SHALL also check the user's current camera and recording permission (`CameraArchiveAccess`).
+Timeline thumbnails SHALL be read with the app's bearer token through `GET /api/cameras/:camera_source_id/timeline/thumbnails/block/:id`, which SHALL check the same current permission on every request.
+A ticket from a sign-in made with a password SHALL be rejected once the account may no longer sign in with a password. A ticket whose sign-in cannot be read SHALL get a temporary error, not a rejection.
+
+#### Scenario: Account needs SSO while a recording plays
+- **GIVEN** a user playing a recording with a ticket from a password sign-in
+- **WHEN** the account needs SSO
+- **THEN** the next playlist or segment request is rejected, before the ticket expires
 
 #### Scenario: Ticket reused for another camera
 - **WHEN** a ticket for one camera is used in a request for another

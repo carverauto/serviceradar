@@ -25,6 +25,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   alias ServiceRadarWebNGWeb.Plugs.RateLimit.Bodies
   alias ServiceRadarWebNGWeb.Plugs.RejectDocsSearchToken
   alias ServiceRadarWebNGWeb.Plugs.RejectRumSessionSummaryToken
+  alias ServiceRadarWebNGWeb.Plugs.RequireCameraMediaTicket
   alias ServiceRadarWebNGWeb.Plugs.RequireConfigurationScope
   alias ServiceRadarWebNGWeb.Plugs.RequireOauthScope
   alias ServiceRadarWebNGWeb.Plugs.RumSessionSummaryAuth
@@ -216,6 +217,12 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(:fetch_current_scope_for_user)
     plug(:set_ash_actor)
     plug(:require_authenticated_user_api)
+  end
+
+  # Reads no session, API key or bearer token.
+  pipeline :camera_media_ticket do
+    plug(SecurityHeaders)
+    plug(RequireCameraMediaTicket)
   end
 
   # This download has a fixed HLS representation; it does not use MIME's
@@ -844,6 +851,16 @@ defmodule ServiceRadarWebNGWeb.Router do
     post("/alerts/:id/snooze", MobileAlertController, :snooze)
     post("/alerts/:id/unsnooze", MobileAlertController, :unsnooze)
     post("/alerts/:id/resolve", MobileAlertController, :resolve)
+    post("/cameras/:camera_source_id/playback", MobileCameraPlaybackController, :create)
+  end
+
+  # Fetched by a phone's video player, which has only the ticket in the address.
+  scope "/api/mobile/v1/media", ServiceRadarWebNGWeb.Api do
+    pipe_through([:camera_media_ticket, :rate_limit_api_user])
+
+    get("/cameras/:camera_source_id/playlist.m3u8", MobileCameraPlaybackController, :playlist)
+    get("/cameras/:camera_source_id/blocks/:entry_id/init", MobileCameraPlaybackController, :init_object)
+    get("/cameras/:camera_source_id/blocks/:entry_id/fragments/:index", MobileCameraPlaybackController, :fragment)
   end
 
   scope "/api/mobile/v1", ServiceRadarWebNGWeb.Api do

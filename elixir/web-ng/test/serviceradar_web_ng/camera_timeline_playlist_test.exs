@@ -84,6 +84,40 @@ defmodule ServiceRadarWebNG.CameraTimelinePlaylistTest do
     refute stats.playlist =~ @entry_quarantined
   end
 
+  test "a media token is added to every address, whichever copy the playlist reads" do
+    blocks =
+      for {entry_id, offset, init_sha256} <- [{@entry_1, 0, @init_a}, {@entry_2, 2, @init_b}] do
+        synthetic_block(entry_id,
+          timeline_start_us: @base_us + offset * 1_000_000,
+          media_start_ns: offset * 1_000_000_000,
+          durations_ns: [2_000_000_000],
+          init_sha256: init_sha256,
+          clock_epoch: "epoch-synth-1",
+          local_state: :present,
+          archive_state: :verified
+        )
+      end
+
+    window = %{from_us: @base_us, to_us: @base_us + 10_000_000, blocks: blocks, gaps: []}
+
+    for source <- ~w(auto local archive) do
+      {:ok, playlist} = CameraTimelinePlaylist.render(window, source_mode: source)
+
+      addresses =
+        playlist
+        |> CameraTimelinePlaylist.put_media_token("a.b-c_d")
+        |> String.split("\n")
+        |> Enum.filter(&(&1 =~ "blocks/"))
+
+      # Two initialization segments and two fragments.
+      assert length(addresses) == 4
+
+      for address <- addresses do
+        assert address =~ ~r/(init|fragments\/0)\?source=#{source}&media_token=a\.b-c_d("|$)/
+      end
+    end
+  end
+
   test "emits EXT-X-DISCONTINUITY and EXT-X-PROGRAM-DATE-TIME on gap, epoch change, reanchor, timestamp jump, and init_sha256 change" do
     # 1. Recorded gap between blocks with same init_sha256 -> discontinuity without redundant EXT-X-MAP
     b1 =

@@ -7,18 +7,13 @@ defmodule ServiceRadarWebNGWeb.Api.CameraTimelineController do
 
   use ServiceRadarWebNGWeb, :controller
 
-  alias Ash.Error.Forbidden
   alias ServiceRadar.Camera.RecordingTimeline
   alias ServiceRadar.Camera.Thumbnail
-  alias ServiceRadarWebNG.CameraTimelineAdmission
-  alias ServiceRadarWebNG.CameraTimelinePlaylist
-  alias ServiceRadarWebNG.CameraTimelineReader
   alias ServiceRadarWebNGWeb.CameraArchiveAccess
-
-  @request_deadline_ms 12_000
+  alias ServiceRadarWebNGWeb.CameraTimelineMedia
 
   def coverage(conn, %{"camera_source_id" => source_id} = params) do
-    conn = private_media(conn)
+    conn = CameraTimelineMedia.private_media(conn)
     extra_core_opts = Map.get(conn.private, :camera_timeline_core_opts, [])
 
     with {:ok, scope, source} <-
@@ -31,59 +26,23 @@ defmodule ServiceRadarWebNGWeb.Api.CameraTimelineController do
            ) do
       json(conn, %{data: serialize_coverage(data)})
     else
-      {:error, reason} -> timeline_error(conn, reason)
+      {:error, reason} -> CameraTimelineMedia.send_error(conn, reason)
     end
   end
 
   def playlist(conn, %{"camera_source_id" => source_id} = params) do
-    conn = private_media(conn)
-    extra_core_opts = Map.get(conn.private, :camera_timeline_core_opts, [])
+    conn = CameraTimelineMedia.private_media(conn)
 
-    with {:ok, scope, source} <-
-           CameraArchiveAccess.source(conn.assigns[:current_scope], source_id),
-         true <- get_req_header(conn, "range") == [] || {:error, :invalid_range_header},
-         core_opts = Keyword.merge(extra_core_opts, scope: scope, record_audit?: false),
-         {:ok, window} <-
-           RecordingTimeline.issue_playlist_window(source.id, params, core_opts),
-         {:ok, stats} <-
-           CameraTimelinePlaylist.render_with_stats(window, source_mode: window.source_mode),
-         {:ok, _audit} <-
-           RecordingTimeline.record_playlist_audit(
-             %{
-               camera_source_id: source.id,
-               stream_profile_id: window.stream_profile_id,
-               window_start_us: window.from_us,
-               window_end_us: window.to_us,
-               source_mode: window.source_mode,
-               time_basis: window.time_basis,
-               segment_count: stats.segment_count,
-               details: %{
-                 "entry_count" => length(window.entries),
-                 "discontinuity_count" => stats.discontinuity_count,
-                 "map_count" => stats.map_count
-               }
-             },
-             Keyword.put(extra_core_opts, :scope, scope)
-           ) do
-      conn
-      |> put_resp_content_type("application/vnd.apple.mpegurl", nil)
-      |> send_resp(200, stats.playlist)
+    with {:ok, prepared} <- CameraTimelineMedia.prepare_playlist(conn, source_id, params),
+         {:ok, _audit} <- CameraTimelineMedia.record_playlist(conn, prepared) do
+      CameraTimelineMedia.send_playlist(conn, prepared.stats.playlist)
     else
-      {:error, reason} -> timeline_error(conn, reason)
+      {:error, reason} -> CameraTimelineMedia.send_error(conn, reason)
     end
   end
 
   def init_object(conn, params), do: read_object(conn, params, :init)
-
-  def fragment(conn, params) do
-    selector =
-      case decimal(params["index"], 0, 4_095) do
-        {:ok, index} -> {:fragment, index}
-        _ -> :invalid
-      end
-
-    read_object(conn, params, selector)
-  end
+  def fragment(conn, params), do: read_object(conn, params, CameraTimelineMedia.fragment(params["index"]))
 
   def thumbnail(conn, %{"camera_source_id" => source_id, "kind" => kind, "id" => raw_id}) do
     with {:ok, _scope, source} <-
@@ -100,76 +59,19 @@ defmodule ServiceRadarWebNGWeb.Api.CameraTimelineController do
     else
       {:error, reason} ->
         conn
-        |> private_media()
-        |> timeline_error(reason)
+        |> CameraTimelineMedia.private_media()
+        |> CameraTimelineMedia.send_error(reason)
     end
   end
 
-  defp read_object(conn, %{"camera_source_id" => source_id, "entry_id" => entry_id} = params, selector) do
-    conn = private_media(conn)
-    request_deadline_ms = System.monotonic_time(:millisecond) + @request_deadline_ms
-    extra_core_opts = Map.get(conn.private, :camera_timeline_core_opts, [])
-    admission_opts = Map.get(conn.private, :camera_timeline_admission, [])
-    readers = Map.get(conn.private, :camera_timeline_readers)
+  defp read_object(conn, params, selector) do
+    conn = CameraTimelineMedia.private_media(conn)
 
-    with {:ok, scope, source} <-
-           CameraArchiveAccess.source(conn.assigns[:current_scope], source_id),
-         true <-
-           (selector != :invalid and get_req_header(conn, "range") == []) ||
-             {:error, :invalid_id},
-         {:ok, source_mode} <- parse_source_mode(params["source"]) do
-      user_id = scope.user.id
-      camera_uuid = source.id
-
-      result =
-        CameraTimelineAdmission.with_slot(user_id, camera_uuid, admission_opts, fn ->
-          core_opts = Keyword.put(extra_core_opts, :scope, scope)
-
-          reader_opts = [
-            readers: readers,
-            core_opts: core_opts,
-            request_deadline_ms: request_deadline_ms
-          ]
-
-          with {:ok, plans} <-
-                 RecordingTimeline.resolve_read_plans(
-                   camera_uuid,
-                   entry_id,
-                   selector,
-                   source_mode,
-                   core_opts
-                 ),
-               {:ok, fetched} <-
-                 CameraTimelineReader.execute_plans(plans, source_mode, reader_opts),
-               {:ok, _refreshed_scope, refreshed_source} <-
-                 CameraArchiveAccess.source(scope, camera_uuid),
-               true <-
-                 (refreshed_source.id == camera_uuid and
-                    System.monotonic_time(:millisecond) < request_deadline_ms) ||
-                   {:error, :reader_unavailable} do
-            {:ok, fetched}
-          end
-        end)
-
-      case result do
-        {:ok, %{bytes: bytes, copy_header: copy_header}} ->
-          conn
-          |> put_resp_header("x-recording-copy", copy_header)
-          |> put_resp_content_type("video/mp4", nil)
-          |> send_resp(200, bytes)
-
-        {:error, reason} ->
-          timeline_error(conn, reason)
-      end
-    else
-      {:error, reason} -> timeline_error(conn, reason)
+    case CameraTimelineMedia.read_object(conn, params, selector) do
+      {:ok, fetched} -> CameraTimelineMedia.send_object(conn, fetched)
+      {:error, reason} -> CameraTimelineMedia.send_error(conn, reason)
     end
   end
-
-  defp parse_source_mode(val) when val in [nil, "", "auto"], do: {:ok, :auto}
-  defp parse_source_mode("local"), do: {:ok, :local}
-  defp parse_source_mode("archive"), do: {:ok, :archive}
-  defp parse_source_mode(_), do: {:error, :invalid_source_mode}
 
   defp parse_thumbnail_kind("block"), do: {:ok, :block}
   defp parse_thumbnail_kind(_), do: {:error, :invalid_id}
@@ -190,25 +92,8 @@ defmodule ServiceRadarWebNGWeb.Api.CameraTimelineController do
 
   defp parse_thumbnail_id(_), do: {:error, :invalid_id}
 
-  defp decimal(value, minimum, maximum) when is_binary(value) and byte_size(value) in 1..4 do
-    case Integer.parse(value) do
-      {integer, ""} when integer >= minimum and integer <= maximum ->
-        if Integer.to_string(integer) == value, do: {:ok, integer}, else: {:error, :invalid_id}
-
-      _ ->
-        {:error, :invalid_id}
-    end
-  end
-
-  defp decimal(_, _, _), do: {:error, :invalid_id}
-
-  defp private_media(conn) do
-    conn
-    |> put_resp_header("cache-control", "private, no-store")
-    |> put_resp_header("x-content-type-options", "nosniff")
-  end
-
-  defp serialize_coverage(data) when is_map(data) do
+  @doc "The coverage as clients get it."
+  def serialize_coverage(data) when is_map(data) do
     %{
       camera_source_id: data.camera_source_id,
       stream_profile_id: data.stream_profile_id,
@@ -328,63 +213,4 @@ defmodule ServiceRadarWebNGWeb.Api.CameraTimelineController do
 
   defp atom_or_nil_string(nil), do: nil
   defp atom_or_nil_string(val), do: to_string(val)
-
-  defp timeline_error(conn, :playback_capacity_exhausted) do
-    conn
-    |> put_resp_header("retry-after", "1")
-    |> put_status(:service_unavailable)
-    |> json(%{error: "playback_capacity_exhausted"})
-  end
-
-  defp timeline_error(conn, :unauthorized), do: error(conn, :unauthorized, "unauthorized")
-  defp timeline_error(conn, :permission_revoked), do: error(conn, :forbidden, "forbidden")
-  defp timeline_error(conn, %Forbidden{}), do: error(conn, :forbidden, "forbidden")
-
-  defp timeline_error(conn, reason)
-       when reason in [
-              :invalid_id,
-              :invalid_camera_source_id,
-              :invalid_entry_id,
-              :invalid_stream_profile_id,
-              :invalid_bucket_count,
-              :invalid_source_mode,
-              :invalid_selector,
-              :invalid_range_header,
-              :invalid_timeline_window,
-              :invalid_playlist_window
-            ], do: error(conn, :bad_request, "invalid_request")
-
-  defp timeline_error(conn, :thumbnail_not_found), do: error(conn, :not_found, "thumbnail_not_found")
-
-  defp timeline_error(conn, reason)
-       when reason in [:recording_block_not_found, :catalog_entry_not_found, :fragment_not_found],
-       do: error(conn, :not_found, "recording_not_found")
-
-  defp timeline_error(conn, :recording_integrity_failed), do: error(conn, :conflict, "recording_integrity_failed")
-
-  # No archive reader is installed; this is a lasting configuration state, not a retry.
-  defp timeline_error(conn, :archive_reader_not_installed), do: error(conn, :conflict, "archive_playback_not_available")
-
-  defp timeline_error(conn, reason)
-       when reason in [
-              :recording_unavailable,
-              :archive_unavailable,
-              :archive_key_family_mismatch,
-              :archive_receipt_mismatch
-            ], do: error(conn, :conflict, "recording_unavailable")
-
-  defp timeline_error(conn, reason) when reason in [:invalid_recording_range, :recording_range_too_large],
-    do: error(conn, 416, "recording_range_not_satisfiable")
-
-  defp timeline_error(conn, reason)
-       when reason in [
-              :invalid_recording_window,
-              :recording_window_too_large,
-              :timeline_window_too_large,
-              :playlist_window_too_large
-            ], do: error(conn, 416, "recording_window_not_satisfiable")
-
-  defp timeline_error(conn, _reason), do: error(conn, :service_unavailable, "recording_read_unavailable")
-
-  defp error(conn, status, code), do: conn |> put_status(status) |> json(%{error: code})
 end

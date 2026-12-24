@@ -246,7 +246,8 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionController do
   defp parse_boolean_param("0"), do: false
   defp parse_boolean_param(_value), do: nil
 
-  defp relay_session_json(session, conn) do
+  @doc "A relay session as clients get it."
+  def relay_session_json(session, conn) do
     playback_metadata = playback_metadata(session)
 
     Map.merge(playback_metadata, %{
