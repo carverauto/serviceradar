@@ -114,6 +114,8 @@ cannot work there, and polling misses short alarms. So:
 **The listener (phase 3).** A new `event_mode`, `listen_websocket`, runs one long
 connection per device from the agent, off by default.
 
+- It uses HTTPS, digest login, the topic filters and the JSON payload the plugin
+  already knows.
 - The agent holds the connections, and AXIS code stays in the plugin. The plugin
   does not run for as long as a connection does. The agent calls its
   `listen_camera_events` entrypoint for short runs: `plan` names the devices,

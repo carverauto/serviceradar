@@ -16,8 +16,12 @@
 package agent
 
 import (
+	"crypto/tls"
 	"errors"
+	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -53,7 +57,7 @@ func TestCameraEventsResumeAfterTheConnectionIsLost(t *testing.T) {
 
 		// Two dials an attempt once it answers: one for the challenge.
 		rig.edit(func() { rig.devices[eventsCamA].unreachable = eventsRigRefuses })
-		rig.drop(eventsCamA)
+		rig.drop()
 		lost := int(time.Since(rig.started).Seconds())
 		rig.sleep(200 * time.Second)
 		require.Equal(t, map[string]string{eventsCamA: cameraEventsFailureUnreachable}, rig.disconnected())
@@ -76,7 +80,7 @@ func TestCameraEventsResumeAfterTheConnectionIsLost(t *testing.T) {
 		// It was connected for a while, so the next loss starts from the shortest delay.
 		rig.sleep(2 * time.Minute)
 		rig.tookAttempts(eventsCamA)
-		rig.drop(eventsCamA)
+		rig.drop()
 		lost = int(time.Since(rig.started).Seconds())
 		rig.sleep(2 * time.Second)
 		require.Equal(t, []int{lost + 1, lost + 1}, rig.tookAttempts(eventsCamA))
@@ -123,7 +127,7 @@ func TestCameraEventsDeviceThatStopsAnsweringIsNoticed(t *testing.T) {
 		require.Len(t, rig.tookAttempts(eventsCamA), 2, "a quiet device that answers pings stays connected")
 
 		rig.edit(func() { rig.devices[eventsCamA].noPong = true })
-		rig.drop(eventsCamA)
+		rig.drop()
 		rig.sleep(5 * time.Second)
 		require.Empty(t, rig.disconnected())
 		rig.tookAttempts(eventsCamA)
@@ -202,6 +206,73 @@ func TestCameraEventsMessageThatBreaksThePluginIsDroppedAlone(t *testing.T) {
 			eventsCamA + ` alarm-on after ""`,
 			eventsCamA + ` alarm-off after "alarm-on"`,
 		}, rig.tookEvents())
+	}, eventsCamA)
+}
+
+func TestCameraEventsIsolatedPluginFailuresDropNothingWhileTheyCannotBeStored(t *testing.T) {
+	t.Parallel()
+	inEventsRig(t, func(rig *eventsRig) {
+		t := rig.t // of the bubble
+		rig.assign("revision-1")
+		runs := 0
+		rig.edit(func() {
+			rig.fail = func(cameraEventsRequest) (string, error) {
+				runs++
+				switch {
+				case runs > 5:
+					return "", nil
+				case runs%2 == 1:
+					return "", errEventsRigPlugin
+				default:
+					return cameraEventsFailureEmit, nil
+				}
+			}
+		})
+		rig.say("alarm-on")
+		rig.sleep(10 * time.Minute)
+		require.Equal(t, []string{eventsCamA + ` alarm-on after ""`}, rig.tookEvents())
+	}, eventsCamA)
+}
+
+func TestCameraEventsBatchCountsTheStatesSentWithIt(t *testing.T) {
+	t.Parallel()
+	inEventsRig(t, func(rig *eventsRig) {
+		t := rig.t // of the bubble
+		rig.assign("revision-1")
+		message := func(i int) string { return strconv.Itoa(i) + strings.Repeat("x", 60*1024) }
+		rig.say(message(0), message(1))
+
+		// Bytes of each run with several messages, without its last message.
+		var before []int
+		rig.edit(func() {
+			rig.fail = func(request cameraEventsRequest) (string, error) {
+				size, count := 0, 0
+				for _, device := range request.Devices {
+					size += len(device.State)
+					for _, m := range device.Messages {
+						size += len(m)
+						count++
+					}
+				}
+				if count > 1 {
+					last := request.Devices[len(request.Devices)-1].Messages
+					before = append(before, size-len(last[len(last)-1]))
+				}
+				return "", nil
+			}
+		})
+		burst := make([]string, 8)
+		for i := range burst {
+			burst[i] = message(i + 2)
+		}
+		rig.say(burst...)
+		require.Len(t, rig.tookEvents(), 10)
+		var sizes []int
+		rig.edit(func() { sizes = slices.Clone(before) })
+		require.NotEmpty(t, sizes)
+		for _, size := range sizes {
+			require.Less(t, size, maxCameraEventsBatchBytes)
+		}
 	}, eventsCamA)
 }
 
@@ -289,4 +360,113 @@ func TestCameraEventsStatusReachesTheScheduledRun(t *testing.T) {
 		other.addCameraEventsStatus()
 		require.JSONEq(t, `{}`, string(other.configJSON))
 	}, eventsCamA, eventsCamB)
+}
+
+func TestCameraEventsTrustTheRootsOfPluginHTTP(t *testing.T) {
+	t.Parallel()
+	inEventsRig(t, func(rig *eventsRig) {
+		t := rig.t // of the bubble
+		serverTLS, roots := eventsRigCertificates(t, eventsCamA)
+		rig.serverTLS = serverTLS
+		rig.manager.httpClient = &http.Client{Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots},
+		}}
+		rig.assign("revision-1")
+		require.Empty(t, rig.disconnected())
+		rig.say("alarm-on")
+		require.Equal(t, []string{eventsCamA + ` alarm-on after ""`}, rig.tookEvents())
+	}, eventsCamA)
+}
+
+func TestCameraEventsFailClosedWithoutTrustedRoots(t *testing.T) {
+	t.Parallel()
+	inEventsRig(t, func(rig *eventsRig) {
+		t := rig.t // of the bubble
+		serverTLS, _ := eventsRigCertificates(t, eventsCamA)
+		rig.serverTLS = serverTLS
+		rig.manager.httpClient = unavailablePluginHTTPClient(nil)
+		rig.assign("revision-1")
+		require.Equal(t, map[string]string{eventsCamA: cameraEventsFailureNotPermitted}, rig.disconnected())
+
+		rig.edit(func() { rig.insecure = true })
+		rig.assign("revision-2")
+		require.Equal(t, map[string]string{eventsCamA: cameraEventsFailureNotPermitted}, rig.disconnected(),
+			"skipping verification does not skip a trust configuration that failed")
+		require.Empty(t, rig.tookAttempts(eventsCamA))
+	}, eventsCamA)
+}
+
+func TestCameraEventsLostConnectionShowsWhileTheyCannotBeStored(t *testing.T) {
+	t.Parallel()
+	inEventsRig(t, func(rig *eventsRig) {
+		t := rig.t // of the bubble
+		rig.edit(func() { rig.devices[eventsCamB].unreachable = eventsRigRefuses })
+		rig.assign("revision-1")
+		rig.edit(func() {
+			rig.fail = func(cameraEventsRequest) (string, error) { return cameraEventsFailureEmit, nil }
+		})
+		rig.say("alarm-on")
+		rig.tookAttempts(eventsCamA)
+		rig.tookAttempts(eventsCamB)
+
+		rig.drop()
+		rig.sleep(5 * time.Minute)
+		require.Equal(t, map[string]string{
+			eventsCamA: cameraEventsFailureConnectionLost,
+			eventsCamB: cameraEventsFailureUnreachable,
+		}, rig.disconnected())
+		require.Empty(t, rig.tookAttempts(eventsCamA), "it reconnects once the plugin has seen what was read")
+		require.Greater(t, len(rig.tookAttempts(eventsCamB)), 4, "a device nothing was read from keeps trying")
+
+		rig.edit(func() { rig.fail = nil })
+		rig.sleep(2 * time.Minute)
+		require.Equal(t, []string{eventsCamA + ` alarm-on after ""`}, rig.tookEvents())
+		require.Equal(t, map[string]string{eventsCamB: cameraEventsFailureUnreachable}, rig.disconnected())
+	}, eventsCamA, eventsCamB)
+}
+
+func TestCameraEventsFirstConnectionsStartAtOnce(t *testing.T) {
+	t.Parallel()
+	inEventsRig(t, func(rig *eventsRig) {
+		t := rig.t // of the bubble
+		rig.manager.cameraEvents.deps.spread = nil
+		spread := rig.manager.newCameraEventListener(&pluginAssignment{AssignmentID: eventsRigAssignment}).deps.spread
+		lowest := time.Second
+		for range 1000 {
+			delay := spread(time.Second)
+			require.GreaterOrEqual(t, delay, time.Duration(0))
+			require.LessOrEqual(t, delay, time.Second)
+			lowest = min(lowest, delay)
+		}
+		require.Less(t, lowest, 100*time.Millisecond, "delays are drawn from zero up")
+
+		var windows []time.Duration
+		rig.manager.cameraEvents.deps.spread = func(window time.Duration) time.Duration {
+			rig.edit(func() { windows = append(windows, window) })
+			return 0
+		}
+		rig.assign("revision-1")
+		require.Equal(t, []int{0, 0}, rig.tookAttempts(eventsCamA))
+		rig.edit(func() {
+			require.Equal(t, []time.Duration{20 * time.Millisecond, 20 * time.Millisecond}, windows,
+				"10ms for each of the two devices")
+		})
+	}, eventsCamA, eventsCamB)
+}
+
+func TestCameraEventsEngineLimitAboveTheDefaultCap(t *testing.T) {
+	t.Parallel()
+	inEventsRig(t, func(rig *eventsRig) {
+		t := rig.t // of the bubble
+		// Listeners of other assignments already hold this many.
+		rig.manager.cameraEvents.open = maxCameraEventListeners
+		rig.assign("revision-1")
+		require.Equal(t, map[string]string{eventsCamA: cameraEventsFailureConnectionLimit}, rig.disconnected(),
+			"without an engine limit 2048 is the cap")
+
+		rig.assign("")
+		rig.manager.setLimits(pluginEngineLimits{MaxOpenConnections: 2 * maxCameraEventListeners})
+		rig.assign("revision-2")
+		require.Empty(t, rig.disconnected(), "an engine limit replaces the cap")
+	}, eventsCamA)
 }

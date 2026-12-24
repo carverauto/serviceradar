@@ -474,6 +474,7 @@ go_test(
         "bumblebee_config_test.go",
         "bumblebee_spool_service_test.go",
         "camera_events_rig_test.go",
+        "camera_events_runtime_test.go",
         "camera_events_test.go",
         "camera_ptz_prepare_test.go",
         "camera_ptz_rig_test.go",

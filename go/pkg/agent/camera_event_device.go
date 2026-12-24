@@ -100,15 +100,25 @@ func (d *cameraEventDevice) attach(conn *websocket.Conn) {
 	d.conn, d.connected, d.failure = conn, true, ""
 }
 
-// detach ends the connection and settles why.
-func (d *cameraEventDevice) detach(failure string) string {
+// detach ends the connection and records why.
+func (d *cameraEventDevice) detach(failure string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.refused != "" {
 		failure = d.refused
 	}
-	d.conn, d.connected, d.failure, d.refused = nil, false, failure, ""
-	return failure
+	d.conn, d.connected, d.failure = nil, false, failure
+}
+
+// settle returns why the connection ended, once the plugin has seen what was
+// read from it: what the plugin refused replaces the reason.
+func (d *cameraEventDevice) settle() string {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.refused != "" {
+		d.failure, d.refused = d.refused, ""
+	}
+	return d.failure
 }
 
 // refuse ends the connection because of what the device said.
@@ -139,17 +149,18 @@ func (b *cameraEventBackoff) next(failure string, connectedFor time.Duration) ti
 
 // keepConnected connects to a device again and again until the listener stops.
 // It shares nothing with other devices that an unreachable one could use up.
-func (l *cameraEventListener) keepConnected(device *cameraEventDevice, devices int) {
-	if !l.sleep(l.ctx, l.deps.jitter(time.Duration(devices)*cameraEventsStartSpread)) {
+func (l *cameraEventListener) keepConnected(device *cameraEventDevice, startWindow time.Duration) {
+	if !l.sleep(l.ctx, l.deps.spread(startWindow)) {
 		return
 	}
 	var backoff cameraEventBackoff
 	for {
-		failure, connectedFor := l.connectOnce(device)
-		if !l.flush(device) {
+		failure, connectedFor, read := l.connectOnce(device)
+		device.detach(failure)
+		if read && !l.flush(device) {
 			return
 		}
-		failure = device.detach(failure)
+		failure = device.settle()
 		delay := l.deps.jitter(backoff.next(failure, connectedFor))
 		l.manager.logger.Debug().
 			Str("assignment_id", l.assignment.AssignmentID).
@@ -163,10 +174,11 @@ func (l *cameraEventListener) keepConnected(device *cameraEventDevice, devices i
 	}
 }
 
-// connectOnce connects, subscribes and reads until the connection ends.
-func (l *cameraEventListener) connectOnce(device *cameraEventDevice) (failure string, connectedFor time.Duration) {
+// connectOnce connects, subscribes and reads until the connection ends. read
+// tells whether messages may have been read from the device.
+func (l *cameraEventListener) connectOnce(device *cameraEventDevice) (failure string, connectedFor time.Duration, read bool) {
 	if !l.manager.reserveCameraEventConnection() {
-		return cameraEventsFailureConnectionLimit, 0
+		return cameraEventsFailureConnectionLimit, 0, false
 	}
 	defer l.manager.releaseCameraEventConnection()
 
@@ -174,7 +186,7 @@ func (l *cameraEventListener) connectOnce(device *cameraEventDevice) (failure st
 	// and one that does names the challenge to answer.
 	conn, challenge, failure := l.dial(device, nil)
 	if failure != "" && challenge == "" {
-		return failure, 0
+		return failure, 0, false
 	}
 	answer, failure := l.askToConnect(device, challenge)
 	if failure == "" && conn == nil {
@@ -187,31 +199,39 @@ func (l *cameraEventListener) connectOnce(device *cameraEventDevice) (failure st
 		}
 	}
 	if conn == nil {
-		return failure, 0
+		return failure, 0, false
 	}
 	defer func() { _ = conn.Close() }()
 	if failure != "" {
-		return failure, 0
+		return failure, 0, false
 	}
 	for _, message := range answer.Messages {
 		_ = conn.SetWriteDeadline(time.Now().Add(cameraEventsWriteTimeout))
 		if conn.WriteMessage(websocket.TextMessage, []byte(message)) != nil {
-			return cameraEventsFailureConnectionLost, 0
+			return cameraEventsFailureConnectionLost, 0, false
 		}
 	}
 
 	device.attach(conn)
 	started := time.Now()
 	l.read(device, conn)
-	return cameraEventsFailureConnectionLost, time.Since(started)
+	return cameraEventsFailureConnectionLost, time.Since(started), true
 }
 
 // dial returns a connection, or why there is none. A login challenge comes with
 // the authentication class.
 func (l *cameraEventListener) dial(device *cameraEventDevice, headers map[string]string) (conn *websocket.Conn, challenge, failure string) {
 	dialer := websocket.Dialer{HandshakeTimeout: cameraEventsDialTimeout, NetDialContext: l.deps.netDial}
-	if device.insecure {
-		dialer.TLSClientConfig = l.insecure()
+	if device.url.Scheme == webSocketSecureScheme {
+		tlsConfig := l.verifiedTLS
+		if device.insecure {
+			tlsConfig = l.insecureTLS
+		}
+		config, err := tlsConfig()
+		if err != nil {
+			return nil, "", cameraEventsFailureNotPermitted
+		}
+		dialer.TLSClientConfig = config
 	}
 	header := http.Header{}
 	for key, value := range headers {

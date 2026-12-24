@@ -17,7 +17,14 @@ package agent
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"errors"
+	"math/big"
 	"net"
 	"net/http"
 	"slices"
@@ -60,6 +67,9 @@ type eventsRig struct {
 	seen    []string // "<host> <message> after <note>"
 	// fail decides the outcome of a run over messages.
 	fail func(cameraEventsRequest) (class string, err error)
+	// serverTLS makes the devices answer at wss addresses.
+	serverTLS *tls.Config
+	insecure  bool
 }
 
 type eventsRigDevice struct {
@@ -103,6 +113,7 @@ func newEventsRig(t *testing.T, dir string, hosts ...string) *eventsRig {
 		run:     rig.run,
 		netDial: rig.dial,
 		jitter:  func(d time.Duration) time.Duration { return d },
+		spread:  func(d time.Duration) time.Duration { return d },
 	}
 	t.Cleanup(func() {
 		rig.manager.Stop()
@@ -156,6 +167,7 @@ func (r *eventsRig) dial(ctx context.Context, _, addr string) (net.Conn, error) 
 	device := r.devices[host]
 	device.attempts = append(device.attempts, int(time.Since(r.started).Seconds()))
 	unreachable := device.unreachable
+	serverTLS := r.serverTLS
 	r.mu.Unlock()
 	switch unreachable {
 	case eventsRigRefuses:
@@ -165,6 +177,9 @@ func (r *eventsRig) dial(ctx context.Context, _, addr string) (net.Conn, error) 
 		return nil, ctx.Err()
 	}
 	near, far := net.Pipe()
+	if serverTLS != nil {
+		far = tls.Server(far, serverTLS)
+	}
 	device.conns <- far
 	return near, nil
 }
@@ -178,7 +193,13 @@ func (r *eventsRig) run(_ context.Context, _ *pluginAssignment, request cameraEv
 		// One device a page.
 		if request.Offset < len(r.hosts) {
 			host := r.hosts[request.Offset]
-			document.Devices = []cameraEventsDeviceAnswer{{ID: host, URL: "ws://" + host + "/events"}}
+			scheme := "ws"
+			if r.serverTLS != nil {
+				scheme = webSocketSecureScheme
+			}
+			document.Devices = []cameraEventsDeviceAnswer{{
+				ID: host, URL: scheme + "://" + host + "/events", InsecureSkipVerify: r.insecure,
+			}}
 			document.NextOffset = request.Offset + 1
 		}
 	case cameraEventsActionConnect:
@@ -220,7 +241,7 @@ func (r *eventsRig) assign(generation string) {
 			generation:   generation,
 			ParamsJSON:   []byte(`{"event_mode":"listen_websocket"}`),
 			Capabilities: map[string]bool{"websocket_connect": true, pluginCapabilityEmitTelemetry: true},
-			Permissions:  pluginPermissions{AllowedNetworks: []string{"192.0.2.0/24"}, AllowedPorts: []int{80}},
+			Permissions:  pluginPermissions{AllowedNetworks: []string{"192.0.2.0/24"}, AllowedPorts: []int{80, 443}},
 		}
 		assignment.Permissions.normalize()
 		admitted = append(admitted, assignment)
@@ -252,9 +273,10 @@ func (r *eventsRig) say(messages ...string) {
 	r.sleep(time.Second)
 }
 
-func (r *eventsRig) drop(host string) {
+// drop closes the latest connection of eventsCamA.
+func (r *eventsRig) drop() {
 	r.mu.Lock()
-	sockets := r.devices[host].sockets
+	sockets := r.devices[eventsCamA].sockets
 	r.mu.Unlock()
 	_ = sockets[len(sockets)-1].UnderlyingConn().Close()
 	synctest.Wait()
@@ -293,4 +315,40 @@ func (r *eventsRig) disconnected() map[string]string {
 
 func (r *eventsRig) engineConnections() int {
 	return r.manager.Snapshot().OpenConnections
+}
+
+// eventsRigCertificates invents a certificate authority and a certificate it
+// signed for the device at host, valid on the bubble's clock.
+func eventsRigCertificates(t *testing.T, host string) (server *tls.Config, roots *x509.CertPool) {
+	t.Helper()
+	now := time.Now()
+	caKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	ca := &x509.Certificate{
+		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "Invented Camera CA"},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	caDER, err := x509.CreateCertificate(rand.Reader, ca, ca, &caKey.PublicKey, caKey)
+	require.NoError(t, err)
+	caCert, err := x509.ParseCertificate(caDER)
+	require.NoError(t, err)
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	leaf := &x509.Certificate{
+		SerialNumber: big.NewInt(2), Subject: pkix.Name{CommonName: host},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
+		IPAddresses: []net.IP{net.ParseIP(host)},
+		KeyUsage:    x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	leafDER, err := x509.CreateCertificate(rand.Reader, leaf, caCert, &key.PublicKey, caKey)
+	require.NoError(t, err)
+
+	roots = x509.NewCertPool()
+	roots.AddCert(caCert)
+	return &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{{Certificate: [][]byte{leafDER}, PrivateKey: key}},
+	}, roots
 }

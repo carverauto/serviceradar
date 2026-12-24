@@ -477,17 +477,16 @@ func (e *pluginExecution) dialPluginWebSocket(
 	}
 
 	dialer := websocket.Dialer{HandshakeTimeout: timeout}
-	if insecureSkipVerify {
-		target := ""
-		if parsed, err := url.Parse(wsURL); err == nil {
-			target = parsed.Host
-		}
-		dialer.TLSClientConfig = tlsclient.Config(tlsclient.Policy{
-			InsecureSkipVerify: true,
+	if parsed, parseErr := url.Parse(wsURL); parseErr == nil && parsed.Scheme == webSocketSecureScheme {
+		tlsConfig, err := e.pluginTLSConfig(tlsclient.Policy{
+			InsecureSkipVerify: insecureSkipVerify,
 			OptIn:              "websocket_connect.insecure_skip_verify",
-			Target:             target,
-			Logger:             e.tlsSkipLogger(),
+			Target:             parsed.Host,
 		})
+		if err != nil {
+			return nil, nil, err
+		}
+		dialer.TLSClientConfig = tlsConfig
 	}
 	return dialer.DialContext(ctx, wsURL, headers)
 }
