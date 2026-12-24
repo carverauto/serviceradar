@@ -13,6 +13,7 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
   alias ServiceRadarWebNGWeb.Observability.AnomalyMetricQueries
   alias ServiceRadarWebNGWeb.Observability.DetailStreamComponents
   alias ServiceRadarWebNGWeb.Observability.ResourceDetail
+  alias ServiceRadarWebNGWeb.Observability.StreamQueryModalComponent
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
 
@@ -44,6 +45,7 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
      |> assign(:stream_entries, [])
      |> assign(:stream_severity, "all")
      |> assign(:stream_query, nil)
+     |> assign(:stream_query_modal_open, false)
      |> assign(:stream_cursor, nil)
      |> assign(:stream_next_cursor, nil)
      |> assign(:stream_prev_cursor, nil)
@@ -103,6 +105,10 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
   def handle_event("set_stream_severity", %{"severity" => severity}, socket)
       when severity in ~w(all critical warning info) do
     {:noreply, assign(socket, :stream_severity, severity)}
+  end
+
+  def handle_event("open_stream_query_modal", _params, socket) do
+    {:noreply, assign(socket, :stream_query_modal_open, true)}
   end
 
   def handle_event("stream_next", _params, socket) do
@@ -165,6 +171,13 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
     {:noreply,
      SRQLPage.handle_event(socket, "srql_reset", params,
        fallback_path: "/observability",
+       # -- acknowledgement controls ----------------------------------------------
+       #
+       # Every clause below re-authorizes before it does anything. A hidden button is
+       # not authorization: these events are reachable by anyone who can open a
+       # socket to this LiveView, so `authorized_to_manage?/1` runs first and
+       # `AlertActions` re-derives the caller's authority from persistence again
+       # before it touches the engine.
        extra_params: %{}
      )}
   end
@@ -197,14 +210,6 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
   def handle_event("srql_builder_remove_filter", params, socket) do
     {:noreply, SRQLPage.handle_event(socket, "srql_builder_remove_filter", params, entity: "alerts")}
   end
-
-  # -- acknowledgement controls ----------------------------------------------
-  #
-  # Every clause below re-authorizes before it does anything. A hidden button is
-  # not authorization: these events are reachable by anyone who can open a
-  # socket to this LiveView, so `authorized_to_manage?/1` runs first and
-  # `AlertActions` re-derives the caller's authority from persistence again
-  # before it touches the engine.
 
   def handle_event("alert_snooze_duration", %{"duration" => duration} = params, socket) when is_binary(duration) do
     {:noreply,
@@ -257,6 +262,18 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
   end
 
   @impl true
+  def handle_info(:stream_query_modal_closed, socket) do
+    {:noreply, assign(socket, :stream_query_modal_open, false)}
+  end
+
+  def handle_info({:stream_query_applied, query}, socket) when is_binary(query) do
+    {:noreply,
+     socket
+     |> assign(:stream_query_modal_open, false)
+     |> apply_stream_query(query)}
+  end
+
+  @impl true
   def render(assigns) do
     assigns =
       assign(
@@ -296,6 +313,7 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
             severity_filters={~w(all critical warning info)}
             context_label={stream_context_label(@alert)}
             stream_query={@stream_query || Map.get(@srql, :query)}
+            editable_query={true}
             has_prev={@stream_page > 1}
             has_next={is_binary(@stream_next_cursor) and @stream_next_cursor != ""}
             empty_label="No matching alerts"
@@ -353,6 +371,16 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
           </section>
         </div>
       </div>
+
+      <.live_component
+        :if={@stream_query_modal_open}
+        module={StreamQueryModalComponent}
+        id="alert-stream-query-modal"
+        title="Alert stream query"
+        entity="alerts"
+        query={@stream_query || Map.get(@srql, :query)}
+        current_scope={@current_scope}
+      />
     </Layouts.app>
     """
   end
@@ -403,6 +431,7 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
   defp whitelisted_duration(_value), do: AlertActions.default_snooze_value()
 
   defp custom_minutes_value(value) when is_binary(value), do: String.slice(String.trim(value), 0, 8)
+  # -- data loading -----------------------------------------------------------
   defp custom_minutes_value(_value), do: ""
 
   # Loads the authoritative lifecycle state (and the alert's notification
@@ -448,8 +477,6 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
       socket
     end
   end
-
-  # -- data loading -----------------------------------------------------------
 
   defp load_alert(result, alert_id, scope) do
     case result do
@@ -566,6 +593,20 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
         fallback
       end
 
+    apply_stream_query(socket, query)
+  end
+
+  defp apply_stream_query(socket, raw_query) when is_binary(raw_query) do
+    fallback = socket.assigns.stream_query || stream_query_for_alert(socket.assigns.alert)
+    trimmed = String.trim(raw_query)
+
+    query =
+      if trimmed != "" and String.contains?(trimmed, "in:alerts") do
+        strip_embedded_limit(trimmed)
+      else
+        fallback
+      end
+
     {stream, next_cursor, prev_cursor} =
       load_stream_page(
         query,
@@ -615,6 +656,8 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
         builder_open: false
       })
       |> sync_builder_state(query)
+
+    # -- header / meta ----------------------------------------------------------
 
     assign(socket, :srql, srql)
   end
@@ -673,8 +716,6 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
   defp stream_context_label(%{} = alert) do
     Map.get(alert, "status") || Map.get(alert, "source_type")
   end
-
-  # -- header / meta ----------------------------------------------------------
 
   attr :alert, :map, required: true
   attr :alert_id, :string, required: true
@@ -784,6 +825,7 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
 
     col_class =
       cond do
+        # -- lifecycle controls -----------------------------------------------------
         n <= 1 -> "grid-cols-1"
         n == 2 -> "grid-cols-2"
         n == 3 -> "grid-cols-2 sm:grid-cols-3"
@@ -853,8 +895,6 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
       ~p"/observability/alerts?#{%{q: query}}"
     end
   end
-
-  # -- lifecycle controls -----------------------------------------------------
 
   attr :alert_record, :map, default: nil
   attr :action_states, :map, required: true
@@ -1020,6 +1060,8 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
       </div>
     </div>
     """
+
+    # -- notification history ---------------------------------------------------
   end
 
   defp control_label(label, %{enabled?: false, reason: reason}) when is_binary(reason),
@@ -1064,8 +1106,6 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
 
   defp snooze_until_display(%{snooze_until: %DateTime{} = until}), do: until
   defp snooze_until_display(_alert), do: nil
-
-  # -- notification history ---------------------------------------------------
 
   attr :alert_id, :string, required: true
   attr :deliveries, :list, default: []
@@ -1194,6 +1234,8 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
       </div>
     </div>
     """
+
+    # -- body panels ------------------------------------------------------------
   end
 
   defp delivery_reason(%{state: :suppressed, suppression_reason: reason}) do
@@ -1226,8 +1268,6 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
 
   defp delivery_time_key(%{id: id}, _idx) when is_binary(id), do: id
   defp delivery_time_key(_delivery, idx), do: "row-#{idx}"
-
-  # -- body panels ------------------------------------------------------------
 
   attr :alert, :map, required: true
 
@@ -1573,6 +1613,7 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
     end)
   end
 
+  # -- badges / formatting ----------------------------------------------------
   attr :source_links?, :boolean, required: true
   attr :alert, :map, required: true
 
@@ -1642,6 +1683,8 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
       </div>
     </div>
     """
+
+    # -- group key / diagnostics ------------------------------------------------
   end
 
   attr :label, :string, required: true
@@ -1690,8 +1733,6 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
     </div>
     """
   end
-
-  # -- badges / formatting ----------------------------------------------------
 
   attr :value, :any, default: nil
 
@@ -1756,8 +1797,6 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
   defp normalize_status(nil), do: ""
   defp normalize_status(v) when is_binary(v), do: String.downcase(v)
   defp normalize_status(v), do: v |> to_string() |> normalize_status()
-
-  # -- group key / diagnostics ------------------------------------------------
 
   defp parse_group_key(nil), do: []
   defp parse_group_key(""), do: []
@@ -1944,6 +1983,7 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
     end
   end
 
+  # -- misc helpers -----------------------------------------------------------
   defp group_part(parts, key) when is_list(parts) do
     Enum.find_value(parts, fn
       %{key: ^key, value: value} -> value
@@ -2114,8 +2154,6 @@ defmodule ServiceRadarWebNGWeb.AlertLive.Show do
   defp diagnostic_atom_key("attribution_status"), do: :attribution_status
   defp diagnostic_atom_key("missing"), do: :missing
   defp diagnostic_atom_key(_), do: :__unknown__
-
-  # -- misc helpers -----------------------------------------------------------
 
   defp alert_source_kind(%{} = alert) do
     cond do
