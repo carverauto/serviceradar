@@ -102,9 +102,10 @@ class GaugePanelChart extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
-    final minVal = data.min;
-    final maxVal = data.max > minVal ? data.max : minVal + 100;
-    final current = (data.value ?? minVal).clamp(minVal, maxVal);
+    final minVal = _finiteOr(data.min, 0);
+    final rawMax = _finiteOr(data.max, minVal + 100);
+    final maxVal = rawMax > minVal ? rawMax : minVal + 100;
+    final current = _finiteOr(data.value, minVal).clamp(minVal, maxVal);
     final token = data.severity != null
         ? statusTokenForSeverity(palette, data.severity)
         : null;
@@ -222,7 +223,7 @@ class AvailabilityPanelChart extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
     final computedRatio = data.total > 0
-        ? (data.ratio ?? data.available / data.total).clamp(0.0, 1.0)
+        ? _finiteOr(data.ratio, data.available / data.total).clamp(0.0, 1.0)
         : 0.0;
     final token = data.severity != null
         ? statusTokenForSeverity(palette, data.severity)
@@ -546,8 +547,8 @@ class _CategoryBarRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
-    final value = item.value ?? 0;
-    final fraction = maxValue > 0
+    final value = _finiteOr(item.value, 0);
+    final fraction = maxValue > 0 && maxValue.isFinite
         ? (value.abs() / maxValue).clamp(0.0, 1.0)
         : 0.0;
     final color = item.severity != null
@@ -610,6 +611,9 @@ class _CategoryBarRow extends StatelessWidget {
     );
   }
 }
+
+double _finiteOr(double? value, double fallback) =>
+    value != null && value.isFinite ? value : fallback;
 
 bool _hasUsableTrend(List<PanelTrendPoint> points) {
   var count = 0;

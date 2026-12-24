@@ -44,53 +44,25 @@ void main() {
     },
   );
 
-  testWidgets('ShiftUndoBar commits after 5 seconds when not undone', (
-    tester,
-  ) async {
-    var undone = false;
-    var committed = false;
+  testWidgets('ShiftUndoBar reports Undo when tapped', (tester) async {
+    var undone = 0;
 
     await tester.pumpWidget(
       _wrap(
         ShiftUndoBar(
           message: 'Acknowledged 3 alerts',
-          onUndo: () => undone = true,
-          onCommit: () => committed = true,
+          onUndo: () => undone++,
         ),
       ),
     );
 
-    await tester.pump(const Duration(seconds: 4));
-    expect(committed, isFalse);
-    expect(undone, isFalse);
-
-    await tester.pump(const Duration(seconds: 1));
-    expect(committed, isTrue);
-    expect(undone, isFalse);
-  });
-
-  testWidgets('ShiftUndoBar cancels commit when Undo is tapped', (
-    tester,
-  ) async {
-    var undone = false;
-    var committed = false;
-
-    await tester.pumpWidget(
-      _wrap(
-        ShiftUndoBar(
-          message: 'Acknowledged 3 alerts',
-          onUndo: () => undone = true,
-          onCommit: () => committed = true,
-        ),
-      ),
-    );
-
+    expect(find.text('Acknowledged 3 alerts'), findsOneWidget);
     await tester.pump(const Duration(seconds: 2));
     await tester.tap(find.text('Undo'));
-    expect(undone, isTrue);
+    expect(undone, 1);
 
-    await tester.pump(const Duration(seconds: 5));
-    expect(committed, isFalse);
+    await tester.tap(find.text('Undo'));
+    expect(undone, 1);
   });
 
   testWidgets('ShiftStaleBanner formats offline and cached states', (

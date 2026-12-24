@@ -83,7 +83,6 @@ class _HomeDashboardSwitcherSheetState
       }
     }
     final api = ref.read(serviceRadarApiProvider);
-    final store = ref.read(installationStoreProvider);
 
     if (installation == null) {
       if (!mounted) return;
@@ -98,8 +97,7 @@ class _HomeDashboardSwitcherSheetState
       final baseUri = ServiceRadarApi.normalizeServerAddress(
         installation.serverAddress,
       );
-      final tokens = await store.loadTokens(installation.id);
-      if (baseUri == null || tokens == null) {
+      if (baseUri == null) {
         if (!mounted) return;
         setState(() {
           _loading = false;
@@ -109,16 +107,25 @@ class _HomeDashboardSwitcherSheetState
       }
 
       final trimmed = query?.trim() ?? '';
-      final page = trimmed.isEmpty
-          ? await api.listDashboards(
-              baseUri: baseUri,
-              accessToken: tokens.accessToken,
-            )
-          : await api.searchDashboards(
-              baseUri: baseUri,
-              accessToken: tokens.accessToken,
-              query: trimmed,
-            );
+      final page = await _withAuth(
+        installation,
+        baseUri,
+        (token) => trimmed.isEmpty
+            ? api.listDashboards(baseUri: baseUri, accessToken: token)
+            : api.searchDashboards(
+                baseUri: baseUri,
+                accessToken: token,
+                query: trimmed,
+              ),
+      );
+      if (page == null) {
+        if (!mounted) return;
+        setState(() {
+          _loading = false;
+          _dashboards = const [];
+        });
+        return;
+      }
 
       final combined = <String, DashboardSummary>{
         for (final item in page.favorites) item.id: item,
@@ -160,22 +167,24 @@ class _HomeDashboardSwitcherSheetState
 
     final installation = ref.read(activeInstallationProvider);
     final api = ref.read(serviceRadarApiProvider);
-    final store = ref.read(installationStoreProvider);
     if (installation == null) return;
 
     try {
       final baseUri = ServiceRadarApi.normalizeServerAddress(
         installation.serverAddress,
       );
-      final tokens = await store.loadTokens(installation.id);
-      if (baseUri == null || tokens == null) return;
-      await api.setDashboardFavorite(
-        baseUri: baseUri,
-        accessToken: tokens.accessToken,
-        type: summary.type,
-        id: summary.id,
-        favorite: nextFavorite,
-      );
+      if (baseUri == null) return;
+      final done = await _withAuth(installation, baseUri, (token) async {
+        await api.setDashboardFavorite(
+          baseUri: baseUri,
+          accessToken: token,
+          type: summary.type,
+          id: summary.id,
+          favorite: nextFavorite,
+        );
+        return true;
+      });
+      if (done == null) throw StateError('not signed in');
     } on Object {
       if (!mounted) return;
       setState(() {
@@ -185,6 +194,31 @@ class _HomeDashboardSwitcherSheetState
           _favoriteIds.remove(summary.id);
         }
       });
+    }
+  }
+
+  Future<T?> _withAuth<T>(
+    InstallationRecord installation,
+    Uri baseUri,
+    Future<T> Function(String accessToken) action,
+  ) async {
+    final resolver = ref.read(authTokenResolverProvider);
+    final token = await resolver.resolve(
+      installation: installation,
+      baseUri: baseUri,
+    );
+    if (token == null) return null;
+    try {
+      return await action(token);
+    } on MobileHttpException catch (err) {
+      if (err.statusCode != 401) rethrow;
+      final refreshed = await resolver.resolve(
+        installation: installation,
+        baseUri: baseUri,
+        forceRefresh: true,
+      );
+      if (refreshed == null || refreshed == token) rethrow;
+      return action(refreshed);
     }
   }
 
@@ -202,7 +236,9 @@ class _HomeDashboardSwitcherSheetState
 
   Future<void> _clearPin() async {
     setState(() => _pinned = null);
-    await ref.read(installationsProvider.notifier).setHomeDashboard(null);
+    await ref
+        .read(installationsProvider.notifier)
+        .setHomeDashboard(overviewHomeDashboard);
     await widget.onPinChanged?.call(null);
     if (mounted) Navigator.of(context).pop();
   }
@@ -409,7 +445,7 @@ class _HomeDashboardSwitcherSheetState
                                         ),
                                       ),
                                       const TextSpan(
-                                        text: ', here and on the web. Tap another house to change it.',
+                                        text: ' on this phone. Tap another house to change it.',
                                       ),
                                     ],
                                   ),

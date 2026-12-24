@@ -180,7 +180,29 @@ final class ArrowDecoder {
   );
 
   /// Decodes an uncompressed single-batch Arrow IPC file into an [ArrowTable].
+  ///
+  /// Every malformed-payload failure surfaces as [ArrowDecodeException].
   static ArrowTable decode(Uint8List bytes) {
+    try {
+      return _decode(bytes);
+    } on ArrowDecodeException {
+      rethrow;
+    } on FormatException catch (e) {
+      throw ArrowDecodeException(e.message);
+    } on UnsupportedError catch (e) {
+      throw ArrowDecodeException(e.message ?? 'Unsupported Arrow feature');
+    } on RangeError catch (e) {
+      throw ArrowDecodeException('Malformed Arrow payload: ${e.message}');
+    } on StateError catch (e) {
+      throw ArrowDecodeException('Malformed Arrow payload: ${e.message}');
+    } on ArgumentError catch (e) {
+      throw ArrowDecodeException('Malformed Arrow payload: ${e.message}');
+    } on TypeError {
+      throw const ArrowDecodeException('Malformed Arrow payload');
+    }
+  }
+
+  static ArrowTable _decode(Uint8List bytes) {
     if (bytes.length > maxBytes) {
       throw ArrowDecodeException(
         'Arrow payload exceeds $maxBytes bytes (${bytes.length})',
@@ -190,14 +212,7 @@ final class ArrowDecoder {
       throw const ArrowDecodeException('Arrow payload is empty');
     }
 
-    final ipc.RecordBatchFileReader reader;
-    try {
-      reader = ipc.openFile(bytes, limits: _contractLimits);
-    } on FormatException catch (e) {
-      throw ArrowDecodeException(e.message);
-    } on UnsupportedError catch (e) {
-      throw ArrowDecodeException(e.message ?? 'Unsupported Arrow feature');
-    }
+    final reader = ipc.openFile(bytes, limits: _contractLimits);
 
     final schema = reader.schema;
     if (schema.length > maxColumns) {
@@ -229,14 +244,7 @@ final class ArrowDecoder {
       );
     }
 
-    final arrow.RecordBatch batch;
-    try {
-      batch = reader.getBatch(0);
-    } on FormatException catch (e) {
-      throw ArrowDecodeException(e.message);
-    } on UnsupportedError catch (e) {
-      throw ArrowDecodeException(e.message ?? 'Unsupported Arrow feature');
-    }
+    final batch = reader.getBatch(0);
 
     if (batch.numRows > maxRows) {
       throw ArrowDecodeException(
@@ -282,8 +290,10 @@ final class ArrowDecoder {
       ArrowColumnType.boolean => value as bool,
       ArrowColumnType.int64 =>
         value is BigInt && value.isValidInt ? value.toInt() : value,
-      ArrowColumnType.float64 => (value as num).toDouble(),
+      ArrowColumnType.float64 => _finiteOrNull((value as num).toDouble()),
       ArrowColumnType.utf8 => value as String,
     };
   }
+
+  static double? _finiteOrNull(double value) => value.isFinite ? value : null;
 }

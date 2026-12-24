@@ -2,7 +2,7 @@
 
 use crate::{
     error::{Result, ServiceError},
-    parser::{split_stats_group_by, split_top_level_commas},
+    parser::{OrderClause, OrderDirection, split_stats_group_by, split_top_level_commas},
 };
 
 #[derive(Debug, Clone)]
@@ -80,7 +80,27 @@ pub(super) fn parse_grouped_count_spec(
         }
     }
 
+    let mut keys: Vec<&str> = groups.iter().map(|(key, _)| *key).collect();
+    keys.extend(aggs.iter().map(|agg| agg.alias.as_str()));
+    ensure_unique_stats_keys(entity, keys)?;
+
     Ok(GroupedCountSpec { aggs, groups })
+}
+
+pub(super) fn ensure_unique_stats_keys<'a>(
+    entity: &str,
+    keys: impl IntoIterator<Item = &'a str>,
+) -> Result<()> {
+    let mut seen: Vec<&str> = Vec::new();
+    for key in keys {
+        if seen.iter().any(|existing| existing.eq_ignore_ascii_case(key)) {
+            return Err(ServiceError::InvalidRequest(format!(
+                "duplicate {entity} stats column '{key}'"
+            )));
+        }
+        seen.push(key);
+    }
+    Ok(())
 }
 
 fn parse_agg_segment(
@@ -183,7 +203,47 @@ pub(super) fn group_by_clause(groups: &[(&str, &str)]) -> String {
     }
 }
 
-pub(super) fn default_order_clause(spec: &GroupedCountSpec) -> String {
+pub(super) fn grouped_order_clause(order: &[OrderClause], spec: &GroupedCountSpec) -> String {
+    if spec.groups.is_empty() {
+        return String::new();
+    }
+    let mut parts = Vec::new();
+    let mut ordered_groups: Vec<&str> = Vec::new();
+    for clause in order {
+        let expr = if let Some(agg) = spec
+            .aggs
+            .iter()
+            .find(|agg| agg.alias.eq_ignore_ascii_case(&clause.field))
+        {
+            agg.sql_expr.as_str()
+        } else if let Some((_, expr)) = spec
+            .groups
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(&clause.field))
+        {
+            ordered_groups.push(*expr);
+            *expr
+        } else {
+            continue;
+        };
+        let dir = match clause.direction {
+            OrderDirection::Asc => "ASC",
+            OrderDirection::Desc => "DESC",
+        };
+        parts.push(format!("{expr} {dir}"));
+    }
+    if parts.is_empty() {
+        return default_order_clause(spec);
+    }
+    for (_, expr) in &spec.groups {
+        if !ordered_groups.contains(expr) {
+            parts.push(format!("{expr} ASC NULLS LAST"));
+        }
+    }
+    format!(" ORDER BY {}", parts.join(", "))
+}
+
+fn default_order_clause(spec: &GroupedCountSpec) -> String {
     if spec.groups.is_empty() {
         return String::new();
     }

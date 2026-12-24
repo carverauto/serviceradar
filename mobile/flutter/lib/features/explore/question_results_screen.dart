@@ -1,4 +1,3 @@
-import 'package:fl_chart/fl_chart.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/queries/question_model.dart';
@@ -13,8 +12,7 @@ import 'srql_escape_sheet.dart';
 /// Displays results for a [SentenceQuestion] with:
 /// - Borderless Shift header (`<` back + `...` menu opening `"This question as SRQL"`)
 /// - Tappable underlined sentence headline (`ShiftTypography.narrow.sentence`)
-/// - `List` (<=100 rows), `Groups` (`ShiftGroupRow`), or `By time` (24-bar
-///   hourly histogram with incomplete current hour **outlined**)
+/// - `List` (<=100 rows) or `Groups` (`ShiftGroupRow`)
 /// - Empty-result one-tap condition relaxation chips from [SentenceQuestion.relax]
 /// - Sticky bottom bar with `Change (N conditions)` and `Star`.
 class QuestionResultsScreen extends StatefulWidget {
@@ -269,8 +267,6 @@ class _QuestionResultsScreenState extends State<QuestionResultsScreen> {
             );
           },
         );
-      case QuestionViewMode.time:
-        return _HourlyHistogramView(hourly: data.hourly);
       case QuestionViewMode.list:
         final visible = data.rows.take(maxExploreListRows).toList();
         return ListView.separated(
@@ -423,78 +419,6 @@ class _EmptyWithRelaxation extends StatelessWidget {
             ],
           ],
         ),
-      ),
-    );
-  }
-}
-
-class _HourlyHistogramView extends StatelessWidget {
-  const _HourlyHistogramView({required this.hourly});
-
-  final List<QuestionHourBucket> hourly;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = ShiftPalette.of(context);
-    final bars = hourly.length >= 24
-        ? hourly.sublist(hourly.length - 24)
-        : hourly;
-    final peak = bars.fold<int>(1, (acc, b) => b.count > acc ? b.count : acc);
-
-    return Padding(
-      key: const ValueKey<String>('question_results_time'),
-      padding: const EdgeInsets.all(ShiftSpacing.side),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Text(
-            'By hour (last 24 h)',
-            style: ShiftTypography.heading.toTextStyle(
-              color: palette.colors.ink,
-              platform: palette.platform,
-            ),
-          ),
-          const SizedBox(height: ShiftSpacing.small),
-          SizedBox(
-            height: 200,
-            child: BarChart(
-              BarChartData(
-                maxY: (peak * 1.2).clamp(2.0, double.infinity),
-                gridData: const FlGridData(show: false),
-                titlesData: const FlTitlesData(show: false),
-                borderData: FlBorderData(show: false),
-                barGroups: <BarChartGroupData>[
-                  for (var i = 0; i < bars.length; i++)
-                    BarChartGroupData(
-                      x: i,
-                      barRods: <BarChartRodData>[
-                        BarChartRodData(
-                          toY: bars[i].count.toDouble(),
-                          width: 8,
-                          borderRadius: BorderRadius.circular(2),
-                          // Incomplete current hour is outlined rather than solid filled.
-                          color: bars[i].isCurrentHourIncomplete
-                              ? Colors.transparent
-                              : palette.chart[0],
-                          borderSide: bars[i].isCurrentHourIncomplete
-                              ? BorderSide(color: palette.chart[0], width: 1.5)
-                              : BorderSide.none,
-                        ),
-                      ],
-                    ),
-                ],
-              ),
-            ),
-          ),
-          const SizedBox(height: ShiftSpacing.small),
-          Text(
-            'Outlined bar shows the current hour still in progress.',
-            style: ShiftTypography.caption.toTextStyle(
-              color: palette.colors.muted,
-              platform: palette.platform,
-            ),
-          ),
-        ],
       ),
     );
   }

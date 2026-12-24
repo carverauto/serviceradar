@@ -386,8 +386,7 @@ defmodule ServiceRadarWebNGWeb.Settings.StatusCards do
   end
 
   defp active_alerts do
-    summary = Stats.alerts_summary()
-    (summary[:pending] || 0) + (summary[:escalated] || 0)
+    Stats.open_alert_count(Stats.alerts_summary())
   rescue
     _ -> nil
   catch

@@ -11,7 +11,7 @@ use super::{
     identity::JsonPayload,
     rewrite_placeholders,
     stats_common::{
-        default_order_clause, group_by_clause, jsonb_payload_expr, parse_grouped_count_spec,
+        group_by_clause, grouped_order_clause, jsonb_payload_expr, parse_grouped_count_spec,
     },
 };
 use crate::{
@@ -96,7 +96,7 @@ pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindPar
             let sql = format!("SELECT {payload} FROM platform.bmp_peer_sessions{where_sql}");
             return Ok((rewrite_placeholders(&sql), binds));
         }
-        let order_sql = stats_order_sql(&plan.order, &spec);
+        let order_sql = grouped_order_clause(&plan.order, &spec);
         binds.push(BindParam::Int(plan.limit.max(1)));
         binds.push(BindParam::Int(plan.offset.max(0)));
         let sql = format!(
@@ -222,44 +222,6 @@ fn resolve_group(field: &str) -> Option<(&'static str, &'static str)> {
         "interface_join_status" => Some(("interface_join_status", "interface_join_status")),
         _ => None,
     }
-}
-
-fn stats_order_sql(order: &[OrderClause], spec: &super::stats_common::GroupedCountSpec) -> String {
-    if order.is_empty() {
-        return default_order_clause(spec);
-    }
-    let mut parts = Vec::new();
-    for clause in order {
-        let expr = if let Some(agg) = spec
-            .aggs
-            .iter()
-            .find(|agg| agg.alias.eq_ignore_ascii_case(&clause.field))
-        {
-            agg.sql_expr.as_str()
-        } else if let Some((_, col)) = spec
-            .groups
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(&clause.field))
-        {
-            *col
-        } else {
-            continue;
-        };
-        let dir = match clause.direction {
-            OrderDirection::Asc => "ASC",
-            OrderDirection::Desc => "DESC",
-        };
-        parts.push(format!("{expr} {dir}"));
-    }
-    if parts.is_empty() {
-        return default_order_clause(spec);
-    }
-    for (_, col) in &spec.groups {
-        if !parts.iter().any(|part| part.starts_with(col)) {
-            parts.push(format!("{col} ASC NULLS LAST"));
-        }
-    }
-    format!(" ORDER BY {}", parts.join(", "))
 }
 
 fn row_order_sql(order: &[OrderClause]) -> Result<String> {

@@ -236,7 +236,6 @@ class InstallationStore {
 
   static String _tokensKey(String installationId) =>
       'sr.tokens.$installationId';
-  static String _cacheKey(String installationId) => 'sr.cache.$installationId';
   static String _queriesKey(String installationId, String userId) =>
       'sr.saved_queries.$installationId.$userId';
 
@@ -340,14 +339,18 @@ class InstallationStore {
   Future<void> clearTokensOnly(String installationId) =>
       _store.delete(_tokensKey(installationId));
 
-  /// Always wipes tokens, cached data, and saved queries for [installationId],
-  /// even if stored values are unreadable/corrupted.
+  /// Always wipes tokens and saved queries for [installationId], even if
+  /// stored values are unreadable/corrupted.
   Future<void> wipeForSignOut(String installationId) async {
     await _store.delete(_tokensKey(installationId));
-    await _store.delete(_cacheKey(installationId));
-    final all = await _store.readAll();
+    final Iterable<String> keys;
+    try {
+      keys = (await _store.readAll()).keys;
+    } on Object {
+      return;
+    }
     final prefix = 'sr.saved_queries.$installationId.';
-    for (final key in all.keys) {
+    for (final key in keys) {
       if (key.startsWith(prefix)) {
         await _store.delete(key);
       }

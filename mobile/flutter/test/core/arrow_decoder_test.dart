@@ -172,6 +172,36 @@ void main() {
       );
     });
 
+    test('every corrupted payload surfaces only as ArrowDecodeException', () {
+      final valid = File('${arrowDir.path}/decimal_text.arrow')
+          .readAsBytesSync();
+      for (var offset = 8; offset < valid.length - 8; offset += 5) {
+        final corrupted = Uint8List.fromList(valid)
+          ..fillRange(offset, offset + 4, 0xFF);
+        try {
+          ArrowDecoder.decode(corrupted);
+        } on ArrowDecodeException {
+          // Rejected through the contract exception, as required.
+        }
+      }
+    });
+
+    test('non-finite float64 values decode to null and stay JSON-safe', () {
+      final batch = arrow.RecordBatch.fromArrays(
+        [
+          arrow.array(
+            [1.5, double.nan, double.infinity, double.negativeInfinity],
+            type: arrow.float64(),
+          ),
+        ],
+        names: ['v'],
+      );
+      final writer = ipc.newFile(batch.schema)..writeBatch(batch);
+      final table = ArrowDecoder.decode(writer.close());
+      expect(table.columnByName('v')!.values, [1.5, null, null, null]);
+      expect(() => jsonEncode(table.toRows()), returnsNormally);
+    });
+
     test('rejects batches with more than 20,000 rows', () {
       final batch = arrow.RecordBatch.fromArrays(
         [arrow.array(List<int>.filled(20001, 1), type: arrow.int64())],

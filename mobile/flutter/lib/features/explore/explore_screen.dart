@@ -85,6 +85,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
   @override
   void initState() {
     super.initState();
+    widget.savedQuestions?.addListener(_onSavedQuestionsChanged);
     _trafficUnavailable = _starRocksRequired;
     if (!_starRocksRequired && widget.trafficDataSource != null) {
       _loadTrafficPreview();
@@ -95,6 +96,10 @@ class _ExploreScreenState extends State<ExploreScreen> {
   @override
   void didUpdateWidget(covariant ExploreScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.savedQuestions != widget.savedQuestions) {
+      oldWidget.savedQuestions?.removeListener(_onSavedQuestionsChanged);
+      widget.savedQuestions?.addListener(_onSavedQuestionsChanged);
+    }
     if (oldWidget.api != widget.api ||
         oldWidget.baseUri != widget.baseUri ||
         oldWidget.accessToken != widget.accessToken) {
@@ -131,8 +136,13 @@ class _ExploreScreenState extends State<ExploreScreen> {
     }
   }
 
+  void _onSavedQuestionsChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
+    widget.savedQuestions?.removeListener(_onSavedQuestionsChanged);
     _searchController.dispose();
     super.dispose();
   }
@@ -413,7 +423,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
               ShiftRow(
                 key: const ValueKey<String>('explore_empty_saved_questions'),
                 title: 'Ask a question',
-                subtitle: 'Logs, alerts, devices, ports and cameras',
+                subtitle: 'Logs, alerts, devices, ports and events',
                 leading: Icon(
                   Icons.chat_bubble_outline_rounded,
                   size: 20,

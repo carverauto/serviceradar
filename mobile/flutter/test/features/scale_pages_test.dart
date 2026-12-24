@@ -216,6 +216,70 @@ void main() {
         expect(find.textContaining('emergency'), findsWidgets);
       },
     );
+
+    final pendingCritical = AlertRecord(
+      id: 'a-crit',
+      title: 'Core uplink degraded',
+      severity: AlertSeverity.critical,
+      status: AlertStatus.pending,
+      deviceUid: 'dev-1',
+      metricName: 'loss',
+      triggeredAt: _syntheticNow.subtract(const Duration(minutes: 5)),
+    );
+
+    Future<List<(AlertActionType, List<String>)>> stageAck(
+      WidgetTester tester,
+    ) async {
+      final calls = <(AlertActionType, List<String>)>[];
+      await tester.pumpWidget(
+        _wrap(
+          ScaleAlertsScreen(
+            alerts: <AlertRecord>[pendingCritical],
+            now: _syntheticNow,
+            onBatchAction: (action, selected) =>
+                calls.add((action, [for (final a in selected) a.id])),
+          ),
+        ),
+      );
+      await tester.longPress(
+        find.byKey(const ValueKey<String>('scale_alert_row_a-crit')).first,
+      );
+      await tester.pump();
+      await tester.tap(find.text('Ack'));
+      await tester.pump();
+      return calls;
+    }
+
+    testWidgets('batch acknowledge is sent after the undo window', (
+      tester,
+    ) async {
+      final calls = await stageAck(tester);
+      expect(calls, isEmpty);
+
+      await tester.pump(const Duration(seconds: 4));
+      expect(calls, isEmpty);
+
+      await tester.pump(const Duration(seconds: 1));
+      expect(calls, hasLength(1));
+      expect(calls.single.$1, AlertActionType.acknowledge);
+      expect(calls.single.$2, <String>['a-crit']);
+    });
+
+    testWidgets('Undo cancels the staged batch acknowledge', (tester) async {
+      final calls = await stageAck(tester);
+      await tester.tap(find.text('Undo'));
+      await tester.pump(const Duration(seconds: 6));
+      expect(calls, isEmpty);
+    });
+
+    testWidgets('leaving the page before the undo window still sends it', (
+      tester,
+    ) async {
+      final calls = await stageAck(tester);
+      await tester.pumpWidget(_wrap(const SizedBox.shrink()));
+      expect(calls, hasLength(1));
+      expect(calls.single.$2, <String>['a-crit']);
+    });
   });
 
   group('ScaleBgpScreen', () {
@@ -341,10 +405,9 @@ void main() {
             episodeUid: 'ep-1',
             status: 'open',
             deviceUid: 'dev-a',
-            metricName: 'cpu',
-            severity: 'critical',
-            title: 'CPU surge',
-            firstSeenAt: center,
+            metricName: 'cpu_busy_percent',
+            severityId: 5,
+            openedAt: center,
             lastSeenAt: _syntheticNow,
           ),
           deviceName: 'host-a',
@@ -360,10 +423,9 @@ void main() {
             episodeUid: 'ep-2',
             status: 'open',
             deviceUid: 'dev-a',
-            metricName: 'memory',
-            severity: 'warning',
-            title: 'Memory rise',
-            firstSeenAt: center,
+            metricName: 'memory_used_percent',
+            severityId: 3,
+            openedAt: center,
             lastSeenAt: _syntheticNow,
           ),
           deviceName: 'host-a',
@@ -382,7 +444,7 @@ void main() {
       await tester.tap(find.text('host-a'));
       await tester.pumpAndSettle();
       expect(find.byType(ScaleDualBar), findsOneWidget);
-      await tester.tap(find.text('CPU surge'));
+      await tester.tap(find.text('cpu_busy_percent'));
       await tester.pumpAndSettle();
       expect(find.byType(AppBar), findsNothing);
       expect(find.byType(ScaleTopBar), findsOneWidget);
@@ -657,7 +719,6 @@ void main() {
             ),
             packageName: 'openssl',
             fixedVersion: '3.2.1',
-            deviceName: 'srv-01',
           ),
           // Same CVE on same device, second package -> MUST NOT inflate counts.
           ScaleWeaknessRecord(
@@ -670,7 +731,6 @@ void main() {
             ),
             packageName: 'libssl',
             fixedVersion: '3.2.1',
-            deviceName: 'srv-01',
           ),
           ScaleWeaknessRecord(
             assessment: VulnerabilityAssessment(
@@ -682,7 +742,6 @@ void main() {
             ),
             packageName: 'openssl',
             fixedVersion: '3.2.1',
-            deviceName: 'srv-02',
           ),
           ScaleWeaknessRecord(
             assessment: VulnerabilityAssessment(
@@ -695,14 +754,13 @@ void main() {
             exploitAvailable: true,
             packageName: 'curl',
             fixedVersion: '8.9.0',
-            deviceName: 'srv-02',
           ),
         ];
 
         await tester.pumpWidget(
           _wrap(
-            const ScaleWeaknessesScreen(
-              assessments: assessments,
+            ScaleWeaknessesScreen(
+              summary: ScaleWeaknessSummary.fromRecords(assessments),
               starRocksAvailable: false,
             ),
           ),
@@ -723,5 +781,250 @@ void main() {
         expect(find.text('CVE-2026-0002'), findsOneWidget);
       },
     );
+  });
+
+  group('Scale SRQL row parsing', () {
+    // Column names below come from the Rust SRQL SELECT lists and stats
+    // payload keys (rust/srql/src/query/anomalies.rs, bmp_peer_sessions.rs,
+    // events.rs, trace_summaries.rs, endpoint_vulnerability_assessments.rs).
+    test('AnomalyEpisode reads anomaly_episodes columns', () {
+      final episode = AnomalyEpisode.fromJson(<String, Object?>{
+        'episode_uid': 'ep-9',
+        'status': 'open',
+        'device_uid': 'dev-9',
+        'metric_name': 'if_in_errors',
+        'metric_class': 'interface',
+        'severity_id': 4,
+        'peak_severity_id': 5,
+        'opened_at': '2026-12-24T09:30:00Z',
+        'last_seen_at': '2026-12-24T09:55:00Z',
+        'peak_score': 7.5,
+      });
+      expect(episode.severity, 'high');
+      expect(episode.peakSeverityId, 5);
+      expect(episode.openedAt, DateTime.utc(2026, 12, 24, 9, 30));
+      expect(episode.peakScore, 7.5);
+      final item = ScaleAnomalyItem(episode: episode);
+      expect(item.displayMetricClass, 'interface');
+      expect(item.effectiveAnomalyAt, DateTime.utc(2026, 12, 24, 9, 30));
+    });
+
+    test('withTransitions builds evidence from anomaly_transitions rows', () {
+      final item = ScaleAnomalyItem(
+        episode: const AnomalyEpisode(episodeUid: 'ep-9', status: 'open'),
+      ).withTransitions(<AnomalyTransition>[
+        AnomalyTransition.fromJson(const <String, Object?>{
+          'episode_uid': 'ep-9',
+          'transition': 'update',
+          'sample_value': 40.0,
+          'drift_target': 10.0,
+          'observed_at': '2026-12-24T09:40:00Z',
+        }),
+        AnomalyTransition.fromJson(const <String, Object?>{
+          'episode_uid': 'ep-9',
+          'transition': 'open',
+          'sample_value': 30.0,
+          'drift_target': 9.0,
+          'observed_at': '2026-12-24T09:30:00Z',
+        }),
+      ]);
+      expect(item.series.map((p) => p.value), <double>[30.0, 40.0]);
+      expect(item.currentValue, 40.0);
+      expect(item.usualValue, 10.0);
+    });
+
+    test('BGP peers read bmp_peer_sessions columns and join flap stats', () {
+      final peers = ScaleBgpPeer.fromSessionRows(
+        const <Map<String, Object?>>[
+          <String, Object?>{
+            'router_ip': '198.51.100.1',
+            'peer_ip': '192.0.2.10',
+            'peer_asn': 64512,
+            'state': 'down',
+            'confidence': 'live',
+            'last_transition_at': '2026-12-24T08:00:00Z',
+            'last_reason': 'hold timer expired',
+            'unknown_or_down_since': '2026-12-24T08:00:00Z',
+          },
+          <String, Object?>{
+            'router_ip': '198.51.100.2',
+            'peer_ip': '192.0.2.11',
+            'state': 'up',
+            'confidence': 'unknown',
+          },
+        ],
+        const <Map<String, Object?>>[
+          <String, Object?>{
+            'router_ip': '198.51.100.1',
+            'peer_ip': '192.0.2.10',
+            'flaps': 6,
+          },
+        ],
+      );
+      expect(peers[0].session.lastChangedAt, DateTime.utc(2026, 12, 24, 8));
+      expect(peers[0].session.reason, 'hold timer expired');
+      expect(peers[0].flapCount, 6);
+      expect(peers[0].unknownOrDownSince, DateTime.utc(2026, 12, 24, 8));
+      expect(peers[0].effectiveState, ScaleBgpEffectiveState.down);
+      expect(peers[1].flapCount, 0);
+      expect(peers[1].effectiveState, ScaleBgpEffectiveState.unknown);
+    });
+
+    test('BGP fallback keeps newest event per peer and counts peer_down', () {
+      final peers = ScaleBgpPeer.fromEventRows(const <Map<String, Object?>>[
+        <String, Object?>{
+          'router_ip': '198.51.100.1',
+          'peer_ip': '192.0.2.10',
+          'event_type': 'peer_down',
+          'time': '2026-12-24T08:00:00Z',
+        },
+        <String, Object?>{
+          'router_ip': '198.51.100.1',
+          'peer_ip': '192.0.2.10',
+          'event_type': 'peer_up',
+          'time': '2026-12-24T09:00:00Z',
+        },
+      ]);
+      expect(peers, hasLength(1));
+      expect(peers.single.session.eventType, 'peer_up');
+      expect(peers.single.flapCount, 1);
+    });
+
+    test('grouped events rows become aggregated records', () {
+      final record = ScaleEventRecord.fromRow(const <String, Object?>{
+        'severity_id': 5,
+        'log_name': 'link_fault',
+        'device': 'Unknown',
+        'events': 42,
+      });
+      expect(record.aggregated, isTrue);
+      expect(record.count, 42);
+      expect(record.severityLabel, 'Critical');
+      expect(record.displayDevice, 'Unknown device');
+
+      final raw = ScaleEventRecord.fromRow(const <String, Object?>{
+        'id': 'e-1',
+        'severity_id': 2,
+        'log_name': 'routine_sync',
+        'time': '2026-12-24T09:00:00Z',
+      });
+      expect(raw.aggregated, isFalse);
+      expect(raw.count, 1);
+    });
+
+    testWidgets('grouped events never claim missing timestamps', (
+      tester,
+    ) async {
+      await tester.pumpWidget(
+        _wrap(
+          ScaleEventsScreen(
+            now: _syntheticNow,
+            events: <ScaleEventRecord>[
+              ScaleEventRecord.fromRow(const <String, Object?>{
+                'severity_id': 5,
+                'log_name': 'link_fault',
+                'device': 'dev-1',
+                'events': 7,
+              }),
+            ],
+          ),
+        ),
+      );
+      expect(find.text('7 critical events in last 24h'), findsOneWidget);
+      expect(find.textContaining('lack a timestamp'), findsNothing);
+    });
+
+    test('request stats use server totals and keep sub-threshold services', () {
+      final services = ScaleServiceStat.fromStatsRows(
+        const <Map<String, Object?>>[
+          <String, Object?>{
+            'root_service_name': 'checkout',
+            'total': 4000,
+            'errors': 40,
+            'p95_ms': 250.0,
+            'p99_ms': 900.0,
+          },
+        ],
+        const <Map<String, Object?>>[
+          <String, Object?>{
+            'root_service_name': 'checkout',
+            'root_span_name': 'POST /pay',
+            'total': 3000,
+            'errors': 30,
+            'p95_ms': 300.0,
+            'p99_ms': 950.0,
+          },
+          <String, Object?>{
+            'root_service_name': 'search',
+            'root_span_name': 'GET /q',
+            'total': 200,
+            'errors': 2,
+            'p95_ms': 80.0,
+            'p99_ms': 120.0,
+          },
+        ],
+      );
+      expect(services, hasLength(2));
+      final checkout = services.firstWhere((s) => s.serviceName == 'checkout');
+      expect(checkout.requestCount, 4000);
+      expect(checkout.errorRatePercent, closeTo(1.0, 1e-9));
+      expect(checkout.p99Ms, 900.0);
+      expect(checkout.operations.single.operationName, 'POST /pay');
+      final search = services.firstWhere((s) => s.serviceName == 'search');
+      expect(search.requestCount, 200);
+    });
+
+    test('weakness summary uses server distinct counts', () {
+      final summary = ScaleWeaknessSummary.fromStats(
+        totals: const <String, Object?>{'rows': 10, 'cves': 3, 'devices': 4},
+        kevTotals: const <String, Object?>{'rows': 4, 'cves': 1, 'devices': 2},
+        cveRows: const <Map<String, Object?>>[
+          <String, Object?>{
+            'cve_id': 'CVE-2026-0001',
+            'severity': 'critical',
+            'kev': true,
+            'exploit_available': false,
+            'devices': 2,
+            'rows': 4,
+          },
+          <String, Object?>{
+            'cve_id': 'CVE-2026-0002',
+            'severity': 'medium',
+            'kev': false,
+            'exploit_available': false,
+            'devices': 3,
+            'rows': 6,
+          },
+        ],
+        packageRows: const <Map<String, Object?>>[
+          <String, Object?>{
+            'package_name': 'openssl',
+            'fixed_version': '3.2.1',
+            'devices': 2,
+            'cves': 1,
+            'rows': 4,
+          },
+          <String, Object?>{
+            'package_name': 'curl',
+            'fixed_version': null,
+            'devices': 3,
+            'cves': 2,
+            'rows': 6,
+          },
+        ],
+      );
+      expect(summary.cves, 3);
+      expect(summary.devices, 4);
+      expect(summary.kevCves, 1);
+      expect(summary.missingFixRows, 6);
+      expect(
+        summary.byCve.firstWhere((g) => g.title == 'CVE-2026-0001').tier,
+        ScaleWeaknessTier.kev,
+      );
+      expect(
+        summary.byPackageFix.map((g) => g.title),
+        containsAll(<String>['openssl · Fix: 3.2.1', 'curl · No fix listed']),
+      );
+    });
   });
 }

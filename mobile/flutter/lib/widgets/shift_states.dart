@@ -1,4 +1,3 @@
-import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -169,8 +168,9 @@ class ShiftStaleBanner extends StatelessWidget {
   final bool offline;
 
   static String formatHourMinute(DateTime dt) {
-    final hh = dt.hour.toString().padLeft(2, '0');
-    final mm = dt.minute.toString().padLeft(2, '0');
+    final local = dt.toLocal();
+    final hh = local.hour.toString().padLeft(2, '0');
+    final mm = local.minute.toString().padLeft(2, '0');
     return '$hh:$mm';
   }
 
@@ -338,21 +338,21 @@ class ShiftAlert404Banner extends StatelessWidget {
   }
 }
 
-/// 5-second delayed batch-ack undo bar with an optional countdown bar that
-/// respects [MediaQueryData.disableAnimations].
+/// Undo bar shown while a batch action waits to be committed, with a countdown
+/// bar that respects [MediaQueryData.disableAnimations]. The owner of the
+/// pending action commits it; this widget only displays the countdown and
+/// reports Undo.
 class ShiftUndoBar extends StatefulWidget {
   const ShiftUndoBar({
     super.key,
     required this.message,
     required this.onUndo,
-    this.onCommit,
     this.duration = const Duration(seconds: 5),
     this.undoLabel = 'Undo',
   });
 
   final String message;
   final VoidCallback onUndo;
-  final VoidCallback? onCommit;
   final Duration duration;
   final String undoLabel;
 
@@ -362,7 +362,6 @@ class ShiftUndoBar extends StatefulWidget {
 
 class _ShiftUndoBarState extends State<ShiftUndoBar>
     with SingleTickerProviderStateMixin {
-  Timer? _commitTimer;
   AnimationController? _progressController;
   bool _resolved = false;
 
@@ -374,7 +373,6 @@ class _ShiftUndoBarState extends State<ShiftUndoBar>
       duration: widget.duration,
       value: 1.0,
     );
-    _commitTimer = Timer(widget.duration, _handleCommit);
   }
 
   @override
@@ -390,23 +388,15 @@ class _ShiftUndoBarState extends State<ShiftUndoBar>
     }
   }
 
-  void _handleCommit() {
-    if (_resolved) return;
-    _resolved = true;
-    widget.onCommit?.call();
-  }
-
   void _handleUndo() {
     if (_resolved) return;
     _resolved = true;
-    _commitTimer?.cancel();
     _progressController?.stop();
     widget.onUndo();
   }
 
   @override
   void dispose() {
-    _commitTimer?.cancel();
     _progressController?.dispose();
     super.dispose();
   }

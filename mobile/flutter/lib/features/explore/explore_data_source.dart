@@ -420,6 +420,11 @@ class SrqlTrafficDataSource implements TrafficDataSource {
         ? '$key:${srqlQuote(asStringOrEmpty(row[key]))}'
         : null;
 
+    String? allFilters(List<String?> clauses) {
+      final present = clauses.whereType<String>().toList(growable: false);
+      return present.isEmpty ? null : present.join(' ');
+    }
+
     final (label, subtitle, filter) = switch (dim) {
       TrafficBreakdownDimension.receiver => (
         asStringOrEmpty(row['dst_endpoint_ip']),
@@ -434,7 +439,10 @@ class SrqlTrafficDataSource implements TrafficDataSource {
       TrafficBreakdownDimension.conversation => (
         '${asStringOrEmpty(row['src_endpoint_ip'])} → ${asStringOrEmpty(row['dst_endpoint_ip'])}',
         null,
-        eqFilter('src_endpoint_ip'),
+        allFilters(<String?>[
+          eqFilter('src_endpoint_ip'),
+          eqFilter('dst_endpoint_ip'),
+        ]),
       ),
       TrafficBreakdownDimension.application => (
         asString(row['app']) ?? 'Other',
@@ -446,7 +454,10 @@ class SrqlTrafficDataSource implements TrafficDataSource {
             .trim(),
         asString(row['protocol_name']),
         row['dst_endpoint_port'] != null
-            ? 'dst_endpoint_port:${asInt(row['dst_endpoint_port'])}'
+            ? allFilters(<String?>[
+                eqFilter('protocol_name'),
+                'dst_endpoint_port:${asInt(row['dst_endpoint_port'])}',
+              ])
             : null,
       ),
       TrafficBreakdownDimension.protocol => (
@@ -543,13 +554,15 @@ class SrqlTrafficDataSource implements TrafficDataSource {
     int limit = maxExploreListRows,
   }) async {
     final clamped = limit.clamp(1, maxExploreListRows);
+    final query = SrqlQueryBuilder.trafficFlows(
+      start: start,
+      end: end,
+      filterClause: filterClause,
+      limit: clamped,
+    );
     final result = await _runTrafficQuery(
-      SrqlQueryBuilder.trafficFlows(
-        start: start,
-        end: end,
-        filterClause: filterClause,
-        limit: clamped,
-      ),
+      query,
+      fallbackQuery: _srqlWithoutSort(query),
     );
     return result.results
         .map(DetailedFlowEntry.fromJson)
@@ -598,11 +611,22 @@ class SrqlQuestionResultsDataSource implements QuestionResultsDataSource {
         : srql;
 
     try {
-      final result = await api.runSrqlQuery(
-        baseUri: baseUri,
-        accessToken: accessToken,
-        query: query,
-      );
+      SrqlResult result;
+      try {
+        result = await api.runSrqlQuery(
+          baseUri: baseUri,
+          accessToken: accessToken,
+          query: query,
+        );
+      } on MobileHttpException catch (err) {
+        final fallback = _srqlWithoutSort(query);
+        if (err.statusCode != 400 || fallback == query) rethrow;
+        result = await api.runSrqlQuery(
+          baseUri: baseUri,
+          accessToken: accessToken,
+          query: fallback,
+        );
+      }
       if (_hasStarRocksText(result.error)) {
         throw const QuestionQueryException(
           'This server does not record flow data.',
@@ -635,36 +659,6 @@ class SrqlQuestionResultsDataSource implements QuestionResultsDataSource {
         return QuestionResultsData(totalCount: total, groups: groups);
       }
 
-      if (question.view.mode == QuestionViewMode.time) {
-        final u = now.toUtc();
-        var total = 0;
-        final hourly = <QuestionHourBucket>[];
-        for (final row in result.results) {
-          final ts =
-              asDateTime(row['bucket']) ??
-              asDateTime(row['time']) ??
-              asDateTime(row['timestamp']) ??
-              asDateTime(row['hour']);
-          if (ts == null) continue;
-          final count = _extractCount(row);
-          total += count;
-          final b = ts.toUtc();
-          hourly.add(
-            QuestionHourBucket(
-              hour: b,
-              count: count,
-              isCurrentHourIncomplete:
-                  b.year == u.year &&
-                  b.month == u.month &&
-                  b.day == u.day &&
-                  b.hour == u.hour,
-            ),
-          );
-        }
-        hourly.sort((a, b) => a.hour.compareTo(b.hour));
-        return QuestionResultsData(totalCount: total, hourly: hourly);
-      }
-
       final capped = result.results.take(maxExploreListRows).toList();
       return QuestionResultsData(totalCount: capped.length, rows: capped);
     } on QuestionQueryException {
@@ -689,11 +683,16 @@ class SrqlQuestionResultsDataSource implements QuestionResultsDataSource {
   }
 }
 
+final RegExp _srqlSortToken = RegExp(r'\s+sort:\S+');
+
+/// Drops `sort:` tokens so older servers that reject a newer sort field can
+/// still answer the rest of the query.
+String _srqlWithoutSort(String query) => query.replaceAll(_srqlSortToken, '');
+
 /// Plain-language plural noun for a [QuestionKind].
 String nounForQuestionKind(QuestionKind kind) => switch (kind) {
   QuestionKind.logs => 'log lines',
   QuestionKind.alerts => 'alerts',
-  QuestionKind.cameras => 'cameras',
   QuestionKind.ports => 'ports',
   QuestionKind.devices => 'devices',
   QuestionKind.events => 'events',

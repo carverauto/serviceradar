@@ -127,12 +127,7 @@ class _AppShellState extends ConsumerState<AppShell> {
       ),
     ];
 
-    final alertsFeature = bootstrap?.features['alerts'];
-    final alertsBlocked =
-        alertsFeature != null &&
-        !alertsFeature.available &&
-        alertsFeature.reason == FeatureUnavailableReason.permissionRequired;
-    if (!alertsBlocked) {
+    if (!isPermissionBlocked(MobileFeatureId.observability)) {
       tabs.add(
         const _TabSpec(
           tab: ShellTab.alerts,

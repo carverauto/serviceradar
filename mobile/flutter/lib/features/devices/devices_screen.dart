@@ -195,6 +195,7 @@ class _DevicesScreenState extends State<DevicesScreen> {
     int? onlineCount,
     DeviceGroupBy? groupBy,
     bool initialShowOnline = true,
+    Future<List<DeviceRecord>> Function(bool online)? onLoadSegment,
   }) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
@@ -209,10 +210,18 @@ class _DevicesScreenState extends State<DevicesScreen> {
           onlineCount: onlineCount,
           groupBy: groupBy,
           initialShowOnline: initialShowOnline,
+          onLoadSegment: onLoadSegment,
           onOpenDevice: widget.onOpenDevice,
         ),
       ),
     );
+  }
+
+  Future<List<DeviceRecord>> Function(bool online)? _fleetSegmentLoader() {
+    final source = widget.dataSource;
+    if (source is! SrqlDevicesDataSource) return null;
+    final now = _now;
+    return (online) => source.loadSegmentDevices(online: online, now: now);
   }
 
   void _openBreakdownGroup(DeviceGroupSummary group) {
@@ -487,11 +496,12 @@ class _DevicesScreenState extends State<DevicesScreen> {
             onTapOffline: snapshot.offlineCount > 0
                 ? () => _openGroup(
                     'Offline devices',
-                    offlineDevices,
-                    totalCount: snapshot.offlineCount,
+                    <DeviceRecord>[...offlineDevices, ...onlineDevices],
+                    totalCount: snapshot.offlineCount + snapshot.onlineCount,
                     offlineCount: snapshot.offlineCount,
-                    onlineCount: 0,
+                    onlineCount: snapshot.onlineCount,
                     initialShowOnline: false,
+                    onLoadSegment: _fleetSegmentLoader(),
                   )
                 : null,
           ),
@@ -509,10 +519,11 @@ class _DevicesScreenState extends State<DevicesScreen> {
               unknownCount: snapshot.unknownCount,
               onTap: () => _openGroup(
                 'Online devices',
-                onlineDevices,
-                totalCount: snapshot.onlineCount,
-                offlineCount: 0,
+                <DeviceRecord>[...onlineDevices, ...offlineDevices],
+                totalCount: snapshot.offlineCount + snapshot.onlineCount,
+                offlineCount: snapshot.offlineCount,
                 onlineCount: snapshot.onlineCount,
+                onLoadSegment: _fleetSegmentLoader(),
               ),
             ),
             const ShiftHairlineDivider(
@@ -577,10 +588,12 @@ class _DevicesScreenState extends State<DevicesScreen> {
                 endIndent: ShiftSpacing.side,
               ),
           ],
-          if (stale30d.isNotEmpty) ...<Widget>[
+          if (snapshot.notSeen30dCount > 0 || stale30d.isNotEmpty) ...<Widget>[
             const SizedBox(height: 10),
             QuietNotSeenRow(
-              count: stale30d.length,
+              count: snapshot.notSeen30dCount > stale30d.length
+                  ? snapshot.notSeen30dCount
+                  : stale30d.length,
               onTap: () => _openGroup(
                 'Not seen for over 30 days',
                 stale30d,

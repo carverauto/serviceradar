@@ -6,24 +6,30 @@ class AnomalyEpisode {
     required this.status,
     this.deviceUid,
     this.metricName,
-    this.severity,
-    this.title,
-    this.firstSeenAt,
+    this.metricClass,
+    this.ifIndex,
+    this.severityId,
+    this.peakSeverityId,
+    this.openedAt,
     this.lastSeenAt,
-    this.score,
+    this.peakScore,
   });
 
   final String episodeUid;
   final String status;
   final String? deviceUid;
   final String? metricName;
-  final String? severity;
-  final String? title;
-  final DateTime? firstSeenAt;
+  final String? metricClass;
+  final int? ifIndex;
+  final int? severityId;
+  final int? peakSeverityId;
+  final DateTime? openedAt;
   final DateTime? lastSeenAt;
-  final double? score;
+  final double? peakScore;
 
   bool get isOpen => status.toLowerCase() == 'open';
+
+  String? get severity => ocsfSeverityLabel(severityId ?? peakSeverityId);
 
   factory AnomalyEpisode.fromJson(Map<String, Object?> json) {
     return AnomalyEpisode(
@@ -31,36 +37,55 @@ class AnomalyEpisode {
       status: asStringOrEmpty(json['status']),
       deviceUid: asString(json['device_uid']),
       metricName: asString(json['metric_name']),
-      severity: asString(json['severity']),
-      title: asString(json['title']),
-      firstSeenAt: asDateTime(json['first_seen_at']),
+      metricClass: asString(json['metric_class']),
+      ifIndex: asInt(json['if_index']),
+      severityId: asInt(json['severity_id']),
+      peakSeverityId: asInt(json['peak_severity_id']),
+      openedAt: asDateTime(json['opened_at']),
       lastSeenAt: asDateTime(json['last_seen_at']),
-      score: asDouble(json['score']),
+      peakScore: asDouble(json['peak_score']),
     );
   }
 }
 
+String? ocsfSeverityLabel(int? severityId) => switch (severityId) {
+  null => null,
+  6 => 'emergency',
+  5 => 'critical',
+  4 => 'high',
+  3 => 'medium',
+  2 => 'low',
+  1 => 'info',
+  _ => 'unknown',
+};
+
 class AnomalyTransition {
   const AnomalyTransition({
     required this.episodeUid,
-    this.fromState,
-    this.toState,
+    this.transition,
     this.reason,
+    this.sampleValue,
+    this.score,
+    this.driftTarget,
     this.observedAt,
   });
 
   final String episodeUid;
-  final String? fromState;
-  final String? toState;
+  final String? transition;
   final String? reason;
+  final double? sampleValue;
+  final double? score;
+  final double? driftTarget;
   final DateTime? observedAt;
 
   factory AnomalyTransition.fromJson(Map<String, Object?> json) {
     return AnomalyTransition(
       episodeUid: asStringOrEmpty(json['episode_uid']),
-      fromState: asString(json['from_state']),
-      toState: asString(json['to_state']),
+      transition: asString(json['transition']),
       reason: asString(json['reason']),
+      sampleValue: asDouble(json['sample_value']),
+      score: asDouble(json['score']),
+      driftTarget: asDouble(json['drift_target']),
       observedAt: asDateTime(json['observed_at']),
     );
   }
@@ -125,9 +150,9 @@ class BgpPeerSession {
       confidence: asString(json['confidence']),
       state: asString(json['state']),
       eventType: asString(json['event_type']),
-      reason: asString(json['reason']),
+      reason: asString(json['last_reason']) ?? asString(json['message']),
       lastChangedAt:
-          asDateTime(json['last_changed_at']) ?? asDateTime(json['time']),
+          asDateTime(json['last_transition_at']) ?? asDateTime(json['time']),
     );
   }
 }

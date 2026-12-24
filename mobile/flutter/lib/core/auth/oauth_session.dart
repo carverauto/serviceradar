@@ -11,19 +11,6 @@ import '../network/serviceradar_api.dart';
 import '../storage/installation_store.dart';
 import 'app_lock.dart';
 
-/// Standard OAuth2 parameters required by the ServiceRadar mobile contract.
-class OAuthConfig {
-  const OAuthConfig({
-    this.clientId = 'serviceradar-mobile',
-    this.scope = 'mobile',
-    this.redirectUri = 'com.serviceradar.mobile:/oauth/callback',
-  });
-
-  final String clientId;
-  final String scope;
-  final String redirectUri;
-}
-
 /// PKCE `S256` verifier/challenge pair.
 class PkceChallenge {
   const PkceChallenge({

@@ -75,7 +75,7 @@ class OneDayLanes extends StatelessWidget {
       return const <String>['18h', '12h', '6h'];
     }
     String hourTick(Duration back) {
-      final t = now.subtract(back);
+      final t = now.toLocal().subtract(back);
       final hh = t.hour.toString().padLeft(2, '0');
       return '$hh:00';
     }
@@ -328,7 +328,8 @@ class _TrafficAreaPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (points.length < 2) return;
+    if (points.length < 2 || !size.width.isFinite || size.width < 1) return;
+    final values = [for (final p in points) p.isFinite ? p : 0.0];
     final gridPaint = Paint()
       ..color = gridColor
       ..strokeWidth = 0.75;
@@ -337,18 +338,18 @@ class _TrafficAreaPainter extends CustomPainter {
       canvas.drawLine(Offset(gx, 0), Offset(gx, size.height), gridPaint);
     }
 
-    final maxVal = points.reduce(math.max);
+    final maxVal = values.reduce(math.max);
     final safeMax = maxVal <= 0 ? 1.0 : maxVal * 1.18;
-    final drawWidth = (size.width - 8).clamp(1.0, size.width);
-    final step = drawWidth / (points.length - 1);
+    final drawWidth = math.max(1.0, size.width - 8);
+    final step = drawWidth / (values.length - 1);
 
     final linePath = Path();
     final fillPath = Path();
     var lastOffset = Offset.zero;
 
-    for (var i = 0; i < points.length; i++) {
+    for (var i = 0; i < values.length; i++) {
       final x = i * step;
-      final normalized = (points[i] / safeMax).clamp(0.0, 1.0);
+      final normalized = (values[i] / safeMax).clamp(0.0, 1.0);
       final y = size.height - (normalized * (size.height - 10));
       final pt = Offset(x, y);
       if (i == 0) {
@@ -540,15 +541,12 @@ class _LaneHistogramPainter extends CustomPainter {
       canvas.drawLine(Offset(gx, 0), Offset(gx, size.height), gridPaint);
     }
 
-    if (segments.isEmpty) return;
+    if (segments.isEmpty || !size.width.isFinite || size.width < 1) return;
 
     const gap = 2.5;
     final count = segments.length;
-    final usable = (size.width - OneDayLanes.nowRightInset).clamp(
-      1.0,
-      size.width,
-    );
-    final segW = ((usable - gap * (count - 1)) / count).clamp(2.0, usable);
+    final usable = math.max(1.0, size.width - OneDayLanes.nowRightInset);
+    final segW = math.max(2.0, (usable - gap * (count - 1)) / count);
     final isNeutral = isOutage || isError;
 
     for (var i = 0; i < count; i++) {

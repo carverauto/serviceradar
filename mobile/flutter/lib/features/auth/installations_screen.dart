@@ -39,9 +39,10 @@ class InstallationsScreen extends ConsumerWidget {
         ],
       ),
     );
-    if (confirmed == true) {
-      await ref.read(installationsProvider.notifier).remove(record.id);
-    }
+    if (confirmed != true || !context.mounted) return;
+    final installations = ref.read(installationsProvider.notifier);
+    await ref.read(authTokenResolverProvider).signOut(record);
+    await installations.remove(record.id);
   }
 
   @override
@@ -141,6 +142,7 @@ class InstallationsScreen extends ConsumerWidget {
                           await ref
                               .read(installationsProvider.notifier)
                               .select(record.id);
+                          if (!context.mounted) return;
                           onSelected?.call(record);
                         },
                         trailing: ShiftTrailing.none,

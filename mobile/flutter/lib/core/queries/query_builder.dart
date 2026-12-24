@@ -183,6 +183,14 @@ final class SrqlQueryBuilder {
     ].join(' ');
   }
 
+  /// True fleet-wide count of devices not seen for more than 30 days.
+  static String devicesNotSeenOver30DaysCount({required DateTime now}) {
+    final cutoff = now.toUtc().subtract(const Duration(days: 30));
+    return 'in:devices availability:unavailable '
+        'availability_changed_at:<${srqlIsoTime(cutoff)} '
+        'stats:"count() as devices" limit:1';
+  }
+
   /// Lists online devices filtered by optional [site] or CIDR [network].
   static String devicesOnlineScale({
     String? site,
@@ -239,16 +247,20 @@ final class SrqlQueryBuilder {
       'in:device_availability_history device_uid:${srqlQuote(uid)} '
       'time:$time sort:changed_at:desc limit:$limit';
 
-  static String deviceMetricSeries(
+  /// Per-interface octet-rate series split by counter name, matching the
+  /// `interface_traffic_last_24h` mobile query contract.
+  static String interfaceTrafficSeries(
     String uid, {
-    required String metricType,
-    required String metricName,
+    required int ifIndex,
     required String time,
   }) {
     final bucket = _bucketForTime(time);
     return 'in:timeseries_metrics device_id:${srqlQuote(uid)} '
-        'metric_type:${srqlQuote(metricType)} metric_name:${srqlQuote(metricName)} '
-        'time:$time bucket:$bucket agg:avg sort:timestamp:desc';
+        'if_index:$ifIndex '
+        'metric_name:("ifHCInOctets","ifHCOutOctets","ifInOctets",'
+        '"ifOutOctets","network.bytes_recv","network.bytes_sent") '
+        'time:$time bucket:$bucket agg:rate series:metric_name '
+        'sort:timestamp:desc';
   }
 
   static String deviceInterfaces(String uid, {int limit = 200}) =>
@@ -392,10 +404,33 @@ final class SrqlQueryBuilder {
       'in:anomaly_episodes status:open time:$time sort:last_seen_at:desc '
       'limit:$limit';
 
-  /// 4. Large-installation BGP peer session changes.
-  static String largeInstallBgpPeers({
+  /// Evidence samples (`sample_value`, `drift_target`) for one anomaly
+  /// episode inside the chart window.
+  static String anomalyEvidence(
+    String episodeUid, {
+    required DateTime start,
+    required DateTime end,
+    int limit = 200,
+  }) =>
+      'in:anomaly_transitions episode_uid:${srqlQuote(episodeUid)} '
+      '${srqlTimeRange(start, end)} sort:observed_at:asc limit:$limit';
+
+  /// 4. Large-installation BGP peer sessions (current state + confidence).
+  static String largeInstallBgpPeers({int limit = 500}) =>
+      'in:bmp_peer_sessions sort:last_transition_at:desc limit:$limit';
+
+  /// 4b. BGP flap counts per peer from `peer_down` events.
+  static String largeInstallBgpFlaps({
+    String time = 'last_24h',
+    int limit = 500,
+  }) =>
+      'in:bmp_events event_type:peer_down time:$time '
+      'stats:"count() as flaps by router_ip,peer_ip" limit:$limit';
+
+  /// 4c. Raw BGP peer events for servers without `bmp_peer_sessions`.
+  static String largeInstallBgpEventsFallback({
     String time = 'last_7d',
-    int limit = 100,
+    int limit = 500,
   }) =>
       'in:bmp_events event_type:(peer_up,peer_down) time:$time '
       'sort:time:desc limit:$limit';
@@ -406,6 +441,15 @@ final class SrqlQueryBuilder {
     int limit = 100,
   }) => 'in:events time:$time sort:time:desc limit:$limit';
 
+  /// 5b. Large-installation Events grouped counts.
+  static String largeInstallEventsGrouped({
+    String time = 'last_24h',
+    int limit = 500,
+  }) =>
+      'in:events time:$time '
+      'stats:"count() as events by severity_id,log_name,device" '
+      'limit:$limit';
+
   /// 6. Large-installation Ports that matter (admin up, oper down).
   static String largeInstallPortsDown({int limit = 100}) =>
       'in:interfaces latest:true if_admin_status:1 if_oper_status:2 '
@@ -413,8 +457,61 @@ final class SrqlQueryBuilder {
 
   /// 7. Large-installation Active confirmed vulnerability assessments.
   static String largeInstallWeaknesses({int limit = 100}) =>
-      'in:endpoint_vulnerability_assessments status:active assessment:confirmed '
-      'disposition:affected sort:last_seen_at:desc limit:$limit';
+      '$_activeWeaknesses sort:last_seen_at:desc limit:$limit';
+
+  static const String _activeWeaknesses =
+      'in:endpoint_vulnerability_assessments status:active '
+      'assessment:confirmed disposition:affected';
+
+  static const String _weaknessTotalsStats =
+      'stats:"count() as rows, count(distinct cve_id) as cves, '
+      'count(distinct device_uid) as devices"';
+
+  /// 7a. Distinct CVE / device totals for active weaknesses.
+  static String largeInstallWeaknessTotals() =>
+      '$_activeWeaknesses $_weaknessTotalsStats';
+
+  /// 7b. Distinct CVE / device totals for known-exploited weaknesses.
+  static String largeInstallWeaknessKevTotals() =>
+      '$_activeWeaknesses kev:true $_weaknessTotalsStats';
+
+  /// 7c. Active weaknesses grouped by CVE with distinct device counts.
+  static String largeInstallWeaknessesByCve({int limit = 500}) =>
+      '$_activeWeaknesses '
+      'stats:"count(distinct device_uid) as devices, count() as rows '
+      'by cve_id,severity,kev,exploit_available" '
+      'sort:devices:desc limit:$limit';
+
+  /// 7d. Active weaknesses grouped by package and fixed version.
+  static String largeInstallWeaknessesByPackageFix({int limit = 500}) =>
+      '$_activeWeaknesses '
+      'stats:"count(distinct device_uid) as devices, '
+      'count(distinct cve_id) as cves, count() as rows '
+      'by package_name,fixed_version" '
+      'sort:devices:desc limit:$limit';
+
+  /// Requests: per-service grouped trace stats above [minCount] samples.
+  static String largeInstallRequestServices({
+    String time = 'last_1h',
+    int minCount = 1000,
+    int limit = 200,
+  }) =>
+      'in:otel_trace_summaries time:$time min_count:$minCount '
+      'stats:"$_requestStats by root_service_name" '
+      'sort:total:desc limit:$limit';
+
+  /// Requests: per-operation grouped trace stats (no sample threshold).
+  static String largeInstallRequestOperations({
+    String time = 'last_1h',
+    int limit = 500,
+  }) =>
+      'in:otel_trace_summaries time:$time '
+      'stats:"$_requestStats by root_service_name,root_span_name" '
+      'sort:total:desc limit:$limit';
+
+  static const String _requestStats =
+      'count() as total, sum(if(status_code=2,1,0)) as errors, '
+      'p95(duration_ms) as p95_ms, p99(duration_ms) as p99_ms';
 
   // ---- Additional explore queries ----
 

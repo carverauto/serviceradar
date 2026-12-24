@@ -1,8 +1,8 @@
 /// Deterministic no-SRQL sentence question engine supporting:
-/// `logs`, `alerts`, `cameras`, `ports`, `devices`, `events`, and `agents`.
+/// `logs`, `alerts`, `ports`, `devices`, `events`, and `agents`.
 ///
 /// Supports round-trip SRQL generation, preserving unknown clauses as
-/// `"N more condition(s)"`, view modes (`list`, `group`, `time`), and one-tap
+/// `"N more condition(s)"`, view modes (`list`, `group`), and one-tap
 /// relaxation when a query returns zero results.
 library;
 
@@ -13,7 +13,6 @@ part 'question_codec.dart';
 enum QuestionKind {
   logs('logs', 'in:logs'),
   alerts('alerts', 'in:alerts'),
-  cameras('cameras', 'in:camera_sources'),
   ports('ports', 'in:interfaces'),
   devices('devices', 'in:devices'),
   events('events', 'in:events'),
@@ -31,15 +30,13 @@ enum QuestionKind {
   }
 }
 
-enum QuestionViewMode { list, group, time }
+enum QuestionViewMode { list, group }
 
 class QuestionView {
   const QuestionView._(this.mode, this.value);
 
   const QuestionView.list() : this._(QuestionViewMode.list, null);
   const QuestionView.group(String by) : this._(QuestionViewMode.group, by);
-  const QuestionView.time(String bucket)
-    : this._(QuestionViewMode.time, bucket);
 
   final QuestionViewMode mode;
   final String? value;
@@ -139,8 +136,6 @@ class SentenceQuestion {
         }
       case QuestionViewMode.group:
         parts.add(_renderGroupStats(kind, view.value!));
-      case QuestionViewMode.time:
-        parts.add(_renderTimeStats(kind, view.value!));
     }
     return parts.join(' ');
   }
@@ -154,9 +149,6 @@ class SentenceQuestion {
     }
     if (view.mode == QuestionViewMode.group) {
       buffer.write(', by ${view.value}');
-    } else if (view.mode == QuestionViewMode.time) {
-      final bucketLabel = view.value == '1h' ? 'hour' : view.value;
-      buffer.write(', by $bucketLabel');
     }
     if (extra.isNotEmpty) {
       final n = extra.length;
@@ -229,6 +221,7 @@ class SentenceQuestion {
     QuestionView view = const QuestionView.list();
     var sawStats = false;
     var hasSeverityMatchAny = false;
+    final limits = <String>[];
 
     for (final token in tokens) {
       if (token.startsWith('in:')) {
@@ -237,9 +230,11 @@ class SentenceQuestion {
         if (kind == null) return null;
         continue;
       }
-      if (token.startsWith('limit:') ||
-          token.startsWith('bucket:') ||
-          token.startsWith('agg:')) {
+      if (token.startsWith('limit:')) {
+        limits.add(token);
+        continue;
+      }
+      if (token.startsWith('bucket:') || token.startsWith('agg:')) {
         return null;
       }
       if (token == 'severity_match:any') {
@@ -260,8 +255,9 @@ class SentenceQuestion {
         continue;
       }
       if (token.startsWith('stats:')) {
+        if (kind == null) return null;
         sawStats = true;
-        final parsedView = _parseStatsView(token);
+        final parsedView = _parseStatsView(kind, token);
         if (parsedView == null) return null;
         view = parsedView;
         continue;
@@ -279,6 +275,7 @@ class SentenceQuestion {
     }
 
     if (kind == null) return null;
+    if (!sawStats) extra.addAll(limits);
     if (kind == QuestionKind.logs &&
         conditions.containsKey('level') &&
         !hasSeverityMatchAny) {
@@ -306,27 +303,6 @@ class SentenceQuestion {
         }
       } else if (rawAdmin != null) {
         return null;
-      }
-      return SentenceQuestion(
-        kind: kind,
-        conditions: mutable,
-        time: time,
-        view: view,
-        extra: extra,
-        sort: sawStats ? null : sort,
-      );
-    }
-
-    if (kind == QuestionKind.cameras) {
-      final avail = conditions['_cam_avail'];
-      final notAvail = conditions['_cam_not_avail'];
-      final mutable = Map<String, QuestionCondition>.of(conditions)
-        ..remove('_cam_avail')
-        ..remove('_cam_not_avail');
-      if (avail != null) {
-        mutable['state'] = const QuestionCondition(values: ['online']);
-      } else if (notAvail != null) {
-        mutable['state'] = const QuestionCondition(values: ['offline']);
       }
       return SentenceQuestion(
         kind: kind,
@@ -376,29 +352,9 @@ class SentenceQuestion {
         }
         final state = conditions['state'];
         if (state != null && state.values.isNotEmpty) {
-          final words = state.values.map(
-            (v) => v == 'open' ? 'not acknowledged' : v,
-          );
-          buf.write(' ${words.join(' or ')}');
+          buf.write(' ${state.values.join(' or ')}');
         }
         _appendDevice(buf, 'about', names);
-      case QuestionKind.cameras:
-        buf.write('Cameras');
-        final state = conditions['state'];
-        if (state != null && state.values.isNotEmpty) {
-          buf.write(
-            state.values.first == 'offline' ? ' not online' : ' online',
-          );
-        }
-        final site = conditions['site'];
-        if (site != null && site.values.isNotEmpty) {
-          buf.write(site.negated ? ' not at ' : ' at ');
-          buf.write(site.values.join(' or '));
-        }
-        final maker = conditions['maker'];
-        if (maker != null && maker.values.isNotEmpty) {
-          buf.write(' made by ${maker.values.join(' or ')}');
-        }
       case QuestionKind.ports:
         buf.write('Ports');
         final state = conditions['state'];

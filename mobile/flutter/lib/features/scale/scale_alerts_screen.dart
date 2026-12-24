@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/alert.dart';
@@ -7,6 +9,9 @@ import '../../widgets/shift_rows.dart';
 import '../../widgets/shift_states.dart';
 import 'scale_alerts_widgets.dart';
 import 'scale_shared.dart';
+
+/// How long a staged batch action waits for Undo before it is committed.
+const Duration scaleBatchUndoWindow = Duration(seconds: 5);
 
 /// Grouping axis for the scaled Alerts overview.
 enum ScaleAlertGroupBy {
@@ -67,6 +72,8 @@ class _ScaleAlertsScreenState extends State<ScaleAlertsScreen> {
   final Set<String> _selectedIds = <String>{};
   String? _undoMessage;
   VoidCallback? _pendingCommit;
+  Set<String> _pendingIds = <String>{};
+  Timer? _commitTimer;
   final Set<String> _hiddenByPendingAction = <String>{};
   bool _showUrgentOnly = false;
   String _query = '';
@@ -79,6 +86,10 @@ class _ScaleAlertsScreenState extends State<ScaleAlertsScreen> {
 
   @override
   void dispose() {
+    _commitTimer?.cancel();
+    final pending = _pendingCommit;
+    _pendingCommit = null;
+    pending?.call();
     _searchController.dispose();
     super.dispose();
   }
@@ -201,27 +212,38 @@ class _ScaleAlertsScreenState extends State<ScaleAlertsScreen> {
     };
     final ids = targets.map((a) => a.id).toSet();
 
+    _flushPendingCommit();
     setState(() {
       if (action == AlertActionType.resolve) {
         _hiddenByPendingAction.addAll(ids);
       }
       _selectedIds.clear();
       _undoMessage = '$actionLabel ${formatScaleCount(targets.length)} alerts';
-      _pendingCommit = () {
-        widget.onBatchAction?.call(action, targets);
-        if (mounted) {
-          setState(() {
-            _undoMessage = null;
-            _pendingCommit = null;
-          });
-        }
-      };
+      _pendingIds = ids;
+      _pendingCommit = () => widget.onBatchAction?.call(action, targets);
     });
+    _commitTimer = Timer(scaleBatchUndoWindow, _flushPendingCommit);
+  }
+
+  void _flushPendingCommit() {
+    _commitTimer?.cancel();
+    _commitTimer = null;
+    final pending = _pendingCommit;
+    if (pending == null) return;
+    setState(() {
+      _pendingCommit = null;
+      _pendingIds = <String>{};
+      _undoMessage = null;
+    });
+    pending();
   }
 
   void _undoBatchAction() {
+    _commitTimer?.cancel();
+    _commitTimer = null;
     setState(() {
-      _hiddenByPendingAction.clear();
+      _hiddenByPendingAction.removeAll(_pendingIds);
+      _pendingIds = <String>{};
       _undoMessage = null;
       _pendingCommit = null;
     });
@@ -503,9 +525,9 @@ class _ScaleAlertsScreenState extends State<ScaleAlertsScreen> {
               right: ShiftSpacing.side,
               bottom: ShiftSpacing.medium,
               child: ShiftUndoBar(
+                key: ObjectKey(_pendingIds),
                 message: _undoMessage!,
                 onUndo: _undoBatchAction,
-                onCommit: _pendingCommit,
               ),
             ),
         ],

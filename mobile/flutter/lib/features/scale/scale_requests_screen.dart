@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/models/json_helpers.dart';
 import '../../core/models/scale_models.dart';
 import '../../theme/shift_theme.dart';
 import '../../widgets/shift_rows.dart';
@@ -75,6 +76,79 @@ class ScaleServiceStat {
     ScaleRequestMetric.p95Ms => p95Ms,
     ScaleRequestMetric.p99Ms => p99Ms,
   };
+
+  /// Builds service stats from grouped `in:otel_trace_summaries` rows.
+  ///
+  /// [serviceRows] are grouped `by root_service_name` with `min_count`, so
+  /// they carry server-computed `total`, `errors`, `p95_ms` and `p99_ms` for
+  /// services above the sample threshold. [operationRows] are grouped
+  /// `by root_service_name,root_span_name` without a threshold; services that
+  /// only appear there were below `min_count` and keep their summed totals
+  /// so they are counted as excluded rather than ranked.
+  static List<ScaleServiceStat> fromStatsRows(
+    List<Map<String, Object?>> serviceRows,
+    List<Map<String, Object?>> operationRows,
+  ) {
+    String serviceOf(Map<String, Object?> row) {
+      final name = asString(row['root_service_name'])?.trim();
+      return name == null || name.isEmpty ? 'Unknown service' : name;
+    }
+
+    final opsByService = <String, List<ScaleOperationStat>>{};
+    for (final row in operationRows) {
+      final op = asString(row['root_span_name'])?.trim();
+      opsByService
+          .putIfAbsent(serviceOf(row), () => <ScaleOperationStat>[])
+          .add(
+            ScaleOperationStat(
+              operationName: op == null || op.isEmpty
+                  ? 'Unknown operation'
+                  : op,
+              requestCount: asInt(row['total']) ?? 0,
+              errorCount: asInt(row['errors']) ?? 0,
+              p95Ms: asDouble(row['p95_ms']) ?? 0,
+              p99Ms: asDouble(row['p99_ms']) ?? 0,
+            ),
+          );
+    }
+
+    final result = <ScaleServiceStat>[];
+    final seen = <String>{};
+    for (final row in serviceRows) {
+      final name = serviceOf(row);
+      if (!seen.add(name)) continue;
+      result.add(
+        ScaleServiceStat(
+          serviceName: name,
+          requestCount: asInt(row['total']) ?? 0,
+          errorCount: asInt(row['errors']) ?? 0,
+          p95Ms: asDouble(row['p95_ms']) ?? 0,
+          p99Ms: asDouble(row['p99_ms']) ?? 0,
+          operations: opsByService[name] ?? const <ScaleOperationStat>[],
+        ),
+      );
+    }
+    for (final entry in opsByService.entries) {
+      if (seen.contains(entry.key)) continue;
+      result.add(
+        ScaleServiceStat(
+          serviceName: entry.key,
+          requestCount: entry.value.fold<int>(
+            0,
+            (sum, op) => sum + op.requestCount,
+          ),
+          errorCount: entry.value.fold<int>(
+            0,
+            (sum, op) => sum + op.errorCount,
+          ),
+          p95Ms: 0,
+          p99Ms: 0,
+          operations: entry.value,
+        ),
+      );
+    }
+    return result;
+  }
 
   /// Aggregates raw [TraceSummary] rows into per-service and per-operation
   /// stats for convenience or client-side preview.

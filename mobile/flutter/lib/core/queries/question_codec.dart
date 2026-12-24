@@ -10,7 +10,6 @@ String _joinTitle(List<String> values, String sep) {
 String _defaultSort(QuestionKind kind) => switch (kind) {
   QuestionKind.logs => 'sort:timestamp:desc',
   QuestionKind.alerts => 'sort:severity:desc,triggered_at:desc,id:desc',
-  QuestionKind.cameras => 'sort:display_name:asc',
   QuestionKind.ports => 'sort:if_name:asc',
   QuestionKind.devices => 'sort:is_available:asc,availability:asc,hostname:asc',
   QuestionKind.events => 'sort:time:desc',
@@ -24,29 +23,47 @@ String _renderGroupStats(QuestionKind kind, String by) => switch ((kind, by)) {
     'stats:"count() as alerts by device_uid" sort:alerts:desc limit:100',
   (QuestionKind.alerts, 'status') =>
     'stats:"count() as alerts by status" sort:alerts:desc limit:20',
-  (QuestionKind.cameras, 'maker') =>
-    'stats:"count() as cameras by vendor" sort:cameras:desc limit:100',
+  (QuestionKind.ports, 'device') =>
+    'stats:"count() as ports by device_id" sort:ports:desc limit:100',
+  (QuestionKind.events, 'severity') =>
+    'stats:"count() as events by severity_id" sort:events:desc limit:100',
   _ => 'stats:"count() as total by $by" sort:total:desc limit:100',
 };
 
-String _renderTimeStats(QuestionKind kind, String bucket) => switch (kind) {
-  QuestionKind.logs =>
-    'stats:"count() as lines by time:$bucket" sort:bucket:asc',
-  QuestionKind.alerts =>
-    'stats:"count() as alerts by time:$bucket" sort:bucket:asc',
-  _ => 'stats:"count() as total by time:$bucket" sort:bucket:asc',
-};
+String _groupFromStatsField(QuestionKind kind, String field) =>
+    switch ((kind, field)) {
+      (QuestionKind.logs, 'severity' || 'severity_text' || 'level') => 'level',
+      (QuestionKind.alerts, 'device_uid') => 'device',
+      (QuestionKind.ports, 'device_id') => 'device',
+      (QuestionKind.events, 'severity_id') => 'severity',
+      _ => field,
+    };
+
+final RegExp _bareSrqlValue = RegExp(r'^[A-Za-z0-9_]+$');
+
+String _srqlTokenList(List<String> values) {
+  String render(String v) => _bareSrqlValue.hasMatch(v) ? v : srqlQuote(v);
+  if (values.length == 1) return render(values.first);
+  return '(${values.map(render).join(',')})';
+}
+
+const List<String> _openAlertStatusValues = [
+  'pending',
+  'acknowledged',
+  'escalated',
+];
 
 List<String> _renderCondition(
   QuestionKind kind,
   String key,
   QuestionCondition cond,
 ) {
+  if (cond.values.isEmpty) return const [];
   final bang = cond.negated ? '!' : '';
   switch ((kind, key)) {
     case (QuestionKind.logs, 'level'):
       return [
-        switch (cond.values.firstOrNull) {
+        switch (cond.values.first) {
           'error' => logErrorSeverityFilter,
           'warning' => logWarningSeverityFilter,
           'info' => logInfoSeverityFilter,
@@ -63,56 +80,32 @@ List<String> _renderCondition(
     case (QuestionKind.alerts, 'severity'):
       final expanded = <String>[];
       for (final v in cond.values) {
-        if (v == 'critical') {
-          expanded.addAll(['critical', 'emergency']);
-        } else {
-          expanded.add(v);
+        final aliases = v == 'critical' ? const ['critical', 'emergency'] : [v];
+        for (final e in aliases) {
+          if (!expanded.contains(e)) expanded.add(e);
         }
       }
-      return [
-        expanded.length == 1
-            ? '${bang}severity:${expanded.first}'
-            : '${bang}severity:(${expanded.join(',')})',
-      ];
+      return ['${bang}severity:${_srqlTokenList(expanded)}'];
     case (QuestionKind.alerts, 'state'):
       final expanded = <String>[];
       for (final v in cond.values) {
-        if (v == 'open') {
-          expanded.addAll(['pending', 'escalated']);
-        } else {
-          expanded.add(v);
+        for (final e in v == 'open' ? _openAlertStatusValues : [v]) {
+          if (!expanded.contains(e)) expanded.add(e);
         }
       }
-      return [
-        expanded.length == 1
-            ? '${bang}status:${expanded.first}'
-            : '${bang}status:(${expanded.join(',')})',
-      ];
+      return ['${bang}status:${_srqlTokenList(expanded)}'];
     case (QuestionKind.alerts, 'device'):
     case (QuestionKind.events, 'device'):
       return ['${bang}device_uid:${srqlValueList(cond.values)}'];
-    case (QuestionKind.cameras, 'state'):
-      if (cond.values.firstOrNull == 'offline') {
-        return const [
-          '!availability:available',
-          '!availability:online',
-          '!availability:active',
-          '!availability:healthy',
-        ];
-      }
-      return const ['availability:(available,online,active,healthy)'];
-    case (QuestionKind.cameras, 'site'):
     case (QuestionKind.devices, 'site'):
       return ['${bang}tags.site:${srqlValueList(cond.values)}'];
-    case (QuestionKind.cameras, 'maker'):
-      return ['${bang}vendor:${srqlValueList(cond.values)}'];
     case (QuestionKind.ports, 'state'):
-      if (cond.values.firstOrNull == 'down') {
+      if (cond.values.first == 'down') {
         return const ['if_admin_status:1', 'if_oper_status:2'];
       }
       return const ['if_oper_status:1'];
     case (QuestionKind.devices, 'state'):
-      final mapped = cond.values.firstOrNull == 'offline'
+      final mapped = cond.values.first == 'offline'
           ? 'unavailable'
           : 'available';
       return ['${bang}availability:$mapped'];
@@ -182,13 +175,14 @@ bool _consumeClause(
       out['severity'] = QuestionCondition(values: normalized, negated: negated);
       return true;
     case (QuestionKind.alerts, 'status'):
+      final isOpen =
+          values.contains('pending') || values.contains('escalated');
       final normalized = <String>[];
       for (final v in values) {
-        if (v == 'pending' || v == 'escalated') {
-          if (!normalized.contains('open')) normalized.add('open');
-        } else if (!normalized.contains(v)) {
-          normalized.add(v);
-        }
+        final mapped = isOpen && _openAlertStatusValues.contains(v)
+            ? 'open'
+            : v;
+        if (!normalized.contains(mapped)) normalized.add(mapped);
       }
       out['state'] = QuestionCondition(values: normalized, negated: negated);
       return true;
@@ -196,22 +190,8 @@ bool _consumeClause(
     case (QuestionKind.events, 'device_uid'):
       out['device'] = QuestionCondition(values: values, negated: negated);
       return true;
-    case (QuestionKind.cameras, 'availability'):
-      if (negated) {
-        out['_cam_not_avail'] = QuestionCondition(
-          values: values,
-          negated: true,
-        );
-      } else {
-        out['_cam_avail'] = QuestionCondition(values: values);
-      }
-      return true;
-    case (QuestionKind.cameras, 'tags.site'):
     case (QuestionKind.devices, 'tags.site'):
       out['site'] = QuestionCondition(values: values, negated: negated);
-      return true;
-    case (QuestionKind.cameras, 'vendor'):
-      out['maker'] = QuestionCondition(values: values, negated: negated);
       return true;
     case (QuestionKind.ports, 'if_admin_status'):
       out['_if_admin'] = QuestionCondition(values: values, negated: negated);
@@ -249,25 +229,14 @@ bool _consumeClause(
   }
 }
 
-QuestionView? _parseStatsView(String token) {
+QuestionView? _parseStatsView(QuestionKind kind, String token) {
   final raw = token.substring('stats:'.length);
   final unquoted = _unquote(raw);
-  final byTime = RegExp(r'by time:(\w+)$').firstMatch(unquoted);
-  if (byTime != null) {
-    return QuestionView.time(byTime.group(1)!);
-  }
-  final byField = RegExp(r'by (\w+)$').firstMatch(unquoted);
-  if (byField != null) {
-    final field = byField.group(1)!;
-    final mapped = switch (field) {
-      'severity' => 'level',
-      'device_uid' => 'device',
-      'vendor' => 'maker',
-      _ => field,
-    };
-    return QuestionView.group(mapped);
-  }
-  return null;
+  final byField = RegExp(
+    r'^count\(\) as \w+ by (\w+)$',
+  ).firstMatch(unquoted);
+  if (byField == null) return null;
+  return QuestionView.group(_groupFromStatsField(kind, byField.group(1)!));
 }
 
 String? _describeTime(String? time, DateTime? now) {

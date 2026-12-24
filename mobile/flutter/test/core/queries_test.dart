@@ -177,26 +177,105 @@ void main() {
       'sr:00000000-0000-4000-8000-0000000000d2': 'sw-02',
     };
 
-    test('round-trips all 7 kinds cleanly', () {
-      final cases = [
-        'in:logs time:last_24h sort:timestamp:desc',
-        'in:alerts severity:(critical,emergency) status:(pending,escalated) time:last_7d sort:severity:desc,triggered_at:desc,id:desc',
-        'in:camera_sources !availability:available !availability:online !availability:active !availability:healthy tags.site:"SITE01" sort:display_name:asc',
-        'in:interfaces latest:true if_admin_status:1 if_oper_status:2 sort:if_name:asc',
-        'in:devices availability:unavailable tags.site:"SITE01" sort:last_seen:desc',
-        'in:events severity:(High,Critical,Fatal) device_uid:("sr:00000000-0000-4000-8000-0000000000d1","sw-01","192.0.2.21") time:last_24h sort:time:desc',
-        'in:agents status:(connecting,disconnected,unavailable) sort:last_seen:desc',
-      ];
-      for (final srql in cases) {
-        final parsed = SentenceQuestion.parse(srql);
-        expect(parsed, isNotNull, reason: 'failed to parse: $srql');
-        final regenerated = parsed!.toSrql();
-        final reparsed = SentenceQuestion.parse(regenerated);
-        expect(reparsed, isNotNull);
-        expect(reparsed!.kind, parsed.kind);
-        expect(reparsed.conditions, parsed.conditions);
-        expect(reparsed.time, parsed.time);
+    test('parses canonical SRQL into the expected sentence and back', () {
+      final cases = <String, String>{
+        'in:logs time:last_24h sort:timestamp:desc': 'Log lines, last 24 hours',
+        'in:alerts severity:(critical,emergency) status:(pending,acknowledged,escalated) time:last_7d sort:severity:desc,triggered_at:desc,id:desc':
+            'Critical alerts open, last 7 days',
+        'in:interfaces latest:true if_admin_status:1 if_oper_status:2 sort:if_name:asc':
+            'Ports down that should be up',
+        'in:devices availability:unavailable tags.site:"SITE01" sort:last_seen:desc':
+            'Devices offline at SITE01',
+        'in:events severity:(High,Critical,Fatal) device_uid:("sr:00000000-0000-4000-8000-0000000000d1","sw-01","192.0.2.21") time:last_24h sort:time:desc':
+            'Events rated high and above from sw-01, last 24 hours',
+        'in:agents status:(connecting,disconnected,unavailable) sort:last_seen:desc':
+            'Agents not connected',
+      };
+      for (final entry in cases.entries) {
+        final parsed = SentenceQuestion.parse(entry.key);
+        expect(parsed, isNotNull, reason: 'failed to parse: ${entry.key}');
+        expect(parsed!.describe(names: names, now: now), entry.value);
+        expect(parsed.toSrql(), entry.key);
       }
+    });
+
+    test('open alerts include acknowledged, matching the web open-alert contract', () {
+      final q = SentenceQuestion(
+        kind: QuestionKind.alerts,
+        conditions: const {
+          'state': QuestionCondition(values: ['open']),
+        },
+      );
+      expect(
+        q.toSrql(),
+        'in:alerts status:(pending,acknowledged,escalated) '
+        'sort:severity:desc,triggered_at:desc,id:desc',
+      );
+      expect(q.toSrql(), contains(openAlertStatuses));
+
+      final acknowledgedOnly = SentenceQuestion.parse(
+        'in:alerts status:acknowledged',
+      )!;
+      expect(acknowledgedOnly.conditions['state']!.values, ['acknowledged']);
+    });
+
+    test('quotes non-identifier severity and status values', () {
+      final q = SentenceQuestion(
+        kind: QuestionKind.alerts,
+        conditions: const {
+          'severity': QuestionCondition(values: ['high) OR (x']),
+          'state': QuestionCondition(values: ['re opened']),
+        },
+      );
+      expect(
+        q.toSrql(),
+        'in:alerts severity:"high) OR (x" status:"re opened" '
+        'sort:severity:desc,triggered_at:desc,id:desc',
+      );
+    });
+
+    test('skips conditions that carry no values instead of throwing', () {
+      final q = SentenceQuestion(
+        kind: QuestionKind.logs,
+        conditions: const {
+          'text': QuestionCondition(values: []),
+          'trace': QuestionCondition(values: []),
+          'device': QuestionCondition(values: []),
+        },
+      );
+      expect(q.toSrql(), 'in:logs sort:timestamp:desc');
+    });
+
+    test('grouped questions use group fields Rust SRQL accepts', () {
+      SentenceQuestion grouped(QuestionKind kind, String by) =>
+          SentenceQuestion(kind: kind, view: QuestionView.group(by));
+      expect(
+        grouped(QuestionKind.logs, 'level').toSrql(),
+        'in:logs stats:"count() as lines by severity" sort:lines:desc limit:100',
+      );
+      expect(
+        grouped(QuestionKind.ports, 'device').toSrql(),
+        'in:interfaces latest:true stats:"count() as ports by device_id" sort:ports:desc limit:100',
+      );
+      expect(
+        grouped(QuestionKind.events, 'severity').toSrql(),
+        'in:events stats:"count() as events by severity_id" sort:events:desc limit:100',
+      );
+      expect(
+        grouped(QuestionKind.agents, 'status').toSrql(),
+        'in:agents stats:"count() as total by status" sort:total:desc limit:100',
+      );
+    });
+
+    test('grouped questions survive a parse of their own SRQL', () {
+      const srql =
+          'in:events stats:"count() as events by severity_id" sort:events:desc limit:100';
+      final parsed = SentenceQuestion.parse(srql);
+      expect(parsed, isNotNull);
+      expect(parsed!.kind, QuestionKind.events);
+      expect(parsed.view, const QuestionView.group('severity'));
+      expect(parsed.extra, isEmpty);
+      expect(parsed.toSrql(), srql);
     });
 
     test('preserves unknown clauses as "N more condition(s)"', () {
@@ -214,21 +293,12 @@ void main() {
       expect(two.describe(now: now), endsWith('2 more conditions'));
     });
 
-    test('renders group and time view modes and device names', () {
+    test('renders group view mode and device names', () {
       final grouped = SentenceQuestion.parse(
         'in:alerts time:last_7d stats:"count() as alerts by device_uid" sort:alerts:desc',
       )!;
       expect(grouped.view, const QuestionView.group('device'));
       expect(grouped.describe(names: names, now: now), contains('by device'));
-
-      final overTime = SentenceQuestion.parse(
-        'in:logs device_id:"sr:00000000-0000-4000-8000-0000000000d1" time:last_24h stats:"count() as lines by time:1h" sort:bucket:asc',
-      )!;
-      expect(overTime.view, const QuestionView.time('1h'));
-      expect(
-        overTime.describe(names: names, now: now),
-        'Log lines from sw-01, last 24 hours, by hour',
-      );
     });
 
     test('provides one-tap relaxation options', () {
@@ -248,7 +318,13 @@ void main() {
     test('rejects unsupported queries', () {
       expect(SentenceQuestion.parse('in:gateways'), isNull);
       expect(SentenceQuestion.parse('in:logs in:events'), isNull);
-      expect(SentenceQuestion.parse('in:logs limit:5'), isNull);
+      expect(
+        SentenceQuestion.parse(
+          'in:logs time:last_24h stats:"count() as lines by time:1h"',
+        ),
+        isNull,
+      );
+      expect(SentenceQuestion.parse('in:camera_sources'), isNull);
       expect(SentenceQuestion.parse(''), isNull);
     });
   });

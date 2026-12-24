@@ -42,10 +42,7 @@ class _FieldSurveyScreenState extends State<FieldSurveyScreen> {
   }
 
   Future<void> _refresh() async {
-    setState(() {
-      _loading = true;
-      _statusMessage = null;
-    });
+    setState(() => _loading = true);
     final capability = await widget.channel.checkCapability();
     final surveys = capability.supported
         ? await widget.channel.listLocalSurveys()

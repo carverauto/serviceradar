@@ -110,7 +110,6 @@ class _MapPanelWidgetState extends State<MapPanelWidget> {
 
   Future<void> _onStyleLoaded(StyleController style) async {
     _styleController = style;
-    _retryPolicy.reset();
     await _syncStyleLayers();
   }
 

@@ -253,6 +253,7 @@ class _AlertsScreenState extends ConsumerState<AlertsScreen> {
     required bool showDivider,
   }) {
     final selected = _selectedIds.contains(alert.id);
+    final selectable = alert.status.isUnacknowledgedOpen;
     final ageLabel = _relativeAge(alert.triggeredAt, now);
     final subtitleParts = <String>[
       _severityWord(alert.severity),
@@ -266,7 +267,7 @@ class _AlertsScreenState extends ConsumerState<AlertsScreen> {
         InkWell(
           key: ValueKey<String>('alert_row_${alert.id}'),
           onTap: _selecting
-              ? () => _toggleAlertSelection(alert.id)
+              ? (selectable ? () => _toggleAlertSelection(alert.id) : null)
               : () => widget.onOpenAlert?.call(alert),
           child: Padding(
             padding: const EdgeInsets.symmetric(
@@ -280,7 +281,9 @@ class _AlertsScreenState extends ConsumerState<AlertsScreen> {
                     padding: const EdgeInsets.only(right: 12),
                     child: Checkbox(
                       value: selected,
-                      onChanged: (_) => _toggleAlertSelection(alert.id),
+                      onChanged: selectable
+                          ? (_) => _toggleAlertSelection(alert.id)
+                          : null,
                     ),
                   )
                 else
@@ -602,8 +605,10 @@ class _AlertsScreenState extends ConsumerState<AlertsScreen> {
                     label: 'Snoozed',
                   ),
                 ],
-                onChanged: (next) =>
-                    ref.read(alertsControllerProvider.notifier).setFilter(next),
+                onChanged: (next) {
+                  setState(_selectedIds.clear);
+                  ref.read(alertsControllerProvider.notifier).setFilter(next);
+                },
               ),
             ),
             Expanded(
@@ -654,15 +659,13 @@ class _AlertsScreenState extends ConsumerState<AlertsScreen> {
                   92 + MediaQuery.paddingOf(context).bottom,
                 ),
                 child: ShiftUndoBar(
+                  key: ObjectKey(state.pendingBatchAck),
                   message: state.pendingBatchAck!.alertIds.length == 1
                       ? '1 alert acknowledged'
                       : '${state.pendingBatchAck!.alertIds.length} alerts acknowledged',
                   onUndo: () => ref
                       .read(alertsControllerProvider.notifier)
                       .undoBatchAck(),
-                  onCommit: () => ref
-                      .read(alertsControllerProvider.notifier)
-                      .commitBatchAck(),
                 ),
               ),
           ],

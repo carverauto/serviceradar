@@ -47,11 +47,22 @@ class ScaleAnomalyItem {
             ? episode.deviceUid!.trim()
             : 'Unknown device');
 
-  String get displayMetricClass => (metricClass?.trim().isNotEmpty == true)
-      ? metricClass!.trim()
-      : (episode.metricName?.trim().isNotEmpty == true
-            ? episode.metricName!.trim()
-            : 'Other metric');
+  String get displayMetricClass {
+    for (final candidate in <String?>[
+      metricClass,
+      episode.metricClass,
+      episode.metricName,
+    ]) {
+      final trimmed = candidate?.trim();
+      if (trimmed != null && trimmed.isNotEmpty) return trimmed;
+    }
+    return 'Other metric';
+  }
+
+  String get displayTitle {
+    final name = episode.metricName?.trim();
+    return name != null && name.isNotEmpty ? name : displayMetricClass;
+  }
 
   String get displaySeverity {
     final raw = episode.severity?.trim().toLowerCase() ?? '';
@@ -68,7 +79,78 @@ class ScaleAnomalyItem {
   };
 
   DateTime? get effectiveAnomalyAt =>
-      anomalyAt ?? episode.firstSeenAt ?? episode.lastSeenAt;
+      anomalyAt ?? episode.openedAt ?? episode.lastSeenAt;
+
+  ScaleAnomalyItem withTransitions(List<AnomalyTransition> transitions) {
+    final samples =
+        transitions
+            .where((t) => t.observedAt != null && t.sampleValue != null)
+            .toList()
+          ..sort((a, b) => a.observedAt!.compareTo(b.observedAt!));
+    double? latestTarget;
+    for (final t in samples.reversed) {
+      if (t.driftTarget != null) {
+        latestTarget = t.driftTarget;
+        break;
+      }
+    }
+    return ScaleAnomalyItem(
+      episode: episode,
+      metricClass: metricClass,
+      deviceName: deviceName,
+      currentValue: samples.isEmpty ? currentValue : samples.last.sampleValue,
+      usualValue: latestTarget ?? usualValue,
+      unit: unit,
+      anomalyAt: anomalyAt,
+      series: samples
+          .map(
+            (t) => AnomalyEvidencePoint(
+              timestamp: t.observedAt!,
+              value: t.sampleValue!,
+            ),
+          )
+          .toList(),
+      windowHalfSpan: windowHalfSpan,
+    );
+  }
+}
+
+/// Loads evidence for [item] and renders [ScaleAnomalyDetailScreen], showing
+/// the episode immediately while evidence samples are fetched.
+class ScaleAnomalyDetailLoader extends StatefulWidget {
+  const ScaleAnomalyDetailLoader({
+    super.key,
+    required this.item,
+    required this.loadEvidence,
+    this.now,
+  });
+
+  final ScaleAnomalyItem item;
+  final Future<ScaleAnomalyItem> Function(ScaleAnomalyItem item) loadEvidence;
+  final DateTime? now;
+
+  @override
+  State<ScaleAnomalyDetailLoader> createState() =>
+      _ScaleAnomalyDetailLoaderState();
+}
+
+class _ScaleAnomalyDetailLoaderState extends State<ScaleAnomalyDetailLoader> {
+  late final Future<ScaleAnomalyItem> _future = widget.loadEvidence(
+    widget.item,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<ScaleAnomalyItem>(
+      future: _future,
+      builder: (context, snapshot) => ScaleAnomalyDetailScreen(
+        item: snapshot.data ?? widget.item,
+        now: widget.now,
+        evidenceLoading: snapshot.connectionState != ConnectionState.done,
+        evidenceFailed: snapshot.hasError,
+      ),
+    );
+  }
 }
 
 String formatAnomalyValue(double v) =>
@@ -77,19 +159,25 @@ String formatAnomalyValue(double v) =>
 /// Anomaly detail page placing the anomaly timestamp in the exact center of
 /// the evidence chart and comparing "Now" vs "Usual" on a shared scale.
 class ScaleAnomalyDetailScreen extends StatelessWidget {
-  const ScaleAnomalyDetailScreen({super.key, required this.item, this.now});
+  const ScaleAnomalyDetailScreen({
+    super.key,
+    required this.item,
+    this.now,
+    this.evidenceLoading = false,
+    this.evidenceFailed = false,
+  });
 
   final ScaleAnomalyItem item;
   final DateTime? now;
+  final bool evidenceLoading;
+  final bool evidenceFailed;
 
   @override
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
     final centerTime =
         item.effectiveAnomalyAt ?? (now ?? DateTime.now()).toUtc();
-    final title = item.episode.title?.trim().isNotEmpty == true
-        ? item.episode.title!.trim()
-        : item.displayMetricClass;
+    final title = item.displayTitle;
 
     return Scaffold(
       backgroundColor: palette.colors.canvas,
@@ -104,11 +192,14 @@ class ScaleAnomalyDetailScreen extends StatelessWidget {
                   headline: title,
                   detail:
                       '${item.displaySeverity} · ${item.displayMetricClass}',
-                  unknownsNotes: item.series.isEmpty
-                      ? const <String>[
-                          'No time-series evidence samples returned',
-                        ]
-                      : const <String>[],
+                  unknownsNotes: <String>[
+                    if (evidenceFailed)
+                      'Could not load evidence samples'
+                    else if (evidenceLoading)
+                      'Loading evidence samples'
+                    else if (item.series.isEmpty)
+                      'No time-series evidence samples returned',
+                  ],
                 ),
                 if (item.currentValue != null &&
                     item.usualValue != null) ...<Widget>[

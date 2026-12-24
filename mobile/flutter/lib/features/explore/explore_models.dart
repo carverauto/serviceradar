@@ -285,20 +285,6 @@ class QuestionGroupBucket {
   final int count;
 }
 
-/// Hourly histogram bar rendered when `question.view.mode == QuestionViewMode.time`.
-@immutable
-class QuestionHourBucket {
-  const QuestionHourBucket({
-    required this.hour,
-    required this.count,
-    this.isCurrentHourIncomplete = false,
-  });
-
-  final DateTime hour;
-  final int count;
-  final bool isCurrentHourIncomplete;
-}
-
 /// Result payload for `QuestionResultsScreen`.
 @immutable
 class QuestionResultsData {
@@ -306,11 +292,9 @@ class QuestionResultsData {
     required this.totalCount,
     this.rows = const <Map<String, Object?>>[],
     this.groups = const <QuestionGroupBucket>[],
-    this.hourly = const <QuestionHourBucket>[],
   });
 
   final int totalCount;
   final List<Map<String, Object?>> rows;
   final List<QuestionGroupBucket> groups;
-  final List<QuestionHourBucket> hourly;
 }

@@ -69,21 +69,22 @@ class ServiceRadarApi {
   final DateTime Function() _now;
 
   /// Normalizes user-entered server addresses to an `https://` origin URI.
+  ///
+  /// Returns `null` for any explicit non-`https` scheme, including cleartext
+  /// `http://`.
   static Uri? normalizeServerAddress(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return null;
-    final withScheme =
-        trimmed.startsWith('https://') || trimmed.startsWith('http://')
-        ? trimmed
-        : 'https://$trimmed';
+    final withScheme = trimmed.contains('://') ? trimmed : 'https://$trimmed';
     final uri = Uri.tryParse(withScheme);
     if (uri == null || !uri.hasAuthority || uri.host.isEmpty) return null;
-    if (uri.scheme != 'https' && uri.scheme != 'http') return null;
+    if (uri.scheme != 'https') return null;
+    if (uri.userInfo.isNotEmpty) return null;
     final cleanPath = uri.path.endsWith('/')
         ? uri.path.substring(0, uri.path.length - 1)
         : uri.path;
     return Uri(
-      scheme: uri.scheme,
+      scheme: 'https',
       host: uri.host,
       port: uri.hasPort ? uri.port : null,
       path: cleanPath,

@@ -62,12 +62,10 @@ class DeviceAvailabilityEvent {
   const DeviceAvailabilityEvent({
     required this.changedAt,
     required this.available,
-    this.reason,
   });
 
   final DateTime changedAt;
   final bool available;
-  final String? reason;
 }
 
 /// Single reply-time or agent health measure on a device detail screen.
@@ -180,7 +178,7 @@ class DeviceGroupSummary {
   bool get hasActiveOffline => offlineCount > 0;
 }
 
-/// Formats an integer count with thousands separators (e.g. `1,020`, `50,760`).
+/// Formats an integer count with thousands separators (e.g. `1,000`, `50,000`).
 String formatDeviceCount(int value) {
   final isNegative = value < 0;
   final digits = value.abs().toString();
@@ -369,7 +367,7 @@ DeviceFleetSnapshot buildFleetSnapshot(
   }
 
   return DeviceFleetSnapshot(
-    totalCount: serverTotalOverride ?? devices.length,
+    totalCount: serverTotalOverride ?? devices.length - stale30d,
     offlineCount: offline,
     onlineCount: online,
     notSeen30dCount: stale30d,

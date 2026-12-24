@@ -110,7 +110,7 @@ fn interfaces_support_state_transition_columns_classifications_and_has_neighbor(
         "di.last_up_at >= ($4::timestamptz AT TIME ZONE 'UTC') AND di.last_up_at <= ($5::timestamptz AT TIME ZONE 'UTC')",
         "paged.oper_status_changed_at AT TIME ZONE 'UTC' AS oper_status_changed_at",
         "paged.last_up_at AT TIME ZONE 'UTC' AS last_up_at",
-        "ORDER BY di.oper_status_changed_at DESC",
+        "ORDER BY di.oper_status_changed_at DESC NULLS LAST",
         "LIMIT $6 OFFSET $7",
     ] {
         assert!(sql.contains(fragment), "missing {fragment} in: {sql}");

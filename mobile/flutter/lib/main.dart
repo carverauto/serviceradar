@@ -38,6 +38,7 @@ class _ServiceRadarRouterViewState extends ConsumerState<ServiceRadarRouterView>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    ref.read(appLockControllerProvider).beginHydration();
     unawaited(ref.read(appLockStateProvider.notifier).loadPersistedTimeout());
   }
 

@@ -2,8 +2,8 @@ import AVFoundation
 @preconcurrency import Flutter
 import UIKit
 
-#if canImport(ARKit)
-import ARKit
+#if canImport(RoomPlan)
+import RoomPlan
 #endif
 
 private final class SendableFlutterResult: @unchecked Sendable {
@@ -17,11 +17,10 @@ private final class SendableFlutterResult: @unchecked Sendable {
 /// native iOS LiDAR capability check and FieldSurvey capture module.
 public final class FieldSurveyPlugin: NSObject, FlutterPlugin, @unchecked Sendable {
   public static let channelName = "com.serviceradar.mobile/fieldsurvey"
-  private static let lidarRequiredMessage =
+  static let lidarRequiredMessage =
     "FieldSurvey requires an iPhone or iPad with LiDAR"
-
-  private let lock = NSLock()
-  private var inMemorySurveys: [[String: Any]] = []
+  static let notImplementedMessage =
+    "LiDAR room capture is not available in this build yet."
 
   public nonisolated static func register(with registrar: FlutterPluginRegistrar) {
     let channel = FlutterMethodChannel(
@@ -42,17 +41,10 @@ public final class FieldSurveyPlugin: NSObject, FlutterPlugin, @unchecked Sendab
       result(status)
 
     case "listLocalSurveys":
-      lock.lock()
-      let snapshot = inMemorySurveys
-      lock.unlock()
-      result(snapshot)
+      result([[String: Any]]())
 
     case "startSurvey":
-      guard let args = call.arguments as? [String: Any],
-            let serverUrl = args["serverUrl"] as? String,
-            let bearerToken = args["bearerToken"] as? String,
-            !serverUrl.isEmpty,
-            !bearerToken.isEmpty else {
+      guard Self.hasNonEmptyStrings(call.arguments, keys: ["serverUrl", "bearerToken"]) else {
         result(
           FlutterError(
             code: "invalid_args",
@@ -79,22 +71,14 @@ public final class FieldSurveyPlugin: NSObject, FlutterPlugin, @unchecked Sendab
           ])
           return
         }
-        // Forward serverUrl and active bearerToken to the FieldSurvey module
-        // when linked in the Runner target (never persist tokens on disk here).
-        sendableResult.invoke([
-          "ok": true,
-          "message": "FieldSurvey bridge ready for \(serverUrl).",
-        ])
+        sendableResult.invoke(Self.notImplementedError())
       }
 
     case "uploadSurvey":
-      guard let args = call.arguments as? [String: Any],
-            let surveyId = args["surveyId"] as? String,
-            let serverUrl = args["serverUrl"] as? String,
-            let bearerToken = args["bearerToken"] as? String,
-            !surveyId.isEmpty,
-            !serverUrl.isEmpty,
-            !bearerToken.isEmpty else {
+      guard Self.hasNonEmptyStrings(
+        call.arguments,
+        keys: ["surveyId", "serverUrl", "bearerToken"]
+      ) else {
         result(
           FlutterError(
             code: "invalid_args",
@@ -104,20 +88,35 @@ public final class FieldSurveyPlugin: NSObject, FlutterPlugin, @unchecked Sendab
         )
         return
       }
-      result([
-        "ok": true,
-        "surveyId": surveyId,
-        "message": "Upload queued for \(surveyId).",
-      ])
+      result(Self.notImplementedError())
 
     default:
       result(FlutterMethodNotImplemented)
     }
   }
 
-  private nonisolated static func evaluateCapability() -> [String: Any] {
-    #if canImport(ARKit) && !targetEnvironment(simulator)
-    if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
+  private nonisolated static func hasNonEmptyStrings(
+    _ arguments: Any?,
+    keys: [String]
+  ) -> Bool {
+    guard let args = arguments as? [String: Any] else { return false }
+    return keys.allSatisfy { key in
+      guard let value = args[key] as? String else { return false }
+      return !value.isEmpty
+    }
+  }
+
+  nonisolated static func notImplementedError() -> FlutterError {
+    FlutterError(
+      code: "not_implemented",
+      message: notImplementedMessage,
+      details: nil
+    )
+  }
+
+  nonisolated static func evaluateCapability() -> [String: Any] {
+    #if canImport(RoomPlan) && !targetEnvironment(simulator)
+    if RoomCaptureSession.isSupported {
       return [
         "supported": true,
         "hasLidar": true,

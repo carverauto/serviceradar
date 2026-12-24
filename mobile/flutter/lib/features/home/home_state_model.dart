@@ -64,23 +64,6 @@ class HomeEventItem {
   final String? deviceUid;
 }
 
-/// Single step in the outage sequence rendered by [OrderOfFailureChart].
-class FailureStep {
-  const FailureStep({
-    required this.label,
-    required this.offsetLabel,
-    required this.timestamp,
-    this.severity = AlertSeverity.critical,
-    this.deviceUid,
-  });
-
-  final String label;
-  final String offsetLabel;
-  final DateTime timestamp;
-  final AlertSeverity severity;
-  final String? deviceUid;
-}
-
 /// Status bucket along a 24-hour aligned lane.
 enum LaneSegmentStatus { ok, warning, critical, unknown }
 
@@ -131,7 +114,6 @@ class HomeVerdict {
     this.primaryActionLabel,
     this.secondaryActionLabel,
     this.primaryAlert,
-    this.showOrderOfFailure = false,
     this.activeCriticalCount = 0,
     this.acknowledgedCriticalCount = 0,
   });
@@ -144,7 +126,6 @@ class HomeVerdict {
   final String? primaryActionLabel;
   final String? secondaryActionLabel;
   final AlertRecord? primaryAlert;
-  final bool showOrderOfFailure;
   final int activeCriticalCount;
   final int acknowledgedCriticalCount;
 
@@ -158,10 +139,11 @@ class HomeVerdict {
 /// Maximum age before cached Home data is considered stale.
 const Duration homeStaleThreshold = Duration(minutes: 10);
 
-/// Formats a UTC/local timestamp as `HH:mm`.
+/// Formats a timestamp as device-local `HH:mm`.
 String formatShortTime(DateTime timestamp) {
-  final hh = timestamp.hour.toString().padLeft(2, '0');
-  final mm = timestamp.minute.toString().padLeft(2, '0');
+  final local = timestamp.toLocal();
+  final hh = local.hour.toString().padLeft(2, '0');
+  final mm = local.minute.toString().padLeft(2, '0');
   return '$hh:$mm';
 }
 
@@ -235,7 +217,6 @@ HomeVerdict computeHomeState({
       primaryActionLabel: 'Acknowledge',
       secondaryActionLabel: 'Open',
       primaryAlert: primary,
-      showOrderOfFailure: true,
       activeCriticalCount: count,
     );
   }
@@ -265,7 +246,6 @@ HomeVerdict computeHomeState({
       primaryActionLabel: 'Open',
       secondaryActionLabel: 'Snooze',
       primaryAlert: primary,
-      showOrderOfFailure: true,
       acknowledgedCriticalCount: count,
     );
   }
@@ -327,11 +307,16 @@ HomeVerdict computeHomeState({
   }
 
   // 4. All healthy.
+  final openCount = openAlerts.length;
   return HomeVerdict(
     kind: HomeVerdictKind.calm,
     fieldState: ShiftFieldState.calm,
     headline: 'All reachable',
-    subtitle: 'No open critical or warning alerts in the last 24 hours.',
+    subtitle: openCount == 0
+        ? 'No open alerts.'
+        : openCount == 1
+        ? '1 open alert, none urgent.'
+        : '$openCount open alerts, none urgent.',
     meta: lastUpdatedAt != null
         ? 'Updated ${formatShortTime(lastUpdatedAt)}'
         : null,

@@ -4,7 +4,7 @@ use super::{
     BindParam, QueryPlan, bind_sql_param,
     filters_common::{NumericComparison, NumericKind},
     identity::{JsonPayload, order_by, reject_aggregations, rewrite_placeholders, text_condition},
-    stats_common::{default_order_clause, group_by_clause, parse_grouped_count_spec},
+    stats_common::{group_by_clause, grouped_order_clause, parse_grouped_count_spec},
 };
 use crate::{
     error::{Result, ServiceError},
@@ -144,7 +144,7 @@ pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindPar
             return Ok((rewrite_placeholders(&sql), binds));
         }
         let group_sql = group_by_clause(&spec.groups);
-        let order_sql = default_order_clause(&spec);
+        let order_sql = grouped_order_clause(&plan.order, &spec);
         binds.push(BindParam::Int(plan.limit.max(1)));
         binds.push(BindParam::Int(plan.offset.max(0)));
         let sql = format!(

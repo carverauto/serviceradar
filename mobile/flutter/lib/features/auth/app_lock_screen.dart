@@ -27,13 +27,20 @@ class _AppLockScreenState extends ConsumerState<AppLockScreen> {
       _attempting = true;
       _failed = false;
     });
-    final ok = await ref.read(appLockStateProvider.notifier).unlock();
-    if (!mounted) return;
-    setState(() {
-      _attempting = false;
-      _failed = !ok;
-    });
-    if (ok) {
+    var ok = false;
+    try {
+      ok = await ref.read(appLockStateProvider.notifier).unlock();
+    } on Object {
+      ok = false;
+    } finally {
+      if (mounted) {
+        setState(() {
+          _attempting = false;
+          _failed = !ok;
+        });
+      }
+    }
+    if (ok && mounted) {
       widget.onUnlocked?.call();
     }
   }
@@ -108,8 +115,13 @@ class _AppLockScreenState extends ConsumerState<AppLockScreen> {
   }
 }
 
-/// Replaces [child] completely with [AppLockScreen] while the app is locked so
-/// no cached screens, alerts, or server names remain visible or interactive.
+/// Covers [child] with [AppLockScreen] while the app is locked so no cached
+/// screens, alerts, or server names remain visible or interactive.
+///
+/// [child] stays mounted offstage (without tickers or semantics) so navigation
+/// and in-progress flows such as browser sign-in survive a lock; its requests
+/// wait in [AppLockController.runWhenUnlocked]. While the persisted lock
+/// setting is still loading after a cold start, a blank canvas is shown.
 class AppLockGate extends ConsumerWidget {
   const AppLockGate({super.key, required this.child});
 
@@ -118,9 +130,25 @@ class AppLockGate extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final lockState = ref.watch(appLockStateProvider);
-    if (lockState.isLocked) {
-      return const AppLockScreen();
-    }
-    return child;
+    final locked = lockState.isLocked;
+    return Stack(
+      fit: StackFit.expand,
+      children: <Widget>[
+        Offstage(
+          offstage: locked,
+          child: TickerMode(
+            enabled: !locked,
+            child: ExcludeSemantics(excluding: locked, child: child),
+          ),
+        ),
+        if (lockState.isHydrating)
+          ColoredBox(
+            key: const ValueKey<String>('app_lock_hydrating'),
+            color: ShiftPalette.of(context).colors.canvas,
+          )
+        else if (locked)
+          const AppLockScreen(),
+      ],
+    );
   }
 }

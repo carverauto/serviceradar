@@ -156,6 +156,7 @@ class MapLayerPlan {
     var totalFeatures = 0;
     var totalUnplaced = 0;
     var anyTruncated = false;
+    var unreadableLayers = 0;
 
     for (final spec in displayed) {
       final raw = payloads[spec.id];
@@ -171,7 +172,21 @@ class MapLayerPlan {
         continue;
       }
 
-      final table = ArrowDecoder.decode(raw.bytes);
+      final ArrowTable table;
+      try {
+        table = ArrowDecoder.decode(raw.bytes);
+      } on ArrowDecodeException {
+        unreadableLayers++;
+        planned.add(
+          PlannedMapLayer(
+            spec: spec,
+            features: const [],
+            truncated: false,
+            unplacedCount: 0,
+          ),
+        );
+        continue;
+      }
       final converted = spec.type == 'arc'
           ? _toArcGeoJsonFeatures(table, spec)
           : table.toGeoJsonFeatures(spec);
@@ -193,6 +208,13 @@ class MapLayerPlan {
     final notes = <String>[];
     if (data.exceedsLayerLimit) {
       notes.add(mapLayerCapNotice);
+    }
+    if (unreadableLayers > 0) {
+      notes.add(
+        unreadableLayers == 1
+            ? '1 map layer could not be read and is not shown.'
+            : '$unreadableLayers map layers could not be read and are not shown.',
+      );
     }
     if (anyTruncated) {
       notes.add(
@@ -406,12 +428,6 @@ class MapTileRetryPolicy {
     final rawMs = baseDelay.inMilliseconds * factor;
     final clampedMs = math.min(rawMs, maxDelay.inMilliseconds);
     return Duration(milliseconds: clampedMs);
-  }
-
-  /// Resets backoff state after a successful load.
-  void reset() {
-    _attempts = 0;
-    _fellBackToOffline = false;
   }
 }
 

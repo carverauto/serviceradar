@@ -31,6 +31,12 @@ class _TestHttpClient implements MobileHttpClient {
   void close() {}
 }
 
+class _UnreadableIndexStore extends InMemoryKeyValueStore {
+  @override
+  Future<Map<String, String>> readAll() async =>
+      throw StateError('keystore entry could not be decrypted');
+}
+
 class _ToggleAuth implements DeviceAuthProvider {
   bool allow = false;
   @override
@@ -230,7 +236,6 @@ void main() {
           serverAddress: 'host01.example.com',
         );
         await kv.write('sr.tokens.${inst.id}', '{not-valid-json');
-        await kv.write('sr.cache.${inst.id}', 'cached');
         await store.saveQuery(
           inst.id,
           'u1',
@@ -259,8 +264,43 @@ void main() {
           endpoints: _endpoints,
         );
         expect(await kv.read('sr.tokens.${inst.id}'), isNull);
-        expect(await kv.read('sr.cache.${inst.id}'), isNull);
         expect(await store.loadSavedQueries(inst.id, 'u1'), isEmpty);
+      },
+    );
+
+    test(
+      'sign-out revokes the refresh token and finishes when the keystore index is unreadable',
+      () async {
+        final kv = _UnreadableIndexStore();
+        final store = InstallationStore(kv);
+        final inst = await store.upsertInstallation(
+          serverAddress: 'host01.example.com',
+        );
+        await store.saveTokens(
+          inst.id,
+          const StoredTokens(accessToken: 'a1', refreshToken: 'r1'),
+        );
+        final requests = <MobileHttpRequest>[];
+        final session = OAuthSessionManager(
+          api: ServiceRadarApi(
+            httpClient: _TestHttpClient((req) async {
+              requests.add(req);
+              return _jsonResponse(200, {});
+            }),
+          ),
+          store: store,
+        );
+
+        await session.signOut(
+          installation: inst,
+          baseUri: baseUri,
+          endpoints: _endpoints,
+        );
+
+        expect(requests, hasLength(1));
+        expect(requests.single.uri.path, '/oauth/revoke');
+        expect(utf8.decode(requests.single.body!), contains('token=r1'));
+        expect(await kv.read('sr.tokens.${inst.id}'), isNull);
       },
     );
 
@@ -356,6 +396,109 @@ void main() {
         expect(client.callCount, 1);
       },
     );
+
+    test(
+      'cold start holds requests until hydration, then locks when enabled',
+      () async {
+        final auth = _ToggleAuth()..allow = true;
+        final lock = AppLockController(authProvider: auth)..beginHydration();
+        final client = _TestHttpClient(
+          (_) async => _jsonResponse(200, {'ok': true}),
+        );
+        final api = ServiceRadarApi(
+          httpClient: client,
+          requestGate: lock.runWhenUnlocked,
+        );
+
+        final pending = api.getSrqlCatalog(baseUri: baseUri, accessToken: 't');
+        await Future<void>.delayed(Duration.zero);
+        expect(client.callCount, 0);
+        expect(await lock.unlock(), isFalse);
+
+        lock.completeHydration(300);
+        expect(lock.isLocked, isTrue);
+        await Future<void>.delayed(Duration.zero);
+        expect(client.callCount, 0);
+
+        expect(await lock.unlock(), isTrue);
+        await pending;
+        expect(client.callCount, 1);
+      },
+    );
+
+    test('cold start with app lock off releases held requests', () async {
+      final lock = AppLockController(authProvider: _ToggleAuth())
+        ..beginHydration();
+      final client = _TestHttpClient(
+        (_) async => _jsonResponse(200, {'ok': true}),
+      );
+      final api = ServiceRadarApi(
+        httpClient: client,
+        requestGate: lock.runWhenUnlocked,
+      );
+      final pending = api.getSrqlCatalog(baseUri: baseUri, accessToken: 't');
+      lock.completeHydration(null);
+      await pending;
+      expect(lock.isLocked, isFalse);
+      expect(client.callCount, 1);
+    });
+  });
+
+  group('server address and discovery validation', () {
+    test('normalizes to https and refuses cleartext or other schemes', () {
+      expect(
+        ServiceRadarApi.normalizeServerAddress('HTTPS://Host01.Example.com/'),
+        Uri.parse('https://host01.example.com'),
+      );
+      expect(
+        ServiceRadarApi.normalizeServerAddress('host01.example.com:8443'),
+        Uri.parse('https://host01.example.com:8443'),
+      );
+      expect(
+        ServiceRadarApi.normalizeServerAddress('http://host01.example.com'),
+        isNull,
+      );
+      expect(
+        ServiceRadarApi.normalizeServerAddress('HTTP://host01.example.com'),
+        isNull,
+      );
+      expect(
+        ServiceRadarApi.normalizeServerAddress('ftp://host01.example.com'),
+        isNull,
+      );
+    });
+
+    Map<String, Object?> discovery({
+      String redirectUri = 'com.serviceradar.mobile:/oauth/callback',
+      String authorizationPath = '/oauth/authorize',
+    }) => {
+      'product': 'serviceradar',
+      'api_level': 1,
+      'oauth': {
+        'authorization_path': authorizationPath,
+        'token_path': '/oauth/token',
+        'revocation_path': '/oauth/revoke',
+        'client_id': 'serviceradar-mobile',
+        'redirect_uri': redirectUri,
+        'scope': 'mobile',
+      },
+      'sign_in': {'available': true},
+    };
+
+    test('accepts the registered RFC 8252 redirect URI', () {
+      expect(DiscoveryInfo.parse(discovery()), isA<DiscoveryParseSuccess>());
+    });
+
+    test('rejects foreign redirect URIs and non-local endpoint paths', () {
+      for (final bad in [
+        discovery(redirectUri: 'https://attacker.example.net/callback'),
+        discovery(redirectUri: 'com.serviceradar.mobile://oauth/callback'),
+        discovery(authorizationPath: '//attacker.example.net/authorize'),
+        discovery(authorizationPath: '/oauth/../authorize'),
+      ]) {
+        expect(DiscoveryInfo.parse(bad), isA<DiscoveryParseFailure>());
+      }
+    });
   });
 
   group('API transport, caps, and alert 404 classification', () {
@@ -650,8 +793,9 @@ void main() {
         if (query.startsWith('in:flows')) {
           return _jsonResponse(400, {'error': 'starrocks_required'});
         }
-        if (query.contains('by time:1h')) {
-          return _jsonResponse(400, {'error': 'unsupported group'});
+        if (query.startsWith('in:logs') &&
+            query.contains('severity_match:any')) {
+          return _jsonResponse(400, {'error': 'unsupported filter'});
         }
         if (query.contains('rollup_stats:severity')) {
           return _jsonResponse(200, {
@@ -706,7 +850,10 @@ void main() {
       expect(state.counts.devicesTotal, 6);
       expect(state.counts.devicesOnline, 3);
       expect(state.counts.devicesOffline, 1);
-      expect(state.failureSteps.length, 1);
+      expect(
+        state.laneSeries.firstWhere((l) => l.label == 'Outages').summary,
+        '1 drop',
+      );
       final laneLabels = state.laneSeries.map((l) => l.label).toList();
       expect(laneLabels, ['Outages', 'Alerts', 'Log errors']);
       expect(

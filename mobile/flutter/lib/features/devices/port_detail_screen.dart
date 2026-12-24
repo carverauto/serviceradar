@@ -65,7 +65,7 @@ class _PortDetailScreenState extends State<PortDetailScreen> {
     try {
       final data = await source.loadPortSeries(
         widget.deviceUid,
-        widget.classifiedPort.port.interfaceUid,
+        widget.classifiedPort.port,
         range: _range,
       );
       if (!mounted) return;

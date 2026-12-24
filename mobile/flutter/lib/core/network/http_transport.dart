@@ -214,11 +214,9 @@ MobileHttpException classifyNetworkError(Object error) {
 /// Wraps any `package:http` [http.Client] with strict streaming byte caps,
 /// timeouts, and sanitized error classification.
 class BoundedHttpClient implements MobileHttpClient {
-  BoundedHttpClient(this._inner, {DateTime Function()? now})
-    : _now = now ?? DateTime.now;
+  BoundedHttpClient(this._inner);
 
   final http.Client _inner;
-  final DateTime Function() _now;
 
   @override
   Future<MobileHttpResponse> send(MobileHttpRequest request) async {
@@ -256,22 +254,6 @@ class BoundedHttpClient implements MobileHttpClient {
         bodyBytes: builder.takeBytes(),
       );
 
-      if (response.statusCode == 429) {
-        final retryAfter = parseRetryAfter(
-          response.header('retry-after'),
-          now: _now(),
-        );
-        if (retryAfter != null) {
-          return MobileHttpResponse(
-            statusCode: response.statusCode,
-            headers: {
-              ...response.headers,
-              'x-serviceradar-retry-after-seconds': '${retryAfter.inSeconds}',
-            },
-            bodyBytes: response.bodyBytes,
-          );
-        }
-      }
       return response;
     } on Object catch (error) {
       throw classifyNetworkError(error);

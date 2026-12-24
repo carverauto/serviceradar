@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
@@ -16,7 +17,6 @@ import 'package:serviceradar_mobile/features/home/home_dashboard_switcher.dart';
 import 'package:serviceradar_mobile/features/home/home_screen.dart';
 import 'package:serviceradar_mobile/features/home/home_state_model.dart';
 import 'package:serviceradar_mobile/features/home/one_day_lanes.dart';
-import 'package:serviceradar_mobile/features/home/order_of_failure_chart.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
 import 'package:serviceradar_mobile/widgets/shift_state_field.dart';
 
@@ -46,6 +46,28 @@ class _FakeHttpClient implements MobileHttpClient {
 
   @override
   void close() {}
+}
+
+class _FetchOnMount extends ConsumerStatefulWidget {
+  const _FetchOnMount();
+
+  @override
+  ConsumerState<_FetchOnMount> createState() => _FetchOnMountState();
+}
+
+class _FetchOnMountState extends ConsumerState<_FetchOnMount> {
+  @override
+  void initState() {
+    super.initState();
+    unawaited(
+      ref
+          .read(serviceRadarApiProvider)
+          .discover(Uri.parse('https://host01.example.com')),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => const Text('Private Content');
 }
 
 class _SeededAlertsController extends AlertsController {
@@ -182,7 +204,6 @@ void main() {
       expect(verdict.fieldState, ShiftFieldState.critical);
       expect(verdict.primaryActionLabel, 'Acknowledge');
       expect(verdict.secondaryActionLabel, 'Open');
-      expect(verdict.showOrderOfFailure, isTrue);
     });
 
     test('critical alert older than 24h does NOT keep Home red', () {
@@ -257,6 +278,36 @@ void main() {
       expect(verdict.fieldState, ShiftFieldState.calm);
     });
 
+    test('calm field does not claim "No open alerts" while some are open', () {
+      final verdict = computeHomeState(
+        alerts: [
+          _syntheticAlert(
+            id: 'info-1',
+            severity: AlertSeverity.info,
+            triggeredAt: baseNow.subtract(const Duration(hours: 1)),
+          ),
+          _syntheticAlert(
+            id: 'snoozed-1',
+            triggeredAt: baseNow.subtract(const Duration(hours: 1)),
+            snoozeUntil: baseNow.add(const Duration(hours: 1)),
+          ),
+        ],
+        counts: const HomeCounts(devicesTotal: 12, devicesOnline: 12),
+        now: baseNow,
+        lastUpdatedAt: baseNow.subtract(const Duration(minutes: 2)),
+      );
+      expect(verdict.kind, HomeVerdictKind.calm);
+      expect(verdict.subtitle, '2 open alerts, none urgent.');
+
+      final empty = computeHomeState(
+        alerts: const [],
+        counts: const HomeCounts(devicesTotal: 12, devicesOnline: 12),
+        now: baseNow,
+        lastUpdatedAt: baseNow.subtract(const Duration(minutes: 2)),
+      );
+      expect(empty.subtitle, 'No open alerts.');
+    });
+
     test('stale (>10 min) and offline are hatched stale, NEVER green', () {
       final stale = computeHomeState(
         alerts: const [],
@@ -328,22 +379,6 @@ void main() {
                       eventsLast12h: 4,
                     ),
                     lastUpdatedAt: baseNow.subtract(const Duration(minutes: 1)),
-                    failureSteps: [
-                      FailureStep(
-                        label: 'edge-gw-1',
-                        offsetLabel: '0m',
-                        timestamp: baseNow.subtract(
-                          const Duration(minutes: 30),
-                        ),
-                      ),
-                      FailureStep(
-                        label: 'core-sw-1',
-                        offsetLabel: '+2m',
-                        timestamp: baseNow.subtract(
-                          const Duration(minutes: 28),
-                        ),
-                      ),
-                    ],
                     laneSeries: const [
                       OneDayLaneData(
                         label: 'Alerts',
@@ -366,7 +401,6 @@ void main() {
           find.byKey(const ValueKey<String>('home_header_constraints')),
         );
         expect(headerSize.height, lessThan(200));
-        expect(find.byType(OrderOfFailureChart), findsNothing);
         expect(find.text('Overview'), findsOneWidget);
         expect(find.text('affected first'), findsOneWidget);
         expect(find.byType(OneDayLanes), findsOneWidget);
@@ -1317,9 +1351,192 @@ void main() {
         isTrue,
       );
     });
+
+    MobileHttpResponse ackEcho(MobileHttpRequest request) {
+      if (request.uri.path.contains('/api/query')) {
+        return _jsonResponse(200, {'results': [], 'pagination': {}});
+      }
+      final segments = request.uri.pathSegments;
+      return _jsonResponse(200, {
+        'applied': true,
+        'alert': {
+          'id': segments[segments.length - 2],
+          'title': 'Link down on core-sw-1',
+          'severity': 'critical',
+          'status': 'acknowledged',
+          'triggered_at': baseNow.toIso8601String(),
+        },
+      });
+    }
+
+    List<String> ackedIds(_FakeHttpClient client) => [
+      for (final r in client.requests)
+        if (r.uri.path.endsWith('/acknowledge'))
+          r.uri.pathSegments[r.uri.pathSegments.length - 2],
+    ];
+
+    Future<ProviderContainer> ackContainer(_FakeHttpClient client) async {
+      final store = await _seedStore(testInstallation);
+      final container = ProviderContainer(
+        overrides: [
+          clockProvider.overrideWithValue(_FixedClock(baseNow)),
+          installationStoreProvider.overrideWithValue(store),
+          mobileHttpClientProvider.overrideWithValue(client),
+          installationsProvider.overrideWith(
+            () => _SeededInstallations(
+              const InstallationsState(
+                installations: [testInstallation],
+                activeId: 'inst-synthetic-1',
+              ),
+            ),
+          ),
+          alertsControllerProvider.overrideWith(
+            () => _SeededAlertsController(
+              AlertsState(
+                alerts: [
+                  _syntheticAlert(id: 'a-1', triggeredAt: baseNow),
+                  _syntheticAlert(id: 'a-2', triggeredAt: baseNow),
+                ],
+              ),
+            ),
+          ),
+        ],
+      );
+      await container.read(installationsProvider.future);
+      return container;
+    }
+
+    Future<void> settle(WidgetTester tester) async {
+      for (var i = 0; i < 10; i++) {
+        await tester.pump();
+      }
+    }
+
+    testWidgets(
+      'staged batch ack is sent after the undo window with no undo bar shown',
+      (tester) async {
+        final client = _FakeHttpClient(ackEcho);
+        final container = await ackContainer(client);
+        addTearDown(container.dispose);
+
+        final notifier = container.read(alertsControllerProvider.notifier);
+        notifier.stageBatchAck(['a-1']);
+        await tester.pump(const Duration(seconds: 4));
+        await settle(tester);
+        expect(ackedIds(client), isEmpty);
+
+        await tester.pump(const Duration(seconds: 1));
+        await settle(tester);
+        expect(ackedIds(client), <String>['a-1']);
+        final after = container.read(alertsControllerProvider);
+        expect(after.pendingBatchAck, isNull);
+        expect(after.findById('a-1')?.status, AlertStatus.acknowledged);
+        expect(after.findById('a-2')?.status, AlertStatus.pending);
+      },
+    );
+
+    testWidgets('a new staged batch sends the pending one first', (
+      tester,
+    ) async {
+      final client = _FakeHttpClient(ackEcho);
+      final container = await ackContainer(client);
+      addTearDown(container.dispose);
+      final notifier = container.read(alertsControllerProvider.notifier);
+
+      notifier.stageBatchAck(['a-1']);
+      notifier.stageBatchAck(['a-2']);
+      await settle(tester);
+      expect(ackedIds(client), <String>['a-1']);
+      expect(
+        container.read(alertsControllerProvider).pendingBatchAck?.alertIds,
+        <String>['a-2'],
+      );
+
+      notifier.undoBatchAck();
+      await tester.pump(const Duration(seconds: 6));
+      await settle(tester);
+      expect(ackedIds(client), <String>['a-1']);
+      final after = container.read(alertsControllerProvider);
+      expect(after.findById('a-1')?.status, AlertStatus.acknowledged);
+      expect(after.findById('a-2')?.status, AlertStatus.pending);
+    });
   });
 
   group('AlertDetailScreen', () {
+    Future<_FakeHttpClient> pumpDetailAgainst(
+      WidgetTester tester,
+      MobileHttpResponse Function(MobileHttpRequest request) handler,
+    ) async {
+      final store = await _seedStore(testInstallation);
+      final client = _FakeHttpClient(handler);
+      await tester.pumpWidget(
+        _wrapApp(
+          AlertDetailScreen(
+            alertId: 'd-del-1',
+            initialAlert: _syntheticAlert(id: 'd-del-1', triggeredAt: baseNow),
+            devicePresenceOverride: DevicePresence.online,
+          ),
+          overrides: [
+            clockProvider.overrideWithValue(_FixedClock(baseNow)),
+            installationStoreProvider.overrideWithValue(store),
+            mobileHttpClientProvider.overrideWithValue(client),
+            installationsProvider.overrideWith(
+              () => _SeededInstallations(
+                const InstallationsState(
+                  installations: [testInstallation],
+                  activeId: 'inst-synthetic-1',
+                ),
+              ),
+            ),
+            alertsControllerProvider.overrideWith(
+              () => _SeededAlertsController(const AlertsState()),
+            ),
+          ],
+        ),
+      );
+      await tester.pumpAndSettle();
+      return client;
+    }
+
+    MobileHttpResponse deletedHandler(MobileHttpRequest request) {
+      if (request.uri.path.contains('/api/query')) {
+        return _jsonResponse(200, {'results': [], 'pagination': {}});
+      }
+      return _jsonResponse(404, {
+        'error': 'alert_not_found',
+        'message': 'Alert not found',
+      });
+    }
+
+    testWidgets('deleted alert shows the removal notice, not the stale alert', (
+      tester,
+    ) async {
+      await pumpDetailAgainst(tester, deletedHandler);
+      await tester.tap(find.text('Acknowledge'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Alert not found'), findsOneWidget);
+      expect(
+        find.text('That alert was already removed on the server.'),
+        findsOneWidget,
+      );
+      expect(find.text('Acknowledge'), findsNothing);
+    });
+
+    testWidgets('a double tap on Acknowledge sends one request', (
+      tester,
+    ) async {
+      final client = await pumpDetailAgainst(tester, deletedHandler);
+      await tester.tap(find.text('Acknowledge'));
+      await tester.tap(find.text('Acknowledge'), warnIfMissed: false);
+      await tester.pumpAndSettle();
+
+      expect(
+        client.requests.where((r) => r.uri.path.endsWith('/acknowledge')),
+        hasLength(1),
+      );
+    });
+
     testWidgets('shows resolve confirmation dialog when device is offline', (
       tester,
     ) async {
@@ -1462,13 +1679,67 @@ void main() {
 
         await tester.pumpWidget(
           _wrapApp(
-            const AppLockGate(child: Text('Private Content')),
+            const AppLockGate(child: _FetchOnMount()),
             overrides: [
               appLockControllerProvider.overrideWithValue(lock),
               mobileHttpClientProvider.overrideWithValue(client),
             ],
           ),
         );
+        await tester.pump(const Duration(seconds: 1));
+        expect(find.text('ServiceRadar is locked'), findsOneWidget);
+        expect(find.text('Private Content'), findsNothing);
+        expect(client.requests, isEmpty);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('app_lock_unlock_button')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('ServiceRadar is locked'), findsNothing);
+        expect(find.text('Private Content'), findsOneWidget);
+        expect(client.requests, hasLength(1));
+        expect(
+          client.requests.single.uri.path,
+          '/.well-known/serviceradar/mobile',
+        );
+      },
+    );
+
+    testWidgets(
+      'cold start stays locked with no requests until the persisted timeout loads',
+      (tester) async {
+        final kv = InMemoryKeyValueStore();
+        await InstallationStore(kv).saveLockTimeoutSeconds(300);
+        final client = _FakeHttpClient(
+          (_) => _jsonResponse(200, {'results': []}),
+        );
+        final lock = AppLockController(authProvider: _FakeDeviceAuth())
+          ..beginHydration();
+
+        await tester.pumpWidget(
+          _wrapApp(
+            const AppLockGate(child: _FetchOnMount()),
+            overrides: [
+              appLockControllerProvider.overrideWithValue(lock),
+              mobileHttpClientProvider.overrideWithValue(client),
+              secureKeyValueStoreProvider.overrideWithValue(kv),
+            ],
+          ),
+        );
+        expect(
+          find.byKey(const ValueKey<String>('app_lock_hydrating')),
+          findsOneWidget,
+        );
+        expect(find.text('Private Content'), findsNothing);
+
+        final container = ProviderScope.containerOf(
+          tester.element(find.byType(AppLockGate)),
+        );
+        await container
+            .read(appLockStateProvider.notifier)
+            .loadPersistedTimeout();
+        await tester.pumpAndSettle();
+
         expect(find.text('ServiceRadar is locked'), findsOneWidget);
         expect(find.text('Private Content'), findsNothing);
         expect(client.requests, isEmpty);

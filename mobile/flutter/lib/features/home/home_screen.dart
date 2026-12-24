@@ -119,15 +119,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         ),
       ),
     );
-    if (choice != null) {
-      await ref
-          .read(alertsControllerProvider.notifier)
-          .performAction(
-            alertId: alert.id,
-            action: AlertActionType.snooze,
-            snoozeDuration: choice,
-          );
-    }
+    if (choice == null || !mounted) return;
+    await ref
+        .read(alertsControllerProvider.notifier)
+        .performAction(
+          alertId: alert.id,
+          action: AlertActionType.snooze,
+          snoozeDuration: choice,
+        );
   }
 
   String _compactStatusSummary(HomeVerdict verdict, HomeCounts counts) {
@@ -310,7 +309,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
             FeatureUnavailableReason.permissionRequired);
     final effectiveCanViewAlerts =
         widget.canViewAlerts &&
-        (bootstrap?.features['alerts']?.reason !=
+        (bootstrap?.features[MobileFeatureId.observability.wireName]?.reason !=
             FeatureUnavailableReason.permissionRequired);
 
     final verdict = homeData.verdictFor(
@@ -377,7 +376,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
         ? 'All ${counts.devicesTotal} devices are online'
         : verdict.headline;
     final combinedSubtitle = verdict.kind == HomeVerdictKind.calm
-        ? 'No open alerts.'
+        ? (verdict.subtitle ?? '')
         : <String>[
             if (verdict.meta?.isNotEmpty == true) verdict.meta!,
             if (verdict.subtitle?.isNotEmpty == true) verdict.subtitle!,
@@ -498,6 +497,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         0,
                       ),
                       child: ShiftUndoBar(
+                        key: ObjectKey(alertsState.pendingBatchAck),
                         message:
                             alertsState.pendingBatchAck!.alertIds.length == 1
                             ? 'Alert acknowledged'
@@ -505,9 +505,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         onUndo: () => ref
                             .read(alertsControllerProvider.notifier)
                             .undoBatchAck(),
-                        onCommit: () => ref
-                            .read(alertsControllerProvider.notifier)
-                            .commitBatchAck(),
                       ),
                     ),
                   if (alertsState.routeMissingBannerVisible)

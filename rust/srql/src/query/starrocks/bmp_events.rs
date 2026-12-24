@@ -222,13 +222,38 @@ fn stats_sql(
     if group_cols.is_empty() {
         return format!("SELECT {} FROM {from}{where_sql}", select_parts.join(", "));
     }
-    let primary_alias = quoted(&spec.aggs[0].alias);
-    let mut order_parts = vec![format!(
-        "{primary_alias} {}",
-        pg_order_sql(OrderDirection::Desc)
-    )];
-    for col in &group_cols {
-        order_parts.push(format!("{col} {}", pg_order_sql(OrderDirection::Asc)));
+    let mut order_parts = Vec::new();
+    let mut ordered_groups = Vec::new();
+    for clause in &plan.order {
+        let col = if let Some(agg) = spec
+            .aggs
+            .iter()
+            .find(|agg| agg.alias.eq_ignore_ascii_case(&clause.field))
+        {
+            quoted(&agg.alias)
+        } else if let Some((key, _)) = spec
+            .groups
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(&clause.field))
+        {
+            ordered_groups.push(*key);
+            quoted(key)
+        } else {
+            continue;
+        };
+        order_parts.push(format!("{col} {}", pg_order_sql(clause.direction)));
+    }
+    if order_parts.is_empty() {
+        order_parts.push(format!(
+            "{} {}",
+            quoted(&spec.aggs[0].alias),
+            pg_order_sql(OrderDirection::Desc)
+        ));
+    }
+    for (key, _) in &spec.groups {
+        if !ordered_groups.contains(key) {
+            order_parts.push(format!("{} {}", quoted(key), pg_order_sql(OrderDirection::Asc)));
+        }
     }
     format!(
         "SELECT {} FROM {from}{where_sql} GROUP BY {} ORDER BY {} LIMIT {} OFFSET {}",
@@ -468,6 +493,27 @@ mod tests {
                 assert!(pg.contains("GROUP BY src.router_ip, src.peer_ip"), "{pg}");
             }
         }
+    }
+
+    #[test]
+    fn grouped_stats_honor_sort_on_both_backends() {
+        let query =
+            "in:bmp_events stats:\"count() as flaps by router_ip,peer_ip\" sort:peer_ip:desc";
+        let sr = compile(query);
+        let pg =
+            cnpg(query).unwrap_or_else(|err| panic!("{query} must compile for CNPG: {err}"));
+        assert!(
+            sr.contains("ORDER BY `peer_ip` DESC NULLS FIRST, `router_ip` ASC NULLS LAST"),
+            "{sr}"
+        );
+        assert!(
+            pg.contains("ORDER BY src.peer_ip DESC, src.router_ip ASC NULLS LAST"),
+            "{pg}"
+        );
+        assert!(matches!(
+            refused("in:bmp_events stats:\"count() as peer_ip by peer_ip\""),
+            ServiceError::InvalidRequest(_)
+        ));
     }
 
     #[test]

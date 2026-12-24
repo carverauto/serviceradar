@@ -82,9 +82,12 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
     final api = ref.read(serviceRadarApiProvider);
     final browser = ref.read(oauthBrowserLauncherProvider);
     final auth = ref.read(oauthSessionManagerProvider);
+    final installations = ref.read(installationsProvider.notifier);
+    final serverAddress = baseUri.toString();
 
     try {
       final result = await api.discover(baseUri);
+      if (!mounted) return;
       switch (result) {
         case DiscoveryParseFailure(:final problem):
           if (!mounted) return;
@@ -103,10 +106,19 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
             return;
           }
 
-          final installation = await ref
-              .read(installationsProvider.notifier)
-              .upsert(
-                serverAddress: baseUri.toString(),
+          final saved = await ref
+              .read(installationStoreProvider)
+              .loadInstallations();
+          if (!mounted) return;
+          InstallationRecord? existing;
+          for (final rec in saved) {
+            if (rec.serverAddress == serverAddress) existing = rec;
+          }
+          final installation =
+              existing ??
+              InstallationRecord(
+                id: generateUuidV4(),
+                serverAddress: serverAddress,
                 displayName: baseUri.host,
               );
 
@@ -146,8 +158,13 @@ class _ConnectScreenState extends ConsumerState<ConnectScreen> {
                 code: code,
                 pkce: pkce,
               );
-              ref.invalidate(bootstrapProvider);
+              await installations.upsert(
+                serverAddress: serverAddress,
+                displayName: installation.displayName,
+                id: installation.id,
+              );
               if (!mounted) return;
+              ref.invalidate(bootstrapProvider);
               setState(() => _busy = false);
               widget.onSignedIn?.call();
           }

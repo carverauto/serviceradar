@@ -49,6 +49,7 @@ class DevicePortsScreen extends StatefulWidget {
 class _DevicePortsScreenState extends State<DevicePortsScreen> {
   bool _showQuietDown = false;
   late Set<String> _starred;
+  final Set<String> _unstarred = <String>{};
 
   DateTime get _now => widget.now ?? DateTime.now();
 
@@ -66,13 +67,18 @@ class _DevicePortsScreenState extends State<DevicePortsScreen> {
           deviceName: widget.deviceName,
           classifiedPort: port,
           isStarred:
-              port.port.favorited || _starred.contains(port.port.interfaceUid),
+              !_unstarred.contains(port.port.interfaceUid) &&
+              (port.port.favorited ||
+                  _starred.contains(port.port.interfaceUid)),
           onToggleStar: (next) {
+            final uid = port.port.interfaceUid;
             setState(() {
               if (next) {
-                _starred.add(port.port.interfaceUid);
+                _starred.add(uid);
+                _unstarred.remove(uid);
               } else {
-                _starred.remove(port.port.interfaceUid);
+                _starred.remove(uid);
+                _unstarred.add(uid);
               }
             });
           },
@@ -90,6 +96,7 @@ class _DevicePortsScreenState extends State<DevicePortsScreen> {
       widget.ports,
       neighborUids: widget.neighborUids,
       starredUids: _starred,
+      unstarredUids: _unstarred,
       portClasses: widget.portClasses,
       portNeighbors: widget.portNeighbors,
       noticedAtByUid: widget.noticedAtByUid,

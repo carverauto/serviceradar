@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/models/json_helpers.dart';
 import '../../core/models/scale_models.dart';
 import '../../theme/shift_theme.dart';
 import '../../widgets/shift_rows.dart';
@@ -38,7 +39,37 @@ class ScaleEventRecord {
     required this.severityId,
     this.count = 1,
     this.baselineCount,
+    this.aggregated = false,
   });
+
+  /// Parses either a grouped `in:events` stats row (`events` count by
+  /// `severity_id`, `log_name`, `device`) or a raw event row from older
+  /// servers.
+  factory ScaleEventRecord.fromRow(Map<String, Object?> row) {
+    final severityId = asInt(row['severity_id']) ?? 0;
+    final count = asInt(row['events']);
+    if (count == null) {
+      return ScaleEventRecord(
+        event: NetworkEvent.fromJson(row),
+        severityId: severityId,
+      );
+    }
+    final logName = asString(row['log_name']);
+    final device = asString(row['device'])?.trim();
+    final deviceUid = device == null || device.isEmpty || device == 'Unknown'
+        ? null
+        : device;
+    return ScaleEventRecord(
+      event: NetworkEvent(
+        id: '$severityId|${logName ?? ''}|${deviceUid ?? ''}',
+        logName: logName,
+        deviceUid: deviceUid,
+      ),
+      severityId: severityId,
+      count: count,
+      aggregated: true,
+    );
+  }
 
   final NetworkEvent event;
 
@@ -47,6 +78,7 @@ class ScaleEventRecord {
   final int severityId;
   final int count;
   final int? baselineCount;
+  final bool aggregated;
 
   String get severityLabel => switch (severityId) {
     >= 5 => 'Critical',
@@ -219,7 +251,10 @@ class _ScaleEventsScreenState extends State<ScaleEventsScreen> {
                   e.event.deviceHostname!.trim().isEmpty),
         )
         .length;
-    final missingTimeCount = records.where((e) => e.event.time == null).length;
+    final missingTimeCount = records
+        .where((e) => !e.aggregated && e.event.time == null)
+        .length;
+    final hasTimeline = records.any((e) => e.event.time != null);
 
     final grouped = <String, List<ScaleEventRecord>>{};
     for (final item in records) {
@@ -302,39 +337,40 @@ class _ScaleEventsScreenState extends State<ScaleEventsScreen> {
                             : null,
                       ),
                       // Aligned timeline strip with "now" exactly 20pt from right edge.
-                      ColoredBox(
-                        color: palette.colors.surface,
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(
-                            vertical: ShiftSpacing.medium,
-                          ),
-                          child: Column(
-                            children: <Widget>[
-                              Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: ShiftSpacing.side,
-                                ),
-                                child: SizedBox(
-                                  height: 44,
-                                  width: double.infinity,
-                                  child: CustomPaint(
-                                    painter: _EventVolumePainter(
-                                      buckets: buckets,
-                                      barColor: palette.chart[0],
-                                      trackColor: palette.colors.subtle,
+                      if (hasTimeline)
+                        ColoredBox(
+                          color: palette.colors.surface,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              vertical: ShiftSpacing.medium,
+                            ),
+                            child: Column(
+                              children: <Widget>[
+                                Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: ShiftSpacing.side,
+                                  ),
+                                  child: SizedBox(
+                                    height: 44,
+                                    width: double.infinity,
+                                    child: CustomPaint(
+                                      painter: _EventVolumePainter(
+                                        buckets: buckets,
+                                        barColor: palette.chart[0],
+                                        trackColor: palette.colors.subtle,
+                                      ),
                                     ),
                                   ),
                                 ),
-                              ),
-                              AlignedTimelineAxis(
-                                startLabel: startLabel,
-                                endLabel: 'now',
-                                showTrack: true,
-                              ),
-                            ],
+                                AlignedTimelineAxis(
+                                  startLabel: startLabel,
+                                  endLabel: 'now',
+                                  showTrack: true,
+                                ),
+                              ],
+                            ),
                           ),
                         ),
-                      ),
                       if (criticalEvents.isNotEmpty) ...<Widget>[
                         const ShiftSectionHeader(title: 'Critical events'),
                         ScaleSectionSurface(
@@ -522,7 +558,9 @@ class _ScaleEventsScreenState extends State<ScaleEventsScreen> {
     return ShiftRow(
       title: title,
       subtitle: subtitle,
-      value: record.count > 1 ? formatScaleCount(record.count) : null,
+      value: record.aggregated || record.count > 1
+          ? formatScaleCount(record.count)
+          : null,
       leading: Container(
         width: 8,
         height: 8,

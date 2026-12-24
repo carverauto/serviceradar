@@ -659,6 +659,9 @@ pub(super) fn parse_stats_query(raw: &str, min_count: Option<i64>) -> Result<Tra
             ));
         }
     }
+    let mut keys: Vec<&str> = group_fields.clone();
+    keys.extend(exprs.iter().map(|expr| expr.alias.as_str()));
+    super::stats_common::ensure_unique_stats_keys("otel_trace_summaries", keys)?;
     Ok(TraceStatsQuery {
         exprs,
         group_fields,
@@ -880,7 +883,7 @@ fn parse_percentile(expr: &str) -> Result<Option<f64>> {
 }
 
 fn split_alias(segment: &str) -> Result<(String, String)> {
-    let lower = segment.to_lowercase();
+    let lower = segment.to_ascii_lowercase();
     if let Some(idx) = lower.rfind(" as ") {
         let expr = segment[..idx].trim().to_string();
         let alias = segment[idx + 4..]
@@ -897,7 +900,7 @@ fn split_alias(segment: &str) -> Result<(String, String)> {
 }
 
 fn sanitize_alias(raw: String) -> Result<String> {
-    let alias = raw.trim().to_lowercase();
+    let alias = raw.trim().to_ascii_lowercase();
     if alias.is_empty()
         || alias
             .chars()
@@ -912,13 +915,13 @@ fn sanitize_alias(raw: String) -> Result<String> {
 
 fn parse_sum_if(expr: &str) -> Result<StatsExprKind> {
     let trimmed = expr.trim();
-    if !trimmed.to_lowercase().starts_with("sum(") || !trimmed.ends_with(')') {
+    if !trimmed.to_ascii_lowercase().starts_with("sum(") || !trimmed.ends_with(')') {
         return Err(ServiceError::InvalidRequest(format!(
             "unsupported stats expression '{expr}'"
         )));
     }
     let inner = trimmed[4..trimmed.len() - 1].trim();
-    if !inner.to_lowercase().starts_with("if(") || !inner.ends_with(')') {
+    if !inner.to_ascii_lowercase().starts_with("if(") || !inner.ends_with(')') {
         return Err(ServiceError::InvalidRequest(format!(
             "unsupported stats expression '{expr}'"
         )));

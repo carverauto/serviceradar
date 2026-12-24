@@ -40,7 +40,7 @@
 	<key>NSFaceIDUsageDescription</key>
 	<string>Unlock ServiceRadar and confirm sensitive actions with Face ID.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Scan QR codes to sign in or pair devices with ServiceRadar.</string>
+	<string>Use the camera with LiDAR to scan rooms for ServiceRadar FieldSurvey.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Measure local wireless coverage and reach ServiceRadar servers on your network during FieldSurvey sessions.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>

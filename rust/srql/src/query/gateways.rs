@@ -1,10 +1,4 @@
-use super::{
-    BindParam, QueryPlan, bind_sql_param,
-    stats_common::{
-        GroupedCountSpec, default_order_clause, group_by_clause, jsonb_payload_expr,
-        parse_grouped_count_spec,
-    },
-};
+use super::{BindParam, QueryPlan};
 use crate::{
     error::{Result, ServiceError},
     jsonb::DbJson,
@@ -24,9 +18,9 @@ use diesel::PgTextExpressionMethods;
 use diesel::deserialize::QueryableByName;
 use diesel::pg::Pg;
 use diesel::prelude::*;
-use diesel::query_builder::{AsQuery, BoxedSelectStatement, FromClause};
+use diesel::query_builder::{AsQuery, BoxedSelectStatement, BoxedSqlQuery, FromClause, SqlQuery};
 use diesel::sql_query;
-use diesel::sql_types::{Bool, Int4, Jsonb, Nullable, Text, Timestamptz};
+use diesel::sql_types::{Array, BigInt, Bool, Float8, Int4, Jsonb, Nullable, Text, Timestamptz};
 use diesel_async::{AsyncPgConnection, RunQueryDsl};
 use serde_json::Value;
 
@@ -38,25 +32,15 @@ type GatewaysQuery<'a> =
 pub(super) async fn execute(conn: &mut AsyncPgConnection, plan: &QueryPlan) -> Result<Vec<Value>> {
     ensure_entity(plan)?;
 
-    let (sql, params) = to_sql_and_params(plan)?;
-    let mut query = sql_query(&sql).into_boxed::<Pg>();
-    for param in params {
-        query = bind_sql_param(query, param)?;
-    }
-
-    if has_stats(plan) {
-        let rows: Vec<GatewayStatsPayload> = query
-            .load::<GatewayStatsPayload>(conn)
-            .await
-            .map_err(|err| ServiceError::Internal(err.into()))?;
-        return Ok(rows
-            .into_iter()
-            .filter_map(|row| row.payload.map(Value::from))
-            .collect());
-    }
-
     // Use raw SQL query with QueryableByName to work around diesel-async's
     // 15-column tuple limit (diesel-async doesn't have 64-column-tables feature)
+    let (sql, params) = to_sql_and_params(plan)?;
+
+    let mut query = sql_query(&sql).into_boxed::<Pg>();
+    for param in params {
+        query = bind_param(query, param)?;
+    }
+
     let rows: Vec<GatewayRowRow> = query
         .load::<GatewayRowRow>(conn)
         .await
@@ -65,17 +49,32 @@ pub(super) async fn execute(conn: &mut AsyncPgConnection, plan: &QueryPlan) -> R
     Ok(rows.into_iter().map(GatewayRowRow::into_json).collect())
 }
 
-#[derive(Debug, QueryableByName)]
-#[diesel(check_for_backend(diesel::pg::Pg))]
-struct GatewayStatsPayload {
-    #[diesel(sql_type = Nullable<Jsonb>)]
-    payload: Option<DbJson>,
-}
-
-fn has_stats(plan: &QueryPlan) -> bool {
-    plan.stats
-        .as_ref()
-        .is_some_and(|s| !s.as_raw().trim().is_empty())
+fn bind_param<'a>(
+    query: BoxedSqlQuery<'a, Pg, SqlQuery>,
+    param: BindParam,
+) -> Result<BoxedSqlQuery<'a, Pg, SqlQuery>> {
+    match param {
+        BindParam::Text(value) => Ok(query.bind::<Text, _>(value)),
+        BindParam::TextArray(values) => Ok(query.bind::<Array<Text>, _>(values)),
+        BindParam::IntArray(values) => Ok(query.bind::<Array<BigInt>, _>(values)),
+        BindParam::Bool(value) => Ok(query.bind::<Bool, _>(value)),
+        BindParam::Int(value) => Ok(query.bind::<BigInt, _>(value)),
+        BindParam::Float(value) => Ok(query.bind::<Float8, _>(value)),
+        BindParam::Timestamptz(value) => {
+            let timestamp = chrono::DateTime::parse_from_rfc3339(&value)
+                .map(|dt| dt.with_timezone(&chrono::Utc))
+                .map_err(|err| {
+                    ServiceError::Internal(anyhow::anyhow!(
+                        "invalid timestamptz bind {value:?}: {err}"
+                    ))
+                })?;
+            Ok(query.bind::<Timestamptz, _>(timestamp))
+        }
+        BindParam::Uuid(value) => Ok(query.bind::<diesel::sql_types::Uuid, _>(value)),
+        BindParam::Date(_) => Err(ServiceError::InvalidRequest(
+            "unsupported bind type for gateways".into(),
+        )),
+    }
 }
 
 #[derive(Debug, QueryableByName)]
@@ -136,17 +135,19 @@ impl GatewayRowRow {
 
 pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindParam>)> {
     ensure_entity(plan)?;
-    if let Some(spec) = parse_stats_spec(plan)? {
-        let sql = build_stats_sql(plan, &spec)?;
-        let mut params = Vec::new();
-        push_filter_params(&mut params, plan)?;
-        return Ok((sql, params));
-    }
     let query = build_query(plan)?.limit(plan.limit).offset(plan.offset);
     let sql = super::diesel_sql(&query)?;
 
     let mut params = Vec::new();
-    push_filter_params(&mut params, plan)?;
+
+    if let Some(TimeRange { start, end }) = &plan.time_range {
+        params.push(BindParam::timestamptz(*start));
+        params.push(BindParam::timestamptz(*end));
+    }
+
+    for filter in &plan.filters {
+        collect_filter_params(&mut params, filter)?;
+    }
 
     super::reconcile_limit_offset_binds(&sql, &mut params, plan.limit, plan.offset)?;
 
@@ -164,53 +165,6 @@ pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindPar
     Ok((sql, params))
 }
 
-fn push_filter_params(params: &mut Vec<BindParam>, plan: &QueryPlan) -> Result<()> {
-    if let Some(TimeRange { start, end }) = &plan.time_range {
-        params.push(BindParam::timestamptz(*start));
-        params.push(BindParam::timestamptz(*end));
-    }
-    for filter in &plan.filters {
-        collect_filter_params(params, filter)?;
-    }
-    Ok(())
-}
-
-fn parse_stats_spec(plan: &QueryPlan) -> Result<Option<GroupedCountSpec>> {
-    let Some(raw) = plan
-        .stats
-        .as_ref()
-        .map(|s| s.as_raw().trim())
-        .filter(|s| !s.is_empty())
-    else {
-        return Ok(None);
-    };
-    parse_grouped_count_spec(raw, "gateways", false, |_| None, resolve_gateway_group).map(Some)
-}
-
-fn resolve_gateway_group(field: &str) -> Option<(&'static str, &'static str)> {
-    match field {
-        "status" => Some(("status", "src.status")),
-        "is_healthy" => Some(("is_healthy", "src.is_healthy")),
-        "registration_source" => Some(("registration_source", "src.registration_source")),
-        _ => None,
-    }
-}
-
-fn build_stats_sql(plan: &QueryPlan, spec: &GroupedCountSpec) -> Result<String> {
-    let inner = super::diesel_sql(&build_filtered_query(plan)?)?;
-    let payload = jsonb_payload_expr(spec);
-    if spec.groups.is_empty() {
-        return Ok(format!("SELECT {payload} FROM ({inner}) src"));
-    }
-    let group_sql = group_by_clause(&spec.groups);
-    let order_sql = default_order_clause(spec);
-    let limit = plan.limit.max(1);
-    let offset = plan.offset.max(0);
-    Ok(format!(
-        "SELECT {payload} FROM ({inner}) src{group_sql}{order_sql} LIMIT {limit} OFFSET {offset}"
-    ))
-}
-
 fn ensure_entity(plan: &QueryPlan) -> Result<()> {
     match plan.entity {
         Entity::Gateways => Ok(()),
@@ -220,7 +174,7 @@ fn ensure_entity(plan: &QueryPlan) -> Result<()> {
     }
 }
 
-fn build_filtered_query(plan: &QueryPlan) -> Result<GatewaysQuery<'static>> {
+fn build_query(plan: &QueryPlan) -> Result<GatewaysQuery<'static>> {
     let mut query = gateways.into_boxed::<Pg>();
 
     if let Some(TimeRange { start, end }) = &plan.time_range {
@@ -231,11 +185,8 @@ fn build_filtered_query(plan: &QueryPlan) -> Result<GatewaysQuery<'static>> {
         query = apply_filter(query, filter)?;
     }
 
+    query = apply_ordering(query, &plan.order);
     Ok(query)
-}
-
-fn build_query(plan: &QueryPlan) -> Result<GatewaysQuery<'static>> {
-    Ok(apply_ordering(build_filtered_query(plan)?, &plan.order))
 }
 
 fn apply_filter<'a>(mut query: GatewaysQuery<'a>, filter: &Filter) -> Result<GatewaysQuery<'a>> {

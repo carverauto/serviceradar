@@ -73,7 +73,7 @@ impl DeviceGroupField {
     pub(super) fn column(&self) -> String {
         match self {
             Self::Type => "COALESCE(NULLIF(trim(type), ''), 'Unknown')".to_string(),
-            Self::VendorName => "COALESCE(vendor_name, 'Unknown')".to_string(),
+            Self::VendorName => "COALESCE(NULLIF(trim(vendor_name), ''), 'Unknown')".to_string(),
             Self::RiskLevel => "COALESCE(risk_level, 'Unknown')".to_string(),
             Self::Availability => "availability_state".to_string(),
             Self::IsAvailable => "COALESCE(is_available, false)".to_string(),

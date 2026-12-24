@@ -53,10 +53,10 @@ use crate::{
 pub(super) fn missing_vendor_predicate(filter: &Filter) -> Option<&'static str> {
     match (&filter.op, &filter.value) {
         (FilterOp::Eq, FilterValue::Scalar(value)) if value.is_empty() => {
-            Some("(vendor_name IS NULL OR vendor_name = '')")
+            Some("(vendor_name IS NULL OR trim(vendor_name) = '')")
         }
         (FilterOp::NotEq, FilterValue::Scalar(value)) if value.is_empty() => {
-            Some("(vendor_name IS NOT NULL AND vendor_name <> '')")
+            Some("(vendor_name IS NOT NULL AND trim(vendor_name) <> '')")
         }
         _ => None,
     }

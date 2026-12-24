@@ -379,7 +379,7 @@ fn build_has_neighbor_clause(filter: &Filter) -> Result<Option<String>> {
     };
     let exists = "EXISTS (SELECT 1 FROM platform.mapper_topology_links mtl \
         WHERE mtl.local_device_id = di.device_id \
-        AND ((di.if_index IS NOT NULL AND mtl.local_if_index = di.if_index) \
+        AND ((di.if_index > 0 AND mtl.local_if_index = di.if_index) \
           OR (di.if_name IS NOT NULL AND mtl.local_if_name = di.if_name)))";
     Ok(Some(if want {
         exists.to_string()

@@ -26,7 +26,7 @@ const List<(String, Duration)> alertSnoozePresets = <(String, Duration)>[
 ///
 /// Explicitly excludes on-call plans, assignees, causes, runbooks, and alert
 /// comments (even if present in [AlertRecord.metadata]).
-class AlertDetailScreen extends ConsumerWidget {
+class AlertDetailScreen extends ConsumerStatefulWidget {
   const AlertDetailScreen({
     super.key,
     required this.alertId,
@@ -39,6 +39,45 @@ class AlertDetailScreen extends ConsumerWidget {
   final AlertRecord? initialAlert;
   final DevicePresence? devicePresenceOverride;
   final ValueChanged<String>? onOpenDevice;
+
+  @override
+  ConsumerState<AlertDetailScreen> createState() => _AlertDetailScreenState();
+}
+
+class _AlertDetailScreenState extends ConsumerState<AlertDetailScreen> {
+  bool _actionInFlight = false;
+  AlertRecord? _latest;
+  bool _deleted = false;
+
+  Future<void> _perform({
+    required String alertId,
+    required AlertActionType action,
+    Duration? snoozeDuration,
+  }) async {
+    if (_actionInFlight || !mounted) return;
+    setState(() => _actionInFlight = true);
+    try {
+      final result = await ref
+          .read(alertsControllerProvider.notifier)
+          .performAction(
+            alertId: alertId,
+            action: action,
+            snoozeDuration: snoozeDuration,
+          );
+      if (!mounted) return;
+      switch (result) {
+        case AlertActionApplied(:final alert):
+          setState(() => _latest = alert);
+        case AlertActionNotFound(kind: AlertNotFoundKind.alertDeleted):
+          setState(() => _deleted = true);
+        case AlertActionNotFound(kind: AlertNotFoundKind.routeMissing):
+        case null:
+          break;
+      }
+    } finally {
+      if (mounted) setState(() => _actionInFlight = false);
+    }
+  }
 
   Future<void> _showSnoozePicker(
     BuildContext context,
@@ -90,9 +129,7 @@ class AlertDetailScreen extends ConsumerWidget {
       ),
     );
     if (selected != null) {
-      await ref
-          .read(alertsControllerProvider.notifier)
-          .performAction(
+      await _perform(
             alertId: alert.id,
             action: AlertActionType.snooze,
             snoozeDuration: selected,
@@ -181,9 +218,7 @@ class AlertDetailScreen extends ConsumerWidget {
       case _MoreAlertAction.resolve:
         await _handleResolve(context, ref, alert, devicePresence);
       case _MoreAlertAction.unsnooze:
-        await ref
-            .read(alertsControllerProvider.notifier)
-            .performAction(alertId: alert.id, action: AlertActionType.unsnooze);
+        await _perform(alertId: alert.id, action: AlertActionType.unsnooze);
       case _MoreAlertAction.copyId:
         await _copyText(context, alert.id, 'Copied alert ID');
     }
@@ -231,9 +266,7 @@ class AlertDetailScreen extends ConsumerWidget {
       if (confirmed != true) return;
     }
 
-    await ref
-        .read(alertsControllerProvider.notifier)
-        .performAction(alertId: alert.id, action: AlertActionType.resolve);
+    await _perform(alertId: alert.id, action: AlertActionType.resolve);
   }
 
   String _severityLabel(AlertSeverity severity) => switch (severity) {
@@ -309,11 +342,13 @@ class AlertDetailScreen extends ConsumerWidget {
   }
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
     final now = ref.watch(clockProvider).now();
     final state = ref.watch(alertsControllerProvider);
-    final alert = state.findById(alertId) ?? initialAlert;
+    final alert = _deleted
+        ? null
+        : state.findById(widget.alertId) ?? _latest ?? widget.initialAlert;
 
     if (alert == null) {
       return Scaffold(
@@ -336,10 +371,12 @@ class AlertDetailScreen extends ConsumerWidget {
                   onPressed: () => Navigator.of(context).maybePop(),
                 ),
               ),
-              const Expanded(
+              Expanded(
                 child: ShiftEmptyView(
                   title: 'Alert not found',
-                  message: 'It may have already been resolved or removed.',
+                  message:
+                      state.notice ??
+                      'It may have already been resolved or removed.',
                 ),
               ),
             ],
@@ -350,7 +387,8 @@ class AlertDetailScreen extends ConsumerWidget {
 
     final isSnoozed = alert.isSnoozedAt(now);
     final devicePresence =
-        devicePresenceOverride ?? state.devicePresenceFor(alert.deviceUid);
+        widget.devicePresenceOverride ??
+        state.devicePresenceFor(alert.deviceUid);
     final isSolidCrimson =
         alert.status.isUnacknowledgedOpen && alert.severity.isHighPriority;
     final overlayStyle = isSolidCrimson || palette.brightness == Brightness.dark
@@ -411,6 +449,46 @@ class AlertDetailScreen extends ConsumerWidget {
                     ),
                     child: ShiftAlert404Banner(name: state.serverName),
                   ),
+                if (state.notice != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(
+                      ShiftSpacing.side,
+                      ShiftSpacing.small,
+                      ShiftSpacing.side,
+                      0,
+                    ),
+                    child: Container(
+                      key: const ValueKey<String>('alert_detail_notice_banner'),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: ShiftSpacing.medium,
+                        vertical: ShiftSpacing.small,
+                      ),
+                      decoration: BoxDecoration(
+                        color: palette.colors.subtle,
+                        borderRadius: BorderRadius.circular(ShiftRadii.control),
+                      ),
+                      child: Row(
+                        children: <Widget>[
+                          Expanded(
+                            child: Text(
+                              state.notice!,
+                              style: ShiftTypography.detail.toTextStyle(
+                                color: palette.colors.ink,
+                                platform: palette.platform,
+                              ),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Dismiss notice',
+                            icon: const Icon(Icons.close_rounded, size: 18),
+                            onPressed: () => ref
+                                .read(alertsControllerProvider.notifier)
+                                .dismissNotice(),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
                 if (hasTimeline)
                   _AlertDiagnosticTimeline(
                     alert: alert,
@@ -446,11 +524,11 @@ class AlertDetailScreen extends ConsumerWidget {
                           ? DeviceBadgeStatus.offline
                           : DeviceBadgeStatus.none,
                     ),
-                    trailing: onOpenDevice != null
+                    trailing: widget.onOpenDevice != null
                         ? ShiftTrailing.chevron
                         : ShiftTrailing.none,
-                    onTap: onOpenDevice != null
-                        ? () => onOpenDevice!(alert.deviceUid!)
+                    onTap: widget.onOpenDevice != null
+                        ? () => widget.onOpenDevice!(alert.deviceUid!)
                         : null,
                   ),
                   const ShiftHairlineDivider(),
@@ -483,18 +561,14 @@ class AlertDetailScreen extends ConsumerWidget {
                 child: _AlertFloatingActionBar(
                   alert: alert,
                   isSnoozed: isSnoozed,
-                  onAcknowledge: () => ref
-                      .read(alertsControllerProvider.notifier)
-                      .performAction(
+                  onAcknowledge: () => _perform(
                         alertId: alert.id,
                         action: AlertActionType.acknowledge,
                       ),
                   onResolve: () =>
                       _handleResolve(context, ref, alert, devicePresence),
                   onSnoozeOrUnsnooze: isSnoozed
-                      ? () => ref
-                            .read(alertsControllerProvider.notifier)
-                            .performAction(
+                      ? () => _perform(
                               alertId: alert.id,
                               action: AlertActionType.unsnooze,
                             )
@@ -946,8 +1020,14 @@ class _LanePainter extends CustomPainter {
     );
 
     if (isMetricLane) {
-      final threshold = thresholdValue ?? 0;
-      final value = metricValue ?? threshold;
+      final rawThreshold = thresholdValue;
+      final threshold = rawThreshold != null && rawThreshold.isFinite
+          ? rawThreshold
+          : 0.0;
+      final rawValue = metricValue;
+      final value = rawValue != null && rawValue.isFinite
+          ? rawValue
+          : threshold;
       final maxRef = (value > threshold ? value : threshold).clamp(
         1.0,
         double.infinity,
@@ -956,7 +1036,7 @@ class _LanePainter extends CustomPainter {
       final valueY = baseY - (value / maxRef).clamp(0.25, 0.92) * 26;
 
       // Dashed threshold line before and after trigger when present.
-      if (thresholdValue != null && thresholdValue! > 0) {
+      if (threshold > 0) {
         final threshPaint = Paint()
           ..color = accentColor.withValues(alpha: 0.55)
           ..strokeWidth = 1;

@@ -149,10 +149,16 @@ class AuthTokenResolver {
     required InstallationRecord installation,
     required Uri baseUri,
     bool forceRefresh = false,
+    String? rejectedToken,
   }) async {
     final store = _ref.read(installationStoreProvider);
     final tokens = await store.loadTokens(installation.id);
     if (tokens == null || tokens.accessToken.isEmpty) return null;
+    if (forceRefresh &&
+        rejectedToken != null &&
+        tokens.accessToken != rejectedToken) {
+      return tokens.accessToken;
+    }
 
     final now = _ref.read(clockProvider).now();
     if (!forceRefresh && !_tokenNeedsRefresh(tokens, now)) {
@@ -196,6 +202,31 @@ class AuthTokenResolver {
         return null;
     }
   }
+
+  /// Signs out of [installation], revoking its token on the server when the
+  /// OAuth endpoints can be discovered, and always wiping local session data.
+  Future<void> signOut(InstallationRecord installation) async {
+    final baseUri = ServiceRadarApi.normalizeServerAddress(
+      installation.serverAddress,
+    );
+    OAuthEndpoints? endpoints;
+    if (baseUri != null) {
+      try {
+        endpoints = await _ref
+            .read(_oauthEndpointsCacheProvider)
+            .get(_ref.read(serviceRadarApiProvider), baseUri);
+      } on Object {
+        endpoints = null;
+      }
+    }
+    await _ref
+        .read(oauthSessionManagerProvider)
+        .signOut(
+          installation: installation,
+          baseUri: baseUri,
+          endpoints: endpoints,
+        );
+  }
 }
 
 final authTokenResolverProvider = Provider<AuthTokenResolver>(
@@ -209,12 +240,14 @@ Future<String?> resolveValidAccessToken(
   required InstallationRecord installation,
   required Uri baseUri,
   bool forceRefresh = false,
+  String? rejectedToken,
 }) => ref
     .read(authTokenResolverProvider)
     .resolve(
       installation: installation,
       baseUri: baseUri,
       forceRefresh: forceRefresh,
+      rejectedToken: rejectedToken,
     );
 
 Future<T> _runWithAuthRetry<T>(
@@ -233,6 +266,7 @@ Future<T> _runWithAuthRetry<T>(
       installation: installation,
       baseUri: baseUri,
       forceRefresh: true,
+      rejectedToken: initialToken,
     );
     if (refreshed == null || refreshed == initialToken) rethrow;
     return action(refreshed);
@@ -274,9 +308,20 @@ Future<_SafeSrqlResult> _runSafeSrql(
 // ---- App lock reactive state ----
 
 class AppLockSnapshot {
-  const AppLockSnapshot({this.isLocked = false, this.timeoutSeconds});
+  const AppLockSnapshot({
+    this.isLocked = false,
+    this.isHydrating = false,
+    this.timeoutSeconds,
+  });
+
+  factory AppLockSnapshot.of(AppLockController controller) => AppLockSnapshot(
+    isLocked: controller.isLocked,
+    isHydrating: controller.isHydrating,
+    timeoutSeconds: controller.lockAfterSeconds,
+  );
 
   final bool isLocked;
+  final bool isHydrating;
   final int? timeoutSeconds;
 
   bool get isEnabled => timeoutSeconds != null;
@@ -285,22 +330,25 @@ class AppLockSnapshot {
 class AppLockStateNotifier extends Notifier<AppLockSnapshot> {
   @override
   AppLockSnapshot build() {
-    final controller = ref.watch(appLockControllerProvider);
-    return AppLockSnapshot(
-      isLocked: controller.isLocked,
-      timeoutSeconds: controller.lockAfterSeconds,
-    );
+    return AppLockSnapshot.of(ref.watch(appLockControllerProvider));
   }
 
+  /// Loads the persisted lock timeout after a cold start. The controller must
+  /// already be in [AppLockController.beginHydration] so the app stays locked
+  /// (and sends no requests) until this completes; an unreadable setting fails
+  /// closed by keeping the app locked.
   Future<void> loadPersistedTimeout() async {
     final store = ref.read(installationStoreProvider);
     final controller = ref.read(appLockControllerProvider);
-    final timeout = await store.loadLockTimeoutSeconds();
-    controller.setLockAfterSeconds(timeout);
-    state = AppLockSnapshot(
-      isLocked: controller.isLocked,
-      timeoutSeconds: controller.lockAfterSeconds,
-    );
+    int? timeout;
+    try {
+      timeout = await store.loadLockTimeoutSeconds();
+    } on Object {
+      timeout = 0;
+    }
+    if (!ref.mounted) return;
+    controller.completeHydration(timeout);
+    state = AppLockSnapshot.of(controller);
   }
 
   Future<void> setTimeoutSeconds(int? seconds) async {
@@ -493,9 +541,18 @@ final bootstrapProvider =
       BootstrapNotifier.new,
     );
 
+const overviewHomeDashboard = HomeDashboardChoice(
+  id: 'overview',
+  type: 'overview',
+  title: 'Overview',
+);
+
 final homeDashboardChoiceProvider = Provider<HomeDashboardChoice?>((ref) {
   final active = ref.watch(activeInstallationProvider);
-  if (active?.homeDashboard != null) return active!.homeDashboard;
+  final local = active?.homeDashboard;
+  if (local != null) {
+    return local.type == overviewHomeDashboard.type ? null : local;
+  }
   final bootstrapHome = ref.watch(bootstrapProvider).value?.homeDashboard;
   if (bootstrapHome == null) return null;
   return HomeDashboardChoice(
@@ -697,18 +754,28 @@ AlertRecord _withStatus(
   );
 }
 
+const Duration batchAckUndoWindow = Duration(seconds: 5);
+
 class AlertsController extends Notifier<AlertsState> {
   String? _lastLoadedInstallationId;
   Future<void>? _inFlightRefresh;
   String? _inFlightInstallationId;
+  Timer? _batchAckTimer;
 
   @override
   AlertsState build() {
+    _batchAckTimer?.cancel();
+    _batchAckTimer = null;
+    ref.onDispose(() {
+      _batchAckTimer?.cancel();
+      _batchAckTimer = null;
+    });
     final installationId = ref.watch(
       activeInstallationProvider.select((rec) => rec?.id),
     );
     ref.listen(appLockStateProvider.select((s) => s.isLocked), (prev, next) {
       if (prev == true && next == false) {
+        if (state.pendingBatchAck != null) unawaited(commitBatchAck());
         unawaited(refresh());
       }
     });
@@ -858,13 +925,22 @@ class AlertsController extends Notifier<AlertsState> {
     }
   }
 
-  /// Optimistically marks [alertIds] acknowledged and waits for the 5-second
-  /// [ShiftUndoBar] countdown before calling [commitBatchAck].
+  /// Optimistically marks [alertIds] acknowledged and commits them to the
+  /// server after [batchAckUndoWindow] unless [undoBatchAck] runs first.
+  ///
+  /// A batch that is still pending when a new one is staged is committed
+  /// immediately, so no acknowledgement is ever dropped.
   void stageBatchAck(List<String> alertIds) {
     if (alertIds.isEmpty) return;
+    if (state.pendingBatchAck != null) {
+      unawaited(commitBatchAck());
+    }
     final now = ref.read(clockProvider).now();
     final idSet = alertIds.toSet();
-    final previous = List<AlertRecord>.of(state.alerts);
+    final previous = [
+      for (final alert in state.alerts)
+        if (idSet.contains(alert.id)) alert,
+    ];
     final updated = [
       for (final alert in state.alerts)
         if (idSet.contains(alert.id) && alert.status.isUnacknowledgedOpen)
@@ -885,16 +961,39 @@ class AlertsController extends Notifier<AlertsState> {
       clearNotice: true,
       routeMissingBannerVisible: false,
     );
+    _batchAckTimer?.cancel();
+    _batchAckTimer = Timer(batchAckUndoWindow, () {
+      _batchAckTimer = null;
+      unawaited(commitBatchAck());
+    });
   }
 
   /// Reverts the staged batch acknowledge before it is sent to the server.
   void undoBatchAck() {
     final pending = state.pendingBatchAck;
     if (pending == null) return;
+    _batchAckTimer?.cancel();
+    _batchAckTimer = null;
     state = state.copyWith(
-      alerts: pending.previousAlerts,
+      alerts: _revert(state.alerts, pending.previousAlerts, pending.alertIds),
       clearPendingBatchAck: true,
     );
+  }
+
+  static List<AlertRecord> _revert(
+    List<AlertRecord> current,
+    List<AlertRecord> previous,
+    Iterable<String> ids,
+  ) {
+    final idSet = ids.toSet();
+    final previousById = {for (final a in previous) a.id: a};
+    return [
+      for (final alert in current)
+        if (idSet.contains(alert.id) && previousById.containsKey(alert.id))
+          previousById[alert.id]!
+        else
+          alert,
+    ]..sort(_compareAlerts);
   }
 
   /// Commits a staged (or explicit) batch acknowledge against the server.
@@ -904,15 +1003,22 @@ class AlertsController extends Notifier<AlertsState> {
   /// - Reloads and shows a plain notice if any alert was genuinely deleted.
   /// - Shows a partial summary when only some alerts succeed.
   Future<void> commitBatchAck([List<String>? explicitIds]) async {
-    final pending = state.pendingBatchAck;
+    final pending = explicitIds == null ? state.pendingBatchAck : null;
     final targetIds = explicitIds ?? pending?.alertIds ?? const [];
-    final rollbackAlerts = pending?.previousAlerts ?? state.alerts;
+    final previousAlerts = pending?.previousAlerts ?? state.alerts;
 
-    state = state.copyWith(clearPendingBatchAck: true);
+    if (pending != null) {
+      _batchAckTimer?.cancel();
+      _batchAckTimer = null;
+      if (ref.read(appLockStateProvider).isLocked) return;
+      state = state.copyWith(clearPendingBatchAck: true);
+    }
     if (targetIds.isEmpty) return;
 
     if (ref.read(appLockStateProvider).isLocked) {
-      state = state.copyWith(alerts: rollbackAlerts);
+      state = state.copyWith(
+        alerts: _revert(state.alerts, previousAlerts, targetIds),
+      );
       return;
     }
 
@@ -928,9 +1034,12 @@ class AlertsController extends Notifier<AlertsState> {
             installation: installation,
             baseUri: baseUri,
           );
+    if (!ref.mounted) return;
 
     if (installation == null || baseUri == null || accessToken == null) {
-      state = state.copyWith(alerts: rollbackAlerts);
+      state = state.copyWith(
+        alerts: _revert(state.alerts, previousAlerts, targetIds),
+      );
       return;
     }
 
@@ -938,11 +1047,14 @@ class AlertsController extends Notifier<AlertsState> {
     var failed = 0;
     var routeMissing = false;
     var anyDeleted = false;
-    final currentMap = {for (final a in rollbackAlerts) a.id: a};
+    final applied = <String, AlertRecord>{};
+    final deleted = <String>{};
+    final notApplied = <String>[];
 
     for (final id in targetIds) {
       if (routeMissing) {
         failed++;
+        notApplied.add(id);
         continue;
       }
       try {
@@ -960,22 +1072,28 @@ class AlertsController extends Notifier<AlertsState> {
         );
         switch (result) {
           case AlertActionApplied(:final alert):
-            currentMap[alert.id] = alert;
+            applied[alert.id] = alert;
             acknowledged++;
           case AlertActionNotFound(kind: AlertNotFoundKind.routeMissing):
             routeMissing = true;
             failed++;
+            notApplied.add(id);
           case AlertActionNotFound(kind: AlertNotFoundKind.alertDeleted):
             anyDeleted = true;
-            currentMap.remove(id);
+            deleted.add(id);
             failed++;
         }
       } on MobileHttpException {
         failed++;
+        notApplied.add(id);
       }
     }
+    if (!ref.mounted) return;
 
-    final nextAlerts = currentMap.values.toList()..sort(_compareAlerts);
+    final merged = [
+      for (final alert in _revert(state.alerts, previousAlerts, notApplied))
+        if (!deleted.contains(alert.id)) applied[alert.id] ?? alert,
+    ]..sort(_compareAlerts);
     String? notice;
     if (routeMissing) {
       notice = null;
@@ -991,7 +1109,7 @@ class AlertsController extends Notifier<AlertsState> {
     }
 
     state = state.copyWith(
-      alerts: nextAlerts,
+      alerts: merged,
       routeMissingBannerVisible: routeMissing,
       notice: notice,
       clearNotice: notice == null,
@@ -1099,7 +1217,6 @@ class HomeDataState {
     this.recentEvents = const [],
     this.traffic,
     this.laneSeries = const [],
-    this.failureSteps = const [],
     this.lastUpdatedAt,
     this.isLoading = false,
     this.isOffline = false,
@@ -1110,7 +1227,6 @@ class HomeDataState {
   final List<HomeEventItem> recentEvents;
   final HomeTrafficSummary? traffic;
   final List<OneDayLaneData> laneSeries;
-  final List<FailureStep> failureSteps;
   final DateTime? lastUpdatedAt;
   final bool isLoading;
   final bool isOffline;
@@ -1139,7 +1255,6 @@ class HomeDataState {
     HomeTrafficSummary? traffic,
     bool clearTraffic = false,
     List<OneDayLaneData>? laneSeries,
-    List<FailureStep>? failureSteps,
     DateTime? lastUpdatedAt,
     bool? isLoading,
     bool? isOffline,
@@ -1151,7 +1266,6 @@ class HomeDataState {
       recentEvents: recentEvents ?? this.recentEvents,
       traffic: clearTraffic ? null : (traffic ?? this.traffic),
       laneSeries: laneSeries ?? this.laneSeries,
-      failureSteps: failureSteps ?? this.failureSteps,
       lastUpdatedAt: lastUpdatedAt ?? this.lastUpdatedAt,
       isLoading: isLoading ?? this.isLoading,
       isOffline: isOffline ?? this.isOffline,
@@ -1224,19 +1338,17 @@ bool _srqlErrorMentionsStarRocks(_SafeSrqlResult safe) {
   return body != null && body.contains('starrocks_required');
 }
 
-(OneDayLaneData, List<FailureStep>) _buildOutagesLaneAndSteps(
+OneDayLaneData _buildOutagesLane(
   List<Map<String, Object?>> rows,
   DateTime windowStart,
-  DateTime now,
 ) {
   final counts = List<int>.filled(24, 0);
-  final parsedTransitions = <(DateTime, String)>[];
+  var total = 0;
 
   for (final row in rows) {
     final ts = asDateTime(row['changed_at']) ?? asDateTime(row['time']);
     if (ts == null) continue;
-    final uid = asString(row['device_uid']) ?? asString(row['device_id']) ?? '';
-    parsedTransitions.add((ts.toUtc(), uid));
+    total++;
     final offsetSeconds = ts.toUtc().difference(windowStart).inSeconds;
     if (offsetSeconds >= 0) {
       final bucket = (offsetSeconds ~/ 3600).clamp(0, 23);
@@ -1253,38 +1365,11 @@ bool _srqlErrorMentionsStarRocks(_SafeSrqlResult safe) {
       else
         LaneSegmentStatus.ok,
   ];
-  final total = parsedTransitions.length;
-  final lane = OneDayLaneData(
+  return OneDayLaneData(
     label: 'Outages',
     summary: total == 0 ? 'None' : '$total ${total == 1 ? 'drop' : 'drops'}',
     segments: segments,
   );
-
-  parsedTransitions.sort((a, b) => b.$1.compareTo(a.$1));
-  final recent = parsedTransitions.take(4).toList().reversed.toList();
-  final steps = <FailureStep>[];
-  if (recent.isNotEmpty) {
-    final origin = recent.first.$1;
-    for (var i = 0; i < recent.length; i++) {
-      final (ts, uid) = recent[i];
-      final diffMinutes = ts.difference(origin).inMinutes.clamp(0, 1440);
-      final offsetLabel = i == 0
-          ? '0m'
-          : diffMinutes < 60
-          ? '+${diffMinutes}m'
-          : '+${diffMinutes ~/ 60}h';
-      steps.add(
-        FailureStep(
-          label: uid.isNotEmpty ? uid : 'Device',
-          offsetLabel: offsetLabel,
-          timestamp: ts,
-          severity: AlertSeverity.critical,
-          deviceUid: uid.isNotEmpty ? uid : null,
-        ),
-      );
-    }
-  }
-  return (lane, steps);
 }
 
 OneDayLaneData _buildAlertsLane(List<Map<String, Object?>> rows) {
@@ -1314,6 +1399,8 @@ OneDayLaneData _buildAlertsLane(List<Map<String, Object?>> rows) {
   return OneDayLaneData(label: 'Alerts', summary: summary, segments: [status]);
 }
 
+const int _homeLogErrorRowLimit = 500;
+
 OneDayLaneData? _buildLogErrorsLane({
   required _SafeSrqlResult hourly,
   required _SafeSrqlResult? rollupFallback,
@@ -1321,21 +1408,18 @@ OneDayLaneData? _buildLogErrorsLane({
 }) {
   if (hourly.ok) {
     final counts = List<int>.filled(24, 0);
-    var total = 0;
-    for (final row in hourly.result!.results) {
-      final count = asInt(row['errors']) ?? asInt(row['count']) ?? 0;
-      total += count;
-      final ts =
-          asDateTime(row['bucket']) ??
-          asDateTime(row['time']) ??
-          asDateTime(row['timestamp']);
+    final rows = hourly.result!.results;
+    final total = rows.length;
+    for (final row in rows) {
+      final ts = asDateTime(row['timestamp']) ?? asDateTime(row['time']);
       if (ts != null) {
         final offsetSeconds = ts.toUtc().difference(windowStart).inSeconds;
         if (offsetSeconds >= 0) {
-          counts[(offsetSeconds ~/ 3600).clamp(0, 23)] += count;
+          counts[(offsetSeconds ~/ 3600).clamp(0, 23)]++;
         }
       }
     }
+    final totalLabel = total >= _homeLogErrorRowLimit ? '$total+' : '$total';
     final segments = [
       for (final c in counts)
         if (c >= 10)
@@ -1347,7 +1431,7 @@ OneDayLaneData? _buildLogErrorsLane({
     ];
     return OneDayLaneData(
       label: 'Log errors',
-      summary: total == 0 ? 'None' : '$total in 24h',
+      summary: total == 0 ? 'None' : '$totalLabel in 24h',
       segments: segments,
     );
   }
@@ -1547,7 +1631,7 @@ class HomeDataController extends Notifier<HomeDataState> {
 
     final logErrorsQuery =
         'in:logs $logErrorSeverityFilter ${srqlTimeRange(dayStart, nowUtc)} '
-        'stats:"count() as errors by time:1h" limit:25';
+        'sort:timestamp:desc limit:$_homeLogErrorRowLimit';
     final topSenderQuery =
         'in:flows ${srqlTimeRange(hourStart, nowUtc)} '
         'stats:"sum(bytes_total) as total_bytes by src_endpoint_ip" '
@@ -1559,7 +1643,7 @@ class HomeDataController extends Notifier<HomeDataState> {
       safe(SrqlQueryBuilder.camerasByState()), // 2
       safe(SrqlQueryBuilder.servicesTotals(time: 'last_1h')), // 3
       safe('in:otel_traces time:last_1h rollup_stats:summary'), // 4
-      safe('in:events time:last_24h stats:"count() as total"'), // 5
+      safe('in:events time:last_12h stats:"count() as total"'), // 5
       safe(
         SrqlQueryBuilder.largeInstallEvents(time: 'last_12h', limit: 20),
       ), // 6
@@ -1743,23 +1827,18 @@ class HomeDataController extends Notifier<HomeDataState> {
         );
       }
       recentEvents = parsed;
-      eventsCount = parsed.length;
-    } else if (eventsCountRes.ok) {
+    }
+    if (eventsCountRes.ok) {
       eventsCount =
           asInt(eventsCountRes.result!.results.firstOrNull?['total']) ??
           eventsCount;
+    } else if (events12hRes.ok) {
+      eventsCount = recentEvents.length;
     }
 
     final lanes = <OneDayLaneData>[];
-    var failureSteps = state.failureSteps;
     if (outagesRes.ok) {
-      final (outagesLane, steps) = _buildOutagesLaneAndSteps(
-        outagesRes.result!.results,
-        dayStart,
-        nowUtc,
-      );
-      lanes.add(outagesLane);
-      failureSteps = steps;
+      lanes.add(_buildOutagesLane(outagesRes.result!.results, dayStart));
     }
     if (alerts24hRes.ok) {
       lanes.add(_buildAlertsLane(alerts24hRes.result!.results));
@@ -1812,7 +1891,6 @@ class HomeDataController extends Notifier<HomeDataState> {
       traffic: nextTraffic,
       clearTraffic: clearTraffic,
       laneSeries: lanes.isNotEmpty ? lanes : state.laneSeries,
-      failureSteps: failureSteps,
       lastUpdatedAt: updatedAt,
       isLoading: false,
       isOffline: false,

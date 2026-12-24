@@ -16,6 +16,7 @@ ClassifiedPortsSummary classifyPorts(
   List<InterfaceRecord> ports, {
   Set<String> neighborUids = const <String>{},
   Set<String> starredUids = const <String>{},
+  Set<String> unstarredUids = const <String>{},
   Map<String, String> portClasses = const <String, String>{},
   Map<String, String> portNeighbors = const <String, String>{},
   Map<String, DateTime> noticedAtByUid = const <String, DateTime>{},
@@ -28,23 +29,30 @@ ClassifiedPortsSummary classifyPorts(
       return (a.ifName ?? '').compareTo(b.ifName ?? '');
     });
 
-  // Detect solid blocks of >= 12 adjacent down ports (by sorted ifIndex order).
   final blockDownIndices = <int>{};
   var runStart = -1;
-  for (var i = 0; i <= sorted.length; i++) {
-    final isDown = i < sorted.length && !sorted[i].isOperUp;
-    if (isDown && runStart == -1) {
-      runStart = i;
-    } else if (!isDown && runStart != -1) {
-      final runLen = i - runStart;
-      if (runLen >= 12) {
-        for (var j = runStart; j < i; j++) {
-          blockDownIndices.add(j);
-        }
+  void closeRun(int end) {
+    if (runStart != -1 && end - runStart >= 12) {
+      for (var j = runStart; j < end; j++) {
+        blockDownIndices.add(j);
       }
-      runStart = -1;
     }
+    runStart = -1;
   }
+
+  for (var i = 0; i < sorted.length; i++) {
+    final port = sorted[i];
+    final index = port.ifIndex;
+    if (index == null || !port.isUnexpectedlyDown) {
+      closeRun(i);
+      continue;
+    }
+    if (runStart != -1 && sorted[i - 1].ifIndex != index - 1) {
+      closeRun(i);
+    }
+    if (runStart == -1) runStart = i;
+  }
+  closeRun(sorted.length);
 
   final up = <ClassifiedPort>[];
   final importantDown = <ClassifiedPort>[];
@@ -73,7 +81,8 @@ ClassifiedPortsSummary classifyPorts(
         reasons.add(PortImportanceReason.portClass);
       }
     }
-    if (port.favorited || starredUids.contains(port.interfaceUid)) {
+    if (!unstarredUids.contains(port.interfaceUid) &&
+        (port.favorited || starredUids.contains(port.interfaceUid))) {
       reasons.add(PortImportanceReason.starred);
     }
     if (blockDownIndices.contains(i)) {
@@ -152,7 +161,7 @@ abstract interface class DevicesDataSource {
   Future<DeviceDetailData> loadDeviceDetail(String deviceUid);
   Future<List<PortSeriesPoint>> loadPortSeries(
     String deviceUid,
-    String interfaceUid, {
+    InterfaceRecord port, {
     required PortTimeRange range,
   });
 }
@@ -197,6 +206,49 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     }
   }
 
+  Future<SrqlResult> _loadOfflineSegment(DateTime utcNow) async {
+    try {
+      return await api.runSrqlQuery(
+        baseUri: baseUri,
+        accessToken: accessToken,
+        query: SrqlQueryBuilder.devicesOfflineScale(
+          now: utcNow,
+          limit: maxVisibleDeviceRows,
+        ),
+      );
+    } catch (err) {
+      if (!_isHttp400(err)) rethrow;
+      return api.runSrqlQuery(
+        baseUri: baseUri,
+        accessToken: accessToken,
+        query:
+            'in:devices availability:unavailable sort:last_seen:desc '
+            'limit:$maxVisibleDeviceRows',
+      );
+    }
+  }
+
+  /// Loads up to 100 fleet-wide devices for one availability segment so the
+  /// headline Online/Offline drill-ins can switch tabs without starving.
+  Future<List<DeviceRecord>> loadSegmentDevices({
+    required bool online,
+    required DateTime now,
+  }) async {
+    final result = online
+        ? await api.runSrqlQuery(
+            baseUri: baseUri,
+            accessToken: accessToken,
+            query: SrqlQueryBuilder.devicesOnlineScale(
+              limit: maxVisibleDeviceRows,
+            ),
+          )
+        : await _loadOfflineSegment(now.toUtc());
+    return result.results
+        .map(DeviceRecord.fromJson)
+        .take(maxVisibleDeviceRows)
+        .toList(growable: false);
+  }
+
   @override
   Future<DeviceFleetSnapshot> loadFleet({required DateTime now}) async {
     final utcNow = now.toUtc();
@@ -205,22 +257,8 @@ class SrqlDevicesDataSource implements DevicesDataSource {
 
     Future<SrqlResult?> loadOfflineSample() async {
       try {
-        return await api.runSrqlQuery(
-          baseUri: baseUri,
-          accessToken: accessToken,
-          query: SrqlQueryBuilder.devicesOfflineScale(
-            now: utcNow,
-            limit: maxVisibleDeviceRows,
-          ),
-        );
+        return await _loadOfflineSegment(utcNow);
       } catch (err) {
-        if (_isHttp400(err)) {
-          return _trySrql(
-            'in:devices availability:unavailable sort:last_seen:desc '
-            'limit:$maxVisibleDeviceRows',
-            onError: recordError,
-          );
-        }
         recordError(err);
         return null;
       }
@@ -275,6 +313,8 @@ class SrqlDevicesDataSource implements DevicesDataSource {
           limit: maxVisibleDeviceRows,
         ),
       ),
+      // 9: Optional true >30d stale count (older servers may return HTTP 400).
+      _trySrql(SrqlQueryBuilder.devicesNotSeenOver30DaysCount(now: utcNow)),
     ]);
 
     final totalsRes = results[0];
@@ -286,6 +326,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     final offlineRes = results[6];
     final onlineRes = results[7];
     final staleRes = results[8];
+    final staleCountRes = results[9];
 
     final anySucceeded = results.any((r) => r != null);
     final fatalError = firstError;
@@ -355,8 +396,21 @@ class SrqlDevicesDataSource implements DevicesDataSource {
         ? _parseOutageWave24h(historyRes.results, utcNow)
         : baseSnapshot.wentOffline24h;
 
-    final totalCount = totals?.total ?? baseSnapshot.totalCount;
-    final offlineCount = totals?.offline ?? baseSnapshot.offlineCount;
+    final serverStaleCount = staleCountRes == null
+        ? null
+        : _parseCount(staleCountRes.results);
+    final notSeen30dCount = serverStaleCount ?? baseSnapshot.notSeen30dCount;
+
+    final int totalCount;
+    final int offlineCount;
+    if (totals != null) {
+      final stale = notSeen30dCount.clamp(0, totals.offline);
+      offlineCount = totals.offline - stale;
+      totalCount = totals.total - stale;
+    } else {
+      offlineCount = baseSnapshot.offlineCount;
+      totalCount = baseSnapshot.totalCount;
+    }
     final onlineCount = totals?.online ?? baseSnapshot.onlineCount;
     final unknownCount = totals?.unknown ?? baseSnapshot.unknownCount;
 
@@ -364,13 +418,13 @@ class SrqlDevicesDataSource implements DevicesDataSource {
       totalCount: totalCount,
       offlineCount: offlineCount,
       onlineCount: onlineCount,
-      notSeen30dCount: baseSnapshot.notSeen30dCount,
+      notSeen30dCount: notSeen30dCount,
       unknownCount: unknownCount,
       wentOffline24h: List<int>.unmodifiable(waveBuckets),
       hasSiteTags: baseSnapshot.hasSiteTags || serverHasSiteTags,
       devices: baseSnapshot.devices,
       asOf: utcNow,
-      serverTotalOverride: totals?.total,
+      serverTotalOverride: totals == null ? null : totalCount,
       serverGroups: Map<DeviceGroupBy, List<DeviceGroupSummary>>.unmodifiable(
         serverGroups,
       ),
@@ -397,8 +451,10 @@ class SrqlDevicesDataSource implements DevicesDataSource {
       values = rawKeys;
     } else if (cachedRawKeys != null && cachedRawKeys.isNotEmpty) {
       values = cachedRawKeys.toList(growable: false);
-    } else if (groupBy == DeviceGroupBy.type && groupKey != 'Other devices') {
-      values = _fallbackRawKeysForTypeGroup(groupKey);
+    } else if (groupBy == DeviceGroupBy.type) {
+      values = groupKey == _otherDevicesLabel
+          ? const <String>[_serverMissingLabel]
+          : _fallbackRawKeysForTypeGroup(groupKey);
     } else {
       values = <String>[groupKey];
     }
@@ -406,19 +462,23 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     final clauses = <String>['in:devices'];
     switch (groupBy) {
       case DeviceGroupBy.type:
-        if (groupKey != 'Other devices') {
-          clauses.add('type:${srqlValueList(values)}');
-        }
+        clauses.add('type:${srqlValueList(values)}');
       case DeviceGroupBy.vendor:
-        if (groupKey != 'Unknown vendor') {
-          clauses.add('vendor_name:${srqlValueList(values)}');
-        }
+        clauses.add(
+          groupKey == _missingVendorLabel
+              ? 'vendor_name:""'
+              : 'vendor_name:${srqlValueList(values)}',
+        );
       case DeviceGroupBy.site:
-        if (groupKey != 'Untagged') {
-          clauses.add('tags.site:${srqlValueList(values)}');
-        }
+        clauses.add(
+          groupKey == _missingSiteLabel
+              ? '!tags:site'
+              : 'tags.site:${srqlValueList(values)}',
+        );
       case DeviceGroupBy.network:
-        if (groupKey != 'No address') {
+        if (groupKey == _missingNetworkLabel) {
+          clauses.addAll(const <String>['!ip:"%.%"', '!ip:"%:%"']);
+        } else {
           clauses.add('ip:${srqlQuote(values.first)}');
         }
     }
@@ -446,11 +506,12 @@ class SrqlDevicesDataSource implements DevicesDataSource {
         query: primaryQuery,
       );
     } catch (err) {
-      if (isAvailable || !_isHttp400(err)) rethrow;
+      if (!_isHttp400(err)) rethrow;
+      final fallbackSort = isAvailable ? '' : ' sort:hostname:asc';
       result = await api.runSrqlQuery(
         baseUri: baseUri,
         accessToken: accessToken,
-        query: '${clauses.join(' ')} sort:hostname:asc limit:$clamped',
+        query: '${clauses.join(' ')}$fallbackSort limit:$clamped',
       );
     }
 
@@ -458,7 +519,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     // singular type term so case/wording drift never leaves a populated group empty.
     if (result.results.isEmpty &&
         groupBy == DeviceGroupBy.type &&
-        groupKey != 'Other devices') {
+        groupKey != _otherDevicesLabel) {
       final singular = _singularTermForType(groupKey, values);
       final fallbackClauses = <String>[
         'in:devices',
@@ -509,7 +570,11 @@ class SrqlDevicesDataSource implements DevicesDataSource {
         onError: recordError,
       ),
       _trySrql(
-        SrqlQueryBuilder.deviceAvailabilityHistory(deviceUid),
+        SrqlQueryBuilder.deviceAvailabilityHistory(
+          deviceUid,
+          time: 'last_90d',
+          limit: 500,
+        ),
         onError: recordError,
       ),
       _trySrql(
@@ -546,7 +611,6 @@ class SrqlDevicesDataSource implements DevicesDataSource {
           DeviceAvailabilityEvent(
             changedAt: dt,
             available: state == 'available' || state == 'online',
-            reason: row['reason']?.toString(),
           ),
         );
       }
@@ -571,9 +635,11 @@ class SrqlDevicesDataSource implements DevicesDataSource {
   @override
   Future<List<PortSeriesPoint>> loadPortSeries(
     String deviceUid,
-    String interfaceUid, {
+    InterfaceRecord port, {
     required PortTimeRange range,
   }) async {
+    final ifIndex = port.ifIndex;
+    if (ifIndex == null) return const <PortSeriesPoint>[];
     final timeToken = switch (range) {
       PortTimeRange.last1h => 'last_1h',
       PortTimeRange.last6h => 'last_6h',
@@ -583,24 +649,75 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     final result = await api.runSrqlQuery(
       baseUri: baseUri,
       accessToken: accessToken,
-      query: SrqlQueryBuilder.deviceMetricSeries(
+      query: SrqlQueryBuilder.interfaceTrafficSeries(
         deviceUid,
-        metricType: 'interface',
-        metricName: 'bps:$interfaceUid',
+        ifIndex: ifIndex,
         time: timeToken,
       ),
     );
-    final points = <PortSeriesPoint>[];
-    for (final row in result.results) {
-      final rawTs = row['timestamp'] ?? row['bucket'];
-      final ts = rawTs is String ? DateTime.tryParse(rawTs) : null;
-      if (ts == null) continue;
-      final inVal = (row['in_bps'] as num?)?.toDouble() ?? 0;
-      final outVal = (row['out_bps'] as num?)?.toDouble() ?? 0;
-      points.add(PortSeriesPoint(timestamp: ts, inBps: inVal, outBps: outVal));
-    }
-    return points;
+    return parseInterfaceTrafficSeries(result.results);
   }
+}
+
+const Set<String> _inboundOctetSeries = <String>{
+  'ifHCInOctets',
+  'ifInOctets',
+  'network.bytes_recv',
+};
+
+const Set<String> _outboundOctetSeries = <String>{
+  'ifHCOutOctets',
+  'ifOutOctets',
+  'network.bytes_sent',
+};
+
+/// Converts SRQL downsample rows (`{timestamp, series, value}`, where `value`
+/// is a per-second octet rate split by `series:metric_name`) into bit-rate
+/// points. When both 64-bit and 32-bit counters report the same bucket, the
+/// larger reading wins instead of double counting.
+List<PortSeriesPoint> parseInterfaceTrafficSeries(
+  List<Map<String, Object?>> rows,
+) {
+  final inByTs = <DateTime, double>{};
+  final outByTs = <DateTime, double>{};
+  for (final row in rows) {
+    final ts = asDateTime(row['timestamp'])?.toUtc();
+    final value = (row['value'] as num?)?.toDouble();
+    final series = row['series']?.toString();
+    if (ts == null || value == null || !value.isFinite || series == null) {
+      continue;
+    }
+    final bps = value * 8;
+    if (_inboundOctetSeries.contains(series)) {
+      final prev = inByTs[ts];
+      if (prev == null || bps > prev) inByTs[ts] = bps;
+      outByTs.putIfAbsent(ts, () => 0);
+    } else if (_outboundOctetSeries.contains(series)) {
+      final prev = outByTs[ts];
+      if (prev == null || bps > prev) outByTs[ts] = bps;
+      inByTs.putIfAbsent(ts, () => 0);
+    }
+  }
+  final timestamps = inByTs.keys.toList()..sort();
+  return <PortSeriesPoint>[
+    for (final ts in timestamps)
+      PortSeriesPoint(
+        timestamp: ts,
+        inBps: inByTs[ts] ?? 0,
+        outBps: outByTs[ts] ?? 0,
+      ),
+  ];
+}
+
+int? _parseCount(List<Map<String, Object?>> rows) {
+  if (rows.isEmpty) return 0;
+  var total = 0;
+  for (final row in rows) {
+    final count = asInt(row['devices']) ?? asInt(row['count']);
+    if (count == null) return null;
+    total += count;
+  }
+  return total;
 }
 
 ({int total, int online, int offline, int unknown}) _parseAvailabilityTotals(
@@ -665,15 +782,18 @@ _parseServerGroupRows(List<Map<String, Object?>> rows, DeviceGroupBy by) {
       DeviceGroupBy.network =>
         (row['network'] ?? row['subnet'] ?? row['cidr'])?.toString(),
     };
-    final trimmed = rawValue?.trim() ?? '';
+    final rawTrimmed = rawValue?.trim() ?? '';
+    final isMissing =
+        by != DeviceGroupBy.type && rawTrimmed == _serverMissingLabel;
+    final trimmed = isMissing ? '' : rawTrimmed;
     if (by == DeviceGroupBy.site && trimmed.isNotEmpty) {
       hasNonEmptySite = true;
     }
     final label = switch (by) {
       DeviceGroupBy.type => classifyDeviceKind(trimmed).name,
-      DeviceGroupBy.vendor => trimmed.isEmpty ? 'Unknown vendor' : trimmed,
-      DeviceGroupBy.site => trimmed.isEmpty ? 'Untagged' : trimmed,
-      DeviceGroupBy.network => trimmed.isEmpty ? 'No address' : trimmed,
+      DeviceGroupBy.vendor => trimmed.isEmpty ? _missingVendorLabel : trimmed,
+      DeviceGroupBy.site => trimmed.isEmpty ? _missingSiteLabel : trimmed,
+      DeviceGroupBy.network => trimmed.isEmpty ? _missingNetworkLabel : trimmed,
     };
 
     if (trimmed.isNotEmpty) {
@@ -729,6 +849,12 @@ _parseServerGroupRows(List<Map<String, Object?>> rows, DeviceGroupBy by) {
 
   return (groups: groups, rawKeys: rawKeys, hasNonEmptySite: hasNonEmptySite);
 }
+
+const String _serverMissingLabel = 'Unknown';
+const String _otherDevicesLabel = 'Other devices';
+const String _missingVendorLabel = 'Unknown vendor';
+const String _missingSiteLabel = 'Untagged';
+const String _missingNetworkLabel = 'No address';
 
 const Map<String, List<String>> _fallbackTypeRawKeys = <String, List<String>>{
   'access points': <String>['Access Point', 'access_point', 'ap', 'wap'],

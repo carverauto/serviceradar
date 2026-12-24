@@ -6,125 +6,6 @@ import '../../widgets/shift_rows.dart';
 import 'explore_models.dart';
 import 'srql_escape_sheet.dart';
 
-/// Closed header showing tappable underlined sentence words,
-/// `Change (N conditions)`, and a `Star` toggle button.
-class SentenceQuestionClosedBar extends StatelessWidget {
-  const SentenceQuestionClosedBar({
-    super.key,
-    required this.question,
-    required this.isStarred,
-    required this.onEdit,
-    required this.onToggleStar,
-    required this.onOpenSrql,
-    this.now,
-  });
-
-  final SentenceQuestion question;
-  final bool isStarred;
-  final VoidCallback onEdit;
-  final VoidCallback onToggleStar;
-  final VoidCallback onOpenSrql;
-  final DateTime? now;
-
-  @override
-  Widget build(BuildContext context) {
-    final palette = ShiftPalette.of(context);
-    final conditionCount =
-        question.conditions.length +
-        question.extra.length +
-        (question.time != null ? 1 : 0);
-    final sentence = question.describe(now: now);
-
-    return Container(
-      key: const ValueKey<String>('question_closed_bar'),
-      padding: const EdgeInsets.fromLTRB(
-        ShiftSpacing.side,
-        ShiftSpacing.small,
-        ShiftSpacing.small,
-        ShiftSpacing.medium,
-      ),
-      decoration: BoxDecoration(
-        color: palette.colors.surface,
-        border: Border(bottom: BorderSide(color: palette.colors.line)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: <Widget>[
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Expanded(
-                child: InkWell(
-                  key: const ValueKey<String>('question_sentence_tap'),
-                  onTap: onEdit,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    child: Text(
-                      sentence,
-                      style: ShiftTypography.narrow.sentenceWord
-                          .toTextStyle(
-                            color: palette.colors.ink,
-                            platform: palette.platform,
-                          )
-                          .copyWith(
-                            decoration: TextDecoration.underline,
-                            decorationColor: palette.colors.brand,
-                            decorationThickness: 2,
-                          ),
-                    ),
-                  ),
-                ),
-              ),
-              IconButton(
-                key: const ValueKey<String>('question_star_button'),
-                tooltip: isStarred
-                    ? 'Remove from Your questions'
-                    : 'Save question',
-                onPressed: onToggleStar,
-                icon: Icon(
-                  isStarred ? Icons.star_rounded : Icons.star_outline_rounded,
-                  color: isStarred
-                      ? palette.status.warning.foreground
-                      : palette.colors.muted,
-                ),
-              ),
-              PopupMenuButton<String>(
-                key: const ValueKey<String>('question_more_menu'),
-                tooltip: 'More options',
-                onSelected: (value) {
-                  if (value == 'srql') onOpenSrql();
-                },
-                itemBuilder: (_) => const <PopupMenuEntry<String>>[
-                  PopupMenuItem<String>(
-                    value: 'srql',
-                    child: Text('This question as SRQL'),
-                  ),
-                ],
-              ),
-            ],
-          ),
-          const SizedBox(height: ShiftSpacing.small),
-          OutlinedButton.icon(
-            key: const ValueKey<String>('question_change_button'),
-            onPressed: onEdit,
-            icon: const Icon(Icons.tune_rounded, size: 16),
-            label: Text(
-              'Change ($conditionCount condition${conditionCount == 1 ? '' : 's'})',
-            ),
-            style: OutlinedButton.styleFrom(
-              minimumSize: const Size(0, 36),
-              padding: const EdgeInsets.symmetric(
-                horizontal: ShiftSpacing.medium,
-                vertical: 6,
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
 enum _BuilderSlot { subject, conditions, time }
 
 /// Interactive no-SRQL sentence builder sheet backed by [SentenceQuestion],
@@ -252,7 +133,6 @@ class _QuestionBuilderSheetState extends State<QuestionBuilderSheet> {
       QuestionViewMode.group => QuestionView.group(
         _defaultGroupBy(_draft.kind),
       ),
-      QuestionViewMode.time => const QuestionView.time('1h'),
     };
     setState(() => _draft = _draft.copyWith(view: nextView));
   }
@@ -260,8 +140,7 @@ class _QuestionBuilderSheetState extends State<QuestionBuilderSheet> {
   String _defaultGroupBy(QuestionKind kind) => switch (kind) {
     QuestionKind.logs => 'level',
     QuestionKind.alerts => 'device',
-    QuestionKind.cameras => 'maker',
-    QuestionKind.ports => 'if_name',
+    QuestionKind.ports => 'device',
     QuestionKind.devices => 'type',
     QuestionKind.events => 'severity',
     QuestionKind.agents => 'status',
@@ -285,13 +164,11 @@ class _QuestionBuilderSheetState extends State<QuestionBuilderSheet> {
   String _viewModeLabel(QuestionViewMode mode) => switch (mode) {
     QuestionViewMode.list => 'List',
     QuestionViewMode.group => 'Groups',
-    QuestionViewMode.time => 'By time',
   };
 
   IconData _viewModeIcon(QuestionViewMode mode) => switch (mode) {
     QuestionViewMode.list => Icons.view_agenda_outlined,
     QuestionViewMode.group => Icons.bar_chart_rounded,
-    QuestionViewMode.time => Icons.schedule_rounded,
   };
 
   List<(String key, String label, String meta, QuestionCondition cond)>
@@ -325,20 +202,6 @@ class _QuestionBuilderSheetState extends State<QuestionBuilderSheet> {
           QuestionCondition(values: ['critical']),
         ),
         ('state', 'Open', 'Status', QuestionCondition(values: ['open'])),
-      ],
-      QuestionKind.cameras => const [
-        (
-          'state',
-          'Offline',
-          'Availability',
-          QuestionCondition(values: ['offline']),
-        ),
-        (
-          'maker',
-          'Vendor filter',
-          'Manufacturer',
-          QuestionCondition(values: ['Generic']),
-        ),
       ],
       QuestionKind.ports => const [
         (
@@ -674,11 +537,6 @@ class _QuestionBuilderSheetState extends State<QuestionBuilderSheet> {
                             key: ValueKey<String>('builder_view_group'),
                             value: QuestionViewMode.group,
                             child: Text('Groups'),
-                          ),
-                          PopupMenuItem<QuestionViewMode>(
-                            key: ValueKey<String>('builder_view_time'),
-                            value: QuestionViewMode.time,
-                            child: Text('By time'),
                           ),
                         ],
                     child: Container(

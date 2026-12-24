@@ -3,6 +3,9 @@ import 'json_helpers.dart';
 /// The highest mobile API level spoken by this client.
 const int supportedMobileApiLevel = 1;
 
+/// The RFC 8252 private-use redirect URI registered for this app.
+const String mobileOAuthRedirectUri = 'com.serviceradar.mobile:/oauth/callback';
+
 /// Failure classifications produced during server discovery or connection.
 enum ConnectionProblem {
   offline('offline'),
@@ -51,11 +54,12 @@ class OAuthEndpoints {
         scope == null) {
       return null;
     }
-    if (!authPath.startsWith('/') ||
-        !tokenPath.startsWith('/') ||
-        !revocationPath.startsWith('/')) {
+    if (!_isServerPath(authPath) ||
+        !_isServerPath(tokenPath) ||
+        !_isServerPath(revocationPath)) {
       return null;
     }
+    if (redirectUri != mobileOAuthRedirectUri) return null;
     return OAuthEndpoints(
       authorizationPath: authPath,
       tokenPath: tokenPath,
@@ -65,6 +69,19 @@ class OAuthEndpoints {
       scope: scope,
     );
   }
+}
+
+bool _isServerPath(String path) {
+  if (!path.startsWith('/') || path.startsWith('//')) return false;
+  if (path.split('/').any((segment) => segment == '.' || segment == '..')) {
+    return false;
+  }
+  final parsed = Uri.tryParse(path);
+  return parsed != null &&
+      !parsed.hasScheme &&
+      !parsed.hasAuthority &&
+      !parsed.hasQuery &&
+      !parsed.hasFragment;
 }
 
 class SignInAvailability {

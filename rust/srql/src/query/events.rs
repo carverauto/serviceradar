@@ -12,7 +12,7 @@ use self::{
 use super::{
     BindParam, QueryPlan, bind_sql_param, rewrite_placeholders,
     stats_common::{
-        GroupedCountSpec, default_order_clause, group_by_clause, jsonb_payload_expr,
+        GroupedCountSpec, group_by_clause, grouped_order_clause, jsonb_payload_expr,
         parse_grouped_count_spec,
     },
 };
@@ -203,7 +203,7 @@ fn build_grouped_stats_sql(plan: &QueryPlan, spec: &GroupedCountSpec) -> Result<
     let inner = super::diesel_sql(&build_count_query(plan)?)?;
     let payload = jsonb_payload_expr(spec);
     let group_sql = group_by_clause(&spec.groups);
-    let order_sql = default_order_clause(spec);
+    let order_sql = grouped_order_clause(&plan.order, spec);
     let limit = plan.limit.max(1);
     let offset = plan.offset.max(0);
     Ok(format!(

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
 
 /// Clock abstraction enabling deterministic tests and scenario replay.
@@ -34,6 +35,10 @@ class LocalAuthDeviceAuthProvider implements DeviceAuthProvider {
       );
     } on LocalAuthException {
       return false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
     }
   }
 }
@@ -53,11 +58,37 @@ class AppLockController {
   int? _timeoutSeconds;
   DateTime? _backgroundedAt;
   bool _isLocked = false;
+  bool _isHydrating = false;
   final List<Completer<void>> _unlockWaiters = [];
 
   int? get lockAfterSeconds => _timeoutSeconds;
   bool get isLocked => _isLocked;
   bool get isEnabled => _timeoutSeconds != null;
+
+  /// True between [beginHydration] and [completeHydration]; the app is held
+  /// locked so no request leaves before the persisted lock setting is known.
+  bool get isHydrating => _isHydrating;
+
+  /// Fails closed on cold start until the persisted timeout is loaded.
+  void beginHydration() {
+    _isHydrating = true;
+    _isLocked = true;
+  }
+
+  /// Applies the persisted [timeoutSeconds] after a cold start: stays locked
+  /// when app lock is enabled, otherwise releases queued requests.
+  void completeHydration(int? timeoutSeconds) {
+    final timeout = (timeoutSeconds != null && timeoutSeconds >= 0)
+        ? timeoutSeconds
+        : null;
+    _isHydrating = false;
+    _timeoutSeconds = timeout;
+    if (timeout == null) {
+      _releaseWaiters();
+    } else {
+      onRestart();
+    }
+  }
 
   void setLockAfterSeconds(int? seconds) {
     if (seconds != null && seconds < 0) {
@@ -113,6 +144,7 @@ class AppLockController {
   /// Attempts biometric/passcode unlock; releases queued work only on success.
   Future<bool> unlock({String reason = 'Unlock ServiceRadar'}) async {
     if (!_isLocked) return true;
+    if (_isHydrating) return false;
     final authenticated = await _authProvider.authenticate(reason: reason);
     if (!authenticated) return false;
     _releaseWaiters();

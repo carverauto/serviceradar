@@ -103,9 +103,12 @@ final questionResultsDataSourceProvider =
       return session.questionSource(ref.watch(serviceRadarApiProvider));
     });
 
+/// Saved questions are scoped to the active installation: they are discarded
+/// when it changes, and sign-out invalidates them.
 final savedQuestionsControllerProvider = Provider<SavedQuestionsController>((
   ref,
 ) {
+  ref.watch(activeInstallationProvider.select((rec) => rec?.id));
   final controller = SavedQuestionsController();
   ref.onDispose(controller.dispose);
   return controller;
@@ -252,6 +255,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
       final loc = state.matchedLocation;
       final isPublic =
           loc == AppRoutes.connect || loc == AppRoutes.installations;
+      if (ref.read(appLockStateProvider).isLocked) return null;
       if (ref.read(installationsProvider).isLoading) return null;
       final sessionAsync = ref.read(activeApiSessionProvider);
       if (sessionAsync.isLoading) return null;
@@ -515,6 +519,26 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             now: now,
             onAlertTap: (a) =>
                 ctx.push('/alerts/${Uri.encodeComponent(a.id)}', extra: a),
+            onBatchAction: (action, selected) {
+              final notifier = ref.read(alertsControllerProvider.notifier);
+              if (action == AlertActionType.acknowledge) {
+                unawaited(
+                  notifier.commitBatchAck([for (final a in selected) a.id]),
+                );
+                return;
+              }
+              unawaited(() async {
+                for (final alert in selected) {
+                  await notifier.performAction(
+                    alertId: alert.id,
+                    action: action,
+                    snoozeDuration: action == AlertActionType.snooze
+                        ? const Duration(hours: 1)
+                        : null,
+                  );
+                }
+              }());
+            },
           ),
         ),
       ),
@@ -527,39 +551,26 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           parse: (rows) => rows
               .map((r) => ScaleAnomalyItem(episode: AnomalyEpisode.fromJson(r)))
               .toList(),
-          builder: (_, items, now) =>
-              ScaleAnomaliesScreen(anomalies: items, now: now),
+          builder: (_, items, now) => _SessionGate(
+            builder: (_, r, session, _) => ScaleAnomaliesScreen(
+              anomalies: items,
+              now: now,
+              loadEvidence: (item) => _loadAnomalyEvidence(r, session, item),
+            ),
+          ),
         ),
       ),
       GoRoute(
         path: AppRoutes.scaleBgp,
         builder: (context, state) => _ScaleRouteLoader<List<ScaleBgpPeer>>(
           title: 'BGP peers',
-          query: SrqlQueryBuilder.largeInstallBgpPeers(),
-          fallbackQuery: 'in:bmp_events time:last_7d sort:time:desc limit:100',
-          parse: (rows) => rows
-              .map((r) => ScaleBgpPeer(session: BgpPeerSession.fromJson(r)))
-              .toList(),
+          load: _loadBgpPeers,
           builder: (_, peers, now) => ScaleBgpScreen(peers: peers, now: now),
         ),
       ),
       GoRoute(
         path: AppRoutes.scaleEvents,
-        builder: (context, state) => _ScaleRouteLoader<List<ScaleEventRecord>>(
-          title: 'Events',
-          query: SrqlQueryBuilder.largeInstallEvents(),
-          fallbackQuery: 'in:events sort:time:desc limit:100',
-          parse: (rows) => rows
-              .map(
-                (r) => ScaleEventRecord(
-                  event: NetworkEvent.fromJson(r),
-                  severityId: asInt(r['severity_id']) ?? 0,
-                ),
-              )
-              .toList(),
-          builder: (_, events, now) =>
-              ScaleEventsScreen(events: events, now: now),
-        ),
+        builder: (context, state) => const _ScaleEventsRoute(),
       ),
       GoRoute(
         path: AppRoutes.scalePorts,
@@ -583,54 +594,22 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: AppRoutes.scaleRequests,
         builder: (context, state) => _ScaleRouteLoader<List<ScaleServiceStat>>(
           title: 'Requests',
-          query: 'in:otel_trace_summaries time:last_1h sort:timestamp:desc limit:100',
-          fallbackQuery:
-              'in:otel_traces time:last_1h sort:timestamp:desc limit:100',
-          parse: (rows) => ScaleServiceStat.aggregateTraces(
-            rows.map((r) {
-              final normalized = Map<String, Object?>.of(r);
-              normalized['root_service_name'] ??= r['service_name'];
-              normalized['root_span_name'] ??= r['name'];
-              if (normalized['duration_ms'] == null) {
-                final start = asBigInt(r['start_time_unix_nano']);
-                final end = asBigInt(r['end_time_unix_nano']);
-                if (start != null && end != null && end >= start) {
-                  normalized['duration_ms'] = (end - start).toDouble() / 1e6;
-                }
-              }
-              return TraceSummary.fromJson(normalized);
-            }).toList(),
-          ),
+          load: _loadRequestStats,
           builder: (_, services, _) => ScaleRequestsScreen(services: services),
         ),
       ),
       GoRoute(
         path: AppRoutes.scaleWeaknesses,
-        builder: (context, state) =>
-            _ScaleRouteLoader<List<ScaleWeaknessRecord>>(
-              title: 'Weaknesses',
-              query: SrqlQueryBuilder.largeInstallWeaknesses(),
-              fallbackQuery:
-                  'in:endpoint_vulnerability_assessments status:active '
-                  'sort:last_seen_at:desc limit:100',
-              parse: (rows) => rows
-                  .map(
-                    (r) => ScaleWeaknessRecord(
-                      assessment: VulnerabilityAssessment.fromJson(r),
-                      exploitAvailable: asBool(r['exploit_available']) ?? false,
-                      packageName: asString(r['package_name']),
-                      fixedVersion: asString(r['fixed_version']),
-                      deviceName: asString(r['device_hostname']),
-                    ),
-                  )
-                  .toList(),
-              builder: (_, items, _) => ScaleWeaknessesScreen(
-                assessments: items,
-                starRocksAvailable: !_flowsMissingStarRocks(
-                  ref.read(bootstrapProvider).value,
-                ),
-              ),
+        builder: (context, state) => _ScaleRouteLoader<ScaleWeaknessSummary>(
+          title: 'Weaknesses',
+          load: _loadWeaknessSummary,
+          builder: (_, summary, _) => ScaleWeaknessesScreen(
+            summary: summary,
+            starRocksAvailable: !_flowsMissingStarRocks(
+              ref.read(bootstrapProvider).value,
             ),
+          ),
+        ),
       ),
       GoRoute(
         path: AppRoutes.settings,
@@ -763,7 +742,7 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
               extra: SentenceQuestion(
                 kind: QuestionKind.logs,
                 conditions: const <String, QuestionCondition>{
-                  'level': QuestionCondition(values: <String>['errors']),
+                  'level': QuestionCondition(values: <String>['error']),
                 },
                 time: 'time:last_1h',
               ),
@@ -827,19 +806,212 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
   }
 }
 
+bool _isBadRequest(Object err) =>
+    err is MobileHttpException && err.statusCode == 400;
+
+Future<ScaleAnomalyItem> _loadAnomalyEvidence(
+  WidgetRef ref,
+  ActiveApiSession session,
+  ScaleAnomalyItem item,
+) async {
+  final center = item.effectiveAnomalyAt;
+  if (center == null || item.episode.episodeUid.isEmpty) return item;
+  final rows = await _runScaleSrql(
+    ref,
+    session,
+    SrqlQueryBuilder.anomalyEvidence(
+      item.episode.episodeUid,
+      start: center.subtract(item.windowHalfSpan),
+      end: center.add(item.windowHalfSpan),
+    ),
+  );
+  return item.withTransitions(rows.map(AnomalyTransition.fromJson).toList());
+}
+
+Future<List<ScaleBgpPeer>> _loadBgpPeers(_ScaleSrqlRunner run) async {
+  final List<Map<String, Object?>> sessions;
+  try {
+    sessions = await run(SrqlQueryBuilder.largeInstallBgpPeers());
+  } catch (err) {
+    if (!_isBadRequest(err)) rethrow;
+    return ScaleBgpPeer.fromEventRows(
+      await run(SrqlQueryBuilder.largeInstallBgpEventsFallback()),
+    );
+  }
+  var flaps = const <Map<String, Object?>>[];
+  try {
+    flaps = await run(SrqlQueryBuilder.largeInstallBgpFlaps());
+  } catch (err) {
+    if (!_isBadRequest(err)) rethrow;
+  }
+  return ScaleBgpPeer.fromSessionRows(sessions, flaps);
+}
+
+Future<List<ScaleServiceStat>> _loadRequestStats(_ScaleSrqlRunner run) async {
+  try {
+    final results = await Future.wait(<Future<List<Map<String, Object?>>>>[
+      run(SrqlQueryBuilder.largeInstallRequestServices()),
+      run(SrqlQueryBuilder.largeInstallRequestOperations()),
+    ]);
+    return ScaleServiceStat.fromStatsRows(results[0], results[1]);
+  } catch (err) {
+    if (!_isBadRequest(err)) rethrow;
+  }
+  final rows = await run(
+    'in:otel_trace_summaries time:last_1h sort:timestamp:desc limit:500',
+    fallback: 'in:otel_traces time:last_1h sort:timestamp:desc limit:500',
+  );
+  return ScaleServiceStat.aggregateTraces(
+    rows.map((r) {
+      final normalized = Map<String, Object?>.of(r);
+      normalized['root_service_name'] ??= r['service_name'];
+      normalized['root_span_name'] ??= r['name'];
+      if (normalized['duration_ms'] == null) {
+        final start = asBigInt(r['start_time_unix_nano']);
+        final end = asBigInt(r['end_time_unix_nano']);
+        if (start != null && end != null && end >= start) {
+          normalized['duration_ms'] = (end - start).toDouble() / 1e6;
+        }
+      }
+      return TraceSummary.fromJson(normalized);
+    }).toList(),
+  );
+}
+
+Future<ScaleWeaknessSummary> _loadWeaknessSummary(
+  _ScaleSrqlRunner run,
+) async {
+  try {
+    final results = await Future.wait(<Future<List<Map<String, Object?>>>>[
+      run(SrqlQueryBuilder.largeInstallWeaknessTotals()),
+      run(SrqlQueryBuilder.largeInstallWeaknessKevTotals()),
+      run(SrqlQueryBuilder.largeInstallWeaknessesByCve()),
+      run(SrqlQueryBuilder.largeInstallWeaknessesByPackageFix()),
+    ]);
+    return ScaleWeaknessSummary.fromStats(
+      totals: results[0].isEmpty
+          ? const <String, Object?>{}
+          : results[0].first,
+      kevTotals: results[1].isEmpty ? null : results[1].first,
+      cveRows: results[2],
+      packageRows: results[3],
+    );
+  } catch (err) {
+    if (!_isBadRequest(err)) rethrow;
+  }
+  final rows = await run(
+    SrqlQueryBuilder.largeInstallWeaknesses(),
+    fallback:
+        'in:endpoint_vulnerability_assessments status:active '
+        'sort:last_seen_at:desc limit:100',
+  );
+  return ScaleWeaknessSummary.fromRecords(
+    rows.map(ScaleWeaknessRecord.fromJson).toList(),
+  );
+}
+
+class _ScaleEventsRoute extends StatefulWidget {
+  const _ScaleEventsRoute();
+
+  @override
+  State<_ScaleEventsRoute> createState() => _ScaleEventsRouteState();
+}
+
+class _ScaleEventsRouteState extends State<_ScaleEventsRoute> {
+  ScaleEventTimeRange _range = ScaleEventTimeRange.last24h;
+
+  static String _srqlTime(ScaleEventTimeRange range) => switch (range) {
+    ScaleEventTimeRange.last1h => 'last_1h',
+    ScaleEventTimeRange.last24h => 'last_24h',
+    ScaleEventTimeRange.last7d => 'last_7d',
+    ScaleEventTimeRange.last30d => 'last_30d',
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    final time = _srqlTime(_range);
+    return _ScaleRouteLoader<List<ScaleEventRecord>>(
+      key: ValueKey<ScaleEventTimeRange>(_range),
+      title: 'Events',
+      query: SrqlQueryBuilder.largeInstallEventsGrouped(time: time),
+      fallbackQuery: SrqlQueryBuilder.largeInstallEvents(time: time),
+      parse: (rows) => rows.map(ScaleEventRecord.fromRow).toList(),
+      builder: (_, events, now) => ScaleEventsScreen(
+        events: events,
+        now: now,
+        initialRange: _range,
+        onRangeChanged: (range) {
+          if (range != _range) setState(() => _range = range);
+        },
+      ),
+    );
+  }
+}
+
+typedef _ScaleSrqlRunner =
+    Future<List<Map<String, Object?>>> Function(
+      String query, {
+      String? fallback,
+    });
+
+Future<List<Map<String, Object?>>> _runScaleSrql(
+  WidgetRef ref,
+  ActiveApiSession session,
+  String query, {
+  String? fallback,
+}) async {
+  final api = ref.read(serviceRadarApiProvider);
+  Future<SrqlResult> runWithAuth(String q) async {
+    try {
+      return await api.runSrqlQuery(
+        baseUri: session.baseUri,
+        accessToken: session.accessToken,
+        query: q,
+      );
+    } on MobileHttpException catch (err) {
+      if (err.statusCode != 401) rethrow;
+      final refreshed = await ref
+          .read(authTokenResolverProvider)
+          .resolve(
+            installation: session.installation,
+            baseUri: session.baseUri,
+            forceRefresh: true,
+          );
+      if (refreshed == null || refreshed == session.accessToken) rethrow;
+      return api.runSrqlQuery(
+        baseUri: session.baseUri,
+        accessToken: refreshed,
+        query: q,
+      );
+    }
+  }
+
+  try {
+    return (await runWithAuth(query)).results;
+  } on MobileHttpException catch (err) {
+    if (err.statusCode == 400 && fallback != null && fallback != query) {
+      return (await runWithAuth(fallback)).results;
+    }
+    rethrow;
+  }
+}
+
 class _ScaleRouteLoader<T> extends ConsumerStatefulWidget {
   const _ScaleRouteLoader({
+    super.key,
     required this.title,
-    required this.query,
-    required this.parse,
     required this.builder,
+    this.query,
+    this.parse,
     this.fallbackQuery,
-  });
+    this.load,
+  }) : assert(load != null || (query != null && parse != null));
 
   final String title;
-  final String query;
+  final String? query;
   final String? fallbackQuery;
-  final T Function(List<Map<String, Object?>> rows) parse;
+  final T Function(List<Map<String, Object?>> rows)? parse;
+  final Future<T> Function(_ScaleSrqlRunner run)? load;
   final Widget Function(BuildContext context, T data, DateTime now) builder;
 
   @override
@@ -858,54 +1030,16 @@ class _ScaleRouteLoaderState<T> extends ConsumerState<_ScaleRouteLoader<T>> {
       return;
     }
     _lastInstallationId = session.installation.id;
-    final api = ref.read(serviceRadarApiProvider);
-    _future = _loadWithFallback(api, session);
+    _future = _load(session);
   }
 
-  Future<T> _loadWithFallback(
-    ServiceRadarApi api,
-    ActiveApiSession session,
-  ) async {
-    var token = session.accessToken;
-    Future<SrqlResult> runWithAuth(String query) async {
-      try {
-        return await api.runSrqlQuery(
-          baseUri: session.baseUri,
-          accessToken: token,
-          query: query,
-        );
-      } on MobileHttpException catch (err) {
-        if (err.statusCode != 401) rethrow;
-        final refreshed = await ref
-            .read(authTokenResolverProvider)
-            .resolve(
-              installation: session.installation,
-              baseUri: session.baseUri,
-              forceRefresh: true,
-            );
-        if (refreshed == null || refreshed == token) rethrow;
-        token = refreshed;
-        return api.runSrqlQuery(
-          baseUri: session.baseUri,
-          accessToken: token,
-          query: query,
-        );
-      }
-    }
-
-    try {
-      final res = await runWithAuth(widget.query);
-      return widget.parse(res.results);
-    } on MobileHttpException catch (err) {
-      final fallback = widget.fallbackQuery;
-      if (err.statusCode == 400 &&
-          fallback != null &&
-          fallback != widget.query) {
-        final res = await runWithAuth(fallback);
-        return widget.parse(res.results);
-      }
-      rethrow;
-    }
+  Future<T> _load(ActiveApiSession session) async {
+    Future<List<Map<String, Object?>>> run(String query, {String? fallback}) =>
+        _runScaleSrql(ref, session, query, fallback: fallback);
+    final load = widget.load;
+    if (load != null) return load(run);
+    final rows = await run(widget.query!, fallback: widget.fallbackQuery);
+    return widget.parse!(rows);
   }
 
   @override

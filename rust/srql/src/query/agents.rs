@@ -3,7 +3,7 @@
 use super::{
     BindParam, QueryPlan, bind_sql_param,
     stats_common::{
-        GroupedCountSpec, default_order_clause, group_by_clause, jsonb_payload_expr,
+        GroupedCountSpec, group_by_clause, grouped_order_clause, jsonb_payload_expr,
         parse_grouped_count_spec,
     },
 };
@@ -171,12 +171,6 @@ fn parse_stats_spec(plan: &QueryPlan) -> Result<Option<GroupedCountSpec>> {
 fn resolve_agent_group(field: &str) -> Option<(&'static str, &'static str)> {
     match field {
         "status" => Some(("status", "src.status")),
-        "gateway_id" => Some(("gateway_id", "src.gateway_id")),
-        "vendor_name" | "vendor" => Some(("vendor_name", "src.vendor_name")),
-        "version" => Some(("version", "src.version")),
-        "release_rollout_state" => Some(("release_rollout_state", "src.release_rollout_state")),
-        "config_source" => Some(("config_source", "src.config_source")),
-        "type_id" => Some(("type_id", "src.type_id")),
         _ => None,
     }
 }
@@ -192,7 +186,7 @@ fn build_stats_sql(
         return Ok(format!("SELECT {payload} FROM ({inner}) src"));
     }
     let group_sql = group_by_clause(&spec.groups);
-    let order_sql = default_order_clause(spec);
+    let order_sql = grouped_order_clause(&plan.order, spec);
     let limit = plan.limit.max(1);
     let offset = plan.offset.max(0);
     Ok(format!(

@@ -59,7 +59,7 @@ fn devices_support_availability_changed_at_last_seen_name_and_missing_vendor() {
     assert!(res.sql.contains("\"name\" ILIKE"), "{}", res.sql);
     assert!(
         res.sql
-            .contains("(vendor_name IS NULL OR vendor_name = '')"),
+            .contains("(vendor_name IS NULL OR trim(vendor_name) = '')"),
         "{}",
         res.sql
     );
@@ -75,7 +75,7 @@ fn devices_support_availability_changed_at_last_seen_name_and_missing_vendor() {
     assert!(
         not_missing
             .sql
-            .contains("(vendor_name IS NOT NULL AND vendor_name <> '')"),
+            .contains("(vendor_name IS NOT NULL AND trim(vendor_name) <> '')"),
         "{}",
         not_missing.sql
     );
@@ -88,7 +88,7 @@ fn devices_support_availability_changed_at_last_seen_name_and_missing_vendor() {
     assert!(
         grouped_missing
             .sql
-            .contains("(vendor_name IS NULL OR vendor_name = '')"),
+            .contains("(vendor_name IS NULL OR trim(vendor_name) = '')"),
         "{}",
         grouped_missing.sql
     );
@@ -249,16 +249,16 @@ fn trace_summaries_support_group_by_percentiles_and_min_count_on_both_backends()
 }
 
 #[test]
-fn agents_gateways_and_camera_sources_support_requested_stats() {
+fn agents_and_camera_sources_support_requested_stats() {
     let agents = translate_pg(r#"in:agents stats:"count() as n by status""#);
     assert!(agents.sql.contains("GROUP BY src.status"), "{}", agents.sql);
     assert!(agents.sql.contains("superseded_at"), "{}", agents.sql);
-
-    let gateways = translate_pg(r#"in:gateways stats:"count() as n by status""#);
     assert!(
-        gateways.sql.contains("GROUP BY src.status"),
-        "{}",
-        gateways.sql
+        translate_request(
+            &test_config(),
+            request_for(r#"in:agents stats:"count() as n by vendor_name""#),
+        )
+        .is_err()
     );
 
     let cameras = translate_request(
@@ -275,4 +275,72 @@ fn agents_gateways_and_camera_sources_support_requested_stats() {
         "{}",
         cameras.sql
     );
+}
+
+#[test]
+fn grouped_stats_honor_explicit_sort_by_aggregate_or_group_key() {
+    let by_cves = translate_pg(
+        r#"in:endpoint_vulnerability_assessments stats:"count() as rows, count(distinct cve_id) as cves by package_name" sort:cves:desc"#,
+    );
+    assert!(
+        by_cves
+            .sql
+            .contains("ORDER BY COUNT(DISTINCT a.cve_id) DESC, a.package_name ASC NULLS LAST"),
+        "{}",
+        by_cves.sql
+    );
+
+    let by_status = translate_pg(
+        r#"in:anomaly_episodes stats:"count() as total by status,severity_id" sort:status:asc"#,
+    );
+    assert!(
+        by_status
+            .sql
+            .contains("ORDER BY status ASC, severity_id ASC NULLS LAST LIMIT"),
+        "{}",
+        by_status.sql
+    );
+
+    let unknown_sort = translate_pg(
+        r#"in:anomaly_episodes stats:"count() as total by status" sort:opened_at:desc"#,
+    );
+    assert!(
+        unknown_sort
+            .sql
+            .contains("ORDER BY COUNT(*) DESC, status ASC NULLS LAST LIMIT"),
+        "{}",
+        unknown_sort.sql
+    );
+}
+
+#[test]
+fn grouped_stats_reject_duplicate_or_colliding_result_columns() {
+    for query in [
+        r#"in:anomaly_episodes stats:"count() as status by status""#,
+        r#"in:endpoint_vulnerability_assessments stats:"count() as n, count(distinct cve_id) as n by package_name""#,
+        r#"in:bmp_peer_sessions stats:"count() as state by state""#,
+        r#"in:otel_trace_summaries time:last_1h stats:"count() as root_service_name by root_service_name""#,
+        r#"in:otel_trace_summaries time:last_1h stats:"count() as n, p95(duration_ms) as n""#,
+        r#"in:interfaces stats:"count() as device_id by device_id""#,
+    ] {
+        let result = translate_request(&test_config(), request_for(query));
+        assert!(
+            matches!(result, Err(crate::error::ServiceError::InvalidRequest(_))),
+            "{query} must be rejected as an invalid request, got {result:?}"
+        );
+    }
+}
+
+#[test]
+fn stats_parsers_reject_non_ascii_case_folding_input_without_panicking() {
+    for query in [
+        "in:interfaces stats:\"\u{130}\u{130}\u{130} count() as n\"",
+        "in:otel_trace_summaries time:last_1h stats:\"\u{130}\u{130}\u{130} count() as n\"",
+    ] {
+        let result = translate_request(&test_config(), request_for(query));
+        assert!(
+            matches!(result, Err(crate::error::ServiceError::InvalidRequest(_))),
+            "{query} must be rejected as an invalid request, got {result:?}"
+        );
+    }
 }

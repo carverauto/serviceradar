@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/models/json_helpers.dart';
 import '../../core/models/scale_models.dart';
 import '../../theme/shift_theme.dart';
 import '../../widgets/shift_rows.dart';
@@ -28,52 +29,233 @@ enum ScaleWeaknessTier {
   final int priority;
 }
 
+ScaleWeaknessTier scaleWeaknessTierOf({
+  required bool kev,
+  required bool exploitAvailable,
+  String? severity,
+}) {
+  if (kev) return ScaleWeaknessTier.kev;
+  if (exploitAvailable) return ScaleWeaknessTier.exploitAvailable;
+  final normalized = severity?.trim().toLowerCase();
+  if (normalized == 'critical' || normalized == 'high') {
+    return ScaleWeaknessTier.criticalHigh;
+  }
+  return ScaleWeaknessTier.other;
+}
+
+String _packageFixLabel(String? packageName, String? fixedVersion) {
+  final pkg = packageName?.trim();
+  final fix = fixedVersion?.trim();
+  final pkgLabel = pkg == null || pkg.isEmpty ? 'Unknown package' : pkg;
+  final fixLabel = fix == null || fix.isEmpty ? 'No fix listed' : 'Fix: $fix';
+  return '$pkgLabel · $fixLabel';
+}
+
 /// Enriched weakness assessment wrapping CNPG `VulnerabilityAssessment` with
-/// exploit flag, package name, fixed version, and device name.
+/// exploit flag, package name and fixed version. Used when an older server
+/// cannot compute grouped distinct counts.
 class ScaleWeaknessRecord {
   const ScaleWeaknessRecord({
     required this.assessment,
     this.exploitAvailable = false,
     this.packageName,
     this.fixedVersion,
-    this.deviceName,
   });
+
+  factory ScaleWeaknessRecord.fromJson(Map<String, Object?> json) {
+    return ScaleWeaknessRecord(
+      assessment: VulnerabilityAssessment.fromJson(json),
+      exploitAvailable: asBool(json['exploit_available']) ?? false,
+      packageName: asString(json['package_name']),
+      fixedVersion: asString(json['fixed_version']),
+    );
+  }
 
   final VulnerabilityAssessment assessment;
   final bool exploitAvailable;
   final String? packageName;
   final String? fixedVersion;
-  final String? deviceName;
 
-  String get displayDevice => (deviceName?.trim().isNotEmpty == true)
-      ? deviceName!.trim()
-      : (assessment.deviceUid?.trim().isNotEmpty == true
-            ? assessment.deviceUid!.trim()
-            : 'Unknown device');
+  String get packageFixKey => _packageFixLabel(packageName, fixedVersion);
 
-  String get displayPackage => (packageName?.trim().isNotEmpty == true)
-      ? packageName!.trim()
-      : 'Unknown package';
+  ScaleWeaknessTier get tier => scaleWeaknessTierOf(
+    kev: assessment.kev,
+    exploitAvailable: exploitAvailable,
+    severity: assessment.severity,
+  );
+}
 
-  String get displayFix {
-    final fix = fixedVersion?.trim();
-    if (fix == null || fix.isEmpty) return 'No fix listed';
-    return 'Fix: $fix';
-  }
+/// One CVE or package/fixed-version group with distinct CVE and device
+/// counts.
+class ScaleWeaknessGroup {
+  const ScaleWeaknessGroup({
+    required this.title,
+    required this.rows,
+    required this.cves,
+    required this.devices,
+    this.tier,
+  });
 
-  String get packageFixKey => '$displayPackage · $displayFix';
+  final String title;
+  final int rows;
+  final int cves;
+  final int devices;
 
-  String get normalizedSeverity =>
-      assessment.severity?.trim().toLowerCase() ?? 'unknown';
+  /// Worst tier in the group; `null` when the server does not report it.
+  final ScaleWeaknessTier? tier;
+}
 
-  ScaleWeaknessTier get tier {
-    if (assessment.kev) return ScaleWeaknessTier.kev;
-    if (exploitAvailable) return ScaleWeaknessTier.exploitAvailable;
-    if (normalizedSeverity == 'critical' || normalizedSeverity == 'high') {
-      return ScaleWeaknessTier.criticalHigh;
+/// Server-side (or, for older servers, client-side) distinct weakness counts.
+class ScaleWeaknessSummary {
+  const ScaleWeaknessSummary({
+    required this.rows,
+    required this.cves,
+    required this.devices,
+    this.kevCves = 0,
+    this.missingDeviceRows = 0,
+    this.missingFixRows = 0,
+    this.byCve = const <ScaleWeaknessGroup>[],
+    this.byPackageFix = const <ScaleWeaknessGroup>[],
+  });
+
+  /// Builds the summary from grouped `in:endpoint_vulnerability_assessments`
+  /// stats rows:
+  /// - [totals]: `count() as rows, count(distinct cve_id) as cves,
+  ///   count(distinct device_uid) as devices`
+  /// - [kevTotals]: the same aggregates filtered by `kev:true`
+  /// - [cveRows]: `count(distinct device_uid) as devices, count() as rows
+  ///   by cve_id,severity,kev,exploit_available`
+  /// - [packageRows]: `count(distinct device_uid) as devices,
+  ///   count(distinct cve_id) as cves, count() as rows
+  ///   by package_name,fixed_version`
+  factory ScaleWeaknessSummary.fromStats({
+    required Map<String, Object?> totals,
+    Map<String, Object?>? kevTotals,
+    required List<Map<String, Object?>> cveRows,
+    required List<Map<String, Object?>> packageRows,
+  }) {
+    final cveGroups = <String, ScaleWeaknessGroup>{};
+    for (final row in cveRows) {
+      final cve = asString(row['cve_id'])?.trim().toUpperCase() ?? '';
+      if (cve.isEmpty) continue;
+      final tier = scaleWeaknessTierOf(
+        kev: asBool(row['kev']) ?? false,
+        exploitAvailable: asBool(row['exploit_available']) ?? false,
+        severity: asString(row['severity']),
+      );
+      final rows = asInt(row['rows']) ?? 0;
+      final devices = asInt(row['devices']) ?? 0;
+      final existing = cveGroups[cve];
+      cveGroups[cve] = existing == null
+          ? ScaleWeaknessGroup(
+              title: cve,
+              rows: rows,
+              cves: 1,
+              devices: devices,
+              tier: tier,
+            )
+          : ScaleWeaknessGroup(
+              title: cve,
+              rows: existing.rows + rows,
+              cves: 1,
+              devices: existing.devices > devices ? existing.devices : devices,
+              tier: existing.tier!.priority >= tier.priority
+                  ? existing.tier
+                  : tier,
+            );
     }
-    return ScaleWeaknessTier.other;
+    var missingFixRows = 0;
+    final packageGroups = <ScaleWeaknessGroup>[];
+    for (final row in packageRows) {
+      final fixed = asString(row['fixed_version']);
+      final rows = asInt(row['rows']) ?? 0;
+      if (fixed == null || fixed.trim().isEmpty) missingFixRows += rows;
+      packageGroups.add(
+        ScaleWeaknessGroup(
+          title: _packageFixLabel(asString(row['package_name']), fixed),
+          rows: rows,
+          cves: asInt(row['cves']) ?? 0,
+          devices: asInt(row['devices']) ?? 0,
+        ),
+      );
+    }
+    return ScaleWeaknessSummary(
+      rows: asInt(totals['rows']) ?? 0,
+      cves: asInt(totals['cves']) ?? 0,
+      devices: asInt(totals['devices']) ?? 0,
+      kevCves: kevTotals == null ? 0 : asInt(kevTotals['cves']) ?? 0,
+      missingFixRows: missingFixRows,
+      byCve: cveGroups.values.toList(),
+      byPackageFix: packageGroups,
+    );
   }
+
+  /// Computes the same distinct counts client-side from raw assessment rows.
+  factory ScaleWeaknessSummary.fromRecords(List<ScaleWeaknessRecord> records) {
+    final active = records
+        .where((r) => r.assessment.status.trim().toLowerCase() != 'resolved')
+        .toList();
+
+    String cveOf(ScaleWeaknessRecord r) =>
+        r.assessment.cveId.trim().toUpperCase();
+    String deviceOf(ScaleWeaknessRecord r) =>
+        r.assessment.deviceUid?.trim() ?? '';
+
+    List<ScaleWeaknessGroup> groupBy(
+      String Function(ScaleWeaknessRecord) keyOf,
+    ) {
+      final grouped = <String, List<ScaleWeaknessRecord>>{};
+      for (final r in active) {
+        final key = keyOf(r);
+        if (key.isEmpty) continue;
+        grouped.putIfAbsent(key, () => <ScaleWeaknessRecord>[]).add(r);
+      }
+      return grouped.entries.map((e) {
+        var tier = ScaleWeaknessTier.other;
+        for (final r in e.value) {
+          if (r.tier.priority > tier.priority) tier = r.tier;
+        }
+        return ScaleWeaknessGroup(
+          title: e.key,
+          rows: e.value.length,
+          cves: e.value.map(cveOf).where((c) => c.isNotEmpty).toSet().length,
+          devices: e.value
+              .map(deviceOf)
+              .where((d) => d.isNotEmpty)
+              .toSet()
+              .length,
+          tier: tier,
+        );
+      }).toList();
+    }
+
+    return ScaleWeaknessSummary(
+      rows: active.length,
+      cves: active.map(cveOf).where((c) => c.isNotEmpty).toSet().length,
+      devices: active.map(deviceOf).where((d) => d.isNotEmpty).toSet().length,
+      kevCves: active
+          .where((r) => r.assessment.kev)
+          .map(cveOf)
+          .where((c) => c.isNotEmpty)
+          .toSet()
+          .length,
+      missingDeviceRows: active.where((r) => deviceOf(r).isEmpty).length,
+      missingFixRows: active
+          .where((r) => r.fixedVersion == null || r.fixedVersion!.trim().isEmpty)
+          .length,
+      byCve: groupBy(cveOf),
+      byPackageFix: groupBy((r) => r.packageFixKey),
+    );
+  }
+
+  final int rows;
+  final int cves;
+  final int devices;
+  final int kevCves;
+  final int missingDeviceRows;
+  final int missingFixRows;
+  final List<ScaleWeaknessGroup> byCve;
+  final List<ScaleWeaknessGroup> byPackageFix;
 }
 
 /// Scaled Weaknesses / Findings page (`in:endpoint_vulnerability_assessments`).
@@ -83,22 +265,22 @@ class ScaleWeaknessRecord {
 /// - Distinct CVE count and distinct affected device count are reported
 ///   separately so duplicate CVE/device/package rows never inflate counts.
 /// - KEV, exploit-available, and critical/high groups sorted worst-first.
-/// - Package / fixed-version drill-in lets operators see fixes closing
-///   multiple CVEs across multiple devices.
+/// - Package / fixed-version groups show fixes closing multiple CVEs across
+///   multiple devices.
 /// - When StarRocks exposure data is unavailable (`starRocksAvailable == false`),
 ///   shows a graceful StarRocks-required banner while keeping CNPG
 ///   vulnerability assessments fully usable.
 class ScaleWeaknessesScreen extends StatefulWidget {
   const ScaleWeaknessesScreen({
     super.key,
-    required this.assessments,
+    required this.summary,
     this.starRocksAvailable = true,
     this.initialGroupBy = ScaleWeaknessGroupBy.cve,
     this.staleSince,
     this.offline = false,
   });
 
-  final List<ScaleWeaknessRecord> assessments;
+  final ScaleWeaknessSummary summary;
   final bool starRocksAvailable;
   final ScaleWeaknessGroupBy initialGroupBy;
   final DateTime? staleSince;
@@ -125,109 +307,58 @@ class _ScaleWeaknessesScreenState extends State<ScaleWeaknessesScreen> {
     super.dispose();
   }
 
-  static int _distinctCves(Iterable<ScaleWeaknessRecord> list) {
-    return list
-        .map((r) => r.assessment.cveId.trim().toUpperCase())
-        .where((id) => id.isNotEmpty)
-        .toSet()
-        .length;
-  }
-
-  static int _distinctDevices(Iterable<ScaleWeaknessRecord> list) {
-    return list
-        .map((r) => r.assessment.deviceUid?.trim() ?? '')
-        .where((uid) => uid.isNotEmpty)
-        .toSet()
-        .length;
-  }
-
-  ScaleWeaknessTier _worstTier(Iterable<ScaleWeaknessRecord> list) {
-    var best = ScaleWeaknessTier.other;
-    for (final item in list) {
-      if (item.tier.priority > best.priority) best = item.tier;
-    }
-    return best;
-  }
-
-  Color _tierColor(ShiftPalette palette, ScaleWeaknessTier tier) {
+  Color _tierColor(ShiftPalette palette, ScaleWeaknessTier? tier) {
     return switch (tier) {
       ScaleWeaknessTier.kev => palette.status.critical.fill,
       ScaleWeaknessTier.exploitAvailable => palette.status.critical.foreground,
       ScaleWeaknessTier.criticalHigh => palette.status.warning.fill,
-      ScaleWeaknessTier.other => palette.colors.muted,
+      ScaleWeaknessTier.other || null => palette.colors.muted,
     };
   }
 
   @override
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
+    final summary = widget.summary;
     final q = _query.trim().toLowerCase();
-    final active = widget.assessments.where((r) {
-      if (r.assessment.status.trim().toLowerCase() == 'resolved') return false;
-      if (q.isEmpty) return true;
-      final hay =
-          '${r.assessment.cveId} ${r.assessment.title ?? ''} ${r.displayDevice} ${r.displayPackage} ${r.fixedVersion ?? ''}'
-              .toLowerCase();
-      return hay.contains(q);
-    }).toList();
 
-    final totalCves = _distinctCves(active);
-    final totalDevices = _distinctDevices(active);
-    final kevRecords = active
-        .where((r) => r.tier == ScaleWeaknessTier.kev)
-        .toList();
-    final kevCves = _distinctCves(kevRecords);
-    final missingDeviceCount = active
-        .where(
-          (r) =>
-              r.assessment.deviceUid == null ||
-              r.assessment.deviceUid!.trim().isEmpty,
-        )
-        .length;
-    final missingFixCount = active
-        .where((r) => r.fixedVersion == null || r.fixedVersion!.trim().isEmpty)
-        .length;
-
-    // Group active findings by KEV / exploit-available / critical-high / other.
-    final byTier = <ScaleWeaknessTier, List<ScaleWeaknessRecord>>{};
-    for (final r in active) {
-      byTier.putIfAbsent(r.tier, () => <ScaleWeaknessRecord>[]).add(r);
+    final tierCves = <ScaleWeaknessTier, int>{};
+    final tierRows = <ScaleWeaknessTier, int>{};
+    for (final group in summary.byCve) {
+      final tier = group.tier ?? ScaleWeaknessTier.other;
+      tierCves[tier] = (tierCves[tier] ?? 0) + 1;
+      tierRows[tier] = (tierRows[tier] ?? 0) + group.rows;
     }
-    final sortedTiers = byTier.keys.toList()
+    final sortedTiers = tierCves.keys.toList()
       ..sort((a, b) => b.priority.compareTo(a.priority));
 
-    // Group by CVE or Package/Fix for ranked drill-in.
-    final byKey = <String, List<ScaleWeaknessRecord>>{};
-    for (final r in active) {
-      final key = _groupBy == ScaleWeaknessGroupBy.cve
-          ? r.assessment.cveId.trim().toUpperCase()
-          : r.packageFixKey;
-      if (key.isEmpty) continue;
-      byKey.putIfAbsent(key, () => <ScaleWeaknessRecord>[]).add(r);
-    }
-    final sortedKeys = byKey.keys.toList()
-      ..sort((a, b) {
-        final tierCmp = _worstTier(byKey[b]!).priority
-            .compareTo(_worstTier(byKey[a]!).priority);
-        if (tierCmp != 0) return tierCmp;
-        return _distinctDevices(byKey[b]!)
-            .compareTo(_distinctDevices(byKey[a]!));
-      });
-    final maxAffected = sortedKeys.isEmpty
-        ? 1
-        : sortedKeys
-              .map((k) => _distinctDevices(byKey[k]!))
-              .fold<int>(1, (a, b) => a > b ? a : b);
+    final groups =
+        (_groupBy == ScaleWeaknessGroupBy.cve
+                ? summary.byCve
+                : summary.byPackageFix)
+            .where((g) => q.isEmpty || g.title.toLowerCase().contains(q))
+            .toList()
+          ..sort((a, b) {
+            final tierCmp = (b.tier?.priority ?? 0).compareTo(
+              a.tier?.priority ?? 0,
+            );
+            if (tierCmp != 0) return tierCmp;
+            return b.devices.compareTo(a.devices);
+          });
+    final maxAffected = groups.fold<int>(
+      1,
+      (m, g) => g.devices > m ? g.devices : m,
+    );
 
     final unknowns = <String>[
-      if (missingDeviceCount > 0)
-        '${formatScaleCount(missingDeviceCount)} findings lack a device ID',
-      if (missingFixCount > 0)
-        '${formatScaleCount(missingFixCount)} findings have no fixed version listed',
+      if (summary.missingDeviceRows > 0)
+        '${formatScaleCount(summary.missingDeviceRows)} findings lack a device ID',
+      if (summary.missingFixRows > 0)
+        '${formatScaleCount(summary.missingFixRows)} findings have no fixed version listed',
     ];
 
     final headline =
-        '${formatScaleCount(totalCves)} ${totalCves == 1 ? 'CVE' : 'CVEs'} on ${formatScaleCount(totalDevices)} ${totalDevices == 1 ? 'device' : 'devices'}';
+        '${formatScaleCount(summary.cves)} ${summary.cves == 1 ? 'CVE' : 'CVEs'} on ${formatScaleCount(summary.devices)} ${summary.devices == 1 ? 'device' : 'devices'}';
 
     return Scaffold(
       backgroundColor: palette.colors.canvas,
@@ -235,14 +366,14 @@ class _ScaleWeaknessesScreenState extends State<ScaleWeaknessesScreen> {
         children: <Widget>[
           ScaleTopBar(
             searchController: _searchController,
-            searchHint: 'Search a CVE, package or device',
+            searchHint: 'Search a CVE or package',
             onSearchChanged: (value) => setState(() => _query = value),
           ),
           if (widget.offline || widget.staleSince != null)
             ShiftStaleBanner(since: widget.staleSince, offline: widget.offline),
           if (!widget.starRocksAvailable) const _StarRocksExposureBanner(),
           Expanded(
-            child: active.isEmpty
+            child: summary.rows == 0
                 ? const ShiftEmptyView(
                     title: 'No active weaknesses',
                     message: 'Confirmed vulnerability assessments appear grouped by CVE and fix.',
@@ -252,41 +383,43 @@ class _ScaleWeaknessesScreenState extends State<ScaleWeaknessesScreen> {
                     children: <Widget>[
                       ScaleHeadline(
                         headline: headline,
-                        detail: kevCves > 0
-                            ? '${formatScaleCount(kevCves)} known exploited (KEV) · ${formatScaleCount(active.length)} total assessment rows'
-                            : '${formatScaleCount(active.length)} total assessment rows',
+                        detail: summary.kevCves > 0
+                            ? '${formatScaleCount(summary.kevCves)} known exploited (KEV) · ${formatScaleCount(summary.rows)} total assessment rows'
+                            : '${formatScaleCount(summary.rows)} total assessment rows',
                         unknownsNotes: unknowns,
-                        accentColor: kevCves > 0
+                        accentColor: summary.kevCves > 0
                             ? palette.status.critical.foreground
                             : null,
                       ),
-                      const ShiftSectionHeader(title: 'Priority tiers'),
-                      ScaleSectionSurface(
-                        children: <Widget>[
-                          for (
-                            var i = 0;
-                            i < sortedTiers.length;
-                            i++
-                          ) ...<Widget>[
-                            if (i > 0) const ShiftHairlineDivider(),
-                            ScaleSummaryRow(
-                              title: sortedTiers[i].label,
-                              subtitle:
-                                  '${formatScaleCount(_distinctDevices(byTier[sortedTiers[i]]!))} devices affected',
-                              value:
-                                  '${formatScaleCount(_distinctCves(byTier[sortedTiers[i]]!))} CVEs',
-                              leading: Container(
-                                width: 8,
-                                height: 8,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: _tierColor(palette, sortedTiers[i]),
+                      if (sortedTiers.isNotEmpty) ...<Widget>[
+                        const ShiftSectionHeader(title: 'Priority tiers'),
+                        ScaleSectionSurface(
+                          children: <Widget>[
+                            for (
+                              var i = 0;
+                              i < sortedTiers.length;
+                              i++
+                            ) ...<Widget>[
+                              if (i > 0) const ShiftHairlineDivider(),
+                              ScaleSummaryRow(
+                                title: sortedTiers[i].label,
+                                subtitle:
+                                    '${formatScaleCount(tierRows[sortedTiers[i]] ?? 0)} assessment rows',
+                                value:
+                                    '${formatScaleCount(tierCves[sortedTiers[i]] ?? 0)} CVEs',
+                                leading: Container(
+                                  width: 8,
+                                  height: 8,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: _tierColor(palette, sortedTiers[i]),
+                                  ),
                                 ),
                               ),
-                            ),
+                            ],
                           ],
-                        ],
-                      ),
+                        ),
+                      ],
                       const ShiftSectionHeader(title: 'Grouped weaknesses'),
                       ScaleFilterBar<ScaleWeaknessGroupBy>(
                         options: ScaleWeaknessGroupBy.values,
@@ -296,16 +429,11 @@ class _ScaleWeaknessesScreenState extends State<ScaleWeaknessesScreen> {
                       ),
                       ScaleSectionSurface(
                         children: <Widget>[
-                          for (
-                            var i = 0;
-                            i < sortedKeys.length;
-                            i++
-                          ) ...<Widget>[
+                          for (var i = 0; i < groups.length; i++) ...<Widget>[
                             if (i > 0) const ShiftHairlineDivider(),
                             _buildWeaknessGroup(
                               palette,
-                              sortedKeys[i],
-                              byKey[sortedKeys[i]]!,
+                              groups[i],
                               maxAffected,
                             ),
                           ],
@@ -321,50 +449,23 @@ class _ScaleWeaknessesScreenState extends State<ScaleWeaknessesScreen> {
 
   Widget _buildWeaknessGroup(
     ShiftPalette palette,
-    String key,
-    List<ScaleWeaknessRecord> items,
+    ScaleWeaknessGroup group,
     int maxAffected,
   ) {
-    final affectedDevices = _distinctDevices(items);
-    final distinctCves = _distinctCves(items);
-    final worstTier = _worstTier(items);
-    final subtitle = _groupBy == ScaleWeaknessGroupBy.cve
-        ? '${worstTier.label} · ${items.first.packageFixKey}'
-        : '${formatScaleCount(distinctCves)} ${distinctCves == 1 ? 'CVE' : 'CVEs'} · ${worstTier.label}';
-
-    return ExpandableScaleGroup<ScaleWeaknessRecord>(
-      title: key,
-      subtitle: subtitle,
-      totalCount: affectedDevices,
-      countLabel:
-          '${formatScaleCount(affectedDevices)} ${affectedDevices == 1 ? 'device' : 'devices'}',
-      fraction: affectedDevices / maxAffected,
-      barColor: _tierColor(palette, worstTier),
-      members: items
-          .map(
-            (w) => ScaleGroupMember<ScaleWeaknessRecord>(
-              id: '${w.assessment.cveId}:${w.assessment.deviceUid}:${w.displayPackage}',
-              item: w,
-              searchText:
-                  '${w.assessment.cveId} ${w.displayDevice} ${w.displayPackage} ${w.fixedVersion ?? ''} ${w.assessment.title ?? ''}',
-            ),
-          )
-          .toList(),
-      memberBuilder: (ctx, item) => ShiftRow(
-        title: _groupBy == ScaleWeaknessGroupBy.cve
-            ? item.displayDevice
-            : '${item.assessment.cveId} · ${item.displayDevice}',
-        subtitle: '${item.displayPackage} · ${item.displayFix}',
-        value: item.assessment.kev ? 'KEV' : item.normalizedSeverity,
-        trailing: ShiftTrailing.none,
-      ),
-      subGroupAxisLabel: _groupBy == ScaleWeaknessGroupBy.cve
-          ? 'package'
-          : 'CVE',
-      subGroupKeyOf: (w) => _groupBy == ScaleWeaknessGroupBy.cve
-          ? w.packageFixKey
-          : w.assessment.cveId,
-      searchHint: 'Search CVE, package, or device',
+    final subtitleParts = <String>[
+      if (_groupBy == ScaleWeaknessGroupBy.packageFix)
+        '${formatScaleCount(group.cves)} ${group.cves == 1 ? 'CVE' : 'CVEs'}',
+      if (group.tier != null) group.tier!.label,
+      '${formatScaleCount(group.rows)} rows',
+    ];
+    return ScaleMetricBarRow(
+      label: group.title,
+      subtitle: subtitleParts.join(' · '),
+      value: group.devices.toDouble(),
+      maxValue: maxAffected.toDouble(),
+      formattedValue:
+          '${formatScaleCount(group.devices)} ${group.devices == 1 ? 'device' : 'devices'}',
+      barColor: _tierColor(palette, group.tier),
     );
   }
 }

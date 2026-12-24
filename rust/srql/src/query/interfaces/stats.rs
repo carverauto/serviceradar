@@ -5,7 +5,7 @@ use super::{
 use crate::{
     error::{Result, ServiceError},
     parser::{OrderDirection, split_stats_group_by},
-    query::{BindParam, QueryPlan, stats_common::sanitize_stats_alias},
+    query::{BindParam, QueryPlan, stats_common::{ensure_unique_stats_keys, sanitize_stats_alias}},
     time::TimeRange,
 };
 
@@ -238,7 +238,7 @@ pub(super) fn parse_stats_spec(raw: Option<&str>) -> Result<Option<CountStatsSpe
     };
 
     let (agg_part, group_part) = split_stats_group_by(value);
-    let lower = agg_part.to_lowercase();
+    let lower = agg_part.to_ascii_lowercase();
     let alias_pos = lower.rfind(" as ").ok_or_else(|| {
         ServiceError::InvalidRequest("stats expressions must include an alias".into())
     })?;
@@ -273,6 +273,10 @@ pub(super) fn parse_stats_spec(raw: Option<&str>) -> Result<Option<CountStatsSpe
             ));
         }
     }
+
+    let mut keys: Vec<&str> = group_fields.iter().map(|field| field.response_key()).collect();
+    keys.push(alias.as_str());
+    ensure_unique_stats_keys("interfaces", keys)?;
 
     Ok(Some(CountStatsSpec {
         alias,

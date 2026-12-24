@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/models/json_helpers.dart';
 import '../../core/models/scale_models.dart';
 import '../../theme/shift_theme.dart';
 import '../../widgets/shift_rows.dart';
@@ -33,10 +34,6 @@ enum ScaleBgpEffectiveState {
 /// Any session whose `confidence` is `unknown`, `low`, `unverified`,
 /// `uncertain`, or `stale` returns [ScaleBgpEffectiveState.unknown] even when
 /// a stale `state` still reads `up` / `established` / `peer_up` or `down`.
-///
-/// Note: `BgpPeerSession.assessment` in `core/models/scale_models.dart` does
-/// not currently check `confidence == 'unknown'`; this function enforces the
-/// full rule for the BGP peers screen.
 ScaleBgpEffectiveState classifyBgpPeerSession(BgpPeerSession session) {
   final conf = session.confidence?.trim().toLowerCase();
   if (conf == 'unknown' ||
@@ -80,6 +77,60 @@ class ScaleBgpPeer {
   final int flapCount;
   final DateTime? unknownOrDownSince;
   final bool routerSilent;
+
+  /// Builds peers from `in:bmp_peer_sessions` rows, attaching `flaps` counts
+  /// from grouped `in:bmp_events` stats keyed by `router_ip` + `peer_ip`.
+  static List<ScaleBgpPeer> fromSessionRows(
+    List<Map<String, Object?>> sessionRows,
+    List<Map<String, Object?>> flapRows,
+  ) {
+    final flaps = <String, int>{};
+    for (final row in flapRows) {
+      final key = _peerKey(
+        asString(row['router_ip']),
+        asString(row['peer_ip']),
+      );
+      flaps[key] = (flaps[key] ?? 0) + (asInt(row['flaps']) ?? 0);
+    }
+    return sessionRows.map((row) {
+      final session = BgpPeerSession.fromJson(row);
+      return ScaleBgpPeer(
+        session: session,
+        flapCount: flaps[_peerKey(session.routerIp, session.peerIp)] ?? 0,
+        unknownOrDownSince: asDateTime(row['unknown_or_down_since']),
+      );
+    }).toList();
+  }
+
+  /// Builds peers from raw `in:bmp_events` rows (older servers without
+  /// `bmp_peer_sessions`): the newest event per peer becomes its session and
+  /// `peer_down` events count as flaps.
+  static List<ScaleBgpPeer> fromEventRows(List<Map<String, Object?>> rows) {
+    final latest = <String, BgpPeerSession>{};
+    final flaps = <String, int>{};
+    for (final row in rows) {
+      final session = BgpPeerSession.fromJson(row);
+      final key = _peerKey(session.routerIp, session.peerIp);
+      if (session.eventType?.trim().toLowerCase() == 'peer_down') {
+        flaps[key] = (flaps[key] ?? 0) + 1;
+      }
+      final existing = latest[key];
+      final existingAt = existing?.lastChangedAt;
+      final at = session.lastChangedAt;
+      if (existing == null ||
+          (at != null && (existingAt == null || at.isAfter(existingAt)))) {
+        latest[key] = session;
+      }
+    }
+    return latest.entries
+        .map(
+          (e) => ScaleBgpPeer(session: e.value, flapCount: flaps[e.key] ?? 0),
+        )
+        .toList();
+  }
+
+  static String _peerKey(String? routerIp, String? peerIp) =>
+      '${routerIp?.trim() ?? ''}|${peerIp?.trim() ?? ''}';
 
   /// Evaluates `confidence` before `state`.
   ScaleBgpEffectiveState get effectiveState => classifyBgpPeerSession(session);

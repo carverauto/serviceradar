@@ -30,6 +30,7 @@ class ScaleAnomaliesScreen extends StatefulWidget {
     this.initialGroupBy = ScaleAnomalyGroupBy.device,
     this.staleSince,
     this.offline = false,
+    this.loadEvidence,
   });
 
   final List<ScaleAnomalyItem> anomalies;
@@ -37,6 +38,7 @@ class ScaleAnomaliesScreen extends StatefulWidget {
   final ScaleAnomalyGroupBy initialGroupBy;
   final DateTime? staleSince;
   final bool offline;
+  final Future<ScaleAnomalyItem> Function(ScaleAnomalyItem item)? loadEvidence;
 
   @override
   State<ScaleAnomaliesScreen> createState() => _ScaleAnomaliesScreenState();
@@ -112,7 +114,17 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
   void _openDetail(ScaleAnomalyItem item) {
     Navigator.of(context).push(
       MaterialPageRoute<void>(
-        builder: (_) => ScaleAnomalyDetailScreen(item: item, now: _now),
+        builder: (_) {
+          final load = widget.loadEvidence;
+          if (load == null) {
+            return ScaleAnomalyDetailScreen(item: item, now: _now);
+          }
+          return ScaleAnomalyDetailLoader(
+            item: item,
+            loadEvidence: load,
+            now: _now,
+          );
+        },
       ),
     );
   }
@@ -126,7 +138,7 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
           if (!a.episode.isOpen) return false;
           if (q.isEmpty) return true;
           final hay =
-              '${a.episode.title ?? ''} ${a.displayDevice} ${a.displayMetricClass} ${a.displaySeverity}'
+              '${a.displayTitle} ${a.displayDevice} ${a.displayMetricClass} ${a.displaySeverity}'
                   .toLowerCase();
           return hay.contains(q);
         }).toList()..sort((a, b) {
@@ -274,7 +286,7 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
               id: a.episode.episodeUid,
               item: a,
               searchText:
-                  '${a.episode.title ?? ''} ${a.displayDevice} ${a.displayMetricClass} ${a.displaySeverity}',
+                  '${a.displayTitle} ${a.displayDevice} ${a.displayMetricClass} ${a.displaySeverity}',
             ),
           )
           .toList(),
@@ -287,9 +299,7 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
 
   Widget _buildAnomalyRow(ShiftPalette palette, ScaleAnomalyItem item) {
     final age = formatScaleAge(item.effectiveAnomalyAt, _now);
-    final title = item.episode.title?.trim().isNotEmpty == true
-        ? item.episode.title!.trim()
-        : item.displayMetricClass;
+    final title = item.displayTitle;
     final subtitleParts = <String>[
       item.displaySeverity,
       item.displayDevice,

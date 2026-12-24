@@ -616,6 +616,45 @@ void main() {
       expect(plan.notes.any((n) => n.contains('no valid coordinates')), isTrue);
     });
 
+    test('one unreadable layer payload does not break the whole map', () {
+      final bytes = File('${contractsDir.path}/layer_sites.arrow')
+          .readAsBytesSync();
+      final panel = MapPanelData(
+        layers: [
+          const MapLayerSpec(
+            id: 'sites',
+            type: 'scatterplot',
+            position: ['longitude', 'latitude'],
+          ),
+          const MapLayerSpec(
+            id: 'broken',
+            type: 'scatterplot',
+            position: ['longitude', 'latitude'],
+          ),
+        ],
+      );
+
+      final plan = MapLayerPlan.build(
+        data: panel,
+        payloads: {
+          'sites': RawMapLayerPayload(layerId: 'sites', bytes: bytes),
+          'broken': RawMapLayerPayload(
+            layerId: 'broken',
+            bytes: bytes.sublist(0, bytes.length ~/ 2),
+          ),
+        },
+        brightness: Brightness.light,
+      );
+
+      final byId = {for (final l in plan.layers) l.spec.id: l};
+      expect(byId['sites']!.features, isNotEmpty);
+      expect(byId['broken']!.features, isEmpty);
+      expect(
+        plan.notes,
+        contains('1 map layer could not be read and is not shown.'),
+      );
+    });
+
     test('offline style fallback never uses keyless CARTO URLs', () {
       final defaultSelection = MapLayerPlan.resolveBasemap(
         adminBasemap: null,
@@ -664,10 +703,7 @@ void main() {
         expect(policy.nextRetryDelay(), const Duration(milliseconds: 3000));
         expect(policy.nextRetryDelay(), isNull);
         expect(policy.fellBackToOffline, isTrue);
-
-        policy.reset();
-        expect(policy.attempts, 0);
-        expect(policy.fellBackToOffline, isFalse);
+        expect(policy.nextRetryDelay(), isNull);
       },
     );
   });
@@ -735,6 +771,71 @@ void main() {
         bearerToken: testToken,
       );
       expect(upload.ok, isTrue);
+    });
+
+    test('surfaces a native not_implemented capture as a failure', () async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            throw PlatformException(
+              code: 'not_implemented',
+              message: 'LiDAR room capture is not available in this build yet.',
+            );
+          });
+      final client = FieldSurveyChannel(
+        channel: channel,
+        platformOverride: TargetPlatform.iOS,
+      );
+
+      final start = await client.startSurvey(
+        serverUrl: testBaseUri,
+        bearerToken: testToken,
+      );
+      expect(start.ok, isFalse);
+      expect(
+        start.message,
+        'LiDAR room capture is not available in this build yet.',
+      );
+
+      final upload = await client.uploadSurvey(
+        surveyId: 'srv-001',
+        serverUrl: testBaseUri,
+        bearerToken: testToken,
+      );
+      expect(upload.ok, isFalse);
+    });
+
+    testWidgets('FieldSurveyScreen keeps the start message after refreshing', (
+      tester,
+    ) async {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+            return switch (call.method) {
+              'checkCapability' => {'supported': true, 'hasLidar': true},
+              'startSurvey' => {'ok': true, 'message': 'Capture started'},
+              'listLocalSurveys' => <Object?>[],
+              _ => null,
+            };
+          });
+      final client = FieldSurveyChannel(
+        channel: channel,
+        platformOverride: TargetPlatform.iOS,
+      );
+      await tester.pumpWidget(
+        _wrap(
+          FieldSurveyScreen(
+            channel: client,
+            serverUrl: testBaseUri,
+            bearerToken: testToken,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Start survey'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Capture started'), findsOneWidget);
+      expect(find.text('Start survey'), findsOneWidget);
     });
 
     test('gracefully reports unavailable on Android', () async {
