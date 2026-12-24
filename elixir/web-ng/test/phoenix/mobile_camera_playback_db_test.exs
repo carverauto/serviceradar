@@ -105,6 +105,7 @@ defmodule ServiceRadarWebNGWeb.MobileCameraPlaybackDbTest do
     path = playlist_path(context)
     %{"media_token" => ticket} = query = URI.decode_query(URI.parse(path).query)
     claims = ticket |> Guardian.peek() |> Map.fetch!(:claims)
+
     with_claims = fn claims ->
       URI.parse(path).path <> "?" <> URI.encode_query(%{query | "media_token" => sign(claims)})
     end

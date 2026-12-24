@@ -862,7 +862,7 @@ in time is tried again after the minute. Reasons a client may show include:
   reader is installed).
 - **Cryptographic digest verification:** Before releasing any init or fragment
   bytes, `CameraTimelineReader` verifies exact byte length and lowercase SHA-256
-  against the block's frozen descriptor, and `CameraTimelineController`
+  against the block's frozen descriptor, and `CameraTimelineMedia`
   re-checks user permissions and camera scope. If a local read fails SHA-256 or
   length verification, the corrupt bytes are discarded, the catalog entry's
   local copy is marked `missing` (`local_integrity`), and `auto` mode falls back

@@ -68,7 +68,8 @@ switch is turned off:
   login** for the account, or requiring SSO for the installation, also closes its
   open pages, consoles, camera views and uploads.
 - A token from the OAuth password grant is refused from then on.
-- App and MCP sign-ins end at their next renewal.
+- App and MCP sign-ins end at their next renewal; camera playback tickets
+  issued under a password sign-in are refused on the next request.
 - A CLI session keeps the lifetime it was approved with. End it under
   **Settings -> CLI Sessions**.
 - An OAuth client keeps working. Delete it to end it.
@@ -309,7 +310,8 @@ to the IdP for a fresh login when another grant already uses that token.
 
 To sign out, send the client ID as `client_id` and an access or refresh token
 as `token` to `POST /oauth/revoke`. This ends the entire grant. ServiceRadar
-rejects its access tokens on the next request or WebSocket upgrade. Changing
+rejects its access tokens and camera playback tickets on the next request or
+WebSocket upgrade. Changing
 or resetting a password or deactivating an account revokes all of that user's
 mobile and MCP grants and records each revocation in the audit log.
 
