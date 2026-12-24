@@ -170,10 +170,48 @@ defmodule ServiceRadarWebNGWeb.Components.CameraPanelTest do
       refute html =~ "unchecked"
       refute html =~ "sr-ops-camera-tile-degraded"
 
-      # The streaming tile shows only its name, without the stream quality, and links to live mode
+      # The streaming tile shows only its name, without the stream quality, leaves the
+      # status dot neutral until the browser player starts playing, and links to live mode
       # in the recordings workspace.
-      refute html =~ ~s(data-testid="camera-tile-state")
-      assert html =~ ~s(href="/cameras/cam-front/recordings?mode=live")
+      front_tile =
+        html
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query(~s(a.sr-ops-camera-tile[aria-label="Open Front Door"]))
+
+      assert Enum.count(front_tile) == 1
+      assert front_tile |> LazyHTML.query(~s([data-testid="camera-tile-state"])) |> Enum.empty?()
+      assert front_tile |> LazyHTML.query(".sr-ops-camera-tile-caption i.is-online") |> Enum.empty?()
+      assert front_tile |> LazyHTML.query(".sr-ops-camera-tile-caption i.is-offline") |> Enum.empty?()
+      refute LazyHTML.text(front_tile) =~ "Low"
+      assert LazyHTML.attribute(front_tile, "href") == ["/cameras/cam-front/recordings?mode=live"]
+    end
+
+    test "marks a failed or closed relay session tile offline server-side" do
+      for status <- [:failed, :closed] do
+        html =
+          render_panel(
+            summary(%{
+              total: 1,
+              online: 1,
+              tiles: [%{id: "cam-front", label: "Front Door", status: "available"}]
+            }),
+            [
+              preview_tile(%{
+                camera_source_id: "cam-front",
+                label: "Front Door",
+                session: %{id: Ecto.UUID.generate(), status: status, media_ingest_id: "ingest-1"}
+              })
+            ]
+          )
+
+        front_tile =
+          html
+          |> LazyHTML.from_fragment()
+          |> LazyHTML.query(~s(a.sr-ops-camera-tile[aria-label="Open Front Door"]))
+
+        assert front_tile |> LazyHTML.query(".sr-ops-camera-tile-caption i.is-offline") |> Enum.count() == 1
+        assert front_tile |> LazyHTML.query(~s([data-testid="camera-tile-state"])) |> Enum.empty?()
+      end
     end
   end
 
