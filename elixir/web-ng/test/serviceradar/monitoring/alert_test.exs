@@ -13,7 +13,10 @@ defmodule ServiceRadar.Monitoring.AlertTest do
   use ServiceRadarWebNG.AshTestHelpers
 
   alias Ash.Error.Forbidden
+  alias ServiceRadar.Identity.RBAC.Catalog
+  alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Monitoring.Alert
+  alias ServiceRadarWebNG.AccountsFixtures
 
   require Ash.Query
 
@@ -555,6 +558,45 @@ defmodule ServiceRadar.Monitoring.AlertTest do
 
       assert pending.id in ids
       refute acknowledged.id in ids
+    end
+  end
+
+  describe "read permission" do
+    test "a helpdesk user reads an alert" do
+      alert = alert_fixture()
+      helpdesk = AccountsFixtures.user_fixture(%{role: :helpdesk})
+
+      assert {:ok, %Alert{}} = read_alert(alert, helpdesk)
+    end
+
+    test "a viewer whose role profile lacks observability.alerts.view does not" do
+      alert = alert_fixture()
+      viewer = AccountsFixtures.user_fixture(%{role: :viewer})
+      assert {:ok, %Alert{}} = read_alert(alert, viewer)
+
+      assert {:ok, nil} = read_alert(alert, without_alerts_view(viewer))
+    end
+
+    defp read_alert(alert, actor) do
+      Alert |> Ash.Query.filter(id == ^alert.id) |> Ash.read_one(actor: actor)
+    end
+
+    defp without_alerts_view(user) do
+      permissions = user.role |> Catalog.permissions_for_role() |> MapSet.delete("observability.alerts.view")
+
+      profile =
+        RoleProfile
+        |> Ash.Changeset.for_create(
+          :create,
+          %{name: "No alerts #{System.unique_integer([:positive])}", permissions: Enum.sort(permissions)},
+          actor: system_actor(),
+          context: %{privilege_boundary_owned: true}
+        )
+        |> Ash.create!()
+
+      user
+      |> Ash.Changeset.for_update(:update_role_profile, %{role_profile_id: profile.id}, actor: system_actor())
+      |> Ash.update!()
     end
   end
 

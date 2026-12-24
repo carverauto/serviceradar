@@ -516,7 +516,7 @@ defmodule ServiceRadar.Monitoring.Alert do
     import ServiceRadar.Policies
 
     system_bypass()
-    read_viewer_plus()
+    read_with_permission({ActorHasPermission, permission: "observability.alerts.view"})
     operator_action(@alert_operator_actions)
     admin_action(@alert_admin_actions)
 
