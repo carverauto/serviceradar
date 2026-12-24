@@ -73,10 +73,11 @@ smallest positive value across bindings. See the
 
 Only cameras reporting `OK` or `WARNING` contribute camera descriptors. Each
 descriptor carries its own `availability_status` (`available` for `OK`,
-`degraded` for `WARNING`). Health metrics and events carry `camera_host` so you
-can identify the camera. The fleet is `OK` when every camera is OK, `CRITICAL`
-when none report OK or WARNING, and `WARNING` otherwise. The summary counts only
-OK cameras as successful.
+`degraded` for `WARNING`; a disconnected live-event listener turns the check to
+`WARNING` while keeping the camera `available`). Health metrics and events carry
+`camera_host` so you can identify the camera. The fleet is `OK` when every
+camera is OK, `CRITICAL` when none report OK or WARNING, and `WARNING`
+otherwise. The summary counts only OK cameras as successful.
 
 The following example shows fleet settings using `mqtt_push` event mode with
 opt-in declarative VAPIX MQTT client provisioning. A port in `host` takes
