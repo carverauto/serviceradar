@@ -43,7 +43,7 @@ func (*syntheticCameraRTSPServer) OnPlay(*gortsplib.ServerHandlerOnPlayCtx) (*ba
 	return &base.Response{StatusCode: base.StatusOK}, nil
 }
 
-func startSyntheticCameraRTSP(t *testing.T) (*gortsplib.Server, *syntheticCameraRTSPServer, string) {
+func newSyntheticCameraRTSP(t *testing.T) (*gortsplib.Server, *syntheticCameraRTSPServer, string) {
 	t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -52,18 +52,28 @@ func startSyntheticCameraRTSP(t *testing.T) (*gortsplib.Server, *syntheticCamera
 	t.Cleanup(func() { _ = listener.Close() })
 	handler := &syntheticCameraRTSPServer{connections: make(chan *gortsplib.ServerConn, 4)}
 	server := &gortsplib.Server{
-		Handler:                  handler,
-		RTSPAddress:              listener.Addr().String(),
-		Listen:                   func(string, string) (net.Listener, error) { return listener, nil },
-		ReadTimeout:              2 * time.Second,
-		WriteTimeout:             2 * time.Second,
-		IdleTimeout:              3 * time.Second,
-		WriteQueueSize:           256,
-		DisableRTCPSenderReports: true,
+		Handler:        handler,
+		RTSPAddress:    listener.Addr().String(),
+		Listen:         func(string, string) (net.Listener, error) { return listener, nil },
+		ReadTimeout:    2 * time.Second,
+		WriteTimeout:   2 * time.Second,
+		IdleTimeout:    3 * time.Second,
+		WriteQueueSize: 256,
 	}
+	return server, handler, "rtsp://" + listener.Addr().String() + "/synthetic-camera"
+}
+
+func startSyntheticCameraRTSPServer(t *testing.T, server *gortsplib.Server) {
+	t.Helper()
 	if err := server.Start(); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(server.Close)
-	return server, handler, "rtsp://" + listener.Addr().String() + "/synthetic-camera"
+}
+
+func startSyntheticCameraRTSP(t *testing.T) (*gortsplib.Server, *syntheticCameraRTSPServer, string) {
+	t.Helper()
+	server, handler, url := newSyntheticCameraRTSP(t)
+	startSyntheticCameraRTSPServer(t, server)
+	return server, handler, url
 }

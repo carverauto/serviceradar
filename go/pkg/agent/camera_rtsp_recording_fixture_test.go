@@ -75,7 +75,9 @@ func TestCameraRTSPRecordingCapture(t *testing.T) {
 // below are independently invented wire values, never local receive timestamps.
 // The production receiver continues to emit relative PTS/DTS with unknown UTC.
 func TestCameraRTCPClockEvidence(t *testing.T) {
-	server, handler, url := startSyntheticCameraRTSP(t)
+	server, handler, url := newSyntheticCameraRTSP(t)
+	server.DisableRTCPSenderReports = true
+	startSyntheticCameraRTSPServer(t, server)
 	for _, epoch := range []struct {
 		name string
 		ntp  uint64
