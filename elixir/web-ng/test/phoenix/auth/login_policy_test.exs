@@ -4,8 +4,10 @@ defmodule ServiceRadarWebNGWeb.Auth.LoginPolicyTest do
 
   import ExUnit.CaptureLog
 
+  alias ServiceRadarWebNG.OAuth.SignInRule
   alias ServiceRadarWebNGWeb.Auth.ConfigCache
   alias ServiceRadarWebNGWeb.Auth.LoginPolicy
+  alias ServiceRadarWebNGWeb.Auth.PasswordReset
 
   # Pure unit test — no database required.
   @moduletag :db_free
@@ -193,6 +195,25 @@ defmodule ServiceRadarWebNGWeb.Auth.LoginPolicyTest do
 
       assert LoginPolicy.decide(user("$2b$hash", false)) == :allow
       refute_received :read
+    end
+
+    test "under break glass the rule's callers read no settings, and password recovery still does" do
+      test = self()
+      set_auth(force_local_login: true, disable_sso: false)
+
+      load_with(fn ->
+        send(test, :read)
+        {:ok, @active_sso}
+      end)
+
+      for settings <- [LoginPolicy.settings(), SignInRule.settings()] do
+        assert LoginPolicy.decide(user("$2b$hash", false), settings) == :allow
+      end
+
+      refute_received :read
+
+      refute PasswordReset.permitted?(user("$2b$hash", false))
+      assert_received :read
     end
 
     defp load_with(loader) do

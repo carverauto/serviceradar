@@ -257,6 +257,55 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCacheTest do
       refute_received %Broadcast{}
     end
 
+    test "are left alone when a change that keeps SSO required meets an invalidation" do
+      parent = self()
+      :ets.insert(ConfigCache, {:auth_settings, settings(:active_sso), System.monotonic_time(:millisecond) + 60_000})
+
+      Application.put_env(:serviceradar_web_ng, :auth_settings_loader, fn ->
+        send(parent, {:loader_waiting, self()})
+
+        receive do
+          :release_loader -> {:ok, settings(:active_sso)}
+        end
+      end)
+
+      invalidation = Task.async(&ConfigCache.invalidate/0)
+      assert_receive {:loader_waiting, loader_pid}
+
+      update_settings(:active_sso)
+      send(loader_pid, :release_loader)
+
+      assert {:ok, %{mode: :active_sso}} = Task.await(invalidation)
+      refute_received %Broadcast{}
+    end
+
+    test "are asked again when an invalidation finds SSO required where passwords were enough" do
+      :ets.insert(ConfigCache, {:auth_settings, settings(:password_only), System.monotonic_time(:millisecond) + 60_000})
+      Application.put_env(:serviceradar_web_ng, :auth_settings_loader, fn -> {:ok, settings(:active_sso)} end)
+
+      assert {:ok, %{mode: :active_sso}} = ConfigCache.invalidate()
+      assert_received %Broadcast{event: "disconnect"}
+    end
+
+    test "are asked again when SSO is found required after an invalidation that failed" do
+      :ets.insert(ConfigCache, {:auth_settings, settings(:password_only), System.monotonic_time(:millisecond) + 60_000})
+      Application.put_env(:serviceradar_web_ng, :auth_settings_loader, fn -> {:error, :database_unavailable} end)
+
+      assert ConfigCache.invalidate() == {:error, :load_failed}
+      refute_received %Broadcast{}
+
+      Application.put_env(:serviceradar_web_ng, :auth_settings_loader, fn -> {:ok, settings(:active_sso)} end)
+      assert {:ok, %{mode: :active_sso}} = ConfigCache.get_config()
+      assert_received %Broadcast{event: "disconnect"}
+    end
+
+    test "are asked again when the first saved settings require SSO" do
+      assert {:error, :not_configured} = ConfigCache.get_config()
+
+      update_settings(:active_sso)
+      assert_received %Broadcast{event: "disconnect"}
+    end
+
     defp settings(mode), do: %{mode: mode, is_enabled: true}
 
     defp update_settings(mode) do

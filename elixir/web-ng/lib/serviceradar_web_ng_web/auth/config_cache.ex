@@ -88,16 +88,13 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCache do
   end
 
   @doc """
-  Invalidates the cache and forces a refresh.
+  Forces a refresh, like `refresh/0`.
 
   Call this after updating auth settings to ensure all nodes pick up changes.
+  The settings cached before are compared with the new ones, and are not served
+  again when the refresh fails.
   """
-  def invalidate do
-    # Clear the local cache
-    :ets.delete(@table, :auth_settings)
-    # Force a refresh to reload from database
-    refresh()
-  end
+  def invalidate, do: refresh()
 
   @doc """
   Checks if SSO is enabled without fetching full settings.
@@ -359,7 +356,8 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCache do
 
   defp cache_refresh_result({:error, :not_configured}, ttl_ms), do: cache_not_configured(ttl_ms)
 
-  defp cache_refresh_result({:error, _reason}, _ttl_ms), do: :ok
+  defp cache_refresh_result({:error, _reason}, _ttl_ms),
+    do: :ets.update_element(@table, :auth_settings, {3, System.monotonic_time(:millisecond)})
 
   defp effective_refresh_result(result, state) do
     case cached_auth_settings() do
@@ -406,10 +404,13 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCache do
   end
 
   defp recheck_sockets(previous, settings) do
-    if LoginPolicy.password_only?(previous) and not LoginPolicy.password_only?(settings),
+    if password_only?(previous) and not password_only?(settings),
       do: UserSockets.recheck_node(),
       else: :ok
   end
+
+  defp password_only?(:not_configured), do: true
+  defp password_only?(settings), do: LoginPolicy.password_only?(settings)
 
   defp cached_auth_settings do
     case :ets.lookup(@table, :auth_settings) do

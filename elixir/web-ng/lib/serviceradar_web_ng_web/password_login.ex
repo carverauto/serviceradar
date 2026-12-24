@@ -78,11 +78,11 @@ defmodule ServiceRadarWebNGWeb.PasswordLogin do
   end
 
   # What decides about a right password. Failures at other addresses can lock the
-  # account while the password is checked. Break glass must work without the settings.
+  # account while the password is checked.
   defp account_state(conn, account) do
     %{
       locked?: not KnownBrowser.known?(conn) and not is_nil(Lockouts.active_lockout(account)),
-      settings: if(LoginPolicy.force_local_login?(), do: {:error, :not_read}, else: LoginPolicy.settings())
+      settings: LoginPolicy.settings()
     }
   end
 

@@ -42,10 +42,19 @@ defmodule ServiceRadarWebNGWeb.Auth.LoginPolicy do
   @doc """
   The settings to decide with, or why they could not be read.
 
-  A read that raises or exits is a read that failed.
+  Under break glass none are read: the decision does not need them, so a deployment
+  with broken settings is not asked for them on every request.
   """
   @impl LocalLoginRule
-  def settings do
+  def settings, do: if(force_local_login?(), do: {:error, :not_read}, else: read_settings())
+
+  @doc """
+  Reads the settings whether or not break glass is on, or tells why they could not be read.
+
+  A read that raises or exits is a read that failed.
+  """
+  @spec read_settings() :: LocalLoginRule.settings()
+  def read_settings do
     ConfigCache.get_settings()
   catch
     kind, reason ->
@@ -53,9 +62,9 @@ defmodule ServiceRadarWebNGWeb.Auth.LoginPolicy do
       {:error, :unavailable}
   end
 
-  @doc "Decides with the present settings. Break glass is asked first and reads none."
+  @doc "Decides with the present settings."
   @spec decide(map() | struct()) :: LocalLoginRule.decision()
-  def decide(user), do: if(force_local_login?(), do: :allow, else: decide(user, settings()))
+  def decide(user), do: decide(user, settings())
 
   @doc """
   Decides from the result of `settings/0`.

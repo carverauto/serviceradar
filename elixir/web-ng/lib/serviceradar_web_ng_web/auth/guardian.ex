@@ -336,28 +336,6 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   end
 
   @doc """
-  Exchanges a refresh token for a new access token.
-
-  Returns `{:ok, user, credentials}` on success, where `credentials` contains
-  newly issued access and refresh tokens and claims.
-  """
-  def exchange_refresh_token(refresh_token) do
-    with {:ok, claims} <- decode_and_verify(refresh_token, %{}, token_type: "refresh"),
-         {:ok, user} <- resource_from_claims(claims),
-         :ok <- revoke_refresh_token(claims, user),
-         {:ok, new_access_token, new_access_claims} <- create_access_token(user),
-         {:ok, new_refresh_token, new_refresh_claims} <- create_refresh_token(user) do
-      {:ok, user,
-       %{
-         access_token: new_access_token,
-         access_claims: new_access_claims,
-         refresh_token: new_refresh_token,
-         refresh_claims: new_refresh_claims
-       }}
-    end
-  end
-
-  @doc """
   Verifies a token and returns the user.
 
   Options:
@@ -432,22 +410,6 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
 
   defp access_token_ttl do
     {session_idle_timeout_seconds(), :second}
-  end
-
-  defp revoke_refresh_token(claims, user) do
-    jti = Map.get(claims, "jti")
-
-    if is_binary(jti) and jti != "" do
-      ttl = token_revocation_ttl(claims)
-
-      TokenRevocation.revoke_token(jti,
-        reason: :refresh_rotated,
-        user_id: user.id,
-        ttl: ttl
-      )
-    else
-      {:error, :missing_jti}
-    end
   end
 
   defp token_revocation_ttl(claims) do

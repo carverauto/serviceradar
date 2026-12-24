@@ -442,6 +442,7 @@ defmodule ServiceRadarWebNG.OAuth.Server do
         case Guardian.decode_and_verify(plaintext, %{}, token_type: "api") do
           {:ok, %{"grant_id" => id}} -> fetch_grant(id)
           {:error, :grant_unavailable} -> {:error, :temporarily_unavailable}
+          {:error, :revocation_unavailable} -> {:error, :temporarily_unavailable}
           _unknown -> {:error, :invalid_grant}
         end
 

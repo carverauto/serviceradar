@@ -68,7 +68,7 @@ defmodule ServiceRadarWebNGWeb.Auth.PasswordReset do
   end
 
   defp settings do
-    case LoginPolicy.settings() do
+    case LoginPolicy.read_settings() do
       {:ok, settings} -> settings
       {:error, _reason} -> nil
     end
