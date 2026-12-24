@@ -39,8 +39,9 @@ defmodule ServiceRadarWebNG.OAuth.Client do
     # such a sign-in gets no refresh token at all.
     unverifiable_sso_seconds: nil,
     # How a sign-in from a session a gateway proxy established is stored. :oidc
-    # makes it an SSO sign-in the provider cannot re-check.
-    gateway_auth_method: :password,
+    # makes it an SSO sign-in the provider cannot re-check. :gateway has the limits
+    # of a password sign-in, and never the rule on who may sign in with one.
+    gateway_auth_method: :gateway,
     # Administrators set the three limits above in the authentication settings.
     # The values here apply only while no settings have been saved.
     admin_limits?: false

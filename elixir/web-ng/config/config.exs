@@ -305,6 +305,8 @@ config :serviceradar_web_ng, :native_addon_import,
   extra_sources: [],
   extra_sources_file: nil
 
+config :serviceradar_web_ng, :oauth_local_login_rule, ServiceRadarWebNGWeb.Auth.LoginPolicy
+
 config :serviceradar_web_ng, :object_store_retention,
   enabled?: false,
   dry_run?: true,

@@ -109,16 +109,17 @@ them.
 
 Anybody who knows the name of an account can lock it with 20 wrong passwords,
 also for `/auth/local` and also the emergency administrator. This does not stop
-a browser that has signed in to the account with its password on a web form
-within the last 90 days. Such a browser has a limit of its own, 10 wrong
-passwords an hour (`auth_known_browser`), and is locked out like any other when
-it has used them up.
+a browser that has signed in to the account with its password on a web form, or
+set that password from a reset link, within the last 90 days. Such a browser has
+a limit of its own, 10 wrong passwords an hour (`auth_known_browser`), and is
+locked out like any other when it has used them up.
 
 So sign in once as the emergency administrator from the browser you would use in
-an emergency, and again after each change of the password or the email address,
-which makes every browser unknown. A new browser, a private window, deleted
-cookies and the OAuth password grant are not covered. Keep a second administrator
-account, and restrict `/auth/local` at the network.
+an emergency, and again after changing the password (unless you reset it from a
+link in that browser) or the email address, which makes prior browsers unknown.
+A new browser, a private window, deleted cookies and the OAuth password grant
+are not covered. Keep a second administrator account, and restrict `/auth/local`
+at the network.
 
 The limit of 30 wrong passwords a minute that a whole address shares
 (`auth_password_address`) does not stop a known browser either, and its wrong

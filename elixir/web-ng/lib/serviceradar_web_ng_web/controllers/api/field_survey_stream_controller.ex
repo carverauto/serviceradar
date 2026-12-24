@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.Api.FieldSurveyStreamController do
   alias ServiceRadarWebNG.FieldSurveySessionMetadata
   alias ServiceRadarWebNG.FieldSurveySessionOwnership
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.StreamSignIn
 
   require Logger
 
@@ -145,7 +146,12 @@ defmodule ServiceRadarWebNGWeb.Api.FieldSurveyStreamController do
           conn
           |> WebSockAdapter.upgrade(
             ServiceRadarWebNGWeb.Channels.FieldSurveyArrowStreamHandler,
-            [session_id: session_id, user_id: user_id, stream_type: stream_type],
+            [
+              session_id: session_id,
+              user_id: user_id,
+              stream_type: stream_type,
+              check_sign_in: StreamSignIn.check(conn, user_id)
+            ],
             timeout: 60_000,
             max_frame_size: @max_frame_size
           )

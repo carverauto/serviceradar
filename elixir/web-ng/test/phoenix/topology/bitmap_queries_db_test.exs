@@ -71,7 +71,10 @@ defmodule ServiceRadarWebNG.Topology.BitmapQueriesDBTest do
     {:ok, _} = Application.ensure_all_started(:phoenix_pubsub)
     start_supervised!({Phoenix.PubSub, name: ServiceRadar.PubSub})
     # Channel joins subscribe through the endpoint's own PubSub server.
-    start_supervised!(Supervisor.child_spec({Phoenix.PubSub, name: ServiceRadarWebNG.PubSub}, id: :web_pubsub))
+    if is_nil(Process.whereis(ServiceRadarWebNG.PubSub)) do
+      start_supervised!(Supervisor.child_spec({Phoenix.PubSub, name: ServiceRadarWebNG.PubSub}, id: :web_pubsub))
+    end
+
     %{cohort: "bitmap-query-" <> Ecto.UUID.generate()}
   end
 

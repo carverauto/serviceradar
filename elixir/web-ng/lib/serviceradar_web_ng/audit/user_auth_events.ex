@@ -7,6 +7,8 @@ defmodule ServiceRadarWebNG.Audit.UserAuthEvents do
   alias ServiceRadar.Identity.UserAuthEvent
   alias ServiceRadarWebNG.ClientIP
 
+  require Logger
+
   def record_login(%Plug.Conn{} = conn, user, auth_method) do
     record(conn, user, "login", auth_method)
   end
@@ -14,6 +16,32 @@ defmodule ServiceRadarWebNG.Audit.UserAuthEvents do
   def record_login_context(user, auth_method, ip, user_agent) do
     record_context(user, "login", auth_method, ip, user_agent)
   end
+
+  @doc """
+  Records a sign-in with a password, and that the break-glass switch permitted it.
+
+  `break_glass?` is whether the switch was on when the password was accepted.
+  """
+  @spec record_password_login(struct(), atom() | String.t(), String.t() | nil, String.t() | nil, boolean()) ::
+          :ok | :error
+  def record_password_login(user, auth_method, ip, user_agent, break_glass?) do
+    recorded = record_login_context(user, auth_method, ip, user_agent)
+
+    if break_glass? do
+      Logger.warning(
+        "[break-glass] Local login permitted by SERVICERADAR_AUTH_FORCE_LOCAL_LOGIN " <>
+          "for #{user.email} from IP: #{ip}"
+      )
+
+      record_login_context(user, :break_glass_local_login, ip, user_agent)
+    else
+      recorded
+    end
+  end
+
+  @doc "Records that the user set a new password from a reset link."
+  @spec record_password_reset(Plug.Conn.t(), struct()) :: :ok | :error
+  def record_password_reset(%Plug.Conn{} = conn, user), do: record(conn, user, "password_reset", "reset_link")
 
   def record_logout(%Plug.Conn{} = conn, user, auth_method) do
     record(conn, user, "logout", auth_method)

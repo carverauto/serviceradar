@@ -79,7 +79,7 @@ defmodule ServiceRadarWebNGWeb.OAuthGatewaySessionLimitsDbTest do
     assert absolute_seconds(mobile_grant(user, IdP.from_session(session, scope))) == 90 * @day
   end
 
-  test "an MCP sign-in from a gateway session is a refreshable password sign-in" do
+  test "an MCP sign-in from a gateway session is refreshable and no password sign-in" do
     conn = gateway_request()
     {scope, session} = later_request(conn)
     {:ok, mcp} = Client.fetch("serviceradar-mcp")
@@ -87,7 +87,7 @@ defmodule ServiceRadarWebNGWeb.OAuthGatewaySessionLimitsDbTest do
     for idp <- [IdP.from_conn(conn), IdP.from_session(session, scope)] do
       {:ok, grant, _url} = Server.complete_authorization(admin_user_fixture(), mcp_request(), idp)
 
-      assert grant.auth_method == :password
+      assert grant.auth_method == :gateway
       assert {:ok, _expiry} = SessionLimits.refresh_expires_at(mcp, grant, DateTime.utc_now())
     end
   end

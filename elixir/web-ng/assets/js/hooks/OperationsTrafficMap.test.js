@@ -3,6 +3,8 @@ import {describe, expect, it, vi} from "vitest"
 import OperationsTrafficMap, {
   NETFLOW_FRAMING_LINKS,
   NETFLOW_HALO_LINKS,
+  netflowLinkColor,
+  netflowPathClass,
   netflowVisualLinks,
 } from "./OperationsTrafficMap"
 
@@ -256,7 +258,38 @@ describe("OperationsTrafficMap netflow links", () => {
       attributionPodName: "gobgpd-0",
       attributionContainerName: "gobgpd",
       attributionImage: "registry.example/gobgpd:latest",
+      color: [14, 165, 233, 240],
     })
+    expect(netflowPathClass(link)).toBe("is-netflow-attributed")
+  })
+
+  it("distinguishes attributed flows from regular traffic while preserving threat priority", () => {
+    const regular = {
+      source_local_anchor: true,
+      target_local_anchor: false,
+      flow_count: 4,
+      attributed_flow_count: 0,
+    }
+    const attributed = {
+      ...regular,
+      attributed_flow_count: 2,
+      attributedFlowCount: 2,
+      flowCount: 60,
+    }
+    const threatAttributed = {
+      ...attributed,
+      threat_matched: true,
+      threatMatched: true,
+    }
+
+    expect(netflowLinkColor(regular, 10_000)).toEqual([91, 222, 155, 230])
+    expect(netflowPathClass({sourceLocalAnchor: true, flowCount: 4, magnitude: 10_000})).toBe("is-netflow-edge")
+
+    expect(netflowLinkColor(attributed, 2_000_000_000)).toEqual([14, 165, 233, 240])
+    expect(netflowPathClass(attributed)).toBe("is-netflow-attributed")
+
+    expect(netflowLinkColor(threatAttributed, 2_000_000_000)).toEqual([244, 63, 94, 245])
+    expect(netflowPathClass(threatAttributed)).toBe("is-netflow-threat")
   })
 })
 
@@ -322,6 +355,8 @@ describe("OperationsTrafficMap flow detail links", () => {
         packets: "50",
         flowCount: "1",
         attributedFlowCount: "1",
+        attributionSrcIp: "34.117.62.99",
+        attributionDstIp: "10.0.2.19",
         attributionAgentId: "agent-k8s-cp3-worker3",
         attributionComm: "cosign",
         attributionPid: "2663619",
@@ -341,6 +376,8 @@ describe("OperationsTrafficMap flow detail links", () => {
     expect(ctx.anchorDetails.innerHTML).toContain("tab=netflows")
     expect(ctx.anchorDetails.innerHTML).toContain("Attributed flows")
     expect(ctx.anchorDetails.innerHTML).toContain("/observability/flows/attributed")
+    expect(ctx.anchorDetails.innerHTML).toContain("34.117.62.99")
+    expect(ctx.anchorDetails.innerHTML).toContain("10.0.2.19")
     // Pinned header + scrollable body keep the trailing drill-down reachable.
     expect(ctx.anchorDetails.innerHTML).toContain("sr-ops-anchor-details-header")
     expect(ctx.anchorDetails.innerHTML).toContain("sr-ops-anchor-details-body")

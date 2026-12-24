@@ -3,7 +3,11 @@ defmodule ServiceRadarWebNGWeb.OAuthRevokeAccessTokenDbTest do
   use ServiceRadarWebNG.AshTestHelpers
 
   import Ecto.Query, only: [from: 2]
+  import ExUnit.CaptureLog
   import ServiceRadarWebNGWeb.MobileOAuthHelpers
+
+  alias Guardian.Token.Jwt
+  alias ServiceRadarWebNG.Auth.Guardian
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -26,5 +30,17 @@ defmodule ServiceRadarWebNGWeb.OAuthRevokeAccessTokenDbTest do
 
     assert response(conn, 200) == ""
     assert reload(grant).revoked_at
+  end
+
+  # The database refuses a NUL in the token's ID, so its revocation cannot be read.
+  test "an access token whose revocation cannot be read is answered with 503, not 200", %{user: user} do
+    {_grant, tokens} = sign_in(user, installation())
+    {:ok, claims} = Guardian.decode_and_verify(tokens.access_token, %{}, token_type: "api")
+    {:ok, token} = Jwt.create_token(Guardian, Map.put(claims, "jti", "unreadable\0"))
+
+    capture_log(fn ->
+      conn = post(build_conn(), "/oauth/revoke", %{"client_id" => client_id(), "token" => token})
+      assert %{"error" => "temporarily_unavailable"} = json_response(conn, 503)
+    end)
   end
 end

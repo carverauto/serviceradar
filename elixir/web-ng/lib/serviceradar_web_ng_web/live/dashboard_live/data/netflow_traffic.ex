@@ -1,6 +1,7 @@
 # credo:disable-for-this-file Credo.Check.Refactor.LongQuoteBlocks
 defmodule ServiceRadarWebNGWeb.DashboardLive.Data.NetflowTraffic do
   @moduledoc false
+  alias ServiceRadarWebNGWeb.DashboardLive.Window
 
   # Every conversation in the window, not the heaviest few. The heaviest
   # conversations of a typical network all terminate in the same handful of
@@ -21,9 +22,23 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.NetflowTraffic do
 
   @spec srql_query(map()) :: String.t()
   def srql_query(%{} = window) do
-    time = ServiceRadarWebNGWeb.DashboardLive.Window.query_time(window)
+    time = Window.query_time(window)
 
     ~s|in:flows #{time} stats:"sum(bytes_total) as bytes_total, sum(packets_total) as packets_total, count(*) as flow_count by src_endpoint_ip,dst_endpoint_ip,partition" sort:bytes_total:desc limit:#{@conversation_limit}|
+  end
+
+  @spec attributed_counts_srql_query(map()) :: String.t()
+  def attributed_counts_srql_query(%{} = window) do
+    time = Window.query_time(window)
+
+    ~s|in:attributed_flows #{time} attribution_status:attributed stats:"count(*) as attributed_flow_count, sum(bytes_total) as bytes_total by src_endpoint_ip,dst_endpoint_ip,partition" sort:bytes_total:desc limit:5000|
+  end
+
+  @spec attributed_metadata_srql_query(map()) :: String.t()
+  def attributed_metadata_srql_query(%{} = window) do
+    time = Window.query_time(window)
+
+    ~s|in:attributed_flows #{time} attribution_status:attributed sort:time:desc limit:500|
   end
 
   @doc """
@@ -61,7 +76,44 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.NetflowTraffic do
     bytes = members |> Enum.map(& &1.bytes) |> Enum.sum()
     packets = members |> Enum.map(& &1.packets) |> Enum.sum()
 
-    Map.merge(heaviest, %{
+    attributed_members = Enum.filter(members, &(arc_int(Map.get(&1, :attributed_flow_count, 0)) > 0))
+
+    attributed_flow_count =
+      attributed_members
+      |> Enum.map(&arc_int(Map.get(&1, :attributed_flow_count, 0)))
+      |> Enum.sum()
+
+    attribution_fields =
+      case attributed_members do
+        [] ->
+          %{}
+
+        non_empty ->
+          leader = Enum.max_by(non_empty, & &1.bytes)
+
+          %{
+            attributed_flow_count: attributed_flow_count,
+            attribution_src_ip:
+              Map.get(leader, :attribution_src_ip) ||
+                Map.get(leader, :src_endpoint_ip) ||
+                Map.get(leader, :source_label),
+            attribution_dst_ip:
+              Map.get(leader, :attribution_dst_ip) ||
+                Map.get(leader, :dst_endpoint_ip) ||
+                Map.get(leader, :target_label),
+            attribution_agent_id: Map.get(leader, :attribution_agent_id),
+            attribution_comm: Map.get(leader, :attribution_comm),
+            attribution_pid: Map.get(leader, :attribution_pid, 0),
+            attribution_container_id: Map.get(leader, :attribution_container_id),
+            attribution_pod_namespace: Map.get(leader, :attribution_pod_namespace),
+            attribution_pod_name: Map.get(leader, :attribution_pod_name),
+            attribution_container_name: Map.get(leader, :attribution_container_name),
+            attribution_image: Map.get(leader, :attribution_image)
+          }
+      end
+
+    heaviest
+    |> Map.merge(%{
       bytes: bytes,
       bytes_total: bytes,
       magnitude: bytes,
@@ -70,7 +122,20 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.NetflowTraffic do
       flow_count: members |> Enum.map(& &1.flow_count) |> Enum.sum(),
       conversation_count: length(members)
     })
+    |> Map.merge(attribution_fields)
   end
+
+  defp arc_int(value) when is_integer(value), do: value
+  defp arc_int(value) when is_float(value), do: trunc(value)
+
+  defp arc_int(value) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {parsed, ""} -> parsed
+      _ -> 0
+    end
+  end
+
+  defp arc_int(_), do: 0
 
   defmacro __using__(_opts) do
     quote do
@@ -97,10 +162,11 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.NetflowTraffic do
 
             rows = Enum.filter(rows, &distinct_endpoints?/1)
             geo = netflow_geo_points(netflow_endpoint_keys(rows))
+            attribution = netflow_attribution_index(window, scope, srql_module)
 
             rows
             |> Enum.with_index()
-            |> Enum.map(fn {row, idx} -> srql_traffic_link(row, idx, geo) end)
+            |> Enum.map(fn {row, idx} -> srql_traffic_link(row, idx, geo, attribution) end)
             |> NetflowTraffic.collapse_arcs()
             |> Enum.with_index()
             |> Enum.map(fn {link, idx} ->
@@ -130,12 +196,14 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.NetflowTraffic do
         |> Enum.uniq()
       end
 
-      defp srql_traffic_link(row, idx, geo) do
+      defp srql_traffic_link(row, idx, geo, attribution) do
         src = row["src_endpoint_ip"]
         dst = row["dst_endpoint_ip"]
-        partition = row["flow_partition"]
+        partition = row["flow_partition"] || row["partition"]
         src_geo = Map.get(geo, {src, partition}, %{})
         dst_geo = Map.get(geo, {dst, partition}, %{})
+        attr = Map.get(attribution, {src, dst, partition}) || Map.get(attribution, {src, dst}) || %{}
+        attributed_flow_count = to_int(Map.get(attr, :attributed_flow_count, 0))
         magnitude = to_int(row["bytes_total"])
         topology_from = point_for(src)
         topology_to = point_for(dst)
@@ -164,6 +232,17 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.NetflowTraffic do
           target_anchor_label: dst_geo[:anchor_label],
           source_local_anchor: src_geo[:local_anchor] == true,
           target_local_anchor: dst_geo[:local_anchor] == true,
+          attributed_flow_count: attributed_flow_count,
+          attribution_src_ip: if(attributed_flow_count > 0, do: src),
+          attribution_dst_ip: if(attributed_flow_count > 0, do: dst),
+          attribution_agent_id: Map.get(attr, :attribution_agent_id),
+          attribution_comm: Map.get(attr, :attribution_comm),
+          attribution_pid: to_int(Map.get(attr, :attribution_pid, 0)),
+          attribution_container_id: Map.get(attr, :attribution_container_id),
+          attribution_pod_namespace: Map.get(attr, :attribution_pod_namespace),
+          attribution_pod_name: Map.get(attr, :attribution_pod_name),
+          attribution_container_name: Map.get(attr, :attribution_container_name),
+          attribution_image: Map.get(attr, :attribution_image),
           bytes_total: row["bytes_total"],
           bytes: magnitude,
           magnitude: magnitude,
@@ -173,6 +252,144 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.NetflowTraffic do
           color: flow_color(idx, magnitude)
         }
       end
+
+      defp netflow_attribution_index(window, scope, srql_module) do
+        counts_task =
+          Task.async(fn ->
+            safe_srql_rows(srql_module, NetflowTraffic.attributed_counts_srql_query(window), scope)
+          end)
+
+        meta_task =
+          Task.async(fn ->
+            safe_srql_rows(srql_module, NetflowTraffic.attributed_metadata_srql_query(window), scope)
+          end)
+
+        counts_rows = await_task_rows(counts_task)
+        meta_rows = await_task_rows(meta_task)
+
+        meta_by_key =
+          Enum.reduce(meta_rows, %{}, fn row, acc ->
+            with true <- attributed_metadata_row?(row),
+                 src when is_binary(src) and src != "" <- row["src_endpoint_ip"],
+                 dst when is_binary(dst) and dst != "" <- row["dst_endpoint_ip"] do
+              partition = row["flow_partition"] || row["partition"]
+              meta = extract_attribution_metadata(row)
+
+              acc
+              |> Map.put_new({src, dst, partition}, meta)
+              |> Map.put_new({src, dst}, meta)
+            else
+              _ -> acc
+            end
+          end)
+
+        counts_index =
+          Enum.reduce(counts_rows, %{}, fn row, acc ->
+            count = to_int(row["attributed_flow_count"])
+            src = row["src_endpoint_ip"]
+            dst = row["dst_endpoint_ip"]
+
+            if count > 0 and is_binary(src) and src != "" and is_binary(dst) and dst != "" do
+              partition = row["flow_partition"] || row["partition"]
+              meta = Map.get(meta_by_key, {src, dst, partition}) || Map.get(meta_by_key, {src, dst}) || %{}
+              entry = Map.put(meta, :attributed_flow_count, count)
+
+              acc
+              |> Map.put({src, dst, partition}, entry)
+              |> Map.update({src, dst}, entry, fn existing ->
+                Map.put(existing, :attributed_flow_count, existing.attributed_flow_count + count)
+              end)
+            else
+              acc
+            end
+          end)
+
+        if map_size(counts_index) > 0 do
+          counts_index
+        else
+          Enum.reduce(meta_rows, %{}, fn row, acc ->
+            with true <- attributed_metadata_row?(row),
+                 src when is_binary(src) and src != "" <- row["src_endpoint_ip"],
+                 dst when is_binary(dst) and dst != "" <- row["dst_endpoint_ip"] do
+              partition = row["flow_partition"] || row["partition"]
+              meta = extract_attribution_metadata(row)
+
+              acc
+              |> Map.update({src, dst, partition}, Map.put(meta, :attributed_flow_count, 1), fn existing ->
+                Map.update!(existing, :attributed_flow_count, &(&1 + 1))
+              end)
+              |> Map.update({src, dst}, Map.put(meta, :attributed_flow_count, 1), fn existing ->
+                Map.update!(existing, :attributed_flow_count, &(&1 + 1))
+              end)
+            else
+              _ -> acc
+            end
+          end)
+        end
+      rescue
+        _ -> %{}
+      end
+
+      defp safe_srql_rows(srql_module, query, scope) do
+        case srql_module.query(query, %{scope: scope}) do
+          {:ok, %{"results" => rows}} when is_list(rows) -> rows
+          _ -> []
+        end
+      rescue
+        _ -> []
+      end
+
+      defp await_task_rows(task) do
+        case Task.yield(task, 5_000) || Task.shutdown(task, :brutal_kill) do
+          {:ok, rows} when is_list(rows) -> rows
+          _ -> []
+        end
+      end
+
+      defp attributed_metadata_row?(row) when is_map(row) do
+        status = row["attribution_status"]
+
+        (is_binary(status) and String.downcase(String.trim(status)) == "attributed") or
+          (is_binary(row["comm"]) and String.trim(row["comm"]) != "") or
+          to_int(row["pid"]) > 0
+      end
+
+      defp attributed_metadata_row?(_), do: false
+
+      defp extract_attribution_metadata(row) do
+        workload = decode_workload_identity(row["workload_identity"])
+
+        %{
+          attribution_agent_id: clean_attr_string(row["agent_id"]),
+          attribution_comm: clean_attr_string(row["comm"]),
+          attribution_pid: to_int(row["pid"]),
+          attribution_container_id: clean_attr_string(row["container_id"] || workload["container_id"]),
+          attribution_pod_namespace: clean_attr_string(row["pod_namespace"] || workload["pod_namespace"]),
+          attribution_pod_name: clean_attr_string(row["pod_name"] || workload["pod_name"]),
+          attribution_container_name: clean_attr_string(row["container_name"] || workload["container_name"]),
+          attribution_image: clean_attr_string(row["image"] || workload["image"] || workload["image_ref"])
+        }
+      end
+
+      defp decode_workload_identity(%{} = map), do: map
+
+      defp decode_workload_identity(raw) when is_binary(raw) and raw != "" do
+        case Jason.decode(raw) do
+          {:ok, %{} = decoded} -> decoded
+          _ -> %{}
+        end
+      end
+
+      defp decode_workload_identity(_), do: %{}
+
+      defp clean_attr_string(value) when is_binary(value) do
+        case String.trim(value) do
+          "" -> nil
+          trimmed -> trimmed
+        end
+      end
+
+      defp clean_attr_string(_), do: nil
 
       defp netflow_geo_points([]), do: %{}
 

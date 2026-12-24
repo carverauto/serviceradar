@@ -42,6 +42,7 @@ defmodule ServiceRadarWebNGWeb.Observability.DetailStreamComponents do
   attr :stream_severity, :string, required: true
   attr :severity_filters, :list, required: true
   attr :stream_query, :any, default: nil
+  attr :editable_query, :boolean, default: false
   attr :context_label, :any, default: nil
   attr :has_prev, :boolean, default: false
   attr :has_next, :boolean, default: false
@@ -76,8 +77,24 @@ defmodule ServiceRadarWebNGWeb.Observability.DetailStreamComponents do
           {@context_label}
         </div>
 
+        <button
+          :if={@editable_query and is_binary(@stream_query) and @stream_query != ""}
+          id={"#{@id}-query-trigger"}
+          type="button"
+          phx-click="open_stream_query_modal"
+          class="group flex w-full min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-sr-control border border-sr-line bg-sr-subtle/50 px-2 py-1 text-left font-mono text-[11px] text-sr-muted transition-colors hover:border-sr-brand hover:bg-sr-subtle hover:text-sr-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sr-brand/40"
+          title={"Edit stream query: #{@stream_query}"}
+          aria-label="Edit stream SRQL query"
+        >
+          <span class="min-w-0 flex-1 truncate">{@stream_query}</span>
+          <.icon
+            name="hero-adjustments-horizontal"
+            class="size-3.5 shrink-0 text-sr-muted transition-colors group-hover:text-sr-brand"
+          />
+        </button>
+
         <div
-          :if={is_binary(@stream_query) and @stream_query != ""}
+          :if={not @editable_query and is_binary(@stream_query) and @stream_query != ""}
           class="truncate rounded-sr-control border border-sr-line bg-sr-subtle/50 px-2 py-1 font-mono text-[11px] text-sr-muted"
           title={@stream_query}
         >

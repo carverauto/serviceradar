@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.AnsibleCatalogLiveTest do
 
   alias ServiceRadarWebNG.AshTestHelpers
   alias ServiceRadarWebNG.Repo
+  alias ServiceRadarWebNGWeb.BrowserClick
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -40,6 +41,25 @@ defmodule ServiceRadarWebNGWeb.AnsibleCatalogLiveTest do
     assert has_element?(view, ".sr-ops-sidebar[aria-label='Primary navigation']")
     assert has_element?(view, ".sr-ops-page-title", "Ansible playbook catalog")
     assert has_element?(view, "h1", "Ansible playbook catalog")
+    assert has_element?(view, "#ansible-catalog tr", playbook_name)
+  end
+
+  test "the Source filter narrows the catalog to the chosen source", %{conn: conn} do
+    playbook_name = "source-filter-#{System.unique_integer([:positive])}"
+
+    Repo.insert_all(
+      "ansible_playbooks",
+      [%{source_type: "git", name: playbook_name}],
+      prefix: "platform"
+    )
+
+    {:ok, view, _html} = live(conn, ~p"/ansible/catalog")
+    assert has_element?(view, "#ansible-catalog tr", playbook_name)
+
+    view |> element(~s(button[phx-click="filter_source"][phx-value-filter="awx"])) |> BrowserClick.click()
+    refute has_element?(view, "#ansible-catalog tr", playbook_name)
+
+    view |> element(~s(button[phx-click="filter_source"][phx-value-filter="git"])) |> BrowserClick.click()
     assert has_element?(view, "#ansible-catalog tr", playbook_name)
   end
 end

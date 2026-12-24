@@ -9,36 +9,14 @@
 //! a string literal (e.g. in a regex pattern `~ '^[0-9]+(\.[0-9]+)?$'`) was mistakenly
 //! rewritten as a parameter bind.
 
-/// Target parameter placeholder style for rewriting.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum PlaceholderStyle {
-    /// PostgreSQL numbered positional parameters: `$1, $2, ...`
-    /// starting at `start_index`.
-    NumberedDollar { start_index: usize },
-    /// Question mark positional parameters: `?`.
-    QuestionMark,
-}
-
 /// Rewrites question-mark placeholders (`?`) outside string literals, comments,
 /// and dollar-quoted blocks to PostgreSQL numbered parameters (`$1, $2, ...`),
 /// starting at parameter index 1.
 pub(crate) fn rewrite_placeholders(sql: &str) -> String {
-    rewrite_placeholders_with_style(sql, PlaceholderStyle::NumberedDollar { start_index: 1 })
-}
-
-/// Rewrites PostgreSQL numbered parameters (`$1, $2, ...`) outside string literals to question marks (`?`).
-pub(crate) fn rewrite_numbered_to_question_marks(sql: &str) -> String {
-    rewrite_placeholders_with_style(sql, PlaceholderStyle::QuestionMark)
-}
-
-fn rewrite_placeholders_with_style(sql: &str, style: PlaceholderStyle) -> String {
     let bytes = sql.as_bytes();
     let mut result = String::with_capacity(sql.len() + 16);
     let mut i = 0usize;
-    let mut current_index = match style {
-        PlaceholderStyle::NumberedDollar { start_index } => start_index,
-        PlaceholderStyle::QuestionMark => 0,
-    };
+    let mut current_index = 1;
 
     while i < bytes.len() {
         match bytes[i] {
@@ -137,39 +115,11 @@ fn rewrite_placeholders_with_style(sql: &str, style: PlaceholderStyle) -> String
             }
 
             // Question mark placeholder
-            b'?' => match style {
-                PlaceholderStyle::NumberedDollar { .. } => {
-                    result.push('$');
-                    result.push_str(&current_index.to_string());
-                    current_index += 1;
-                    i += 1;
-                }
-                PlaceholderStyle::QuestionMark => {
-                    result.push('?');
-                    i += 1;
-                }
-            },
-
-            // Numbered dollar parameter: $1, $2, ...
-            b'$' if bytes.get(i + 1).is_some_and(u8::is_ascii_digit) => {
-                match style {
-                    PlaceholderStyle::QuestionMark => {
-                        i += 1;
-                        while i < bytes.len() && bytes[i].is_ascii_digit() {
-                            i += 1;
-                        }
-                        result.push('?');
-                    }
-                    PlaceholderStyle::NumberedDollar { .. } => {
-                        // Preserved as-is
-                        let start = i;
-                        i += 1;
-                        while i < bytes.len() && bytes[i].is_ascii_digit() {
-                            i += 1;
-                        }
-                        result.push_str(&sql[start..i]);
-                    }
-                }
+            b'?' => {
+                result.push('$');
+                result.push_str(&current_index.to_string());
+                current_index += 1;
+                i += 1;
             }
 
             // Other characters (including UTF-8 sequences)
@@ -264,15 +214,6 @@ mod tests {
         assert_eq!(
             rewrite_placeholders(sql),
             "SELECT format($srql$name = '?'$srql$) LIMIT $1 OFFSET $2"
-        );
-    }
-
-    #[test]
-    fn rewrite_numbered_to_question_marks_converts_placeholders() {
-        let sql = "SELECT * FROM t WHERE a = $1 AND b = $2 AND c = 'val $3'";
-        assert_eq!(
-            rewrite_numbered_to_question_marks(sql),
-            "SELECT * FROM t WHERE a = ? AND b = ? AND c = 'val $3'"
         );
     }
 

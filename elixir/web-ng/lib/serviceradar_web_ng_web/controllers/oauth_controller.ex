@@ -70,8 +70,10 @@ defmodule ServiceRadarWebNGWeb.OAuthController do
   alias ServiceRadar.Security.AuthLockout
   alias ServiceRadar.Security.Lockouts
   alias ServiceRadar.Security.RateLimiter
+  alias ServiceRadarWebNG.Audit.UserAuthEvents
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Mcp.OAuth
+  alias ServiceRadarWebNGWeb.Auth.LoginPolicy
   alias ServiceRadarWebNGWeb.ClientIP
   alias ServiceRadarWebNGWeb.OAuth.CodeGrants
   alias ServiceRadarWebNGWeb.PasswordLogin
@@ -156,15 +158,20 @@ defmodule ServiceRadarWebNGWeb.OAuthController do
 
   defp do_handle_password(conn, params, username, password) do
     scopes = parse_scopes(params["scope"] || "read write")
+    break_glass? = LoginPolicy.force_local_login?()
 
     with nil <- Lockouts.active_lockout(username),
          {:ok, user} <- PasswordLogin.verify(conn, username, password, "oauth_password_grant"),
          {:ok, token, _full_claims} <-
            Guardian.create_api_token(user,
              scopes: Enum.map(scopes, &scope_to_atom/1),
-             claims: %{"scope" => Enum.join(scopes, " ")},
+             claims: Map.put(Guardian.password_claims(), "scope", Enum.join(scopes, " ")),
              ttl: {@default_ttl_seconds, :second}
-           ) do
+           ),
+         :ok <- PasswordLogin.confirm(user) do
+      user_agent = conn |> get_req_header("user-agent") |> List.first()
+      _ = UserAuthEvents.record_password_login(user, :oauth_password_grant, ClientIP.get(conn), user_agent, break_glass?)
+
       conn
       |> put_resp_content_type("application/json")
       |> put_resp_header("cache-control", "no-store")
@@ -183,7 +190,7 @@ defmodule ServiceRadarWebNGWeb.OAuthController do
         Logger.warning("OAuth password grant against locked account: #{username}")
         error_response(conn, 423, "account_locked", "Account temporarily locked")
 
-      {:error, :invalid_credentials} ->
+      {:error, reason} when reason in [:invalid_credentials, :password_changed] ->
         error_response(conn, 401, "invalid_grant", "Invalid username or password")
 
       {:error, reason} ->

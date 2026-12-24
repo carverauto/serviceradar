@@ -5,10 +5,13 @@ defmodule ServiceRadarWebNGWeb.Channels.FieldSurveyArrowStreamHandler do
   @behaviour WebSock
 
   alias ServiceRadar.Repo
+  alias ServiceRadarWebNG.Auth.UserSockets
   alias ServiceRadarWebNG.FieldSurveyStreamLimiter
   alias ServiceRadarWebNG.Topology.Native
+  alias ServiceRadarWebNGWeb.StreamSignIn
 
   require Logger
+  require UserSockets
 
   @max_frame_size 8 * 1024 * 1024
   # A long walk at 10 Hz stays under this. The socket stops instead of
@@ -26,6 +29,7 @@ defmodule ServiceRadarWebNGWeb.Channels.FieldSurveyArrowStreamHandler do
         session_id: session_id,
         user_id: user_id,
         stream_type: stream_type,
+        check_sign_in: Keyword.fetch!(options, :check_sign_in),
         limiter_token: nil,
         acquire_stream: Keyword.get(options, :acquire_stream, &FieldSurveyStreamLimiter.acquire/2),
         release_stream: Keyword.get(options, :release_stream, &FieldSurveyStreamLimiter.release/1),
@@ -45,9 +49,17 @@ defmodule ServiceRadarWebNGWeb.Channels.FieldSurveyArrowStreamHandler do
 
     case state.acquire_stream.(to_string(user_id), session_id) do
       {:ok, limiter_token} ->
-        Logger.info("FieldSurvey #{stream_type} stream initialized [session: #{session_id}, user: #{user_id}]")
+        state = %{state | limiter_token: limiter_token}
 
-        {:ok, %{state | limiter_token: limiter_token}}
+        case StreamSignIn.open(user_id, state.check_sign_in) do
+          :ok ->
+            Logger.info("FieldSurvey #{stream_type} stream initialized [session: #{session_id}, user: #{user_id}]")
+            {:ok, state}
+
+          # `terminate/2` returns the place.
+          {:error, close} ->
+            {:stop, :normal, close, state}
+        end
 
       {:error, reason} ->
         Logger.warning(
@@ -102,6 +114,12 @@ defmodule ServiceRadarWebNGWeb.Channels.FieldSurveyArrowStreamHandler do
   end
 
   @impl true
+  def handle_info(UserSockets.disconnect() = message, state) do
+    if StreamSignIn.ended?(message, state.check_sign_in),
+      do: {:stop, :normal, {1008, "sign-in ended"}, state},
+      else: {:ok, state}
+  end
+
   def handle_info(message, state) do
     Logger.debug("FieldSurvey stream handler received internal message: #{inspect(message)}")
     {:ok, state}

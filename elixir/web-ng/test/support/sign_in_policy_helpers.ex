@@ -1,0 +1,63 @@
+defmodule ServiceRadarWebNGWeb.SignInPolicyHelpers do
+  @moduledoc "Sets, for one database test, what `LoginPolicy` decides from."
+
+  import ExUnit.Callbacks, only: [on_exit: 1]
+
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.User
+  alias ServiceRadar.Identity.Users
+  alias ServiceRadarWebNGWeb.Auth.ConfigCache
+
+  @app :serviceradar_web_ng
+
+  @doc "Puts the settings and the break-glass switch back after the test."
+  def restore_sign_in_policy_on_exit do
+    loader = Application.get_env(@app, :auth_settings_loader)
+    auth = Application.get_env(@app, :auth, [])
+    put_break_glass(false)
+
+    on_exit(fn ->
+      if loader,
+        do: Application.put_env(@app, :auth_settings_loader, loader),
+        else: Application.delete_env(@app, :auth_settings_loader)
+
+      Application.put_env(@app, :auth, auth)
+      forget_settings()
+    end)
+  end
+
+  @doc "Serves settings with `mode`, or an error in their place."
+  def put_auth_mode({:error, _reason} = error), do: put_loader(fn -> error end)
+
+  def put_auth_mode(mode) do
+    settings = %{is_enabled: mode != :password_only, mode: mode, provider_type: :oidc}
+    put_loader(fn -> {:ok, settings} end)
+  end
+
+  def put_break_glass(on?), do: Application.put_env(@app, :auth, force_local_login: on?, disable_sso: false)
+
+  @doc "Turns the account's own permission for local sign-in on or off."
+  def put_local_login(user, enabled) do
+    user
+    |> Ash.Changeset.for_update(:set_local_login, %{local_login_enabled: enabled}, actor: actor())
+    |> Ash.update!()
+  end
+
+  @doc "Records what a password sign-in on a web form records on the account."
+  def record_password_sign_in(%User{} = user) do
+    {:ok, user} = Users.record_login(user, :password, actor: actor())
+    user
+  end
+
+  defp put_loader(loader) do
+    Application.put_env(@app, :auth_settings_loader, loader)
+    forget_settings()
+  end
+
+  defp forget_settings do
+    if :ets.whereis(ConfigCache) != :undefined, do: :ets.delete(ConfigCache, :auth_settings)
+    :ok
+  end
+
+  defp actor, do: SystemActor.system(:sign_in_policy_test)
+end

@@ -1098,12 +1098,15 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
   attr(:mode_notice, :string, default: nil)
   attr(:current_scope, :map, default: nil)
   attr(:draft, :string, default: nil)
+  attr(:target, :any, default: nil)
+  attr(:locked_entity, :string, default: nil)
+  attr(:run_label, :string, default: "Run Query")
 
   def srql_query_builder(assigns) do
     assigns = assign_new(assigns, :builder, fn -> %{} end)
     assigns = assign_new(assigns, :mode_notice, fn -> nil end)
 
-    entity = Map.get(assigns.builder, "entity", "devices")
+    entity = assigns[:locked_entity] || Map.get(assigns.builder, "entity", "devices")
     config = Catalog.entity(entity)
     supports_downsample = Map.get(config, :downsample, false)
     series_fields = Map.get(config, :series_fields, [])
@@ -1112,9 +1115,18 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
     # Mode-aware allowlist so chart mode cannot offer tag/near/geo/etc.
     filter_fields = Builder.filter_fields_for(assigns.builder) || config.filter_fields || []
 
+    entities =
+      case assigns[:locked_entity] do
+        locked when is_binary(locked) and locked != "" ->
+          Enum.filter(Catalog.entities(), &(&1.id == locked))
+
+        _ ->
+          Catalog.entities()
+      end
+
     assigns =
       assigns
-      |> assign(:entities, Catalog.entities())
+      |> assign(:entities, entities)
       |> assign(:context_option, Catalog.resource_context(entity, assigns[:current_scope]))
       |> assign(:context_available, Builder.resource_context_available?(assigns.builder, assigns[:draft]))
       |> assign(:config, config)
@@ -1144,6 +1156,7 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
             variant="ghost"
             type="button"
             phx-click="srql_builder_apply"
+            phx-target={@target}
           >
             Replace query
           </.ui_button>
@@ -1163,7 +1176,12 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
         {@mode_notice}
       </div>
 
-      <form phx-change="srql_builder_change" autocomplete="off" class="overflow-x-auto">
+      <form
+        phx-change="srql_builder_change"
+        phx-target={@target}
+        autocomplete="off"
+        class="overflow-x-auto"
+      >
         <div class="min-w-[880px]">
           <div class="flex items-start gap-10">
             <div class="flex flex-col items-start gap-5">
@@ -1354,6 +1372,7 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
                           aria-label="Remove filter"
                           title="Remove filter"
                           phx-click="srql_builder_remove_filter"
+                          phx-target={@target}
                           phx-value-idx={idx}
                         >
                           <.icon name="hero-x-mark" class="size-4" />
@@ -1365,6 +1384,7 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
                       type="button"
                       class="inline-flex items-center gap-2 rounded-md border border-dashed border-sr-brand/40 px-3 py-2 text-sm text-sr-brand/80 hover:bg-sr-brand/5 w-fit disabled:opacity-60"
                       phx-click="srql_builder_add_filter"
+                      phx-target={@target}
                       disabled={not @supported}
                     >
                       <.icon name="hero-plus" class="size-4" /> Add filter
@@ -1448,9 +1468,10 @@ defmodule ServiceRadarWebNGWeb.SRQLComponents do
                     size="sm"
                     type="button"
                     phx-click="srql_builder_run"
+                    phx-target={@target}
                     disabled={not @supported or not @sync}
                   >
-                    Run Query
+                    {@run_label}
                   </.ui_button>
                 </div>
               </div>

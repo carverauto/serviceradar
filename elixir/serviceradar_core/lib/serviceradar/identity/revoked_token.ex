@@ -11,6 +11,8 @@ defmodule ServiceRadar.Identity.RevokedToken do
     data_layer: AshPostgres.DataLayer,
     authorizers: [Ash.Policy.Authorizer]
 
+  alias ServiceRadar.Identity.Changes.MarkUserTokens
+
   postgres do
     table "token_revocations"
     repo ServiceRadar.Repo
@@ -22,6 +24,7 @@ defmodule ServiceRadar.Identity.RevokedToken do
     define :get_active_by_jti, action: :active_by_jti, args: [:jti]
     define :list_active, action: :active
     define :list_expired, action: :expired
+    define :revoke_user, args: [:user_id, :reason]
   end
 
   actions do
@@ -53,6 +56,18 @@ defmodule ServiceRadar.Identity.RevokedToken do
       upsert? true
       upsert_identity :unique_jti
       upsert_fields [:user_id, :reason, :revoked_at, :revoked_before, :expires_at, :updated_at]
+    end
+
+    create :revoke_user do
+      description "Refuse every token issued to a user until now"
+      accept [:user_id, :reason]
+      require_attributes [:user_id]
+
+      upsert? true
+      upsert_identity :unique_jti
+      upsert_fields [:reason, :revoked_at, :revoked_before, :expires_at, :updated_at]
+
+      change MarkUserTokens
     end
   end
 
@@ -117,4 +132,8 @@ defmodule ServiceRadar.Identity.RevokedToken do
   identities do
     identity :unique_jti, [:jti]
   end
+
+  @doc "The `jti` of the marker that refuses all of a user's earlier tokens."
+  @spec user_marker_jti(String.t()) :: String.t()
+  def user_marker_jti(user_id), do: "user:#{user_id}:all"
 end

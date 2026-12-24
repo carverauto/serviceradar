@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNG.OAuth.IdP do
   import Plug.Conn, only: [delete_session: 2, get_session: 2, put_session: 3]
 
   alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.Auth.Guardian
 
   @login_key "oauth_login_idp_refresh"
   @request_key "oauth_request_idp_refresh"
@@ -60,43 +61,58 @@ defmodule ServiceRadarWebNG.OAuth.IdP do
 
   defp forget_tokens(conn), do: Enum.reduce([@login_key, @request_key, @legacy_key], conn, &delete_session(&2, &1))
 
+  @doc """
+  How the browser session was signed in, by whom, and when its token was issued.
+
+  `:session_issued_at` lets an approval be refused once the user's sign-ins have
+  been ended (see `ServiceRadarWebNG.OAuth.SessionApproval`).
+  """
   @spec from_conn(Plug.Conn.t()) :: map()
   def from_conn(%Plug.Conn{} = conn) do
-    from_claims(claims(conn.assigns[:current_scope]), get_session(conn, @request_key))
+    from_claims(claims(conn.assigns[:current_scope]), get_session(conn, @request_key), get_session(conn, "user_token"))
   end
 
   @spec from_session(map(), Scope.t() | nil) :: map()
   def from_session(session, scope) when is_map(session) do
-    from_claims(claims(scope), session[@request_key])
+    from_claims(claims(scope), session[@request_key], session["user_token"])
+  end
+
+  @doc "How the session that holds these identity claims was signed in."
+  @spec auth_method(map()) :: :password | :oidc | :gateway | nil
+  def auth_method(claims) when is_map(claims) do
+    case claims["service_radar_auth_method"] || claims[:service_radar_auth_method] do
+      # GatewayAuth marks the sessions it establishes. One it established before it
+      # did has identity claims but no marker; a password session stores no claims.
+      nil when map_size(claims) > 0 -> :gateway
+      nil -> :password
+      method when method in ["oidc", :oidc] -> :oidc
+      method when method in ["password", :password] -> :password
+      method when method in ["gateway", :gateway] -> :gateway
+      _unknown -> nil
+    end
   end
 
   defp claims(%Scope{identity_claims: claims}) when is_map(claims), do: claims
   defp claims(_scope), do: %{}
 
-  # GatewayAuth marks the sessions it establishes. One it established before it
-  # did has identity claims but no marker; a password session stores no claims.
-  defp from_claims(claims, refresh) do
-    method =
-      case claims["service_radar_auth_method"] || claims[:service_radar_auth_method] do
-        nil when map_size(claims) > 0 -> "gateway"
-        nil -> "password"
-        method -> method
-      end
-
+  defp from_claims(claims, refresh, token) do
     %{
-      auth_method: auth_method(method),
+      auth_method: auth_method(claims),
       idp_iss: blank_to_nil(claims["iss"] || claims[:iss]),
       idp_sid: blank_to_nil(claims["sid"] || claims[:sid]),
-      idp_refresh_token: blank_to_nil(refresh)
+      idp_refresh_token: blank_to_nil(refresh),
+      session_issued_at: issued_at(token)
     }
   end
 
-  defp auth_method("oidc"), do: :oidc
-  defp auth_method(:oidc), do: :oidc
-  defp auth_method("password"), do: :password
-  defp auth_method(:password), do: :password
-  defp auth_method("gateway"), do: :gateway
-  defp auth_method(_), do: nil
+  defp issued_at(token) when is_binary(token) and token != "" do
+    case Guardian.peek(token) do
+      %{claims: %{"iat" => issued_at}} -> issued_at
+      _no_claims -> nil
+    end
+  end
+
+  defp issued_at(_token), do: nil
 
   defp blank_to_nil(value) when is_binary(value) and value != "", do: value
   defp blank_to_nil(_), do: nil
