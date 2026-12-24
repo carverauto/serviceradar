@@ -44,11 +44,13 @@ type ptzRig struct {
 	released []string // assignments nobody controls a camera of any more
 	// answer decides a request's failure class and may block to be slow.
 	answer func(cameraPTZRequest) string
+	// revision is that of the assignment every camera belongs to.
+	revision string
 }
 
 func newPTZRig(markerDir string) *ptzRig {
-	rig := &ptzRig{started: time.Now()}
-	rig.manager = newCameraPTZManager(rig.run, rig.release, markerDir, logger.NewTestLogger())
+	rig := &ptzRig{started: time.Now(), revision: "revision-1"}
+	rig.manager = newCameraPTZManager(rig.run, rig.release, rig.assignmentRevision, markerDir, logger.NewTestLogger())
 	rig.manager.StreamOpened(rig.record)
 	return rig
 }
@@ -80,11 +82,19 @@ func (r *ptzRig) release(assignmentID string) {
 	r.released = append(r.released, assignmentID)
 }
 
+func (r *ptzRig) assignmentRevision(string) string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.revision
+}
+
 func (r *ptzRig) record(event *proto.CameraPtzEvent) {
 	text := event.GetSessionId() + " "
 	switch event.GetEvent().(type) {
 	case *proto.CameraPtzEvent_Opened:
 		text += "opened"
+	case *proto.CameraPtzEvent_Prepared:
+		text += "prepared"
 	case *proto.CameraPtzEvent_Applied:
 		text += "applied"
 	case *proto.CameraPtzEvent_Stopped:
@@ -108,6 +118,12 @@ func (r *ptzRig) send(session string, frame *proto.CameraPtzRequest) {
 func (r *ptzRig) open(session, camera string) {
 	r.send(session, &proto.CameraPtzRequest{Action: &proto.CameraPtzRequest_Open{
 		Open: &proto.CameraPtzOpen{PluginAssignmentId: ptzRigKey(camera).AssignmentID, VendorCameraId: camera},
+	}})
+}
+
+func (r *ptzRig) prepare(asker, camera string) {
+	r.send(asker, &proto.CameraPtzRequest{Action: &proto.CameraPtzRequest_Prepare{
+		Prepare: &proto.CameraPtzOpen{PluginAssignmentId: ptzRigKey(camera).AssignmentID, VendorCameraId: camera},
 	}})
 }
 
@@ -173,6 +189,13 @@ func (r *ptzRig) answerWith(answer func(cameraPTZRequest) string) {
 	r.answer = answer
 }
 
+// assign changes the assignment.
+func (r *ptzRig) assign(revision string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.revision = revision
+}
+
 // took returns and clears what the camera and core received.
 func (r *ptzRig) took() (requests, events []string) {
 	r.mu.Lock()
@@ -180,6 +203,13 @@ func (r *ptzRig) took() (requests, events []string) {
 	requests, events = r.requests, r.events
 	r.requests, r.events = nil, nil
 	return requests, events
+}
+
+// releasedAssignments returns a copy of the assignments released so far.
+func (r *ptzRig) releasedAssignments() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.released...)
 }
 
 func requirePTZ(t *testing.T, rig *ptzRig, wantRequests, wantEvents []string) {

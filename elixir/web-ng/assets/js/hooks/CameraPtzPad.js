@@ -180,8 +180,8 @@ export default {
     this.apply()
   },
 
-  // The camera names its presets only to whoever controls it, so without control
-  // a preset button takes it.
+  // A page that does not know the camera's presets offers to take control instead,
+  // which makes the camera name them.
   pressButton(button) {
     const target = button === "home" ? "[data-ptz-home]" : `[data-ptz-preset="${button}"], [data-ptz-take]`
     this.el.querySelector(target)?.click()

@@ -563,6 +563,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSession do
       config_version: state.config_version,
       pending_config_version: state.pending_config_version,
       reports_config_delivery: true,
+      forwards_camera_ptz_prepare: true,
       applied_plugin_assignments: state.applied_plugin_assignments,
       connected_at: DateTime.utc_now(),
       gateway_node: state.gateway_node

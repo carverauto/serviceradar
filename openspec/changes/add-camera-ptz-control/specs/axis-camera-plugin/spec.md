@@ -26,6 +26,11 @@ A PTZ request run SHALL NOT collect inventory. The plugin SHALL treat a successf
 - **GIVEN** the camera refuses the request because its PTZ control queue is enabled
 - **THEN** the plugin reports that the control queue is enabled and does not join it
 
+#### Scenario: Another camera at a known address
+- **GIVEN** a request that carries the address found by an earlier run
+- **WHEN** the camera there asks for a login under another Digest realm
+- **THEN** the plugin sends it no login and reports that the camera was not found
+
 #### Scenario: Digital-only PTZ
 - **GIVEN** a fixed camera that offers only digital PTZ
 - **WHEN** inventory is collected

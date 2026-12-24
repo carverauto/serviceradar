@@ -36,6 +36,8 @@ func TestCameraPTZNeedsAPluginThatKnowsIt(t *testing.T) {
 
 	got = manager.RunCameraPTZ(t.Context(), "assignment-missing", cameraPTZRequest{Action: cameraPTZActionStop})
 	require.Equal(t, cameraPTZDocument{FailureClass: "assignment_not_found"}, got)
+	require.NotEmpty(t, manager.CameraPTZRevision(assignmentID))
+	require.Empty(t, manager.CameraPTZRevision("assignment-missing"))
 }
 
 // The compiled plugin outlives a run, so that the next one need not compile it

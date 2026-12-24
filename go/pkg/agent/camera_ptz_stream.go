@@ -41,7 +41,8 @@ func newServerCameraPTZManager(server *Server, log logger.Logger) *cameraPTZMana
 		return plugins().RunCameraPTZ(ctx, assignmentID, request)
 	}
 	release := func(assignmentID string) { plugins().ReleaseCameraPTZ(assignmentID) }
-	return newCameraPTZManager(run, release, filepath.Join(defaultStateDir(), "agent", "camera-ptz"), log)
+	revision := func(assignmentID string) string { return plugins().CameraPTZRevision(assignmentID) }
+	return newCameraPTZManager(run, release, revision, filepath.Join(defaultStateDir(), "agent", "camera-ptz"), log)
 }
 
 // serveCameraPTZ sends the PTZ events of one control stream until the returned

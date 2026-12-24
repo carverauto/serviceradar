@@ -72,6 +72,8 @@ const (
 	// cameraPTZCapability: this agent handles CameraPtzRequest frames on the
 	// control stream.
 	cameraPTZCapability = "camera_ptz"
+	// cameraPTZPrepareCapability: it also handles the prepare frame.
+	cameraPTZPrepareCapability = "camera_ptz_prepare"
 	// capabilityConfigPushChunks: this agent reassembles a control-stream config
 	// push sent as AgentConfigChunks, so the gateway can push configs larger than
 	// one gRPC message.
@@ -672,6 +674,7 @@ func agentCapabilities(options agentCapabilityOptions) []string {
 		cameraSourceResolutionCapability,
 		cameraSnapshotCapability,
 		cameraPTZCapability,
+		cameraPTZPrepareCapability,
 		// grpc_request: the Wasm runtime provides the grpc_unary host
 		// function, so core can admit packages that declare it.
 		pluginCapabilityGRPCRequest,
