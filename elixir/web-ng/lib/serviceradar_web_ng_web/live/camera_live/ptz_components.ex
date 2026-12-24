@@ -125,6 +125,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzComponents do
           <span><.key>Shift</.key>
           faster</span>
         </p>
+        <%!-- The browser writes the name of a connected joystick here. --%>
+        <p id="camera-ptz-gamepad" phx-update="ignore" data-ptz-gamepad class="text-sr-muted"></p>
         <p
           :if={@ptz.may_be_moving?}
           id="camera-ptz-may-be-moving"
@@ -145,6 +147,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzComponents do
           <.ui_button
             :if={@presets? and is_nil(@ptz.session)}
             id="camera-ptz-take"
+            data-ptz-take
             type="button"
             phx-click="ptz_take"
             disabled={@disabled?}
@@ -160,6 +163,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzComponents do
           <.ui_button
             :for={{preset, index} <- Enum.with_index(@ptz.presets || [])}
             id={"camera-ptz-preset-#{index}"}
+            data-ptz-preset={index}
             type="button"
             phx-click="ptz_preset"
             phx-value-id={preset.id}

@@ -276,6 +276,16 @@ account on the camera or the stored credential. No second credential is added.
   controls, because arrows scroll the page and move the timeline. Escape stops.
 - An earlier version had eight arrow buttons and three speeds. Operators found it
   hard to aim with. The keys remain the way to move without dragging.
+- **USB joysticks and game controllers:** read with the browser's Gamepad API, so
+  there is nothing to install and nothing new on the server: they feed the same
+  hold, permission, one-operator session and dead-man stop as the stick. AXIS
+  TU9002 and TU9001 are the first target. Stick pans and tilts; twist zooms (the
+  right stick or triggers on a game controller); the first buttons go to the
+  first presets. The public AXIS manuals do not give the numbering of its axes and
+  buttons, so the generic joystick layout applies until it is verified on a
+  device. An axis counts only after it was seen in its middle, so a throttle
+  resting at its end, or a stick still pushed when the operator returns to the
+  window, does not move the camera. RS-485 keyboards (Pelco-D/P) are out of scope.
 - **Tiles:** a compact pad on the selected live tile on `/cameras`. Never on
   posters or several tiles at once.
 - **Without permission:** the workspace shows the pad disabled with the reason,

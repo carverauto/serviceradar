@@ -1,3 +1,4 @@
+import {Gamepads} from "../lib/camera_ptz/gamepads"
 import {axisSpeed, stickSpeeds} from "../lib/camera_ptz/stick"
 
 // While a stick, the zoom lever or a key is held the camera moves, and this
@@ -5,6 +6,8 @@ import {axisSpeed, stickSpeeds} from "../lib/camera_ptz/stick"
 // after they end, so they must come from the browser and never from the server.
 const HOLD_MS = 250
 const CHANGE_MS = 100
+// Browsers do not announce a moved joystick, so it has to be read.
+const GAMEPAD_MS = 30
 const KEY_SPEED = 50
 const FAST_KEY_SPEED = 100
 const AXES = ["pan", "tilt", "zoom"]
@@ -49,6 +52,7 @@ export default {
     this.stick = this.el.querySelector("[data-ptz-stick]")
     this.lever = this.el.querySelector("[data-ptz-zoom]")
     // What each held key asks for as a direction, and each pointer as speeds.
+    this.gamepads = new Gamepads()
     this.keys = new Map()
     this.pointers = new Map()
     this.fast = false
@@ -71,6 +75,7 @@ export default {
       [window, "keydown", (event) => this.keyDown(event)],
       [window, "keyup", (event) => this.keyUp(event)],
       [window, "blur", () => this.releaseAll()],
+      [window, "gamepadconnected", () => this.watchGamepads()],
       [
         document,
         "visibilitychange",
@@ -80,6 +85,8 @@ export default {
       ],
     ]
     for (const [target, name, listener] of this.listeners) target.addEventListener(name, listener)
+    // One that was used on an earlier page is not announced again.
+    this.watchGamepads()
   },
 
   updated() {
@@ -92,6 +99,7 @@ export default {
   },
 
   destroyed() {
+    clearInterval(this.gamepadTimer)
     this.releaseAll()
     for (const [target, name, listener] of this.listeners) target.removeEventListener(name, listener)
   },
@@ -146,6 +154,39 @@ export default {
     this.apply()
   },
 
+  watchGamepads() {
+    clearInterval(this.gamepadTimer)
+    this.gamepadTimer = setInterval(() => this.readGamepads(), GAMEPAD_MS)
+  },
+
+  readGamepads() {
+    // Another window or a disabled pad must not move the camera.
+    if (this.disabled() || !document.hasFocus()) this.gamepads.rest()
+    const {connected, x, y, zoom, pressed} = this.gamepads.read()
+    if (!connected) clearInterval(this.gamepadTimer)
+    const name = this.el.querySelector("[data-ptz-gamepad]")
+    if (name) name.textContent = connected ? `${connected} connected` : ""
+
+    this.pointers.delete("gamepad stick")
+    this.pointers.delete("gamepad lever")
+    const {pan, tilt} = stickSpeeds(x, y)
+    if (this.stick && (pan || tilt)) {
+      this.pointers.set("gamepad stick", {control: this.stick, position: {x, y}, speeds: {pan, tilt}})
+    }
+    if (this.lever && axisSpeed(zoom)) {
+      this.pointers.set("gamepad lever", {control: this.lever, position: {x: 0, y: zoom}, speeds: {zoom: axisSpeed(zoom)}})
+    }
+    pressed.forEach((button) => this.pressButton(button))
+    this.apply()
+  },
+
+  // The camera names its presets only to whoever controls it, so without control
+  // a preset button takes it.
+  pressButton(button) {
+    const target = button === "home" ? "[data-ptz-home]" : `[data-ptz-preset="${button}"], [data-ptz-take]`
+    this.el.querySelector(target)?.click()
+  },
+
   onPad(event) {
     return this.el.contains(event.target)
   },
@@ -162,6 +203,7 @@ export default {
   },
 
   releaseAll() {
+    this.gamepads.rest()
     this.pointers.clear()
     this.liftKeys()
   },

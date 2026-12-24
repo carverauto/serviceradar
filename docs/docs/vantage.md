@@ -147,6 +147,13 @@ field: `W`, `A`, `S` and `D` move, `E` zooms in and `Q` zooms out. Hold Shift fo
 full speed. After you click the controls, the arrow keys, `+`, `-` and `H` (home)
 work too. Esc stops the camera.
 
+You can also use a USB joystick or a game controller. Connect it, open the
+camera's live page and press any button; its name appears below the controls. The
+stick moves the camera. Twist a joystick to zoom; on a game controller use the
+right stick or the triggers. The first buttons go to the camera's first presets,
+and Menu on a game controller goes home. The camera follows the joystick only
+while the page is in front.
+
 Your first move takes control. Others then see your name and wait until you
 choose **Release**, leave the page, or do nothing for 15 seconds. To see the
 camera's presets, choose **Take control to see presets**.

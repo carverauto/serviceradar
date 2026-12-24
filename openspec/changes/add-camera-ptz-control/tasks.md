@@ -38,6 +38,8 @@ If phase 4 exceeds the size limit, split 4.1 and 4.4 into their own PR.
 - [x] 5.1 Stick, zoom lever, Home, presets and controller name in the live workspace; disabled state with the reason.
 - [x] 5.2 JS hook: stick, lever and keyboard holds, 250 ms confirmations, release on blur, hide and cancel.
 - [x] 5.3 Tests: hook unit tests; LiveView tests for capability, permission and in-use states.
+- [x] 5.5 USB joysticks and game controllers through the Gamepad API, with tests.
+- [ ] 5.6 Verify an AXIS TU9002 and TU9001: axis and button numbering, both toggle states.
 - [ ] 5.4 Verify in `demo` on the AXIS camera: hold, release, close the tab mid-hold, stop the agent mid-hold. Confirm on video that the camera stops, and read the audit rows.
 
 ## 6. UniFi Protect presets

@@ -372,6 +372,7 @@ vitest_bin.vitest_test(
         "js/hooks/CameraTimelinePlayer.test.js",
         "js/hooks/CameraVerticalTimeline.test.js",
         "js/lib/fullscreen.test.js",
+        "js/lib/camera_ptz/gamepads.test.js",
         "js/lib/camera_ptz/stick.test.js",
     ],
     chdir = package_name(),

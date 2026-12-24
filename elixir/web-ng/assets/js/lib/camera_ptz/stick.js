@@ -1,6 +1,6 @@
 // The middle of a stick's travel, where a hand at rest or a worn hardware stick
 // must not move the camera.
-const DEAD_ZONE = 0.12
+export const DEAD_ZONE = 0.12
 const FULL_SPEED = 100
 
 // How fast `travel` (0 to 1) asks the camera to go. Squared, so that the first

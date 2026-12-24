@@ -14,6 +14,7 @@ function mountPad({stick = true, zoom = true} = {}) {
       ${stick ? '<div id="stick" data-ptz-stick><span id="knob" data-ptz-knob></span></div>' : ""}
       ${zoom ? '<div id="lever" data-ptz-zoom><span data-ptz-knob></span></div>' : ""}
       <button id="home" data-ptz-home></button>
+      <button id="preset" data-ptz-preset="0"></button>
     </div>
     <input id="search">
     <button id="outside"></button>
@@ -49,6 +50,7 @@ describe("CameraPtzPad", () => {
   afterEach(() => {
     hook.destroyed()
     vi.useRealTimers()
+    vi.restoreAllMocks()
   })
 
   it("sends one move for a held stick and confirms it every 250 ms until release", () => {
@@ -265,5 +267,71 @@ describe("CameraPtzPad", () => {
 
     key("body", "keydown", "KeyD")
     expect(knob().map(Math.abs)).toEqual([0.5, 0])
+  })
+
+  describe("with a joystick", () => {
+    let gamepad
+    let focused
+
+    // One read of the joystick.
+    const push = (axes, pressed = false) => {
+      Object.assign(gamepad, {axes, buttons: [{pressed, value: Number(pressed)}]})
+      vi.advanceTimersByTime(30)
+    }
+
+    beforeEach(() => {
+      focused = true
+      gamepad = {id: "Example Joystick", index: 0, connected: true, mapping: "", axes: [0, 0, 0], buttons: []}
+      navigator.getGamepads = () => [gamepad]
+      vi.spyOn(document, "hasFocus").mockImplementation(() => focused)
+      fire(window, "gamepadconnected")
+      push([0, 0, 0])
+    })
+
+    afterEach(() => delete navigator.getGamepads)
+
+    it("pans, tilts and zooms together in one hold until it springs back", () => {
+      push([1, 0, 0])
+      vi.advanceTimersByTime(70)
+      push([0, -1, 1])
+      push([0, 0, 0])
+      expect(moves()).toEqual([
+        [100, 0, 0],
+        [0, 100, 100],
+      ])
+      expect(events().at(-1)).toBe("ptz_stop")
+    })
+
+    it.each([
+      ["the window loses focus", () => (focused = false), () => (focused = true)],
+      ["the server disables the pad", () => (el("pad").dataset.disabled = "true"), () => (el("pad").dataset.disabled = "false")],
+    ])("stops when %s and moves again only after it was let go", (_cause, leave, comeBack) => {
+      push([1, 0, 0])
+      leave()
+      push([1, 0, 0])
+      expect(events()).toEqual(["ptz_move", "ptz_stop"])
+      comeBack()
+      push([1, 0, 0])
+      expect(events()).toEqual(["ptz_move", "ptz_stop"])
+      push([0, 0, 0])
+      push([1, 0, 0])
+      vi.advanceTimersByTime(100)
+      expect(events().filter((event) => event === "ptz_move")).toHaveLength(2)
+    })
+
+    it("stops when it is unplugged", () => {
+      push([1, 0, 0])
+      gamepad = null
+      vi.advanceTimersByTime(1000)
+      expect(events()).toEqual(["ptz_move", "ptz_stop"])
+    })
+
+    it("goes to a preset with a button", () => {
+      const preset = vi.fn()
+      el("preset").addEventListener("click", preset)
+      push([0, 0, 0], true)
+      push([0, 0, 0], true)
+      expect(preset).toHaveBeenCalledTimes(1)
+    })
   })
 })

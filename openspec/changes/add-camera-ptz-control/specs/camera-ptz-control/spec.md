@@ -203,6 +203,17 @@ The system SHALL offer a stick for direction, a lever for zoom, and Home and pre
 - **WHEN** they press `W`
 - **THEN** the camera does not move
 
+#### Scenario: USB joystick
+- **GIVEN** a joystick connected to the operator's computer and the live page in front
+- **WHEN** the operator pushes it, and later lets go
+- **THEN** the camera moves as with the stick on the page and stops on release
+
+#### Scenario: Joystick while another window is in front
+- **GIVEN** the operator holds the joystick
+- **WHEN** another window comes to the front
+- **THEN** the camera stops
+- **AND** it does not move again until the joystick was let go and the page is in front
+
 #### Scenario: Control is still opening
 - **GIVEN** an operator took control and the camera has not answered yet
 - **THEN** the controls say that they are connecting to the camera, not that the operator is in control
