@@ -1,0 +1,159 @@
+package agent
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph264"
+	"github.com/pion/rtp"
+)
+
+// The recorder finds missing video only through a skipped chunk number, and
+// takes the ends of the gap from the PTS on either side of it. So numbers must
+// be consecutive between neighboring frames, and only there.
+func TestRTSPCameraRelaySkipsANumberWhereverVideoIsMissing(t *testing.T) {
+	t.Parallel()
+
+	const keyframe, small, large = byte(0x65), byte(0x41), byte(0x61)
+	drop := func(index int) func([]*rtp.Packet) []*rtp.Packet {
+		return func(packets []*rtp.Packet) []*rtp.Packet {
+			return append(packets[:index:index], packets[index+1:]...)
+		}
+	}
+
+	for _, tc := range []struct {
+		name      string
+		frames    []byte
+		damaged   int
+		damage    func([]*rtp.Packet) []*rtp.Packet
+		unmarked  bool
+		delivered []int
+	}{
+		{
+			name:      "first fragment lost",
+			frames:    []byte{keyframe, small, large, small, keyframe, small},
+			damaged:   2,
+			damage:    drop(0),
+			delivered: []int{0, 1, 4, 5},
+		},
+		{
+			name:      "middle fragment lost",
+			frames:    []byte{keyframe, small, large, small, keyframe, small},
+			damaged:   2,
+			damage:    drop(1),
+			delivered: []int{0, 1, 4, 5},
+		},
+		{
+			name:      "last fragment lost",
+			frames:    []byte{keyframe, small, large, large, keyframe, small},
+			damaged:   2,
+			damage:    drop(3),
+			delivered: []int{0, 1, 3, 4, 5},
+		},
+		{
+			name:      "whole frame lost",
+			frames:    []byte{keyframe, small, small, small, keyframe, small},
+			damaged:   2,
+			damage:    drop(0),
+			delivered: []int{0, 1, 3, 4, 5},
+		},
+		{
+			// No packet is missing, but the decoder discards the frame.
+			name:    "fragment repeated",
+			frames:  []byte{keyframe, small, large, keyframe, small},
+			damaged: 2,
+			damage: func(packets []*rtp.Packet) []*rtp.Packet {
+				return append(packets[:2:2], packets[1:]...)
+			},
+			delivered: []int{0, 1, 3, 4},
+		},
+		{
+			// Without markers a frame is complete only once the next one starts,
+			// so the loss makes the end of the keyframe before it unknown.
+			name:      "frame lost after a keyframe without markers",
+			frames:    []byte{keyframe, small, keyframe, small, small, keyframe, small, small},
+			damaged:   3,
+			damage:    drop(0),
+			unmarked:  true,
+			delivered: []int{0, 1, 4, 5, 6},
+		},
+		{
+			name:      "loss before the first keyframe is not a gap",
+			frames:    []byte{large, small, keyframe, small},
+			damaged:   0,
+			damage:    drop(1),
+			delivered: []int{2, 3},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// Invented NAL units; the receiver routes on NAL type, not content.
+			receiver, write := startSyntheticH264Relay(t,
+				[]byte{0x67, 0x42, 0xc0, 0x1e, 0xda, 0x02}, []byte{0x68, 0xce, 0x3c, 0x80})
+			encoder := &rtph264.Encoder{PayloadType: 96, PacketizationMode: 1}
+			if err := encoder.Init(); err != nil {
+				t.Fatal(err)
+			}
+			for index, header := range tc.frames {
+				packets, err := encoder.Encode([][]byte{syntheticNumberedNALU(header, index, header == large)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, packet := range packets {
+					packet.Timestamp = 90_000 + uint32(index)*syntheticFrameTicks
+					packet.Marker = packet.Marker && !tc.unmarked
+				}
+				if index == tc.damaged {
+					packets = tc.damage(packets)
+				}
+				write(packets)
+			}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			var previous *cameraRelayChunk
+			for i, want := range tc.delivered {
+				chunk, err := receiver.Recv(ctx)
+				if err != nil {
+					t.Fatalf("frame %d: %v", want, err)
+				}
+				if got := int(chunk.Payload[len(chunk.Payload)-1]) - 1; got != want {
+					t.Fatalf("chunk %d carries frame %d, want frame %d", i, got, want)
+				}
+				if previous == nil {
+					if chunk.Sequence != 1 {
+						t.Fatalf("first chunk is number %d, want 1", chunk.Sequence)
+					}
+					previous = chunk
+					continue
+				}
+				frames := want - tc.delivered[i-1]
+				if got := chunk.PTS - previous.PTS; got != int64(frames*syntheticFrameTicks) {
+					t.Fatalf("frame %d: pts step %d, want %d frames", want, got, frames)
+				}
+				if step := chunk.Sequence - previous.Sequence; chunk.Sequence <= previous.Sequence || (step == 1) != (frames == 1) {
+					t.Fatalf("frame %d follows frame %d but number %d follows %d",
+						want, tc.delivered[i-1], chunk.Sequence, previous.Sequence)
+				}
+				previous = chunk
+			}
+		})
+	}
+}
+
+// syntheticNumberedNALU ends in index+1, which identifies the frame. A
+// fragmented one takes four packets at the encoder's default size.
+func syntheticNumberedNALU(header byte, index int, fragmented bool) []byte {
+	size := 5
+	if fragmented {
+		size = 5_000
+	}
+	nalu := make([]byte, size)
+	for i := range nalu {
+		nalu[i] = 0x9a
+	}
+	nalu[0], nalu[size-1] = header, byte(index+1)
+	return nalu
+}

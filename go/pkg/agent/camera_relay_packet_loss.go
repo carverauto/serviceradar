@@ -1,0 +1,67 @@
+/*
+ * Copyright 2025 Carver Automation Corporation.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package agent
+
+import "strings"
+
+// cameraRelayNumbering numbers a relay's chunks from 1. The recorder learns
+// that video is missing only from a skipped number, so every loss after the
+// first chunk must skip at least one. How many are skipped is not a frame
+// count: nobody knows how many frames the lost packets carried.
+type cameraRelayNumbering struct {
+	last      uint64
+	rtpLast   uint16
+	rtpActive bool
+}
+
+// started reports whether a chunk was numbered. Whatever the relay discards
+// before that is not a gap in it.
+func (n *cameraRelayNumbering) started() bool { return n.last > 0 }
+
+func (n *cameraRelayNumbering) next() uint64 {
+	n.last++
+	return n.last
+}
+
+func (n *cameraRelayNumbering) skip() {
+	if n.started() {
+		n.last++
+	}
+}
+
+// packetsLostBefore records an RTP sequence number and reports whether packets
+// are missing between it and the one before. A repeated number is not a loss.
+func (n *cameraRelayNumbering) packetsLostBefore(rtpSequence uint16) bool {
+	step := rtpSequence - n.rtpLast
+	lost := n.rtpActive && step > 1
+	n.rtpLast, n.rtpActive = rtpSequence, true
+	return lost
+}
+
+// isRecoverableH264PacketLoss reports whether err is one of gortsplib's
+// fragmented FU-A packet-loss discard errors (missing sequence number or
+// trailing non-starting FU-A fragment after a discarded frame). Rather than
+// tearing down the relay session on transient jitter or replayer wraparound,
+// the receiver drops the broken GOP and resyncs on the next IDR.
+func isRecoverableH264PacketLoss(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "discarding frame since a RTP packet is missing") ||
+		strings.Contains(msg, "invalid FU-A packet (non-starting)")
+}
