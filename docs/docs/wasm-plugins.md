@@ -722,7 +722,8 @@ on `/cameras`, **Events** on `/cameras/:camera_source_id`, or the **Camera Event
 [SRQL Cookbook: Camera inventory and camera events](./srql-cookbook.md#camera-inventory-and-camera-events)).
 
 However an AXIS event arrives, its message ends in `(active)` or `(cleared)`
-when the camera says which it is. An active motion, analytics or input event is
+when the camera says which it is. MQTT events from earlier versions had no such
+ending: change an alert rule that compares the whole message text. An active motion, analytics or input event is
 stored as Low, and active tampering, video loss or hardware failure as High.
 Everything else, and every cleared event, is Informational. The camera stamps an
 event with the time its state last changed, so reading the same state twice
