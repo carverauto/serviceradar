@@ -80,6 +80,7 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
         bumblebee_catalog_scheduler_child(),
         cli_auth_scheduler_child(),
         rum_policy_sync_child(),
+        webrtc_relay_monitor_child(),
         Supervisor.child_spec(ServiceRadar.Camera.RecordingEventRelay, restart: :permanent),
         Supervisor.child_spec(ServiceRadar.Audit.AuditEventRelay, restart: :permanent),
         Supervisor.child_spec(ServiceRadar.Camera.RecordingEventReplay, restart: :permanent),
@@ -483,6 +484,14 @@ defmodule ServiceRadar.Cluster.CoordinatorChildren do
   defp rum_policy_sync_child do
     if enabled?("RUM_POLICY_SYNC_ENABLED", :rum_policy_sync_enabled, true) do
       ServiceRadar.Inventory.RumPolicySync
+    end
+  end
+
+  # On the coordinator, so each relay is collected once per interval however many
+  # core replicas run.
+  defp webrtc_relay_monitor_child do
+    if ServiceRadar.WebRTC.RelayMonitor.Config.target() do
+      ServiceRadar.WebRTC.RelayMonitor
     end
   end
 

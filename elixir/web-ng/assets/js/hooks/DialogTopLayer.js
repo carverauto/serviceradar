@@ -10,6 +10,8 @@ import {trapDialogFocus} from "../lib/dialog"
 //           phx-hook="DialogTopLayer" data-cancel="close_event">
 //
 // data-cancel (optional): LiveView event to push on Escape / outside click.
+// Without it both do nothing: closing the element here would leave it on screen
+// (LiveView still renders it open) but out of the top layer, under the top bar.
 // data-cancel-target (optional): phx-target for that event.
 // data-static-backdrop (optional): "true" disables click-outside dismiss.
 
@@ -84,6 +86,8 @@ export default {
 
   _handleKeydown(e) {
     trapDialogFocus(this.el, e)
+    // A repeated Escape closes a dialog even when its "cancel" was prevented.
+    if (e.key === "Escape" && !this.el.dataset.cancel) e.preventDefault()
   },
 
   _handleOutsideClick(e) {
@@ -98,23 +102,13 @@ export default {
   _handleCancel(e) {
     // Escape (and some browser light-dismiss paths) fire "cancel".
     // Keep the dialog open until LiveView removes it (controlled :if={@open}).
-    if (this.el.dataset.cancel) {
-      e.preventDefault()
-      this._requestClose()
-    }
+    e.preventDefault()
+    this._requestClose()
   },
 
   _requestClose() {
     const eventName = this.el.dataset.cancel
-    if (!eventName) {
-      try {
-        this.el.close()
-      } catch (_err) {
-        // ignore
-      }
-      this._restoreFocus()
-      return
-    }
+    if (!eventName) return
 
     const target = this.el.dataset.cancelTarget
     if (target) {

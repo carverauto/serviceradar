@@ -316,29 +316,3 @@ func TestAxisPTZCommands(t *testing.T) {
 		})
 	}
 }
-
-// A camera that demands Digest answers the first command with a challenge; the
-// locator from open then lets a move reach it in those two round trips.
-func TestAxisPTZMoveAnswersADigestChallenge(t *testing.T) {
-	verifier := &syntheticAxisOS11Camera{algorithm: "SHA-256", requireDigest: true}
-	var moved []string
-	config := map[string]any{
-		"host": "192.0.2.20", "scheme": "https", "username": fakeDigestUser, "password": fakeDigestPassword,
-	}
-	got := runAxisPTZRequest(t, config, map[string]any{
-		"action": "move", "pan": -40, "vendor_camera_id": "INVENTEDSN001",
-		"locator": `{"host":"192.0.2.20","ptz":{"pan_tilt":true,"zoom":true}}`,
-	}, func(ctx context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
-		resp, err := verifier.handle(ctx, req)
-		if err != nil || resp.Status == http.StatusUnauthorized {
-			return resp, err
-		}
-		moved = append(moved, strings.TrimPrefix(req.URL, "https://192.0.2.20"))
-		return &sdk.HTTPResponse{Status: http.StatusNoContent}, nil
-	})
-
-	want := strings.TrimPrefix(wantAxisPTZLeft, "GET ")
-	if got.FailureClass != "" || len(moved) != 1 || moved[0] != want || len(verifier.requests) != 2 {
-		t.Fatalf("class %q, moved %q, requests %q", got.FailureClass, moved, verifier.requests)
-	}
-}

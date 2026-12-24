@@ -20,6 +20,7 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
   alias ServiceRadar.Telemetry
   alias ServiceRadarWebNG.Auth.UserSockets
   alias ServiceRadarWebNG.CameraRelayWebRTC
+  alias ServiceRadarWebNGWeb.CameraRelayRetry
   alias ServiceRadarWebNGWeb.StreamSignIn
 
   require Logger
@@ -318,7 +319,7 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
       failure_reason: session.failure_reason,
       updated_at: iso8601(session.updated_at)
     })
-    |> put_failure_summary()
+    |> put_outcome()
   end
 
   defp playback_metadata(session) when is_map(session) do
@@ -424,7 +425,7 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
       failure_reason: Map.get(payload, :failure_reason),
       updated_at: iso8601_from_unix(Map.get(payload, :updated_at_unix))
     })
-    |> put_failure_summary()
+    |> put_outcome()
   end
 
   defp normalize_snapshot(%{"relay_session_id" => relay_session_id} = payload, state)
@@ -446,15 +447,20 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
       failure_reason: Map.get(payload, "failure_reason"),
       updated_at: iso8601_from_unix(Map.get(payload, "updated_at_unix"))
     })
-    |> put_failure_summary()
+    |> put_outcome()
   end
 
   defp normalize_snapshot(_payload, _state), do: nil
 
-  # The operator sentence for an agent-reported source failure; nil for any
-  # other failure text, which the viewer shows as-is.
-  defp put_failure_summary(snapshot),
-    do: Map.put(snapshot, :failure_summary, RelaySourceFailure.describe(snapshot.failure_reason))
+  # `failure_summary` is the operator sentence for an agent-reported source
+  # failure; nil for any other failure text, which the viewer shows as-is.
+  # `retryable` tells the viewer that a new relay can be asked for.
+  defp put_outcome(snapshot) do
+    Map.merge(snapshot, %{
+      failure_summary: RelaySourceFailure.describe(snapshot.failure_reason),
+      retryable: CameraRelayRetry.retryable?(snapshot)
+    })
+  end
 
   defp relay_termination_kind(session) when is_map(session) do
     Map.get(session, :termination_kind) || Map.get(session, "termination_kind")

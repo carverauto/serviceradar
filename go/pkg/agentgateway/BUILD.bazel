@@ -3,6 +3,7 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "agentgateway",
     srcs = [
+        "control_stream_end.go",
         "gateway_client.go",
         "goaway_span_status.go",
     ],
@@ -32,6 +33,7 @@ go_library(
 go_test(
     name = "agentgateway_test",
     srcs = [
+        "control_stream_end_test.go",
         "gateway_client_camera_media_integration_test.go",
         "gateway_client_camera_relay_test.go",
         "gateway_client_remote_capture_test.go",

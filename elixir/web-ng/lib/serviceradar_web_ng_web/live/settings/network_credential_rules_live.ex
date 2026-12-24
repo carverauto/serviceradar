@@ -5,6 +5,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
 
   use ServiceRadarWebNGWeb, :live_view
 
+  import ServiceRadarWebNGWeb.Components.AgentPicker
+
   alias Phoenix.HTML.Form
   alias ServiceRadar.Credentials.CredentialRuleConsumers
   alias ServiceRadar.Credentials.CredentialSecretBuilder
@@ -30,6 +32,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
 
   @current_path "/settings/networks/credentials"
   @tls_policies ~w(verify skip_verify)a
+  # The choice in a rule's credential list that opens the form for a new one.
+  @new_secret_option "new"
 
   @impl true
   def mount(_params, _session, socket) do
@@ -56,7 +60,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
        |> assign(:secret_names, %{})
        |> assign(:integration_profiles, %{})
        |> assign(:integration_schedules, %{})
-       |> assign(:agent_options, [])
+       |> assign(:agents, [])
+       |> assign(:agent_query, nil)
        |> assign(:loading?, true)
        |> assign(:form_mode, nil)
        |> assign(:editing_rule, nil)
@@ -81,6 +86,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
       socket
       |> assign(:current_path, @current_path)
       |> assign(:form_mode, socket.assigns.live_action)
+      |> assign(:agent_query, nil)
 
     if connected?(socket) do
       Phoenix.PubSub.subscribe(ServiceRadar.PubSub, "producer_schedule:updated")
@@ -137,7 +143,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     end
   end
 
-  def handle_event("change_rule", %{"credential_rule" => params}, socket) do
+  def handle_event("close_rule_form", _params, socket), do: {:noreply, push_navigate(socket, to: @current_path)}
+
+  def handle_event("change_rule", %{"credential_rule" => params} = event, socket) do
     normalized = normalize_rule_form_params(params, socket.assigns.integration_profiles)
 
     compatible =
@@ -154,7 +162,24 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
         do: normalized,
         else: Map.put(normalized, "secret_id", "")
 
-    {:noreply, assign(socket, :rule_form, rule_form(params))}
+    socket = assign(socket, :rule_form, rule_form(params))
+
+    # Only when just chosen: the browser may still show it after a cancel.
+    if event["_target"] == ["credential_rule", "secret_id"] and normalized["secret_id"] == @new_secret_option,
+      do: handle_event("new_rule_secret", %{}, socket),
+      else: {:noreply, socket}
+  end
+
+  def handle_event("open_agent_picker", _params, socket), do: {:noreply, assign(socket, :agent_query, "")}
+
+  def handle_event("agent_picker_search", %{"query" => query}, socket),
+    do: {:noreply, assign(socket, :agent_query, query)}
+
+  def handle_event("close_agent_picker", _params, socket), do: {:noreply, assign(socket, :agent_query, nil)}
+
+  def handle_event("agent_picker_select", %{"uid" => uid}, socket) do
+    params = Map.put(socket.assigns.rule_form.params, "scope_value", uid)
+    {:noreply, assign(socket, agent_query: nil, rule_form: rule_form(params))}
   end
 
   def handle_event("disable_rule", %{"id" => id}, socket) do
@@ -765,8 +790,18 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
           secrets={@secrets}
           provider_options={@provider_options}
           integration_profiles={@integration_profiles}
-          agent_options={@agent_options}
+          agents={@agents}
           editing_rule={@editing_rule}
+        />
+
+        <.agent_picker_modal
+          :if={@agent_query && @form_mode in [:new, :edit]}
+          open
+          title="Select the agent this rule applies to"
+          agents={@agents}
+          selected={form_string(@rule_form, :scope_value)}
+          query={@agent_query}
+          show_netperf_filter={false}
         />
 
         <.rule_preview_modal :if={@rule_preview} rule_preview={@rule_preview} />
@@ -809,6 +844,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
       id="network-credential-secret-form-modal"
       class="sr-ui-modal sr-ui-modal-open"
       phx-hook="DialogTopLayer"
+      data-cancel="close_secret_form"
+      data-static-backdrop="true"
     >
       <div class="sr-ui-modal-box sr-ui-modal-box-lg rounded-lg">
         <div class="mb-4 flex items-center justify-between">
@@ -954,6 +991,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
       id="network-credential-rule-preview-modal"
       class="sr-ui-modal sr-ui-modal-open"
       phx-hook="DialogTopLayer"
+      data-cancel="close_preview"
     >
       <div class="sr-ui-modal-box sr-ui-modal-box-xl rounded-lg">
         <div class="mb-4 flex items-center justify-between">
@@ -1127,7 +1165,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
   attr(:secrets, :list, required: true)
   attr(:provider_options, :list, required: true)
   attr(:integration_profiles, :map, required: true)
-  attr(:agent_options, :list, required: true)
+  attr(:agents, :list, required: true)
   attr(:editing_rule, :any, default: nil)
 
   defp rule_form_modal(assigns) do
@@ -1170,6 +1208,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
         :show_tls_policy?,
         Map.get(rule_controls, "transport", false) and ssh_host_key_policies == []
       )
+      |> assign(:new_secret_option, @new_secret_option)
       |> assign(:provider_tls_policies, tls_policies)
       |> assign(:provider_ssh_host_key_policies, ssh_host_key_policies)
       |> assign(
@@ -1188,6 +1227,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
       id="network-credential-rule-form-modal"
       class="sr-ui-modal sr-ui-modal-open"
       phx-hook="DialogTopLayer"
+      data-cancel="close_rule_form"
+      data-static-backdrop="true"
     >
       <div class="sr-ui-modal-box sr-ui-modal-box-xl rounded-lg">
         <div class="mb-4 flex items-center justify-between">
@@ -1265,19 +1306,21 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
                 field={@form[:secret_id]}
                 type="select"
                 label="Credential"
-                options={@secret_options_for_rule}
-                prompt="Select a compatible credential"
+                options={
+                  @secret_options_for_rule ++ [{"+ Add new credential...", @new_secret_option}]
+                }
+                prompt="Select a saved credential"
                 required
               />
-              <button
+              <.ui_button
                 id="credential-rule-new-secret"
                 type="button"
-                size="xs"
-                variant="ghost"
+                size="sm"
+                variant="outline"
                 phx-click="new_rule_secret"
               >
-                Create a credential for this rule
-              </button>
+                <.icon name="hero-plus" class="size-4" /> New credential
+              </.ui_button>
             </div>
             <fieldset class="rounded-lg border border-base-300 p-3 md:col-span-2">
               <legend class="px-1 text-sm font-medium">Purpose</legend>
@@ -1346,17 +1389,17 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
               name={@form[:tls_policy].name}
               value="verify"
             />
-            <.input
-              :if={@scope_type_value == "agent" and @agent_options != []}
-              field={@form[:scope_value]}
-              type="select"
+            <.agent_picker_field
+              :if={@scope_type_value == "agent" and @agents != []}
+              id="credential-rule-agent"
               label="Scope Value"
-              options={@agent_options}
-              prompt="Select an agent"
-              required
+              field_name={@form[:scope_value].name}
+              selected={form_string(@form, :scope_value)}
+              target_key="scope_value"
+              agents_by_uid={Map.new(@agents, &{&1.uid, &1})}
             />
             <.input
-              :if={@scope_type_value != "agent" or @agent_options == []}
+              :if={@scope_type_value != "agent" or @agents == []}
               field={@form[:scope_value]}
               label="Scope Value"
               required
@@ -1803,7 +1846,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     |> assign(:credential_usage_by_id, credential_usage_by_id)
     |> assign(:integration_profiles, integration_profiles)
     |> assign(:integration_schedules, integration_schedules)
-    |> assign(:agent_options, agent_options(agents))
+    |> assign(:agents, agents)
     |> assign(:loading?, false)
   end
 
@@ -3115,34 +3158,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     |> Map.get("purposes", [to_string(rule.purpose)])
     |> normalize_purpose_values()
   end
-
-  defp agent_options(agents) when is_list(agents) do
-    Enum.map(agents, fn agent ->
-      {agent_option_label(agent), agent.uid}
-    end)
-  end
-
-  defp agent_options(_agents), do: []
-
-  defp agent_option_label(%Agent{} = agent) do
-    status =
-      agent.status
-      |> format_atom()
-      |> case do
-        "" -> "Unknown"
-        value -> value
-      end
-
-    host = first_non_empty([agent.host, agent.name, agent.ip])
-
-    [agent.uid, host, status]
-    |> Enum.reject(&empty_label_part?/1)
-    |> Enum.join(" - ")
-  end
-
-  defp empty_label_part?(nil), do: true
-  defp empty_label_part?(value) when is_binary(value), do: String.trim(value) == ""
-  defp empty_label_part?(_value), do: false
 
   defp form_string(form, field) do
     form

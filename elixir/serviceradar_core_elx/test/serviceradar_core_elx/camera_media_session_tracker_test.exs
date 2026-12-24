@@ -63,6 +63,8 @@ defmodule ServiceRadarCoreElx.CameraMediaSessionTrackerTest do
     # The shape of a viewer-count call that timed out behind a busy mailbox.
     def viewer_count(_relay_session_id),
       do: exit({:timeout, {GenServer, :call, [:viewer_registry, :viewer_count, 5_000]}})
+
+    def relay_started(_relay_session_id), do: :ok
   end
 
   # Stands in for the relay pipeline's WebRTC sink: answers a viewer with an offer.

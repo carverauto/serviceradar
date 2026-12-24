@@ -10,7 +10,8 @@ What exists and is reused:
 - `PluginManager.runAssignmentOnDemand` runs the assignment that discovered a
   camera, with that assignment's own parameters and credential. Relay source
   resolution uses it, and `feat/camera-snapshots` does the same for stills.
-  Compiled modules are cached and the agent pools HTTP connections across runs.
+  The agent pools HTTP connections across runs. A compiled module is cached only
+  while a run of it is active.
 - `AuthorizationContext` and `Policies.Checks.GrantedDeviceGroup` scope a
   permission key to device groups.
 
@@ -104,7 +105,13 @@ two runs however long it lasts.
 
 The open run also returns an opaque locator, such as which camera in a fleet
 assignment matched. The agent keeps it in memory for the session and passes it
-to later runs, so they skip the lookup.
+to later runs, so they skip the lookup. A later run may return a newer one. The
+AXIS plugin uses that to carry the camera's Digest challenge from one command to
+the next, which saves a round trip each time.
+
+The runs of one press rarely overlap, so the agent holds the compiled plugin
+from the first run of a session until its last stop is accepted. Otherwise every
+command would compile the plugin again.
 
 Expected delay from press to the camera accepting the move. **These are
 estimates, not measurements:**
@@ -115,7 +122,7 @@ estimates, not measurements:**
 | Core and gateway | 1-5 ms | 5-40 ms (two database writes before sending, more after) |
 | Gateway to agent | 5-40 ms | 5-40 ms |
 | Plugin start, module cached | 5-30 ms | 5-30 ms |
-| Camera request; digest auth needs two round trips | 10-60 ms | 10-60 ms |
+| Camera request; one round trip, two when the camera asks for a new digest | 10-60 ms | 10-60 ms |
 | **Total** | **about 30-175 ms** | **about 35-210 ms** |
 
 The difference per move is small. The volume is not: hold confirmations four times a second
@@ -258,7 +265,9 @@ account on the camera or the stored credential. No second credential is added.
 
 - **Workspace, live view only:** direction pad with diagonals, zoom in and out,
   three speeds, Home, preset list, who is in control. A camera with presets but
-  no hold-to-move shows only Home and presets.
+  no hold-to-move shows only Home and presets. Until the camera has answered,
+  the status says that it is connecting. A press released before that is not
+  sent, because nobody holds it any more.
 - **Keyboard:** arrows to move, `+` and `-` to zoom, `H` for home. Active only
   while the pad has focus, so timeline shortcuts keep working. Escape stops.
 - **Tiles:** a compact pad on the selected live tile on `/cameras`. Never on

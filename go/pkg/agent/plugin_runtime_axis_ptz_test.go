@@ -24,6 +24,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -41,9 +42,14 @@ func TestAxisCameraWasmPTZRunsOutsideTheSharedPluginLimit(t *testing.T) {
 	)
 	digestFixtureValue := "fixture-digest-gamma"
 	var commands []string
+	challenges := 0
+	var currentNonce atomic.Value
+	currentNonce.Store(nonce)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !axisFleetVerifyDigest(r.Method, r.URL.RequestURI(), r.Header.Get("Authorization"), user, digestFixtureValue, realm, nonce) {
-			w.Header().Set("WWW-Authenticate", `Digest realm="`+realm+`", nonce="`+nonce+`", algorithm=SHA-256, qop="auth"`)
+		activeNonce, _ := currentNonce.Load().(string)
+		if !axisFleetVerifyDigest(r.Method, r.URL.RequestURI(), r.Header.Get("Authorization"), user, digestFixtureValue, realm, activeNonce) {
+			challenges++
+			w.Header().Set("WWW-Authenticate", `Digest realm="`+realm+`", nonce="`+activeNonce+`", algorithm=SHA-256, qop="auth"`)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -118,15 +124,44 @@ func TestAxisCameraWasmPTZRunsOutsideTheSharedPluginLimit(t *testing.T) {
 	require.Empty(t, opened.FailureClass)
 	require.JSONEq(t, `{"pan_tilt":true,"zoom":true,"presets":false}`, string(opened.Capabilities))
 
+	locator := opened.Locator
 	for _, request := range []cameraPTZRequest{
 		{Action: cameraPTZActionMove, Pan: -40, Tilt: 25},
 		{Action: cameraPTZActionStop},
 	} {
-		request.VendorCameraID, request.Locator = "02005E100022", opened.Locator
-		require.Empty(t, manager.RunCameraPTZ(t.Context(), assignment.AssignmentID, request).FailureClass)
+		request.VendorCameraID, request.Locator = "02005E100022", locator
+		answer := manager.RunCameraPTZ(t.Context(), assignment.AssignmentID, request)
+		require.Empty(t, answer.FailureClass)
+		locator = answer.Locator
 	}
+	require.Equal(t, 1, challenges, "only open asks the camera for a Digest challenge")
+	ha1 := axisFleetSHA256Hex(user + ":" + realm + ":" + digestFixtureValue)
+	require.NotContains(t, locator, digestFixtureValue, "locator must not contain the password")
+	require.NotContains(t, locator, ha1, "locator must not contain a password-derived Digest HA1")
+	require.True(t, manager.cameraPTZModules.holds(assignment.AssignmentID, assignment.ContentHash), "compiled AXIS module stays held for the session")
+
+	// When the camera rotates or drops the Digest nonce, the next command
+	// recovers with one 401 retry and subsequent commands reuse the new nonce.
+	currentNonce.Store("fedcba9876543210")
+	for _, request := range []cameraPTZRequest{
+		{Action: cameraPTZActionMove, Pan: 30, Tilt: 0},
+		{Action: cameraPTZActionStop},
+	} {
+		request.VendorCameraID, request.Locator = "02005E100022", locator
+		answer := manager.RunCameraPTZ(t.Context(), assignment.AssignmentID, request)
+		require.Empty(t, answer.FailureClass)
+		locator = answer.Locator
+	}
+	require.Equal(t, 2, challenges, "a rotated nonce costs one extra challenge, then is reused")
+	require.NotContains(t, locator, digestFixtureValue)
+	require.NotContains(t, locator, ha1)
 	require.Equal(t, []string{
 		"continuouspantiltmove=-40,25&continuouszoommove=0",
 		"move=stop&continuouszoommove=0",
+		"continuouspantiltmove=30,0&continuouszoommove=0",
+		"move=stop&continuouszoommove=0",
 	}, commands)
+
+	manager.ReleaseCameraPTZ(assignment.AssignmentID)
+	require.False(t, manager.cameraPTZModules.holds(assignment.AssignmentID, assignment.ContentHash), "releasing the session drops the held AXIS module")
 }

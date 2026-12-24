@@ -35,6 +35,7 @@ defmodule ServiceRadar.Observability.RuleSeeder do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Observability.EventRule
   alias ServiceRadar.Observability.StatefulAlertRule
+  alias ServiceRadar.WebRTC.RelayMonitor
 
   require Logger
 
@@ -74,7 +75,7 @@ defmodule ServiceRadar.Observability.RuleSeeder do
   end
 
   defp ensure_stateful_rules(opts) do
-    ensure_managed_defaults(StatefulAlertRule, default_stateful_rules(), opts)
+    ensure_managed_defaults(StatefulAlertRule, stateful_rules(), opts)
   end
 
   defp ensure_defaults(resource, defaults, opts) do
@@ -374,6 +375,15 @@ defmodule ServiceRadar.Observability.RuleSeeder do
         }
       }
     ]
+  end
+
+  @doc false
+  # Every enabled metric rule is matched against every stored metric point, so the
+  # relay's rules exist only where a relay is monitored.
+  def stateful_rules do
+    if RelayMonitor.Config.target(),
+      do: default_stateful_rules() ++ RelayMonitor.AlertRules.templates(),
+      else: default_stateful_rules()
   end
 
   @doc false

@@ -534,6 +534,7 @@ SERIAL_INTEGRATION_MODULE_COUNTS = {
     "test/serviceradar/vulnerability_service/check_run_db_test.exs": 1,
     "test/serviceradar/vulnerability_service/host_results_db_test.exs": 1,
     "test/serviceradar/vulnerability_service/settings_db_test.exs": 1,
+    "test/serviceradar/webrtc/relay_monitor/alerts_db_test.exs": 1,
 }
 
 FIXED_EXTERNAL_INTEGRATION_SRCS = [

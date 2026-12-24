@@ -33,6 +33,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayComponents do
       data-webrtc-ice-servers={relay_webrtc_ice_servers_json(@session)}
       data-liveview-webrtc-signaling={@liveview_webrtc_signaling && "true"}
       data-notify-viewer-ready={@notify_viewer_ready && "true"}
+      data-recovers-relay="true"
       data-pausable={@pausable && "true"}
       data-notify-pause-change={@notify_pause_change && "true"}
       data-paused="false"
