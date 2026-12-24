@@ -17,7 +17,7 @@ defmodule ServiceRadarWebNGWeb.CliPkceAuthorizeLive do
   alias ServiceRadar.Identity.CliAuthorizationCode
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadarWebNG.OAuth.IdP
-  alias ServiceRadarWebNGWeb.CliApproval
+  alias ServiceRadarWebNGWeb.BrowserApproval
   alias ServiceRadarWebNGWeb.CliPkce
 
   require Logger
@@ -232,7 +232,7 @@ defmodule ServiceRadarWebNGWeb.CliPkceAuthorizeLive do
 
     store = fn _user -> CliAuthorizationCode.create(attrs, actor: actor) end
 
-    case CliApproval.run(user, idp, CliAuthorizationCode, store) do
+    case BrowserApproval.run(user, idp, CliAuthorizationCode, store) do
       {:ok, _row} ->
         query = URI.encode_query(%{code: plaintext, state: request.state})
         {:noreply, redirect(socket, external: request.redirect_uri <> "?" <> query)}

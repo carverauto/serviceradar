@@ -57,8 +57,9 @@ The server SHALL give out a session or a token only if the password that was ver
 still the account's password once the session or token exists. A password grant SHALL be
 recorded as a sign-in, as on the web forms.
 
-A browser session made with a password SHALL NOT approve an app, MCP or CLI authorization
-unless the rule permits the account at that moment.
+A browser session made with a password SHALL NOT approve an app, MCP or CLI authorization,
+nor create an OAuth client or give one a new secret, unless the rule permits the account at
+that moment.
 
 #### Scenario: Password grant for an account that needs SSO
 - **GIVEN** auth mode is `active_sso`
@@ -77,6 +78,43 @@ unless the rule permits the account at that moment.
 - **WHEN** the account needs SSO and the person approves a CLI session
 - **THEN** the server SHALL store no approval and issue no token
 
+#### Scenario: OAuth client from a password session
+- **GIVEN** a browser session made with a password
+- **WHEN** the account needs SSO and the person creates an OAuth client
+- **THEN** the server SHALL store no client and show no secret
+
+### Requirement: A Password Session Ends With Its Permission
+
+The web application SHALL ask the local-login rule on every request, page and channel of a
+browser session made with a password, and for every token from the OAuth password grant. A
+refusal SHALL end the session or refuse the token. When the settings cannot be read, the
+session or token SHALL stay good until it runs out.
+
+When an administrator takes local login from an account, or the installation starts to
+require SSO, the open pages, channels and streams of the accounts concerned SHALL be asked
+again. Those from a sign-in that the rule refuses SHALL be closed. Those from an SSO or
+gateway sign-in, or opened with an API key, SHALL go on.
+
+#### Scenario: Session of an account that needs SSO
+- **GIVEN** a browser session made with a password whose token is still valid
+- **WHEN** the account needs SSO and the browser sends a request
+- **THEN** the server SHALL treat it as signed out
+
+#### Scenario: Open pages when SSO becomes required
+- **GIVEN** an open page and an open console from a password session
+- **WHEN** an administrator changes the mode from `password_only` to `active_sso`
+- **THEN** the server SHALL close both unless the account has `local_login_enabled = true`
+
+#### Scenario: Open console of an SSO session
+- **GIVEN** an open console from an SSO session
+- **WHEN** an administrator takes local login from its account
+- **THEN** the console SHALL go on
+
+#### Scenario: Token from the password grant
+- **GIVEN** a token from the OAuth password grant
+- **WHEN** the account needs SSO
+- **THEN** the server SHALL refuse the token
+
 ### Requirement: Password Sign-Ins Are Re-Checked At Renewal
 
 The authorization server SHALL ask the local-login rule, with the present settings and
@@ -88,7 +126,9 @@ SHALL issue nothing, leave the grant or session and its tokens unchanged, and an
 client that it is temporarily unavailable.
 
 Grants from SSO and from a gateway proxy SHALL NOT ask this rule. A gateway sign-in SHALL
-be stored with a method other than `password`. A password sign-in and an SSO or gateway
+be stored with a method other than `password`. A grant stored as `password` SHALL count as
+one from a password if its account has a password, also when a gateway sign-in opened it
+before gateway sign-ins had a method of their own. A password sign-in and an SSO or gateway
 sign-in SHALL NOT share a grant: when one follows the other, the earlier grant SHALL end
 and the new sign-in SHALL get its own.
 
@@ -127,7 +167,9 @@ and the new sign-in SHALL get its own.
 Setting a password, by the user, by a reset link or by an administrator, SHALL end the
 user's web sessions, app and MCP grants and bearer tokens in the transaction that stores
 the password. Open streams of the user, such as remote consoles, camera views and
-uploads, SHALL be closed. A browser session from before it SHALL approve nothing after it,
+uploads, SHALL be closed, also a camera view whose media does not run through the web
+application. A stream SHALL follow the user's sign-ins before it checks its own, so that an
+end between its request and its start is not missed. A browser session from before it SHALL approve nothing after it,
 and a CLI approval given before it SHALL issue no token after it. A reset link
 SHALL work once, and setting a password SHALL invalidate every reset link issued before.
 A reset SHALL NOT sign the person in: the sign-in form decides that with the local-login
@@ -146,6 +188,17 @@ rule. A reset SHALL be recorded in the account's history with address and browse
 - **GIVEN** an open remote console of the user
 - **WHEN** a new password is set
 - **THEN** the server SHALL close it
+
+#### Scenario: Open camera view over WebRTC
+- **GIVEN** an open camera view of the user over WebRTC
+- **WHEN** a new password is set
+- **THEN** the server SHALL end the viewer
+
+#### Scenario: Revocations cannot be read
+- **GIVEN** the record of ended sign-ins cannot be read
+- **WHEN** a token is presented or a session is due for renewal
+- **THEN** the server SHALL refuse the token and issue nothing
+- **AND** SHALL keep the session, which works again once the record can be read
 
 #### Scenario: Administrator sets a password
 - **WHEN** an administrator sets a user's password

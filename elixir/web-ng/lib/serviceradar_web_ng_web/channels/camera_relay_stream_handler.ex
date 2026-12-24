@@ -20,6 +20,7 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
   alias ServiceRadar.Telemetry
   alias ServiceRadarWebNG.Auth.UserSockets
   alias ServiceRadarWebNG.CameraRelayWebRTC
+  alias ServiceRadarWebNGWeb.StreamSignIn
 
   require Logger
   require UserSockets
@@ -42,6 +43,7 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
       relay_session_id: relay_session_id,
       viewer_id: viewer_id,
       scope: scope,
+      check_sign_in: Keyword.fetch!(options, :check_sign_in),
       last_snapshot: nil,
       receiving_media?: true,
       pictured: [],
@@ -65,14 +67,16 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
         )
     }
 
-    case current_snapshot(state) do
-      {:ok, snapshot} ->
-        :ok = UserSockets.subscribe(scope.user.id)
-        :ok = subscribe(relay_session_id)
-        :ok = subscribe_viewer(relay_session_id, viewer_id)
-        :ok = RelayPubSub.viewer_join(relay_session_id, viewer_id)
-        schedule_poll(state.poll_interval_ms)
-        {:push, {:text, Jason.encode!(snapshot)}, %{state | last_snapshot: snapshot}}
+    with :ok <- StreamSignIn.open(scope.user.id, state.check_sign_in),
+         {:ok, snapshot} <- current_snapshot(state) do
+      :ok = subscribe(relay_session_id)
+      :ok = subscribe_viewer(relay_session_id, viewer_id)
+      :ok = RelayPubSub.viewer_join(relay_session_id, viewer_id)
+      schedule_poll(state.poll_interval_ms)
+      {:push, {:text, Jason.encode!(snapshot)}, %{state | last_snapshot: snapshot}}
+    else
+      {:error, {_code, _message} = close} ->
+        {:stop, :normal, close, state}
 
       {:error, :not_found} ->
         {:stop, :normal, {1008, "relay session not found"}, state}
@@ -217,7 +221,15 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
     end
   end
 
-  def handle_info(UserSockets.ended(), state), do: {:stop, :normal, {1008, "sign-in ended"}, state}
+  def handle_info(UserSockets.disconnect() = message, state) do
+    if StreamSignIn.ended?(message, state.check_sign_in) do
+      # The page may play over WebRTC, past this socket.
+      _ = RelayPubSub.end_user_viewers(state.scope.user.id)
+      {:stop, :normal, {1008, "sign-in ended"}, state}
+    else
+      {:ok, state}
+    end
+  end
 
   def handle_info({:EXIT, _pid, :normal}, state), do: {:ok, state}
   def handle_info({:EXIT, _pid, :shutdown}, state), do: {:ok, state}

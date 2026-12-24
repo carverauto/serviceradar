@@ -82,6 +82,7 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandlerTest do
     assert {:push, {:text, payload}, state} =
              CameraRelayStreamHandler.init(
                relay_session_id: relay_session_id,
+               check_sign_in: fn -> :ok end,
                scope: scope,
                fetcher: fetcher,
                poll_interval_ms: 10_000
@@ -278,6 +279,7 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandlerTest do
       assert {:push, {:text, _payload}, state} =
                CameraRelayStreamHandler.init(
                  relay_session_id: relay_session_id,
+                 check_sign_in: fn -> :ok end,
                  scope: scope,
                  fetcher: fetcher,
                  poll_interval_ms: 10_000
@@ -314,6 +316,7 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandlerTest do
     assert {:stop, :normal, {1008, "relay session not found"}, _state} =
              CameraRelayStreamHandler.init(
                relay_session_id: relay_session_id,
+               check_sign_in: fn -> :ok end,
                scope: scope,
                fetcher: fetcher,
                poll_interval_ms: 10_000
@@ -347,6 +350,7 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandlerTest do
     assert {:push, {:text, _payload}, state} =
              CameraRelayStreamHandler.init(
                relay_session_id: relay_session_id,
+               check_sign_in: fn -> :ok end,
                scope: scope,
                fetcher: fetcher,
                poll_interval_ms: 10_000
@@ -384,6 +388,7 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandlerTest do
     assert {:push, {:text, _payload}, state} =
              CameraRelayStreamHandler.init(
                relay_session_id: relay_session_id,
+               check_sign_in: fn -> :ok end,
                viewer_id: viewer_id,
                scope: scope,
                fetcher: fetcher,
@@ -463,6 +468,7 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandlerTest do
     assert {:push, {:text, _payload}, state} =
              CameraRelayStreamHandler.init(
                relay_session_id: relay_session_id,
+               check_sign_in: fn -> :ok end,
                scope: scope,
                fetcher: fetcher,
                poll_interval_ms: 10_000
@@ -529,6 +535,7 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandlerTest do
     assert {:push, {:text, _payload}, state} =
              CameraRelayStreamHandler.init(
                relay_session_id: relay_session_id,
+               check_sign_in: fn -> :ok end,
                scope: scope,
                fetcher: fetcher,
                poll_interval_ms: 10_000
@@ -623,6 +630,7 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandlerTest do
     assert {:push, {:text, _payload}, state} =
              CameraRelayStreamHandler.init(
                relay_session_id: relay_session_id,
+               check_sign_in: fn -> :ok end,
                viewer_id: viewer_id,
                scope: Scope.for_user(%{id: "viewer-1", email: "viewer@example.com", role: :viewer}),
                fetcher: fn ^relay_session_id, _opts -> {:ok, session} end,

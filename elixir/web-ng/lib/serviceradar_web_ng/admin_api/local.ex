@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNG.AdminApi.Local do
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.AdminApi.LocalParams
   alias ServiceRadarWebNG.Auth.TokenRevocation
+  alias ServiceRadarWebNG.Auth.UserSockets
 
   require Ash.Query
 
@@ -96,10 +97,13 @@ defmodule ServiceRadarWebNG.AdminApi.Local do
 
   @impl true
   def set_user_local_login(scope, id, enabled) do
-    with {:ok, user} <- Ash.get(User, id, scope: scope) do
-      user
-      |> Ash.Changeset.for_update(:set_local_login, %{local_login_enabled: enabled}, scope: scope)
-      |> Ash.update(scope: scope)
+    with {:ok, user} <- Ash.get(User, id, scope: scope),
+         {:ok, updated} <-
+           user
+           |> Ash.Changeset.for_update(:set_local_login, %{local_login_enabled: enabled}, scope: scope)
+           |> Ash.update(scope: scope) do
+      if not updated.local_login_enabled, do: UserSockets.recheck(updated.id)
+      {:ok, updated}
     end
   end
 

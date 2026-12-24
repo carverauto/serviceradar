@@ -73,6 +73,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/auth/oidc_sign_in_limits_db_test.exs",
     "test/phoenix/auth/password_grant_policy_db_test.exs",
     "test/phoenix/auth/password_reset_sessions_db_test.exs",
+    "test/phoenix/auth/password_session_rule_db_test.exs",
     "test/phoenix/auth/password_sign_in_limits_db_test.exs",
     "test/phoenix/auth/sso_provisioning_test.exs",
     "test/phoenix/auth/token_revocation_test.exs",

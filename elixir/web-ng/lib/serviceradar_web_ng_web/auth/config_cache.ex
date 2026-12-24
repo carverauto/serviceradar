@@ -20,12 +20,18 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCache do
   - Immediate invalidation via PubSub when admin saves changes
   - Fallback to database on cache miss
   - Returns `{:error, :not_configured}` if no settings exist
+
+  When new settings no longer let every account sign in with its password, the
+  open pages, channels and streams on this node are asked again whether their
+  sign-in may go on. This happens here because only now do the new settings decide.
   """
 
   use GenServer
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.AuthSettings
+  alias ServiceRadarWebNG.Auth.UserSockets
+  alias ServiceRadarWebNGWeb.Auth.LoginPolicy
 
   require Logger
 
@@ -229,7 +235,9 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCache do
     case state.refreshing do
       %{ref: ^refresh_ref, waiters: waiters, monitor_ref: monitor_ref} ->
         Process.demonitor(monitor_ref, [:flush])
+        previous = last_settings(:none)
         cache_refresh_result(result, state.ttl_ms)
+        recheck_sockets(previous, last_settings(:none))
         Enum.each(waiters, &GenServer.reply(&1, result))
         {:reply, result, %{state | refreshing: nil}}
 
@@ -241,7 +249,10 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCache do
   @impl GenServer
   def handle_info({:auth_settings_updated, settings}, state) do
     Logger.info("Auth settings updated, refreshing cache")
+    # What an administrator changed is unknown when nothing was cached.
+    previous = last_settings(%{mode: :password_only})
     cache_settings(settings, state.ttl_ms)
+    recheck_sockets(previous, settings)
 
     case state.refreshing do
       %{waiters: waiters, monitor_ref: monitor_ref} ->
@@ -384,6 +395,20 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCache do
   defp cache_not_configured(ttl_ms) do
     expires_at = System.monotonic_time(:millisecond) + ttl_ms
     :ets.insert(@table, {:auth_settings, :not_configured, expires_at})
+  end
+
+  # The settings cached last, however old they are.
+  defp last_settings(default) do
+    case :ets.lookup(@table, :auth_settings) do
+      [{:auth_settings, settings, _expires_at}] -> settings
+      [] -> default
+    end
+  end
+
+  defp recheck_sockets(previous, settings) do
+    if LoginPolicy.password_only?(previous) and not LoginPolicy.password_only?(settings),
+      do: UserSockets.recheck_node(),
+      else: :ok
   end
 
   defp cached_auth_settings do

@@ -53,6 +53,7 @@ defmodule ServiceRadarWebNGWeb.UserLive.SettingsTest do
       {:ok, _lv, html} =
         conn
         |> log_in_user(sso_user)
+        |> Plug.Conn.put_session("identity_claims", %{"service_radar_auth_method" => "oidc"})
         |> live(~p"/settings/profile")
 
       refute html =~ "Change Email"
@@ -82,6 +83,7 @@ defmodule ServiceRadarWebNGWeb.UserLive.SettingsTest do
       {:ok, _lv, html} =
         conn
         |> log_in_user(sso_user)
+        |> Plug.Conn.put_session("identity_claims", %{"service_radar_auth_method" => "oidc"})
         |> live(~p"/settings/profile")
 
       refute html =~ "Change Email"

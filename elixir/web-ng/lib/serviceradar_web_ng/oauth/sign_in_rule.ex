@@ -13,7 +13,6 @@ defmodule ServiceRadarWebNG.OAuth.SignInRule do
 
   alias ServiceRadar.Identity.McpOAuthGrant
   alias ServiceRadar.Identity.User
-  alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.OAuth.LocalLoginRule
 
   @doc "The settings to decide with. Read them before a transaction: a cache miss reads the database."
@@ -35,26 +34,16 @@ defmodule ServiceRadarWebNG.OAuth.SignInRule do
   Whether the grant came from a sign-in with a password.
 
   Grants opened before gateway sign-ins had a method of their own are stored as
-  `:password`. A password sign-in names no identity provider and needs a password
-  hash. It records its method and its time on the account before the session
-  starts, and the session lasts no longer than the absolute session limit. A grant
-  that does not fit any of this came from a gateway. Where the account cannot tell
-  the two apart, the grant counts as one from a password.
+  `:password` too. Nothing that is stored tells such a grant from one of a
+  password: a grant keeps the identity provider of an earlier approval, and what
+  the account records changes later. Only an account without a password cannot
+  have signed in with one. Every other grant stored as `:password` counts as one
+  of a password, so a gateway user who also has a password may have to approve the
+  client once more.
   """
   @spec from_password?(McpOAuthGrant.t(), User.t()) :: boolean()
-  def from_password?(%McpOAuthGrant{auth_method: :password} = grant, user), do: not from_gateway?(grant, user)
-  def from_password?(%McpOAuthGrant{}, _user), do: false
+  def from_password?(%McpOAuthGrant{auth_method: method}, user),
+    do: method == :password and not is_nil(user.hashed_password)
 
   defp rule, do: Application.fetch_env!(:serviceradar_web_ng, :oauth_local_login_rule)
-
-  defp from_gateway?(grant, user) do
-    is_binary(grant.idp_iss) or is_binary(grant.idp_sid) or is_nil(user.hashed_password) or
-      is_nil(user.last_auth_method) or opened_after_any_session?(grant, user)
-  end
-
-  # Every sign-in with a password since then would have moved `last_login_at`.
-  defp opened_after_any_session?(%{inserted_at: %DateTime{} = opened_at}, %{last_login_at: %DateTime{} = last_login_at}),
-    do: DateTime.diff(opened_at, last_login_at) > Guardian.session_absolute_timeout_seconds()
-
-  defp opened_after_any_session?(_grant, _user), do: false
 end

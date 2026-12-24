@@ -25,6 +25,7 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
   alias ServiceRadarWebNGWeb.Plugs.RejectDocsSearchToken
   alias ServiceRadarWebNGWeb.Plugs.RejectRumSessionSummaryToken
   alias ServiceRadarWebNGWeb.Plugs.RequireConfigurationScope
+  alias ServiceRadarWebNGWeb.StreamSignIn
 
   require Logger
 
@@ -113,9 +114,10 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
   def put_user_session(conn, user, params \\ %{}) do
     session_started_at = System.system_time(:second)
     max_age_seconds = Guardian.session_absolute_timeout_seconds()
+    claims = token_claims(params_identity_claims(params))
 
-    with {:ok, token, _claims} <- Guardian.create_access_token(user),
-         {:ok, refresh_token, _refresh_claims} <- Guardian.create_refresh_token(user),
+    with {:ok, token, _claims} <- Guardian.create_access_token(user, claims: claims),
+         {:ok, refresh_token, _refresh_claims} <- Guardian.create_refresh_token(user, claims: claims),
          :ok <- Map.get(params, :confirm, fn -> :ok end).() do
       {:ok,
        conn
@@ -228,7 +230,7 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
         {:error, clear_expired_session(conn)}
 
       true ->
-        apply_sliding_refresh(conn, user, claims, %{
+        continue_session(conn, user, claims, %{
           now: now,
           remaining_absolute_seconds: max(absolute_timeout_seconds - (now - session_started_at), 1),
           last_active_at: last_active_at,
@@ -236,6 +238,29 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
           force_refresh?: Keyword.get(opts, :force, false)
         })
     end
+  end
+
+  # A session made with a password goes on only while the account may still sign in
+  # with one. That is asked on every request, not only when the token is renewed:
+  # the browser keeps the cookie, so clearing it ends no copy of the session.
+  # Settings that cannot be read end nothing and issue nothing.
+  defp continue_session(conn, user, claims, refresh) do
+    case session_rule(get_session(conn, @identity_claims_key), user) do
+      :allow ->
+        apply_sliding_refresh(conn, user, claims, refresh)
+
+      :deny ->
+        Logger.info("Session ended because its account must sign in with SSO", user_id: user.id)
+        {:error, clear_expired_session(conn)}
+
+      :undecided ->
+        keep_unrenewed(conn, refresh.now)
+    end
+  end
+
+  # What the session still holds is good, but nothing new can be issued now.
+  defp keep_unrenewed(conn, now) do
+    if access_token_remaining_seconds(peek_session_claims(conn), now) > 0, do: {:ok, conn}, else: {:error, conn}
   end
 
   defp apply_sliding_refresh(conn, user, claims, %{
@@ -250,7 +275,7 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
 
     cond do
       force_refresh? or remaining_access_ttl < threshold ->
-        renew_access_token(conn, user, claims, now, remaining_absolute_seconds)
+        mint_access_token_in_session(conn, user, claims, now, remaining_absolute_seconds)
 
       now - last_active_at >= @activity_touch_interval_seconds ->
         refreshed_conn =
@@ -265,32 +290,29 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
     end
   end
 
-  # A session made with a password goes on only while the account may still sign in
-  # with one. Settings that cannot be read end nothing and issue nothing.
-  defp renew_access_token(conn, user, claims, now, remaining_absolute_seconds) do
-    case session_rule(get_session(conn, @identity_claims_key), user) do
-      :allow ->
-        mint_access_token_in_session(conn, user, claims, now, remaining_absolute_seconds)
+  @doc """
+  Whether a session with these identity claims may still be used.
 
-      :deny ->
-        Logger.info("Session ended because its account must sign in with SSO", user_id: user.id)
-        {:error, clear_expired_session(conn)}
-
-      :undecided ->
-        if access_token_remaining_seconds(peek_session_claims(conn), now) > 0, do: {:ok, conn}, else: {:error, conn}
-    end
-  end
+  A session made with a password may not once its account has to sign in with SSO.
+  Settings that cannot be read end no session.
+  """
+  @spec session_permitted?(map() | nil, map()) :: boolean()
+  def session_permitted?(identity_claims, user), do: session_rule(identity_claims, user) != :deny
 
   defp session_rule(identity_claims, user) do
-    if IdP.auth_method(normalize_identity_claims(identity_claims)) == :password,
-      do: LoginPolicy.decide(user),
-      else: :allow
+    if from_password?(normalize_identity_claims(identity_claims)), do: LoginPolicy.decide(user), else: :allow
   end
+
+  defp token_claims(identity_claims), do: if(from_password?(identity_claims), do: Guardian.password_claims(), else: %{})
+
+  defp from_password?(identity_claims), do: IdP.auth_method(identity_claims) == :password
 
   # The new token is newer than anything that ended the user's sign-ins since
   # `claims` were checked, so the time of the token being renewed is checked again.
   defp mint_access_token_in_session(conn, user, claims, now, remaining_absolute_seconds) do
-    with {:ok, token, _claims} <- Guardian.create_access_token(user),
+    token_claims = token_claims(get_session_identity_claims(conn))
+
+    with {:ok, token, _claims} <- Guardian.create_access_token(user, claims: token_claims),
          :ok <- TokenRevocation.check_user_revoked(user.id, claims["iat"]) do
       refreshed_conn =
         conn
@@ -300,6 +322,9 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
 
       {:ok, refreshed_conn}
     else
+      {:error, :revocation_unavailable} ->
+        keep_unrenewed(conn, now)
+
       {:error, reason} ->
         Logger.warning("Failed to refresh session token",
           reason: inspect(reason),
@@ -526,7 +551,10 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
     # OAuth-issued bearer token with `authentication_required`.
     case Guardian.verify_token(token) do
       {:ok, user, claims} ->
-        conn = assign(conn, :current_scope, create_scope(user, identity_claims: %{}))
+        conn =
+          conn
+          |> assign(:current_scope, create_scope(user, identity_claims: %{}))
+          |> StreamSignIn.put_token(claims)
 
         if claims["typ"] == "api" do
           conn
@@ -583,11 +611,19 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
   defp refresh_and_assign_scope(conn, user, claims, opts \\ []) do
     case refresh_session(conn, user, claims, opts) do
       {:ok, refreshed_conn} ->
-        assign(refreshed_conn, :current_scope, create_scope(user, refreshed_conn))
+        refreshed_conn
+        |> assign(:current_scope, create_scope(user, refreshed_conn))
+        |> StreamSignIn.put_session(claims, get_session_identity_claims(refreshed_conn))
 
       {:error, refreshed_conn} ->
         assign(refreshed_conn, :current_scope, Scope.for_user(nil))
     end
+  end
+
+  # The session may still be good, so it stays for the next request.
+  defp handle_session_failure(conn, :revocation_unavailable = reason) do
+    log_session_failure(conn, reason)
+    assign(conn, :current_scope, Scope.for_user(nil))
   end
 
   defp handle_session_failure(conn, reason) do
@@ -661,7 +697,8 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
 
   def on_mount(:require_sudo_mode, _params, session, socket) do
     with token when is_binary(token) <- session[@user_token_key],
-         {:ok, user, _claims} <- Guardian.verify_token(token, token_type: "access") do
+         {:ok, user, _claims} <- Guardian.verify_token(token, token_type: "access"),
+         true <- session_permitted?(session[@identity_claims_key], user) do
       check_sudo_mode(socket, session, user)
     else
       _ -> {:halt, Phoenix.LiveView.redirect(socket, to: ~p"/users/log-in")}
@@ -721,7 +758,8 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
       token when is_binary(token) ->
         case Guardian.verify_token(token, token_type: "access") do
           {:ok, user, claims} ->
-            if live_session_within_timeouts?(session, claims, claims) do
+            if live_session_within_timeouts?(session, claims, claims) and
+                 session_permitted?(session[@identity_claims_key], user) do
               {:ok, user}
             else
               :error

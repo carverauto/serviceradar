@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.Auth.SessionRenewalRuleTest do
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Auth.Guardian
+  alias ServiceRadarWebNG.Auth.TokenRevocation
   alias ServiceRadarWebNGWeb.Auth.ConfigCache
   alias ServiceRadarWebNGWeb.UserAuth
 
@@ -62,6 +63,19 @@ defmodule ServiceRadarWebNGWeb.Auth.SessionRenewalRuleTest do
       # A token that has run out carries nobody further, and the next request asks again.
       assert {:error, conn} = renew(user(), %{})
       assert get_session(conn, "user_refresh_token") == "refresh"
+    end)
+  end
+
+  test "a revocation that cannot be read renews nothing and ends nothing" do
+    # This suite runs without a database, so every read of a revocation fails.
+    user = user(local_login_enabled: true)
+    {:ok, valid, %{"iat" => issued_at}} = Guardian.create_access_token(user)
+
+    capture_log(fn ->
+      assert TokenRevocation.check_user_revoked(user.id, issued_at) == {:error, :revocation_unavailable}
+
+      assert {:ok, conn} = renew(user, %{}, valid)
+      assert get_session(conn, "user_token") == valid
     end)
   end
 

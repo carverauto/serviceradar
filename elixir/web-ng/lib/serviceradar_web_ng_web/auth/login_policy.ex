@@ -119,10 +119,15 @@ defmodule ServiceRadarWebNGWeb.Auth.LoginPolicy do
   @spec disable_sso?() :: boolean()
   def disable_sso?, do: auth_config(:disable_sso, false) == true
 
-  # Effective mode is password_only when SSO is disabled OR mode is password_only.
-  defp password_only?(%{is_enabled: false}), do: true
-  defp password_only?(%{mode: :password_only}), do: true
-  defp password_only?(_), do: false
+  @doc """
+  Whether the settings let every account with a password sign in with it.
+
+  They do when SSO is disabled or the mode is `:password_only`.
+  """
+  @spec password_only?(term()) :: boolean()
+  def password_only?(%{is_enabled: false}), do: true
+  def password_only?(%{mode: :password_only}), do: true
+  def password_only?(_settings), do: false
 
   defp hashed_password(%{hashed_password: hashed_password}), do: hashed_password
   defp hashed_password(_), do: nil

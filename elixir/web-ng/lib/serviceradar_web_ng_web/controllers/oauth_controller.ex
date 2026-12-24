@@ -165,7 +165,7 @@ defmodule ServiceRadarWebNGWeb.OAuthController do
          {:ok, token, _full_claims} <-
            Guardian.create_api_token(user,
              scopes: Enum.map(scopes, &scope_to_atom/1),
-             claims: %{"scope" => Enum.join(scopes, " ")},
+             claims: Map.put(Guardian.password_claims(), "scope", Enum.join(scopes, " ")),
              ttl: {@default_ttl_seconds, :second}
            ),
          :ok <- PasswordLogin.confirm(user) do

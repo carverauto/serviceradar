@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessStreamController do
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandler
   alias ServiceRadarWebNGWeb.FeatureFlags
+  alias ServiceRadarWebNGWeb.StreamSignIn
 
   @remote_access_permission "devices.remote_access.ssh.open"
   @remote_access_rdp_permission "devices.remote_access.rdp.open"
@@ -31,7 +32,7 @@ defmodule ServiceRadarWebNGWeb.Api.RemoteAccessStreamController do
         adapter.upgrade(
           conn,
           RemoteAccessStreamHandler,
-          [session_id: normalized_id, scope: scope],
+          [session_id: normalized_id, scope: scope, check_sign_in: StreamSignIn.check(conn, scope.user.id)],
           timeout: browser_stream_timeout_ms(session)
         )
 

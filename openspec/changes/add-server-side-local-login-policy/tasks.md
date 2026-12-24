@@ -58,4 +58,8 @@
 - [x] 9.3 A new password ends sessions, grants, tokens, streams and reset links; a reset signs nobody in
 - [x] 9.4 A refusal is answered, limited, recorded and counted as a wrong password
 - [x] 9.5 App, MCP and CLI approvals ask the rule in the transaction that stores them
-- [x] 9.6 Password web sessions ask the rule when they are renewed
+- [x] 9.6 Password web sessions ask the rule on every request and when they are renewed
+- [x] 9.7 Creating an OAuth client or giving it a new secret asks the rule like an approval
+- [x] 9.8 A rule that turns against an account has its open pages, channels and streams asked again
+- [x] 9.9 Camera viewers over WebRTC end with the user's sign-ins
+- [x] 9.10 A revocation that cannot be read accepts and issues no token

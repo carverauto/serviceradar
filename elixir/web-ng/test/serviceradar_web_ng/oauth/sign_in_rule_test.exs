@@ -4,7 +4,6 @@ defmodule ServiceRadarWebNG.OAuth.SignInRuleTest do
 
   alias ServiceRadar.Identity.McpOAuthGrant
   alias ServiceRadar.Identity.User
-  alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.OAuth.SignInRule
 
   @moduletag :db_free
@@ -48,27 +47,23 @@ defmodule ServiceRadarWebNG.OAuth.SignInRuleTest do
     end
   end
 
-  test "a grant stored as a password sign-in that only a gateway can have opened never asks" do
-    for {grant, user} <- [
-          {%{password_grant() | idp_iss: "https://gateway.example.com"}, user()},
-          {%{password_grant() | idp_sid: "sid-1"}, user()},
-          {password_grant(), user(hashed_password: nil)},
-          {password_grant(), user(last_auth_method: nil)}
-        ] do
-      assert SignInRule.grant(grant, user, @proxy) == :allow
-    end
+  test "a grant stored as a password sign-in never asks for an account without a password" do
+    assert SignInRule.grant(password_grant(), user(hashed_password: nil), @proxy) == :allow
   end
 
-  test "a grant opened when no password session could still be running never asks" do
-    limit = Guardian.session_absolute_timeout_seconds()
-    signed_in_at = ~U[2027-01-15 08:00:00Z]
-    user = user(last_login_at: signed_in_at)
-    opened = fn seconds -> %{password_grant() | inserted_at: DateTime.shift(signed_in_at, second: seconds)} end
+  test "a password grant asks whatever else is stored about it or its account" do
+    opened_at = ~U[2027-01-15 08:00:00Z]
 
-    assert SignInRule.grant(opened.(limit + 1), user, @proxy) == :allow
-    assert SignInRule.grant(opened.(limit), user, @proxy) == :deny
-    # A sign-in after the grant was opened says nothing about the grant.
-    assert SignInRule.grant(opened.(-limit - 1), user, @proxy) == :deny
+    for {grant, user} <- [
+          # An SSO grant that a password sign-in took over kept its provider.
+          {%{password_grant() | idp_iss: "https://idp.example.com", idp_sid: "sid-1"}, user()},
+          # The method of a removed provider is cleared on the account.
+          {password_grant(), user(last_auth_method: nil)},
+          # The limit on sessions may have been longer when the grant was opened.
+          {%{password_grant() | inserted_at: opened_at}, user(last_login_at: DateTime.shift(opened_at, day: -400))}
+        ] do
+      assert SignInRule.grant(grant, user, @proxy) == :deny
+    end
   end
 
   test "a password session may authorize only while its account may sign in with a password" do

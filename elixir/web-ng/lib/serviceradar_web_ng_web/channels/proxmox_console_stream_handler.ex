@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNGWeb.Channels.ProxmoxConsoleStreamHandler do
   alias ServiceRadar.Edge.ProxmoxConsoleSession
   alias ServiceRadar.Edge.ProxmoxConsoleSessions
   alias ServiceRadarWebNG.Auth.UserSockets
+  alias ServiceRadarWebNGWeb.StreamSignIn
 
   require Logger
   require UserSockets
@@ -30,24 +31,29 @@ defmodule ServiceRadarWebNGWeb.Channels.ProxmoxConsoleStreamHandler do
   @impl true
   def init(options) do
     scope = Keyword.fetch!(options, :scope)
-    :ok = UserSockets.subscribe(scope.user.id)
 
-    {:ok,
-     %{
-       session_id: Keyword.fetch!(options, :session_id),
-       scope: scope,
-       broker_module: Keyword.get(options, :broker_module, ProxmoxConsoleBroker),
-       sessions_module: Keyword.get(options, :sessions_module, ProxmoxConsoleSessions),
-       authorization_module: Keyword.get(options, :authorization_module, ServiceRadarWebNG.RBAC),
-       reauth_interval_ms: Keyword.get(options, :reauth_interval_ms, @default_reauth_interval_ms),
-       broker: nil,
-       session: nil,
-       attached?: false,
-       idle_timer: nil,
-       absolute_timer: nil,
-       reauth_timer: nil,
-       closing_action: nil
-     }}
+    state =
+      %{
+        session_id: Keyword.fetch!(options, :session_id),
+        scope: scope,
+        check_sign_in: Keyword.fetch!(options, :check_sign_in),
+        broker_module: Keyword.get(options, :broker_module, ProxmoxConsoleBroker),
+        sessions_module: Keyword.get(options, :sessions_module, ProxmoxConsoleSessions),
+        authorization_module: Keyword.get(options, :authorization_module, ServiceRadarWebNG.RBAC),
+        reauth_interval_ms: Keyword.get(options, :reauth_interval_ms, @default_reauth_interval_ms),
+        broker: nil,
+        session: nil,
+        attached?: false,
+        idle_timer: nil,
+        absolute_timer: nil,
+        reauth_timer: nil,
+        closing_action: nil
+      }
+
+    case StreamSignIn.open(scope.user.id, state.check_sign_in) do
+      :ok -> {:ok, state}
+      {:error, _close} -> stop_for_permission_revoked(state)
+    end
   end
 
   @impl true
@@ -142,7 +148,11 @@ defmodule ServiceRadarWebNGWeb.Channels.ProxmoxConsoleStreamHandler do
     end
   end
 
-  def handle_info(UserSockets.ended(), state), do: stop_for_permission_revoked(state)
+  def handle_info(UserSockets.disconnect() = message, state) do
+    if StreamSignIn.ended?(message, state.check_sign_in),
+      do: stop_for_permission_revoked(state),
+      else: {:ok, state}
+  end
 
   def handle_info(message, state) do
     Logger.debug("Ignoring unexpected Proxmox console websocket message: #{inspect(message)}")

@@ -35,6 +35,13 @@ defmodule ServiceRadarWebNGWeb.Auth.PasswordGrantPolicyDbTest do
     assert Jason.decode!(body)["error"] == "invalid_grant"
   end
 
+  test "a refusal reads the database as often as a wrong password", %{user: user} do
+    # Both start with the settings in the cache.
+    grant(user, "wrong")
+
+    assert queries(fn -> grant(user, @password) end) == queries(fn -> grant(user, "wrong") end)
+  end
+
   test "both web forms answer a refusal as a wrong password", %{user: user} do
     for path <- ["/auth/sign-in", "/auth/local/sign-in"] do
       refused = web_form(user, @password, path)
@@ -111,6 +118,19 @@ defmodule ServiceRadarWebNGWeb.Auth.PasswordGrantPolicyDbTest do
     assert issued_to(grant(put_local_login(user, true), @password)) == user.id
   end
 
+  test "a token is good only while its account may sign in with the password", %{user: user} do
+    user = put_local_login(user, true)
+    token = json_response(grant(user, @password), 200)["access_token"]
+    assert {:ok, _user, _claims} = Guardian.verify_token(token, token_type: "api")
+
+    put_local_login(user, false)
+    assert Guardian.verify_token(token, token_type: "api") == {:error, :local_login_denied}
+
+    # Nobody has decided anything while the settings cannot be read.
+    put_auth_mode({:error, :unavailable})
+    assert {:ok, _user, _claims} = Guardian.verify_token(token, token_type: "api")
+  end
+
   test "a token is recorded as a sign-in, and as one under break glass", %{user: user} do
     put_break_glass(true)
     assert issued_to(grant(user, @password)) == user.id
@@ -159,6 +179,33 @@ defmodule ServiceRadarWebNGWeb.Auth.PasswordGrantPolicyDbTest do
   end
 
   defp from_address(address \\ {192, 0, 2, 10}), do: %{build_conn() | remote_ip: address}
+
+  # The tables this process queries while `fun` runs. A request runs in it.
+  defp queries(fun) do
+    test = self()
+    handler = "queries-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      handler,
+      [:service_radar, :repo, :query],
+      fn _event, _measurements, metadata, _config ->
+        if self() == test, do: send(test, {handler, metadata.source})
+      end,
+      nil
+    )
+
+    fun.()
+    :telemetry.detach(handler)
+    received(handler)
+  end
+
+  defp received(handler) do
+    receive do
+      {^handler, source} -> [source | received(handler)]
+    after
+      0 -> []
+    end
+  end
 
   # Everything a client can compare, without what differs between any two requests.
   defp answer(conn) do

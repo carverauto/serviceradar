@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.Channels.StreamsEndWithSignInsTest do
 
   alias Phoenix.PubSub
   alias Phoenix.Socket.Broadcast
+  alias ServiceRadar.Camera.RelayPubSub
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Auth.UserSockets
   alias ServiceRadarWebNGWeb.Channels.ArrowStreamHandler
@@ -52,15 +53,60 @@ defmodule ServiceRadarWebNGWeb.Channels.StreamsEndWithSignInsTest do
   end
 
   test "a stream goes on when its user signs out in another browser", %{user_id: user_id} do
-    for {handler, options} <- streams(user_id) do
+    # A sign-in that cannot be read at that moment ends nothing either.
+    for answer <- [:ok, {:error, :unavailable}], {handler, options} <- streams(user_id) do
       state = open(handler, options)
-      topic = "users_sessions:#{user_id}"
-      PubSub.broadcast(ServiceRadarWebNG.PubSub, topic, %Broadcast{topic: topic, event: "disconnect", payload: %{}})
+      UserSockets.recheck(user_id)
 
       assert_receive %Broadcast{} = message
-      assert {:ok, _state} = handler.handle_info(message, state)
+      assert {:ok, _state} = handler.handle_info(message, %{state | check_sign_in: fn -> answer end})
       close(user_id)
     end
+  end
+
+  test "a stream stops when its own sign-in is refused by then", %{user_id: user_id} do
+    for {handler, options} <- streams(user_id) do
+      state = open(handler, options)
+      UserSockets.recheck(user_id)
+
+      assert_receive %Broadcast{} = message
+      refused = %{state | check_sign_in: fn -> {:error, :ended} end}
+      assert close_code(handler.handle_info(message, refused)) == 1008, "#{inspect(handler)} stays open"
+      close(user_id)
+    end
+  end
+
+  test "a stream whose sign-in ends before it opens does not open", %{user_id: user_id} do
+    for {handler, options} <- streams(user_id) do
+      # The end comes after the subscription, so the stream hears of it as well.
+      check = fn ->
+        UserSockets.end_all(user_id)
+        {:error, :ended}
+      end
+
+      assert close_code(handler.init(Keyword.put(options, :check_sign_in, check))) == 1008, "#{inspect(handler)} opens"
+      assert_received %Broadcast{}
+      close(user_id)
+    end
+  end
+
+  test "a stream whose sign-in cannot be read does not open", %{user_id: user_id} do
+    for {handler, options} <- streams(user_id) do
+      options = Keyword.put(options, :check_sign_in, fn -> {:error, :unavailable} end)
+      assert close_code(handler.init(options)) in [1008, 1011], "#{inspect(handler)} opens"
+      close(user_id)
+    end
+  end
+
+  test "camera viewers over WebRTC end with the sign-ins and with a refused camera stream", %{user_id: user_id} do
+    :ok = RelayPubSub.subscribe_user(user_id)
+    UserSockets.end_all(user_id)
+    assert_received {:camera_relay_user_ended, ^user_id}
+
+    {handler, options} = List.keyfind!(streams(user_id), CameraRelayStreamHandler, 0)
+    refused = %{open(handler, options) | check_sign_in: fn -> {:error, :ended} end}
+    handler.handle_info(%Broadcast{topic: "users_sessions:#{user_id}", event: "disconnect", payload: %{}}, refused)
+    assert_received {:camera_relay_user_ended, ^user_id}
   end
 
   test "a stream goes on when the sign-ins of another user are ended", %{user_id: user_id} do
@@ -74,7 +120,7 @@ defmodule ServiceRadarWebNGWeb.Channels.StreamsEndWithSignInsTest do
     scope = Scope.for_user(%{id: user_id, email: "viewer@example.com", role: :viewer})
     id = Ecto.UUID.generate()
 
-    [
+    streams = [
       {ArrowStreamHandler, session_id: id, user_id: user_id},
       {FieldSurveyArrowStreamHandler,
        session_id: id,
@@ -86,6 +132,8 @@ defmodule ServiceRadarWebNGWeb.Channels.StreamsEndWithSignInsTest do
       {ProxmoxConsoleStreamHandler, session_id: id, scope: scope, sessions_module: SessionsStub},
       {RemoteAccessStreamHandler, session_id: id, scope: scope, sessions_module: SessionsStub}
     ]
+
+    for {handler, options} <- streams, do: {handler, [check_sign_in: fn -> :ok end] ++ options}
   end
 
   defp relay(id) do

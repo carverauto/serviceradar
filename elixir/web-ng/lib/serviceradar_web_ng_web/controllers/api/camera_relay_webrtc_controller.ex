@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayWebRTCController do
   alias ServiceRadarWebNG.CameraRelayWebRTC
   alias ServiceRadarWebNGWeb.Api.CameraRelaySessionController
   alias ServiceRadarWebNGWeb.CameraAccess
+  alias ServiceRadarWebNGWeb.StreamSignIn
 
   action_fallback ServiceRadarWebNGWeb.Api.FallbackController
 
@@ -19,7 +20,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayWebRTCController do
 
       case CameraRelaySessionController.fetch_relay_session_for_scope(normalized_id, scope) do
         {:ok, relay_session} ->
-          case CameraRelayWebRTC.create_session(normalized_id, scope: scope) do
+          case start_viewer(conn, normalized_id, scope) do
             {:ok, signal_session} ->
               conn
               |> put_status(:created)
@@ -270,6 +271,22 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayWebRTCController do
   defp stringify_keys(_other), do: %{}
 
   defp get_scope(conn), do: conn.assigns[:current_scope]
+
+  # The viewer ends with the user's sign-ins only once it exists, so the sign-in is
+  # asked about again after that.
+  defp start_viewer(conn, relay_session_id, scope) do
+    with {:ok, %{viewer_session_id: viewer_session_id}} = started <-
+           CameraRelayWebRTC.create_session(relay_session_id, scope: scope) do
+      case StreamSignIn.check(conn, scope.user.id).() do
+        :ok ->
+          started
+
+        {:error, _reason} ->
+          _ = CameraRelayWebRTC.close_session(relay_session_id, viewer_session_id, scope: scope)
+          {:error, :unauthorized}
+      end
+    end
+  end
 
   defp require_authenticated(conn) do
     case conn.assigns[:current_scope] do

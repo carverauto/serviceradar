@@ -11,6 +11,8 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCacheTest do
 
   use ExUnit.Case, async: false
 
+  alias Phoenix.Socket.Broadcast
+  alias ServiceRadarWebNG.Auth.UserSockets
   alias ServiceRadarWebNGWeb.Auth.ConfigCache
 
   @moduletag :db_free
@@ -214,6 +216,52 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCacheTest do
 
       assert Task.await(refresh) == {:ok, settings}
       assert ConfigCache.get_config() == {:ok, settings}
+    end
+  end
+
+  describe "open sockets" do
+    setup do
+      user_id = Ecto.UUID.generate()
+      :ok = UserSockets.subscribe(user_id)
+      :ets.delete(ConfigCache, :auth_settings)
+      :ok
+    end
+
+    test "are asked again as soon as passwords no longer let everybody in" do
+      update_settings(:password_only)
+      update_settings(:active_sso)
+
+      assert_received %Broadcast{event: "disconnect"} = message
+      refute UserSockets.all_ended?(message)
+    end
+
+    test "are asked again when nothing says what was in force before" do
+      update_settings(:active_sso)
+      assert_received %Broadcast{event: "disconnect"}
+    end
+
+    test "are asked again when a refresh finds what no message told" do
+      Application.put_env(:serviceradar_web_ng, :auth_settings_loader, fn -> {:ok, settings(:active_sso)} end)
+      expired = System.monotonic_time(:millisecond) - 1
+      :ets.insert(ConfigCache, {:auth_settings, settings(:password_only), expired})
+
+      assert {:ok, %{mode: :active_sso}} = ConfigCache.get_config()
+      assert_received %Broadcast{event: "disconnect"}
+    end
+
+    test "are left alone by every other change and by the first read" do
+      Application.put_env(:serviceradar_web_ng, :auth_settings_loader, fn -> {:ok, settings(:active_sso)} end)
+      assert {:ok, %{mode: :active_sso}} = ConfigCache.get_config()
+
+      Enum.each([:active_sso, :passive_proxy, :password_only, :password_only], &update_settings/1)
+      refute_received %Broadcast{}
+    end
+
+    defp settings(mode), do: %{mode: mode, is_enabled: true}
+
+    defp update_settings(mode) do
+      send(ConfigCache, {:auth_settings_updated, settings(mode)})
+      _ = :sys.get_state(ConfigCache)
     end
   end
 

@@ -1,6 +1,10 @@
 defmodule ServiceRadarWebNG.Auth.TokenRevocation do
   @moduledoc """
   Cluster-safe token revocation service backed by CNPG.
+
+  A revocation that cannot be read is not one that does not exist. The checks then
+  answer `{:error, :revocation_unavailable}`: whoever asks accepts no token and
+  issues none, but ends nothing either, because the token may still be good.
   """
 
   use GenServer
@@ -46,13 +50,14 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
     end
   end
 
-  @spec check_revoked(String.t() | nil) :: :ok | {:error, :revoked}
+  @spec check_revoked(String.t() | nil) :: :ok | {:error, :revoked | :revocation_unavailable}
   def check_revoked(nil), do: :ok
 
   def check_revoked(jti) when is_binary(jti) do
     case lookup_active_entry(jti) do
       {:ok, _entry} -> {:error, :revoked}
       :not_found -> :ok
+      {:error, _unavailable} = error -> error
     end
   end
 
@@ -100,7 +105,7 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
   end
 
   @spec check_user_revoked(String.t(), DateTime.t() | integer() | binary() | nil) ::
-          :ok | {:error, :user_revoked}
+          :ok | {:error, :user_revoked | :revocation_unavailable}
   def check_user_revoked(_user_id, nil), do: :ok
 
   def check_user_revoked(user_id, issued_at) when is_binary(user_id) do
@@ -108,22 +113,20 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
       {:ok, %{revoked_before: %DateTime{} = revoked_before}} ->
         check_revoked_before(issued_at, revoked_before, user_id)
 
-      _ ->
+      {:error, _unavailable} = error ->
+        error
+
+      _no_marker ->
         :ok
     end
   end
 
   @spec check_user_tokens_revoked(String.t(), DateTime.t() | integer() | binary() | nil) ::
-          :ok | {:error, :user_revoked}
+          :ok | {:error, :user_revoked | :revocation_unavailable}
   def check_user_tokens_revoked(user_id, issued_at), do: check_user_revoked(user_id, issued_at)
 
-  @spec get_revocation_info(String.t()) :: {:ok, map()} | :not_found
-  def get_revocation_info(jti) when is_binary(jti) do
-    case lookup_active_entry(jti) do
-      {:ok, entry} -> {:ok, entry}
-      :not_found -> :not_found
-    end
-  end
+  @spec get_revocation_info(String.t()) :: {:ok, map()} | :not_found | {:error, :revocation_unavailable}
+  def get_revocation_info(jti) when is_binary(jti), do: lookup_active_entry(jti)
 
   @spec clear_revocation(String.t()) :: :ok | {:error, term()}
   def clear_revocation(jti) when is_binary(jti) do
@@ -193,8 +196,8 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
         cache_entry(entry)
         {:ok, entry}
 
-      :not_found ->
-        :not_found
+      other ->
+        other
     end
   end
 
@@ -212,9 +215,16 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
         {:ok, to_entry(record)}
 
       {:error, reason} ->
-        Logger.warning("Failed to read token revocation", jti: jti, reason: inspect(reason))
-        :not_found
+        revocation_unavailable(jti, inspect(reason))
     end
+  catch
+    # A read that raises or exits is a read that failed.
+    kind, reason -> revocation_unavailable(jti, Exception.format_banner(kind, reason, __STACKTRACE__))
+  end
+
+  defp revocation_unavailable(jti, reason) do
+    Logger.error("Failed to read token revocation", jti: jti, reason: reason)
+    {:error, :revocation_unavailable}
   end
 
   defp persist_entry(entry) do

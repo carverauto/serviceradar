@@ -23,6 +23,11 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   Tokens can be revoked via `ServiceRadarWebNG.Auth.TokenRevocation`.
   Revoked tokens are rejected during verification even if not expired.
 
+  ## Password sign-ins
+
+  A token from a sign-in with a password carries `password_claims/0`. It is good
+  only while its account may sign in with a password, whoever presents it.
+
   ## Integration with Permit
 
   The `build_claims/3` callback provides an extension point for adding
@@ -44,6 +49,7 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   @rum_session_summary_token_type "rum_session_summary"
   @docs_search_token_type "docs_search"
   @docs_search_scope OAuthClient.docs_search_scope()
+  @password_claims %{"service_radar_auth_method" => "password"}
 
   @doc """
   Returns the subject identifier for a user.
@@ -243,24 +249,30 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
 
   # Token Generation Helpers
 
+  @doc "The claims that mark a token as one from a sign-in with a password."
+  @spec password_claims() :: map()
+  def password_claims, do: @password_claims
+
   @doc """
-  Creates an access token for a user.
+  Creates an access token for a user, with `:claims` in addition to the usual ones.
 
   Returns `{:ok, token, claims}` on success.
   """
   def create_access_token(user, opts \\ []) do
+    {claims, opts} = Keyword.pop(opts, :claims, %{})
     opts = Keyword.merge([token_type: "access", ttl: access_token_ttl()], opts)
-    encode_and_sign(user, %{}, opts)
+    encode_and_sign(user, claims, opts)
   end
 
   @doc """
-  Creates a refresh token for a user.
+  Creates a refresh token for a user, with `:claims` in addition to the usual ones.
 
   Returns `{:ok, token, claims}` on success.
   """
   def create_refresh_token(user, opts \\ []) do
+    {claims, opts} = Keyword.pop(opts, :claims, %{})
     opts = Keyword.merge([token_type: "refresh", ttl: refresh_token_ttl()], opts)
-    encode_and_sign(user, %{}, opts)
+    encode_and_sign(user, claims, opts)
   end
 
   @doc """
@@ -355,10 +367,19 @@ defmodule ServiceRadarWebNG.Auth.Guardian do
   """
   def verify_token(token, opts \\ []) do
     with {:ok, claims} <- decode_and_verify(token, %{}, opts),
-         {:ok, user} <- resource_from_claims(claims) do
+         {:ok, user} <- resource_from_claims(claims),
+         :ok <- verify_password_sign_in(claims, user) do
       {:ok, user, claims}
     end
   end
+
+  # Settings that cannot be read end nothing.
+  defp verify_password_sign_in(%{"service_radar_auth_method" => "password"}, user) do
+    rule = Application.fetch_env!(:serviceradar_web_ng, :oauth_local_login_rule)
+    if rule.decide(user, rule.settings()) == :deny, do: {:error, :local_login_denied}, else: :ok
+  end
+
+  defp verify_password_sign_in(_claims, _user), do: :ok
 
   @doc """
   Revokes a Guardian token by verifying its signature and claims and recording

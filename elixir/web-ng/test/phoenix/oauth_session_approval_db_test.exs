@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.OAuthSessionApprovalDbTest do
   alias ServiceRadar.Identity.CliAuthorizationCode
   alias ServiceRadar.Identity.DeviceAuthorization
   alias ServiceRadar.Identity.McpOAuthGrant
+  alias ServiceRadar.Identity.OAuthClient
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Identity.Users
   alias ServiceRadarWebNG.Accounts.Scope
@@ -33,16 +34,17 @@ defmodule ServiceRadarWebNGWeb.OAuthSessionApprovalDbTest do
   end
 
   describe "an app sign-in" do
-    test "is approved by a session from after the user's sign-ins were ended, not from before", %{user: user} do
+    test "is approved by a session from after the user's sign-ins were ended, not from before" do
       for claims <- [%{}, @sso] do
+        # A new password ends every sign-in from before it, so each round has its own user.
+        user = operator()
         before = session(user, issued_seconds_ago: 60)
         User.admin_set_password!(user, %{password: "test_password_456!"}, actor: system_actor())
 
         assert approve_app(user, before, claims) == {:error, :session_ended}
         assert grants(user) == []
+        assert {:ok, _grant, _url} = approve_app(user, session(user, issued_seconds_ago: -1), %{})
       end
-
-      assert {:ok, _grant, _url} = approve_app(user, session(user, issued_seconds_ago: -1), %{})
     end
 
     test "is decided by the account as it is now", %{user: user} do
@@ -82,8 +84,10 @@ defmodule ServiceRadarWebNGWeb.OAuthSessionApprovalDbTest do
       end
     end
 
-    test "is not approved on a page left open since before the user's sign-ins were ended", %{user: user} do
+    test "is not approved on a page left open since before the user's sign-ins were ended" do
       for {path, stored} <- cli_requests() do
+        # A new password ends every sign-in from before it, so each page has its own user.
+        user = operator()
         {:ok, view, _html} = user |> browser(%{}, issued_seconds_ago: 60) |> live(path)
         # Moves the marker without the message that closes the page.
         User.admin_set_password!(user, %{password: "test_password_456!"}, actor: system_actor())
@@ -91,6 +95,43 @@ defmodule ServiceRadarWebNGWeb.OAuthSessionApprovalDbTest do
         assert render_click(view, "approve") =~ "Your sign-in has ended"
         assert stored.(user) == []
       end
+    end
+  end
+
+  describe "an OAuth client" do
+    test "is created by a password session only while its account may use a password", %{user: user} do
+      {:ok, view, _html} = user |> credentials_browser(%{}) |> live("/settings/api-credentials")
+      # The page stays open: only the account changes.
+      put_local_login(user, false)
+
+      for {event, params} <- new_clients() do
+        assert render_submit(view, event, params) =~ "must sign in via your organization"
+      end
+
+      assert clients(user) == []
+    end
+
+    test "is created by an SSO session whether or not its account may use a password", %{user: user} do
+      user = put_local_login(user, false)
+      {:ok, view, _html} = user |> credentials_browser(@sso) |> live("/settings/api-credentials")
+
+      for {event, params} <- new_clients(), do: render_submit(view, event, params)
+
+      assert length(clients(user)) == length(new_clients())
+    end
+
+    test "is not created on a page left open since before the user's sign-ins were ended", %{user: user} do
+      {:ok, view, _html} =
+        user |> credentials_browser(%{}, issued_seconds_ago: 60) |> live("/settings/api-credentials")
+
+      # Moves the marker without the message that closes the page.
+      User.admin_set_password!(user, %{password: "test_password_456!"}, actor: system_actor())
+
+      for {event, params} <- new_clients() do
+        assert render_submit(view, event, params) =~ "Your sign-in has ended"
+      end
+
+      assert clients(user) == []
     end
   end
 
@@ -122,6 +163,22 @@ defmodule ServiceRadarWebNGWeb.OAuthSessionApprovalDbTest do
     |> log_in_user(user)
     |> put_session("user_token", token(user, opts))
     |> put_session("identity_claims", claims)
+  end
+
+  defp credentials_browser(user, claims, opts \\ []),
+    do: user |> browser(claims, opts) |> put_session("sudo_authenticated_at", System.system_time(:second))
+
+  defp new_clients do
+    [
+      {"create_client", %{"client" => %{"name" => "Example client", "scopes" => ["read"]}}},
+      {"create_docs_search_client", %{"docs_search_client" => %{"name" => "Example search"}}}
+    ]
+  end
+
+  defp clients(user) do
+    OAuthClient
+    |> Ash.Query.filter(user_id == ^user.id)
+    |> Ash.read!(actor: system_actor())
   end
 
   # A token names whole seconds, so one from the second of the change is refused.

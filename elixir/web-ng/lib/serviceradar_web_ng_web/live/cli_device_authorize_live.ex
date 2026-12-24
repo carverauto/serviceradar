@@ -33,7 +33,7 @@ defmodule ServiceRadarWebNGWeb.CliDeviceAuthorizeLive do
   alias ServiceRadar.Identity.DeviceAuthorization
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadarWebNG.OAuth.IdP
-  alias ServiceRadarWebNGWeb.CliApproval
+  alias ServiceRadarWebNGWeb.BrowserApproval
 
   @valid_user_code ~r/^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/
   @approval_permission "cli.session.create"
@@ -71,7 +71,7 @@ defmodule ServiceRadarWebNGWeb.CliDeviceAuthorizeLive do
           %{current_scope: %{user: user}, idp: idp} = socket.assigns
           store = fn user -> DeviceAuthorization.approve(row, user.id, actor: SystemActor.system(:cli_auth)) end
 
-          case CliApproval.run(user, idp, DeviceAuthorization, store) do
+          case BrowserApproval.run(user, idp, DeviceAuthorization, store) do
             {:ok, updated} ->
               {:noreply,
                socket

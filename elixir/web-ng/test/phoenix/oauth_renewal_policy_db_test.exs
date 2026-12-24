@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.OAuthRenewalPolicyDbTest do
   import ServiceRadarWebNGWeb.MobileOAuthHelpers
   import ServiceRadarWebNGWeb.SignInPolicyHelpers
 
+  alias ServiceRadar.Identity.User
   alias ServiceRadar.Security.Events
   alias ServiceRadar.Security.SecurityEvent
   alias ServiceRadarWebNG.Auth.Guardian
@@ -154,14 +155,32 @@ defmodule ServiceRadarWebNGWeb.OAuthRenewalPolicyDbTest do
     end
 
     test "a gateway sign-in stored as a password one goes on under a later gateway sign-in" do
-      # Nobody has signed in to this account with a password.
-      user = admin_user_fixture()
+      user = gateway_admin()
+      # Only before the update could an account without a password get such a grant.
+      put_break_glass(true)
       {:ok, earlier} = mcp_sign_in(user, %{auth_method: :password})
+      put_break_glass(false)
+
       {:ok, _later} = mcp_sign_in(user, %{auth_method: :gateway})
-      put_local_login(user, false)
 
       assert {:ok, _tokens} = Server.refresh(%{"refresh_token" => earlier.refresh_token})
     end
+  end
+
+  # An account that a gateway provisioned: it has no password.
+  defp gateway_admin do
+    unique = System.unique_integer([:positive])
+
+    User.provision_sso_user!(
+      %{
+        email: "gateway-#{unique}@example.com",
+        display_name: "Gateway User",
+        external_id: "gateway:sub-#{unique}",
+        provider: :gateway,
+        role: :admin
+      },
+      actor: system_actor()
+    )
   end
 
   defp mcp_sign_in(user, idp) do

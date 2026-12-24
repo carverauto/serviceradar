@@ -8,8 +8,8 @@ defmodule ServiceRadarWebNGWeb.PasswordLogin do
 
   A right password signs in only an account that `LoginPolicy` lets sign in with
   one. That refusal is a wrong password in every way a client can observe: the
-  answer, the places and the count towards the lockout. Only the recorded failure
-  and the log name the reason.
+  answer, the reads that take time before it, the places and the count towards the
+  lockout. Only the recorded failure and the log name the reason.
 
   The lockout does not apply to a known browser (see `KnownBrowser`), and its
   wrong passwords do not count towards it.
@@ -34,11 +34,12 @@ defmodule ServiceRadarWebNGWeb.PasswordLogin do
 
     case authenticate(conn, account, password) do
       {:ok, user} ->
-        accept(conn, account, user, failure)
+        accept(conn, account, user, account_state(conn, account), failure)
 
       {:error, %Ash.Error.Invalid{}} ->
-        record_failure(conn, account, failure)
-        {:error, :invalid_credentials}
+        # Read here too, or the time to the answer would show that a refused password was right.
+        _unused = account_state(conn, account)
+        refuse(conn, account, failure)
 
       {:error, reason} ->
         SignInLimits.return_password(conn)
@@ -76,21 +77,33 @@ defmodule ServiceRadarWebNGWeb.PasswordLogin do
       else: Lockouts.record_failed_login(account, metadata)
   end
 
-  defp accept(conn, account, user, failure) do
-    cond do
-      # Failures at other addresses can lock the account while the password is checked.
-      # The answer is that of a wrong password: any other would show it was right.
-      not KnownBrowser.known?(conn) and not is_nil(Lockouts.active_lockout(account)) ->
-        {:error, :invalid_credentials}
+  # What decides about a right password. Failures at other addresses can lock the
+  # account while the password is checked. Break glass must work without the settings.
+  defp account_state(conn, account) do
+    %{
+      locked?: not KnownBrowser.known?(conn) and not is_nil(Lockouts.active_lockout(account)),
+      settings: if(LoginPolicy.force_local_login?(), do: {:error, :not_read}, else: LoginPolicy.settings())
+    }
+  end
 
-      LoginPolicy.decide(user) == :allow ->
+  defp accept(conn, account, user, state, failure) do
+    cond do
+      state.locked? ->
+        refuse(conn, account, Map.put(failure, :reason, "account_locked"))
+
+      LoginPolicy.decide(user, state.settings) == :allow ->
         SignInLimits.accept_password(conn)
         {:ok, user}
 
       true ->
         Logger.info("Local login denied by policy (SSO-enforced) for #{user.email}")
-        record_failure(conn, account, Map.put(failure, :reason, "local_login_denied"))
-        {:error, :invalid_credentials}
+        refuse(conn, account, Map.put(failure, :reason, "local_login_denied"))
     end
+  end
+
+  # The one answer for a wrong password and for a right one that may not sign in.
+  defp refuse(conn, account, failure) do
+    record_failure(conn, account, failure)
+    {:error, :invalid_credentials}
   end
 end
