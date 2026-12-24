@@ -24,15 +24,15 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
       |> assign(:step, step)
 
     ~H"""
-    <div
+    <dialog
       id="pack-install-wizard-modal"
       data-role="pack-install-wizard"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
-      role="dialog"
-      aria-modal="true"
+      phx-hook="DialogTopLayer"
+      data-cancel="close_install_wizard"
+      class="sr-ui-modal sr-ui-modal-open"
       aria-label={"Install wizard: #{@pack["name"]}"}
     >
-      <div class="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-sr-line bg-sr-surface shadow-2xl">
+      <div class="flex max-h-[92vh] w-[calc(100vw-2rem)] max-w-4xl flex-col overflow-hidden rounded-xl border border-sr-line bg-sr-surface shadow-2xl">
         <div class="flex items-center justify-between border-b border-sr-line px-6 py-4">
           <div>
             <h2 class="text-lg font-semibold text-sr-ink">
@@ -175,7 +175,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.InstallWizardComponents do
           </div>
         </div>
       </div>
-    </div>
+    </dialog>
     """
   end
 
