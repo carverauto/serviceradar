@@ -636,7 +636,7 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunnerTest do
     assert length(results) == 2
   end
 
-  test "security findings source probes are optional" do
+  test "security findings source probes are optional and carry explicit time windows and class fields" do
     manifest_path =
       Path.expand("../../../priv/dashboard-packages/security-findings/manifest.json", __DIR__)
 
@@ -659,6 +659,14 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunnerTest do
 
     assert Enum.all?(manifest["data_frames"], fn frame ->
              id = frame["id"]
+             query = frame["query"]
+             fields = frame["fields"] || []
+
+             assert query =~ ~r/\btime:last_(24h|7d)\b/,
+                    "expected explicit time window on #{id}, got: #{inspect(query)}"
+
+             assert "class_uid" in fields,
+                    "expected class_uid in projected fields for #{id}"
 
              if Enum.member?(source_probe_ids, id) do
                frame["required"] == false
@@ -666,6 +674,50 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunnerTest do
                true
              end
            end)
+  end
+
+  test "falls back to non-canonical device.uid as hostname during event enrichment" do
+    defmodule NonCanonicalDeviceSRQL do
+      @moduledoc false
+      def query("in:security_findings time:last_7d", _opts) do
+        {:ok,
+         %{
+           "results" => [
+             %{
+               "id" => "anomaly-1",
+               "device" => %{"uid" => "pve01"}
+             }
+           ]
+         }}
+      end
+    end
+
+    resolver = fn
+      %{hostname: "pve01"} -> "sr:4594b246-696c-4292-ba5c-f4a86614beb7"
+      _ -> nil
+    end
+
+    frames = [
+      %{
+        "id" => "findings",
+        "query" => "in:security_findings time:last_7d",
+        "encoding" => "json_rows",
+        "limit" => 1
+      }
+    ]
+
+    assert [
+             %{
+               "id" => "findings",
+               "status" => "ok",
+               "results" => [
+                 %{
+                   "id" => "anomaly-1",
+                   "resolved_device_uid" => "sr:4594b246-696c-4292-ba5c-f4a86614beb7"
+                 }
+               ]
+             }
+           ] = FrameRunner.run(frames, :scope, srql_module: NonCanonicalDeviceSRQL, device_resolver: resolver)
   end
 
   describe "frame freshness identity" do

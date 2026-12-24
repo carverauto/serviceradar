@@ -49,6 +49,18 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelationTest do
     assert DeviceCorrelation.resolve(%{partition: partition, pod_uid: pod_uid}) == device.uid
   end
 
+  test "resolves hostname and non-canonical device_uid via keyset-paginated Device.read", %{
+    device: device
+  } do
+    DeviceCorrelationCache.clear()
+
+    assert DeviceCorrelation.resolve(%{hostname: device.hostname}) == device.uid
+
+    DeviceCorrelationCache.clear()
+
+    assert DeviceCorrelation.resolve(%{device_uid: device.hostname}) == device.uid
+  end
+
   test "resolves canonical device UID inline inside an active Repo.transaction without timing out",
        %{device: device, unique: unique} do
     DeviceCorrelationCache.clear()

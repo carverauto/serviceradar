@@ -458,7 +458,7 @@ defmodule ServiceRadar.Analytics.StarRocks.Rows do
       "activity_id" => field(row, :activity_id),
       "severity_id" => field(row, :severity_id),
       "severity" => text(:events, :severity, field(row, :severity)),
-      "source" => text(:events, :source, field(row, :source)),
+      "source" => text(:events, :source, event_source(row)),
       "src_endpoint_ip" => identifier(:events, :src_endpoint_ip, src_endpoint_ip(row)),
       "firewall_rule_name" => text(:events, :firewall_rule_name, firewall_rule_name(row)),
       "source_type" => text(:events, :source_type, source_type(row)),
@@ -809,12 +809,57 @@ defmodule ServiceRadar.Analytics.StarRocks.Rows do
     |> IO.iodata_to_binary()
   end
 
-  defp source_type(row) do
-    metadata = field(row, :metadata) || %{}
-    service = map_get(metadata, "service_radar") || map_get(metadata, "serviceradar")
-    type = map_get(service, "source_type")
-    if is_binary(type) and type != "", do: type
+  defp event_source(row) do
+    case non_empty_binary(field(row, :source)) do
+      nil -> addon_id(row)
+      source -> source
+    end
   end
+
+  defp source_type(row) do
+    metadata = decode_object(field(row, :metadata)) || %{}
+    unmapped = decode_object(field(row, :unmapped)) || %{}
+    service_radar = map_get(metadata, "service_radar")
+    serviceradar = map_get(metadata, "serviceradar")
+
+    Enum.find_value(
+      [
+        map_get(service_radar, "source_type"),
+        map_get(service_radar, "addon_id"),
+        map_get(serviceradar, "source_type"),
+        map_get(serviceradar, "addon_id"),
+        map_get(metadata, "source"),
+        map_get(unmapped, "source_type"),
+        map_get(unmapped, "addon_id")
+      ],
+      &non_empty_binary/1
+    )
+  end
+
+  defp addon_id(row) do
+    metadata = decode_object(field(row, :metadata)) || %{}
+    unmapped = decode_object(field(row, :unmapped)) || %{}
+    service_radar = map_get(metadata, "service_radar")
+    serviceradar = map_get(metadata, "serviceradar")
+
+    Enum.find_value(
+      [
+        map_get(service_radar, "addon_id"),
+        map_get(serviceradar, "addon_id"),
+        map_get(unmapped, "addon_id")
+      ],
+      &non_empty_binary/1
+    )
+  end
+
+  defp non_empty_binary(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp non_empty_binary(_), do: nil
 
   defp decode_object(%{} = object), do: object
 
@@ -839,6 +884,8 @@ defmodule ServiceRadar.Analytics.StarRocks.Rows do
   defp atom_key("service_radar"), do: :service_radar
   defp atom_key("serviceradar"), do: :serviceradar
   defp atom_key("source_type"), do: :source_type
+  defp atom_key("addon_id"), do: :addon_id
+  defp atom_key("source"), do: :source
   defp atom_key("firewall_rule"), do: :firewall_rule
   defp atom_key(_), do: nil
 

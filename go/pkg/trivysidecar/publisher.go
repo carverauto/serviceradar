@@ -142,6 +142,16 @@ func (p *NATSPublisher) IsConnected() bool {
 	return p.connected.Load() && p.nc.IsConnected()
 }
 
+// IsClosed reports whether the underlying NATS connection has permanently closed
+// and can no longer reconnect.
+func (p *NATSPublisher) IsClosed() bool {
+	if p == nil || p.nc == nil {
+		return true
+	}
+
+	return p.nc.IsClosed()
+}
+
 func (p *NATSPublisher) ensureStream(ctx context.Context, subject string) error {
 	if p == nil || p.js == nil {
 		return errNATSPublisherUnavailable
@@ -266,12 +276,23 @@ func buildTLSConfig(cfg Config) (*tls.Config, error) {
 	}
 
 	if cfg.NATSCertFile != "" && cfg.NATSKeyFile != "" {
-		cert, err := tls.LoadX509KeyPair(cfg.NATSCertFile, cfg.NATSKeyFile)
-		if err != nil {
+		// Validate the client certificate pair eagerly at startup so bad paths or
+		// permissions fail immediately, then reload from disk on each handshake so
+		// rotated runtime certificates are picked up on reconnect.
+		if _, err := tls.LoadX509KeyPair(cfg.NATSCertFile, cfg.NATSKeyFile); err != nil {
 			return nil, fmt.Errorf("load NATS client certificate: %w", err)
 		}
 
-		base.Certificates = []tls.Certificate{cert}
+		certFile := cfg.NATSCertFile
+		keyFile := cfg.NATSKeyFile
+		base.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
+			cert, err := tls.LoadX509KeyPair(certFile, keyFile)
+			if err != nil {
+				return nil, fmt.Errorf("reload NATS client certificate: %w", err)
+			}
+
+			return &cert, nil
+		}
 	}
 
 	// A configured CA wins over NATS_SKIP_TLS_VERIFY.

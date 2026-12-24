@@ -116,8 +116,12 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
          nil <- device_uid_for_agent(candidate[:agent_id], actor),
          nil <- device_uid_for_workload(candidate, actor),
          nil <- device_uid_for_ip(candidate[:ip], candidate[:partition], actor),
-         nil <- device_uid_for_hostname(candidate[:hostname], actor) do
-      device_uid_for_hostname(candidate[:name], actor)
+         nil <- device_uid_for_hostname(candidate[:hostname], actor),
+         nil <- device_uid_for_hostname(candidate[:name], actor) do
+      non_canonical_device_uid_as_hostname(
+        candidate[:device_uid] || candidate["device_uid"],
+        actor
+      )
     end
   rescue
     error ->
@@ -441,6 +445,14 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
     end
   end
 
+  defp non_canonical_device_uid_as_hostname(uid, actor) do
+    case normalize(uid) do
+      nil -> nil
+      "sr:" <> _ -> nil
+      hostname -> lookup_device_by_hostname(hostname, actor)
+    end
+  end
+
   defp lookup_device_by_hostname(hostname, actor) do
     Device
     |> Ash.Query.for_read(:read, %{include_deleted: false})
@@ -452,6 +464,7 @@ defmodule ServiceRadar.EventWriter.DeviceCorrelation do
     end)
     |> case do
       {:ok, [%Device{uid: uid} | _]} -> uid
+      {:ok, %{results: [%Device{uid: uid} | _]}} -> uid
       _ -> nil
     end
   end
