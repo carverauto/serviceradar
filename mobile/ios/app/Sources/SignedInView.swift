@@ -63,13 +63,13 @@ struct SignedInView: View {
             NavigationStack(path: path) {
                 root(of: tab).navigationDestination(for: Screen.self) { page($0, tab) }
             }
+            // The stack would win over a page that sets it.
             .toolbar(isBarHidden(on: tab) ? .hidden : .automatic, for: .tabBar)
             .stateStrips(screens, on: tab)
         }
     }
 
-    /// On a phone the answers to an alert have the place of the tab bar, and a camera needs the room. iOS 26.5 leaves the
-    /// bar on the page of an alert, except with the largest text.
+    /// On a phone the answers to an alert have the place of the tab bar, and a camera needs the room.
     private func isBarHidden(on tab: AppTab) -> Bool {
         guard !isTablet else { return false }
         return switch screens.path(of: tab).last {
@@ -124,7 +124,7 @@ struct SignedInView: View {
             if tab == .home {
                 view.toolbar { homeBar }
                     // The title is only for the button that comes back here.
-                    .toolbar(removing: .title)
+                    .hidesTitle()
                     .onPreferenceChange(HomeTone.Key.self) { homeTone = $0 }
                     .toolbarColorScheme(homeTone == .canvas ? nil : .dark, for: .navigationBar)
             } else {

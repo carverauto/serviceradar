@@ -97,14 +97,41 @@ private struct FirstPage<Buttons: View>: ViewModifier {
         } else {
             content
                 .navigationTitle(title)
-                .toolbar(removing: isOwn ? .title : nil)
+                .hidesTitle(isOwn)
                 .toolbarTitleDisplayMode(isOwn ? .inline : .inlineLarge)
                 .toolbar { if Buttons.self != EmptyView.self { TopButton { HStack(spacing: 10) { buttons } } } }
         }
     }
 }
 
+/// On a phone, something empty has the place of the title. With `toolbar(removing:)` on Home, iOS 26.5 leaves the tab
+/// bar on the screen in the tabs that show a title, even if `toolbar(_:for:)` hides it there. On a tablet, where the
+/// tab bar always stays, an item in the middle would get a row of its own.
+private struct HiddenTitle: ViewModifier {
+    let isHidden: Bool
+    @Environment(\.isTablet) private var isTablet
+
+    func body(content: Content) -> some View {
+        content
+            .toolbar(removing: isHidden && isTablet ? .title : nil)
+            .toolbar {
+                if isHidden, !isTablet {
+                    if #available(iOS 26, *) {
+                        ToolbarItem(placement: .principal) { nothing }.sharedBackgroundVisibility(.hidden)
+                    } else {
+                        ToolbarItem(placement: .principal) { nothing }
+                    }
+                }
+            }
+    }
+
+    private var nothing: some View { Color.clear.frame(width: 0, height: 0).accessibilityHidden(true) }
+}
+
 extension View {
+    /// Keeps the title of a page out of the bar.
+    func hidesTitle(_ isHidden: Bool = true) -> some View { modifier(HiddenTitle(isHidden: isHidden)) }
+
     /// The first page of a tab. It begins with `PageTitle`, and has its buttons beside the title.
     func firstPage(_ title: String, @ViewBuilder buttons: () -> some View = { EmptyView() }) -> some View {
         modifier(FirstPage(title: title, buttons: buttons()))

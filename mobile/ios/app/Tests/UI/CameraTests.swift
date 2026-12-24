@@ -117,6 +117,22 @@ final class CameraTests: XCTestCase {
         XCTAssertTrue(try StubServer.liveSessions().isEmpty)
     }
 
+    @MainActor func testLeavesTheScreenToThePicture() throws {
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        let phone = try openCameras()
+        phone.scroll(to: phone.element(entrance)).tap()
+        phone.see(phone.app.buttons["Previous day"])
+        phone.seeNoLonger(phone.app.tabBars.firstMatch)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        // The day is only there while the phone stands.
+        phone.seeNoLonger(phone.app.buttons["Previous day"])
+        phone.seeNoLonger(phone.app.tabBars.firstMatch)
+        XCUIDevice.shared.orientation = .portrait
+        phone.see(phone.app.buttons["Previous day"])
+        phone.goBack()
+        phone.see(phone.app.tabBars.firstMatch)
+    }
+
     @MainActor private func openCameras() throws -> Phone {
         let phone = try Phone(self)
         phone.signInFromStart()
