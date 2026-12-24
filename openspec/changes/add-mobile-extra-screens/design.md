@@ -162,7 +162,14 @@ is called `bucket`. Alerts are in Postgres on every installation.
   the last step can be cut by the range, and there can be one row more, such as 91.
 - **No cursor and no pages.** The step keeps the answer small at every range, so there is
   no highest number of steps, no clamp and no refusal because of size. `limit:` has no
-  effect on this form.
+  effect on this form, and the answer carries no `next_cursor` and no `prev_cursor`.
+- **Where a cursor is made today.** `translate.rs` (`offset_cursors`) gives every plan
+  without keyset an offset cursor and `pagination.limit`; `engine.rs` (`build_pagination`)
+  makes one when the rows reach `plan.limit`; `srql.ex` passes the cursor of the
+  translation on when the rows reach that limit. With `limit:1` all three would offer a
+  next page that repeats the answer. The change: the plan marks this answer as complete,
+  and `translate.rs` and `engine.rs` then return no cursor and no `pagination.limit`.
+  `srql.ex` only passes on what the translation gives, so it follows without a change.
 - **Rows.** Each row has `bucket` (the start of the step), the count under its alias, and
   `step` in seconds, so that a chart can name it. A step without alerts returns 0.
   Without that row, a line chart would draw a straight line from the step before to the
@@ -179,8 +186,10 @@ is called `bucket`. Alerts are in Postgres on every installation.
   for 0 simple. One severity is a filter: `severity:critical`.
 - The other groups of alerts stay largest first (`add-srql-alerts-stats`).
 - It counts alerts by the time they were raised, not alerts that were open in that step.
-- Dashboard panels: `Definition.selects_field?/2` accepts the field `bucket` today only
-  when the query contains `by time:`. It must also accept it for bare `by time`.
+- Dashboard panels: a line panel binds its time axis as `time_field`.
+  `Definition.selects_field?/2` accepts the field `bucket` today only when the query
+  contains `by time:`. It must also accept it for bare `by time`, so that
+  `time_field: "bucket"` is valid.
 - Alternative: 24 count queries, one for each hour. Exact today, but 24 requests on every
   refresh.
 - Alternative: count the rows on the phone. It loads every alert of the range, see the
@@ -209,7 +218,8 @@ Server:
 - 14 days in Postgres: `elixir/serviceradar_core/lib/serviceradar/observability/data_retention_worker.ex:28-29`;
   365 days in StarRocks: `elixir/serviceradar_core/priv/starrocks/0042_device_availability_transitions.sql`;
   only index `priv/repo/migrations/20261115000000_create_device_availability_transitions.exs`.
-- A full page has a cursor: `elixir/web-ng/lib/serviceradar_web_ng/srql.ex:575-583`. At most
+- A full page has a cursor: `elixir/web-ng/lib/serviceradar_web_ng/srql.ex:575-583`,
+  `rust/srql/src/query/translate.rs:211-266`, `rust/srql/src/query/engine.rs:266-305`. At most
   200 values in a list: `rust/srql/src/parser/filters.rs:6`.
 - Rates and buckets: `rust/srql/src/query/downsample/sql.rs`, `rust/srql/src/query/starrocks.rs`;
   hourly rollup `priv/repo/migrations/20260619090000_rebuild_interface_hourly_with_partition.exs:48-54`.

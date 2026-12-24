@@ -4,7 +4,7 @@
 SRQL SHALL accept bare `time` as the only group of a `count()` on `in:alerts` with a time range, and SHALL return one row for each step of that range, oldest first, with the number of alerts raised in it.
 SRQL SHALL take as step the smallest of 1m, 5m, 15m, 1h, 6h and 1d for which ceil((end - start) / step) is at most 90, and 1d when none is. Steps SHALL begin at UTC multiples of the step; the first and the last step MAY be cut by the range.
 Each row SHALL carry `bucket`, the start of its step, the count under its alias, and `step`, the length of the step in seconds. A step without alerts SHALL be returned with the number 0.
-Every alert of the range SHALL be counted in exactly one step, so the sum of all steps equals the number of alerts of the range. `limit:` SHALL have no effect on this form, and SRQL MUST NOT refuse it because of the number of steps.
+Every alert of the range SHALL be counted in exactly one step, so the sum of all steps equals the number of alerts of the range. `limit:` SHALL have no effect on this form, the answer SHALL carry no `next_cursor` and no `prev_cursor`, and SRQL MUST NOT refuse it because of the number of steps.
 This order replaces the order by count, which stays for all other groups of alerts.
 SRQL SHALL refuse with an invalid-request error `time:<duration>` as a group of alerts, a time group without a time range, and a time group beside another group, and MUST NOT return alert rows in those cases.
 Every filter SHALL apply to the counts exactly as it does to alert rows.
@@ -36,6 +36,11 @@ Every filter SHALL apply to the counts exactly as it does to alert rows.
 - **GIVEN** one alert raised exactly at the start of an hour inside the last 24 hours
 - **WHEN** a client sends `in:alerts time:last_24h stats:"count() as alerts by time"`
 - **THEN** that alert is counted in the row of the hour that starts there and in no other row
+
+#### Scenario: Small limit
+- **WHEN** a client sends `in:alerts time:last_24h stats:"count() as alerts by time" limit:1`
+- **THEN** SRQL returns all 24 or 25 rows
+- **AND** the answer has no `next_cursor` and no `prev_cursor`
 
 #### Scenario: Only critical alerts
 - **WHEN** a client sends `in:alerts severity:critical time:last_24h stats:"count() as alerts by time"`

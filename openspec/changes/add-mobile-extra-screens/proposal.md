@@ -135,6 +135,8 @@ Both apps get each step in the same change.
   `add-srql-alerts-stats`).
 - Affected code: the device screen, port screen, Home and device list in both apps,
   `contracts/mobile/`, `mobile/features.json`; for step 5 `rust/srql/src/query/alerts.rs`,
-  `elixir/web-ng/lib/serviceradar_web_ng/dashboards/definition.ex` and the SRQL reference.
+  `rust/srql/src/query/translate.rs` and `rust/srql/src/query/engine.rs` (no cursor for a
+  complete answer), `elixir/web-ng/lib/serviceradar_web_ng/dashboards/definition.ex` and
+  the SRQL reference.
 - No migration, no Helm value, no new permission, no new route. No step writes metrics.
 - Replaces the tasks 5.3 to 5.7 of `add-mobile-state-and-place`.

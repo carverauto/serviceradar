@@ -39,11 +39,11 @@ Goes in with the first step. Extends the script of `add-mobile-state-and-place`,
 ## 5. Alerts by hour, counted by the server
 Server.
 - [ ] 5.1 Measure the SQL of design D6 by hand with the invented alerts, before it is built in, for 24 hours and for 90 days.
-- [ ] 5.2 Bare `time` as the only group of `in:alerts stats:"count() ..."` in `rust/srql/src/query/alerts.rs`, after design D6: the step from the range, rows with `bucket`, the count and `step`, and 0 for steps without alerts. `by time:<duration>` stays refused with an error that names `by time`.
-- [ ] 5.3 Translation tests: accepted text; the step for 1 hour, 24 hours, 7 days and 90 days; a second group, a missing `time:` range and `by time:1h` are refused; `limit:` does not change the answer; the other groups are unchanged and stay largest first.
+- [ ] 5.2 Bare `time` as the only group of `in:alerts stats:"count() ..."` in `rust/srql/src/query/alerts.rs`, after design D6: the step from the range, rows with `bucket`, the count and `step`, and 0 for steps without alerts. `by time:<duration>` stays refused with an error that names `by time`. The plan marks the answer as complete, and `translate.rs` and `engine.rs` then return no `next_cursor`, no `prev_cursor` and no `pagination.limit`.
+- [ ] 5.3 Translation tests: accepted text; the step for 1 hour, 24 hours, 7 days and 90 days; a second group, a missing `time:` range and `by time:1h` are refused; `limit:` does not change the answer, and with `limit:1` the translation, the engine and the web answer carry no cursor; the other groups are unchanged and stay largest first.
 - [ ] 5.4 Database test with its own alerts: right counts, a step with 0, 600 alerts in one hour, an alert exactly on a boundary counted once, and the sum of all steps equal to the number of alerts of the range. The test deletes its rows.
 - [ ] 5.5 SRQL reference, with the note that `limit:` has no effect on `by time` and that resolved alerts are deleted after the retention time.
-- [ ] 5.6 `Definition.selects_field?/2` in `elixir/web-ng/lib/serviceradar_web_ng/dashboards/definition.ex` accepts `bucket` for bare `by time`, with a test that a line panel with this query and `x_field: "bucket"` is valid; and a test that the mobile panel route returns this answer.
+- [ ] 5.6 `Definition.selects_field?/2` in `elixir/web-ng/lib/serviceradar_web_ng/dashboards/definition.ex` accepts `bucket` for bare `by time`, with a test that a line panel with this query and `time_field: "bucket"` is valid; and a test that the mobile panel route returns this answer.
 
 Apps.
 - [ ] 5.7 A contract file with this panel; both apps draw it, with the hour of 0, in the same pull request. It belongs to the feature `dashboards.panels`.
