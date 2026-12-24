@@ -217,12 +217,12 @@ Server:
   `rust/srql/src/time.rs:101-106`.
 - 14 days in Postgres: `elixir/serviceradar_core/lib/serviceradar/observability/data_retention_worker.ex:28-29`;
   365 days in StarRocks: `elixir/serviceradar_core/priv/starrocks/0042_device_availability_transitions.sql`;
-  only index `priv/repo/migrations/20261115000000_create_device_availability_transitions.exs`.
+  only index `elixir/serviceradar_core/priv/repo/migrations/20261115000000_create_device_availability_transitions.exs`.
 - A full page has a cursor: `elixir/web-ng/lib/serviceradar_web_ng/srql.ex:575-583`,
   `rust/srql/src/query/translate.rs:211-266`, `rust/srql/src/query/engine.rs:266-305`. At most
   200 values in a list: `rust/srql/src/parser/filters.rs:6`.
 - Rates and buckets: `rust/srql/src/query/downsample/sql.rs`, `rust/srql/src/query/starrocks.rs`;
-  hourly rollup `priv/repo/migrations/20260619090000_rebuild_interface_hourly_with_partition.exs:48-54`.
+  hourly rollup `elixir/serviceradar_core/priv/repo/migrations/20260619090000_rebuild_interface_hourly_with_partition.exs:48-54`.
 - Reply time on the web: `elixir/web-ng/lib/serviceradar_web_ng_web/live/device_live/icmp_data.ex:11-15`.
 - Alert groups: `rust/srql/src/query/alerts.rs:351-420`, their SQL
   `rust/srql/src/query/alerts.rs:459-490`; the model for D6

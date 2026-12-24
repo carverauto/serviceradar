@@ -99,8 +99,9 @@ Both apps get each step in the same change.
   of the range is counted in exactly one step. A dashboard panel keeps working when its
   range is changed.
 - **Does not show:** the bars in two colours of the design; it is one line for all
-  alerts, or for one severity. A fixed step chosen by the user is not offered. Resolved alerts are deleted, by default 3 days after they
-  were raised, so the chart is right for 24 hours but not for a week.
+  alerts, or for one severity. A fixed step chosen by the user is not offered. Resolved
+  alerts are deleted, by default 3 days after they were raised, so the chart is right
+  for 24 hours but not for a week.
 - **Cost:** a server change: one more way to group alerts in SRQL, with tests and docs,
   and one rule in the web dashboards so a panel may name `bucket`. No migration.
 - **Cheaper:** no chart. The number of open alerts and the last 12 hours on Home stay.
