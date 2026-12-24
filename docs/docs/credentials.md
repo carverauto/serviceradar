@@ -173,7 +173,9 @@ usage data, no consumers, and no active grants. Deletion checks usage again.
 are shown -- a provider that does not let you set allowed ports has no allowed
 ports box.
 
-Use **Create rule** on a compatible credential to preselect it. Changing to an
+Use **Create rule** on a compatible credential to preselect it, or pick
+**+ Add new credential...** (or click **New credential**) on the rule form to
+create and select one without losing the rest of the form. Changing to an
 incompatible authentication method clears the selection.
 
 A worked Proxmox example, which exercises most of the fields:

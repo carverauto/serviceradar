@@ -795,7 +795,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
         />
 
         <.agent_picker_modal
-          :if={@agent_query}
+          :if={@agent_query && @form_mode in [:new, :edit]}
           open
           title="Select the agent this rule applies to"
           agents={@agents}
