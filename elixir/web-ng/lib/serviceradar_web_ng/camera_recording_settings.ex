@@ -3233,12 +3233,8 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
     {"Cataloged · Sealed", "success"}
   end
 
-  defp format_catalog_local_state(:present, archive_state, deleted_reason, _q_reason, entry) do
-    registered? = Map.get(entry, :local_copy_registered?) == true
-    label = if registered?, do: "present", else: "present (provisional)"
-    variant = if registered?, do: "success", else: "info"
-    note = local_only_after_archive_note(archive_state, deleted_reason)
-    {label, variant, note}
+  defp format_catalog_local_state(:present, archive_state, deleted_reason, _q_reason, _entry) do
+    {"present", "success", local_only_after_archive_note(archive_state, deleted_reason)}
   end
 
   defp format_catalog_local_state(:reclaimed, _archive_state, _deleted_reason, _q_reason, _entry) do
@@ -3863,6 +3859,7 @@ defmodule ServiceRadarWebNG.CameraRecordingSettings do
         member_name: runtime_member_name,
         desired_settings: desired,
         persisted_settings?: persisted?,
+        storage_registered?: false,
         pinned_bytes: 0,
         pinned_breakdown: %{p1: 0, p2: 0, p3: 0, p4: 0, p5: 0, total_pinned_bytes: 0},
         min_custom_budget_bytes: @two_block_reservations_bytes,

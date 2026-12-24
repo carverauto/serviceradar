@@ -2027,9 +2027,10 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       doc = selected_socket |> render_mounted() |> LazyHTML.from_fragment()
       rows_html = doc |> LazyHTML.query("#camera-recording-blocks-stream") |> LazyHTML.text() |> normalize_ws()
 
-      # Cataloged rows render Cataloged · Sealed, provisional local copy (PD2), archive_state, and received time basis
+      # Cataloged rows render Cataloged · Sealed, local copy state, archive_state, and received time basis
       assert rows_html =~ "Cataloged · Sealed"
-      assert rows_html =~ "present (provisional)"
+      assert rows_html =~ "present"
+      refute rows_html =~ "provisional"
       assert rows_html =~ "4 MiB · 6 fragments"
       assert rows_html =~ "verified"
       assert rows_html =~ "version synth-v2-cat-01"
@@ -2708,6 +2709,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
           member_name: "nvr-0",
           desired_settings: hd(Agent.get(store, & &1)),
           persisted_settings?: true,
+          storage_registered?: false,
           pinned_bytes: pinned_bytes,
           pinned_breakdown: %{p1: pinned_bytes, p2: 0, p3: 0, p4: 0, p5: 0, total_pinned_bytes: pinned_bytes},
           min_custom_budget_bytes: pinned_bytes + 33_554_432,

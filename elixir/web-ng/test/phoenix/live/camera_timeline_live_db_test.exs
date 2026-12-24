@@ -167,7 +167,7 @@ defmodule ServiceRadarWebNGWeb.CameraTimelineLiveDBTest do
 
     assert has_element?(view, "#camera-timeline-view")
     assert has_element?(view, "#camera-timeline-time-basis", "Time basis: received (uncertainty: unmeasured)")
-    assert has_element?(view, "#camera-timeline-provisional-badge", "provisional")
+    refute view |> element("#camera-timeline-view") |> render() =~ "provisional"
     assert has_element?(view, "#camera-timeline-reanchor-badge")
     html = view |> element("#camera-timeline-manage-drawer-toggle") |> render_click()
     assert has_element?(view, "#camera-timeline-reanchors")

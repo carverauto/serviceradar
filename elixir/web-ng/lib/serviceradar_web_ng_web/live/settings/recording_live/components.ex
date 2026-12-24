@@ -1131,10 +1131,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.Components do
             <h2 class="text-base font-semibold text-sr-ink">Per-Camera Block Locations</h2>
             <p class="mt-1 text-xs text-sr-muted">
               Sealed blocks registered in <code class="font-mono">RecordingCatalogEntry</code>
-              show
-              their cataloged copy states (local copies labelled <strong>provisional</strong>
-              until
-              local-copy registration exists) and explicit <code class="font-mono">received</code>
+              show their cataloged copy states and explicit <code class="font-mono">received</code>
               timeline basis with unmeasured uncertainty. Uncataloged
               <code class="font-mono">open_local</code>
               rows represent Core block reservations, with local copy state shown as

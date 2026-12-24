@@ -91,6 +91,9 @@ byte budgets (`NVRStorageSettings`, `platform.camera_nvr_storage_settings`).
   endpoint does not respond within the RPC deadline, member readiness, recovery
   gate state, and live disk measurements render as **`unknown`**, never as an
   empty or absent recorder list.
+- **Recorder storage not yet qualified.** Shown while any listed recorder
+  storage has no `LocalStorageBinding` registration. It describes the disk, not
+  the footage: recordings on it play normally.
 - **Install defaults from PVC capacity.** By default (`install_default`), Helm
   derives each member's reserve floor as `max(64 MiB, 1% of PVC)`
   (`nvr.reserveBytes`) and its local spool ceiling/default as
@@ -247,9 +250,6 @@ requires `devices.cameras.view`, fleet-wide or by device group):
   presented as local NVR seal state.
 - **Local Copy (NVR):** Shows cataloged `local_state` (`present`, `quarantined`,
   `reclaiming`, `reclaimed`, `missing`), media byte size, and fragment count.
-  - **`provisional` badge:** Local copies carry a `provisional` indicator until
-    `LocalStorageBinding` registration and current storage qualification exist
-    for that `storage_id`.
   - **`unknown` vs `absent`:** When an uncataloged reservation's NVR lookup is
     unreachable or unavailable, the local copy is reported as **`unknown`**,
     never as missing or absent.
@@ -669,8 +669,6 @@ Above the video stage, badges and banners surface timing and durability provenan
   clock drift triggered a timeline re-anchor without a media gap; individual
   re-anchor timestamps and catalog blocks in the span are listed in the
   **Manage / Holds** slide-over drawer.
-- **`provisional` badge:** Indicates local copies on NVR storage lifetimes that
-  do not yet have `LocalStorageBinding` registration and current qualification.
 - **Live recorder status badge & empty states:** When a `continuous` policy is
   configured, the banner reports **`Recording`** (active non-expired recorder
   claim) or **`Continuous policy set: not recording yet`** (no active recorder

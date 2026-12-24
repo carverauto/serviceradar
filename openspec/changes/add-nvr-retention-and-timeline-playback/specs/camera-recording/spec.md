@@ -631,7 +631,13 @@ No archive job, receipt import, registration, reconciliation or NVR recovery SHA
 
 ### Requirement: Unified per-camera timeline playback
 The system SHALL serve recorded footage for a camera by wall-clock range as an HLS playlist spanning catalog blocks, resolving each fragment to the local copy when present and otherwise to the verified archive copy, and SHALL verify every served fragment against its frozen descriptor digest so that either copy yields identical bytes.
-Gaps, initialization changes, clock epoch changes and timestamp discontinuities SHALL be marked as discontinuities rather than filled with synthetic media. Local copies without local-copy registration for their storage lifetime SHALL be labelled provisional in the timeline and in each fragment response, and the label SHALL be removed once registration exists.
+Gaps, initialization changes, clock epoch changes and timestamp discontinuities SHALL be marked as discontinuities rather than filled with synthetic media. Local copies without local-copy registration for their storage lifetime SHALL be marked provisional in each fragment response header until registration exists. Individual recordings SHALL NOT carry that label in the UI; the recorder storage settings SHALL instead state that recorder storage is not yet qualified while any listed recorder storage has no registration.
+
+#### Scenario: Recorder storage without registration
+- **GIVEN** a recorder whose storage lifetime has no local-copy registration
+- **WHEN** a user opens the camera timeline and the recorder storage settings
+- **THEN** the timeline SHALL show its recordings without a provisional label
+- **AND** the recorder storage settings SHALL state that recorder storage is not yet qualified
 
 #### Scenario: Range spans local and archive copies
 - **GIVEN** a requested range covers blocks whose local copies were reclaimed and blocks still stored locally
