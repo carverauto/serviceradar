@@ -29,6 +29,7 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.SeriesData do
       annotations: Keyword.get(opts, :annotations, []),
       chart_overlays: Keyword.get(opts, :chart_overlays, []),
       compact: Keyword.get(opts, :compact, false),
+      loaded_at: Keyword.get(opts, :loaded_at),
       max_speed: Keyword.get(opts, :max_speed),
       rate_mode: Keyword.get(opts, :rate_mode, :none),
       reference_lines: Keyword.get(opts, :reference_lines, []),
@@ -58,6 +59,14 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.SeriesData do
   end
 
   defp stored_window(_series), do: :error
+
+  # Where the time begins that had not come yet when the samples were loaded.
+  # Nil when the whole axis was in the past.
+  defp not_yet_x(%DateTime{} = loaded_at, %{time_first: first, time_last: last} = geometry) do
+    Paths.datetime_to_x(loaded_at, %{count: 2, first: first, last: last}, geometry)
+  end
+
+  defp not_yet_x(_loaded_at, _geometry), do: nil
 
   defp build_series_data_from_options(series_points, opts) when is_map(opts) do
     series_points
@@ -136,6 +145,8 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.SeriesData do
       chart_left_pad: chart_left_pad,
       time_first: Map.get(geometry, :time_first),
       time_last: Map.get(geometry, :time_last),
+      loaded_at: Map.get(opts, :loaded_at),
+      not_yet_x: not_yet_x(Map.get(opts, :loaded_at), geometry),
       chart_min: y_domain.min,
       chart_max: y_domain.max,
       y_scale: y_domain.scale,
@@ -172,6 +183,7 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.SeriesData do
       chart_max: y_domain.max,
       y_scale: y_domain.scale,
       chart_left_pad: chart_left_pad,
+      not_yet_x: not_yet_x(first_series && first_series.loaded_at, geometry),
       annotations: combined_annotation_markers(traffic_series),
       overlays: combined_overlay_markers(traffic_series),
       reference_lines: combined_reference_line_markers(traffic_series, y_domain, unit),
@@ -203,6 +215,7 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.SeriesData do
       chart_max: y_domain.max,
       y_scale: y_domain.scale,
       chart_left_pad: chart_left_pad,
+      not_yet_x: not_yet_x(first_series && first_series.loaded_at, geometry),
       annotations: combined_annotation_markers(series_data),
       overlays: combined_overlay_markers(series_data),
       reference_lines: combined_reference_line_markers(series_data, y_domain, unit),

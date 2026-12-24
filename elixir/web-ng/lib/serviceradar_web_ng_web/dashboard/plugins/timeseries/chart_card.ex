@@ -80,6 +80,43 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.ChartCard do
     """
   end
 
+  attr :x, :any, required: true
+  attr :chart_right_pad, :integer, required: true
+  attr :chart_top_pad, :integer, required: true
+  attr :chart_bottom_pad, :integer, required: true
+  attr :chart_width, :integer, required: true
+  attr :chart_height, :integer, required: true
+
+  @doc "Marks the part of the axis that had not come yet when the samples were loaded."
+  def not_yet_svg(%{x: nil} = assigns), do: ~H""
+
+  def not_yet_svg(assigns) do
+    assigns = assign(assigns, :width, assigns.chart_width - assigns.chart_right_pad - assigns.x)
+
+    ~H"""
+    <g data-testid="timeseries-not-yet" class="text-sr-muted">
+      <title>Not yet: this time had not come when the chart was loaded</title>
+      <rect
+        x={@x}
+        y={@chart_top_pad}
+        width={@width}
+        height={@chart_height - @chart_top_pad - @chart_bottom_pad}
+        fill="currentColor"
+        opacity="0.08"
+      />
+      <text
+        :if={@width >= 60}
+        x={@x + @width / 2}
+        y={@chart_height / 2}
+        text-anchor="middle"
+        class="text-[11px] fill-sr-muted font-mono"
+      >
+        Not yet
+      </text>
+    </g>
+    """
+  end
+
   attr :annotations, :list, required: true
   attr :chart_top_pad, :integer, required: true
   attr :chart_bottom_pad, :integer, required: true
@@ -428,6 +465,15 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.ChartCard do
               </text>
             <% end %>
           </g>
+
+          <.not_yet_svg
+            x={@data.not_yet_x}
+            chart_right_pad={@chart_right_pad}
+            chart_top_pad={@chart_top_pad}
+            chart_bottom_pad={@chart_bottom_pad}
+            chart_width={@chart_width}
+            chart_height={@chart_height}
+          />
 
           <.annotation_markers_svg
             annotations={@data.annotations}
