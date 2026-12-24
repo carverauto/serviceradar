@@ -78,12 +78,55 @@ type cameraPTZDocument struct {
 // axisPTZLocator is what a later run needs to skip the lookup. The agent keeps
 // it in memory for the session and does not read it.
 type axisPTZLocator struct {
-	Host string    `json:"host"`
-	PTZ  CameraPTZ `json:"ptz"`
+	Host   string         `json:"host"`
+	PTZ    CameraPTZ      `json:"ptz"`
+	Digest *axisPTZDigest `json:"digest,omitempty"`
+}
+
+// axisPTZDigest is the Digest challenge the camera last accepted an answer to,
+// so that the next run can authenticate without asking for a new one. It holds
+// nothing derived from the password. A camera that no longer accepts the nonce
+// answers 401, which costs the same second request as having no challenge.
+type axisPTZDigest struct {
+	Realm     string `json:"realm"`
+	Nonce     string `json:"nonce"`
+	Opaque    string `json:"opaque,omitempty"`
+	QOP       string `json:"qop,omitempty"`
+	Algorithm string `json:"algorithm,omitempty"`
+	NC        uint32 `json:"nc,omitempty"`
+}
+
+func newAxisPTZDigest(challenge *digestChallenge) *axisPTZDigest {
+	if challenge == nil {
+		return nil
+	}
+	return &axisPTZDigest{
+		Realm:     challenge.realm,
+		Nonce:     challenge.nonce,
+		Opaque:    challenge.opaque,
+		QOP:       challenge.qop,
+		Algorithm: challenge.algorithm,
+		NC:        challenge.nc,
+	}
+}
+
+func (d *axisPTZDigest) challenge() *digestChallenge {
+	if d == nil {
+		return nil
+	}
+	return &digestChallenge{
+		realm:     d.Realm,
+		nonce:     d.Nonce,
+		opaque:    d.Opaque,
+		qop:       d.QOP,
+		algorithm: d.Algorithm,
+		nc:        d.NC,
+	}
 }
 
 //export control_camera_ptz
 func control_camera_ptz() {
+	defer limitAxisResponseBuffers()()
 	document := cameraPTZDocument{FailureClass: cameraPTZFailureInvalidResponse}
 	if raw, err := loadRawConfigBytes(); err == nil {
 		if request, ok := parseCameraPTZRequest(raw); ok {
@@ -121,20 +164,36 @@ func runAxisPTZ(ctx context.Context, raw []byte, request cameraPTZRequest) camer
 	if failureClass != "" {
 		return cameraPTZDocument{FailureClass: failureClass}
 	}
+	var document cameraPTZDocument
 	if request.Action == cameraPTZActionOpen {
-		return describeAxisPTZ(ctx, client, locator)
+		document = describeAxisPTZ(ctx, client, locator.PTZ)
+	} else {
+		document.FailureClass = commandAxisPTZ(ctx, client, request, locator.PTZ)
 	}
-	path := axisPTZCommandPath(request, locator.PTZ)
+	if document.FailureClass != "" {
+		return document
+	}
+	locator.Digest = newAxisPTZDigest(client.digest)
+	encoded, err := json.Marshal(locator)
+	if err != nil {
+		return cameraPTZDocument{FailureClass: cameraPTZFailureInvalidResponse}
+	}
+	document.Locator = string(encoded)
+	return document
+}
+
+func commandAxisPTZ(ctx context.Context, client cameraHTTPGetter, request cameraPTZRequest, ptz CameraPTZ) string {
+	path := axisPTZCommandPath(request, ptz)
 	if path == "" {
-		return cameraPTZDocument{FailureClass: cameraPTZFailureUnsupported}
+		return cameraPTZFailureUnsupported
 	}
-	_, failureClass = getAxisPTZ(ctx, client, path, request.Action)
+	_, failureClass := getAxisPTZ(ctx, client, path, request.Action)
 	if request.Action == cameraPTZActionStop && failureClass == cameraPTZFailureUnsupported &&
-		(locator.PTZ.PanTilt || locator.PTZ.Zoom) {
+		(ptz.PanTilt || ptz.Zoom) {
 		// This camera may be moving, and the agent gives up on ptz_unsupported.
-		failureClass = cameraPTZFailureInvalidResponse
+		return cameraPTZFailureInvalidResponse
 	}
-	return cameraPTZDocument{FailureClass: failureClass}
+	return failureClass
 }
 
 // openAxisPTZCamera returns a client for the requested camera. Without a
@@ -165,6 +224,7 @@ func openAxisPTZCamera(
 	}
 	client.base.Timeout = min(client.Timeout(), timeout)
 	if request.Locator != "" {
+		client.digest = locator.Digest.challenge()
 		return client, locator, ""
 	}
 
@@ -195,13 +255,9 @@ func readAxisPTZ(ctx context.Context, client cameraHTTPGetter) (CameraPTZ, strin
 	return *ptz, ""
 }
 
-func describeAxisPTZ(ctx context.Context, client cameraHTTPGetter, locator axisPTZLocator) cameraPTZDocument {
-	encoded, err := json.Marshal(locator)
-	if err != nil {
-		return cameraPTZDocument{FailureClass: cameraPTZFailureInvalidResponse}
-	}
-	document := cameraPTZDocument{Locator: string(encoded), Capabilities: &locator.PTZ}
-	if locator.PTZ.Presets {
+func describeAxisPTZ(ctx context.Context, client cameraHTTPGetter, ptz CameraPTZ) cameraPTZDocument {
+	document := cameraPTZDocument{Capabilities: &ptz}
+	if ptz.Presets {
 		body, failureClass := getAxisPTZ(ctx, client, axisPTZPresetsPath, cameraPTZActionOpen)
 		if failureClass != "" {
 			return cameraPTZDocument{FailureClass: failureClass}

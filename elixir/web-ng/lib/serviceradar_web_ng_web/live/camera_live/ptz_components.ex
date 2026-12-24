@@ -221,6 +221,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzComponents do
   end
 
   defp status(%{unavailable: reason}) when not is_nil(reason), do: reason(reason)
+  # Presets arrive when the camera has answered. A press before that moves it only
+  # if it is still held by then.
+  defp status(%{session: session, presets: nil}) when not is_nil(session), do: "Connecting to the camera..."
   defp status(%{session: session}) when not is_nil(session), do: "You are in control."
   defp status(%{controller: nil}), do: "Hold a button to move the camera."
   defp status(%{controller: %{user_id: id}, user_id: id}), do: "In use by you in another window."

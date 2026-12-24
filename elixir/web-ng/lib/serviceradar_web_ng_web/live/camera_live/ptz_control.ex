@@ -35,6 +35,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
     :agent_upgrade_required
   ]
 
+  # `presets` is `nil` until the camera has answered, also while a session opens.
   @type t :: %{
           camera_source_id: String.t(),
           user_id: String.t(),

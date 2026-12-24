@@ -61,7 +61,7 @@ const (
 )
 
 // cameraPTZRequest is one request to the plugin. Locator is what the plugin
-// returned from open, passed back unread.
+// last returned, passed back unread.
 type cameraPTZRequest struct {
 	Schema         string `json:"schema"`
 	VendorCameraID string `json:"vendor_camera_id"`
@@ -93,6 +93,7 @@ type cameraPTZDocument struct {
 func (m *PluginManager) RunCameraPTZ(ctx context.Context, assignmentID string, request cameraPTZRequest) cameraPTZDocument {
 	assignment, ok := m.lookupRunnerAssignment(assignmentID)
 	if !ok {
+		m.ReleaseCameraPTZ(assignmentID)
 		return cameraPTZDocument{FailureClass: cameraPTZFailureAssignmentNotFound}
 	}
 
@@ -119,6 +120,7 @@ func (m *PluginManager) executeCameraPTZ(ctx context.Context, assignment *plugin
 	if err != nil {
 		return nil, &pluginModuleLoadError{err: err}
 	}
+	m.holdCameraPTZModule(ctx, assignment, module)
 	return m.executeActionWithWasm(ctx, assignment, cameraPTZEntrypoint, module.wasm, configJSON, nil, nil, nil)
 }
 
