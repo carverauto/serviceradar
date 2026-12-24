@@ -1,0 +1,5 @@
+webrtc:
+  turnServer:
+    resources:
+      limits:
+        memory: 2000000000

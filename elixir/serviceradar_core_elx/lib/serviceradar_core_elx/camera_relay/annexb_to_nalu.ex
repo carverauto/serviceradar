@@ -68,28 +68,43 @@ defmodule ServiceRadarCoreElx.CameraRelay.AnnexBToNALU do
     [stream_format: {:output, %H264{alignment: :nalu, stream_structure: :annexb}}]
   end
 
+  defp split_annexb_nalus(<<>>), do: []
+
   defp split_annexb_nalus(payload) when is_binary(payload) do
-    payload
-    |> extract_nalus([], <<>>)
-    |> Enum.reject(&(byte_size(&1) == 0))
+    matches = :binary.matches(payload, <<0, 0, 1>>)
+    collect_nalus(payload, matches, 0, [])
   end
 
-  defp extract_nalus(<<>>, acc, current), do: Enum.reverse(finish_current(acc, current))
+  defp collect_nalus(payload, [], start, acc) do
+    tail_len = byte_size(payload) - start
 
-  defp extract_nalus(<<0, 0, 1, rest::binary>>, acc, current) do
-    extract_nalus(rest, finish_current(acc, current), <<>>)
+    acc =
+      if tail_len > 0 do
+        [binary_part(payload, start, tail_len) | acc]
+      else
+        acc
+      end
+
+    Enum.reverse(acc)
   end
 
-  defp extract_nalus(<<0, 0, 0, 1, rest::binary>>, acc, current) do
-    extract_nalus(rest, finish_current(acc, current), <<>>)
-  end
+  defp collect_nalus(payload, [{pos, 3} | rest], start, acc) do
+    sc_start =
+      if pos > start and :binary.at(payload, pos - 1) == 0 do
+        pos - 1
+      else
+        pos
+      end
 
-  defp extract_nalus(<<byte, rest::binary>>, acc, current) do
-    extract_nalus(rest, acc, <<current::binary, byte>>)
-  end
+    acc =
+      if sc_start > start do
+        [binary_part(payload, start, sc_start - start) | acc]
+      else
+        acc
+      end
 
-  defp finish_current(acc, <<>>), do: acc
-  defp finish_current(acc, current), do: [current | acc]
+    collect_nalus(payload, rest, pos + 3, acc)
+  end
 
   defp prefixed_annexb_nalu(nalu), do: <<0, 0, 0, 1, nalu::binary>>
 end

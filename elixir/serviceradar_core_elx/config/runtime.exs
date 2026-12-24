@@ -977,8 +977,8 @@ if config_env() == :prod do
 end
 
 # Shared WebRTC ICE credential provider. core-elx mints for its own ExWebRTC
-# peers, so its TURN URLs point at the in-cluster TURN Service, or only at
-# external relays when that server runs single hop.
+# peers, and only for external TURN servers: it sends straight to the browser's
+# relay address on the deployment's own relay.
 config :serviceradar_core,
        ServiceRadar.WebRTC.IceCredentials,
        ServiceRadar.WebRTC.IceCredentials.RuntimeConfig.load!(

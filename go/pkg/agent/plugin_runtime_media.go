@@ -72,7 +72,7 @@ type pluginCameraMediaBridge struct {
 func newPluginCameraRelayStream(cancel context.CancelFunc) *pluginCameraRelayStream {
 	return &pluginCameraRelayStream{
 		cancel: cancel,
-		chunks: make(chan *cameraRelayChunk, cameraRelayMaxUploadChunks*2),
+		chunks: make(chan *cameraRelayChunk, defaultCameraRelayChunkBuffer),
 		done:   make(chan struct{}),
 	}
 }

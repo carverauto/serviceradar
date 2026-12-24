@@ -1,5 +1,7 @@
 """Expose compose assets to Bazel targets."""
 
+load("@rules_python//python:py_test.bzl", "py_test")
+
 package(default_visibility = ["//visibility:public"])
 
 exports_files(
@@ -25,3 +27,12 @@ exports_files([
     "tools-entrypoint.sh",
     "tools-motd.txt",
 ])
+
+# The optional TURN relay stays on a network of its own with core-elx.
+py_test(
+    name = "turn_relay_compose_test",
+    size = "small",
+    srcs = ["turn_relay_compose_test.py"],
+    data = ["//:docker-compose.yml"],
+    deps = ["@pyyaml//:yaml"],
+)

@@ -1465,23 +1465,22 @@ as YAML for `fromYaml`:
   secretName      the operator-owned TURN REST shared-secret Secret
   secretKey       its key
   browserTurnUrls turn:/turns: URLs web-ng mints for browsers (external)
-  peerTurnUrls    turn: URLs core-elx mints for its own ExWebRTC peer (in-cluster).
+  peerTurnUrls    turn: URLs core-elx mints for its own ExWebRTC peer (external).
                   Transport omitted or transport=udp. turns: and transport=tcp
                   are rejected: ex_ice allocates only on TURN over UDP.
-                  Without the chart-managed server when that runs single hop.
-  peerBackend     backend for core-elx: `none` when single hop leaves it no
-                  TURN server to allocate on
-  turnServer      whether the chart-managed eturnal server renders
-  singleHop       whether core-elx sends straight to that server's relay
-                  addresses instead of allocating on it (scale-webrtc-media-relay)
-  mediaCIDRs      networks of the media-serving pods (single hop)
-  mediaPortMin    UDP ports core-elx binds for WebRTC peers (single hop)
-  mediaPortMax
+                  Never the chart-managed relay: core-elx sends straight to
+                  the browser's relay address there and allocates nothing.
+  peerBackend     backend for core-elx: `none` when no external TURN server is
+                  left for it to allocate on
+  turnServer      whether the chart-managed relay (serviceradar-turn-relay) renders
+  mediaPortMin    UDP ports core-elx binds for WebRTC peers and the relay sends
+  mediaPortMax    to, when the relay renders
 
 The shared secret is ServiceRadar-to-itself material (it authenticates
 ServiceRadar to its own TURN server), so it lives in a Kubernetes Secret
-mounted as a file into web-ng, core-elx and the TURN server only -- never in
-values, an environment value, or the unified credential store.
+mounted as a file into web-ng and the TURN relay (and core-elx when
+peerTurnUrls is set) only -- never in values, an environment value, or the
+unified credential store.
 */}}
 {{- define "serviceradar.webrtcIce" -}}
 {{- $webrtc := default (dict) .Values.webrtc -}}
@@ -1502,8 +1501,6 @@ values, an environment value, or the unified credential store.
 {{- $peerTurnUrlPattern := printf `^turn:%s(\?transport=udp)?$` $turnHost -}}
 {{- $browserUrls := list -}}
 {{- $peerUrls := list -}}
-{{- $singleHop := and $turnEnabled (default false $turn.singleHop) -}}
-{{- $mediaCIDRs := default (list) $turn.mediaPeerCIDRs -}}
 {{- $mediaPorts := default (dict) (default (dict) $webrtc.media).portRange -}}
 {{- $mediaPortMin := 20000 -}}
 {{- if not (kindIs "invalid" $mediaPorts.min) -}}
@@ -1513,23 +1510,17 @@ values, an environment value, or the unified credential store.
 {{- if not (kindIs "invalid" $mediaPorts.max) -}}
   {{- $mediaPortMax = int $mediaPorts.max -}}
 {{- end -}}
-{{- if $singleHop -}}
-  {{- if or (not (kindIs "slice" $mediaCIDRs)) (eq (len $mediaCIDRs) 0) -}}
-    {{- fail "webrtc.turnServer.singleHop needs webrtc.turnServer.mediaPeerCIDRs: the pod network(s) core-elx runs in, the only peers the TURN server may relay to" -}}
-  {{- end -}}
-  {{- range $cidr := $mediaCIDRs -}}
-    {{- if not (and (kindIs "string" $cidr) (eq (include "serviceradar.strictCIDR" $cidr) "true")) -}}
-      {{- fail (printf "webrtc.turnServer.mediaPeerCIDRs entries must be CIDRs and not a catch-all, got %v" $cidr) -}}
-    {{- end -}}
-  {{- end -}}
-  {{- if gt (len (default (list) $turn.deniedPeerCIDRs)) 0 -}}
-    {{- fail "webrtc.turnServer.deniedPeerCIDRs does not apply with webrtc.turnServer.singleHop: every peer outside mediaPeerCIDRs is refused already" -}}
-  {{- end -}}
+{{- if $turnEnabled -}}
+  {{- include "serviceradar.webrtcTurnRemovedValues" . -}}
   {{- if or (lt $mediaPortMin 1025) (gt $mediaPortMax 65535) (gt $mediaPortMin $mediaPortMax) -}}
     {{- fail "webrtc.media.portRange must satisfy 1025 <= min <= max <= 65535" -}}
   {{- end -}}
-{{- end -}}
-{{- if $turnEnabled -}}
+  {{- /* The relay never sends to its own address, so a media pod there is out of reach. */ -}}
+  {{- range $key, $pod := dict "webrtc.turnServer" $turn "core" (default (dict) .Values.core) -}}
+    {{- if $pod.hostNetwork -}}
+      {{- fail (printf "%s.hostNetwork is not supported with webrtc.turnServer.enabled: the TURN relay refuses to relay to its own address, so it and the core-elx pods that serve media must not share a node address" $key) -}}
+    {{- end -}}
+  {{- end -}}
   {{- if ne $backend "static_secret" -}}
     {{- fail "webrtc.turnServer.enabled requires webrtc.iceCredentials.backend=static_secret (the TURN server verifies the same shared secret)" -}}
   {{- end -}}
@@ -1545,13 +1536,6 @@ values, an environment value, or the unified credential store.
   {{- $browserUrls = append $browserUrls (printf "turn:%s:%d?transport=tcp" $host (int (default 3478 $externalPorts.tcp))) -}}
   {{- if default false (default (dict) $turn.tls).enabled -}}
     {{- $browserUrls = append $browserUrls (printf "turns:%s:%d?transport=tcp" $host (int (default 5349 $externalPorts.tls))) -}}
-  {{- end -}}
-  {{- $peerPort := 3478 -}}
-  {{- if eq (default "gateway" $turn.exposure) "service" -}}
-    {{- $peerPort = int (default 3478 $externalPorts.udp) -}}
-  {{- end -}}
-  {{- if not $singleHop -}}
-    {{- $peerUrls = append $peerUrls (printf "turn:%s.%s.svc.cluster.local:%d?transport=udp" (include "serviceradar.webrtcTurnServerName" .) .Release.Namespace $peerPort) -}}
   {{- end -}}
 {{- end -}}
 {{- range $key := list "turnUrls" "peerTurnUrls" -}}
@@ -1586,15 +1570,90 @@ values, an environment value, or the unified credential store.
   {{- if eq (len $browserUrls) 0 -}}
     {{- fail "webrtc.iceCredentials.backend=static_secret needs browser TURN URLs: enable webrtc.turnServer or set webrtc.iceCredentials.turnUrls" -}}
   {{- end -}}
-  {{- if and (eq (len $peerUrls) 0) (not $singleHop) -}}
+  {{- if and (eq (len $peerUrls) 0) (not $turnEnabled) -}}
     {{- fail "webrtc.iceCredentials.backend=static_secret needs a TURN URL core-elx can reach: enable webrtc.turnServer or set webrtc.iceCredentials.peerTurnUrls" -}}
   {{- end -}}
 {{- end -}}
-{{- toYaml (dict "backend" $backend "ttlSeconds" $ttl "secretName" (default "" $staticSecret.existingSecretName) "secretKey" (default "shared-secret" $staticSecret.secretKey) "browserTurnUrls" $browserUrls "peerTurnUrls" $peerUrls "peerBackend" (ternary "none" $backend (eq (len $peerUrls) 0)) "turnServer" $turnEnabled "singleHop" $singleHop "mediaCIDRs" $mediaCIDRs "mediaPortMin" $mediaPortMin "mediaPortMax" $mediaPortMax) -}}
+{{- toYaml (dict "backend" $backend "ttlSeconds" $ttl "secretName" (default "" $staticSecret.existingSecretName) "secretKey" (default "shared-secret" $staticSecret.secretKey) "browserTurnUrls" $browserUrls "peerTurnUrls" $peerUrls "peerBackend" (ternary "none" $backend (eq (len $peerUrls) 0)) "turnServer" $turnEnabled "mediaPortMin" $mediaPortMin "mediaPortMax" $mediaPortMax) -}}
 {{- end -}}
 
 {{- define "serviceradar.webrtcTurnServerName" -}}
 {{- printf "%s-turn" (include "serviceradar.fullname" .) -}}
+{{- end -}}
+
+{{/*
+Headless Service that resolves to one address per media-serving pod. The relay
+sends to those addresses only.
+*/}}
+{{- define "serviceradar.webrtcMediaServiceName" -}}
+{{- printf "%s-webrtc-media" (include "serviceradar.fullname" .) -}}
+{{- end -}}
+
+{{/*
+Values of the TURN server that ran before serviceradar-turn-relay. Dropping them
+silently could relay from an image, or with limits, the operator did not ask for.
+*/}}
+{{- define "serviceradar.webrtcTurnRemovedValues" -}}
+{{- $turn := .Values.webrtc.turnServer -}}
+{{- $removed := list -}}
+{{- range $key := list "image" "singleHop" "mediaPeerCIDRs" "deniedPeerCIDRs" "maxPermissions" -}}
+  {{- if hasKey $turn $key -}}
+    {{- $removed = append $removed (printf "webrtc.turnServer.%s" $key) -}}
+  {{- end -}}
+{{- end -}}
+{{- if gt (len $removed) 0 -}}
+  {{- fail (printf "%s no longer exists: remove it from your values. The chart now runs ServiceRadar's own TURN relay (image serviceradar-turn-relay; set image.registry, image.tags.turnRelay or image.digests.turnRelay to change it). It relays only to core-elx on webrtc.media.portRange, so it needs no peer lists. After an upgrade with --reuse-values, use --reset-then-reuse-values instead. See the upgrade notes in docs/docs/webrtc-turn-relay.md" (join ", " $removed)) -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Relay ports of the chart-managed TURN relay, as YAML with min and max.
+  {{ include "serviceradar.webrtcRelayPorts" .Values.webrtc.turnServer | fromYaml }}
+*/}}
+{{- define "serviceradar.webrtcRelayPorts" -}}
+{{- $range := default (dict) .relayPortRange -}}
+{{- $min := 49160 -}}
+{{- if not (kindIs "invalid" $range.min) -}}
+  {{- $min = int $range.min -}}
+{{- end -}}
+{{- $max := 50159 -}}
+{{- if not (kindIs "invalid" $range.max) -}}
+  {{- $max = int $range.max -}}
+{{- end -}}
+{{- if or (lt $min 1025) (gt $max 65535) (gt $min $max) -}}
+  {{- fail "webrtc.turnServer.relayPortRange must satisfy 1025 <= min <= max <= 65535" -}}
+{{- end -}}
+{{- if gt (sub $max $min) 999 -}}
+  {{- fail "webrtc.turnServer.relayPortRange may span at most 1000 ports" -}}
+{{- end -}}
+{{- toYaml (dict "min" $min "max" $max) -}}
+{{- end -}}
+
+{{/*
+GOMEMLIMIT for a Kubernetes memory limit, in bytes: half of it. The kernel charges
+the socket buffers of a pod to the same limit, outside the Go heap. Empty when
+there is no limit.
+  {{ include "serviceradar.goMemoryLimit" "1Gi" }}
+*/}}
+{{- define "serviceradar.goMemoryLimit" -}}
+{{- $quantity := "" -}}
+{{- if and (kindIs "float64" .) (eq (floor .) .) -}}
+  {{- $quantity = printf "%.0f" . -}}
+{{- else if not (kindIs "invalid" .) -}}
+  {{- $quantity = trim (toString .) -}}
+{{- end -}}
+{{- if $quantity -}}
+  {{- if not (regexMatch `^[0-9]+(\.[0-9]+)?(k|M|G|T|Ki|Mi|Gi|Ti)?$` $quantity) -}}
+    {{- fail (printf "memory limit %q must be a number with an optional k, M, G, T, Ki, Mi, Gi or Ti" $quantity) -}}
+  {{- end -}}
+  {{- $units := dict "" 1 "k" 1000 "M" 1000000 "G" 1000000000 "T" 1000000000000 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 -}}
+  {{- $unit := regexFind `[A-Za-z]+$` $quantity -}}
+  {{- $limit := mulf (trimSuffix $unit $quantity | float64) (get $units $unit) 0.5 | int64 -}}
+  {{- if le $limit 0 -}}
+    {{- fail (printf "memory limit %q must be greater than zero" $quantity) -}}
+  {{- end -}}
+  {{- $limit -}}
+{{- end -}}
 {{- end -}}
 
 {{/*
@@ -1616,20 +1675,21 @@ ICE credential provider env for web-ng (audience "browser") or core-elx
 {{- end -}}
 
 {{/*
-Media port range env for core-elx, and the host of the TURN server that relays
-to those ports: remote desktop peers get the browser's ICE servers and must not
-allocate on that one. Nothing renders unless the TURN server runs single hop, so
-core-elx keeps binding ephemeral ports otherwise.
-  {{ include "serviceradar.webrtcMediaEnv" (dict "ice" $webrtcIce "values" .Values) }}
+Media port range, single-hop TURN host, and relay status address env for
+core-elx: remote desktop peers get the browser's ICE servers and must not
+allocate on the chart-managed relay, and core collects status from its
+headless status Service. Nothing renders without the chart-managed relay, so
+core-elx keeps binding ephemeral ports and collects no relay status otherwise.
+  {{ include "serviceradar.webrtcMediaEnv" (dict "ice" $webrtcIce "values" .Values "namespace" .Release.Namespace "turnServerName" (include "serviceradar.webrtcTurnServerName" .)) }}
 */}}
 {{- define "serviceradar.webrtcMediaEnv" -}}
-{{- if .ice.singleHop -}}
+{{- if .ice.turnServer -}}
 - name: SERVICERADAR_WEBRTC_MEDIA_PORT_RANGE
   value: {{ printf "%d-%d" (int .ice.mediaPortMin) (int .ice.mediaPortMax) | quote }}
-- name: SERVICERADAR_WEBRTC_MEDIA_CIDRS
-  value: {{ join "," .ice.mediaCIDRs | quote }}
 - name: SERVICERADAR_WEBRTC_SINGLE_HOP_TURN_HOST
   value: {{ .values.webrtc.turnServer.externalHostname | quote }}
+- name: SERVICERADAR_WEBRTC_RELAY_STATUS_ADDRESS
+  value: {{ printf "%s-status.%s.svc.cluster.local:9478" .turnServerName .namespace | quote }}
 {{- end -}}
 {{- end -}}
 
