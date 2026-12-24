@@ -53,7 +53,7 @@ struct AlertPageView: View {
                 if scenePhase != .background, let result { AccessibilityNotification.Announcement(result).post() }
             }
             .navigationTitle(isFieldGone ? title : "")
-            .navigationBarTitleDisplayMode(.inline)
+            .toolbarTitleDisplayMode(Trial.on("pageLarge") ? .inlineLarge : .inline)
             .unless("noScheme") {
                 $0.toolbarColorScheme(
                     ground == .critical && !isFieldGone && !isTablet ? .dark : nil, for: .navigationBar)

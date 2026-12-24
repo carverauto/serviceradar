@@ -5,6 +5,7 @@ import SwiftUI
 extension EnvironmentValues {
     /// The tabs stand above the pages, in the place of a title.
     @Entry var isTablet = false
+    @Entry var isCovered = false
 }
 
 /// The title of a page stands beside its buttons. A tablet has the tabs there, and the largest text has no room, so
@@ -32,13 +33,22 @@ private struct FirstPage: ViewModifier {
     let title: String
     @Environment(\.isTablet) private var isTablet
     @Environment(\.dynamicTypeSize) private var textSize
+    @Environment(\.isCovered) private var isCovered
+
+    private func mode(_ isOwn: Bool) -> ToolbarTitleDisplayMode {
+        if Trial.on("rootInline") { return .inline }
+        if Trial.on("rootLarge") { return .large }
+        if Trial.on("rootAutomatic") { return .automatic }
+        if Trial.on("covered"), isCovered { return .inline }
+        return isOwn ? .inline : .inlineLarge
+    }
 
     func body(content: Content) -> some View {
         let isOwn = hasOwnTitle(isTablet, textSize)
         content
             .navigationTitle(title)
-            .toolbar(removing: isOwn ? .title : nil)
-            .toolbarTitleDisplayMode(isOwn ? .inline : .inlineLarge)
+            .unless("noRemoving") { $0.toolbar(removing: isOwn ? .title : nil) }
+            .unless("noMode") { $0.toolbarTitleDisplayMode(mode(isOwn)) }
     }
 }
 

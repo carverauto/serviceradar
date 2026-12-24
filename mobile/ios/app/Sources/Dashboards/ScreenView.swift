@@ -65,7 +65,7 @@ struct ScreenView: View {
                 .navigationTitle(camera.title)
                 .navigationBarTitleDisplayMode(.inline)
                 // On its side, a phone has room only for the picture.
-                .toolbar(height == .compact ? .hidden : .automatic, for: .tabBar)
+                .unless("fix") { $0.toolbar(height == .compact ? .hidden : .automatic, for: .tabBar) }
         }
     }
 

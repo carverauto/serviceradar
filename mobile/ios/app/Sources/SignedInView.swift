@@ -55,17 +55,24 @@ struct SignedInView: View {
             set: { if camera == nil { screens.setPath($0, of: tab) } })
         // On a phone the answers to an alert have the place of the tab bar. Not set by the page: iOS 26 can leave the
         // bar there when the red bar goes at the same time.
-        let isBarHidden = if !isTablet, case .alert? = screens.path(of: tab).last { true } else { false }
+        let isBarHidden =
+            switch screens.path(of: tab).last {
+            case .alert: !isTablet
+            case .camera: Trial.on("fix") && height == .compact
+            default: false
+            }
         Trial.log("stack \(tab) hides=\(isBarHidden)")
         return NavigationStack(path: path) {
             root(of: tab, camera)
+                .environment(\.isCovered, !screens.path(of: tab).isEmpty)
                 .navigationDestination(for: Screen.self) { screen in
                     ScreenView(
                         screen: screen, tab: tab, screens: screens, installation: installation,
                         openInstallations: openInstallations, select: { selection = $0 })
                 }
         }
-        .unless("noStack") { $0.toolbar(isBarHidden ? .hidden : .automatic, for: .tabBar) }
+        .unless("noStack") { $0.toolbar(isBarHidden ? .hidden : Trial.on("visible") ? .visible : .automatic, for: .tabBar) }
+        .only("fix") { $0.hidesTabBar(isBarHidden) }
         .only("kit") { $0.background { TrialHider(isHidden: isBarHidden) } }
         .unless("noStrips") { $0.stateStrips(screens, on: tab) }
     }
