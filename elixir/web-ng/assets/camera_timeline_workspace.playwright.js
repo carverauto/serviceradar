@@ -62,13 +62,13 @@ test.beforeAll(async () => {
       return send(res, Buffer.from(playlist()), "application/vnd.apple.mpegurl")
     }
     if (path.endsWith("/init")) {
-      return send(res, Buffer.from(fixture.init, "base64"), "video/mp4", {"X-Recording-Copy": "local"})
+      return send(res, Buffer.from(fixture.init, "base64"), "video/mp4", {"X-Recording-Copy": "local; provisional"})
     }
     const fragMatch = /\/fragments\/(\d+)$/.exec(path)
     if (fragMatch) {
       const encoded = fixture.fragments[Number(fragMatch[1])]?.base64
       if (encoded) {
-        return send(res, Buffer.from(encoded, "base64"), "video/mp4", {"X-Recording-Copy": "local"})
+        return send(res, Buffer.from(encoded, "base64"), "video/mp4", {"X-Recording-Copy": "local; provisional"})
       }
     }
 
@@ -128,6 +128,16 @@ test("3-pane workspace renders cleanly across viewports, plays HLS with transpor
   // Wait for real HLS CMAF frames to decode via CameraTimelinePlayer
   await expect.poll(() => page.locator("video[data-role='timeline-video']").evaluate(v => v.readyState)).toBeGreaterThanOrEqual(2)
   await expect(page.locator("#camera-timeline-served-copy-badge")).toHaveText("Serving: local")
+  await expect(page.locator("#camera-timeline-served-copy-badge")).toHaveAttribute(
+    "data-served-copy",
+    "local; provisional"
+  )
+
+  // Provisional state belongs in recorder storage settings, never on individual recordings or timeline badges
+  await expect(page.locator("#camera-timeline-provisional-badge")).toHaveCount(0)
+  await expect(page.locator("[data-role='provisional-copy-badge']")).toHaveCount(0)
+  await expect(page.locator("[data-provisional]")).toHaveCount(0)
+  await expect(page.locator("#camera-timeline-bucket-2")).not.toHaveAttribute("title", /provisional/i)
 
   // Seek to 0.5s where synthetic person bbox is active and verify SVG overlay renders
   await page.locator("video[data-role='timeline-video']").evaluate(v => {
@@ -182,6 +192,8 @@ test("3-pane workspace renders cleanly across viewports, plays HLS with transpor
   await expect(page.locator("#camera-timeline-blocks [data-role='recording-receipt']")).toHaveCount(3)
   await expect(page.locator("#place-timeline-hold-form")).toBeVisible()
   await expect(page.locator("#camera-timeline-blocks")).toBeVisible()
+  await expect(page.locator("#camera-timeline-blocks [data-role='block-provisional-badge']")).toHaveCount(0)
+  await expect(page.locator("#camera-timeline-blocks")).not.toContainText(/provisional/i)
   await expect(page.locator("#camera-timeline-reanchors")).toBeVisible()
   await page.screenshot({path: testInfo.outputPath("timeline-workspace-drawer-open.png"), fullPage: false})
 

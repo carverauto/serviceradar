@@ -458,7 +458,7 @@ defmodule ServiceRadarWebNGWeb.Components.EventTypePicker do
           :if={@picker.error}
           id="event-type-picker-error"
           role="alert"
-          class="text-xs text-rose-400"
+          class="text-xs text-rose-600 dark:text-rose-400"
         >
           {@picker.error}
         </div>
@@ -466,7 +466,7 @@ defmodule ServiceRadarWebNGWeb.Components.EventTypePicker do
           :if={@picker.notice}
           id="event-type-picker-notice"
           role="status"
-          class="text-xs text-amber-400"
+          class="text-xs text-amber-700 dark:text-amber-400"
         >
           {@picker.notice}
         </div>

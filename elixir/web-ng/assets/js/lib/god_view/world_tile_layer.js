@@ -2,12 +2,13 @@ import {COORDINATE_SYSTEM} from "@deck.gl/core"
 import {TileLayer, _Tileset2D as Tileset2D} from "@deck.gl/geo-layers"
 import {LineLayer, ScatterplotLayer, TextLayer, _MultiIconLayer} from "@deck.gl/layers"
 import PacketFlowLayer from "../deckgl/PacketFlowLayer"
-import {GOD_VIEW_ALPHA_BLEND, GOD_VIEW_ADDITIVE_BLEND} from "./gpu_parameters"
+import {GOD_VIEW_ALPHA_BLEND} from "./gpu_parameters"
 import {nodeGlyphLayerData} from "./rendering_node_frame"
 import {admitTopologyLabels} from "./rendering_label_collision"
 import {godViewRenderingStyleEdgeParticleMethods} from "./rendering_style_edge_particle_methods"
 import {edgeTopologyClassValue, edgeTopologyVisualStyleValue} from "./rendering_style_edge_topology_methods"
 import {WORLD_TILE_SIZE} from "./world_tile_decode"
+import {worldPalette} from "./world_palette"
 
 // Coarsen the complete viewport instead of dropping tiles when a large display
 // would exceed the watch/geometry budget. TileLayer keeps parent/child coverage.
@@ -314,7 +315,7 @@ export default class WorldTileLayer extends TileLayer {
       data: labels, pickable: false, getPosition: item => item.position,
       _subLayerProps: {characters: {type: WorldLabelCharactersLayer}},
       getText: item => item.text,
-      getSize: 11, sizeUnits: "pixels", getColor: [220, 232, 242, 240],
+      getSize: 11, sizeUnits: "pixels", getColor: worldPalette(this.props.theme).label,
       // Placement is already projected above. A constant offset avoids the
       // resizable character-offset GPU buffer during zoom admission changes.
       getTextAnchor: item => item.textAnchor,
@@ -351,40 +352,45 @@ export default class WorldTileLayer extends TileLayer {
     const edgeStyle = index => edgeTopologyVisualStyleValue({topologyClass: edgeClass(index)})
     const membership = this.tileMembership(geometry)
     const shownEdge = index => this.relationShown(geometry, geometry.edges[index])
-    const edgeTriggers = [this.props.inferred, this.props.lastKnown, membership, this.props.membershipPending, this.props.membershipEnabled]
+    const edgeTriggers = [this.props.inferred, this.props.lastKnown, membership, this.props.membershipPending, this.props.membershipEnabled, this.props.theme]
     const health = healthLookup(overlay)
     const filters = this.props.filters || {}
     const shown = item => this.memberShown(geometry, item.index) && this.nodeShown(health(item), membership, item.index)
     const common = {coordinateSystem: COORDINATE_SYSTEM.CARTESIAN, parameters: GOD_VIEW_ALPHA_BLEND}
     const node = ({index}) => frame.nodes[index]
     const severityById = this.props.horizonSeverityById
+    const palette = worldPalette(this.props.theme)
     const healthColor = item => {
       const extSeverity = severityById?.get(item.id)
-      if (extSeverity === "outage" || extSeverity === "down") return [255, 42, 122, 240]
-      if (extSeverity === "degraded") return [255, 154, 0, 240]
-      if (extSeverity === "healthy") return [0, 230, 118, 240]
-      if (extSeverity === "unknown") return [148, 163, 184, 240]
-      if (item.isExternal || severityById?.has(item.id)) return [56, 189, 248, 240]
-      if (membership) return [[65, 195, 156, 240], [245, 117, 88, 240], [120, 132, 151, 230]][membership.availability[item.index]]
+      if (extSeverity === "outage" || extSeverity === "down") return palette.outage
+      if (extSeverity === "degraded") return palette.degraded
+      if (extSeverity === "healthy") return palette.healthy
+      if (extSeverity === "unknown") return palette.unknownSeverity
+      if (item.isExternal || severityById?.has(item.id)) return palette.external
+      if (membership) return [palette.available, palette.unavailable, palette.unknown][membership.availability[item.index]]
       const counts = health(item)
-      if (!counts || counts.unknown > 0) return [120, 132, 151, 230]
-      return counts.unavailable > 0 ? [245, 117, 88, 240] : [65, 195, 156, 240]
+      if (!counts || counts.unknown > 0) return palette.unknown
+      return counts.unavailable > 0 ? palette.unavailable : palette.available
     }
     const flow = overlay && this.props.packetFlow !== false && (!this.props.membershipEnabled || (membership && !this.props.membershipPending)) ? flowFrame(geometry, overlay, membership) : null
     const edgeColor = (index, color) => geometry.edges[index].stale
-      ? [148, 163, 184, Math.max(1, Math.round(color[3] * 0.45))]
+      ? [...palette.staleEdge, Math.max(1, Math.round(color[3] * 0.45))]
       : color
-    const mantleColor = index => {
+    // Unknown links keep a fixed alpha; the class scale applies to the rest.
+    const edgeInk = index => {
       const cls = edgeClass(index)
-      if (cls === "external") return [56, 189, 248, Math.round(75 * edgeStyle(index).mantleAlphaScale)]
-      if (cls === "unknown") return [120, 132, 151, 30]
-      return [55, 175, 124, Math.round(70 * edgeStyle(index).mantleAlphaScale)]
+      if (cls === "unknown") return {...palette.unknownEdge, mantleScale: 1, crustScale: 1}
+      const style = edgeStyle(index)
+      return {...(cls === "external" ? palette.externalEdge : palette.edge),
+        mantleScale: style.mantleAlphaScale, crustScale: style.crustAlphaScale}
+    }
+    const mantleColor = index => {
+      const ink = edgeInk(index)
+      return [...ink.rgb, Math.min(255, Math.round(ink.mantleAlpha * ink.mantleScale))]
     }
     const crustColor = index => {
-      const cls = edgeClass(index)
-      if (cls === "external") return [56, 189, 248, Math.round(180 * edgeStyle(index).crustAlphaScale)]
-      if (cls === "unknown") return [120, 132, 151, 100]
-      return [55, 175, 124, Math.round(135 * edgeStyle(index).crustAlphaScale)]
+      const ink = edgeInk(index)
+      return [...ink.rgb, Math.min(255, Math.round(ink.crustAlpha * ink.crustScale))]
     }
     return [
       frame.lines.length > 0 && new LineLayer(props, common, {
@@ -405,7 +411,7 @@ export default class WorldTileLayer extends TileLayer {
         id: `${props.id}-packets`, data: flow, animate: true, pickable: false,
         // World units to periods of two tile widths, shared across this level.
         periodsPerUnit: 2 ** geometry.key.z / (2 * WORLD_TILE_SIZE),
-        parameters: GOD_VIEW_ADDITIVE_BLEND,
+        parameters: palette.packetBlend, cyan: palette.packetCyan, magenta: palette.packetMagenta,
         // Across at most 64 tiles, bound particles globally as well as per edge.
         zoomDensity: 1 / Math.max(1, Math.min(64, this.props.visibleTileCount)),
       }),
@@ -413,8 +419,8 @@ export default class WorldTileLayer extends TileLayer {
         id: `${props.id}-node-glow`, data: frame.glyphs, pickable: false,
         radiusUnits: "pixels",
         getRadius: (_, info) => shown(node(info)) ? (node(info).kind === "aggregate" ? 13 : 9) : 0,
-        getFillColor: (_, info) => shown(node(info)) ? [...healthColor(node(info)).slice(0, 3), 35] : [0, 0, 0, 0],
-        updateTriggers: {getFillColor: [overlay, filters, membership, this.props.membershipPending, this.props.membershipEnabled, severityById], getRadius: [overlay, filters, membership, this.props.membershipPending, this.props.membershipEnabled]},
+        getFillColor: (_, info) => shown(node(info)) ? [...healthColor(node(info)).slice(0, 3), palette.glowAlpha] : [0, 0, 0, 0],
+        updateTriggers: {getFillColor: [overlay, filters, membership, this.props.membershipPending, this.props.membershipEnabled, severityById, this.props.theme], getRadius: [overlay, filters, membership, this.props.membershipPending, this.props.membershipEnabled]},
       }),
       frame.glyphs.length > 0 && new ScatterplotLayer(props, common, {
         id: `${props.id}-nodes`, data: frame.glyphs, pickable: true,
@@ -424,15 +430,15 @@ export default class WorldTileLayer extends TileLayer {
         getRadius: (_, info) => shown(node(info)) ? (node(info).kind === "aggregate" ? 9 : 4) : 0,
         getFillColor: (_, info) => {
           if (!shown(node(info))) return [0, 0, 0, 0]
-          if (node(info).kind === "device" && !node(info).isExternal && !severityById?.has(node(info).id)) return [232, 242, 237, 255]
+          if (node(info).kind === "device" && !node(info).isExternal && !severityById?.has(node(info).id)) return palette.deviceFill
           return healthColor(node(info))
         },
         getLineColor: (_, info) => {
           if (!shown(node(info))) return [0, 0, 0, 0]
-          if (node(info).kind !== "device") return [210, 226, 240, 230]
+          if (node(info).kind !== "device") return palette.aggregateRing
           return healthColor(node(info))
         },
-        updateTriggers: {getLineWidth: [overlay, filters, membership, this.props.membershipPending, this.props.membershipEnabled], getFillColor: [overlay, filters, membership, this.props.membershipPending, this.props.membershipEnabled, severityById], getLineColor: [overlay, filters, membership, this.props.membershipPending, this.props.membershipEnabled, severityById], getRadius: [overlay, filters, membership, this.props.membershipPending, this.props.membershipEnabled]},
+        updateTriggers: {getLineWidth: [overlay, filters, membership, this.props.membershipPending, this.props.membershipEnabled], getFillColor: [overlay, filters, membership, this.props.membershipPending, this.props.membershipEnabled, severityById, this.props.theme], getLineColor: [overlay, filters, membership, this.props.membershipPending, this.props.membershipEnabled, severityById, this.props.theme], getRadius: [overlay, filters, membership, this.props.membershipPending, this.props.membershipEnabled]},
       }),
     ]
   }
@@ -462,4 +468,5 @@ WorldTileLayer.defaultProps = {
   membershipPending: false,
   membershipRevision: 0,
   horizonSeverityById: {type: "object", value: null, compare: false},
+  theme: "dark",
 }

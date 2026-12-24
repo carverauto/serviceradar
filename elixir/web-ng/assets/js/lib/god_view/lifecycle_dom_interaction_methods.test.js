@@ -222,6 +222,7 @@ describe("lifecycle_dom_interaction_methods", () => {
       clientX: 700,
       clientY: 350,
       deltaY: -120,
+      ctrlKey: true,
       preventDefault: vi.fn(),
       stopPropagation: vi.fn(),
     }
@@ -268,6 +269,7 @@ describe("lifecycle_dom_interaction_methods", () => {
       clientX: 500,
       clientY: 300,
       deltaY: 1000,
+      ctrlKey: true,
       preventDefault: vi.fn(),
       stopPropagation: vi.fn(),
     })
@@ -470,6 +472,7 @@ describe("lifecycle_dom_interaction_methods", () => {
           clientX: 50,
           clientY: 100,
           deltaY: 1000,
+          ctrlKey: true,
           preventDefault: vi.fn(),
           stopPropagation: vi.fn(),
         })

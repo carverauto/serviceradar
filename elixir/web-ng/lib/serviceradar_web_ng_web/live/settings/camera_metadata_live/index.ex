@@ -501,7 +501,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CameraMetadataLive.Index do
                       <span class={[
                         "rounded-full px-2 py-0.5 text-[11px] font-medium",
                         if(integration["enabled"],
-                          do: "bg-emerald-500/15 text-emerald-400",
+                          do: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
                           else: "bg-zinc-500/20 text-sr-muted"
                         )
                       ]}>
@@ -509,7 +509,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CameraMetadataLive.Index do
                       </span>
                       <span
                         :if={integration["source"] == "env"}
-                        class="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-300"
+                        class="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300"
                       >
                         Env bootstrap (read-only)
                       </span>
@@ -719,7 +719,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CameraMetadataLive.Index do
                 id="unmapped-terminals-banner"
                 class="rounded-lg border border-amber-500/35 bg-amber-500/10 p-3 space-y-2"
               >
-                <div class="text-xs font-medium text-amber-200">
+                <div class="text-xs font-medium text-amber-700 dark:text-amber-200">
                   Unmapped terminals recently seen — click to prefill mapping form:
                 </div>
                 <div class="flex flex-wrap gap-2">
@@ -729,7 +729,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CameraMetadataLive.Index do
                     phx-click="prefill_unmapped"
                     phx-value-integration={item["integration_id"]}
                     phx-value-terminal={item["terminal_ref"]}
-                    class="rounded-full border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 font-mono text-xs text-amber-100 hover:bg-amber-500/30"
+                    class="rounded-full border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 font-mono text-xs text-amber-700 dark:text-amber-100 hover:bg-amber-500/30"
                   >
                     {item["integration_id"]} · {item["terminal_ref"]}
                   </button>

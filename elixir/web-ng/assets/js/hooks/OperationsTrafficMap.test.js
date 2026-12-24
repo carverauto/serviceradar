@@ -96,6 +96,39 @@ describe("OperationsTrafficMap netflow panning", () => {
   })
 })
 
+describe("OperationsTrafficMap wheel", () => {
+  function wheel(mapView, modifiers = {}) {
+    const ctx = {
+      ...OperationsTrafficMap,
+      ...makeContext(),
+      mapView,
+      wheelZoomHint: {show: vi.fn()},
+      _renderSvgOverlay: vi.fn(),
+    }
+    const event = {...pointerEvent(), deltaY: -120, ...modifiers}
+    ctx._onMapWheel(event)
+    return {ctx, event}
+  }
+
+  it.each(["netflow", "topology_traffic"])("leaves a plain wheel over the %s view to the page", (mapView) => {
+    const {ctx, event} = wheel(mapView)
+
+    expect(event.preventDefault).not.toHaveBeenCalled()
+    expect(event.stopPropagation).not.toHaveBeenCalled()
+    expect(ctx.currentViewBox).toBe("0 0 100 50")
+    // Only the view that can zoom tells the user how.
+    expect(ctx.wheelZoomHint.show).toHaveBeenCalledTimes(mapView === "netflow" ? 1 : 0)
+  })
+
+  it.each([{metaKey: true}, {ctrlKey: true}])("zooms the netflow view with %o held", (modifiers) => {
+    const {ctx, event} = wheel("netflow", modifiers)
+
+    expect(event.preventDefault).toHaveBeenCalledTimes(1)
+    expect(Number(ctx.currentViewBox.split(" ")[2])).toBeLessThan(100)
+    expect(ctx.wheelZoomHint.show).not.toHaveBeenCalled()
+  })
+})
+
 describe("OperationsTrafficMap netflow links", () => {
   it("omits one-sided geographic conversations instead of inventing an ocean endpoint", () => {
     const links = OperationsTrafficMap._normalizeTrafficLinks(
