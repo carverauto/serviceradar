@@ -55,9 +55,19 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
       candidate's content hash and a determinate status (`OK`, `WARNING` or
       `CRITICAL`: the plugin ran and judged its target). The target records
       `candidate_health_verified`.
-    * **Failed.** The latest result stamped with the candidate package is
-      `UNKNOWN` (the plugin, or the host running it, could not complete the
-      run), failed downstream ingest, or carries another module's hash.
+    * **Failed.** The latest result stamped with the candidate package has a
+      problem the previous package did not already have, or carries another
+      module's hash. A problem is an `UNKNOWN` status (the plugin, or the host
+      running it, could not complete the run) or a failed downstream ingest.
+    * **Unchanged.** The latest result has only problems the previous package
+      already had: a plugin nobody configured reports `UNKNOWN` on every
+      version, and that must not keep it from updating. The target passes the
+      soak with the reason code `unhealthy_before_update`, which never counts as
+      verified. What the previous package had is decided from the results
+      stamped with it and received in the day before the override, by the same
+      provenance rules. While its newest such result is not settled yet, a
+      candidate problem waits for it to settle instead of failing. A previous
+      package that was healthy, or left no such result, had no problem.
     * **No version evidence.** The agent pushed no stamped result for the
       assignment since the override: it predates provenance, or the plugin only
       runs actions and ingests no result for them. The rollout's snapshotted
@@ -93,7 +103,15 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
   records which package the agent ran it with.
 
   A failed evidence read is not an empty one: the targets it covers neither
-  pass, fail, recover nor converge, so they wait and eventually time out.
+  pass, fail, recover nor converge, so they wait and eventually time out. That
+  includes the read of the previous package's results.
+
+  Rollouts that failed before the previous package's results were compared may
+  have blamed the candidate for a problem it did not cause. A rollout records the
+  comparison in its policy snapshot (`health_baseline`), and an unhealthy
+  candidate stays blocked for its owner only by a rollout that has it
+  (`failure_blocks_candidate?/1`). A candidate blocked without it is so tried
+  once more, by a rollout that does.
 
   A failed target rolls the whole rollout back (`rolls_back_on_failure?/1`), and
   `tolerated_failures` is fixed at 0: turning a tolerated failure into a manual
@@ -123,6 +141,9 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
 
   @verified_reason "candidate_health_verified"
   @no_evidence_reason "no_version_evidence"
+  @unchanged_reason "unhealthy_before_update"
+  @unhealthy_reason "candidate_reported_unhealthy"
+  @health_baseline "previous_package"
   @default_on_no_evidence "pass_after_soak"
   @on_no_evidence_values [@default_on_no_evidence, "fail"]
   @determinate_statuses ["OK", "WARNING", "CRITICAL"]
@@ -133,6 +154,10 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
   # How long after its reported row an observation without a downstream-ingest
   # row is taken as ingested: well past the handlers that run right after it.
   @handler_settle_seconds 60
+
+  # How far before the override the previous package's results still say how it
+  # was doing when the update started.
+  @baseline_window_seconds 86_400
 
   # How far from its observation's timestamp the ingestor writes a downstream
   # ingest marker, with room to spare.
@@ -277,6 +302,7 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
     |> AddonRolloutPolicy.normalize()
     |> Map.put("tolerated_failures", 0)
     |> Map.put("on_no_evidence", on_no_evidence(policy))
+    |> Map.put("health_baseline", @health_baseline)
   end
 
   # Packages.
@@ -577,7 +603,8 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
     on_no_evidence = normalize_policy(rollout.policy)["on_no_evidence"]
 
     with {:ok, stable_versions} <- stable_versions(targets, actor),
-         {:ok, results} <- stamped_results(targets) do
+         {:ok, results} <- targets |> Enum.flat_map(&evidence_scope/1) |> stamped_results(),
+         {:ok, baselines} <- baselines(targets, results, actor) do
       Map.new(targets, fn target ->
         id = target.plugin_assignment_id
 
@@ -585,7 +612,8 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
          %{
            stable_version: Map.get(stable_versions, id),
            on_no_evidence: on_no_evidence,
-           results: Map.get(results, id, [])
+           results: Map.get(results, id, []),
+           baseline: Map.get(baselines, id)
          }}
       end)
     else
@@ -613,16 +641,20 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
   def candidate_ready?(evidence, candidate, applied_at) do
     case verdict(evidence, candidate, applied_at) do
       :healthy -> true
+      :unchanged -> true
       :failed -> false
+      :pending -> false
       nil -> passes_without_evidence?(evidence, applied_at)
     end
   end
 
   @impl true
   def ready_reason(evidence, candidate, applied_at) do
-    if verdict(evidence, candidate, applied_at) == :healthy,
-      do: @verified_reason,
-      else: @no_evidence_reason
+    case verdict(evidence, candidate, applied_at) do
+      :healthy -> @verified_reason
+      :unchanged -> @unchanged_reason
+      _ -> @no_evidence_reason
+    end
   end
 
   @impl true
@@ -635,8 +667,14 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
   @impl true
   def candidate_failure(evidence, candidate, applied_at) do
     if candidate_failed?(evidence, candidate, applied_at),
-      do: {"candidate_reported_unhealthy", nil}
+      do: {@unhealthy_reason, nil}
   end
+
+  @impl true
+  def failure_blocks_candidate?(%AddonRollout{blocked_reason: @unhealthy_reason} = rollout),
+    do: Map.get(rollout.policy || %{}, "health_baseline") == @health_baseline
+
+  def failure_blocks_candidate?(%AddonRollout{}), do: true
 
   # Recovery needs stamped evidence too: without it the target stays pending
   # until its deadline and is recorded as rollback_recovery_unverified.
@@ -661,12 +699,38 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
   def telemetry_event, do: [:serviceradar, :plugins, :wasm_plugin_rollout, :transition]
 
   # The newest observation stamped with `package` and received since `since`
-  # that says something about it decides: :healthy or :failed. A pending one,
-  # whose downstream ingest may still fail, says nothing yet. Otherwise nil.
+  # that says something about it decides: :healthy, :failed, or :unchanged when
+  # it has only the problems the previous package already had. A pending one,
+  # whose downstream ingest may still fail, says nothing yet. A problem judged
+  # against a previous-package result that is not settled yet is :pending until
+  # that result settles. Otherwise nil.
   defp verdict(nil, _package, _since), do: nil
 
-  defp verdict(evidence, package, since),
-    do: evidence |> results_since(since) |> Enum.find_value(&classify(&1, package))
+  defp verdict(evidence, package, since) do
+    known_problems = known_problems(evidence)
+
+    evidence
+    |> results_since(since)
+    |> Enum.find_value(&classify(&1, package, known_problems))
+  end
+
+  # The problems of the newest result the previous package left before the
+  # override, or :pending while that result is not settled. Only a result of
+  # its own module counts.
+  defp known_problems(%{baseline: %{package: package, results: results}}) do
+    Enum.find_value(results, [], fn result ->
+      if same_id?(result.package_id, package.id) and same_module?(result, package) and
+           result.outcome != :indeterminate,
+         do: if(result.settled?, do: problems(result), else: :pending)
+    end)
+  end
+
+  defp known_problems(_evidence), do: []
+
+  defp problems(%{outcome: outcome, ingest_failed?: ingest_failed?}) do
+    if(outcome == :unknown, do: [:unknown_status], else: []) ++
+      if(ingest_failed?, do: [:downstream_ingest], else: [])
+  end
 
   defp passes_without_evidence?(evidence, applied_at) do
     evidence.on_no_evidence == @default_on_no_evidence and
@@ -678,19 +742,55 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
 
   defp results_since(_evidence, _since), do: []
 
-  defp classify(result, package) do
+  defp classify(result, package, known_problems) do
     if same_id?(result.package_id, package.id) do
-      hash = normalize_hash(result.content_hash)
-      expected = normalize_hash(package.content_hash)
+      problems = problems(result)
+      own_module? = same_module?(result, package)
 
       cond do
-        result.outcome == :failed -> :failed
-        not is_nil(hash) and hash != expected -> :failed
-        result.outcome == :ran and not is_nil(hash) -> :healthy
-        true -> nil
+        not own_module? and normalize_hash(result.content_hash) != nil -> :failed
+        problems == [] and own_module? and result.settled? and result.outcome == :ran -> :healthy
+        problems == [] -> nil
+        known_problems == :pending -> :pending
+        problems -- known_problems != [] -> :failed
+        not own_module? or not result.settled? -> nil
+        true -> :unchanged
       end
     end
   end
+
+  defp same_module?(result, package) do
+    hash = normalize_hash(result.content_hash)
+    not is_nil(hash) and hash == normalize_hash(package.content_hash)
+  end
+
+  # The previous package's results before the override, for the targets whose
+  # candidate reported a problem; nothing else needs them.
+  defp baselines(targets, results, actor) do
+    suspects =
+      Enum.filter(targets, fn target ->
+        target.state != :rollback_pending and not is_nil(target.override_applied_at) and
+          results |> Map.get(target.plugin_assignment_id, []) |> Enum.any?(&(problems(&1) != []))
+      end)
+
+    package_ids = suspects |> Enum.map(& &1.previous_plugin_package_id) |> Enum.uniq()
+
+    with {:ok, packages} <- previous_packages(package_ids, actor),
+         {:ok, before} <- suspects |> Enum.map(&baseline_scope/1) |> stamped_results() do
+      package_by_id = Map.new(packages, &{&1.id, &1})
+
+      {:ok,
+       for target <- suspects,
+           package = Map.get(package_by_id, target.previous_plugin_package_id),
+           into: %{} do
+         id = target.plugin_assignment_id
+         {id, %{package: package, results: Map.get(before, id, [])}}
+       end}
+    end
+  end
+
+  defp previous_packages([], _actor), do: {:ok, []}
+  defp previous_packages(ids, actor), do: packages_by_id(ids, actor)
 
   defp stable_versions([], _actor), do: {:ok, %{}}
 
@@ -717,18 +817,8 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
   defp package_version(%PluginPackage{version: version}), do: version
   defp package_version(_package), do: nil
 
-  # Stamped observations per assignment, newest first. A target is read from
-  # its override (or, rolling back, from its rollback) onward; one with neither
-  # has no evidence to read.
-  defp stamped_results(targets) do
-    scopes =
-      Enum.flat_map(targets, fn target ->
-        case evidence_since(target) do
-          nil -> []
-          since -> [{target.plugin_assignment_id, target.agent_uid, since}]
-        end
-      end)
-
+  # Stamped observations per assignment, newest first.
+  defp stamped_results(scopes) do
     read_at = DateTime.utc_now()
 
     with {:ok, reported} <- reported_observations(scopes),
@@ -742,17 +832,39 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
     end
   end
 
-  defp ingested(result, "failed", _read_at), do: %{result | outcome: :failed}
+  defp ingested(result, "failed", _read_at), do: %{result | ingest_failed?: true}
   defp ingested(result, "succeeded", _read_at), do: result
   defp ingested(result, "settled", _read_at), do: result
 
-  defp ingested(%{outcome: :ran} = result, _no_downstream_row, read_at) do
-    if DateTime.diff(read_at, result.received_at, :second) >= @handler_settle_seconds,
-      do: result,
-      else: %{result | outcome: :pending}
+  defp ingested(result, _no_downstream_row, read_at) do
+    settled? = DateTime.diff(read_at, result.received_at, :second) >= @handler_settle_seconds
+    %{result | settled?: settled?}
   end
 
-  defp ingested(result, _no_downstream_row, _read_at), do: result
+  # Which results to read for a target: from its override (or, rolling back,
+  # from its rollback) onward. One with neither has no evidence to read.
+  defp evidence_scope(target) do
+    case evidence_since(target) do
+      nil -> []
+      since -> [scope(target, since, nil, nil)]
+    end
+  end
+
+  defp baseline_scope(target) do
+    override = target.override_applied_at
+    since = DateTime.shift(override, second: -@baseline_window_seconds)
+    scope(target, since, override, target.previous_plugin_package_id)
+  end
+
+  defp scope(target, since, until, package_id) do
+    %{
+      assignment_id: target.plugin_assignment_id,
+      agent_id: target.agent_uid,
+      since: since,
+      until: until,
+      package_id: package_id
+    }
+  end
 
   defp evidence_since(%AddonRolloutTarget{state: :rollback_pending} = target),
     do: target.rollback_started_at
@@ -762,12 +874,12 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
   defp reported_observations([]), do: {:ok, []}
 
   defp reported_observations(scopes) do
-    {ids, agents, sinces} = unzip3(scopes)
-
     case Repo.query(reported_observations_sql(), [
-           ids,
-           agents,
-           sinces,
+           Enum.map(scopes, & &1.assignment_id),
+           Enum.map(scopes, & &1.agent_id),
+           Enum.map(scopes, & &1.since),
+           Enum.map(scopes, & &1.until),
+           Enum.map(scopes, & &1.package_id),
            @evidence_rows_per_target
          ]) do
       {:ok, %{rows: rows}} -> {:ok, Enum.flat_map(rows, &reported_observation/1)}
@@ -780,21 +892,25 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
   # agent-reported timestamp bounds nothing: an agent clock running behind would
   # otherwise hide the very results that decide the target. The assignment id
   # must appear in a row's details for its provenance to name it, which keeps
-  # the rows to the target's own results.
+  # the rows to the target's own results; a scope's package id does the same for
+  # one package's results.
   defp reported_observations_sql do
     """
     SELECT scope.assignment_id, scope.agent_id, status.created_at, status."timestamp", status.details
-    FROM unnest($1::text[], $2::text[], $3::timestamptz[]) AS scope(assignment_id, agent_id, since)
+    FROM unnest($1::text[], $2::text[], $3::timestamptz[], $4::timestamptz[], $5::text[])
+      AS scope(assignment_id, agent_id, since, until, package_id)
     CROSS JOIN LATERAL (
       SELECT result.created_at, result."timestamp", result.details
       FROM platform.service_status AS result
       WHERE result.service_type = 'plugin'
         AND result.agent_id = scope.agent_id
         AND result.created_at >= scope.since
+        AND (scope.until IS NULL OR result.created_at < scope.until)
         AND strpos(result.details, scope.assignment_id) > 0
+        AND (scope.package_id IS NULL OR strpos(result.details, scope.package_id) > 0)
         AND strpos(result.details, '"#{@reported_marker_key}"') > 0
       ORDER BY result.created_at DESC
-      LIMIT $4
+      LIMIT $6
     ) AS status
     """
   end
@@ -812,7 +928,9 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
              observation_key: observation_key(marker),
              package_id: provenance["plugin_package_id"],
              content_hash: provenance["content_hash"],
-             outcome: outcome(decoded)
+             outcome: outcome(decoded),
+             ingest_failed?: false,
+             settled?: true
            }}
         ]
 
@@ -899,7 +1017,7 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
   # the host running it, failing to complete the run.
   defp outcome(%{"status" => status}) when is_binary(status) do
     case String.upcase(String.trim(status)) do
-      "UNKNOWN" -> :failed
+      "UNKNOWN" -> :unknown
       status when status in @determinate_statuses -> :ran
       _ -> :indeterminate
     end
@@ -990,11 +1108,6 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
 
   defp cleared_override,
     do: %{rollout_plugin_package_id: nil, rollout_id: nil, rollout_started_at: nil}
-
-  defp unzip3(triples) do
-    {Enum.map(triples, &elem(&1, 0)), Enum.map(triples, &elem(&1, 1)),
-     Enum.map(triples, &elem(&1, 2))}
-  end
 
   defp unzip4(quads) do
     {Enum.map(quads, &elem(&1, 0)), Enum.map(quads, &elem(&1, 1)), Enum.map(quads, &elem(&1, 2)),

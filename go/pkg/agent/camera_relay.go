@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -49,7 +48,8 @@ var (
 
 const (
 	defaultCameraRelayCloseTimeout = 10 * time.Second
-	defaultCameraRelayUploadBatch  = 8
+	// The most chunks one upload carries.
+	cameraRelayMaxUploadChunks = 8
 	// A heartbeat goes out at most every 5 s, after an upload. Uploads prove
 	// the relay is alive between heartbeats, so a heartbeat only has to be
 	// frequent enough to renew the 30 second upstream lease.
@@ -57,6 +57,7 @@ const (
 
 	cameraRelayReasonUploadFailed    = "camera relay upload failed"
 	cameraRelayReasonSourceCompleted = "camera relay source completed"
+	cameraRelayReasonSourceFailed    = "camera relay source failed"
 	cameraRelayReasonSourceStartFail = "source_start_failed"
 )
 
@@ -184,7 +185,6 @@ type cameraRelayManager struct {
 	pluginSourceFactory func(context.Context, cameraRelaySessionSpec) (cameraRelayChunkStream, error)
 	sourceResolver      func(context.Context, cameraRelaySourceResolver) (string, error)
 	logger              logger.Logger
-	uploadBatchSize     int
 	// digests receives the sr-au-v1 digest of every relayed access unit while
 	// an add-on subscribes to the media digest feed. Nil disables the hook.
 	digests cameraRelayDigestSink
@@ -201,8 +201,7 @@ func newCameraRelayManager(gateway cameraRelayGateway, log logger.Logger) *camer
 		sourceFactory: func(spec cameraRelaySessionSpec) (cameraRelayChunkStream, error) {
 			return defaultCameraRelaySource(spec, log)
 		},
-		logger:          log,
-		uploadBatchSize: defaultCameraRelayUploadBatch,
+		logger: log,
 	}
 }
 
@@ -367,8 +366,10 @@ func (m *cameraRelayManager) runSession(
 		}
 	}()
 
-	closeReason := "camera relay completed"
-	var sourceFailure cameraRelayFailure
+	var (
+		closeReason   string
+		sourceFailure cameraRelayFailure
+	)
 	defer func() {
 		closeReason = closeReasonFromContext(ctx, closeReason)
 		m.logger.Info().
@@ -382,118 +383,7 @@ func (m *cameraRelayManager) runSession(
 	m.publishRelaySessionDigest(spec, addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_SESSION_START)
 	defer m.publishRelaySessionDigest(spec, addonpb.MediaDigestEntryKind_MEDIA_DIGEST_ENTRY_KIND_SESSION_STOP)
 
-	batch := make([]*proto.MediaChunk, 0, m.batchSize())
-	var (
-		lastSequence uint64
-		sentBytes    uint64
-		heartbeatAt  time.Time
-		keyframeSent bool
-	)
-
-	flush := func() error {
-		if len(batch) == 0 {
-			return nil
-		}
-
-		resp, err := m.gateway.UploadMedia(ctx, batch)
-		if err != nil {
-			return fmt.Errorf("upload media: %w", err)
-		}
-		if relayDrainRequested(resp.GetMessage()) {
-			return errCameraRelayDrainRequested
-		}
-
-		if resp != nil && resp.GetLastSequence() > lastSequence {
-			lastSequence = resp.GetLastSequence()
-		}
-
-		for _, chunk := range batch {
-			sentBytes += uint64(len(chunk.GetPayload()))
-			if chunk.GetSequence() > lastSequence {
-				lastSequence = chunk.GetSequence()
-			}
-		}
-
-		batch = batch[:0]
-		if time.Since(heartbeatAt) < cameraRelayHeartbeatInterval {
-			return nil
-		}
-		heartbeatAt = time.Now()
-
-		heartbeatResp, err := m.gateway.HeartbeatRelaySession(ctx, &proto.RelayHeartbeat{
-			RelaySessionId: spec.RelaySessionID,
-			MediaIngestId:  spec.MediaIngestID,
-			AgentId:        spec.AgentID,
-			LastSequence:   lastSequence,
-			SentBytes:      sentBytes,
-			TimestampUnix:  time.Now().Unix(),
-		})
-		if err != nil {
-			return fmt.Errorf("heartbeat relay session: %w", err)
-		}
-		if relayDrainRequested(heartbeatResp.GetMessage()) {
-			return errCameraRelayDrainRequested
-		}
-
-		return nil
-	}
-
-	for {
-		if err := ctx.Err(); err != nil {
-			closeReason = "camera relay cancelled"
-			sourceFailure = relaySourceFailure(ctx, err)
-			return
-		}
-		chunk, err := stream.Recv(ctx)
-		switch {
-		case err == nil:
-			mediaChunk := buildMediaChunk(spec, chunk)
-			m.publishAccessUnitDigest(spec, mediaChunk, chunk.PTSClockRate)
-			batch = append(batch, mediaChunk)
-			// Viewers can show nothing before the first keyframe, so it does not
-			// wait for the frames that would fill its batch.
-			firstKeyframe := chunk.Keyframe && !keyframeSent
-			keyframeSent = keyframeSent || chunk.Keyframe
-			if firstKeyframe || chunk.IsFinal || len(batch) >= m.batchSize() {
-				if err := flush(); err != nil {
-					if errors.Is(err, errCameraRelayDrainRequested) {
-						closeReason = "camera relay drain acknowledged"
-						m.logger.Info().
-							Str("relay_session_id", spec.RelaySessionID).
-							Str("media_ingest_id", spec.MediaIngestID).
-							Msg("Camera relay drain acknowledged by upstream")
-						return
-					}
-					closeReason = cameraRelayReasonUploadFailed
-					m.logger.Warn().Err(err).Str("relay_session_id", spec.RelaySessionID).Msg("Camera relay upload failed")
-					return
-				}
-			}
-			if chunk.IsFinal {
-				closeReason = cameraRelayReasonSourceCompleted
-				return
-			}
-
-		case errors.Is(err, io.EOF):
-			if err := flush(); err != nil {
-				closeReason = cameraRelayReasonUploadFailed
-				m.logger.Warn().Err(err).Str("relay_session_id", spec.RelaySessionID).Msg("Camera relay upload failed")
-				return
-			}
-			closeReason = "camera relay source EOF"
-			return
-
-		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-			closeReason = "camera relay cancelled"
-			sourceFailure = relaySourceFailure(ctx, err)
-			return
-
-		default:
-			closeReason = "camera relay source failed"
-			sourceFailure = relaySourceFailure(ctx, err)
-			return
-		}
-	}
+	closeReason, sourceFailure = m.relayMedia(ctx, spec, stream)
 }
 
 // relaySourceFailure is the failure reported for the error that ended a relay's
@@ -596,13 +486,6 @@ func (m *cameraRelayManager) lookupSession(relaySessionID string) *cameraRelayHa
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.sessions[relaySessionID]
-}
-
-func (m *cameraRelayManager) batchSize() int {
-	if m == nil || m.uploadBatchSize <= 0 {
-		return defaultCameraRelayUploadBatch
-	}
-	return m.uploadBatchSize
 }
 
 func (m *cameraRelayManager) openSource(ctx context.Context, spec cameraRelaySessionSpec) (cameraRelayChunkStream, error) {

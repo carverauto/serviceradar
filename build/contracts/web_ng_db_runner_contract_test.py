@@ -161,6 +161,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/live/admin/plugin_package_live_test.exs",
     "test/phoenix/live/admin/plugin_package_stage_form_live_test.exs",
     "test/phoenix/live/admin/plugin_repository_live_test.exs",
+    "test/phoenix/live/admin/plugin_update_policy_live_test.exs",
     "test/phoenix/live/agent_live/index_test.exs",
     "test/phoenix/live/agent_live/show_test.exs",
     "test/phoenix/live/alert_live/show_test.exs",

@@ -9,7 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
-	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -113,6 +113,17 @@ func (f *fakeCameraRelayGateway) UploadMedia(_ context.Context, chunks []*proto.
 		LastSequence: lastSequence,
 		Message:      f.uploadMessage,
 	}, nil
+}
+
+// uploadedSequences lists every uploaded chunk in order. The caller holds mu.
+func (f *fakeCameraRelayGateway) uploadedSequences() []uint64 {
+	var sequences []uint64
+	for _, batch := range f.uploadBatches {
+		for _, chunk := range batch {
+			sequences = append(sequences, chunk.GetSequence())
+		}
+	}
+	return sequences
 }
 
 func (f *fakeCameraRelayGateway) HeartbeatRelaySession(_ context.Context, req *proto.RelayHeartbeat) (*proto.RelayHeartbeatAck, error) {
@@ -264,7 +275,6 @@ func TestCameraRelayManagerStopCancelsMediaRPCWithoutDisconnecting(t *testing.T)
 			}
 			gateway, _, _ := newCameraRelayRPCClient(t, service)
 			manager := newCameraRelayManager(gateway, createTestLogger())
-			manager.uploadBatchSize = 1
 			manager.sourceFactory = func(cameraRelaySessionSpec) (cameraRelayChunkStream, error) {
 				return &sliceCameraRelayStream{chunks: []*cameraRelayChunk{
 					{TrackID: "video", Payload: []byte("invented-frame"), Sequence: 1, Codec: "h264", PayloadFormat: "annexb"},
@@ -808,7 +818,6 @@ func TestCameraRelayManagerStartUploadsMediaAndCloses(t *testing.T) {
 
 	gateway := newFakeCameraRelayGateway()
 	manager := newCameraRelayManager(gateway, createTestLogger())
-	manager.uploadBatchSize = 2
 	manager.sourceFactory = func(spec cameraRelaySessionSpec) (cameraRelayChunkStream, error) {
 		if spec.MediaIngestID != relayTestMediaIngestID {
 			t.Fatalf("expected media ingest id to be set before source open, got %q", spec.MediaIngestID)
@@ -847,11 +856,8 @@ func TestCameraRelayManagerStartUploadsMediaAndCloses(t *testing.T) {
 	if len(gateway.openRequests) != 1 {
 		t.Fatalf("expected 1 open request, got %d", len(gateway.openRequests))
 	}
-	if len(gateway.uploadBatches) != 1 {
-		t.Fatalf("expected 1 upload batch, got %d", len(gateway.uploadBatches))
-	}
-	if len(gateway.uploadBatches[0]) != 2 {
-		t.Fatalf("expected 2 uploaded chunks, got %d", len(gateway.uploadBatches[0]))
+	if got := gateway.uploadedSequences(); !slices.Equal(got, []uint64{1, 2}) {
+		t.Fatalf("uploaded sequences = %v, want [1 2]", got)
 	}
 	if len(gateway.heartbeatReqs) != 1 {
 		t.Fatalf("expected 1 heartbeat, got %d", len(gateway.heartbeatReqs))
@@ -864,12 +870,11 @@ func TestCameraRelayManagerStartUploadsMediaAndCloses(t *testing.T) {
 	}
 }
 
-func TestCameraRelayManagerSendsTheFirstKeyframeAtOnceAndOneHeartbeatPerInterval(t *testing.T) {
+func TestCameraRelayManagerUploadsInOrderWithOneHeartbeatPerInterval(t *testing.T) {
 	t.Parallel()
 
 	gateway := newFakeCameraRelayGateway()
 	manager := newCameraRelayManager(gateway, createTestLogger())
-	manager.uploadBatchSize = 3
 
 	const frames = 9
 	chunks := make([]*cameraRelayChunk, 0, frames)
@@ -880,7 +885,6 @@ func TestCameraRelayManagerSendsTheFirstKeyframeAtOnceAndOneHeartbeatPerInterval
 			Sequence:      sequence,
 			Codec:         "h264",
 			PayloadFormat: "annexb",
-			Keyframe:      sequence == 2 || sequence == 6,
 			IsFinal:       sequence == frames,
 		})
 	}
@@ -908,17 +912,8 @@ func TestCameraRelayManagerSendsTheFirstKeyframeAtOnceAndOneHeartbeatPerInterval
 	gateway.mu.Lock()
 	defer gateway.mu.Unlock()
 
-	uploaded := make([][]uint64, 0, len(gateway.uploadBatches))
-	for _, batch := range gateway.uploadBatches {
-		sequences := make([]uint64, 0, len(batch))
-		for _, chunk := range batch {
-			sequences = append(sequences, chunk.GetSequence())
-		}
-		uploaded = append(uploaded, sequences)
-	}
-	want := [][]uint64{{1, 2}, {3, 4, 5}, {6, 7, 8}, {9}}
-	if !reflect.DeepEqual(uploaded, want) {
-		t.Fatalf("uploaded batches = %v, want %v", uploaded, want)
+	if got, want := gateway.uploadedSequences(), []uint64{1, 2, 3, 4, 5, 6, 7, 8, 9}; !slices.Equal(got, want) {
+		t.Fatalf("uploaded sequences = %v, want %v", got, want)
 	}
 	if len(gateway.heartbeatReqs) != 1 {
 		t.Fatalf("expected 1 heartbeat within the interval, got %d", len(gateway.heartbeatReqs))
@@ -1088,7 +1083,6 @@ func TestCameraRelayManagerDoesNotRetryFailedUpload(t *testing.T) {
 	gateway := newFakeCameraRelayGateway()
 	gateway.uploadErr = status.Error(codes.DeadlineExceeded, "synthetic upload already accepted or timed out")
 	manager := newCameraRelayManager(gateway, createTestLogger())
-	manager.uploadBatchSize = 1
 	manager.sourceFactory = func(cameraRelaySessionSpec) (cameraRelayChunkStream, error) {
 		return &sliceCameraRelayStream{chunks: []*cameraRelayChunk{
 			{TrackID: "video", Payload: []byte("invented-frame-1"), Sequence: 1, Codec: "h264", PayloadFormat: "annexb"},
@@ -1214,7 +1208,6 @@ func TestCameraRelayManagerStopClosesAfterInFlightUploadReturns(t *testing.T) {
 	}
 
 	manager := newCameraRelayManager(gateway, createTestLogger())
-	manager.uploadBatchSize = 1
 	manager.sourceFactory = func(cameraRelaySessionSpec) (cameraRelayChunkStream, error) {
 		return &sliceCameraRelayStream{
 			chunks: []*cameraRelayChunk{
@@ -1289,7 +1282,6 @@ func testCameraRelayManagerStopsWhenGatewayEntersDrain(
 	gateway.heartbeatMessage = heartbeatMessage
 
 	manager := newCameraRelayManager(gateway, createTestLogger())
-	manager.uploadBatchSize = 1
 	manager.sourceFactory = func(cameraRelaySessionSpec) (cameraRelayChunkStream, error) {
 		return &sliceCameraRelayStream{
 			chunks: []*cameraRelayChunk{

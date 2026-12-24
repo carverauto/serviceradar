@@ -351,7 +351,6 @@ func TestCameraSharedRuntime(t *testing.T) {
 				t.Fatal(err)
 			}
 			manager := newCameraRelayManager(gateway, logger.NewTestLogger())
-			manager.uploadBatchSize = 1
 			loop := &PushLoop{server: &Server{config: &ServerConfig{AgentID: "invented-agent"}}, gateway: gateway, cameraRelayManager: manager}
 			payload := cameraRelayStartPayload{RelaySessionID: "invented-owner", CameraSourceID: " camera-a ", StreamProfileID: " main ", LeaseToken: "invented-lease", SourceURL: sourceURL, RTSPTransport: "tcp"}
 			var plugins *PluginManager

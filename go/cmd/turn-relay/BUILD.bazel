@@ -1,0 +1,28 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "turn-relay_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/carverauto/serviceradar/go/cmd/turn-relay",
+    visibility = ["//visibility:private"],
+    deps = ["//go/pkg/turnrelay"],
+)
+
+go_binary(
+    name = "turn-relay",
+    embed = [":turn-relay_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "turn-relay_test",
+    size = "small",
+    srcs = ["relay_binary_test.go"],
+    data = [":turn-relay"],
+    env = {"TURN_RELAY_BINARY": "$(rootpath :turn-relay)"},
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//go/internal/turnclient",
+        "@com_github_stretchr_testify//require",
+    ],
+)

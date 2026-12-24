@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNG.Plugins.PluginFleetTest do
   alias ServiceRadar.Observability.PluginResultSlot
   alias ServiceRadar.Observability.ServiceIdentity
   alias ServiceRadar.Observability.ServiceState
+  alias ServiceRadar.Plugins.AssignmentOwner
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadar.Plugins.PluginTargetPolicy
@@ -325,6 +326,16 @@ defmodule ServiceRadarWebNG.Plugins.PluginFleetTest do
                ],
                plan
              )
+  end
+
+  test "an assignment consolidating several credential rules counts as tracking, not pinned" do
+    package = package()
+    policy_id = AssignmentOwner.consolidated_policy_id(package.plugin_id, "inventory")
+    assignment = %{assignment(package) | source: :policy, policy_id: policy_id, update_policy: :pinned}
+    plugins = [%{plugin_id: package.plugin_id, name: package.name}]
+
+    assert [%{update_policies: %{track_latest_approved: 1, pinned: 0}}] =
+             PluginFleet.build_summaries(plugins, [package], [assignment], [], [])
   end
 
   test "summaries are one per plugin: latest approved, staged, running versions, owners, policy mix and health" do

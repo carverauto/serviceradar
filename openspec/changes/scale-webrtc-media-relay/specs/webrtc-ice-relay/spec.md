@@ -40,7 +40,7 @@ Relayed media SHALL cross the TURN server once: the media-serving peer SHALL sen
 ### Requirement: Relay destinations are enforced twice
 The TURN server SHALL check every relayed datagram's destination address and port against the current media-serving pods and the media port range, and SHALL refresh that set at runtime as media pods come and go.
 The chart SHALL also render, whether or not chart-wide network policy is enabled, a NetworkPolicy that limits the TURN pods' egress to the media-serving pods' UDP media range and cluster DNS, and no other chart policy SHALL add egress to the TURN pods.
-When the set of media pods cannot be resolved, the server SHALL keep the last known set for a bounded time and then refuse new permissions.
+When the set of media pods cannot be resolved, the server SHALL keep the last known set for a bounded time, then refuse new permissions, and shortly afterwards stop relaying to that set.
 
 #### Scenario: Port outside the media range
 - **GIVEN** an authenticated client holds a permission for a media-serving pod

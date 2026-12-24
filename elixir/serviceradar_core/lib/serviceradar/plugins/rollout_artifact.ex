@@ -247,6 +247,13 @@ defmodule ServiceRadar.Plugins.RolloutArtifact do
   @callback candidate_failure(evidence() | nil, package(), applied_at :: DateTime.t() | nil) ::
               {String.t(), String.t() | nil} | nil
 
+  @doc """
+  Whether a rollout that ended failed or rolled back keeps the reconcile from
+  choosing its candidate for the source again. False when the failure was judged
+  by a rule that could not tell the candidate's problems from its predecessor's.
+  """
+  @callback failure_blocks_candidate?(AddonRollout.t()) :: boolean()
+
   @doc "Fresh evidence, reported since `since`, that the previous package is running again."
   @callback recovered?(evidence() | nil, previous :: package(), since :: DateTime.t() | nil) ::
               boolean()

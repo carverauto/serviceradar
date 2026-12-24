@@ -182,6 +182,7 @@ start.
 | `webrtc.turnServer.tls.certManager.issuerRef.kind` / `.name` | `ClusterIssuer` / `""` | When `name` is set, the chart creates a cert-manager Certificate. |
 | `webrtc.turnServer.relayPortRange.min` / `.max` | `49160` / `50159` | Relay ports, at most 1000. Budget about four per concurrent viewer, three with `singleHop`. |
 | `webrtc.turnServer.deniedPeerCIDRs` | `[]` | Extra peer networks to refuse, on top of eturnal's `recommended` list. Fails chart render with `singleHop`, which refuses everything outside `mediaPeerCIDRs`. |
+| `webrtc.turnServer.affinity` | `{}` | Kubernetes affinity for the TURN pod. Use it to keep live video off nodes that stall. |
 | `webrtc.turnServer.maxPermissions` | `10` | eturnal `max_permissions` per username. |
 | `webrtc.turnServer.logLevel` | `info` | eturnal log level. |
 | `webrtc.turnServer.resources` | 250m CPU / 256Mi request, 1Gi limit | Container resources. |
