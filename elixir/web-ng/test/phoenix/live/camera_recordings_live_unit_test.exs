@@ -21,6 +21,13 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsLiveUnitTest do
   @base_now_us 1_763_164_800_000_000
   @hour_us 3_600_000_000
 
+  # A connected camera page hears of agents that come back.
+  setup_all do
+    {:ok, _apps} = Application.ensure_all_started(:phoenix_pubsub)
+    if is_nil(Process.whereis(ServiceRadar.PubSub)), do: start_supervised!({Phoenix.PubSub, name: ServiceRadar.PubSub})
+    :ok
+  end
+
   setup do
     if !Process.whereis(Cache), do: start_supervised!(Cache)
     :ok
@@ -1461,6 +1468,7 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsLiveUnitTest do
     %Socket{
       endpoint: ServiceRadarWebNGWeb.Endpoint,
       transport_pid: if(connected?, do: self()),
+      private: %{lifecycle: %Phoenix.LiveView.Lifecycle{}, live_temp: %{}},
       assigns: %{
         __changed__: %{},
         flash: %{},

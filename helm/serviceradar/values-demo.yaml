@@ -1024,6 +1024,18 @@ webrtc:
   turnServer:
     enabled: true
     externalHostname: turn-demo.serviceradar.cloud
+    # CI runners take the CPU on the cp2 hosts, and the cp3-worker2 VM pauses.
+    affinity:
+      nodeAffinity:
+        preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            preference:
+              matchExpressions:
+                - key: kubernetes.io/hostname
+                  operator: In
+                  values:
+                    - k8s-cp3-worker1
+                    - k8s-cp3-worker3
     exposure: gateway
     tls:
       enabled: true

@@ -71,6 +71,9 @@ RUN mix local.hex --force && mix local.rebar --force
 
 # Get and compile dependencies
 RUN mix deps.get --only prod
+# The source patch the Bazel build applies in third_party/hex/extensions.bzl.
+COPY third_party/patches/grpc_server /tmp/patches/grpc_server
+RUN patch -p1 -d deps/grpc_server < /tmp/patches/grpc_server/stream_lifetime_limit.patch
 RUN mix deps.compile
 
 # Compile the application

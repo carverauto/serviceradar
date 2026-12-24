@@ -80,6 +80,7 @@ defmodule ServiceRadarWebNGWeb.CameraGridLiveTest do
         %{
           camera_source_id: id,
           stream_profile_id: "profile-#{id}",
+          agent_id: "agent-invented",
           label: "Camera #{id}",
           detail: "low",
           session: nil,
@@ -203,6 +204,35 @@ defmodule ServiceRadarWebNGWeb.CameraGridLiveTest do
 
     show(grid, [])
     refute has_element?(grid, ".sr-camera-cell-empty")
+  end
+
+  test "a camera refused while its agent was away waits through a page read, and opens once the agent is back" do
+    install(cameras(1))
+    id = camera_id(1)
+    test = self()
+    opens = Application.fetch_env!(:serviceradar_web_ng, :camera_relay_session_manager_open_result)
+
+    put_env(:camera_relay_session_manager_open_result, fn id, _profile, _opts ->
+      send(test, {:refused, id})
+      {:error, {:agent_offline, "agent-invented"}}
+    end)
+
+    grid = open_wall(%{"page_size" => 1})
+    show(grid, [1])
+    assert_received {:refused, ^id}
+
+    page_due(grid)
+    assert has_element?(grid, ".sr-camera-cell-empty", "Assigned agent agent-invented is offline")
+    refute_received {:refused, _id}
+
+    put_env(:camera_relay_session_manager_open_result, opens)
+    registered = {:agent_registered, %{agent_id: "agent-invented", status: :connected}}
+    Phoenix.PubSub.broadcast(ServiceRadar.PubSub, "agent:registrations", registered)
+
+    assert_receive {:opened, ^id}, 5_000
+    render_async(grid)
+    assert live_tiles(grid) == [id]
+    refute_received {:opened, _id}
   end
 
   test "Refresh on the panel reads the page being shown again and retries only its failed cameras" do

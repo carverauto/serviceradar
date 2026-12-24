@@ -97,7 +97,12 @@ available, check the **Still from** timestamp to see how old the image is.
 If a snapshot is pending, the viewer retries a few times. Without a still,
 you see the camera name and opening status while you wait. Once live video
 plays, it replaces the still and timestamp, and snapshot requests stop.
-If playback fails, the error appears over the still when one is available.
+If a relay ends or is refused for a passing reason (such as an offline agent or
+capacity limit), the tile keeps its last picture (or still) under a
+reconnecting status and retries automatically, and at once when the agent
+reconnects. Permanent failures (such as rejected credentials, a removed camera,
+or an unsupported setup) are not retried and show the error over the still when
+one is available.
 Changing video quality on `/cameras` fetches the stills again.
 
 Select a camera's picture or name on `/cameras` to open its page with live
@@ -105,8 +110,10 @@ video playing. While video plays there, use the full screen button in the
 corner of the picture, or click the video (or focus it and press Space or
 Enter) to pause and resume the live picture. A small paused badge appears in
 the bottom-left corner while frozen, and live metadata overlay pills stay on
-screen until you resume. Picking another camera from the list beside the video
-keeps you on live video.
+screen until you resume. If the relay is interrupted while paused, the pause
+ends (and cannot be re-engaged while reconnecting) so the recovered stream plays
+live without stale overlay pills. Picking another camera from the list beside
+the video keeps you on live video.
 
 **Full screen** on `/cameras` hides everything except the cameras and their
 names, for a wall display. Press Esc to leave. Choose the number of cameras
