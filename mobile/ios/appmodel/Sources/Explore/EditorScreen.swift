@@ -85,4 +85,6 @@ public final class ResultScreen: ScreenModel {
         isOpen = true
         await rows.open(text, pageSize: 100)
     }
+
+    func close() { rows.close() }
 }

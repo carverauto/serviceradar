@@ -36,9 +36,14 @@ class SrqlTextTest {
         assertEquals(20, SrqlText.limit("in:logs limit:'20'"))
         assertEquals(Int.MAX_VALUE, SrqlText.limit("in:logs limit:99999999999999999999"))
         assertNull(SrqlText.limit("in:logs limit:many body:\"limit:5\""))
-        val pages = listOf(RowPage(result(listOf("""{"id":"1"}""")), NOW))
-        assertEquals("Showing the first 500 rows.", RowList.note("in:logs limit:501", pages))
-        assertNull(RowList.note("in:logs limit:500", pages))
-        assertNull("nothing is here yet", RowList.note("in:logs limit:501", emptyList()))
+    }
+
+    @Test
+    fun onlyAnAnswerThatWasCutSaysSo() {
+        fun note(limit: Int, rows: Int) =
+            RowList.note("in:logs limit:$limit", listOf(RowPage(result(List(rows) { """{"id":"$it"}""" }), NOW)))
+        assertEquals("Showing the first 500 rows.", note(limit = 501, rows = 500))
+        assertNull("the user asked for no more", note(limit = 500, rows = 500))
+        assertNull("these are all", note(limit = 1_000, rows = 3))
     }
 }

@@ -118,6 +118,21 @@ import Testing
         #expect(try Dashboard(document: Data(text.utf8)).variables.map(\.defaultValue) == ["1"])
     }
 
+    /// The server accepts at most a day, and treats no refresh and zero alike.
+    @Test(arguments: [("null", "0"), ("86400", "90000")])
+    func refreshTimesThatMeanTheSameAreTheSameContent(one: String, other: String) throws {
+        func dashboard(_ refresh: String) throws -> Dashboard {
+            let text = """
+                {"id":"d","title":"","description":null,"favorite":false,"template":false,"web_path":"/dashboard/d",
+                 "folder":null,"variables":[],
+                 "panels":[{"id":"p","title":"","type":"stat","layout":{},"refresh_seconds":\(refresh)}]}
+                """
+            return try Dashboard(document: Data(text.utf8))
+        }
+        #expect(try dashboard(one).hasSameContent(as: dashboard(other)))
+        #expect(try !dashboard("10").hasSameContent(as: dashboard("20")))
+    }
+
     @Test(arguments: ["", "[]", "{}", "<html>", #"{"folders":{},"dashboards":[],"next_page":null}"#])
     func anotherDocumentIsAnUnexpectedAnswer(text: String) {
         let error = APIError.unexpected(status: nil)

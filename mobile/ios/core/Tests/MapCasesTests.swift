@@ -33,6 +33,12 @@ struct MapCasesTests {
                 return try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))
             }
             #expect(differences(styles[0], styles[1]) == [], "\(item.name)")
+            guard let rows = item.rows else { continue }
+            let features = try [item.drawnAs, item.layer].map {
+                let json = MapFeatures(layer: $0, rows: JSONRows(rows: rows), palette: .light).geoJSON
+                return try JSONDecoder().decode(JSONValue.self, from: Data(json.utf8))
+            }
+            #expect(differences(features[0], features[1]) == [], "\(item.name)")
         }
     }
 
@@ -102,9 +108,10 @@ private struct SharedCases: Decodable {
         let name: String
         let layer: MapLayer
         let drawnAs: MapLayer
+        let rows: [[String: JSONValue]]?
 
         private enum CodingKeys: String, CodingKey {
-            case name, layer
+            case name, layer, rows
             case drawnAs = "drawn_as"
         }
     }
@@ -195,8 +202,11 @@ private func close(_ expected: [Double]?, _ actual: [Double]?) -> Bool {
 private func differences(_ expected: JSONValue, _ actual: JSONValue, _ path: String = "$") -> [String] {
     switch (expected, actual) {
     case (.object(let left), .object(let right)):
-        return Set(left.keys).union(right.keys).sorted().flatMap { key in
-            differences(left[key] ?? .null, right[key] ?? .null, "\(path).\(key)")
+        return Set(left.keys).union(right.keys).sorted().flatMap { key -> [String] in
+            guard let expected = left[key], let actual = right[key] else {
+                return ["\(path).\(key): \(left[key] == nil ? "unexpected" : "missing")"]
+            }
+            return differences(expected, actual, "\(path).\(key)")
         }
     case (.array(let left), .array(let right)) where left.count == right.count:
         return zip(left, right).enumerated().flatMap { differences($1.0, $1.1, "\(path)[\($0)]") }

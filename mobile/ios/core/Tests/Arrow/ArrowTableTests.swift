@@ -106,6 +106,11 @@ import Testing
         expectDamaged(writer)
     }
 
+    @Test(arguments: ["ARROW1", "ARROW1\0\0ARROW1"])
+    func refusesAFileTooShortForItsFrame(text: String) {
+        #expect(throws: ArrowError.damaged("not an Arrow file")) { try ArrowTable(file: Data(text.utf8)) }
+    }
+
     @Test func refusesEveryShortenedFile() {
         let file = Self.writer { _ in }.file()
         for count in 0..<file.count {

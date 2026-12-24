@@ -18,6 +18,7 @@ public final class RowList {
     @ObservationIgnored private let api: SRQLAPI
     @ObservationIgnored private let time: ScreenTime
     @ObservationIgnored private var askedAt: ContinuousClock.Instant?
+    @ObservationIgnored private var isClosed = false
 
     public init(api: SRQLAPI, time: ScreenTime = .system, now: @escaping @Sendable () -> Date = { Date() }) {
         self.api = api
@@ -31,7 +32,7 @@ public final class RowList {
     /// Why there are no more rows. Nil when these are all, or when the user can scroll on.
     public var cutNote: String? {
         if let limit = SRQLText.limit(text) {
-            return limit > Self.mostRows && loaded > 0 ? "Showing the first \(Self.mostRows) rows." : nil
+            return limit > Self.mostRows && loaded >= Self.mostRows ? "Showing the first \(Self.mostRows) rows." : nil
         }
         return loaded >= Self.mostKept ? "Showing the first 10,000 rows." : nil
     }
@@ -41,6 +42,7 @@ public final class RowList {
     /// Shows the rows of another query. One that says itself how many rows it wants gives one page,
     /// because the server would count them again for each page.
     public func open(_ text: String, pageSize: Int) async {
+        guard !isClosed else { return }
         self.text = text
         askedAt = time.now()
         let limit = SRQLText.limit(text)
@@ -51,6 +53,12 @@ public final class RowList {
             let before = cursor == nil ? 0 : await self?.loaded ?? 0
             return limit == nil && before + page.rows.count < Self.mostKept ? page : page.asLastPage()
         }
+    }
+
+    /// Stops the request that is under way, and every later one. The rows stay.
+    public func close() {
+        isClosed = true
+        results.close()
     }
 
     public func refresh() async {

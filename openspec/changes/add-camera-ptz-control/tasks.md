@@ -10,34 +10,34 @@ no-mistakes gate. Load `test-audit` before writing tests. Fixtures are invented.
 - [x] 1.5 Tests: PTZ, fixed, zoom-only and malformed descriptors; detection zones stay disabled for a PTZ camera.
 
 ## 2. AXIS control and the latency gate
-- [ ] 2.1 Request and result documents `serviceradar.camera_ptz_request.v1` and `serviceradar.camera_ptz.v1`, passed as a host-owned config key as snapshots do.
-- [ ] 2.2 AXIS plugin: open (locate, list presets), move, stop, preset, home; map a `200` body starting `Error:` to a failure class.
-- [ ] 2.3 Agent: run one PTZ request against an assignment, outside the shared plugin limit.
+- [x] 2.1 Request and result documents `serviceradar.camera_ptz_request.v1` and `serviceradar.camera_ptz.v1`, passed as a host-owned config key as snapshots do.
+- [x] 2.2 AXIS plugin: open (locate, list presets), move, stop, preset, home; map a `200` body starting `Error:` to a failure class.
+- [x] 2.3 Agent: run one PTZ request against an assignment, outside the shared plugin limit.
 - [ ] 2.4 Measure p50 and p95 on an AXIS PTZ camera, for one camera and for a fleet assignment. Record the result in design D3 and decide the gate (p95 of 150 ms).
 - [ ] 2.5 On the same camera, check: pan/tilt and zoom in one request; the control-queue error; a manual move during a guard tour; whether renewed relative moves are smooth. Update design D4 and D6.
-- [ ] 2.6 Tests: each request against a synthetic VAPIX server, including digest auth and error bodies.
+- [x] 2.6 Tests: each request against a synthetic VAPIX server, including digest auth and error bodies.
 
 ## 3. Agent control session
-- [ ] 3.1 Proto: `CameraPtzRequest` and `CameraPtzEvent` on the control stream; advertise `camera_ptz`.
-- [ ] 3.2 Session manager: one session per camera, newest wins, four per agent, serialized runs, latest move wins, stop first.
-- [ ] 3.3 Dead-man: 1 second lease, stop on stream loss and shutdown, retries, dead `hold_id`.
-- [ ] 3.4 In-motion marker file, and stop marked cameras on start before other work.
-- [ ] 3.5 Tests with a controlled clock: lost holds, late holds, stop during a slow move, failed stop retried, restart with a marker, full plugin limit does not block a stop.
+- [x] 3.1 Proto: `CameraPtzRequest` and `CameraPtzEvent` on the control stream; advertise `camera_ptz`.
+- [x] 3.2 Session manager: one session per camera, newest wins, four per agent, serialized runs, latest move wins, stop first.
+- [x] 3.3 Dead-man: 1 second lease, stop on stream loss and shutdown, retries, dead `hold_id`.
+- [x] 3.4 In-motion marker file, and stop marked cameras on start before other work.
+- [x] 3.5 Tests with a controlled clock: lost holds, late holds, stop during a slow move, failed stop retried, restart with a marker, full plugin limit does not block a stop.
 
 ## 4. Core session, permission and audit
-- [ ] 4.1 `devices.cameras.ptz.control` in the catalog; add it to the scopable keys and widen the `device_group_grants` check constraint; amend the key list in `add-device-group-grants` in the same PR.
-- [ ] 4.2 Gateway: forward PTZ frames both ways, bound to the authenticated agent.
-- [ ] 4.3 `Camera.PtzSession`: one per camera cluster-wide, first come, 15 second release, owner monitor, limits, refusals, permission check on every move and hold.
-- [ ] 4.4 `platform.camera_ptz_audits`, append-only, with retention.
-- [ ] 4.5 Close sessions when a camera is retired or marked missing.
-- [ ] 4.6 Tests: scoped and unscoped operators, revoked mid-hold, two operators, owner crash, refusal per class, audit row before the first move. Unboxed tests delete what they create.
+- [x] 4.1 `devices.cameras.ptz.control` in the catalog; add it to the scopable keys and widen the `device_group_grants` check constraint; amend the key list in `add-device-group-grants` in the same PR.
+- [x] 4.2 Gateway: forward PTZ frames both ways, bound to the authenticated agent.
+- [x] 4.3 `Camera.PtzSession`: one per camera cluster-wide, first come, 15 second release, owner monitor, limits, refusals, permission check on every move and hold.
+- [x] 4.4 `platform.camera_ptz_audits`, append-only, with retention.
+- [x] 4.5 Close sessions when a camera is retired or marked missing.
+- [x] 4.6 Tests: scoped and unscoped operators, revoked mid-hold, two operators, owner crash, refusal per class, audit row before the first move. Unboxed tests delete what they create.
 
 If phase 4 exceeds the size limit, split 4.1 and 4.4 into their own PR.
 
 ## 5. Workspace UI
-- [ ] 5.1 Pad, zoom, speed, Home, presets and controller name in the live workspace; disabled state with the reason.
-- [ ] 5.2 JS hook: pointer and keyboard holds, 250 ms confirmations, release on blur, hide and cancel.
-- [ ] 5.3 Tests: hook unit tests; LiveView tests for capability, permission and in-use states.
+- [x] 5.1 Pad, zoom, speed, Home, presets and controller name in the live workspace; disabled state with the reason.
+- [x] 5.2 JS hook: pointer and keyboard holds, 250 ms confirmations, release on blur, hide and cancel.
+- [x] 5.3 Tests: hook unit tests; LiveView tests for capability, permission and in-use states.
 - [ ] 5.4 Verify in `demo` on the AXIS camera: hold, release, close the tab mid-hold, stop the agent mid-hold. Confirm on video that the camera stops, and read the audit rows.
 
 ## 6. UniFi Protect presets

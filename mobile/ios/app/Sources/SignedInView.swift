@@ -38,19 +38,25 @@ struct SignedInView: View {
             if !tabs.contains(selection) { selection = .home }
         }
         .alert(
-            "Favorite not saved", isPresented: .constant(screens.favoriteNotSaved != nil),
+            "Favorite not saved",
+            isPresented: Binding(
+                get: { screens.favoriteNotSaved != nil },
+                set: { if !$0 { screens.dismissFavoriteNotSaved() } }),
             presenting: screens.favoriteNotSaved
         ) { _ in
-            Button("OK") { screens.dismissFavoriteNotSaved() }
+            Button("OK") {}
         } message: { error in
             Text(error.message(for: installation.name))
         }
         // The user has left the alert before the answer came.
         .alert(
-            Text(verbatim: screens.alertResult?.title ?? ""), isPresented: .constant(screens.alertResult != nil),
+            Text(verbatim: screens.alertResult?.title ?? ""),
+            isPresented: Binding(
+                get: { screens.alertResult != nil },
+                set: { if !$0 { screens.dismissAlertResult() } }),
             presenting: screens.alertResult
         ) { _ in
-            Button("OK") { screens.dismissAlertResult() }
+            Button("OK") {}
         } message: { result in
             Text(result.message(installation: installation.name, reading.context))
         }

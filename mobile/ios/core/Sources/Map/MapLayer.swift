@@ -28,8 +28,8 @@ public struct ClusterRule: Decodable, Equatable, Sendable {
 
     public init(from decoder: any Decoder) throws {
         let cluster = try decoder.container(keyedBy: LayerKey.self)
-        radius = cluster.optional("radius_pixels") ?? 50
-        disableAtZoom = Int(max(1, min(MapStyle.maxZoom, cluster.optional("disable_at_zoom") ?? 7)))
+        radius = cluster.number("radius_pixels", within: 8...200) ?? 50
+        disableAtZoom = Int(cluster.number("disable_at_zoom", within: 1...MapStyle.maxZoom) ?? 7)
         sums = cluster.optional("aggregate_fields") ?? []
         fill = cluster.optional("fill_color") ?? .named(.brand)
     }
@@ -37,7 +37,8 @@ public struct ClusterRule: Decodable, Equatable, Sendable {
 
 /// A layer of a map panel, as the mobile API describes it.
 ///
-/// Decoding fails when this app cannot draw the layer: an unknown type, or a required key is missing.
+/// Decoding fails when this app cannot draw the layer: an unknown type, an ID that is not made of letters, digits,
+/// - and _, or a required key is missing.
 public struct MapLayer: Decodable, Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
         case points(position: PositionFields, fill: ColorRule, radius: RadiusRule, cluster: ClusterRule?)
@@ -54,7 +55,17 @@ public struct MapLayer: Decodable, Equatable, Sendable {
     public init(from decoder: any Decoder) throws {
         let layer = try decoder.container(keyedBy: LayerKey.self)
         id = try layer.decode(String.self, forKey: "id")
-        zoom = ZoomRange(min: layer.optional("min_zoom"), max: layer.optional("max_zoom"))
+        guard !id.isEmpty, id.unicodeScalars.allSatisfy(Self.idCharacters.contains) else {
+            throw DecodingError.dataCorruptedError(forKey: "id", in: layer, debugDescription: "not a layer ID")
+        }
+        let zooms = 0...MapStyle.maxZoom
+        let low = layer.number("min_zoom", within: zooms)
+        let high = layer.number("max_zoom", within: zooms)
+        if let low, let high, low > high {
+            zoom = ZoomRange(min: high, max: low)
+        } else {
+            zoom = ZoomRange(min: low, max: high)
+        }
         sheet = layer.optional("sheet")
         let type = try layer.decode(String.self, forKey: "type")
         switch type {
@@ -68,20 +79,23 @@ public struct MapLayer: Decodable, Equatable, Sendable {
             kind = .labels(
                 position: try layer.decode(PositionFields.self, forKey: "position"),
                 textField: try layer.decode(String.self, forKey: "text_field"),
-                size: max(8, min(32, layer.optional("size") ?? 12)),
+                size: layer.number("size", within: 8...32) ?? 12,
                 color: ColorRule(layer, "color", fallback: .ink))
         case "line", "arc":
             kind = .lines(
                 source: try layer.decode(PositionFields.self, forKey: "source_position"),
                 target: try layer.decode(PositionFields.self, forKey: "target_position"),
                 curved: type == "arc",
-                width: layer.optional("width") ?? 2,
+                width: layer.number("width", within: 1...16) ?? 2,
                 color: ColorRule(layer, "color", fallback: .brand))
         default:
             throw DecodingError.dataCorruptedError(
                 forKey: "type", in: layer, debugDescription: "unknown layer type \(type)")
         }
     }
+
+    private static let idCharacters = Set(
+        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".unicodeScalars)
 
     var cluster: ClusterRule? {
         if case .points(_, _, _, let cluster) = kind { cluster } else { nil }
@@ -117,6 +131,12 @@ extension KeyedDecodingContainer<LayerKey> {
     /// Nil when the key is missing or its value has another type.
     func optional<Value: Decodable>(_ key: String) -> Value? {
         try? decodeIfPresent(Value.self, forKey: LayerKey(stringValue: key))
+    }
+
+    /// The number in `key`, moved into `limits` as the server's rules for a mobile view allow it.
+    func number(_ key: String, within limits: ClosedRange<Double>) -> Double? {
+        guard let value: Double = optional(key), value.isFinite else { return nil }
+        return max(limits.lowerBound, min(limits.upperBound, value))
     }
 }
 

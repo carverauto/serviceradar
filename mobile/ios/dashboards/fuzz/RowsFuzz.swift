@@ -44,7 +44,7 @@ func checkAnswers(_ input: Data) {
 private func checkIDs(_ rows: [ExploreRow]) {
     precondition(Set(rows.map(\.id)).count == rows.count)
     // Written only when they are read.
-    for row in rows { _ = row.row }
+    for row in rows { precondition(!row.row.title.isEmpty) }
 }
 
 private func check(_ chart: LineChart?) {

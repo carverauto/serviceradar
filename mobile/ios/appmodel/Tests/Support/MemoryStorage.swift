@@ -7,13 +7,15 @@ final class MemoryStorage: InstallationStorage, LockStorage {
     struct Unavailable: Error {}
 
     /// What the device can refuse to read, write or delete.
-    enum Part: CaseIterable { case list, tokens, data, queries }
+    enum Part: CaseIterable { case list, tokens, data, tiles, queries }
 
     struct Content {
         var list: Data?
         var tokens: [UUID: TokenPair] = [:]
         var data: Set<UUID> = []
         var queries: [UUID: Data] = [:]
+        /// How often the map tiles were deleted.
+        var tileDeletions = 0
         var locked: Set<Part> = []
         /// The setting of the app lock.
         var lock: Data?
@@ -33,6 +35,7 @@ final class MemoryStorage: InstallationStorage, LockStorage {
     func saveList(_ document: Data) throws { try use(.list) { $0.list = document } }
     func tokens(for id: UUID) -> any TokenStore { Tokens(storage: self, id: id) }
     func deleteData(for id: UUID) throws { try use(.data) { _ = $0.data.remove(id) } }
+    func deleteMapTiles() async throws { try use(.tiles) { $0.tileDeletions += 1 } }
 
     func loadSavedQueries(for id: UUID) throws -> Data? { try use(.queries) { $0.queries[id] } }
     func saveSavedQueries(_ document: Data, for id: UUID) throws { try use(.queries) { $0.queries[id] = document } }

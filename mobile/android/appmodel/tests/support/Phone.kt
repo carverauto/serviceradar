@@ -1,6 +1,7 @@
 package com.serviceradar.mobile.appmodel
 
 import com.serviceradar.mobile.core.HttpTransport
+import java.io.IOException
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
@@ -30,6 +31,12 @@ class VirtualClock(private val scheduler: TestCoroutineScheduler) : Clock() {
 @OptIn(ExperimentalCoroutinesApi::class)
 class Phone(private val test: TestScope, private val internet: HttpTransport) {
     val storage = MemoryStorage()
+
+    /** While this is set, the map tiles cannot be deleted. */
+    var areTilesStuck = false
+
+    /** What happens while the map tiles are being deleted. */
+    var whileTilesAreDeleted: suspend () -> Unit = {}
 
     /** What the clock says that the lock uses, and what the user does when the phone asks for the passcode. */
     var time = DeviceTime("boot-1", 1_000_000)
@@ -108,6 +115,10 @@ class Phone(private val test: TestScope, private val internet: HttpTransport) {
                 passcodeAnswer
             }
         val clock = VirtualClock(test.testScheduler)
-        return AppModel(internet, storage, process, "Phone", lock, clock, Dispatchers.Unconfined)
+        val tiles = MapTileStorage(storage) {
+            whileTilesAreDeleted()
+            if (areTilesStuck) throw IOException("tiles")
+        }
+        return AppModel(internet, tiles, process, "Phone", lock, clock, Dispatchers.Unconfined)
     }
 }

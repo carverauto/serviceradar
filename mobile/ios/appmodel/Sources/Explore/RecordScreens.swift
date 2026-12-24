@@ -28,22 +28,29 @@ public final class TraceScreen: ScreenModel {
     /// Empty when the trace is not stored any more.
     public let trace: Part<Answer>
 
-    /// `summary` is the row of the trace when the user comes from one.
-    init(_ id: String, summary: SRQLRow?, source: ExploreSource) {
+    @ObservationIgnored private let summary: SRQLRow?
+    @ObservationIgnored private let at: Date?
+
+    /// The user comes from the row of the trace, which is its `summary`, or from another row of the time `at`.
+    init(_ id: String, summary: SRQLRow?, at: Date?, source: ExploreSource) {
         self.id = id
+        self.summary = summary
+        self.at = at
         let srql = source.srql
         trace = Part(time: source.time) { () async throws(APIError) in
             var row = summary
             if row == nil {
-                let query = PartQuery.trace(id)
+                let query = PartQuery.trace(id, at: at)
                 row = try await srql.query(query.text, limit: query.limit).rows.first
             }
-            let query = PartQuery.spans(of: id, near: row)
+            let query = PartQuery.spans(of: id, near: row, at: at)
             let spans = try await srql.query(query.text, limit: query.limit)
             guard row != nil || !spans.rows.isEmpty else { return nil }
             return Answer(summary: row, spans: spans.rows, hasMore: spans.next != nil)
         }
     }
+
+    func close() { trace.close() }
 
     public func view(_ context: RowContext) -> TraceView? {
         trace.value.map { TraceView(summary: $0.summary, spans: $0.spans, hasMore: $0.hasMore, context) }
@@ -53,9 +60,5 @@ public final class TraceScreen: ScreenModel {
     public var webPath: String? { webPagePath("/observability/traces", id) }
 
     /// The query for the logs of the trace.
-    public var logs: String {
-        var query = ExploreQuery(.logs, scope: .trace(id))
-        query.setTime(.last7Days)
-        return query.text
-    }
+    public func logs(now: Date) -> String { logsQuery(ofTrace: id, near: summary, at: at, now: now) }
 }

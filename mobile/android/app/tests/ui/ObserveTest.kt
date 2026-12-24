@@ -94,11 +94,12 @@ class ObserveTest {
         val phone = Phone().reset()
         phone.signInFromStart()
         phone.openTab("Observe")
+        // Before the list opens, which can ask for its second page at once.
+        StubServer.fail(StubServer.queriesOf("logs", cursor = "20"))
         phone.tap("Logs")
         phone.see("Request 1 failed: connection refused")
 
         // The rows stay, and the user learns at their end why there are no more.
-        StubServer.fail(StubServer.queriesOf("logs", cursor = "20"))
         phone.scrollTo("localhost:8443 cannot answer right now.")
         phone.screenshot("next-page-failed")
         phone.tap("Try again")

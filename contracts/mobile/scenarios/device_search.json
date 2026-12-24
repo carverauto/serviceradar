@@ -1,5 +1,5 @@
 {
-  "about": "A user looks for an IP address and opens the device.",
+  "about": "A user looks for an IP address and opens the device. It has no cameras for who may not see them.",
   "after": "sign_in.json",
   "steps": [
     {
@@ -62,8 +62,7 @@
         "title": "host01.example.com",
         "sections": {
           "Availability": "empty",
-          "Interfaces": "empty",
-          "Cameras": "empty"
+          "Interfaces": "empty"
         },
         "sent": [
           {
@@ -77,10 +76,6 @@
           {
             "request": "POST /api/query",
             "text": "in:interfaces device_id:\"sr:00000000-0000-4000-8000-0000000000d1\" latest:true sort:if_name:asc"
-          },
-          {
-            "request": "POST /api/query",
-            "text": "in:camera_sources device_uid:\"sr:00000000-0000-4000-8000-0000000000d1\" sort:display_name:asc"
           }
         ]
       }

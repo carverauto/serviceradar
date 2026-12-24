@@ -18,6 +18,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -173,11 +174,15 @@ class DashboardScreen internal constructor(
         current.update { it.copy(isLoading = true, failure = null) }
         scope.launch {
             try {
-                show(api.dashboard(id, folderId, type))
+                val dashboard = api.dashboard(id, folderId, type)
+                ensureActive()
+                show(dashboard)
             } catch (e: ApiException) {
+                ensureActive()
                 val isMissing = e is ApiException.NotFound
                 // What is on the screen stays when the server cannot be asked about it.
                 val open = current.value.open.takeUnless { isMissing }
+                if (isMissing) current.value.open?.close()
                 current.update { it.copy(open = open, isLoading = false, failure = e.takeIf { open == null }) }
                 if (isMissing) onMissing()
             }
@@ -186,8 +191,9 @@ class DashboardScreen internal constructor(
 
     private fun show(dashboard: Dashboard) {
         // Loading the panels of the same definition again would not bring a missing one back.
-        val open = current.value.open?.takeIf { it.dashboard.hasSameContentAs(dashboard) }
-            ?: OpenDashboard(dashboard, api, scope, clock, onPanelGone = ::ask)
+        val before = current.value.open
+        val open = before?.takeIf { it.dashboard.hasSameContentAs(dashboard) }
+            ?: OpenDashboard(dashboard, api, scope, clock, onPanelGone = ::ask).also { before?.close() }
         current.value = State(dashboard.title, fullDashboard(dashboard.webPath), dashboard.isFavorite, open)
     }
 

@@ -2,7 +2,6 @@ package com.serviceradar.mobile.dashboards.view
 
 import com.serviceradar.mobile.dashboards.PanelData
 import com.serviceradar.mobile.dashboards.Point
-import java.time.Duration
 import java.time.Instant
 
 /** A place in a chart: [x] from 0 at the left to 1 at the right, [y] from 0 at the bottom to 1 at the top. */
@@ -40,12 +39,16 @@ data class LineChart(
             of(listOf(PanelData.Series.Line("", points)), isArea = false, unit, "Trend", formats)
 
         private fun of(
-            series: List<PanelData.Series.Line>,
+            drawn: List<PanelData.Series.Line>,
             isArea: Boolean,
             unit: String?,
             kind: String,
             formats: Formats,
         ): LineChart? {
+            // A value that is no finite number has no place on the axis, so it is a gap.
+            val series = drawn.map { line ->
+                line.copy(points = line.points.map { if (it.value?.isFinite() == false) it.copy(value = null) else it })
+            }
             val values = series.flatMap { line -> line.points.mapNotNull { it.value } }
             if (values.isEmpty()) return null
             val times = series.flatMap { line -> line.points.map { it.time } }
@@ -86,9 +89,13 @@ data class LineChart(
 
         /** A chart of one moment has it in the middle. */
         private fun position(time: Instant, start: Instant, end: Instant): Float {
-            val whole = Duration.between(start, end).toMillis()
-            return if (whole == 0L) 0.5f else (Duration.between(start, time).toMillis().toDouble() / whole).toFloat()
+            val whole = seconds(start, end)
+            return if (whole == 0.0) 0.5f else (seconds(start, time) / whole).toFloat()
         }
+
+        /** Seconds from [from] to [to]. A Double holds the span of any two times, unlike milliseconds in a Long. */
+        private fun seconds(from: Instant, to: Instant): Double =
+            (to.epochSecond - from.epochSecond).toDouble() + (to.nano - from.nano) / 1e9
 
         private fun describe(line: PanelData.Series.Line, unit: String?): String {
             val name = if (line.name.isEmpty()) "" else "${line.name}: "

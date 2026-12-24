@@ -118,4 +118,15 @@ class OpenDashboardTest {
         assertNull(open.panel("panel-up").failure)
         assertEquals(9, server.asked.size)
     }
+
+    @Test
+    fun aClosedDashboardAsksForNothingMore() = runTest {
+        val open = open()
+        open.close()
+        open.reload()
+        open.setVariable("site", "SITE02")
+        open.setTimeRange(TimeRange.LAST_24_HOURS)
+        delay(20)
+        assertEquals(emptyList<String>(), server.asked)
+    }
 }

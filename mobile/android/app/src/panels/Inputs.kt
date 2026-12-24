@@ -15,6 +15,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -45,11 +46,13 @@ fun DashboardInputs(open: OpenDashboard, inputs: PanelInputs, modifier: Modifier
 ) {
     Choice(stringResource(R.string.time_range), inputs.time, TIME_RANGES, { it.label }, onChoose = open::setTimeRange)
     for (variable in open.dashboard.variables) {
-        val value = inputs.variables.getValue(variable.name)
-        if (variable.choices.isEmpty()) {
-            TextValue(variable, value) { open.setVariable(variable.name, it) }
-        } else {
-            Choice(variable.label, value, variable.choices, ::choiceLabel) { open.setVariable(variable.name, it) }
+        key(variable.name) {
+            val value = inputs.variables.getValue(variable.name)
+            if (variable.choices.isEmpty()) {
+                TextValue(variable, value) { open.setVariable(variable.name, it) }
+            } else {
+                Choice(variable.label, value, variable.choices, ::choiceLabel) { open.setVariable(variable.name, it) }
+            }
         }
     }
 }
@@ -84,7 +87,7 @@ internal fun <T> Choice(
 @Composable
 private fun TextValue(variable: DashboardVariable, value: String, onChange: (String) -> Unit) {
     var isOpen by rememberSaveable { mutableStateOf(false) }
-    OutlinedButton({ isOpen = true }) { Text(stringResource(R.string.choice, variable.label, value)) }
+    OutlinedButton({ isOpen = true }) { Text(stringResource(R.string.choice, variable.label, choiceLabel(value))) }
     if (!isOpen) return
 
     var text by rememberSaveable { mutableStateOf(value) }

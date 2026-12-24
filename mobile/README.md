@@ -2,7 +2,13 @@
 
 This folder is a Bazel module of its own. Run Bazel from here.
 
-- `ios/core` and `android/core`: everything that needs no phone, once in Swift and once in Kotlin.
+- `ios/core` and `android/core`: networking, sign-in, session, Arrow reader and map drawing logic
+  that need no phone, once in Swift and once in Kotlin.
+- `ios/dashboards` and `android/dashboards`: catalog, dashboard definitions, panels, variables,
+  time range and view models, without platform UI.
+- `ios/explore` and `android/explore`: devices, observability data, alerts, the query editor and saved
+  queries, without platform UI.
+- `ios/appmodel` and `android/appmodel`: shared application state, screens and app lock logic.
 - `ios/app` and `android/app`: the shipped apps.
 - `ios/map` and `android/map`: the map view. `map` has the files both apps contain and the test
   cases both cores must pass.

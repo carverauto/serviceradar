@@ -19,13 +19,14 @@ val TimeRange?.label: String
 
 /** The values to choose from. Empty when the user types one. */
 val DashboardVariable.choices: List<String>
-    get() = when {
-        options.isEmpty() -> if (type == VariableType.BOOLEAN) listOf("true", "false") else emptyList()
-
+    get() {
+        val values = when {
+            options.isNotEmpty() -> options
+            type == VariableType.BOOLEAN -> listOf("true", "false")
+            else -> return emptyList()
+        }
         // Otherwise nobody could go back to it.
-        defaultValue.isEmpty() && "" !in options -> listOf("") + options
-
-        else -> options
+        return if (defaultValue.isEmpty() && "" !in values) listOf("") + values else values
     }
 
 /** What the user reads for one of the choices. A query leaves out a filter without a value. */

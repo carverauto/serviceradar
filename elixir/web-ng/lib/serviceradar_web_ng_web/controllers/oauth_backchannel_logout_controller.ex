@@ -10,23 +10,12 @@ defmodule ServiceRadarWebNGWeb.OAuthBackchannelLogoutController do
 
   use ServiceRadarWebNGWeb, :controller
 
-  alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.OAuth.Server
   alias ServiceRadarWebNGWeb.Auth.OIDCClient
-  alias ServiceRadarWebNGWeb.ClientIP
+  alias ServiceRadarWebNGWeb.Plugs.RateLimit
+  alias ServiceRadarWebNGWeb.SignInLimits
 
-  def create(conn, params) do
-    case RateLimiter.check_and_record(:oauth_authorization_code, ClientIP.get(conn)) do
-      {:error, retry_after} ->
-        conn
-        |> put_resp_header("retry-after", to_string(retry_after))
-        |> put_status(:too_many_requests)
-        |> json(%{error: "slow_down"})
-
-      :ok ->
-        handle_logout(conn, params["logout_token"])
-    end
-  end
+  def create(conn, params), do: handle_logout(conn, params["logout_token"])
 
   defp handle_logout(conn, token) when is_binary(token) and token != "" do
     case verify_logout_token(token) do
@@ -46,16 +35,27 @@ defmodule ServiceRadarWebNGWeb.OAuthBackchannelLogoutController do
         send_resp(conn, 200, "")
 
       {:error, _} ->
-        conn
-        |> put_status(:bad_request)
-        |> json(%{error: "invalid_request", error_description: "Invalid logout_token"})
+        bad_request(conn, "Invalid logout_token")
     end
   end
 
-  defp handle_logout(conn, _) do
-    conn
-    |> put_status(:bad_request)
-    |> json(%{error: "invalid_request", error_description: "Missing logout_token"})
+  defp handle_logout(conn, _), do: bad_request(conn, "Missing logout_token")
+
+  # All logouts come from the identity provider's address, so only bad tokens
+  # count for it and a valid one is never refused.
+  defp bad_request(conn, description) do
+    case RateLimit.take(conn, SignInLimits.bad_oauth_request(conn)) do
+      {:ok, conn} ->
+        conn
+        |> put_status(:bad_request)
+        |> json(%{error: "invalid_request", error_description: description})
+
+      {:error, retry_after} ->
+        conn
+        |> put_resp_header("retry-after", to_string(retry_after))
+        |> put_status(:too_many_requests)
+        |> json(%{error: "slow_down"})
+    end
   end
 
   defp verify_logout_token(token) do

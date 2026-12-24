@@ -599,16 +599,19 @@ defmodule ServiceRadar.Camera.InventoryIngestor do
     end)
   end
 
-  # An operator saves detection zones on the camera source, so a plugin's report
-  # never replaces them, and zones cleared to empty lists stay cleared.
+  # An operator saves detection zones and timeline visibility preferences on the
+  # camera source, so a plugin's report never replaces them, and cleared values
+  # stay cleared.
   @doc false
   def merge_local_source_metadata(existing_metadata, incoming_metadata) do
     merged = merge_local_relay_metadata(existing_metadata, incoming_metadata)
 
-    case existing_metadata do
-      %{"detection_roi_grid" => zones} -> Map.put(merged, "detection_roi_grid", zones)
-      _no_saved_zones -> merged
-    end
+    Enum.reduce(["detection_roi_grid", "timeline_visibility"], merged, fn key, acc ->
+      case existing_metadata do
+        %{^key => value} -> Map.put(acc, key, value)
+        _ -> acc
+      end
+    end)
   end
 
   defp metadata_has_key?(metadata, string_key, atom_key) do

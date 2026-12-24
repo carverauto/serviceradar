@@ -75,8 +75,9 @@ private func contrast(_ first: String, _ second: String) -> Double {
     return (max(a, b) + 0.05) / (min(a, b) + 0.05)
 }
 
+/// Black for anything that is not `#rrggbb`.
 private func luminance(_ color: String) -> Double {
-    let rgb = UInt32(color.dropFirst(), radix: 16) ?? 0
+    let rgb = color.isHexColor ? UInt32(color.dropFirst(), radix: 16) ?? 0 : 0
     func channel(_ shift: UInt32) -> Double {
         let value = Double(rgb >> shift & 0xFF) / 255
         return value <= 0.04045 ? value / 12.92 : pow((value + 0.055) / 1.055, 2.4)

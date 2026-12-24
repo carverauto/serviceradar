@@ -107,6 +107,8 @@ class DetailsTest {
         assertEquals("devices: 12", table.detail)
         val nested = ResultView.row(listOf("payload"), row("""{"payload":{"b":2,"a":"first"}}"""), FORMATS)
         assertEquals("the fields of the only object", "first" to "b: 2", nested.title to nested.detail)
+        assertEquals("-", ResultView.row(listOf("payload"), row("""{"payload":{}}"""), FORMATS).title)
+        assertEquals("-", ResultView.row(emptyList(), row("{}"), FORMATS).title)
         val points = listOf("a", "b").map { row("""{"timestamp":"2026-06-12T12:00:00Z","series":"$it","value":1}""") }
         assertEquals(2, ResultView.chart("in:timeseries_metrics bucket:5m", points, FORMATS)?.lines?.size)
         assertNull("values that are not buckets", ResultView.chart("in:timeseries_metrics", points, FORMATS))

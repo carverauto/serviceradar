@@ -19,6 +19,9 @@ public final class OpenDashboard {
     @ObservationIgnored private let time: ScreenTime
     /// When each panel was loaded last.
     @ObservationIgnored private var loadedAt: [String: ContinuousClock.Instant] = [:]
+    /// Until when the server asked each panel to wait, from the moment its answer arrived.
+    @ObservationIgnored private var pausedUntil: [String: ContinuousClock.Instant] = [:]
+    @ObservationIgnored private var isClosed = false
 
     /// Calls `onPanelGone` when the server no longer has a panel, because somebody changed the dashboard.
     public init(
@@ -59,7 +62,7 @@ public final class OpenDashboard {
     public func keepFresh() async {
         for panel in dashboard.panels where loadedAt[panel.id] == nil { load(panel) }
         let panels = dashboard.panels.filter { $0.refreshSeconds != nil }
-        while !panels.isEmpty, !Task.isCancelled {
+        while !panels.isEmpty, !Task.isCancelled, !isClosed {
             let now = time.now()
             for panel in panels where wait(for: panel, at: now) <= .zero {
                 load(panel)
@@ -78,23 +81,35 @@ public final class OpenDashboard {
             requests.removeValue(forKey: panel.id)?.cancel()
             states[panel.id] = nil
             loadedAt[panel.id] = nil
+            pausedUntil[panel.id] = nil
         }
+    }
+
+    /// Stops every request, and loads nothing more. For use when the dashboard is gone, or when
+    /// another definition of it takes its place.
+    public func close() {
+        isClosed = true
+        for request in requests.values { request.cancel() }
+        requests = [:]
     }
 
     private func wait(for panel: Panel, at now: ContinuousClock.Instant) -> Duration {
         guard let last = loadedAt[panel.id], let seconds = panel.refreshSeconds else { return .zero }
-        let pause = max(Double(seconds), states[panel.id]?.pause ?? 0)
-        return last + .seconds(pause) - now
+        return max(last + .seconds(seconds), pausedUntil[panel.id] ?? last) - now
     }
 
     @discardableResult
     private func load(_ panel: Panel) -> Task<Void, Never> {
         if let request = requests[panel.id] { return request }
+        guard !isClosed else { return Task {} }
         loadedAt[panel.id] = time.now()
+        pausedUntil[panel.id] = nil
         let inputs = inputs
         var state = states[panel.id] ?? PanelState()
         state.isLoading = true
+        // The failures were about the requests before.
         state.failure = nil
+        for id in state.layers.keys { state.layers[id]?.failure = nil }
         states[panel.id] = state
         let request = Task {
             let answer: Result<PanelResult, APIError>
@@ -112,6 +127,7 @@ public final class OpenDashboard {
             case .failure(let error): states[panel.id]?.failure = error
             }
             states[panel.id]?.isLoading = false
+            pausedUntil[panel.id] = states[panel.id]?.pause.map { time.now() + .seconds($0) }
             requests[panel.id] = nil
             if states[panel.id]?.isGone == true { onPanelGone() }
         }
@@ -152,6 +168,7 @@ public final class OpenDashboard {
 
     /// Data for the inputs before would be misleading, so it goes at once.
     private func change(_ edit: (inout PanelInputs) -> Void) {
+        guard !isClosed else { return }
         let before = inputs
         edit(&inputs)
         guard inputs != before else { return }

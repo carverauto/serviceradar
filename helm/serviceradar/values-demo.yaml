@@ -701,6 +701,17 @@ webNg:
 cameraRecordingEvents:
   enabled: true
 
+# Grant the Integrity connector pull access to relayed facility signer records
+# (ADDON_RECORDS), return delivery (ADDON_RETURNS), and stream metadata
+# (VANTAGE_STREAM_METADATA) using its dedicated mTLS CN.
+addonRecords:
+  consumers:
+    - identity: serviceradar-integrity-forwarder
+      addons:
+        - integrity-edge-signer
+      returns: true
+      streamMetadata: true
+
 # Secrets named below. See docs/nvr-ingest.md and docs/nvr-runtime.md.
 nvr:
   enabled: true
@@ -966,6 +977,8 @@ core:
       enabled: true
   extraEnv:
     SERVICERADAR_EGRESS_PROXY: "http://smokescreen.egress.svc.cluster.local:4750"
+    # Separate exposure recovery queues. See docs/exposure-recovery-queues.md.
+    EXPOSURE_RECOVERY_MODE: "isolated"
     # Set bounds per EVENTS worker. Each warehouse batch can use half the acknowledgement window.
     EVENT_WRITER_EVENTS_PULL_BATCH_SIZE: "64"
     EVENT_WRITER_EVENTS_MAX_ACK_PENDING: "1024"

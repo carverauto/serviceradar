@@ -22,8 +22,10 @@ public struct ResultView: Sendable {
     }
 
     private static func view(_ row: SRQLRow, columns: [String], _ context: RowContext) -> RowView {
+        // An object can be empty.
+        if columns.isEmpty { return RowView(title: noValue) }
         // Without a type, only what looks like a time is one. A year alone does not.
-        RowView(
+        return RowView(
             columns.map { name in
                 let value = row[name] ?? .null
                 let isTime = if case .string(let text) = value { text.contains("T") } else { false }

@@ -35,7 +35,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
         |> Keyword.put(:read_length, 65_536)
         |> Plug.Parsers.init(),
       automation_callback: Plug.Parsers.init(Keyword.put(opts, :length, 4_096)),
-      topology_filter: Plug.Parsers.init(Keyword.put(opts, :length, 65_536))
+      topology_filter: Plug.Parsers.init(Keyword.put(opts, :length, 65_536)),
+      sign_in: Plug.Parsers.init(Keyword.put(opts, :length, 65_536))
     }
   end
 
@@ -50,6 +51,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
           StreamMetadataWebhookBody.webhook?(conn) -> opts.stream_metadata_webhook
           automation_callback?(conn) -> opts.automation_callback
           topology_filter_body?(conn) -> opts.topology_filter
+          sign_in_body?(conn) -> opts.sign_in
           ordinary_multipart?(conn) -> opts.ordinary_multipart
           true -> opts.default
         end
@@ -117,6 +119,13 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
   end
 
   defp topology_filter_body?(_conn), do: false
+
+  # Anybody can post here, so nobody may fill memory with a password or token.
+  defp sign_in_body?(%{method: "POST", path_info: path_info}) do
+    match?(["oauth" | _], path_info) or path_info in [["auth", "sign-in"], ["auth", "local", "sign-in"]]
+  end
+
+  defp sign_in_body?(_conn), do: false
 
   defp send_malformed_request(conn) do
     if automation_callback?(conn) do

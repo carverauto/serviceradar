@@ -72,8 +72,9 @@ class Catalog:
         favorite = self._favorites.get((kind, dashboard), definition["favorite"])
         return definition | {"favorite": favorite}
 
-    def panel(self, dashboard: str, panel: str, body: dict) -> dict:
+    def panel(self, kind: str, dashboard: str, panel: str, body: dict) -> dict:
         _check_inputs(body)
+        self._read(kind, dashboard)
         answer = self._read("panels", dashboard).get(panel)
         if answer is None:
             raise NotFound
@@ -83,6 +84,7 @@ class Catalog:
     def layer(self, dashboard: str, panel: str, layer: str, body: dict) -> tuple[bytes, int]:
         """Returns the Arrow file, and how many rows have no position."""
         _check_inputs(body)
+        self._read("package", dashboard)
         path = self._path("layers", dashboard, f"{panel}.{layer}")
         file = path.with_name(path.name + ".arrow")
         if file.exists():

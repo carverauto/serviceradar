@@ -47,6 +47,7 @@ class LockTest {
         unlock()
         phone.see("Resolve this alert?")
         phone.tap("Cancel")
+        phone.seeNoLonger("Resolve this alert?")
 
         phone.openTab("Dashboards")
         phone.scrollAndTap("Site map")
@@ -55,14 +56,13 @@ class LockTest {
         leaveAndFindItLocked()
         unlock()
         phone.see("Sites (8)")
-        phone.goBack()
-        phone.seeNoLonger("Sites (8)")
+        phone.closeSheet("Sites (8)")
 
         leaveAndFindItLocked()
         // The usual look is the last one, and stays.
         for (look in Look.entries.reversed()) {
             val same = Phone(look)
-            same.startInLook()
+            same.changeLook()
             same.see(TITLE)
             same.screenshot("locked")
         }

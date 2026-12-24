@@ -36,6 +36,9 @@ class Areas(bootstrap: Bootstrap) {
 
     val canChangeAlerts: Boolean = "observability.alerts.manage" in permissions
 
+    /** Also when this installation cannot show them live. Recordings alone are not enough. */
+    val canSeeCameras: Boolean = availability("camera_live_view") != null
+
     val tabs: List<Tab> = Tab.entries.filter { this[it] != null }
 
     operator fun get(tab: Tab): Availability? = when (tab) {

@@ -30,6 +30,7 @@ alias ServiceRadar.Observability.SeasonalDisposition.Worker, as: SeasonalDisposi
 alias ServiceRadar.Observability.ThreatIntelRawPayloadStore
 alias ServiceRadar.Observability.Zen.RuleBucket
 alias ServiceRadar.Security.AuditVersionRetentionWorker
+alias ServiceRadarCoreElx.CameraRelay.MediaPorts
 
 for name <- ~w(SPIFFE_MODE DATASVC_SEC_MODE) do
   mode = name |> System.get_env("") |> String.trim() |> String.downcase()
@@ -976,7 +977,8 @@ if config_env() == :prod do
 end
 
 # Shared WebRTC ICE credential provider. core-elx mints for its own ExWebRTC
-# peers, so its TURN URLs point at the in-cluster TURN Service.
+# peers, so its TURN URLs point at the in-cluster TURN Service, or only at
+# external relays when that server runs single hop.
 config :serviceradar_core,
        ServiceRadar.WebRTC.IceCredentials,
        ServiceRadar.WebRTC.IceCredentials.RuntimeConfig.load!(
@@ -985,6 +987,13 @@ config :serviceradar_core,
          secret_file: System.get_env("SERVICERADAR_WEBRTC_TURN_SHARED_SECRET_FILE"),
          turn_urls_json: System.get_env("SERVICERADAR_WEBRTC_TURN_URLS_JSON")
        )
+
+# UDP ports and local networks camera and remote desktop WebRTC peers bind.
+# Unset: ephemeral ports on every address.
+config :serviceradar_core_elx,
+       MediaPorts,
+       port_range: System.get_env("SERVICERADAR_WEBRTC_MEDIA_PORT_RANGE"),
+       cidrs: System.get_env("SERVICERADAR_WEBRTC_MEDIA_CIDRS")
 
 # Keep authenticated desktop viewers and ingress actors bounded. These are
 # deliberately runtime-tunable so operators can size the media plane without
@@ -1001,6 +1010,11 @@ config :serviceradar_core_elx,
       parse_int_env.("SERVICERADAR_REMOTE_ACCESS_DESKTOP_INGRESS_IDLE_TIMEOUT_MS", 60_000),
       1_000
     )
+
+# Host of the TURN server that relays straight to the media ports. Remote desktop
+# peers get the browser's ICE servers and must not allocate on this one.
+config :serviceradar_core_elx,
+  webrtc_single_hop_turn_host: System.get_env("SERVICERADAR_WEBRTC_SINGLE_HOP_TURN_HOST")
 
 if config_env() == :prod do
   cloak_key =

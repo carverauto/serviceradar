@@ -9,6 +9,8 @@ struct ArrowFile {
     /// Names can overlap in the file, so without a limit a small file could fill the memory.
     private static let maximumNameBytes = 1024
     private static let magic = Array("ARROW1".utf8)
+    /// The magic with its padding, the length of the footer and the magic again.
+    private static let minimumBytes = 8 + 4 + 6
     private static let metadataV5: Int16 = 4
     private static let recordBatch: UInt8 = 3
 
@@ -21,7 +23,9 @@ struct ArrowFile {
             throw .unsupported("\(data.count) bytes, the limit is \(ArrowTable.maximumBytes)")
         }
         let bytes = [UInt8](data)
-        guard bytes.starts(with: Self.magic), bytes.suffix(6).elementsEqual(Self.magic) else {
+        guard bytes.count >= Self.minimumBytes, bytes.starts(with: Self.magic),
+            bytes.suffix(6).elementsEqual(Self.magic)
+        else {
             throw .damaged("not an Arrow file")
         }
         file = ByteRegion(bytes)

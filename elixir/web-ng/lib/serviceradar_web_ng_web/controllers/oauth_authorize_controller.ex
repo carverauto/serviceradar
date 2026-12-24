@@ -6,24 +6,24 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeController do
 
   use ServiceRadarWebNGWeb, :controller
 
-  alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.OAuth.AuthorizationRequest
   alias ServiceRadarWebNG.OAuth.Grants
   alias ServiceRadarWebNG.OAuth.IdP
   alias ServiceRadarWebNG.OAuth.RedirectURI
   alias ServiceRadarWebNG.OAuth.Server
   alias ServiceRadarWebNGWeb.Auth.OIDCStrategy
-  alias ServiceRadarWebNGWeb.ClientIP
+  alias ServiceRadarWebNGWeb.Plugs.RateLimit
+  alias ServiceRadarWebNGWeb.SignInLimits
 
   def new(conn, params) do
-    case RateLimiter.check_and_record(:oauth_authorize, ClientIP.get(conn)) do
+    case RateLimit.take(conn, SignInLimits.authorize(conn)) do
       {:error, retry_after} ->
         conn
         |> put_resp_header("retry-after", to_string(retry_after))
         |> put_status(:too_many_requests)
         |> json(%{error: "slow_down", error_description: "Too many authorize requests"})
 
-      :ok ->
+      {:ok, conn} ->
         authorize(conn, params)
     end
   end

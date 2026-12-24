@@ -41,7 +41,7 @@ private struct TextValue: View {
             text = value.wrappedValue
             isEditing = true
         } label: {
-            Text(verbatim: "\(variable.label): \(value.wrappedValue)")
+            Text(verbatim: "\(variable.label): \(DashboardVariable.label(ofChoice: value.wrappedValue))")
         }
         .alert(variable.label, isPresented: $isEditing) {
             TextField(variable.label, text: $text)

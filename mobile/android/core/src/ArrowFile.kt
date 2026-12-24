@@ -11,6 +11,9 @@ private const val MAX_ROWS = 20_000
 private const val MAX_NAME_BYTES = 1024
 
 private const val MAGIC = "ARROW1"
+
+/** The magic with its padding, the length of the footer and the magic again. */
+private const val MIN_FILE_BYTES = 8 + 4 + 6
 private const val METADATA_V5 = 4
 private const val RECORD_BATCH = 3
 private const val BLOCK_BYTES = 24
@@ -31,7 +34,11 @@ internal fun decodeArrowFile(bytes: ByteArray): ArrowTable {
     if (bytes.size > ArrowTable.MAX_BYTES) unsupported("${bytes.size} bytes, the limit is ${ArrowTable.MAX_BYTES}")
     val file = ByteRange(bytes)
     val end = file.size - MAGIC.length.toLong()
-    if (end < 0 || file.text(0, 6) != MAGIC || file.text(end, 6) != MAGIC) throw ArrowException("not an Arrow file")
+    if (file.size < MIN_FILE_BYTES || file.text(0, 6) != MAGIC ||
+        file.text(end, 6) != MAGIC
+    ) {
+        throw ArrowException("not an Arrow file")
+    }
 
     // magic, padding, messages, footer, length of the footer, magic
     val footerLength = file.int(end - 4).toLong()

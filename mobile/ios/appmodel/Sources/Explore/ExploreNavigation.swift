@@ -1,3 +1,4 @@
+import Foundation
 import ServiceRadarCore
 import ServiceRadarDashboards
 import ServiceRadarExplore
@@ -34,9 +35,10 @@ extension Screens {
         }
     }
 
-    public func openTrace(_ id: String, summary: SRQLRow? = nil, in tab: AppTab) {
+    /// The user comes from the row of the trace, which is its `summary`, or from another row of the time `at`.
+    public func openTrace(_ id: String, summary: SRQLRow? = nil, at: Date? = nil, in tab: AppTab) {
         if case .trace(let shown)? = paths[tab]?.last, shown.id == id { return }
-        push(.trace(TraceScreen(id, summary: summary, source: source)), tab)
+        push(.trace(TraceScreen(id, summary: summary, at: at, source: source)), tab)
     }
 
     public func openInterfaces(of uid: String, in tab: AppTab) {
@@ -57,8 +59,7 @@ extension Screens {
         let path = paths[tab, default: []]
         for (place, screen) in path.enumerated().suffix(2) {
             guard case .editor(let editor) = screen, editor.text == text else { continue }
-            paths[tab]?.removeSubrange((place + 1)...)
-            return
+            return replace(tab, with: Array(path[...place]))
         }
         push(.editor(EditorScreen(text, source: source)), tab)
     }
@@ -91,17 +92,18 @@ extension Screens {
     /// Shows the answer to the query of the editor on top. It takes the place of the list that the editor
     /// was opened from.
     public func run(_ editor: EditorScreen, in tab: AppTab) {
-        guard paths[tab]?.last == .editor(editor), let place = editor.place() else { return }
+        let path = paths[tab, default: []]
+        guard path.last == .editor(editor), let place = editor.place() else { return }
         guard case .list(let list) = place else {
             return push(.result(ResultScreen(editor.text, source: source)), tab)
         }
-        let before = paths[tab]?.dropLast().last
+        let before = path.dropLast().last
         if case .list(let shown)? = before, shown.list == list {
-            paths[tab]?.removeLast()
+            replace(tab, with: path.dropLast())
             return shown.show(editor.text)
         }
         // The first screen of a tab stays.
-        if case .list? = before, path(of: tab).count > 1 { paths[tab]?.removeLast(2) }
+        if case .list? = before, path.count > 2 { replace(tab, with: path.dropLast(2)) }
         push(.list(ListScreen(list, text: editor.text, source: source)), tab)
     }
 
@@ -113,13 +115,15 @@ extension Screens {
     /// have done it already. How it ended is on every screen of the alert, or in `alertResult` when there
     /// is none any more. Does nothing while an action on the same alert is on its way.
     public func changeAlert(_ id: String, title: String, _ action: AlertAction) {
-        guard changingAlerts.insert(id).inserted else { return }
+        guard alertChanges[id] == nil else { return }
         for screen in alertScreens(id) { screen.result = nil }
-        Task {
+        alertChanges[id] = Task {
             let answer: Result<AlertChange, APIError>
             do throws(APIError) { answer = .success(try await source.alerts.change(id, action)) } catch {
                 answer = .failure(error)
             }
+            guard !Task.isCancelled else { return }
+            alertChanges[id] = nil
             if case .success(let change) = answer {
                 for screen in paths.values.joined() { screen.alertChanged(change.alert) }
             }
@@ -127,7 +131,6 @@ extension Screens {
             let shown = alertScreens(id)
             for screen in shown { screen.result = result }
             if shown.isEmpty { alertResult = result }
-            changingAlerts.remove(id)
         }
     }
 

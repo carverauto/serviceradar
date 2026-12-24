@@ -16,6 +16,11 @@ public final class SearchScreen: ScreenModel {
 
     init(api: DashboardsAPI) { self.api = api }
 
+    func close() {
+        pause?.cancel()
+        list.close()
+    }
+
     private func search() {
         pause?.cancel()
         let next = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -27,6 +32,7 @@ public final class SearchScreen: ScreenModel {
         let api = api
         pause = Task {
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            guard !Task.isCancelled else { return }
             query = next
             await list.open { page async throws(APIError) in try await api.search(next, page: page ?? 0) }
         }

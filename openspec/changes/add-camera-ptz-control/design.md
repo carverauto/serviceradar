@@ -20,6 +20,7 @@ What exists and is reused:
 | --- | --- |
 | VAPIX `ptz.cgi`: `continuouspantiltmove=<-100..100>,<-100..100>`, `0,0` stops; `continuouszoommove=<-100..100>`, `0` stops | Verified [1] |
 | VAPIX: `gotoserverpresetname`, `move=home`, `move=stop`, `query=presetposall`, `query=limits` | Verified [1] |
+| VAPIX: `move=stop` is documented to stop pan/tilt movement; zoom stops with `continuouszoommove=0` | Verified [1]; that it interrupts preset travel is not tested on an AXIS camera |
 | VAPIX success is `204`; an error is `200` with a body starting `Error:` | Verified [1] |
 | VAPIX: `ptz.cgi` needs "Viewer with access to PTZ controls"; `ptzconfig.cgi` (create or remove presets) needs Administrator | Verified [1] |
 | VAPIX: the `Properties.PTZ` parameter group says whether PTZ is supported; `PTZ.Support.S#` flags list abilities per channel | Verified [1] |
@@ -150,9 +151,22 @@ sessions per agent.
   confirmations delayed by the network cannot restart the camera. A delayed
   `move` can run for at most one more second.
 - Requests to one camera are serialized. A stop replaces any move still waiting
-  and runs after one already in flight. Each run has a 2 second limit.
+  and runs after one already in flight. Each run has a 2 second limit, or 10
+  seconds when it must first find the camera: on open, and for a stop after an
+  agent restart.
 - A failed stop is retried every 500 ms, then every 5 seconds after 30 seconds,
   until the camera accepts it. The UI says "Camera may still be moving".
+- Stop also interrupts travel to a preset, so a camera with presets only can be
+  told to stop. AXIS sends `move=stop`, and zero zoom speed with it when the
+  camera has zoom. A camera that can only zoom gets just the zero zoom speed:
+  `move=stop` is documented for pan/tilt, and a refusal rejects the whole
+  request.
+- The one stop failure that is not retried is `ptz_unsupported`: the plugin says
+  that this camera has no such stop, so asking again changes nothing. The
+  operator is still told that the stop was not confirmed. A plugin reports a
+  refusal by a camera with pan/tilt or zoom as another class, because that
+  camera may still be moving. The marker below stays, so the next agent start
+  tries once more.
 - The browser also releases on pointer up, pointer cancel, window blur and page
   hide.
 
@@ -231,8 +245,9 @@ Checked in core before anything is sent, using the wording other camera surfaces
 use: `camera_retired`, `camera_missing`, `ptz_unsupported`, `agent_offline`,
 `agent_upgrade_required`, `in_use`, `forbidden`. From the agent or plugin:
 `authentication`, `ptz_not_permitted` (the camera account may view but not move),
-`camera_control_queue_enabled`, `preset_not_found`, and the existing connect and
-timeout classes. If a camera is retired or goes missing during a session, the
+`camera_control_queue_enabled`, `preset_not_found`, `ptz_unsupported` (also for a
+preset on a camera without presets, or without an id), and the existing connect
+and timeout classes. If a camera is retired or goes missing during a session, the
 session stops the camera and closes.
 
 Credentials stay in the assignment's credential from the unified credential

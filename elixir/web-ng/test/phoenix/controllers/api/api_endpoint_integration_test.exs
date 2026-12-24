@@ -52,11 +52,9 @@ defmodule ServiceRadarWebNGWeb.Api.ApiEndpointIntegrationTest do
     # Keep the per-IP OAuth rate-limit buckets clear so minting one token per
     # test never trips the client-credentials limiter across the suite.
     RateLimiter.clear(:oauth_client_credentials, @ip)
-    RateLimiter.clear(:oauth_password_grant, @ip)
 
     on_exit(fn ->
       RateLimiter.clear(:oauth_client_credentials, @ip)
-      RateLimiter.clear(:oauth_password_grant, @ip)
     end)
 
     owner = admin_user_fixture()

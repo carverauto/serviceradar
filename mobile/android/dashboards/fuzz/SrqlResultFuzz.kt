@@ -53,7 +53,10 @@ object SrqlResultFuzz {
             listOf(it.row(row, formats, now).row, RecordView.of(it, row, formats, now).summary)
         }
         InterfaceView.fields(row, formats)
-        TraceQueries.spans("0123456789abcdef0123456789abcdef", row)
+        val trace = "0123456789abcdef0123456789abcdef"
+        val at = RecordView.of(ExploreList.LOGS, row, formats, now).time
+        TraceQueries.spans(trace, row, at)
+        TraceQueries.logs(trace, row, at, now)
         return lists + listOf(
             Alert(row).details(formats, now).summary,
             DeviceView.of(row, formats).state,

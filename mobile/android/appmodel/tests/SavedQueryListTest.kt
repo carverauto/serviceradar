@@ -92,6 +92,26 @@ class SavedQueryListTest {
     }
 
     @Test
+    fun aSignOutThatCannotDeleteThemDeletesTheRestAndSaysSo() = runTest {
+        val phone = phone()
+        val id = phone.signInTo(host)
+        phone.save("Errors")
+        phone.storage.cached += id
+        phone.storage.areQueriesStuck = true
+        phone.app.signOut()
+        phone.settle()
+        assertEquals(Problem.STORAGE_UNAVAILABLE, (phone.state as? AppState.Failed)?.failure?.problem)
+        assertEquals(listOf("queries/$id"), phone.files())
+        assertTrue(phone.storage.texts.keys.none { it.startsWith("tokens/") } && phone.storage.cached.isEmpty())
+        assertEquals(0, host.sessions)
+
+        phone.storage.areQueriesStuck = false
+        phone.app.retry()
+        assertTrue("${phone.settle()}", phone.state is AppState.SignIn)
+        assertEquals(emptyList<String>(), phone.files())
+    }
+
+    @Test
     fun aFileThatCannotBeReadIsNotOverwritten() = runTest {
         val phone = phone()
         val file = phone.storage.savedQueries(phone.signInTo(host))

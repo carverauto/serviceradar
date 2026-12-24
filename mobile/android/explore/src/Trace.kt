@@ -8,24 +8,48 @@ import com.serviceradar.mobile.dashboards.WebPath
 import com.serviceradar.mobile.dashboards.view.Formats
 import com.serviceradar.mobile.dashboards.view.NO_VALUE
 import com.serviceradar.mobile.dashboards.view.RowView
+import java.time.Duration
 import java.time.Instant
 
 /** What a trace is made of. */
 object TraceQueries {
-    fun summary(id: String) = PartQuery("in:otel_trace_summaries trace_id:${SrqlText.quoted(id)} time:last_7d", 1)
+    /** [at] is the time of the row that led to the trace. */
+    fun summary(id: String, at: Instant?) =
+        PartQuery("in:otel_trace_summaries trace_id:${SrqlText.quoted(id)} time:${around(at, DAY)}", 1)
 
     /** Around the time of the [summary], because the server reads less then. */
-    fun spans(id: String, summary: SrqlRow?): PartQuery {
-        val at = summary?.instant("timestamp")?.epochSecond?.let(Instant::ofEpochSecond)
-        val time = if (at == null) "last_7d" else "[${at.minusSeconds(HOUR)},${at.plusSeconds(HOUR)}]"
+    fun spans(id: String, summary: SrqlRow?, at: Instant?): PartQuery {
+        val time = summary?.instant("timestamp")?.let { around(it, HOUR) } ?: around(at, DAY)
         val query = "in:otel_traces trace_id:${SrqlText.quoted(id)} time:$time sort:start_time_unix_nano:asc"
         return PartQuery(query, MAX_SPANS)
     }
 
-    fun logs(id: String): String = ExploreQuery(ExploreList.LOGS, Scope.trace(id), time = TimeRange.LAST_7_DAYS).text
+    /** With a time of the chips when one goes back far enough. */
+    fun logs(id: String, summary: SrqlRow?, at: Instant?, now: Instant): String {
+        val time = summary?.instant("timestamp") ?: at
+        val days = time?.let { Duration.between(it, now).toDays() }
+        val range = when {
+            days == null -> TimeRange.LAST_30_DAYS
+            days < 6 -> TimeRange.LAST_7_DAYS
+            days < 29 -> TimeRange.LAST_30_DAYS
+            else -> null
+        }
+        val scope = Scope.trace(id)
+        if (range != null) return ExploreQuery(ExploreList.LOGS, scope, time = range).text
+        return "in:${ExploreList.LOGS.entity} ${scope.token} time:${around(time, DAY)} ${ExploreList.LOGS.sort}"
+    }
+
+    /** Queries have whole seconds. Without a time, as far back as the lists go. */
+    private fun around(at: Instant?, seconds: Long): String {
+        val middle = Instant.ofEpochSecond(at?.epochSecond ?: return TimeRange.LAST_30_DAYS.code)
+        return "[${middle.minusSeconds(seconds)},${middle.plusSeconds(seconds)}]"
+    }
 
     internal const val MAX_SPANS = 200
     private const val HOUR = 3_600L
+
+    /** A trace can start long before a row of it. */
+    private const val DAY = 24 * HOUR
 }
 
 /** A trace: what is known about all of it, and its spans in the order they started. */

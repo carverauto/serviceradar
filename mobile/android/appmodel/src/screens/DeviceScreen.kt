@@ -57,9 +57,10 @@ enum class DeviceSection(val title: String) {
         /** Those that the user may see. */
         fun of(areas: Areas): List<DeviceSection> = entries.filter {
             when (it) {
-                AVAILABILITY, INTERFACES, CAMERAS -> true
+                AVAILABILITY, INTERFACES -> true
                 ALERTS -> areas.canOpen(ExploreList.ALERTS)
                 CHARTS -> areas.canOpen(ExploreList.METRICS)
+                CAMERAS -> areas.canSeeCameras
                 LINKS -> LINKED_LISTS.any(areas::canOpen)
             }
         }

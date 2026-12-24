@@ -81,6 +81,14 @@ import Testing
         #expect(try gauge("null", "No data").meter == nil)
     }
 
+    /// The ends of a gauge can be as far apart as a number allows.
+    @Test(arguments: [("0", 0.5), ("1.7e308", 1.0), ("-1.7e308", 0.0)])
+    func aGaugeBetweenTheLargestNumbersIsFilled(value: String, filled: Double) throws {
+        let shown = try figure(
+            #"{"kind":"gauge","value":\#(value),"min":-1.7e308,"max":1.7e308,"text":"\#(value)","unit":null}"#)
+        #expect(shown.meter?.filled == filled)
+    }
+
     @Test func availabilityCountsWhatIsThere() throws {
         let shown = try figure(
             #"{"kind":"availability","ratio":0.75,"available":9,"total":12,"text":"75%","severity":"critical"}"#)
@@ -110,6 +118,8 @@ import Testing
             (["80", "20", "null"], [[0, 1], [0, 0.25], nil]), (["-10", "30"], [[0, 0.25], [0.25, 1]]),
             (["0"], [[0, 0]]),
             (["-1.7e308", "1.7e308"], [[0, 0.5], [0.5, 1]]),
+            // The smallest number above zero still fills its bar.
+            (["5e-324"], [[0, 1]]),
         ] as [([String], [[Double]?])])
     func barsStartAtZero(values: [String], bars: [[Double]?]) throws {
         let items = values.map { #"{"label":"SITE01","value":\#($0),"text":"\#($0)","severity":null}"# }

@@ -19,6 +19,7 @@ public final class DashboardScreen: ScreenModel {
     @ObservationIgnored private let api: DashboardsAPI
     @ObservationIgnored private let onMissing: @MainActor () -> Void
     @ObservationIgnored private var request: Task<Void, Never>?
+    @ObservationIgnored private var isClosed = false
 
     /// Calls `onMissing` when the server has no such dashboard for the app.
     init(
@@ -44,22 +45,37 @@ public final class DashboardScreen: ScreenModel {
     }
 
     private func ask() {
-        guard request == nil else { return }
+        guard request == nil, !isClosed else { return }
         failure = nil
         // Goes on when the user is on another screen for a moment.
         request = Task {
+            let answer: Result<Dashboard, APIError>
             do throws(APIError) {
-                show(try await api.dashboard(id, type: type, folder: folderID))
+                answer = .success(try await api.dashboard(id, type: type, folder: folderID))
             } catch {
+                answer = .failure(error)
+            }
+            guard !Task.isCancelled else { return }
+            request = nil
+            switch answer {
+            case .success(let dashboard): show(dashboard)
+            case .failure(let error):
                 // What is on the screen stays when the server cannot be asked about it.
                 if open == nil || error == .notFound {
+                    open?.close()
                     open = nil
                     failure = error
                 }
                 if error == .notFound { onMissing() }
             }
-            request = nil
         }
+    }
+
+    func close() {
+        isClosed = true
+        request?.cancel()
+        request = nil
+        open?.close()
     }
 
     private func show(_ dashboard: Dashboard) {
@@ -67,6 +83,7 @@ public final class DashboardScreen: ScreenModel {
         isFavorite = dashboard.isFavorite
         // Loading the panels of the same definition again would not bring a missing one back.
         if let open, open.dashboard.hasSameContent(as: dashboard) { return }
+        open?.close()
         open = OpenDashboard(dashboard, api: api) { [weak self] in self?.ask() }
     }
 

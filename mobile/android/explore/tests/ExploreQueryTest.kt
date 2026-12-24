@@ -15,6 +15,7 @@ import io.kotest.property.arbitrary.orNull
 import io.kotest.property.arbitrary.string
 import io.kotest.property.checkAll
 import java.io.File
+import java.time.Duration
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
@@ -74,15 +75,23 @@ class ExploreQueryTest {
             listOf(identity, changes, openAlerts, interfaces, cameras).map { it.text }
         } + MetricChart.Agent.entries.flatMap { agent -> TimeRange.entries.map { agent.chart(device, it).query } } +
             MetricChart.traffic(device, index = 3, TimeRange.LAST_24_HOURS).query +
-            TraceQueries.summary(trace).text + TraceQueries.spans(trace, null).text +
-            TraceQueries.spans(trace, row("""{"timestamp":"2026-06-12T12:00:00.250000Z"}""")).text
+            // The row that led to the trace was written at noon.
+            listOf(NOW.plusMillis(250), null).flatMap { at ->
+                listOf(TraceQueries.summary(trace, at), TraceQueries.spans(trace, null, at)).map { it.text }
+            } +
+            TraceQueries.spans(trace, row("""{"timestamp":"2026-06-12T12:00:00.250000Z"}"""), null).text +
+            logsOfTrace(age = 45)
         // The screen of an alert is in the app model.
         val expected = contract.filter { it["list"] == JsonNull && it.text("id") != "alert" }.map { it.text("text") }
         assertEquals(emptyList<String?>(), expected - asks.toSet())
     }
 
+    /** The logs of a trace of noon, when the user asks so many days later. */
+    private fun logsOfTrace(age: Long): String =
+        TraceQueries.logs("0123456789abcdef0123456789abcdef", null, NOW, NOW + Duration.ofDays(age))
+
     @Test
-    fun linksOfADeviceNarrowTheListsAsInTheContract() {
+    fun linksNarrowTheListsAsInTheContract() {
         val queries = DeviceQueries("sr:00000000-0000-4000-8000-0000000000d1")
         val identity = row("""{"hostname":"host01.example.com","ip":"192.0.2.10"}""")
         val links = mapOf(
@@ -90,7 +99,8 @@ class ExploreQueryTest {
             "logs_of_device" to queries.list(ExploreList.LOGS, identity),
             "events_of_device" to queries.list(ExploreList.EVENTS, identity),
             "flows_of_device" to queries.list(ExploreList.FLOWS, identity),
-            "logs_of_trace" to TraceQueries.logs("0123456789abcdef0123456789abcdef"),
+            "logs_of_trace" to logsOfTrace(age = 5),
+            "logs_of_older_trace" to logsOfTrace(age = 20),
         )
         for ((id, text) in links) assertEquals(id, contract.single { it.text("id") == id }.text("text"), text)
     }

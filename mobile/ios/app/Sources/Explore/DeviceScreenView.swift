@@ -104,7 +104,7 @@ struct DeviceScreenView: View {
                 }
             }
             // The next section shows nothing of itself before it knows a camera.
-            .onAppear { screen.cameras.show() }
+            .onAppear { if place.access.canSeeCameras { screen.cameras.show() } }
         }
     }
 

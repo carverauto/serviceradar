@@ -41,6 +41,7 @@ class OpenDashboard(
             ),
         )
     private val requests = mutableMapOf<String, Job>()
+    private var isClosed = false
 
     /** When each panel is loaded again without the user. A panel that was never loaded is missing. */
     private val due = mutableMapOf<String, Instant>()
@@ -79,6 +80,16 @@ class OpenDashboard(
         }
     }
 
+    /**
+     * Stops every request, and loads nothing more. For use when the dashboard is gone, or when another
+     * definition of it takes its place.
+     */
+    fun close() {
+        isClosed = true
+        requests.values.forEach { it.cancel() }
+        requests.clear()
+    }
+
     private fun isDue(panel: Panel): Boolean {
         val due = due[panel.id] ?: return true
         return panel.refreshSeconds != null && clock.instant() >= due
@@ -89,12 +100,15 @@ class OpenDashboard(
 
     /** Loads one panel again. The old data stays until the answer arrives. */
     fun reload(panelId: String) {
+        if (isClosed) return
         val inputs = current.value.inputs
-        val panel = current.value.panels[panelId] ?: return
+        val before = current.value.panels[panelId] ?: return
         val refreshSeconds = dashboard.panels.first { it.id == panelId }.refreshSeconds ?: 0
         due[panelId] = clock.instant().plusSeconds(refreshSeconds.toLong())
-        if (panel.loading) return
-        update(panelId, panel.copy(loading = true, failure = null))
+        if (before.loading) return
+        // The failures were about the requests before.
+        val panel = before.copy(failure = null, layers = before.layers.mapValues { it.value.copy(failure = null) })
+        update(panelId, panel.copy(loading = true))
         requests[panelId] =
             scope.launch {
                 val answer = attempt { api.panel(dashboard, panelId, inputs) }
@@ -116,7 +130,9 @@ class OpenDashboard(
         inputs: PanelInputs,
     ) {
         val drawable = (result.data as? MapData)?.drawable.orEmpty()
-        val layers = drawable.associate { it.id to (before[it.id]?.copy(failure = null) ?: LayerState(it)) }
+        val layers = drawable.associate { layer ->
+            layer.id to (before[layer.id]?.takeIf { it.drawn.layer == layer } ?: LayerState(layer))
+        }
         update(panelId, PanelState(result, loading = layers.isNotEmpty(), layers = layers))
         coroutineScope {
             for (definition in drawable) {
@@ -146,7 +162,7 @@ class OpenDashboard(
 
     /** Data for the inputs before would be misleading, so it goes at once. */
     private fun change(inputs: PanelInputs) {
-        if (inputs == current.value.inputs) return
+        if (isClosed || inputs == current.value.inputs) return
         requests.values.forEach { it.cancel() }
         current.value = OpenDashboardState(inputs, current.value.panels.mapValues { PanelState() })
         reload()

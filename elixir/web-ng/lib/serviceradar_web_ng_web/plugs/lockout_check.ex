@@ -19,8 +19,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.LockoutCheck do
 
   ## Options
 
-    * `:actor_id_param` — params key to read the actor identifier
-      from (e.g. `"email"` for a password sign-in form). Optional.
+    * `:actor_id_param` — params key, or path of keys, to read the actor
+      identifier from (e.g. `["user", "email"]` for a sign-in form). Optional.
     * `:actor_id_assign` — conn assign key to read the actor
       identifier from (e.g. `:current_user`). Optional.
     * `:assign_id_field` — when reading from an assign that's a
@@ -38,6 +38,9 @@ defmodule ServiceRadarWebNGWeb.Plugs.LockoutCheck do
       verbatim instead of the default
       `{"error":"account_temporarily_locked"}`. Builder failures
       fall back to the default body and emit a logger warning.
+
+    * `:unless` — optional 1-arity function of the conn. The lockout does
+      not apply to a request for which it returns `true`.
 
   At least one of `:actor_id_param` / `:actor_id_assign` is required.
   """
@@ -83,12 +86,19 @@ defmodule ServiceRadarWebNGWeb.Plugs.LockoutCheck do
       response_mode: response_mode,
       html_redirect_to: Keyword.get(opts, :html_redirect_to, @default_html_redirect),
       html_flash: Keyword.get(opts, :html_flash, @default_html_flash),
-      json_body_builder: body_builder
+      json_body_builder: body_builder,
+      unless: Keyword.get(opts, :unless)
     }
   end
 
   @impl true
-  def call(conn, config) do
+  def call(conn, %{unless: unless} = config) when is_function(unless, 1) do
+    if unless.(conn), do: conn, else: check(conn, config)
+  end
+
+  def call(conn, config), do: check(conn, config)
+
+  defp check(conn, config) do
     case actor_id(conn, config) do
       nil ->
         conn
@@ -157,7 +167,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.LockoutCheck do
   defp resolve_redirect(path) when is_binary(path), do: path
 
   defp maybe_put_flash(conn, key, message) do
-    if Map.has_key?(conn.private, :phoenix_flash) do
+    if Map.has_key?(conn.assigns, :flash) do
       Phoenix.Controller.put_flash(conn, key, message)
     else
       conn
@@ -178,11 +188,14 @@ defmodule ServiceRadarWebNGWeb.Plugs.LockoutCheck do
   defp actor_id_from_param(%{params: %Plug.Conn.Unfetched{}}, _param), do: nil
 
   defp actor_id_from_param(conn, param) do
-    case conn.params[param] do
+    case Enum.reduce(List.wrap(param), conn.params, &param_value/2) do
       value when is_binary(value) and value != "" -> value
       _ -> nil
     end
   end
+
+  defp param_value(key, %{} = params), do: Map.get(params, key)
+  defp param_value(_key, _not_nested), do: nil
 
   defp actor_id_from_assign(_conn, nil, _field), do: nil
 
@@ -213,7 +226,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.LockoutCheck do
     Events.record(%{
       kind: :policy_denied,
       severity: :warning,
-      actor_id: actor_id,
+      actor_id: Lockouts.account_key(actor_id),
       ip: client_ip(conn),
       route: conn.request_path,
       details: %{"reason" => "account_locked"}

@@ -43,6 +43,11 @@ public final class ListScreen: ScreenModel {
         await everySecond(source.time) { rows.refreshIfDue() }
     }
 
+    func close() {
+        pause?.cancel()
+        rows.close()
+    }
+
     /// Nil takes the filter of the group away.
     public func choose(_ choice: String?, in group: String) { change { $0.choose(choice, in: group) } }
 
@@ -80,6 +85,7 @@ public final class ListScreen: ScreenModel {
         guard var next = query, next.setSearch(searchText), next != query else { return }
         pause = Task {
             do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            guard !Task.isCancelled else { return }
             change()
         }
     }

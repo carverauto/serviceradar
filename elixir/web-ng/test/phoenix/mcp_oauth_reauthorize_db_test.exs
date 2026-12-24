@@ -4,7 +4,6 @@ defmodule ServiceRadarWebNGWeb.McpOAuthReauthorizeDbTest do
 
   import ServiceRadarWebNGWeb.MobileOAuthHelpers
 
-  alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.OAuth
   alias ServiceRadarWebNG.OAuth.Pkce
@@ -18,8 +17,6 @@ defmodule ServiceRadarWebNGWeb.McpOAuthReauthorizeDbTest do
   @sso %{"service_radar_auth_method" => "oidc", "iss" => "https://idp.example.com", "sid" => "sid-1"}
 
   setup do
-    RateLimiter.clear(:oauth_authorize, "127.0.0.1")
-    RateLimiter.clear(:oauth_authorization_code, "127.0.0.1")
     previous_flag = Application.get_env(:serviceradar_web_ng, :mcp_enabled, false)
     Application.put_env(:serviceradar_web_ng, :mcp_enabled, true)
 
@@ -29,8 +26,6 @@ defmodule ServiceRadarWebNGWeb.McpOAuthReauthorizeDbTest do
     on_exit(fn ->
       Application.put_env(:serviceradar_web_ng, :mcp_enabled, previous_flag)
       if :ets.whereis(ConfigCache) != :undefined, do: :ets.delete(ConfigCache, :auth_settings)
-      RateLimiter.clear(:oauth_authorize, "127.0.0.1")
-      RateLimiter.clear(:oauth_authorization_code, "127.0.0.1")
     end)
 
     %{user: admin_user_fixture()}

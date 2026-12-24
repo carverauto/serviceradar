@@ -31,6 +31,13 @@ class RecordViewTest {
         assertNull(trace("abc"))
     }
 
+    /** The trace of a row is looked for around it. */
+    @Test
+    fun aRowSaysWhenItHappened() {
+        assertEquals(NOW, view(ExploreList.LOGS, """{"timestamp":"2026-06-12T12:00:00Z"}""").time)
+        assertEquals("events have another name for it", NOW, view(ExploreList.EVENTS, """{"time":"$NOW"}""").time)
+    }
+
     @Test
     fun anIdCannotLeadToAnotherPage() {
         val site = checkNotNull(InstallationAddress.parse("https://site01.example.com"))

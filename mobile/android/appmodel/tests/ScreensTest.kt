@@ -335,6 +335,32 @@ class ScreensTest {
     }
 
     @Test
+    fun theDashboardsCloseWhileTheUserMayNotSeeThem() = runTest {
+        val phone = signedInPhone()
+        val root = phone.path(Tab.DASHBOARDS).single()
+        phone.screens.openFolder(Tab.DASHBOARDS, "f-1", "SITE01")
+        host.features = """{"id":"dashboards","available":false,"reason":"permission_required"}"""
+        phone.app.refresh()
+        phone.settle()
+        val path = phone.path(Tab.DASHBOARDS)
+        assertTrue(path.single() is FolderScreen && path.single() !== root)
+    }
+
+    @Test
+    fun aRefreshThatIsUnderWayIsNotStartedAgain() = runTest {
+        val phone = signedInPhone()
+        fun bootstraps() = host.paths.count { it == "/api/mobile/v1/bootstrap" }
+        val before = bootstraps()
+        phone.app.refresh()
+        // The server has the request, and its answer is on the way back.
+        testScheduler.advanceTimeBy(FakeInternet.ONE_WAY_MILLIS * 3 / 2)
+        // Another panel learns at the same time that the session ended.
+        phone.app.refresh()
+        phone.settle()
+        assertEquals(before + 1, bootstraps())
+    }
+
+    @Test
     fun aDashboardThatCouldNotBeOpenedCanBeTriedAgain() = runTest {
         val phone = signedInPhone()
         val root = see<FolderScreen>(phone, Tab.DASHBOARDS)

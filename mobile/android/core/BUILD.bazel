@@ -34,10 +34,10 @@ kt_jvm_library(
         srcs = ["tests/%s.kt" % name],
         data = [
             "//map:shared_cases",
-            "@arrow_files//:BUILD.bazel",
-            "@arrow_files//:arrow_files",
+            "@mobile_contracts//arrow:BUILD.bazel",
+            "@mobile_contracts//arrow:files",
         ],
-        jvm_flags = ["-Darrow.files=$(rootpath @arrow_files//:BUILD.bazel)"],
+        jvm_flags = ["-Darrow.files=$(rootpath @mobile_contracts//arrow:BUILD.bazel)"],
         test_class = "com.serviceradar.mobile.core." + name,
         deps = [
             ":core",
@@ -59,9 +59,9 @@ kt_jvm_library(
 genrule(
     name = "arrow_seeds",
     testonly = True,
-    srcs = ["@arrow_files//:arrow"],
+    srcs = ["@mobile_contracts//arrow:arrow"],
     outs = ["arrow_seeds.txt"],
-    cmd = "echo $(rootpaths @arrow_files//:arrow) | tr -d '\\n' | tr ' ' ',' > $@",
+    cmd = "echo $(rootpaths @mobile_contracts//arrow:arrow) | tr -d '\\n' | tr ' ' ',' > $@",
 )
 
 kt_jvm_test(
@@ -78,7 +78,7 @@ kt_jvm_test(
     ],
     data = [
         ":arrow_seeds",
-        "@arrow_files//:arrow",
+        "@mobile_contracts//arrow:arrow",
     ],
     main_class = "com.code_intelligence.jazzer.Jazzer",
     deps = [

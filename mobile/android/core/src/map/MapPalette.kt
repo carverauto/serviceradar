@@ -13,7 +13,7 @@ enum class MapColorName { OK, WARNING, CRITICAL, UNKNOWN, BRAND, INK, MUTED }
  * The names are those of mobile/design/tokens.json; a status name stands for its foreground colour. The app makes
  * its palettes from the generated tokens. [Light] and [Dark] are for MapProof and the shared cases.
  */
-class MapPalette(
+data class MapPalette(
     val isDark: Boolean,
     val ok: String,
     val warning: String,
@@ -80,10 +80,15 @@ private fun contrast(first: String, second: String): Double {
     return (max(a, b) + 0.05) / (min(a, b) + 0.05)
 }
 
+/** Black for anything that is not `#rrggbb`. */
 private fun luminance(color: String): Double {
-    fun channel(start: Int): Double {
-        val value = color.substring(start, start + 2).toInt(16) / 255.0
+    val rgb = if (color.matches(HEX_COLOR)) color.substring(1).toInt(16) else 0
+    fun channel(shift: Int): Double {
+        val value = (rgb shr shift and 0xFF) / 255.0
         return if (value <= 0.04045) value / 12.92 else ((value + 0.055) / 1.055).pow(2.4)
     }
-    return 0.2126 * channel(1) + 0.7152 * channel(3) + 0.0722 * channel(5)
+    return 0.2126 * channel(16) + 0.7152 * channel(8) + 0.0722 * channel(0)
 }
+
+/** A colour as `#rrggbb`. */
+internal val HEX_COLOR = Regex("#[0-9a-fA-F]{6}")

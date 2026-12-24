@@ -225,6 +225,31 @@ import Testing
         #expect(Set(device.network.requestedHosts.dropFirst(earlier)) == ["host02.example.com"])
     }
 
+    @Test func theDashboardsCloseWhileTheUserMayNotSeeThem() async throws {
+        let screens = try await signIn()
+        let root = screens.first(of: .dashboards)
+        screens.openFolder("f-1", title: "SITE01", in: .dashboards)
+        device.network.features = ["dashboards: permission_required"]
+        device.app.refresh()
+        try await device.wait {
+            if case .noDashboards? = screens.first(of: .home) { true } else { false }
+        }
+        #expect(screens.path(of: .dashboards).isEmpty && screens.first(of: .dashboards) != root)
+    }
+
+    @Test func aScreenTheUserLeftAsksForNothingMore() async throws {
+        let screens = try await signIn()
+        device.network.dashboards.panels = ["p-1"]
+        screens.open(try entry("d-1", on: try await root(screens)), in: .dashboards)
+        guard case .dashboard(let screen)? = screens.path(of: .dashboards).last else { return #expect(Bool(false)) }
+        try await see(screen)
+        let open = try #require(screen.open)
+        screens.setPath([], of: .dashboards)
+        let requests = asked.count
+        await open.reload()
+        #expect(asked.count == requests)
+    }
+
     @Test func aDashboardThatCouldNotBeOpenedCanBeTriedAgain() async throws {
         let screens = try await signIn()
         screens.open(try entry("d-1", on: try await root(screens)), in: .dashboards)

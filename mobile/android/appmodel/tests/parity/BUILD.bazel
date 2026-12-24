@@ -18,6 +18,7 @@ kt_jvm_test(
         "//:features.json",
         "@mobile_contracts//:BUILD.bazel",
         "@mobile_contracts//:files",
+        "@mobile_contracts//arrow",
     ],
     env = {
         "CONTRACTS_BUILD_FILE": "$(rootpath @mobile_contracts//:BUILD.bazel)",

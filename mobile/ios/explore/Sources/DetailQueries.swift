@@ -59,21 +59,40 @@ public struct PartQuery: Equatable, Sendable {
 
     public static func alert(_ id: String) -> Self { Self("in:alerts id:\(SRQLText.quoted(id))", limit: 1) }
 
-    public static func trace(_ id: String) -> Self {
-        Self("in:otel_trace_summaries trace_id:\(SRQLText.quoted(id)) time:last_7d", limit: 1)
+    /// `at` is the time of the row that led to the trace.
+    public static func trace(_ id: String, at: Date?) -> Self {
+        Self("in:otel_trace_summaries trace_id:\(SRQLText.quoted(id)) time:\(around(at, day))", limit: 1)
     }
 
-    /// The spans of a trace, around its time when that is known.
-    public static func spans(of id: String, near summary: SRQLRow?) -> Self {
-        let time = summary?.time("timestamp").map { at in
-            // Queries have whole seconds.
-            let (start, end) = (at.addingTimeInterval(-3600), at.addingTimeInterval(3600))
-            return "[\(start.formatted(.iso8601)),\(end.formatted(.iso8601))]"
-        }
+    /// The spans of a trace, around the time of its summary, because the server reads less then.
+    public static func spans(of id: String, near summary: SRQLRow?, at: Date?) -> Self {
+        let time = summary?.time("timestamp").map { around($0, 3600) } ?? around(at, day)
         return Self(
-            "in:otel_traces trace_id:\(SRQLText.quoted(id)) time:\(time ?? "last_7d") sort:start_time_unix_nano:asc",
-            limit: 200)
+            "in:otel_traces trace_id:\(SRQLText.quoted(id)) time:\(time) sort:start_time_unix_nano:asc", limit: 200)
     }
+}
+
+/// The query for the logs of a trace, with a time of the chips when one goes back far enough.
+public func logsQuery(ofTrace id: String, near summary: SRQLRow?, at: Date?, now: Date) -> String {
+    let time = summary?.time("timestamp") ?? at
+    let days = time.map { now.timeIntervalSince($0) / day }
+    let scope = ExploreQuery.Scope.trace(id)
+    if let days, days >= 29 {
+        return "in:\(ExploreList.logs.entity) \(scope.token) time:\(around(time, day)) \(ExploreList.logs.sort)"
+    }
+    var query = ExploreQuery(.logs, scope: scope)
+    if let days, days < 6 { query.setTime(.last7Days) } else { query.setTime(.last30Days) }
+    return query.text
+}
+
+/// In seconds. A trace can start long before a row of it.
+private let day: TimeInterval = 24 * 3600
+
+/// Queries have whole seconds. Without a time, as far back as the lists go.
+private func around(_ at: Date?, _ seconds: TimeInterval) -> String {
+    guard let at else { return TimeRange.last30Days.rawValue }
+    let (start, end) = (at.addingTimeInterval(-seconds), at.addingTimeInterval(seconds))
+    return "[\(start.formatted(.iso8601)),\(end.formatted(.iso8601))]"
 }
 
 extension TimeRange {

@@ -18,6 +18,9 @@ public protocol InstallationStorage: Sendable {
     func deleteSavedQueries(for id: UUID) throws
     /// Deletes the list, and the tokens, saved queries and cached data of every installation.
     func deleteAll() throws
+    /// Deletes the pictures of background maps, which the device keeps for all installations together. Returns when
+    /// they are gone.
+    func deleteMapTiles() async throws
 }
 
 /// The system browser, which shares the user's login with the web.

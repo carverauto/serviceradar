@@ -37,14 +37,15 @@ import Testing
 
     /// The server refuses the rest, so a link to it would only lead to an error.
     @Test func linksAndSectionsNeedTheirPermission() async throws {
-        let nothing = ExploreAccess(try await bootstrap(features: ["devices: permission_required"]))
+        let nothing = ExploreAccess(
+            try await bootstrap(features: ["devices: permission_required", "camera_live_view: permission_required"]))
         #expect(!nothing.canOpen(.device(id: "a")) && !nothing.canOpen(.alert(id: "a")) && !nothing.canChangeAlerts)
         #expect(nothing.canOpen(.dashboard(.authored, id: "a")))
-        #expect(DeviceSection.visible(for: nothing) == [.availability, .interfaces, .cameras])
+        #expect(DeviceSection.visible(for: nothing) == [.availability, .interfaces])
 
         let some = ExploreAccess(
             try await bootstrap(
-                features: ["devices", "flows: starrocks_required"],
+                features: ["devices", "flows: starrocks_required", "camera_live_view: webrtc_disabled"],
                 permissions: [
                     "observability.alerts.view", "observability.alerts.manage", "observability.events.view",
                 ]))

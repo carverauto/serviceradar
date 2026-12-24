@@ -45,6 +45,8 @@ from tiles import tile
 
 DASHBOARDS = "/api/mobile/v1/dashboards"
 QUERY = "/api/query"
+# The tiles of the background, at an address of their own like those of a tile server.
+TILES = "/tiles/"
 # What the apps open in the browser.
 WEB_PAGES = (
     *("/alerts/", "/cameras/", "/dashboard/", "/dashboards/", "/devices/", "/events/", "/logs/"),
@@ -166,17 +168,22 @@ class Installation:
         match method, path.split("/"):
             case "POST", ["", "api", "mobile", "v1", "alerts", alert, action]:
                 return Reply(200, self._explore.change_alert(alert, action, parse_json(body)))
+        if path.startswith(TILES):
+            match method, path.removeprefix(TILES).split("/"):
+                case "GET", [("light" | "dark") as theme, _, _, _]:
+                    return Reply(200, tile(theme), {"Content-Type": "image/png"})
+            raise NotFound
+        if not path.startswith(DASHBOARDS + "/"):
+            raise NotFound
         match method, path.removeprefix(DASHBOARDS + "/").split("/"):
             case "GET", [("authored" | "package") as kind, dashboard]:
                 return Reply(200, catalog.definition(kind, dashboard))
-            case "POST", ["authored" | "package", dashboard, "panels", panel, "data"]:
-                return Reply(200, catalog.panel(dashboard, panel, parse_json(body)))
+            case "POST", [("authored" | "package") as kind, dashboard, "panels", panel, "data"]:
+                return Reply(200, catalog.panel(kind, dashboard, panel, parse_json(body)))
             case "POST", ["package", dashboard, "panels", panel, "layers", layer, "data"]:
                 content, unplaced = catalog.layer(dashboard, panel, layer, parse_json(body))
                 headers = {"x-serviceradar-truncated": "false", "x-serviceradar-unplaced": str(unplaced)}
                 return Reply(200, content, headers | {"Content-Type": "application/vnd.apache.arrow.file"})
-            case "GET", ["", "tiles", ("light" | "dark") as theme, _, _, _]:
-                return Reply(200, tile(theme), {"Content-Type": "image/png"})
         raise NotFound
 
 
@@ -237,7 +244,9 @@ class Handler(BaseHTTPRequestHandler):
         if fault.status:
             reply = fault.reply()
         else:
-            bearer = self.headers.get("Authorization", "").removeprefix("Bearer ")
+            scheme, _, bearer = self.headers.get("Authorization", "").partition(" ")
+            if scheme != "Bearer":
+                bearer = ""
             reply = installation.answer(self.command, url.path, dict(parse_qsl(url.query)), body, bearer)
         if fault.drop:
             self.connection.shutdown(socket.SHUT_RDWR)

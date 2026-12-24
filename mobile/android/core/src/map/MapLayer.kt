@@ -11,7 +11,7 @@ data class PositionFields(val longitude: String, val latitude: String)
 /** Which zoom levels show a layer; null means no limit. */
 data class ZoomRange(val min: Double?, val max: Double?)
 
-class ClusterRule(
+data class ClusterRule(
     val radius: Double,
     /** From this zoom level on, every point is drawn by itself. */
     val disableAtZoom: Int,
@@ -27,7 +27,7 @@ sealed interface MapLayer {
     /** Null when the author names no details for a row. */
     val sheet: MapSheet?
 
-    class Points(
+    data class Points(
         override val id: String,
         override val zoom: ZoomRange,
         override val sheet: MapSheet?,
@@ -37,7 +37,7 @@ sealed interface MapLayer {
         val cluster: ClusterRule?,
     ) : MapLayer
 
-    class Labels(
+    data class Labels(
         override val id: String,
         override val zoom: ZoomRange,
         override val sheet: MapSheet?,
@@ -47,7 +47,7 @@ sealed interface MapLayer {
         val color: ColorRule,
     ) : MapLayer
 
-    class Lines(
+    data class Lines(
         override val id: String,
         override val zoom: ZoomRange,
         override val sheet: MapSheet?,
@@ -59,10 +59,15 @@ sealed interface MapLayer {
     ) : MapLayer
 
     companion object {
-        /** Returns null when this app cannot draw the layer: an unknown type, or a required key is missing. */
+        /**
+         * Returns null when this app cannot draw the layer: an unknown type, an ID that is not made of letters,
+         * digits, - and _, or a required key is missing.
+         */
         fun parse(json: JsonObject): MapLayer? {
-            val id = json.string("id") ?: return null
-            val zoom = ZoomRange(json.number("min_zoom"), json.number("max_zoom"))
+            val id = json.string("id")?.takeIf(LAYER_ID::matches) ?: return null
+            val low = json.within("min_zoom", ZOOM_LIMITS)
+            val high = json.within("max_zoom", ZOOM_LIMITS)
+            val zoom = if (low != null && high != null && low > high) ZoomRange(high, low) else ZoomRange(low, high)
             val sheet = (json["sheet"] as? JsonObject)?.let(MapSheet::parse)
             return when (val type = json.string("type")) {
                 "scatterplot" -> Points(
@@ -81,7 +86,7 @@ sealed interface MapLayer {
                     sheet,
                     position = json.position("position") ?: return null,
                     textField = json.string("text_field") ?: return null,
-                    size = (json.number("size") ?: 12.0).coerceIn(8.0, 32.0),
+                    size = json.within("size", 8.0..32.0) ?: 12.0,
                     color = ColorRule.parse(json, "color", MapColorName.INK),
                 )
 
@@ -92,7 +97,7 @@ sealed interface MapLayer {
                     source = json.position("source_position") ?: return null,
                     target = json.position("target_position") ?: return null,
                     curved = type == "arc",
-                    width = json.number("width") ?: 2.0,
+                    width = json.within("width", 1.0..16.0) ?: 2.0,
                     color = ColorRule.parse(json, "color", MapColorName.BRAND),
                 )
 
@@ -101,16 +106,21 @@ sealed interface MapLayer {
         }
 
         private fun cluster(json: JsonObject) = ClusterRule(
-            radius = json.number("radius_pixels") ?: 50.0,
-            disableAtZoom = (json.number("disable_at_zoom") ?: 7.0).coerceIn(1.0, MAX_MAP_ZOOM).toInt(),
+            radius = json.within("radius_pixels", 8.0..200.0) ?: 50.0,
+            disableAtZoom = (json.within("disable_at_zoom", 1.0..MAX_MAP_ZOOM) ?: 7.0).toInt(),
             sums = json.strings("aggregate_fields").orEmpty(),
             fill = MapColor.parse(json["fill_color"]) ?: MapColor.Named(MapColorName.BRAND),
         )
+
+        private val LAYER_ID = Regex("[A-Za-z0-9_-]+")
+        private val ZOOM_LIMITS = 0.0..MAX_MAP_ZOOM
     }
 }
 
-internal fun JsonObject.strings(name: String): List<String>? =
-    (this[name] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content }
+/** Null when [name] is not a list of strings only. */
+internal fun JsonObject.strings(name: String): List<String>? = (this[name] as? JsonArray)?.map {
+    (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.content ?: return null
+}
 
 private fun JsonObject.position(name: String): PositionFields? =
     strings(name)?.takeIf { it.size == 2 }?.let { PositionFields(it[0], it[1]) }

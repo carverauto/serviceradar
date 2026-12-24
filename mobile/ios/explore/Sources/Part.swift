@@ -25,6 +25,7 @@ public final class Part<Value: Equatable & Sendable> {
     @ObservationIgnored private let time: ScreenTime
     @ObservationIgnored private var request: Task<Void, Never>?
     @ObservationIgnored private var askedAt: ContinuousClock.Instant?
+    @ObservationIgnored private var isClosed = false
 
     public init(time: ScreenTime = .system, _ load: @escaping Load) {
         self.time = time
@@ -78,13 +79,19 @@ public final class Part<Value: Equatable & Sendable> {
         if case .shown(let value, let failure) = state { state = .shown(edit(value), failure: failure) }
     }
 
+    /// Stops the request that is under way, and every later one. What is here stays.
+    public func close() {
+        isClosed = true
+        cancel()
+    }
+
     private func cancel() {
         request?.cancel()
         request = nil
     }
 
     private func ask() {
-        guard request == nil else { return }
+        guard request == nil, !isClosed else { return }
         askedAt = time.now()
         if case .failed = state { state = .loading }
         let load = load

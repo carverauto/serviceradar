@@ -2,6 +2,7 @@ package com.serviceradar.mobile.dashboards
 
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.core.InstallationAddress
+import com.serviceradar.mobile.core.map.MAX_MAP_ZOOM
 import java.net.URI
 
 /** Bytes are refused as a whole, or decode to something that is safe to open and to draw. */
@@ -16,6 +17,11 @@ object DocumentFuzz {
         orNull { SearchPage.decode(data) }?.dashboards?.forEach { checkPath(it.webPath) }
         orNull { Dashboard.decode(data) }?.let { dashboard ->
             checkPath(dashboard.webPath)
+            check(dashboard.panels.distinctBy { it.id } == dashboard.panels)
+            check(dashboard.panels.all { (it.refreshSeconds ?: 0) <= Panel.MAX_REFRESH_SECONDS })
+            val basemap = dashboard.basemap
+            check(basemap == null || basemap.tiles(isDark = true).startsWith("https://"))
+            check(basemap == null || basemap.attribution.isNotBlank())
             check(dashboard.panels.phoneRows().sumOf { it.size } == dashboard.panels.size)
             val grid = dashboard.panels.tabletGrid().map { it.layout }
             check(grid.size == dashboard.panels.size)
@@ -31,13 +37,26 @@ object DocumentFuzz {
 
     private fun checkData(data: PanelData) = when (data) {
         is PanelData.Value -> check((data.trend.orEmpty().map { it.value } + data.value).all(::canBeDrawn))
+
         is PanelData.Gauge -> check(canBeDrawn(data.fraction))
+
         is PanelData.Availability -> check(canBeDrawn(data.ratio))
+
         is PanelData.Series -> check(data.series.all { line -> line.points.all { canBeDrawn(it.value) } })
+
         is PanelData.Categories -> check(data.items.all { canBeDrawn(it.value) })
+
         is PanelData.Table -> check(data.rows.all { it.size == data.columns.size })
+
         is PanelData.Pivot -> check(data.rows.all { it.cells.size == data.columns.size })
-        is MapData -> check(data.camera?.let { listOf(it.longitude, it.latitude, it.zoom).all(::canBeDrawn) } != false)
+
+        is MapData -> {
+            val camera = data.camera
+            check(camera == null || (camera.latitude in -90.0..90.0 && camera.longitude in -180.0..180.0))
+            check(camera == null || camera.zoom in 0.0..MAX_MAP_ZOOM)
+            check(data.layers.size <= MapData.MAX_LAYERS && data.layers.distinctBy { it.id } == data.layers)
+        }
+
         is PanelData.StatusList, is PanelData.Unsupported -> Unit
     }
 

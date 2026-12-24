@@ -138,15 +138,19 @@ import Testing
         #expect(server.queries.count == 4)
     }
 
-    @Test(arguments: [("limit:20", "(20)", []), ("limit:900", "(500)", ["Showing the first 500 rows."])])
-    func aQueryWithALimitHasOnePage(limit: String, sent: String, notes: [String]) async throws {
-        server.rows = [#"{"id":"1"}"#]
-        server.hasMore = true
+    /// The last one has all of its rows.
+    @Test(arguments: [
+        ("limit:20", "(20)", 20, []), ("limit:900", "(500)", 500, ["Showing the first 500 rows."]),
+        ("limit:900", "(500)", 3, []),
+    ])
+    func aQueryWithALimitHasOnePage(limit: String, sent: String, rows: Int, notes: [String]) async throws {
+        server.rows = (0..<rows).map { #"{"id":"\#($0)"}"# }
+        server.hasMore = rows > 3
         let list = try list(try await signIn(), .events, "in:events \(limit)")
         list.load()
         try await device.wait { !list.rows.results.pages.isEmpty }
         let contents = list.contents(installation: host, context)
-        #expect(contents.notes == notes && !contents.hasMore && contents.rows.count == 1)
+        #expect(contents.notes == notes && !contents.hasMore && contents.rows.count == rows)
         #expect(server.queries == ["in:events \(limit) \(sent)"])
     }
 
@@ -217,6 +221,40 @@ import Testing
         #expect(editor.problem == "Start with what to search, for example in:logs." && words(screens).count == 2)
         editor.text += " "
         #expect(editor.problem == nil)
+    }
+
+    @Test func aScreenTheUserLeftAsksForNothingMore() async throws {
+        let screens = try await signIn()
+        let events = try list(screens, .events)
+        events.load()
+        try await device.wait { server.queries.count == 1 }
+        screens.openEditor(events.text, in: .observe)
+        // The logs take the place of the events.
+        screens.run(try editor(screens, "in:logs"), in: .observe)
+        screens.openDevice("d1", title: "host01", in: .observe)
+        guard case .device(let home)? = screens.path(of: .observe).last else { return #expect(Bool(false)) }
+        home.identity.show()
+        try await device.wait { server.queries.count == 2 }
+        screens.setPath([], of: .observe)
+
+        await events.rows.open(events.text, pageSize: 50)
+        await events.rows.refresh()
+        home.identity.retry()
+        await home.refresh()
+        #expect(server.queries.count == 2)
+    }
+
+    /// The server keeps it for longer than the lists go back by themselves.
+    @Test func aTraceIsLookedForAroundTheRowThatLedToIt() async throws {
+        let screens = try await signIn()
+        let written = try #require(Date(serverText: "2026-05-10T12:00:00Z"))
+        screens.openTrace("t-1", at: written, in: .observe)
+        guard case .trace(let trace)? = screens.path(of: .observe).last else { return #expect(Bool(false)) }
+        trace.trace.show()
+        try await device.wait { trace.trace.state == .empty }
+        let day = "time:[2026-05-09T12:00:00Z,2026-05-11T12:00:00Z]"
+        #expect(server.queries.count == 2 && server.queries.allSatisfy { $0.contains(day) })
+        #expect(trace.logs(now: written.addingTimeInterval(33 * 86400)).contains(day))
     }
 
     @Test func theFirstScreenOfATabStays() async throws {
@@ -317,6 +355,19 @@ import Testing
         try await device.letLateAnswersArrive()
         #expect(server.actions.isEmpty)
         screens.dismissAlertResult()
+        #expect(screens.alertResult == nil)
+    }
+
+    @Test func anActionTellsNothingAfterTheUserHasSignedOut() async throws {
+        let screens = try await signIn()
+        device.network.isHolding = true
+        screens.changeAlert("a-1", title: "Alert a-1", .resolve)
+        try await device.wait { device.network.heldPaths == ["/api/mobile/v1/alerts/a-1/resolve"] }
+        device.app.signOut()
+        #expect(screens.changingAlerts.isEmpty)
+        device.network.isHolding = false
+        try await device.settle()
+        try await device.letLateAnswersArrive()
         #expect(screens.alertResult == nil)
     }
 }

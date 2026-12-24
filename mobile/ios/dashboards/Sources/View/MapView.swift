@@ -104,7 +104,9 @@ public enum MapLink: Equatable, Sendable {
         case .device: self = .device(id: id)
         case .alert: self = .alert(id: id)
         // Packages are known by a name, and all others by a number.
-        case .dashboard: self = .dashboard(UUID(uuidString: id) == nil ? .package : .authored, id: id)
+        case .dashboard:
+            guard (try? Requests.segment(id)) != nil else { return nil }
+            self = .dashboard(UUID(uuidString: id) == nil ? .package : .authored, id: id)
         }
     }
 }
@@ -129,14 +131,16 @@ extension MapData {
     func notes(
         _ state: OpenDashboard.PanelState, _ formats: Formats, describe: (APIError) -> String
     ) -> [String] {
-        guard !drawable.isEmpty else { return [] }
+        let omitted =
+            omittedLayers > 0 ? "Not all layers are shown, because a map can have at most \(Self.maximumLayers)." : nil
+        guard !drawable.isEmpty else { return [omitted].compactMap(\.self) }
         let notes = layers.flatMap { layer -> [String] in
             guard case .drawable(let layer) = layer else { return [layer.unsupported].compactMap(\.self) }
             let prefix = layers.count > 1 ? "\(words(layer.id)): " : ""
             return state.layers[layer.id]?.notes(formats, describe: describe).map { prefix + $0 } ?? []
         }
-        let isEmpty = state.layers.values.allSatisfy(\.isKnownToBeEmpty)
-        return isEmpty ? notes + ["There is nothing to show on this map."] : notes
+        let isEmpty = drawable.allSatisfy { state.layers[$0.id]?.isKnownToBeEmpty == true }
+        return notes + [omitted, isEmpty ? "There is nothing to show on this map." : nil].compactMap(\.self)
     }
 }
 

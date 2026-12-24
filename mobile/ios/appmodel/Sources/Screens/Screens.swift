@@ -20,15 +20,17 @@ public final class Screens {
     public var savedQueries: SavedQueryStore { source.saved }
 
     /// The IDs of the alerts that an action is changing.
-    public internal(set) var changingAlerts: Set<String> = []
+    public var changingAlerts: Set<String> { Set(alertChanges.keys) }
     /// How an action ended whose alert is no longer on any screen.
     public internal(set) var alertResult: AlertResult?
 
+    /// By the ID of the alert.
+    var alertChanges: [String: Task<Void, Never>] = [:]
     var paths: [AppTab: [Screen]]
     @ObservationIgnored private var home: Home
     @ObservationIgnored private let api: DashboardsAPI
     @ObservationIgnored let source: ExploreSource
-    @ObservationIgnored private var changing: Set<Change> = []
+    @ObservationIgnored private var changing: [Change: Task<Void, Never>] = [:]
 
     init(api: DashboardsAPI, source: ExploreSource, home: Home, access: ExploreAccess) {
         self.api = api
@@ -51,7 +53,8 @@ public final class Screens {
 
     /// The user went back.
     public func setPath(_ path: [Screen], of tab: AppTab) {
-        if let first = first(of: tab) { paths[tab] = [first] + path }
+        guard let first = first(of: tab) else { return }
+        replace(tab, with: [first] + path)
     }
 
     /// Opens a dashboard. One that runs only in the browser has no screen.
@@ -79,8 +82,8 @@ public final class Screens {
         let place = paths[tab]?.lastIndex {
             if case .folder(let folder) = $0 { folder.id == id } else { false }
         }
-        if let place {
-            paths[tab]?.removeSubrange((place + 1)...)
+        if let place, let path = paths[tab] {
+            replace(tab, with: Array(path[...place]))
         } else {
             paths[tab]?.append(.folder(FolderScreen(id: id, title: title, api: api)))
         }
@@ -94,16 +97,22 @@ public final class Screens {
     /// Does nothing while the last change of the same dashboard is on its way.
     public func setFavorite(_ isFavorite: Bool, _ type: DashboardType, id: String) {
         let change = Change(type: type, id: id)
-        guard changing.insert(change).inserted else { return }
+        guard changing[change] == nil else { return }
         favoriteNotSaved = nil
-        Task {
+        changing[change] = Task {
+            let answer: Result<Bool, APIError>
             do throws(APIError) {
-                let saved = try await api.setFavorite(isFavorite, type, id: id)
-                for screen in paths.values.joined() { screen.favoriteChanged(saved, type, id: id) }
+                answer = .success(try await api.setFavorite(isFavorite, type, id: id))
             } catch {
-                favoriteNotSaved = error
+                answer = .failure(error)
             }
-            changing.remove(change)
+            guard !Task.isCancelled else { return }
+            changing[change] = nil
+            switch answer {
+            case .success(let saved):
+                for screen in paths.values.joined() { screen.favoriteChanged(saved, type, id: id) }
+            case .failure(let error): favoriteNotSaved = error
+            }
         }
     }
 
@@ -114,7 +123,26 @@ public final class Screens {
         self.access = access
         guard next != home else { return }
         home = next
-        paths[.home] = [first(next)]
+        replace(.home, with: [first(next)])
+        // Nothing of the dashboards stays while the user may not see them.
+        if case .noDashboards = next {
+            replace(.dashboards, with: [.folder(FolderScreen(id: nil, title: "", api: api))])
+        }
+    }
+
+    /// Stops what every screen is waiting for. Called when the user leaves the installation.
+    func close() {
+        for task in changing.values { task.cancel() }
+        changing = [:]
+        for task in alertChanges.values { task.cancel() }
+        alertChanges = [:]
+        for screen in paths.values.joined() { screen.close() }
+    }
+
+    /// The screens that are no longer in the path stop what they are waiting for.
+    func replace(_ tab: AppTab, with path: [Screen]) {
+        for screen in paths[tab, default: []] where !path.contains(screen) { screen.close() }
+        paths[tab] = path
     }
 
     private func first(_ home: Home) -> Screen {
@@ -125,8 +153,8 @@ public final class Screens {
             // Only the server knows whether the app can show it.
             .home(
                 DashboardScreen(.package, id: id, title: link.title, folderID: nil, api: api) { [weak self] in
-                    guard let self, self.home == home else { return }
-                    paths[.home]?[0] = favorites(link)
+                    guard let self, self.home == home, let path = paths[.home] else { return }
+                    replace(.home, with: [favorites(link)] + path.dropFirst())
                 })
         case .favorites(let link): favorites(link)
         case .noDashboards(let reason): .noDashboards(reason)

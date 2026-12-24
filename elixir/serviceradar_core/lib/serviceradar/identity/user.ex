@@ -622,9 +622,10 @@ defmodule ServiceRadar.Identity.User do
   def idp_managed_identity?(%{external_id: id}) when is_binary(id) and id != "", do: true
   def idp_managed_identity?(_), do: false
 
-  # Helper function for password verification
-  defp verify_password(nil, _hash), do: false
-  defp verify_password(_password, nil), do: false
-  defp verify_password(_password, ""), do: false
-  defp verify_password(password, hash), do: PasswordHash.verify(password, hash)
+  defp verify_password(password, hash) when is_binary(hash) and hash != "",
+    do: PasswordHash.verify(password, hash)
+
+  # An account without a password costs the same work as a wrong password, so the
+  # time of the answer does not show that the account exists.
+  defp verify_password(_password, _hash), do: Bcrypt.no_user_verify()
 end

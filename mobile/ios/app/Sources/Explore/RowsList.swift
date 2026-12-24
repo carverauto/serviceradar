@@ -23,7 +23,7 @@ struct RowsList<Item: View, Header: View>: View {
             } header: {
                 VStack(alignment: .leading, spacing: Spacing.xsmall) {
                     if let age = contents.age { Text(age) }
-                    ForEach(contents.notes, id: \.self) { Text($0) }
+                    ForEach(Array(contents.notes.enumerated()), id: \.offset) { _, note in Text(note) }
                 }
                 .font(TypeScale.caption)
                 .foregroundStyle(Palette.muted)

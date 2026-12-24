@@ -7,11 +7,16 @@ public struct ExploreAccess: Equatable, Sendable {
     private let permissions: Set<String>
     private let devices: Access
     private let flows: Access
+    /// Also when this installation cannot show them live. Recordings alone are not enough.
+    public let canSeeCameras: Bool
 
     public init(_ bootstrap: Bootstrap) {
         permissions = bootstrap.permissions
         devices = bootstrap.access(to: .devices)
         flows = bootstrap.access(to: .flows)
+        canSeeCameras = !bootstrap.features.contains {
+            $0.id == "camera_live_view" && $0.reason == "permission_required"
+        }
     }
 
     public func access(to list: ExploreList) -> Access {

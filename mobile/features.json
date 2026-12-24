@@ -244,7 +244,9 @@
       "id": "dashboards.map",
       "title": "See the map of a package dashboard and its rows",
       "requirement": "mobile-observability: Package dashboards stay reachable",
-      "scenarios": [],
+      "scenarios": [
+        "map_layer_limit.json"
+      ],
       "ios": {
         "state": "done",
         "ui_tests": [

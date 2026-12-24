@@ -119,4 +119,21 @@ import Testing
         await load.value
         #expect(calls.panelGone == 1)
     }
+
+    @Test func aGoneLayerIsNotReportedAgainWhenThePanelCannotBeAsked() async throws {
+        let load = Task { await open.reload(map) }
+        _ = try await transport.received(1)
+        let first = try await answerPanel(0, then: 3)
+        await transport.answer(first.links, .success(HTTPResponse(status: 404)))
+        await transport.answer(first.sites, rows(2))
+        await load.value
+        #expect(calls.panelGone == 1)
+
+        let retry = Task { await open.reload(map) }
+        _ = try await transport.received(4)
+        await transport.answer(3, .failure(.offline))
+        await retry.value
+        #expect(open.states[map.id]?.failure == .offline && layers["links"]?.failure == nil)
+        #expect(calls.panelGone == 1)
+    }
 }

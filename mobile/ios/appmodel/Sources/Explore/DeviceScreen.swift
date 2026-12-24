@@ -31,9 +31,10 @@ public enum DeviceSection: CaseIterable, Sendable {
     public static func visible(for access: ExploreAccess) -> [DeviceSection] {
         allCases.filter { section in
             switch section {
-            case .availability, .interfaces, .cameras: true
+            case .availability, .interfaces: true
             case .alerts: access.canSee(.alerts)
             case .usage: access.canSee(.metrics)
+            case .cameras: access.canSeeCameras
             case .links: linkedLists.contains(where: access.canSee)
             }
         }
@@ -97,11 +98,18 @@ public final class DeviceScreen: ScreenModel {
     public func refresh() async {
         await withTaskGroup(of: Void.self) { group in
             group.addTask { await self.identity.refresh() }
-            for part in [availability, alerts, interfaces, cameras] + usage.values {
+            for part in sections {
                 group.addTask { await part.refresh() }
             }
         }
     }
+
+    func close() {
+        identity.close()
+        for part in sections { part.close() }
+    }
+
+    private var sections: [Part<[SRQLRow]>] { [availability, alerts, interfaces, cameras] + usage.values }
 
     /// The server has a newer state of an alert.
     func changed(_ change: Alert) {
@@ -143,6 +151,8 @@ public final class InterfacesScreen: ScreenModel {
         }
         await everySecond(source.time) { rows.refreshIfDue() }
     }
+
+    func close() { rows.close() }
 }
 
 /// An interface of a device, and what goes through it.
@@ -170,4 +180,6 @@ public final class InterfaceScreen: ScreenModel {
         time = range
         traffic?.restart(source.load(.traffic(ofInterface: index, of: uid, range)))
     }
+
+    func close() { traffic?.close() }
 }

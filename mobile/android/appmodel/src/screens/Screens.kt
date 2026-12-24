@@ -14,6 +14,7 @@ import com.serviceradar.mobile.explore.ExploreList
 import com.serviceradar.mobile.explore.ExploreQuery
 import com.serviceradar.mobile.explore.ExploreRow
 import com.serviceradar.mobile.explore.SrqlText
+import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -101,9 +102,10 @@ class Screens internal constructor(
         if ((path(tab).last() as? AlertScreen)?.id != id) push(tab, AlertScreen(id, title, services, scope.child()))
     }
 
-    /** [summary] is the row of the trace, when the user came from one. */
-    fun openTrace(tab: Tab, id: String, summary: SrqlRow? = null) {
-        if ((path(tab).last() as? TraceScreen)?.id != id) push(tab, TraceScreen(id, summary, services, scope.child()))
+    /** The user came from the row of the trace, which is its [summary], or from another row of the time [at]. */
+    fun openTrace(tab: Tab, id: String, summary: SrqlRow? = null, at: Instant? = null) {
+        if ((path(tab).last() as? TraceScreen)?.id == id) return
+        push(tab, TraceScreen(id, summary, at, services, scope.child()))
     }
 
     /** Shows the rows of the query [text], or of the list as it is without a filter. */
@@ -241,6 +243,11 @@ class Screens internal constructor(
         home = next
         path(Tab.HOME).forEach { it.close() }
         current.update { it + (Tab.HOME to listOf(first(next))) }
+        // Nothing of the dashboards stays while the user may not see them.
+        if (next is Home.NoDashboards) {
+            path(Tab.DASHBOARDS).forEach { it.close() }
+            current.update { it + (Tab.DASHBOARDS to listOf(folder(null, ""))) }
+        }
     }
 
     internal fun close() = scope.cancel()
@@ -251,7 +258,7 @@ class Screens internal constructor(
         // Only the server knows whether the app can show it.
         is Home.Package ->
             dashboard(DashboardType.PACKAGE, home.id, home.link.title, null, Feature.HOME_DASHBOARD) {
-                replaceHome(favorites(home.link))
+                if (this.home == home) replaceHome(favorites(home.link))
             }
 
         is Home.Favorites -> favorites(home.link)

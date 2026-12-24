@@ -39,6 +39,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/camera/edge_snapshot_db_test.exs",
     "test/serviceradar/camera/inventory_lifecycle_db_test.exs",
     "test/serviceradar/camera/poster_db_test.exs",
+    "test/serviceradar/camera/ptz_audit_db_test.exs",
     "test/serviceradar/camera/source_lifecycle_db_test.exs",
     "test/serviceradar/camera/stream_address_ingest_test.exs",
     "test/serviceradar/camera/stream_secret_scrub_worker_test.exs",
@@ -157,6 +158,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/inventory/sync_ingestor_source_linkage_test.exs",
     "test/serviceradar/inventory/visibility_profile_audit_test.exs",
     "test/serviceradar/inventory/web_property_db_test.exs",
+    "test/serviceradar/jobs/alerts_retention_worker_db_test.exs",
     "test/serviceradar/jobs/prune_stale_agents_worker_test.exs",
     "test/serviceradar/jobs/refresh_logs_severity_stats_worker_db_test.exs",
     "test/serviceradar/jobs/root_span_ratio_worker_db_test.exs",
@@ -234,6 +236,7 @@ ASYNC_INTEGRATION_SRCS = [
 SERIAL_INTEGRATION_MODULE_COUNTS = {
     "test/serviceradar/camera/access_db_test.exs": 1,
     "test/serviceradar/camera/lifecycle_db_test.exs": 1,
+    "test/serviceradar/camera/ptz_session_db_test.exs": 1,
     "test/serviceradar/camera/relay_session_lifecycle_test.exs": 1,
     "test/serviceradar/camera/relay_session_manager_test.exs": 1,
     "test/integration/camera_ingest_ownership_integration_test.exs": 1,

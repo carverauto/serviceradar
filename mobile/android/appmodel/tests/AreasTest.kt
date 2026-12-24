@@ -1,8 +1,11 @@
 package com.serviceradar.mobile.appmodel
 
+import com.serviceradar.mobile.appmodel.screens.DeviceSection
 import com.serviceradar.mobile.core.Bootstrap
 import com.serviceradar.mobile.dashboards.view.MapLink
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AreasTest {
@@ -63,6 +66,14 @@ class AreasTest {
         permissions = listOf("observability.alerts.view")
         val areas = areas("devices" to "permission_required")
         assertEquals(listOf(false, true), listOf(device, alert).map(areas::canOpen))
+    }
+
+    /** The server refuses the cameras of a device to a user who may only see recordings. */
+    @Test
+    fun aDeviceShowsCamerasOnlyToWhoMaySeeThem() {
+        fun sections(reason: String) = DeviceSection.of(areas("camera_live_view" to reason))
+        assertFalse(DeviceSection.CAMERAS in sections("permission_required"))
+        assertTrue("the installation is the reason", DeviceSection.CAMERAS in sections("webrtc_disabled"))
     }
 
     @Test

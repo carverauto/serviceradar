@@ -21,6 +21,7 @@ import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -75,6 +76,9 @@ class AppModel(
     val browserPage: StateFlow<String?> = page.asStateFlow()
 
     private var work: Job? = null
+
+    /** The [work] that asks the server again what the user may do, while it is under way. */
+    private var refreshing: Job? = null
     private var isStarted = false
     private var pending: PendingSignIn? = null
     private var isBrowserOpen = false
@@ -232,7 +236,7 @@ class AppModel(
         // Nothing is saved any more after the user has signed out.
         val own = scope.child()
         val queries = SavedQueryList(storage.savedQueries(installation.id), user, own, clock)
-        val services = Services(session, decoding, queries, clock, onSessionEnded = ::refresh)
+        val services = Services(session, decoding, queries, clock) { refresh(installation.id) }
         return AppState.Ready(installation, bootstrap, session, Screens(services, Home.of(bootstrap), own))
     }
 
@@ -283,9 +287,15 @@ class AppModel(
     /** The user is done with the installation. A session that ends by itself leaves the saved queries. */
     private suspend fun leave(installation: Installation) {
         // First, because the server may take long to answer, and the system can end the app before.
-        val queries = runCatching { stored { storage.savedQueries(installation.id).delete() } }
+        val queries = try {
+            stored { storage.savedQueries(installation.id).delete() }
+            null
+        } catch (e: ApiException.StorageUnavailable) {
+            e
+        }
+        currentCoroutineContext().ensureActive()
         connections.signOut(installation)
-        queries.getOrThrow()
+        queries?.let { throw it }
     }
 
     /**
@@ -293,7 +303,13 @@ class AppModel(
      * a request of any screen ends with [ApiException.SessionEnded].
      */
     fun refresh() {
-        val ready = shown.value as? AppState.Ready ?: return
+        (shown.value as? AppState.Ready)?.let { refresh(it.installation.id) }
+    }
+
+    /** Does nothing when [id] is no longer shown, or while the same question is on its way. */
+    private fun refresh(id: UUID) {
+        val ready = (shown.value as? AppState.Ready)?.takeIf { it.installation.id == id } ?: return
+        if (refreshing?.isActive == true && refreshing === work) return
         begin(ready) {
             try {
                 val bootstrap = ready.session.bootstrap()
@@ -306,6 +322,7 @@ class AppModel(
                 if (e is ApiException.Forbidden) throw e
             }
         }
+        refreshing = work
     }
 
     private fun leaveBrowser(notice: SignInNotice?) {
@@ -360,6 +377,7 @@ class AppModel(
 
     /** Whoever sees the sign-in screen has nothing of the server left on the phone. */
     private suspend fun showSignIn(installation: Installation, notice: SignInNotice?) {
+        currentCoroutineContext().ensureActive()
         connections.signOut(installation)
         replace(AppState.SignIn(installation, notice))
     }

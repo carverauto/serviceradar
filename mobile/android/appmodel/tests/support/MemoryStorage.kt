@@ -9,6 +9,9 @@ class MemoryStorage : AppStorage {
     /** While this is set, nothing can be written or deleted. */
     var isReadOnly = false
 
+    /** While this is set, the saved queries cannot be deleted. */
+    var areQueriesStuck = false
+
     /** How long every call takes. */
     var callMillis = CALL_MILLIS
 
@@ -58,7 +61,10 @@ class MemoryStorage : AppStorage {
 
         override suspend fun write(bytes: ByteArray) = change { documents[name] = bytes }
 
-        override suspend fun delete() = change { documents.remove(name) }
+        override suspend fun delete() = change {
+            if (areQueriesStuck && name.startsWith("queries/")) throw IOException("queries")
+            documents.remove(name)
+        }
     }
 
     companion object {

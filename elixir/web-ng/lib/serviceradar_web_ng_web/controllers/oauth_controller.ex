@@ -67,12 +67,16 @@ defmodule ServiceRadarWebNGWeb.OAuthController do
   alias ServiceRadar.Identity.OAuthClient
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.User
+  alias ServiceRadar.Security.AuthLockout
   alias ServiceRadar.Security.Lockouts
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Mcp.OAuth
   alias ServiceRadarWebNGWeb.ClientIP
   alias ServiceRadarWebNGWeb.OAuth.CodeGrants
+  alias ServiceRadarWebNGWeb.PasswordLogin
+  alias ServiceRadarWebNGWeb.Plugs.RateLimit
+  alias ServiceRadarWebNGWeb.SignInLimits
 
   require Logger
 
@@ -80,12 +84,9 @@ defmodule ServiceRadarWebNGWeb.OAuthController do
   @default_ttl_seconds 3600
   @rum_session_summary_scope OAuthClient.rum_session_summary_scope()
   @docs_search_scope OAuthClient.docs_search_scope()
-  # Per-grant rate limits live in
-  # `config :serviceradar_core, ServiceRadar.Security.RateLimiter`
-  # as the `:oauth_password_grant` and `:oauth_client_credentials`
-  # buckets. The OAuth `/token` endpoint is multiplexed by
-  # `grant_type`, so the rate-limit check stays inline here rather
-  # than at the pipeline level.
+  # The `/token` endpoint is multiplexed by `grant_type`, so the limits are
+  # taken here rather than in a pipeline. The password grant shares the limits
+  # of the sign-in forms.
 
   @doc """
   OAuth2 token endpoint.
@@ -129,75 +130,65 @@ defmodule ServiceRadarWebNGWeb.OAuthController do
     password = params["password"]
 
     cond do
-      is_nil(username) or is_nil(password) ->
+      not (is_binary(username) and is_binary(password)) ->
         error_response(conn, 400, "invalid_request", "Missing username or password")
 
-      Lockouts.active_lockout(username) ->
-        Logger.warning("OAuth password grant against locked account: #{username}")
-        error_response(conn, 423, "account_locked", "Account temporarily locked")
+      from_another_site?(conn) ->
+        error_response(conn, 400, "invalid_request", "The password grant is not available to other web sites")
 
       true ->
-        do_handle_password(conn, params, username, password)
+        case RateLimit.take(conn, SignInLimits.password(conn, username)) do
+          {:ok, conn} -> do_handle_password(conn, params, username, password)
+          {:error, retry_after} -> rate_limited_response(conn, retry_after)
+        end
+    end
+  end
+
+  # This route has no CSRF token, so any web page can make its visitors' browsers
+  # send wrong passwords and use up the limits of their address. A browser names
+  # the page's origin on every such POST; other clients send none.
+  defp from_another_site?(conn) do
+    case get_req_header(conn, "origin") do
+      [] -> false
+      [origin | _] -> URI.parse(origin).host != conn.host
     end
   end
 
   defp do_handle_password(conn, params, username, password) do
-    client_ip = get_client_ip(conn)
+    scopes = parse_scopes(params["scope"] || "read write")
 
-    case RateLimiter.check_and_record(:oauth_password_grant, client_ip) do
-      {:error, retry_after} ->
-        rate_limited_response(conn, retry_after)
+    with nil <- Lockouts.active_lockout(username),
+         {:ok, user} <- PasswordLogin.verify(conn, username, password, "oauth_password_grant"),
+         {:ok, token, _full_claims} <-
+           Guardian.create_api_token(user,
+             scopes: Enum.map(scopes, &scope_to_atom/1),
+             claims: %{"scope" => Enum.join(scopes, " ")},
+             ttl: {@default_ttl_seconds, :second}
+           ) do
+      conn
+      |> put_resp_content_type("application/json")
+      |> put_resp_header("cache-control", "no-store")
+      |> put_resp_header("pragma", "no-cache")
+      |> send_resp(
+        200,
+        Jason.encode!(%{
+          access_token: token,
+          token_type: "Bearer",
+          expires_in: @default_ttl_seconds,
+          scope: Enum.join(scopes, " ")
+        })
+      )
+    else
+      %AuthLockout{} ->
+        Logger.warning("OAuth password grant against locked account: #{username}")
+        error_response(conn, 423, "account_locked", "Account temporarily locked")
 
-      :ok ->
-        actor = SystemActor.system(:oauth_token)
-        scopes = parse_scopes(params["scope"] || "read write")
-        scopes_atoms = Enum.map(scopes, &scope_to_atom/1)
-        extra_claims = %{"scope" => Enum.join(scopes, " ")}
+      {:error, :invalid_credentials} ->
+        error_response(conn, 401, "invalid_grant", "Invalid username or password")
 
-        with {:ok, user} <-
-               User.authenticate(username, password, actor: actor),
-             {:ok, token, _full_claims} <-
-               Guardian.create_api_token(user,
-                 scopes: scopes_atoms,
-                 claims: extra_claims,
-                 ttl: {@default_ttl_seconds, :second}
-               ) do
-          conn
-          |> put_resp_content_type("application/json")
-          |> put_resp_header("cache-control", "no-store")
-          |> put_resp_header("pragma", "no-cache")
-          |> send_resp(
-            200,
-            Jason.encode!(%{
-              access_token: token,
-              token_type: "Bearer",
-              expires_in: @default_ttl_seconds,
-              scope: Enum.join(scopes, " ")
-            })
-          )
-        else
-          {:error, reason} when reason in [:invalid_credentials, :authentication_failed] ->
-            Lockouts.record_failed_login(username, %{
-              ip: client_ip,
-              route: conn.request_path,
-              method: "oauth_password_grant"
-            })
-
-            error_response(conn, 401, "invalid_grant", "Invalid username or password")
-
-          {:error, %Ash.Error.Invalid{}} ->
-            Lockouts.record_failed_login(username, %{
-              ip: client_ip,
-              route: conn.request_path,
-              method: "oauth_password_grant"
-            })
-
-            error_response(conn, 401, "invalid_grant", "Invalid username or password")
-
-          {:error, reason} ->
-            Logger.error("Failed to create password grant token: #{inspect(reason)}")
-            error_response(conn, 500, "server_error", "Failed to generate access token")
-        end
+      {:error, reason} ->
+        Logger.error("Failed to create password grant token: #{inspect(reason)}")
+        error_response(conn, 500, "server_error", "Failed to generate access token")
     end
   end
 

@@ -17,6 +17,8 @@ data class RecordView(
     val page: WebPath? = null,
     val deviceUid: String? = null,
     val traceId: String? = null,
+    /** When it happened. */
+    val time: Instant? = null,
 ) {
     companion object {
         /** A log, an event, a metric or a flow. The other lists have screens that ask for more. */
@@ -39,6 +41,7 @@ data class RecordView(
                 },
                 deviceUid = if (list == ExploreList.FLOWS) row.text("device_uid") else null,
                 traceId = if (list == ExploreList.FLOWS) null else row.text("trace_id")?.let(::storedTrace),
+                time = row.instant("timestamp") ?: row.instant("time"),
             )
         }
 

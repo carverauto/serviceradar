@@ -38,10 +38,10 @@ swift_test(
     data = [
         "//design:tokens.json",
         "//map:shared_cases",
-        "@arrow_files",
+        "@mobile_contracts//arrow:files",
     ],
     discover_tests = False,
-    env = {"ARROW_FIXTURES": "$(rootpaths @arrow_files)"},
+    env = {"ARROW_FIXTURES": "$(rootpaths @mobile_contracts//arrow:files)"},
     deps = [
         ":ServiceRadarCore",
         "@swift_property_based//:PropertyBased",

@@ -125,6 +125,9 @@ defmodule ServiceRadarWebNGWeb.Components.SRQLComponentsTest do
     assert Builder.build(enabled) =~ "sort:triggered_at:asc"
     assert source_sql.(Builder.build(enabled)) =~ ~r/order by[^)]*triggered_at"? asc/i
 
+    assert {:ok, resolved} = Builder.parse("in:alerts context:resource sort:resolved_at:desc limit:5")
+    assert source_sql.(Builder.build(resolved)) =~ ~r/order by[^)]*resolved_at"? desc/i
+
     assert {:ok, unsorted} = Builder.parse("in:logs sort:observed_timestamp:asc limit:5")
     refute Map.has_key?(Builder.update(unsorted, %{"context" => "resource"}), "context")
 

@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -108,6 +109,24 @@ class MapLayersTest {
     }
 
     @Test
+    fun aChangedLayerShowsItsNewDefinitionAlsoWhenItsRowsFail() = runTest {
+        val open = open()
+        open.reload("map-1")
+        delay(200)
+        val before = open.layer("sites").drawn.layer
+        val changed = Documents.read("panel_map").decodeToString()
+            .replace("\"default_fill_color\": \"muted\"", "\"default_fill_color\": \"critical\"")
+        server.answers["map-1"] = { ok(changed) }
+        server.answers["sites"] = { throw IOException("request lost") }
+        open.reload("map-1")
+        delay(200)
+        val described = (open.map.result?.data as MapData).drawable.single { it.id == "sites" }
+        assertNotEquals(before, described)
+        assertEquals(described, open.layer("sites").drawn.layer)
+        assertTrue(open.layer("sites").failure is ApiException.Offline)
+    }
+
+    @Test
     fun aMapThatLeftTheScreenKeepsNoRowsAndLoadsThemAgain() = runTest {
         val open = open()
         open.reload()
@@ -131,6 +150,22 @@ class MapLayersTest {
         server.answers["links"] = { HttpResponse(404, emptyMap(), ByteArray(0)) }
         open().reload("map-1")
         delay(200)
+        assertEquals(1, panelsGone)
+    }
+
+    @Test
+    fun aGoneLayerIsNotReportedAgainWhenThePanelCannotBeAsked() = runTest {
+        server.answers["links"] = { HttpResponse(404, emptyMap(), ByteArray(0)) }
+        val open = open()
+        open.reload("map-1")
+        delay(200)
+        assertEquals(1, panelsGone)
+
+        server.answers["map-1"] = { throw IOException("request lost") }
+        open.reload("map-1")
+        delay(200)
+        assertTrue(open.map.failure is ApiException.Offline)
+        assertNull(open.layer("links").failure)
         assertEquals(1, panelsGone)
     }
 

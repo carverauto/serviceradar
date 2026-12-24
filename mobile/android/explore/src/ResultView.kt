@@ -6,6 +6,7 @@ import com.serviceradar.mobile.dashboards.PanelData.Table.ColumnType
 import com.serviceradar.mobile.dashboards.SrqlRow
 import com.serviceradar.mobile.dashboards.view.Formats
 import com.serviceradar.mobile.dashboards.view.LineChart
+import com.serviceradar.mobile.dashboards.view.NO_VALUE
 import com.serviceradar.mobile.dashboards.view.RowView
 import com.serviceradar.mobile.dashboards.view.row
 import com.serviceradar.mobile.dashboards.view.text
@@ -18,6 +19,8 @@ object ResultView {
         val only = (source[columns.singleOrNull()] as? Cell.Nested)?.value as? JsonObject
         val fields = if (only == null) source else source.nested(columns.single())
         val names = if (only == null) columns else only.keys.sorted()
+        // An object can be empty.
+        if (names.isEmpty()) return RowView(NO_VALUE)
         // Which column holds times is not known, and other text stays as it is.
         return row(names.map { RowView.Field(it, text(fields[it] ?: Cell.Empty, ColumnType.DATETIME, formats)) })
     }

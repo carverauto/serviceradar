@@ -17,9 +17,10 @@ extension TimeRange? {
 extension DashboardVariable {
     /// The values to choose from. Empty when the user types one.
     public var choices: [String] {
-        if options.isEmpty { return type == .boolean ? ["true", "false"] : [] }
+        let values = options.isEmpty && type == .boolean ? ["true", "false"] : options
+        if values.isEmpty { return [] }
         // Otherwise nobody could go back to it.
-        return defaultValue.isEmpty && !options.contains("") ? [""] + options : options
+        return defaultValue.isEmpty && !values.contains("") ? [""] + values : values
     }
 
     /// What the user reads for one of the choices. A query leaves out a filter without a value.

@@ -36,6 +36,14 @@ class MapDrawingTest {
     }
 
     @Test
+    fun anEqualPaletteKeepsTheLayers() {
+        val sites = rows("sites")
+        val before = drawing(listOf(sites), MapPalette.Light, null)
+        val after = drawing(listOf(sites), MapPalette.Light.copy(), before)
+        assertSame(before.layers[0], after.layers[0])
+    }
+
+    @Test
     fun aThemeChangeRecoloursEveryLayer() {
         val sites = rows("sites")
         val before = drawing(listOf(sites), MapPalette.Light, null)

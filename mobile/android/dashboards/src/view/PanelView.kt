@@ -132,7 +132,8 @@ private fun gauge(data: PanelData.Gauge, formats: Formats): PanelView.Body {
 }
 
 private fun availability(data: PanelData.Availability, formats: Formats): PanelView.Body {
-    val detail = if (data.available == null || data.total == null) null else "${data.available} of ${data.total}"
+    val (available, total) = data.available to data.total
+    val detail = if (available == null || total == null) null else "${numberText(available)} of ${numberText(total)}"
     val filled = data.ratio?.coerceIn(0.0, 1.0)?.toFloat()
     val meter = filled?.let { PanelView.Meter(it, "Availability ${data.text}, from 0% to 100%.") }
     val trend = data.trend?.let { LineChart.trend(it, unit = null, formats) }

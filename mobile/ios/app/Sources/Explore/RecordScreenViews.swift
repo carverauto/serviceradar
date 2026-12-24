@@ -72,7 +72,8 @@ struct TraceScreenView: View {
                     Section {
                         if place.access.canSee(.logs) {
                             LinkRow(title: "Logs of this trace") {
-                                place.screens.openList(.logs, text: screen.logs, in: place.tab)
+                                place.screens.openList(
+                                    .logs, text: screen.logs(now: reading.context.now), in: place.tab)
                             }
                         }
                         PageRow(webPath: screen.webPath, place: place)

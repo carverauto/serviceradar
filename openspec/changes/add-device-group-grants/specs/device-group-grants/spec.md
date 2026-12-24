@@ -21,7 +21,8 @@ The system SHALL provide a `DeviceGroupGrant` resource linking one
 `Identity.UserGroup` to one `Inventory.DeviceGroup` together with the set of
 permission keys the grant confers. Grant permission keys MUST be validated
 against the canonical RBAC permission catalog and MUST be scopable: one of
-`devices.update`, `devices.cameras.view` and `devices.cameras.recordings.view`.
+`devices.update`, `devices.cameras.view`, `devices.cameras.recordings.view` and
+`devices.cameras.ptz.control`.
 A given user group and device group pair MUST be unique.
 
 #### Scenario: Admin grants a team write access to its devices

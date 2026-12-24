@@ -17,6 +17,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -100,7 +101,8 @@ internal fun FieldList(fields: List<RowView.Field>) = SelectionContainer {
         Modifier.padding(horizontal = Spacing.medium),
         verticalArrangement = Arrangement.spacedBy(Spacing.small),
     ) {
-        for (field in fields) FieldItem(field)
+        // A newer answer can have other fields, and an open text stays with its own.
+        for (field in fields) key(field.label) { FieldItem(field) }
     }
 }
 

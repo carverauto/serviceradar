@@ -3,6 +3,14 @@
 All notable changes to palisade are recorded here. The project follows
 [Semantic Versioning](https://semver.org/).
 
+## Unreleased
+
+### Security & Safety Fixes
+
+- `Palisade.ClientIP`: read the end of an oversized forwarding header, which the
+  nearest proxies wrote, instead of ignoring the header. A client behind a trusted
+  proxy could send a long header to be counted and logged as the proxy.
+
 ## 0.3.1
 
 ### Security & Safety Fixes

@@ -118,6 +118,10 @@ import Testing
         let page = try answer(rows)
         let view = ResultView([page], text: "in:camera_sources", context)
         #expect(view.rows.map { $0.row.fields.map(\.label) } == [["a", "b", "c", "d"]] && view.chart == nil)
+        for empty: SRQLRow in [["payload": .object([:])], [:]] {
+            let view = ResultView([try answer([empty])], text: "in:camera_sources", context)
+            #expect(view.rows.map(\.row.title) == ["-"])
+        }
 
         let point: SRQLRow = ["timestamp": .string("2026-06-12T11:45:00Z"), "value": .string("1.5"), "series": .null]
         let series = try answer([point, point])

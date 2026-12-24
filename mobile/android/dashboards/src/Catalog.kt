@@ -113,7 +113,7 @@ class FolderPage private constructor(
                 dashboards = document.objects("dashboards", DashboardEntry::decode),
                 templates = document.objects("templates", DashboardEntry::decode),
                 favorites = document.objects("favorites", DashboardEntry::decode),
-                next = document.int("next_page"),
+                next = nextPage(document),
             )
         }
     }
@@ -134,8 +134,11 @@ class SearchPage private constructor(
             SearchPage(
                 folders = document.objects("folders", Folder::decode),
                 dashboards = document.objects("dashboards", DashboardEntry::decode),
-                next = document.int("next_page"),
+                next = nextPage(document),
             )
         }
     }
 }
+
+/** Pages count from 0, so a page after this one is never 0 or less. */
+private fun nextPage(document: JsonObject): Int? = document.int("next_page")?.takeIf { it > 0 }

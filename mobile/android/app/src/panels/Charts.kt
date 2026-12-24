@@ -76,6 +76,8 @@ private fun Plot(chart: LineChart) {
         val gutter = ticks.maxOf { it.second.size.width } + Spacing.small.toPx()
         val inset = ticks.maxOf { it.second.size.height } / 2f
         val area = Rect(gutter, inset, size.width - LINE_WIDTH.toPx(), size.height - inset)
+        // A panel narrower than the numbers of its axis has no room for the lines.
+        if (area.width <= 0f || area.height <= 0f) return@Canvas
         for ((tick, text) in ticks) {
             val y = area.at(Spot(0f, tick.y)).y
             drawLine(palette.line, Offset(area.left, y), Offset(size.width, y), 1.dp.toPx())
@@ -91,7 +93,8 @@ fun TrendView(chart: LineChart, modifier: Modifier = Modifier) {
     val palette = LocalPalette.current
     Canvas(modifier.fillMaxWidth().height(40.dp).clearAndSetSemantics { contentDescription = chart.description }) {
         val edge = LINE_WIDTH.toPx()
-        drawLines(chart, Rect(edge, edge, size.width - edge, size.height - edge), palette)
+        val area = Rect(edge, edge, size.width - edge, size.height - edge)
+        if (area.width > 0f && area.height > 0f) drawLines(chart, area, palette)
     }
 }
 
@@ -160,7 +163,7 @@ fun BarView(bar: RowView.Bar, modifier: Modifier = Modifier) =
 private fun Track(start: Float, end: Float, height: Dp, color: Color, modifier: Modifier) {
     val radius = RoundedCornerShape(height / 2)
     Canvas(modifier.fillMaxWidth().height(height).background(LocalPalette.current.subtle, radius)) {
-        if (end <= start) return@Canvas
+        if (!(end > start)) return@Canvas
         val corner = CornerRadius(size.height / 2)
         val left = size.width * start
         drawRoundRect(color, Offset(left, 0f), Size(size.width * (end - start), size.height), corner)

@@ -3,7 +3,6 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeCompletedRequestDbTest do
   use ServiceRadarWebNG.AshTestHelpers
 
   alias ServiceRadar.Identity.McpOAuthCode
-  alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.OAuth
   alias ServiceRadarWebNG.OAuth.Pkce
   alias ServiceRadarWebNG.OAuth.Server
@@ -13,15 +12,11 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeCompletedRequestDbTest do
   @redirect "http://127.0.0.1:43721/callback"
 
   setup do
-    RateLimiter.clear(:oauth_authorize, "127.0.0.1")
-    RateLimiter.clear(:oauth_authorization_code, "127.0.0.1")
     previous = Application.get_env(:serviceradar_web_ng, :mcp_enabled, false)
     Application.put_env(:serviceradar_web_ng, :mcp_enabled, true)
 
     on_exit(fn ->
       Application.put_env(:serviceradar_web_ng, :mcp_enabled, previous)
-      RateLimiter.clear(:oauth_authorize, "127.0.0.1")
-      RateLimiter.clear(:oauth_authorization_code, "127.0.0.1")
     end)
 
     user = admin_user_fixture()

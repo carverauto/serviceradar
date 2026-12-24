@@ -46,6 +46,8 @@ public final class AlertScreen: ScreenModel {
         await everySecond(source.time) { alert.refreshIfDue() }
     }
 
+    func close() { alert.close() }
+
     /// The server has a newer state of an alert.
     func changed(_ change: Alert) {
         // A refresh that is on its way may still bring the state from before.

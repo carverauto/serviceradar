@@ -13,6 +13,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -34,7 +35,6 @@ import com.serviceradar.mobile.explore.ExploreList
 import com.serviceradar.mobile.explore.PartState
 import com.serviceradar.mobile.explore.RecordView
 import com.serviceradar.mobile.explore.SnoozeTime
-import com.serviceradar.mobile.explore.TraceQueries
 import com.serviceradar.mobile.explore.TraceView
 import com.serviceradar.mobile.panels.DetailsDialog
 import com.serviceradar.mobile.panels.RowItem
@@ -60,7 +60,7 @@ fun RecordContent(screen: RecordScreen, place: Place, modifier: Modifier = Modif
 @Composable
 private fun RecordLinks(view: RecordView, place: Place) = Section(title = null) {
     view.traceId?.takeIf { place.areas.canOpen(ExploreList.TRACES) }?.let { id ->
-        LinkButton(stringResource(R.string.open_trace)) { place.screens.openTrace(place.tab, id) }
+        LinkButton(stringResource(R.string.open_trace)) { place.screens.openTrace(place.tab, id, at = view.time) }
     }
     view.deviceUid?.takeIf { place.areas.canOpen(ExploreList.DEVICES) }?.let { uid ->
         LinkButton(stringResource(R.string.open_device)) { place.screens.openDevice(place.tab, uid, title = "") }
@@ -99,7 +99,7 @@ fun TraceContent(screen: TraceScreen, place: Place, modifier: Modifier = Modifie
             Section(title = null) {
                 if (place.areas.canOpen(ExploreList.LOGS)) {
                     LinkButton(stringResource(R.string.trace_logs)) {
-                        place.screens.openList(place.tab, ExploreList.LOGS, TraceQueries.logs(screen.id))
+                        place.screens.openList(place.tab, ExploreList.LOGS, screen.logs(Instant.now()))
                     }
                 }
                 BrowserButton(TraceView.page(screen.id), place)
@@ -151,11 +151,13 @@ private fun AlertButtons(id: String, alert: Alert, place: Place) {
         verticalArrangement = Arrangement.spacedBy(Spacing.xsmall),
     ) {
         for (kind in alert.actions(Instant.now())) {
-            when (kind) {
-                AlertAction.Kind.ACKNOWLEDGE -> ActionButton(kind, isEnabled) { send(AlertAction.Acknowledge) }
-                AlertAction.Kind.SNOOZE -> SnoozeButton(isEnabled) { send(AlertAction.Snooze(it)) }
-                AlertAction.Kind.UNSNOOZE -> ActionButton(kind, isEnabled) { send(AlertAction.Unsnooze) }
-                AlertAction.Kind.RESOLVE -> ActionButton(kind, isEnabled) { isResolving = true }
+            key(kind) {
+                when (kind) {
+                    AlertAction.Kind.ACKNOWLEDGE -> ActionButton(kind, isEnabled) { send(AlertAction.Acknowledge) }
+                    AlertAction.Kind.SNOOZE -> SnoozeButton(isEnabled) { send(AlertAction.Snooze(it)) }
+                    AlertAction.Kind.UNSNOOZE -> ActionButton(kind, isEnabled) { send(AlertAction.Unsnooze) }
+                    AlertAction.Kind.RESOLVE -> ActionButton(kind, isEnabled) { isResolving = true }
+                }
             }
         }
     }

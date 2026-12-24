@@ -59,6 +59,12 @@ public final class PagedList<Page: ResultPage> {
         phase = .idle
     }
 
+    /// Stops the request that is under way, and every later one. The pages stay.
+    public func close() {
+        request?.cancel()
+        load = nil
+    }
+
     /// Changes the pages that are here, for example after the user changed an entry.
     public func change(_ edit: (Page) -> Page) { pages = pages.map(edit) }
 
@@ -101,7 +107,10 @@ public final class PagedList<Page: ResultPage> {
                 phase = .idle
             case .failure(let error):
                 // The installation no longer has the place these rows came from.
-                if error == .rejected(reason: "starrocks_required") { pages = [] }
+                if error == .rejected(reason: "starrocks_required") {
+                    pages = []
+                    refreshedAt = nil
+                }
                 phase = .failed(error)
             }
         }

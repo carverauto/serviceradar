@@ -4,6 +4,7 @@ import com.serviceradar.mobile.dashboards.Cell
 import com.serviceradar.mobile.dashboards.PanelData
 import com.serviceradar.mobile.dashboards.PanelData.Table.ColumnType
 import com.serviceradar.mobile.dashboards.Severity
+import com.serviceradar.mobile.dashboards.fractionBetween
 
 /** One entry of a list, a table or a bar chart. */
 data class RowView(
@@ -60,9 +61,7 @@ private fun barAxis(data: PanelData.Categories): BarAxis {
 }
 
 private class BarAxis(private val low: Double, private val high: Double) {
-    // Halves, because the difference of two large numbers can be too large for a Double.
-    fun position(value: Double): Float =
-        if (low == high) 0f else ((value / 2 - low / 2) / (high / 2 - low / 2)).coerceIn(0.0, 1.0).toFloat()
+    fun position(value: Double): Float = (fractionBetween(value, low, high) ?: 0.0).toFloat()
 }
 
 internal fun rows(data: PanelData.Table, formats: Formats): List<RowView> = data.rows.map { cells ->

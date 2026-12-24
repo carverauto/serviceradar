@@ -72,7 +72,7 @@ class RowList(private val api: SrqlApi, scope: CoroutineScope, private val clock
             val limit = SrqlText.limit(query)
             val rows = rowCount(pages)
             return when {
-                limit != null -> "Showing the first $MAX_ROWS rows.".takeIf { limit > MAX_ROWS && rows > 0 }
+                limit != null -> "Showing the first $MAX_ROWS rows.".takeIf { limit > MAX_ROWS && rows >= MAX_ROWS }
                 rows >= MAX_KEPT -> "Showing the first 10,000 rows."
                 else -> null
             }

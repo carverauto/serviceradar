@@ -1,0 +1,26 @@
+{
+  "data": {
+    "kind": "gauge",
+    "label": "Disk used",
+    "max": 100,
+    "min": 0,
+    "severity": "warning",
+    "text": "76.0",
+    "trend": [
+      [
+        "2026-06-11T12:00:00Z",
+        700
+      ],
+      [
+        "2026-06-12T12:00:00Z",
+        760
+      ]
+    ],
+    "unit": "%",
+    "value": 76
+  },
+  "error": null,
+  "generated_at": "2026-06-12T12:00:05Z",
+  "panel_id": "00000000-0000-4000-8000-0000000000a0",
+  "type": "gauge"
+}

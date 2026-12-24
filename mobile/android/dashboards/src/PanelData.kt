@@ -7,6 +7,15 @@ enum class Severity { OK, WARNING, CRITICAL, UNKNOWN }
 /** A null [value] is a gap in the line. */
 data class Point(val time: Instant, val value: Double?)
 
+/** Where [value] lies from [low] to [high], from 0 to 1. Null when they span nothing or [value] is no number. */
+internal fun fractionBetween(value: Double, low: Double, high: Double): Double? {
+    if (!(low < high) || value.isNaN()) return null
+    val span = high - low
+    // Halves, because the difference of two large numbers can be too large for a Double.
+    val fraction = if (span.isFinite()) (value - low) / span else (value / 2 - low / 2) / (high / 2 - low / 2)
+    return fraction.coerceIn(0.0, 1.0)
+}
+
 /**
  * What a panel shows. The server applied bindings, units and thresholds, so "text" is the
  * value as the user reads it.
@@ -34,14 +43,15 @@ sealed interface PanelData {
     ) : PanelData {
         /** How full the gauge is, from 0 to 1. Null when there is nothing to draw. */
         val fraction: Double?
-            get() = if (value == null || max <= min) null else ((value - min) / (max - min)).coerceIn(0.0, 1.0)
+            get() = value?.let { fractionBetween(it, min, max) }
     }
 
     data class Availability(
         /** From 0 to 1. */
         val ratio: Double?,
-        val available: Long?,
-        val total: Long?,
+        /** Not always whole: the server can measure parts of a total. */
+        val available: Double?,
+        val total: Double?,
         val text: String,
         val label: String?,
         val severity: Severity?,

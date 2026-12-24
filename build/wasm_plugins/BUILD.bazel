@@ -127,6 +127,7 @@ go_test(
     name = "plugin_runtime_test",
     srcs = [
         "awx_runtime_test.go",
+        "axis_camera_ptz_runtime_test.go",
         "declarative_check_runner_runtime_test.go",
         "http_synthetic_journey_runtime_test.go",
         "onvif_camera_runtime_test.go",
@@ -139,6 +140,7 @@ go_test(
     ],
     data = [
         ":awx_wasm",
+        ":axis_camera_wasm",
         ":declarative_check_runner_wasm",
         ":http_synthetic_journey_wasm",
         ":onvif_camera_wasm",

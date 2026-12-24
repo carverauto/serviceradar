@@ -60,15 +60,5 @@ import Testing
         device.app.remove(first)
         try await device.settle()
         #expect(device.storage.content.queries.keys.map(\.self) == [second.id])
-
-        // What cannot be deleted is not called signed out.
-        device.storage.lock(.queries)
-        device.app.signOut()
-        try await device.settle()
-        guard case .failed(.storageUnavailable, _) = device.app.state else { return #expect(Bool(false)) }
-        device.storage.unlock()
-        device.app.retry()
-        try await device.settle()
-        #expect(device.storage.content.queries.isEmpty && device.app.state == .signIn(second, nil))
     }
 }

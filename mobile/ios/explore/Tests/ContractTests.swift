@@ -57,16 +57,33 @@ import Testing
             "device_cameras": .cameras(of: device),
             "interface_traffic_last_24h": .traffic(ofInterface: 3, of: device, .last24Hours),
             "device_memory_last_24h": .usage(.memory, of: device, .last24Hours),
-            "device_disk_last_24h": .usage(.disk, of: device, .last24Hours), "trace_summary": .trace(trace),
-            "trace_spans": .spans(of: trace, near: ["timestamp": .string("2026-06-12T12:00:00.000000Z")]),
-            "trace_spans_without_summary": .spans(of: trace, near: nil),
+            "device_disk_last_24h": .usage(.disk, of: device, .last24Hours),
+            // The row that led to the trace was written at noon.
+            "trace_summary": .trace(trace, at: context.now), "trace_summary_without_time": .trace(trace, at: nil),
+            "trace_spans": .spans(of: trace, near: ["timestamp": .string("2026-06-12T12:00:00.000000Z")], at: nil),
+            "trace_spans_without_summary": .spans(of: trace, near: nil, at: context.now),
+            "trace_spans_without_time": .spans(of: trace, near: nil, at: nil),
             "alert": .alert("00000000-0000-4000-8000-0000000000e1"),
         ].mapValues(\.text)
         for time in TimeRange.allCases {
             expected["device_cpu_\(time.rawValue)"] = PartQuery.usage(.cpu, of: device, time).text
         }
+        expected["logs_of_old_trace"] = logsOfTrace(age: 45)
         let examples = try Self.examples().filter { $0.list == nil }.map { ($0.id, $0.text) }
         #expect(Dictionary(uniqueKeysWithValues: examples) == expected)
+    }
+
+    /// The logs of a trace of noon, when the user asks so many days later.
+    private func logsOfTrace(age: Double) -> String {
+        logsQuery(
+            ofTrace: "0123456789abcdef0123456789abcdef", near: nil, at: context.now,
+            now: context.now.addingTimeInterval(age * 86400))
+    }
+
+    @Test func aTraceLeadsToItsOwnLogs() throws {
+        let examples = Dictionary(uniqueKeysWithValues: try Self.examples().map { ($0.id, $0.text) })
+        #expect(logsOfTrace(age: 5) == examples["logs_of_trace"])
+        #expect(logsOfTrace(age: 20) == examples["logs_of_older_trace"])
     }
 
     @Test func aDeviceLeadsToItsOwnRows() throws {
@@ -194,7 +211,10 @@ import Testing
         #expect(log.traceID == "0123456789abcdef0123456789abcdef" && log.webPath?.hasPrefix("/logs/") == true)
         // The whole text, of which the list shows one line.
         #expect(log.fields.first?.value == "connection refused\nwhile calling 192.0.2.20:8443")
+        // The trace is looked for around this time.
+        #expect(log.time == Date(serverText: "2026-06-12T11:59:58.123456Z"))
         let event = try record(.events)
+        #expect(event.time == Date(serverText: "2026-06-12T11:55:00Z"))
         #expect(event.fields.first { $0.label == "Source endpoint" }?.value == #"{"ip":"198.51.100.7","port":51514}"#)
         let flow = try record(.flows)
         #expect(flow.deviceUID == "sr:00000000-0000-4000-8000-0000000000d1" && flow.webPath == nil)

@@ -1,16 +1,19 @@
 package com.serviceradar.mobile.appmodel
 
 import com.serviceradar.mobile.appmodel.screens.AlertScreen
+import com.serviceradar.mobile.appmodel.screens.DeviceScreen
 import com.serviceradar.mobile.appmodel.screens.EditorScreen
 import com.serviceradar.mobile.appmodel.screens.ListScreen
 import com.serviceradar.mobile.appmodel.screens.Screen
 import com.serviceradar.mobile.appmodel.screens.Screens
+import com.serviceradar.mobile.appmodel.screens.TraceScreen
 import com.serviceradar.mobile.core.HttpRequest
 import com.serviceradar.mobile.core.HttpResponse
 import com.serviceradar.mobile.dashboards.view.Formats
 import com.serviceradar.mobile.explore.AlertAction
 import com.serviceradar.mobile.explore.ExploreList
 import com.serviceradar.mobile.explore.PartState
+import java.time.Instant
 import java.time.ZoneOffset
 import java.util.Locale
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -29,11 +32,13 @@ class ExploreScreensTest {
     private val host = FakeInstallation("host01.example.com")
     private val formats = Formats(ZoneOffset.UTC, Locale.US)
     private val actions = mutableListOf<String>()
+    private val queries = mutableListOf<String>()
     private var status = "pending"
 
     private fun answer(path: String, request: HttpRequest): HttpResponse {
         val alert = """"id":"a-1","title":"Disk full","status":"$status""""
         if (path == "/api/query") {
+            queries += checkNotNull(request.body).decodeToString()
             val row = "{$alert,\"metric_name\":\"disk\"}"
             return host.json(200, """{"results":[$row],"pagination":{"next_cursor":null}}""")
         }
@@ -92,6 +97,42 @@ class ExploreScreensTest {
         assertEquals(withResult, phone.way(Tab.OBSERVE))
         screens.openEditor(Tab.OBSERVE, "in:events stats:count()")
         assertEquals(withResult.dropLast(1), phone.way(Tab.OBSERVE))
+    }
+
+    @Test
+    fun aScreenTheUserLeftAsksForNothingMore() = runTest {
+        val phone = signedInPhone()
+        val screens = phone.screens
+        screens.openList(Tab.OBSERVE, ExploreList.EVENTS)
+        val events = phone.path(Tab.OBSERVE).last() as ListScreen
+        look(events)
+        // The logs take the place of the events.
+        screens.openEditor(Tab.OBSERVE)
+        phone.run(Tab.OBSERVE, "in:logs")
+        screens.openDevice(Tab.OBSERVE, "d1", "host01")
+        val device = phone.path(Tab.OBSERVE).last() as DeviceScreen
+        look(device)
+        screens.back(Tab.OBSERVE)
+
+        val sent = host.paths.size
+        events.search("login")
+        events.rows.refresh()
+        device.refresh()
+        phone.settle()
+        assertEquals(emptyList<String>(), host.paths.drop(sent))
+    }
+
+    /** The server keeps it for longer than the lists go back by themselves. */
+    @Test
+    fun aTraceIsLookedForAroundTheRowThatLedToIt() = runTest {
+        val phone = signedInPhone()
+        phone.screens.openTrace(Tab.OBSERVE, "t-1", at = Instant.parse("2026-05-10T12:00:00Z"))
+        val trace = phone.path(Tab.OBSERVE).last() as TraceScreen
+        look(trace)
+        val day = "time:[2026-05-09T12:00:00Z,2026-05-11T12:00:00Z]"
+        assertEquals(2, queries.size)
+        assertTrue("$queries", queries.all { day in it })
+        assertTrue(day in trace.logs(now = Instant.parse("2026-06-12T12:00:00Z")))
     }
 
     @Test
@@ -195,5 +236,17 @@ class ExploreScreensTest {
         host.isReachable = true
         advanceTimeBy(3_600_000)
         assertEquals("nothing is sent later", 1, actions.size)
+    }
+
+    @Test
+    fun anActionTellsNothingAfterTheUserHasSignedOut() = runTest {
+        val phone = signedInPhone()
+        val screens = phone.screens
+        screens.changeAlert("a-1", "Disk full", AlertAction.Resolve)
+        advanceTimeBy(FakeInternet.ONE_WAY_MILLIS + 1)
+        assertEquals("the server has done it", 1, actions.size)
+        phone.app.signOut()
+        phone.settle()
+        assertNull(screens.alertResult.value)
     }
 }

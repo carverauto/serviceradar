@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNGWeb.Router do
 
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Mcp
+  alias ServiceRadarWebNGWeb.KnownBrowser
   alias ServiceRadarWebNGWeb.Plugs.ApiAuth
   alias ServiceRadarWebNGWeb.Plugs.ApiSourceContext
   alias ServiceRadarWebNGWeb.Plugs.ConfineNarrowScope
@@ -29,6 +30,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   alias ServiceRadarWebNGWeb.Plugs.RumSessionSummaryAuth
   alias ServiceRadarWebNGWeb.Plugs.SecurityHeaders
   alias ServiceRadarWebNGWeb.Settings.ShellHook
+  alias ServiceRadarWebNGWeb.SignInLimits
 
   @frame_src if Mix.env() == :dev, do: "'self'", else: "'none'"
   @csp "default-src 'self'; " <>
@@ -371,16 +373,19 @@ defmodule ServiceRadarWebNGWeb.Router do
   # Wiring onto specific routes happens alongside the per-controller
   # migration that removes inline RateLimiter checks (rollout step).
   pipeline :rate_limit_auth_local do
+    # First: the limits and the lockout below depend on what it finds.
+    plug(KnownBrowser)
+
     plug(RateLimit,
-      bucket: :auth_local,
-      subject: :ip,
+      limits: &SignInLimits.password_form/1,
       response_mode: :auto,
       html_redirect_to: "/users/log-in",
       html_flash_template: "Too many login attempts. Please try again in {retry_after} seconds."
     )
 
     plug(LockoutCheck,
-      actor_id_param: "email",
+      actor_id_param: ["user", "email"],
+      unless: &KnownBrowser.known?/1,
       response_mode: :auto,
       html_redirect_to: "/users/log-in"
     )
@@ -398,8 +403,7 @@ defmodule ServiceRadarWebNGWeb.Router do
 
   pipeline :rate_limit_auth_oidc do
     plug(RateLimit,
-      bucket: :auth_oidc_callback,
-      subject: :ip,
+      limits: &SignInLimits.oidc_callback/1,
       response_mode: :auto,
       html_redirect_to: "/users/log-in"
     )
@@ -426,19 +430,6 @@ defmodule ServiceRadarWebNGWeb.Router do
     plug(RateLimit, bucket: :plugin_upload, subject: :ip_and_actor)
   end
 
-  pipeline :rate_limit_oauth_password do
-    plug(RateLimit,
-      bucket: :oauth_password_grant,
-      subject: :ip,
-      response_mode: :json
-    )
-
-    plug(LockoutCheck,
-      actor_id_param: "username",
-      response_mode: :json
-    )
-  end
-
   pipeline :rate_limit_oauth_client_credentials do
     plug(RateLimit,
       bucket: :oauth_client_credentials,
@@ -447,8 +438,15 @@ defmodule ServiceRadarWebNGWeb.Router do
     )
   end
 
+  # Per address: only for routes that take no signed-in user.
   pipeline :rate_limit_api_default do
-    plug(RateLimit, bucket: :api_default, subject: :ip)
+    plug(RateLimit, bucket: :api_default, subject: :ip, response_mode: :json)
+  end
+
+  # Per user as well as per address: everyone in one office shares an address.
+  # Pipe it after a pipeline that requires a signed-in user.
+  pipeline :rate_limit_api_user do
+    plug(RateLimit, bucket: :api_user, subject: :ip_and_actor, response_mode: :json)
   end
 
   # Per user as well as per address: walls behind one office address must not
@@ -668,6 +666,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     get("/oauth-protected-resource", OAuthMetadataController, :protected_resource)
     get("/oauth-protected-resource/mcp", OAuthMetadataController, :protected_resource)
     get("/oauth-authorization-server", OAuthMetadataController, :authorization_server)
+    get("/serviceradar/mobile", Api.MobileController, :discovery)
   end
 
   scope "/mcp" do
@@ -685,7 +684,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   end
 
   scope "/api", ServiceRadarWebNGWeb.Api do
-    pipe_through([:archive_media_api, :rate_limit_api_default])
+    pipe_through([:archive_media_api, :rate_limit_api_user])
 
     get("/cameras/:camera_source_id/recordings/:id/init", CameraRecordingController, :init_object)
     get("/cameras/:camera_source_id/recordings/:id/fragments/:index", CameraRecordingController, :fragment)
@@ -701,7 +700,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   end
 
   scope "/api", ServiceRadarWebNGWeb.Api do
-    pipe_through([:archive_playlist_api, :rate_limit_api_default])
+    pipe_through([:archive_playlist_api, :rate_limit_api_user])
 
     get("/cameras/:camera_source_id/recordings/:id/playlist.m3u8", CameraRecordingController, :playlist)
     get("/cameras/:camera_source_id/timeline/playlist.m3u8", CameraTimelineController, :playlist)
@@ -709,7 +708,7 @@ defmodule ServiceRadarWebNGWeb.Router do
 
   # Other scopes may use custom stacks.
   scope "/api", ServiceRadarWebNGWeb.Api do
-    pipe_through([:api_auth, :rate_limit_api_default])
+    pipe_through([:api_auth, :rate_limit_api_user])
 
     post("/query", QueryController, :execute)
     get("/srql/catalog", SrqlCatalogController, :show)
@@ -826,8 +825,21 @@ defmodule ServiceRadarWebNGWeb.Router do
     get("/spatial/field-surveys/:session_id/export", SpatialController, :field_survey_export)
   end
 
+  # The iOS and Android apps. A new route also needs an entry in the `mobile`
+  # allowlist of `Auth.NarrowScopes`, or the apps' tokens cannot reach it.
+  scope "/api/mobile/v1", ServiceRadarWebNGWeb.Api do
+    pipe_through([:api_auth, :rate_limit_api_user])
+
+    get("/bootstrap", MobileController, :bootstrap)
+    get("/dashboards", MobileDashboardController, :index)
+    get("/dashboards/search", MobileDashboardController, :search)
+    post("/dashboards/favorite", MobileDashboardController, :favorite)
+    get("/dashboards/authored/:id", MobileDashboardController, :show)
+    post("/dashboards/authored/:id/panels/:panel_id/data", MobileDashboardController, :panel_data)
+  end
+
   scope "/api", ServiceRadarWebNGWeb.Api do
-    pipe_through([:horizon_proxy_api, :rate_limit_api_default])
+    pipe_through([:horizon_proxy_api, :rate_limit_api_user])
 
     get("/horizon/:version/*path", HorizonProxyController, :proxy)
     post("/horizon/:version/*path", HorizonProxyController, :proxy)
@@ -1114,10 +1126,10 @@ defmodule ServiceRadarWebNGWeb.Router do
 
   # Declarative service and posture checks REST/JSON API (`/api/v2/declarative-checks*`).
   # Defined before the JSON:API data forward below so `/api/v2/declarative-checks`
-  # resolves here, authenticated via session cookie or bearer token with default API
+  # resolves here, authenticated via session cookie or bearer token with per-user API
   # rate limiting and per-action RBAC (`declarative_checks.view|manage|evaluate`).
   scope "/api/v2", ServiceRadarWebNGWeb.Api do
-    pipe_through([:api_auth, :rate_limit_api_default])
+    pipe_through([:api_auth, :rate_limit_api_user])
 
     get("/declarative-checks", DeclarativeCheckController, :index)
     post("/declarative-checks", DeclarativeCheckController, :create)
@@ -1302,7 +1314,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   # routes stay in the unmetered `:browser` scope.
 
   scope "/auth", ServiceRadarWebNGWeb do
-    pipe_through([:session_keepalive, :rate_limit_api_default])
+    pipe_through([:session_keepalive, :rate_limit_api_user])
 
     post("/session/keepalive", UserSessionController, :keepalive)
   end
@@ -1498,6 +1510,7 @@ defmodule ServiceRadarWebNGWeb.Router do
       live("/settings/profile", UserLive.Settings, :edit)
       live("/settings/api-credentials", UserLive.ApiCredentials, :index)
       live("/settings/mcp-sessions", Settings.McpSessionsLive, :index)
+      live("/settings/mobile-devices", Settings.MobileDevicesLive, :index)
       live("/settings/cli-sessions", Settings.CliSessionsLive, :index)
       live("/oauth/consent", OAuthConsentLive)
       live("/settings/cli-auth", Settings.CliAuthPolicyLive, :index)
@@ -1701,6 +1714,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     pipe_through(:browser)
 
     live_session :authentication,
+      session: {SignInLimits, :live_session, []},
       on_mount: [{ServiceRadarWebNGWeb.UserAuth, :mount_current_scope}] do
       live("/users/log-in", AuthLive.SignIn, :sign_in)
       live("/auth/local", AuthLive.LocalSignIn, :local_sign_in)

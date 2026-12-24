@@ -90,15 +90,18 @@ final class ObserveTests: XCTestCase {
         let phone = try Phone(self)
         phone.signInFromStart()
         phone.openTab("Observe")
+        // Before the list opens, which can ask for its second page at once.
+        try StubServer.add(.init(path: StubServer.queries(of: "logs", cursor: "20"), status: 503, times: 1))
         phone.openFromObserve("Logs")
         phone.see(text: "Request 1 failed: connection refused")
 
         // The rows stay, and above them the user learns why there are no more.
-        try StubServer.add(.init(path: StubServer.queries(of: "logs", cursor: "20"), status: 503, times: 1))
-        phone.scroll(to: phone.app.buttons["Try again"])
+        let again = phone.app.buttons["Try again"]
+        for _ in 0..<40 where !again.exists { phone.swipe(from: 0.7, to: 0.4) }
         phone.see(textWith: "localhost:8443 cannot answer right now. Try again in a moment.")
         phone.screenshot("next-page-failed")
-        phone.tap("Try again")
+        // On iOS 27 it is not "hittable", though a finger gets there.
+        again.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         phone.scroll(to: phone.element("Request 21 failed: connection refused"))
         XCTAssertEqual(2, try StubServer.requests().filter { $0.body?.cursor == "20" }.count)
     }

@@ -96,9 +96,12 @@ class DashboardsApi(
     private fun path(rest: String): ServerPath = checkNotNull(ServerPath.parse("/api/mobile/v1/dashboards$rest"))
 
     /** An id from a link must not lead to another path. */
-    private fun segment(id: String): String = if (SEGMENT.matches(id)) id else throw ApiException.NotFound()
+    private fun segment(id: String): String = if (isSegment(id)) id else throw ApiException.NotFound()
 
-    private companion object {
-        val SEGMENT = Regex("[A-Za-z0-9_-]+")
+    internal companion object {
+        private val SEGMENT = Regex("[A-Za-z0-9_-]+")
+
+        /** Whether [id] can be part of a path of this API. */
+        fun isSegment(id: String): Boolean = SEGMENT.matches(id)
     }
 }

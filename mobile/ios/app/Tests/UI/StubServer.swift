@@ -13,12 +13,16 @@ enum StubServer {
     struct Request: Decodable {
         /// The names that the tests look for.
         struct Body: Decodable {
+            // Of a query.
             let query: String?
             let cursor: String?
+            // Of an action on an alert.
             let duration: String?
+            // Of a panel.
+            let variables: [String: String]?
+            let time: String?
         }
 
-        let method: String
         let path: String
         let body: Body?
     }

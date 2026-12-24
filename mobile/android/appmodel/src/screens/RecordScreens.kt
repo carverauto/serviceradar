@@ -7,6 +7,7 @@ import com.serviceradar.mobile.dashboards.view.RowView
 import com.serviceradar.mobile.explore.ExploreList
 import com.serviceradar.mobile.explore.Part
 import com.serviceradar.mobile.explore.TraceQueries
+import java.time.Instant
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.cancel
 
@@ -18,6 +19,8 @@ class TraceScreen internal constructor(
     val id: String,
     /** The row of the list. Null when the user came from somewhere else. */
     private val summary: SrqlRow?,
+    /** When the row happened that the user came from. */
+    private val at: Instant?,
     private val services: Services,
     private val scope: CoroutineScope,
 ) : Screen(Feature.TRACES) {
@@ -31,10 +34,13 @@ class TraceScreen internal constructor(
 
     override suspend fun whileShown() = trace.show()
 
+    /** The query for the logs of the trace. */
+    fun logs(now: Instant): String = TraceQueries.logs(id, summary, at, now)
+
     private suspend fun load(): Trace {
-        val whole = TraceQueries.summary(id)
+        val whole = TraceQueries.summary(id, at)
         val summary = summary ?: services.srql.query(whole.text, limit = whole.limit).rows.firstOrNull()
-        val (text, limit) = TraceQueries.spans(id, summary)
+        val (text, limit) = TraceQueries.spans(id, summary, at)
         return Trace(summary, services.srql.query(text, limit = limit))
     }
 

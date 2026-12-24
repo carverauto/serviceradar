@@ -87,7 +87,8 @@ defmodule ServiceRadarWebNG.OAuth.Server do
          {:ok, plaintext} <- require_binary(params["code"]),
          {:ok, _} <- require_binary(params["redirect_uri"]),
          {:ok, _} <- require_binary(params["code_verifier"]),
-         {:ok, code} <- fetch_code(plaintext) do
+         {:ok, code} <- fetch_code(plaintext),
+         {:ok, client} <- current_limits(client) do
       fn -> exchange_locked(client, code.grant_id, plaintext, params) end
       |> Grants.transact()
       |> finish(&Audit.token_issued/1)
@@ -99,8 +100,9 @@ defmodule ServiceRadarWebNG.OAuth.Server do
     with {:ok, plaintext} <- require_binary(params["refresh_token"]),
          {:ok, token} <- fetch_refresh(plaintext),
          {:ok, client} <- refresh_client(token, params["client_id"]),
-         :ok <- ensure_unexpired(token),
          {:ok, grant} <- active_grant(token.grant_id),
+         {:ok, client} <- current_limits(client),
+         :ok <- ensure_unexpired(client, grant, token),
          :ok <- ensure_idp_session(token, grant) do
       fn -> refresh_locked(client, grant.id, plaintext) end
       |> Grants.transact()
@@ -109,18 +111,37 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   end
 
   @doc """
-  RFC 7009 revocation by refresh or access token. Ends the whole grant.
-
-  An unknown token, or one issued to another client, is not an error.
+  The grant a refresh token was issued under, spent or not. One indexed read that
+  decides nothing: it names whose limit a refresh counts against.
   """
-  @spec revoke_token(map()) :: :ok | {:error, token_error()}
-  def revoke_token(params) do
+  @spec known_refresh(term()) :: {:ok, Ecto.UUID.t()} | {:error, token_error()}
+  def known_refresh(plaintext) do
+    with {:ok, plaintext} <- require_binary(plaintext),
+         {:ok, token} <- fetch_refresh(plaintext),
+         do: {:ok, token.grant_id}
+  end
+
+  @doc "The digest of an authorization code this server issued, used or not."
+  @spec known_code(term()) :: {:ok, String.t()} | {:error, token_error()}
+  def known_code(plaintext) do
+    with {:ok, plaintext} <- require_binary(plaintext),
+         {:ok, code} <- fetch_code(plaintext),
+         do: {:ok, code.code_hash}
+  end
+
+  @doc """
+  The grant that RFC 7009 revocation by refresh or access token ends.
+
+  An unknown token, or one issued to another client, is not an error: it has none.
+  """
+  @spec revocable_grant(map()) :: {:ok, McpOAuthGrant.t() | nil} | {:error, token_error()}
+  def revocable_grant(params) do
     with {:ok, client} <- Client.fetch(params["client_id"]),
          {:ok, plaintext} <- require_binary(params["token"]) do
       case grant_for_token(plaintext) do
-        {:ok, %McpOAuthGrant{} = grant} when grant.client_id == client.id -> revoke_grant(grant, route: "/oauth/revoke")
+        {:ok, %McpOAuthGrant{} = grant} when grant.client_id == client.id -> {:ok, grant}
         {:error, :temporarily_unavailable} = error -> error
-        _ -> :ok
+        _ -> {:ok, nil}
       end
     else
       :error -> {:error, :invalid_client}
@@ -128,9 +149,10 @@ defmodule ServiceRadarWebNG.OAuth.Server do
     end
   end
 
+  @doc "Ends a sign-in. `audit` overrides what is recorded about who ended it, and where."
   @spec revoke_grant(McpOAuthGrant.t(), keyword()) :: :ok | {:error, :temporarily_unavailable}
-  def revoke_grant(%McpOAuthGrant{} = grant, opts \\ []) do
-    with {:error, reason} <- Grants.revoke(grant, opts), do: unavailable(reason)
+  def revoke_grant(%McpOAuthGrant{} = grant, audit \\ []) do
+    with {:error, reason} <- Grants.revoke(grant, audit), do: unavailable(reason)
   end
 
   @spec revoke_by_idp_sid(term(), term()) :: :ok | {:error, :temporarily_unavailable}
@@ -159,7 +181,7 @@ defmodule ServiceRadarWebNG.OAuth.Server do
          {:ok, token} <- McpOAuthRefreshToken.get_by_token_hash(OAuth.sha256_hex(plaintext), actor: @actor),
          {:ok, successor} <- fetch_successor(token) do
       if usable?(grant) do
-        token
+        %{token | expires_at: SessionLimits.token_expires_at(client, grant, token)}
         |> RefreshRotation.decide(successor, DateTime.utc_now(), client.refresh_retry_seconds)
         |> apply_decision(client, grant, token)
       else
@@ -417,11 +439,13 @@ defmodule ServiceRadarWebNG.OAuth.Server do
     end
   end
 
-  defp ensure_unexpired(%McpOAuthRefreshToken{revoked_at: nil, expires_at: expires_at}) do
-    if DateTime.after?(expires_at, DateTime.utc_now()), do: :ok, else: {:error, :invalid_grant}
+  defp ensure_unexpired(client, grant, %McpOAuthRefreshToken{revoked_at: nil} = token) do
+    if DateTime.after?(SessionLimits.token_expires_at(client, grant, token), DateTime.utc_now()),
+      do: :ok,
+      else: {:error, :invalid_grant}
   end
 
-  defp ensure_unexpired(_spent), do: :ok
+  defp ensure_unexpired(_client, _grant, _spent), do: :ok
 
   defp fetch_grant(id), do: id |> McpOAuthGrant.get_by_id(actor: @actor) |> found()
 
@@ -451,6 +475,12 @@ defmodule ServiceRadarWebNG.OAuth.Server do
       {:ok, client} -> if Client.enabled?(client), do: {:ok, client}, else: {:error, :client_disabled}
       :error -> {:error, :invalid_client}
     end
+  end
+
+  # Without the limits nothing may be issued. The app keeps its refresh token and
+  # tries again.
+  defp current_limits(client) do
+    with {:error, reason} <- SessionLimits.put_current(client), do: unavailable(reason)
   end
 
   defp ensure_permitted(user, client) do

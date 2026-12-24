@@ -126,7 +126,7 @@ struct RecordLinks: View {
 
     var body: some View {
         if let id = view.traceID, place.access.canSee(.traces) {
-            LinkRow(title: "Open trace") { place.screens.openTrace(id, in: place.tab) }
+            LinkRow(title: "Open trace") { place.screens.openTrace(id, at: view.time, in: place.tab) }
         }
         if let uid = view.deviceUID, place.access.canSee(.devices) {
             LinkRow(title: "Open device") { place.screens.openDevice(uid, title: "", in: place.tab) }

@@ -115,6 +115,7 @@ import Testing
         let screen = Screen(sizes: [2, 2])
         for step in [.open, .answer(0), .refresh, .fail(0, gone)] as [Step] { await screen.run(step) }
         #expect(screen.list.pages.isEmpty && screen.list.phase == .failed(gone))
+        #expect(screen.list.refreshedAt == nil, "nothing is here that could be old")
         await screen.run(.retry)
         #expect(screen.server.waiting.map(\.page) == [0])
     }

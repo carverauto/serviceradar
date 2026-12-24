@@ -1,3 +1,4 @@
+import Foundation
 import ServiceRadarCore
 import ServiceRadarDashboards
 
@@ -12,10 +13,12 @@ public struct RecordView: Equatable, Sendable {
     public var webPath: String?
     public var deviceUID: String?
     public var traceID: String?
+    /// When it happened.
+    public var time: Date?
 
     init(
         title: String, summary: RowView, fields: [RowView.Field], webPath: String? = nil, deviceUID: String? = nil,
-        traceID: String? = nil
+        traceID: String? = nil, time: Date? = nil
     ) {
         self.title = title
         self.summary = summary
@@ -23,6 +26,7 @@ public struct RecordView: Equatable, Sendable {
         self.webPath = webPath
         self.deviceUID = deviceUID
         self.traceID = traceID
+        self.time = time
     }
 }
 
@@ -60,7 +64,8 @@ extension ExploreList {
         return RecordView(
             title: summary.title, summary: summary, fields: fields.fields, webPath: webPath,
             deviceUID: self == .flows ? row.text("device_uid") : nil,
-            traceID: self == .flows ? nil : row.text("trace_id").flatMap(Self.openTrace))
+            traceID: self == .flows ? nil : row.text("trace_id").flatMap(Self.openTrace),
+            time: row.time("timestamp") ?? row.time("time"))
     }
 
     /// The ID when there can be such a trace. Zeros stand for none.

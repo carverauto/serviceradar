@@ -19,6 +19,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -94,6 +95,14 @@ fun ShellScreen(state: AppState.Ready, isCovered: Boolean, onOpen: (Feature) -> 
     val screens = state.screens
     val paths by screens.paths.collectAsState()
     val saved = rememberSaveableStateHolder()
+    val kept = remember { mutableSetOf<String>() }
+    LaunchedEffect(paths) {
+        // A screen that left its path never comes back, and neither may what it saved.
+        val live = paths.values.flatMap { path -> path.map { it.key } }.toSet()
+        (kept - live).forEach(saved::removeState)
+        kept.retainAll(live)
+        kept.addAll(live)
+    }
     var chosen by rememberSaveable { mutableStateOf(Tab.HOME) }
     // A refresh can take the permission for the chosen tab away.
     val tab = chosen.takeIf { it in state.areas.tabs } ?: Tab.HOME
@@ -261,7 +270,7 @@ private fun RowScope.ScreenActions(tab: Tab, screen: Screen?, state: AppState.Re
             Icon(painterResource(R.drawable.ic_search), stringResource(R.string.search))
         }
 
-        is DashboardScreen -> {
+        is DashboardScreen -> key(screen.key) {
             val dashboard by screen.state.collectAsState()
             dashboard.isFavorite?.let { isFavorite ->
                 FavoriteButton(dashboard.title, isFavorite) {
@@ -295,12 +304,12 @@ private fun AlertResult(screens: Screens, installation: String) {
 private fun title(tab: Tab, screen: Screen?): String {
     val own =
         when (screen) {
-            is DashboardScreen -> screen.state.collectAsState().value.title
+            is DashboardScreen -> key(screen.key) { screen.state.collectAsState().value.title }
             is FolderScreen -> screen.title
             is SearchScreen -> stringResource(R.string.search)
             is ListScreen -> screen.list.title
             is ResultScreen -> stringResource(R.string.query_result)
-            is DeviceScreen -> deviceTitle(screen)
+            is DeviceScreen -> key(screen.key) { deviceTitle(screen) }
             is InterfacesScreen -> stringResource(R.string.interfaces)
             is InterfaceScreen -> screen.title
             is RecordScreen -> recordTitle(screen.list)

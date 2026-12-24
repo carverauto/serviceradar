@@ -132,5 +132,5 @@ extension ExploreQuery.Scope {
     }
 
     /// The logs of a trace.
-    public static func trace(_ id: String) -> Self { Self("trace_id", [id]) }
+    static func trace(_ id: String) -> Self { Self("trace_id", [id]) }
 }

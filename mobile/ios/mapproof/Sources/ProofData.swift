@@ -13,7 +13,13 @@ private let airports = [
 /// The largest number of points a map layer may hold, once as points and once as labels, over lines and arcs.
 func proofLayers(seed: UInt64) -> [MapLayerRows] {
     let sites = SiteRows(seed: seed)
-    let layers = (try? JSONDecoder().decode([MapLayer].self, from: Data(layersJSON.utf8))) ?? []
+    let layers: [MapLayer]
+    do {
+        layers = try JSONDecoder().decode([MapLayer].self, from: Data(layersJSON.utf8))
+    } catch {
+        // A proof without layers would measure nothing.
+        preconditionFailure("the layers of the proof do not decode: \(error)")
+    }
     return layers.map { layer in
         if case .lines = layer.kind {
             MapLayerRows(layer: layer, rows: RouteRows())

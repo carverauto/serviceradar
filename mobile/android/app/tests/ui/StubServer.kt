@@ -64,6 +64,16 @@ object StubServer {
         .filter { it.getString("query").startsWith("in:$entity ") }
         .map { if (it.isNull("cursor")) null else it.getString("cursor") }
 
+    /** The ids of the panels of [dashboard] that the app asked for since the reset, each with the inputs it sent. */
+    fun panelRequests(dashboard: String): List<Pair<String, JSONObject>> {
+        val prefix = "$dashboard/panels/"
+        return requests().mapNotNull { request ->
+            request.body
+                ?.takeIf { request.path.startsWith(prefix) && request.path.endsWith("/data") }
+                ?.let { request.path.removePrefix(prefix).removeSuffix("/data") to it }
+        }
+    }
+
     /** With a [body] it is a POST. Returns the answer. */
     private fun send(command: String, body: String?): String {
         val connection = URL("https://$ADDRESS/_stub/$command").openConnection() as HttpURLConnection

@@ -74,6 +74,8 @@ class ArrowTableTest {
         assertRefused("two columns are named \"count\"", counts, counts)
         assertRefused("not an Arrow file", "{\"error\":{}}".toByteArray())
         assertRefused("not an Arrow file", ByteArray(0))
+        assertRefused("not an Arrow file", "ARROW1".toByteArray())
+        assertRefused("not an Arrow file", "ARROW1\u0000\u0000ARROW1".toByteArray())
     }
 
     @Test
