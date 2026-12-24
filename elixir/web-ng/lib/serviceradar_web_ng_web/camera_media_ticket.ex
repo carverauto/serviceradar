@@ -7,15 +7,20 @@ defmodule ServiceRadarWebNGWeb.CameraMediaTicket do
   Guardian token of its own type, which every other route refuses. It names the
   sign-in (`McpOAuthGrant`) it was issued under: verification is Guardian's, so a
   revoked sign-in, a user who is no longer active and a user whose tokens were
-  revoked are refused as they are for the access token.
+  revoked are refused as they are for the access token. A sign-in made with a password
+  must also still be permitted, because the app's token may run out before the ticket.
 
   It proves who is asking and for which window. Whether that user may see the
   camera's recordings is checked when they are read.
   """
 
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.McpOAuthGrant
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Auth.Guardian
+  alias ServiceRadarWebNG.OAuth.SignInRule
 
+  @actor SystemActor.system(:camera_media_ticket)
   @token_type "camera_media"
   @ttl {15, :minute}
 
@@ -50,7 +55,8 @@ defmodule ServiceRadarWebNGWeb.CameraMediaTicket do
   def verify(ticket, camera_source_id) when is_binary(ticket) do
     with {:ok, claims} <-
            Guardian.decode_and_verify(ticket, %{"camera" => camera_source_id}, token_type: @token_type),
-         {:ok, user} <- Guardian.resource_from_claims(claims) do
+         {:ok, user} <- Guardian.resource_from_claims(claims),
+         :ok <- check_sign_in(claims["grant_id"], user) do
       {:ok, user,
        %{
          camera_source_id: claims["camera"],
@@ -60,10 +66,27 @@ defmodule ServiceRadarWebNGWeb.CameraMediaTicket do
        }}
     else
       # Guardian returns an exception raised by the lookup as the reason.
-      {:error, reason} when reason == :grant_unavailable or is_exception(reason) -> {:error, :unavailable}
-      {:error, _reason} -> {:error, :refused}
+      {:error, reason} when reason in [:grant_unavailable, :revocation_unavailable] or is_exception(reason) ->
+        {:error, :unavailable}
+
+      {:error, _reason} ->
+        {:error, :refused}
     end
   end
 
   def verify(_missing, _camera_source_id), do: {:error, :refused}
+
+  # Settings that cannot be read end nothing.
+  defp check_sign_in(grant_id, user) do
+    case McpOAuthGrant.get_by_id(grant_id, actor: @actor, not_found_error?: false) do
+      {:ok, %McpOAuthGrant{revoked_at: nil} = grant} ->
+        if SignInRule.grant(grant, user, SignInRule.settings()) == :deny, do: {:error, :local_login_denied}, else: :ok
+
+      {:ok, _revoked_or_missing} ->
+        {:error, :grant_revoked}
+
+      {:error, _reason} ->
+        {:error, :grant_unavailable}
+    end
+  end
 end

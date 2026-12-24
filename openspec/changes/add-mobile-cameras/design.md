@@ -35,7 +35,9 @@ moment after a server restart.
 `POST` to a recording or timeline range returns a playlist URL carrying a ticket
 bound to the user, grant, camera and range, valid for up to 15 minutes and
 renewable. It authorizes media reads only. The playlist's own URLs carry the
-ticket. Tickets are redacted from logs. Revoking the grant invalidates them.
+ticket. Tickets are redacted from logs. Revoking the grant invalidates them, and
+so does the local-login rule when it refuses the password sign-in behind one: the
+app's own token may run out before the ticket does.
 
 A ticket does not replace the permission check. Every request made with a
 ticket (playlist, init segment, media segment, thumbnail) also checks the

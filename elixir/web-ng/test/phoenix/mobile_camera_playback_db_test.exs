@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.MobileCameraPlaybackDbTest do
 
   import ServiceRadar.Test.CameraAccessFixtures, only: [assign!: 3, camera!: 1, grant!: 3, group!: 0, user!: 1]
   import ServiceRadarWebNGWeb.MobileOAuthHelpers
+  import ServiceRadarWebNGWeb.SignInPolicyHelpers
 
   alias ServiceRadar.Camera.RecordingAccessAudit
   alias ServiceRadar.Identity.RBAC
@@ -83,6 +84,20 @@ defmodule ServiceRadarWebNGWeb.MobileCameraPlaybackDbTest do
     path = playlist_path(context)
     Server.revoke_grant(grant)
     assert_refused(context, path)
+  end
+
+  test "an issued address of a password sign-in stops working when the account must use SSO", %{user: user} = context do
+    restore_sign_in_policy_on_exit()
+    put_auth_mode(:password_only)
+    {_grant, tokens} = sign_in(user, installation(), sso(idp_sid: "sid-1"))
+    path = playlist_path(context)
+    sso_path = playlist_path(%{context | token: tokens.access_token})
+    assert context |> player() |> get(path) |> response(200)
+
+    put_auth_mode(:active_sso)
+    put_local_login(user, false)
+    assert_refused(context, path)
+    assert context |> player() |> get(sso_path) |> response(200)
   end
 
   test "an issued address stops working when the user is disabled", %{user: user} = context do

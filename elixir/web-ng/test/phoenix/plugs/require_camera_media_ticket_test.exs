@@ -30,13 +30,13 @@ defmodule ServiceRadarWebNGWeb.Plugs.RequireCameraMediaTicketTest do
     # Without these two a ticket is valid but needs no revocation lookup in the database.
     claims = issued |> Guardian.peek() |> Map.fetch!(:claims) |> Map.drop(["jti", "iat"])
 
-    %{user: user, claims: claims, ticket: sign(claims)}
+    %{user: user, claims: claims, ticket: sign(claims), issued: issued}
   end
 
-  test "a ticket whose sign-in cannot be read is not called refused", %{ticket: ticket} do
-    # The rows are out of reach here, so this also proves that the tickets refused
-    # below fail for their own reason.
-    for path <- @paths do
+  test "a ticket whose sign-in cannot be read is not called refused", %{ticket: ticket, issued: issued} do
+    # The rows are out of reach here: for `issued` already those of ended sign-ins, for
+    # `ticket` the grant. So the tickets refused below fail for their own reason.
+    for ticket <- [ticket, issued], path <- @paths do
       assert ticket |> request(path) |> json_response(503) == %{"error" => "recording_read_unavailable"}
     end
   end
