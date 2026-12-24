@@ -115,8 +115,10 @@ cannot work there, and polling misses short alarms. So:
 connection per device from the agent, off by default.
 
 - It uses HTTPS, digest login, the topic filters and the JSON payload the plugin
-  already knows. `axis-camera-stream` is the precedent for a long-running plugin
-  entrypoint, so AXIS code stays in the plugin and the agent only keeps it alive.
+  already knows. The agent holds the WebSocket connections and asks the plugin
+  for vendor-specific work (device list, login challenge, subscription, and
+  message handling) in short runs of `listen_camera_events`, so AXIS code stays
+  in the plugin without keeping a plugin instance per device.
 - Events leave by the plugin event path in use today, so through JetStream first.
 - The first connection sends only states that are active. A reconnect sends only
   states that changed, so replay adds no false alarms.

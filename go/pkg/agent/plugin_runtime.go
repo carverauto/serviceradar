@@ -134,7 +134,8 @@ type PluginManager struct {
 	credentialCache               map[string]credentialBrokerCacheEntry
 	credentialNow                 func() time.Time
 	oauth2Tokens                  oauth2TokenCache
-	cameraPTZModules              cameraPTZModules
+	cameraPTZModules              heldPluginModules
+	cameraEventModules            heldPluginModules
 	httpTransports                pluginHTTPTransportCache
 	httpETags                     pluginHTTPETagCache
 	credentialMu                  sync.Mutex
@@ -169,6 +170,10 @@ type PluginManager struct {
 
 	// cameraSnapshots bounds on-demand camera stills (see camera_snapshot.go).
 	cameraSnapshots *cameraSnapshotGate
+
+	// cameraEvents keeps connections open to cameras that report events (see
+	// camera_event_listener.go).
+	cameraEvents cameraEventListeners
 
 	stateMu  sync.Mutex
 	states   map[string]*assignmentState

@@ -378,18 +378,16 @@ func (e *pluginExecution) hostWebSocketConnect(ctx context.Context, mod api.Modu
 		return pluginErrDenied
 	}
 
-	httpURL := *parsed
-	if parsed.Scheme == webSocketSecureScheme {
-		httpURL.Scheme = httpsScheme
-	} else {
-		httpURL.Scheme = httpScheme
+	httpURL, ok := webSocketHTTPURL(parsed)
+	if !ok {
+		return pluginErrInvalid
 	}
-	port, validPort := pluginHTTPRequestPort(&httpURL)
+	port, validPort := pluginHTTPRequestPort(httpURL)
 	if !validPort || !e.assignment.Permissions.allowsHTTPPort(port) {
 		return pluginErrDenied
 	}
 	if !e.assignment.Permissions.allowsHTTPHost(parsed.Hostname()) &&
-		!pluginHostAuthorityDestinationAllowed(&e.assignment.Permissions, &httpURL, proxmoxBinding) {
+		!pluginHostAuthorityDestinationAllowed(&e.assignment.Permissions, httpURL, proxmoxBinding) {
 		return pluginErrDenied
 	}
 	if err := e.applyProxmoxHostAuthorityWebSocketCredential(ctx, headers, proxmoxBinding); err != nil {
@@ -452,6 +450,21 @@ func (e *pluginExecution) hostWebSocketConnect(ctx context.Context, mod api.Modu
 	return int32(handle)
 }
 
+// webSocketHTTPURL returns the HTTP address a ws or wss URL is opened at, which
+// the permissions of an assignment are written for.
+func webSocketHTTPURL(target *url.URL) (*url.URL, bool) {
+	httpURL := *target
+	switch target.Scheme {
+	case webSocketSecureScheme:
+		httpURL.Scheme = httpsScheme
+	case "ws":
+		httpURL.Scheme = httpScheme
+	default:
+		return nil, false
+	}
+	return &httpURL, target.Host != ""
+}
+
 func (e *pluginExecution) dialPluginWebSocket(
 	ctx context.Context,
 	wsURL string,
@@ -464,17 +477,16 @@ func (e *pluginExecution) dialPluginWebSocket(
 	}
 
 	dialer := websocket.Dialer{HandshakeTimeout: timeout}
-	if insecureSkipVerify {
-		target := ""
-		if parsed, err := url.Parse(wsURL); err == nil {
-			target = parsed.Host
-		}
-		dialer.TLSClientConfig = tlsclient.Config(tlsclient.Policy{
-			InsecureSkipVerify: true,
+	if parsed, parseErr := url.Parse(wsURL); parseErr == nil && parsed.Scheme == webSocketSecureScheme {
+		tlsConfig, err := e.pluginTLSConfig(tlsclient.Policy{
+			InsecureSkipVerify: insecureSkipVerify,
 			OptIn:              "websocket_connect.insecure_skip_verify",
-			Target:             target,
-			Logger:             e.tlsSkipLogger(),
+			Target:             parsed.Host,
 		})
+		if err != nil {
+			return nil, nil, err
+		}
+		dialer.TLSClientConfig = tlsConfig
 	}
 	return dialer.DialContext(ctx, wsURL, headers)
 }

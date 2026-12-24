@@ -258,6 +258,8 @@ func (m *PluginManager) ApplyConfig(cfg *proto.PluginConfig) {
 		runner.stop()
 	}
 
+	m.syncCameraEventListeners(admitted)
+
 	for _, assignment := range rejected {
 		m.tryEnqueueResult(buildPluginErrorResult(assignment, "", "admission denied: engine limits exceeded"))
 	}
@@ -778,6 +780,8 @@ func (m *PluginManager) Stop() {
 	for _, runner := range prev {
 		runner.stop()
 	}
+
+	m.stopCameraEventListeners()
 
 	m.httpETags.clear()
 

@@ -40,8 +40,8 @@ address, name, position, build number or captured payload.
 
 ## 3. Live event listener (PR 3)
 
-- [ ] 3.1 Plugin: `listen_websocket` event mode with a long-running entrypoint; send only changed states after connect (design D3).
-- [ ] 3.2 Agent: keep it running per device; growing reconnect delays; stop when the assignment is removed; count it against connection limits.
+- [ ] 3.1 Plugin: `listen_websocket` event mode with short runs of `listen_camera_events`; send only changed states after connect (design D3).
+- [x] 3.2 Agent: hold one connection per device; growing reconnect delays; stop when the assignment is removed; count it against connection limits.
 - [ ] 3.3 Report a device whose listener is not connected.
 - [ ] 3.4 Tests with an invented WebSocket server: replay, short alarm, reconnect, login refused, removal. No timed waits.
 - [ ] 3.5 If agent and plugin together pass about 500 lines, split into two PRs, agent first.
