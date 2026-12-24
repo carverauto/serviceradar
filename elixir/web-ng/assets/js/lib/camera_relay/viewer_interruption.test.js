@@ -102,10 +102,10 @@ describe("a viewer whose relay ended", () => {
     viewer.togglePause()
 
     socket.emit("message", endedRelay({close_reason: "relay lease expired", retryable: true}))
-    viewer.togglePause()
-
     expect(paused).toEqual([true, false])
-    expect(viewer.isPaused()).toBe(false)
+
+    viewer.togglePause()
+    expect(paused).toEqual([true, false])
   })
 
   test("gives the failure as the reason when the relay failed without a summary", () => {
