@@ -36,9 +36,8 @@ The goals for every query of steps 1 to 5, for each page of a paged answer:
 - No request fails or runs into a time limit, and no answer is larger than 1 MB.
 
 The paged cases are measured page by page and as a whole walk: the device with 600
-changes (two pages), the day with 2,000 outages (four pages) and their devices in requests
-of 200, and alerts by `time:1s` over 24 hours with `limit:1000` (87 pages). The report gives the time of
-each page and of the whole walk.
+changes (two pages), and the day with 2,000 outages (four pages) and their devices in
+requests of 200. The report gives the time of each page and of the whole walk.
 
 These are goals, not limits for the customer. When one is missed, the cause is looked
 for first: the plan, an index, the query text. Leaving the part out is the last choice,
@@ -152,43 +151,36 @@ equal. Without a complete hour, or when the highest is 0, there is no line.
 ### D6. Alerts are counted by the server
 
     in:alerts time:last_24h stats:"count() as alerts by time"
-    in:alerts time:last_24h stats:"count() as alerts by time:1h"
 
-This is refused today. `in:mtr_traces` accepts the second form, and the SRQL spec already
+This is refused today. `in:mtr_traces` accepts `by time:1h`, and the SRQL spec already
 describes it in "Time bucket as a stats group dimension". As there, the column of the time
 is called `bucket`. Alerts are in Postgres on every installation.
 
-- **Automatic step.** `by time` without a duration takes the smallest of 1m, 5m, 15m, 1h,
-  6h and 1d that gives at most 90 steps: 1h for 24 hours, 6h for 7 days, 1d for 90 days.
-  Every row names its step in a column `step`. Dashboard panels use this form, because
-  their range can be changed. Bare `time` is new for alerts only.
-- **Explicit step.** `by time:<duration>` uses exactly that step, however many steps the
-  range holds. Nothing is refused for their number.
-- **Pages.** The answer comes in pages of consecutive steps: the newest page first, the
-  oldest step first within a page, and `next_cursor` to the earlier steps while any remain.
-  A page has `limit:` steps, but at most 1,000, as the other groups of alerts. A larger
-  `limit:` gives a page of 1,000 and a cursor, not an error. The SQL reads only the alerts
-  of the page and builds only its steps, so `time:1s` over 90 days costs the same per page
-  as any other page, and following the cursor counts every alert.
-- **What has to change for the cursor.** `translate.rs` gives every translation an offset
-  cursor, and `srql.ex` passes it on when a page is full. Groups of alerts ignore it today:
-  their SQL has `LIMIT` but no `OFFSET`, so the next page repeats the first. Offset cursors
-  also end at `srql_max_cursor_offset`, 100,000 by default, and `time:1s` over 90 days has
-  7,776,000 steps. Time steps get a cursor of their own, signed with the same secret: it
-  carries the step, the end of the range fixed by the first page, and the start of the
-  oldest step already sent. The next page is the window just before that start, so there
-  is no offset and no end at 100,000. `pagination.limit` reports the real page size, so
-  `srql.ex` keeps its rule "a full page has a cursor" unchanged. A range that `last_24h`
-  moves between requests does not shift the pages, because the cursor fixes its end.
-- A step without alerts returns 0. Without that row, a line chart would draw a straight
-  line from the step before to the step after.
-- Steps start at UTC multiples of the step, and the first and the last step are cut to the
-  range, so the first and the last are usually not whole. Every alert of the range is in
-  exactly one step: the sum of all steps equals the count of the range.
+- **The server picks the step.** It takes the smallest of 1m, 5m, 15m, 1h, 6h and 1d for
+  which ceil((end - start) / step) is at most 90, and 1d when none is: 1h for 24 hours, 6h
+  for 7 days, 1d for 90 days. Steps begin at UTC multiples of the step, so the first and
+  the last step can be cut by the range, and there can be one row more, such as 91.
+- **No cursor and no pages.** The step keeps the answer small at every range, so there is
+  no highest number of steps, no clamp and no refusal because of size. `limit:` has no
+  effect on this form.
+- **Rows.** Each row has `bucket` (the start of the step), the count under its alias, and
+  `step` in seconds, so that a chart can name it. A step without alerts returns 0.
+  Without that row, a line chart would draw a straight line from the step before to the
+  step after.
+- **Every alert once.** One statement resolves the range and reads it once, so start and
+  end are the same for every step. Each step holds the alerts from its start up to, but
+  not including, the start of the next; the range end itself belongs to the last step. An
+  alert exactly on a boundary is counted once, and the sum of all steps equals the count
+  of the range.
+- `by time:<duration>` stays refused for alerts, as today, with an error that names
+  `by time`. A fixed step can be added later when a screen needs it; it would need pages
+  over long ranges, and that is why none are built now.
 - `time` must be the only group, and the query must have a time range. Both keep the rule
   for 0 simple. One severity is a filter: `severity:critical`.
 - The other groups of alerts stay largest first (`add-srql-alerts-stats`).
 - It counts alerts by the time they were raised, not alerts that were open in that step.
+- Dashboard panels: `Definition.selects_field?/2` accepts the field `bucket` today only
+  when the query contains `by time:`. It must also accept it for bare `by time`.
 - Alternative: 24 count queries, one for each hour. Exact today, but 24 requests on every
   refresh.
 - Alternative: count the rows on the phone. It loads every alert of the range, see the
@@ -222,12 +214,12 @@ Server:
 - Rates and buckets: `rust/srql/src/query/downsample/sql.rs`, `rust/srql/src/query/starrocks.rs`;
   hourly rollup `priv/repo/migrations/20260619090000_rebuild_interface_hourly_with_partition.exs:48-54`.
 - Reply time on the web: `elixir/web-ng/lib/serviceradar_web_ng_web/live/device_live/icmp_data.ex:11-15`.
-- Alert groups: `rust/srql/src/query/alerts.rs:351-362`, their SQL without `OFFSET`
-  `rust/srql/src/query/alerts.rs:459-490`; offset cursors `rust/srql/src/query/translate.rs:246-266`,
-  ending at `rust/srql/src/config.rs:114-116`; the model for D6
+- Alert groups: `rust/srql/src/query/alerts.rs:351-420`, their SQL
+  `rust/srql/src/query/alerts.rs:459-490`; the model for D6
   `rust/srql/src/query/mtr_traces.rs:1147-1195`; deletion of alerts
   `elixir/serviceradar_core/lib/serviceradar/jobs/alerts_retention_worker.ex:18-34`.
-- Panel types: `elixir/web-ng/lib/serviceradar_web_ng/dashboards/authored/visual_options.ex`.
+- Panel types: `elixir/web-ng/lib/serviceradar_web_ng/dashboards/authored/visual_options.ex`;
+  the field `bucket` of a panel: `elixir/web-ng/lib/serviceradar_web_ng/dashboards/definition.ex:406-410`.
 - Permissions: `elixir/web-ng/lib/serviceradar_web_ng/srql/entity_access.ex`.
 - No upper limit of rows for `POST /api/query`: `rust/srql/src/config.rs:110`,
   `elixir/serviceradar_srql/native/srql_nif/src/lib.rs:130`.
@@ -257,5 +249,6 @@ Apps:
 - How long a change takes until it is in the history. When Home turns green at once after
   an outage, that outage can be missing until the next request.
 - How often installations ping their devices. That decides how many rows step 4 fills.
-- Whether a line panel on the web accepts the answer of step 5 as it is (task 5.7).
+- Whether a line panel on the web draws the answer of step 5 once `bucket` is accepted
+  (task 5.6).
 - The CPU panel that the proposal names as the replacement for busy hours.

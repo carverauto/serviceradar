@@ -14,7 +14,8 @@ Nothing here has been measured yet. All sizes below are arithmetic.
 1. The owner approved all five parts, with one line for each site on Home and the reply
    time in the device list as the last app step.
 2. No caps, refusals or cut lists where the cause can be solved. The apps follow
-   `next_cursor` until they have the whole range, and alerts by time come in pages.
+   `next_cursor` until they have the whole range, and the server picks the step of alerts
+   by time from the range, so that answer is always small.
 3. The device list shows a reply time only when the last hour holds at least two
    measurements at most 15 minutes apart and the newest is at most 15 minutes old.
 4. The numbers of design D1 are goals for the speed, not limits for the customer. When a
@@ -93,15 +94,15 @@ Both apps get each step in the same change.
 
 - **On the phone:** a dashboard can have a chart "Alerts by hour". Somebody adds it once
   on the web, and then it is on the web and on both phones. The apps need no new screen.
-- **How it is asked:** `by time` without a duration lets the server pick a round step that
-  fits the time range, such as 1 hour for 24 hours, and the answer names it. Dashboard
-  panels use this form, because their range can be changed. `by time:1m` gives exactly
-  that step; a long range then comes in pages, and every alert is counted.
+- **How it is asked:** `by time`, without a duration. The server picks a round step that
+  fits the time range, such as 1 hour for 24 hours, and the answer names it. Every alert
+  of the range is counted in exactly one step. A dashboard panel keeps working when its
+  range is changed.
 - **Does not show:** the bars in two colours of the design; it is one line for all
-  alerts, or for one severity. Resolved alerts are deleted, by default 3 days after they
+  alerts, or for one severity. A fixed step chosen by the user is not offered. Resolved alerts are deleted, by default 3 days after they
   were raised, so the chart is right for 24 hours but not for a week.
-- **Cost:** a server change: one more way to group alerts in SRQL, the automatic step, and
-  a cursor for time steps, with tests and docs. No migration.
+- **Cost:** a server change: one more way to group alerts in SRQL, with tests and docs,
+  and one rule in the web dashboards so a panel may name `bucket`. No migration.
 - **Cheaper:** no chart. The number of open alerts and the last 12 hours on Home stay.
 
 ## Not proposed
@@ -134,7 +135,6 @@ Both apps get each step in the same change.
   `add-srql-alerts-stats`).
 - Affected code: the device screen, port screen, Home and device list in both apps,
   `contracts/mobile/`, `mobile/features.json`; for step 5 `rust/srql/src/query/alerts.rs`,
-  `rust/srql/src/query/translate.rs`, `rust/srql/src/pagination.rs` and the SRQL
-  reference.
+  `elixir/web-ng/lib/serviceradar_web_ng/dashboards/definition.ex` and the SRQL reference.
 - No migration, no Helm value, no new permission, no new route. No step writes metrics.
 - Replaces the tasks 5.3 to 5.7 of `add-mobile-state-and-place`.

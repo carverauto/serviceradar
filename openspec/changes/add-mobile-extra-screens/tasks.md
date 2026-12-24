@@ -1,4 +1,4 @@
-A section starts only after the owner has approved it. Steps 1 to 4 wait for the **app
+The owner approved all five steps on 2026-12-23. Steps 1 to 4 wait for the **app
 branches**, those with the Shift design, `contracts/mobile/state_queries.json` and
 `contracts/mobile/page_queries.json`.
 Step 5 can go in now. The first task of each step is its measurement against the goals of
@@ -7,7 +7,7 @@ write the result into the design. Leaving the part out is the last choice, and t
 makes it.
 
 ## 0. Invented data for the measurements
-Goes in with the first approved step. Extends the script of `add-mobile-state-and-place`, task 3.1, if that is merged.
+Goes in with the first step. Extends the script of `add-mobile-state-and-place`, task 3.1, if that is merged.
 - [ ] 0.1 Write the data of design D1 into a scratch installation, once with StarRocks and once without. No real names, addresses or sizes.
 - [ ] 0.2 A command that sends one query text 100 times, alone and beside the outage load of Home, follows `next_cursor` to the end, and reports the times of each page and of the whole walk, failed requests and the size of each answer.
 
@@ -38,13 +38,12 @@ Goes in with the first approved step. Extends the script of `add-mobile-state-an
 
 ## 5. Alerts by hour, counted by the server
 Server.
-- [ ] 5.1 Measure the SQL of design D6 by hand with the invented alerts, before it is built in: one page of `time:1h`, and pages of `time:1s` over 24 hours.
-- [ ] 5.2 `time` and `time:<duration>` as the only group of `in:alerts stats:"count() ..."` in `rust/srql/src/query/alerts.rs`, with the automatic step, 0 for steps without alerts, and SQL that reads only the alerts and steps of the page.
-- [ ] 5.3 The cursor for time steps after design D6 in `rust/srql/src/pagination.rs` and `translate.rs`: it fixes the end of the range, is signed, has no offset, and is sent only while earlier steps remain. `pagination.limit` gives the real page size.
-- [ ] 5.4 Translation tests: accepted text; the automatic step for 1 hour, 24 hours, 7 days and 90 days; a second group, a missing `time:` range and a bad duration are refused; a `limit:` above 1,000 gives a page of 1,000 and a cursor, not an error; a cursor gives the window just before the last page; the other groups are unchanged and stay largest first.
-- [ ] 5.5 Database test with its own alerts: right counts, a step with 0, 600 alerts in one hour, and `time:1m` over 24 hours followed to the end, where every step comes once and the sum of all steps equals the number of alerts. The test deletes its rows.
-- [ ] 5.6 SRQL reference, with the note that resolved alerts are deleted after the retention time.
-- [ ] 5.7 Test that a dashboard panel of the type line accepts this answer, with `by time`, on the web and in the mobile panel route.
+- [ ] 5.1 Measure the SQL of design D6 by hand with the invented alerts, before it is built in, for 24 hours and for 90 days.
+- [ ] 5.2 Bare `time` as the only group of `in:alerts stats:"count() ..."` in `rust/srql/src/query/alerts.rs`, after design D6: the step from the range, rows with `bucket`, the count and `step`, and 0 for steps without alerts. `by time:<duration>` stays refused with an error that names `by time`.
+- [ ] 5.3 Translation tests: accepted text; the step for 1 hour, 24 hours, 7 days and 90 days; a second group, a missing `time:` range and `by time:1h` are refused; `limit:` does not change the answer; the other groups are unchanged and stay largest first.
+- [ ] 5.4 Database test with its own alerts: right counts, a step with 0, 600 alerts in one hour, an alert exactly on a boundary counted once, and the sum of all steps equal to the number of alerts of the range. The test deletes its rows.
+- [ ] 5.5 SRQL reference, with the note that `limit:` has no effect on `by time` and that resolved alerts are deleted after the retention time.
+- [ ] 5.6 `Definition.selects_field?/2` in `elixir/web-ng/lib/serviceradar_web_ng/dashboards/definition.ex` accepts `bucket` for bare `by time`, with a test that a line panel with this query and `x_field: "bucket"` is valid; and a test that the mobile panel route returns this answer.
 
 Apps.
-- [ ] 5.8 A contract file with this panel; both apps draw it, with the hour of 0, in the same pull request. It belongs to the feature `dashboards.panels`.
+- [ ] 5.7 A contract file with this panel; both apps draw it, with the hour of 0, in the same pull request. It belongs to the feature `dashboards.panels`.
