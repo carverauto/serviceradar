@@ -70,12 +70,29 @@ defmodule ServiceRadar.Observability.SeasonalBaselineFreshnessWorkerTest do
   end
 
   test "non-healthy events inside the window do not count as a heartbeat" do
-    heartbeats = [%{new_state: :unhealthy, reason: :health_check_failed}]
+    heartbeats = [%{new_state: :unhealthy, reason: :partial_delivery}]
 
-    capture_log(fn ->
-      assert :ok = run({:ok, [profile()]}, {:ok, heartbeats})
-    end)
+    log =
+      capture_log(fn ->
+        assert :ok = run({:ok, [profile()]}, {:ok, heartbeats})
+      end)
 
+    assert log =~ "[error]"
+    assert log =~ "latest state=unhealthy reason=:partial_delivery"
+    assert_received {:health, "seasonal-baseline-freshness", false, _metadata}
+  end
+
+  test "degraded no_eligible_baselines warm-up logs at warning instead of error" do
+    heartbeats = [%{new_state: :degraded, reason: :no_eligible_baselines}]
+
+    log =
+      capture_log(fn ->
+        assert :ok = run({:ok, [profile()]}, {:ok, heartbeats})
+      end)
+
+    assert log =~ "[warning]"
+    refute log =~ "[error]"
+    assert log =~ "reason=no_eligible_baselines"
     assert_received {:health, "seasonal-baseline-freshness", false, _metadata}
   end
 

@@ -226,6 +226,26 @@ defmodule ServiceRadarAgentGateway.StatusRpcTest do
     assert byte_size(message) == 8_192
   end
 
+  test "a plugin_engine plugin-telemetry summary above 4 KiB and within the 64 KiB limit is forwarded",
+       context do
+    agent_id = "agent-plugin-telemetry-8k-#{System.unique_integer([:positive])}"
+    _handler = start_recording_status_handler(self(), :message)
+    stream = cert_stream(issue_cert_der!(agent_id, context))
+
+    plugin_telemetry = %{
+      summary("plugin_engine")
+      | source: "plugin-telemetry",
+        service_type: "plugin-engine",
+        message: :binary.copy("p", 8_192)
+    }
+
+    assert %Monitoring.GatewayStatusResponse{received: true} =
+             AgentGatewayServer.push_status(push_request(agent_id, [plugin_telemetry]), stream)
+
+    assert_receive {:forwarded, message}, 1_000
+    assert byte_size(message) == 8_192
+  end
+
   test "the capability-status push carries the endpoint inventory directive core reports", context do
     agent_id = "directive-#{System.unique_integer([:positive])}"
     _handler = start_recording_status_handler(self())

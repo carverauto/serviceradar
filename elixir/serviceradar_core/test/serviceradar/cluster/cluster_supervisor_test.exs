@@ -1,6 +1,7 @@
 defmodule ServiceRadar.ClusterSupervisorTest do
   use ExUnit.Case, async: false
 
+  alias Cluster.Strategy.DNSPoll
   alias ServiceRadar.ClusterSupervisor
 
   @peer :"core@192.0.2.18"
@@ -15,7 +16,7 @@ defmodule ServiceRadar.ClusterSupervisorTest do
     end
 
     topology = [
-      strategy: Cluster.Strategy.DNSPoll,
+      strategy: DNSPoll,
       list_nodes: {__MODULE__, :connected, []},
       disconnect: {__MODULE__, :disconnect, [self()]},
       config: [
@@ -57,7 +58,56 @@ defmodule ServiceRadar.ClusterSupervisorTest do
     assert_receive {:disconnect, @peer}
   end
 
+  test "DNS discovery requires two consecutive misses for an omitted peer in a partial poll" do
+    ip_a = {192, 0, 2, 18}
+    ip_b = {192, 0, 2, 19}
+    peer_b = :"core@192.0.2.19"
+    response_sequence = [[ip_a, ip_b], [ip_a], [ip_a, ip_b], [ip_a], [ip_a]]
+    answers = start_supervised!({Agent, fn -> response_sequence end})
+
+    resolver = fn _query ->
+      Agent.get_and_update(answers, fn [answer | rest] -> {answer, rest} end)
+    end
+
+    topology = [
+      strategy: DNSPoll,
+      list_nodes: {__MODULE__, :connected_pair, []},
+      disconnect: {__MODULE__, :disconnect, [self()]},
+      config: [
+        query: "core-partial.example.org",
+        node_basename: "core",
+        polling_interval: 60_000,
+        resolver: resolver
+      ]
+    ]
+
+    previous = Application.fetch_env(:libcluster, :topologies)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:libcluster, :topologies, value)
+        :error -> Application.delete_env(:libcluster, :topologies)
+      end
+    end)
+
+    Application.put_env(:libcluster, :topologies, partial_dns: topology)
+    start_supervised!(ClusterSupervisor)
+
+    [{:partial_dns, poller, _, _}] = Supervisor.which_children(ClusterSupervisor.Cluster)
+
+    for _ <- 1..3 do
+      send(poller, :poll)
+      :sys.get_state(poller)
+      refute_received {:disconnect, _}
+    end
+
+    send(poller, :poll)
+    assert_receive {:disconnect, ^peer_b}
+    refute_received {:disconnect, @peer}
+  end
+
   def connected, do: [@peer]
+  def connected_pair, do: [@peer, :"core@192.0.2.19"]
 
   def disconnect(owner, node) do
     send(owner, {:disconnect, node})
