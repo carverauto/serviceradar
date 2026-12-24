@@ -1,6 +1,7 @@
 defmodule ServiceRadarWebNGWeb.CameraRelayRetry do
   @moduledoc """
-  Decides whether a live tile whose relay ended asks for another one, and when.
+  Decides whether a live tile that lost its relay, or was refused one, asks for
+  another, and when.
 
   A relay can end while its camera is still there to be watched: its lease ran
   out, the agent lost its gateway, an upload failed. A new relay gets past those.
@@ -10,13 +11,18 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRetry do
 
   Attempts are spaced further apart as they fail, and stop after
   `@max_attempts`. A relay that then lasts `@stable_seconds` starts the count
-  again; one that ends sooner is another failure of the same outage.
+  again; one that ends sooner is another failure of the same outage. After the
+  last attempt the tile stops until its agent comes back (`renew/2`).
   """
 
   @enforce_keys [:session_id, :attempts, :due_at]
   defstruct [:session_id, :attempts, :due_at]
 
-  @type t :: %__MODULE__{session_id: String.t(), attempts: non_neg_integer(), due_at: integer()}
+  @typedoc """
+  `session_id` is the ended session being replaced, `nil` when no relay opened.
+  `due_at` is `nil` once the attempts are used up.
+  """
+  @type t :: %__MODULE__{session_id: String.t() | nil, attempts: non_neg_integer(), due_at: integer() | nil}
 
   # The last delay repeats, which makes the whole run about 18 minutes long.
   @delays_seconds [10, 15, 30, 60]
@@ -63,18 +69,37 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRetry do
     close_reason = normalize(Map.get(session, :close_reason))
     failure_reason = normalize(Map.get(session, :failure_reason))
 
-    failure_class(failure_reason) not in @final_failure_classes and
+    not final_failure?(session) and
       (close_reason in @passing_close_reasons or (close_reason == "" and failure_reason != ""))
   end
 
   def retryable?(_session), do: false
 
+  @doc "Whether the relay session failed because of the camera's setup or credentials."
+  @spec final_failure?(map() | nil) :: boolean()
+  def final_failure?(%{status: status} = session) when status in @ended_statuses,
+    do: session |> Map.get(:failure_reason) |> normalize() |> failure_class() |> Kernel.in(@final_failure_classes)
+
+  def final_failure?(_session), do: false
+
+  @doc "The retry of a tile whose first request for a relay was refused at `now`."
+  @spec refused(integer()) :: t()
+  def refused(now), do: %__MODULE__{session_id: nil, attempts: 0, due_at: now + delay(0)}
+
+  @doc "A fresh count for the tile showing `session`, due at once: what refused it has changed."
+  @spec renew(map() | nil, integer()) :: t()
+  def renew(session, now), do: %__MODULE__{session_id: session && session.id, attempts: 0, due_at: now}
+
+  @doc "The retry of a tile that used up its attempts."
+  @spec stopped() :: t()
+  def stopped, do: %__MODULE__{session_id: nil, attempts: @max_attempts, due_at: nil}
+
   @doc """
-  What a tile showing the ended `session` does at `now` (monotonic seconds):
+  What a tile showing the ended `session`, or none, does at `now` (monotonic seconds):
   `{:open, retry}` to ask for a relay, `{:wait, retry}` until a later refresh, or
   `:give_up`. `retry` is kept on the tile and passed back in.
   """
-  @spec next(t() | nil, map(), integer()) :: {:open, t()} | {:wait, t()} | :give_up
+  @spec next(t() | nil, map() | nil, integer()) :: {:open, t()} | {:wait, t()} | :give_up
   def next(retry, session, now) do
     retry = follow(retry, session, now)
 
@@ -86,6 +111,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRetry do
   end
 
   defp follow(nil, session, now), do: first(session, now)
+  defp follow(retry, nil, _now), do: retry
   defp follow(%__MODULE__{session_id: id} = retry, %{id: id}, _now), do: retry
 
   defp follow(retry, session, now) do

@@ -33,6 +33,19 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.TilesTest do
     assert Tiles.camera_ids(needed) == ~w(ended failed new)
   end
 
+  test "reading the same page again does not ask a camera that refused its credentials again" do
+    {_needed, tiles, batch} = open([tile("refused")])
+
+    refused = %{id: "session-refused", status: :failed, failure_reason: "authentication_failed: 401"}
+    tiles = Tiles.opened(tiles, batch, %{tile("refused") | session: refused})
+
+    assert {[], read_again, _batch} = tiles |> Tiles.show([tile("refused")]) |> open()
+    assert %{session: ^refused} = find(read_again, "refused")
+
+    # Bringing it back into view is somebody asking.
+    assert {[_tile], _tiles, _batch} = read_again |> Tiles.release_hidden(MapSet.new()) |> open()
+  end
+
   test "only an open says the relay is opening; a failed tile keeps its reason out of view until its retry starts" do
     assert [%{error: nil}] = Tiles.release_hidden([tile("idle")], MapSet.new())
 

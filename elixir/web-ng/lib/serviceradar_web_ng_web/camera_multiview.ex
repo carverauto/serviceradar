@@ -196,9 +196,9 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   defp safe_open_tile(candidate, scope) do
     open_tile(candidate, scope)
   rescue
-    error -> failed_tile(candidate, Exception.message(error))
+    error -> refused_tile(candidate, Exception.message(error))
   catch
-    kind, reason -> failed_tile(candidate, "#{kind}: #{inspect(reason)}")
+    kind, reason -> refused_tile(candidate, "#{kind}: #{inspect(reason)}")
   end
 
   defp collect_opens(running, _rest, _ctx, done) when map_size(running) == 0, do: done
@@ -228,7 +228,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
       tile =
         case Task.shutdown(open.task, :brutal_kill) do
           {:ok, tile} -> tile
-          _timed_out -> failed_tile(open.candidate, "Relay open timed out")
+          _timed_out -> refused_tile(open.candidate, "Relay open timed out")
         end
 
       place(open.slot, tile, acc, ctx)
@@ -250,7 +250,23 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   # A tile is often asked for again, so each answer replaces the whole answer
   # before it: a reason left on a tile that plays would show once it stops.
   defp playing_tile(candidate, session), do: Map.merge(candidate, %{session: session, error: nil})
-  defp failed_tile(candidate, error), do: Map.merge(candidate, %{session: nil, error: error})
+  defp failed_tile(candidate, error), do: Map.merge(candidate, %{session: nil, error: error, relay_retry: nil})
+
+  # A passing refusal is tried again. A tile with an ended session keeps it, and
+  # so its last picture, meanwhile.
+  defp refused_tile(candidate, reason) when reason in @final_open_errors, do: failed_tile(candidate, format_error(reason))
+
+  defp refused_tile(candidate, reason) do
+    session = Map.get(candidate, :session)
+
+    Map.merge(candidate, %{
+      session: session,
+      error: if(is_nil(session), do: format_error(reason)),
+      relay_retry: Map.get(candidate, :relay_retry) || CameraRelayRetry.refused(monotonic_seconds())
+    })
+  end
+
+  defp monotonic_seconds, do: System.monotonic_time(:second)
 
   @doc """
   Subscribes the calling LiveView to relay state for the tile's session, once.
@@ -287,7 +303,8 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
 
   A relay that ended for a passing reason (`CameraRelayRetry`) is asked for again.
   Until a new one opens the tile keeps the ended session, whose player still
-  shows the last picture.
+  shows the last picture. `CameraRelayRecovery` asks again for a tile without a
+  session.
   """
   def refresh_tile_session(scope, tile) when is_map(tile) do
     case session_id(tile) do
@@ -346,18 +363,19 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   defp open_tile(%{missing: %{}} = tile, _scope), do: tile
 
   defp open_tile(candidate, scope) do
-    case request_relay(candidate, scope) do
+    opts = maybe_put_insecure_skip_verify([scope: scope], candidate)
+
+    case relay_session_manager().request_open(
+           candidate.camera_source_id,
+           candidate.stream_profile_id,
+           opts
+         ) do
       {:ok, session} ->
         playing_tile(candidate, session)
 
       {:error, reason} ->
-        failed_tile(candidate, format_error(reason))
+        refused_tile(candidate, reason)
     end
-  end
-
-  defp request_relay(candidate, scope) do
-    opts = maybe_put_insecure_skip_verify([scope: scope], candidate)
-    relay_session_manager().request_open(candidate.camera_source_id, candidate.stream_profile_id, opts)
   end
 
   defp refresh_or_retry_session(scope, tile, session) do
@@ -369,7 +387,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
         |> open_tile(scope)
 
       stale_pending_session?(session) ->
-        failed_tile(tile, "Relay opening timed out")
+        tile |> Map.put(:session, nil) |> refused_tile("Relay opening timed out")
 
       CameraRelayRetry.retryable?(session) ->
         reopen_ended_relay(scope, tile, session)
@@ -380,24 +398,51 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   end
 
   defp reopen_ended_relay(scope, tile, session) do
-    case CameraRelayRetry.next(Map.get(tile, :relay_retry), session, System.monotonic_time(:second)) do
-      {:open, retry} -> tile |> Map.put(:relay_retry, retry) |> request_replacement(session, scope)
-      {:wait, retry} -> tile |> Map.put(:relay_retry, retry) |> playing_tile(session)
-      :give_up -> failed_tile(tile, stopped_reason(session))
+    case tile |> playing_tile(session) |> start_retry() do
+      {:open, tile} -> open_tile(tile, scope)
+      {_waiting_or_stopped, tile} -> tile
     end
   end
 
-  defp stopped_reason(session) do
-    RelaySourceFailure.describe(Map.get(session, :failure_reason)) || "Live video stopped and could not be reopened"
-  end
+  @doc "Whether the tile has no relay and is to ask for one at `relay_retry.due_at`."
+  def waiting_for_relay?(%{session: nil, relay_retry: %CameraRelayRetry{due_at: due_at}}), do: is_integer(due_at)
+  def waiting_for_relay?(_tile), do: false
 
-  defp request_replacement(tile, ended_session, scope) do
-    case request_relay(tile, scope) do
+  @doc """
+  Starts the tile's next attempt when it is due. `{:open, tile}` is for
+  `open_camera_tiles/3`; the others are what the tile shows until then.
+  """
+  @spec start_retry(map()) :: {:open | :wait | :stopped, map()}
+  def start_retry(tile) do
+    case CameraRelayRetry.next(Map.get(tile, :relay_retry), tile.session, monotonic_seconds()) do
       # A relay that opens late gets its own reopening.
-      {:ok, session} -> tile |> Map.delete(:relay_retry_attempted) |> playing_tile(session)
-      {:error, reason} when reason in @final_open_errors -> failed_tile(tile, format_error(reason))
-      {:error, _passing} -> playing_tile(tile, ended_session)
+      {:open, retry} ->
+        {:open, tile |> Map.put(:relay_retry, retry) |> Map.delete(:relay_retry_attempted)}
+
+      {:wait, retry} ->
+        {:wait, Map.put(tile, :relay_retry, retry)}
+
+      :give_up ->
+        {:stopped, tile |> failed_tile(stopped_reason(tile)) |> Map.put(:relay_retry, CameraRelayRetry.stopped())}
     end
+  end
+
+  @doc """
+  The tile with a fresh, immediate attempt when it is served by `agent_id` and
+  lost or was refused its relay for a passing reason; `nil` otherwise.
+  """
+  @spec renew_retry(map(), String.t()) :: map() | nil
+  def renew_retry(%{agent_id: agent_id, session: session} = tile, agent_id) do
+    lost? = if session, do: CameraRelayRetry.retryable?(session), else: is_struct(tile[:relay_retry], CameraRelayRetry)
+    if lost?, do: Map.put(tile, :relay_retry, CameraRelayRetry.renew(session, monotonic_seconds()))
+  end
+
+  def renew_retry(_tile, _agent_id), do: nil
+
+  defp stopped_reason(%{session: nil, error: error}), do: error
+
+  defp stopped_reason(%{session: session}) do
+    RelaySourceFailure.describe(Map.get(session, :failure_reason)) || "Live video stopped and could not be reopened"
   end
 
   defp candidate_from_source(%{id: source_id, stream_profiles: profiles} = source, opts) when is_list(profiles) do
@@ -423,6 +468,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
         %{
           camera_source_id: source_id,
           stream_profile_id: profile.id,
+          agent_id: Map.get(source, :assigned_agent_id),
           device_uid: Map.get(source, :device_uid),
           vendor: Map.get(source, :vendor),
           event_ingestion: event_ingestion_summary(source),

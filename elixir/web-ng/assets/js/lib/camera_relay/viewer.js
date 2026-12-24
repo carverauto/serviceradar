@@ -241,6 +241,7 @@ export class CameraRelayViewer {
     this.pictureSource = null
     this.holdPlayerStatus = false
     this.interrupted = false
+    this.relayEnded = false
     this.state = null
   }
 
@@ -644,7 +645,8 @@ export class CameraRelayViewer {
       this.report("transport-status", "WebRTC answer applied")
       this.reportPlayerStatus("Waiting for WebRTC media...")
     } catch (error) {
-      this.useWebsocketFallback(error.message || "WebRTC viewer setup failed")
+      if (this.relayEnded) this.endStream(null)
+      else this.useWebsocketFallback(error.message || "WebRTC viewer setup failed")
     }
   }
 
@@ -962,7 +964,7 @@ export class CameraRelayViewer {
     let lastError = null
 
     for (let attempt = 1; attempt <= WEBRTC_CREATE_MAX_ATTEMPTS; attempt += 1) {
-      if (this.destroyedFlag) {
+      if (this.destroyedFlag || this.relayEnded) {
         throw new Error("WebRTC viewer setup was stopped")
       }
 
@@ -1152,7 +1154,8 @@ export class CameraRelayViewer {
     )
     this.reportState("playback-state", payload.playback_state)
 
-    if (payload.status === "active" || payload.playback_state === "ready") {
+    this.relayEnded = ["closed", "failed"].includes(payload.status)
+    if (this.relayEnded || payload.status === "active" || payload.playback_state === "ready") {
       this.wakeRelayActivation()
     }
 

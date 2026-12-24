@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
   alias ServiceRadarWebNGWeb.CameraAccessRecheck
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
+  alias ServiceRadarWebNGWeb.CameraRelayRecovery
   alias ServiceRadarWebNGWeb.CameraStillComponents
   alias ServiceRadarWebNGWeb.LogLive.EventSummary
 
@@ -44,7 +45,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
         socket
       end
 
-    {:ok, socket}
+    {:ok, CameraRelayRecovery.attach(socket, &List.wrap(&1.assigns.camera_tile), &show_recovered_tile/3)}
   end
 
   @impl true
@@ -234,6 +235,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
     else
       socket
     end
+  end
+
+  defp show_recovered_tile(socket, shown, tile) do
+    if CameraMultiview.session_id(tile) != CameraMultiview.session_id(shown), do: schedule_camera_refresh(tile)
+    socket |> assign(:camera_tile, tile) |> subscribe_camera_tile(tile)
   end
 
   defp subscribe_camera_tile(socket, tile) do
