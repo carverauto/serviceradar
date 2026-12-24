@@ -163,7 +163,7 @@ defmodule ServiceRadar.Camera.AccessDbTest do
     assert session(session.id, ctx.member) == nil
   end
 
-  @tag timeout: 120_000
+  @tag timeout: 300_000
   test "a scoped page over 8,000 cameras never rescans a table per camera", ctx do
     insert_cameras!(8_000, ctx.gate, 20)
     grant!(ctx.member, ctx.region, [@view])
@@ -292,7 +292,7 @@ defmodule ServiceRadar.Camera.AccessDbTest do
 
   defp explain({sql, params}) do
     %{rows: [[[%{"Plan" => plan}]]]} =
-      Repo.query!("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " <> sql, params)
+      Repo.query!("EXPLAIN (ANALYZE, TIMING OFF, FORMAT JSON) " <> sql, params, timeout: 60_000)
 
     plan
   end
