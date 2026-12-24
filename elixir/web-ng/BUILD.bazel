@@ -678,6 +678,7 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/phoenix/live/device_live_test.exs",
         "test/phoenix/live/event_live/index_test.exs",
         "test/phoenix/live/gateway_live_test.exs",
+        "test/phoenix/live/interface_live/index_db_test.exs",
         "test/phoenix/live/interface_live_test.exs",
         "test/phoenix/live/proxmox_console_live_test.exs",
         "test/phoenix/live/remote_access/application_live_test.exs",
@@ -717,10 +718,13 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         "test/app_domain/dashboards/report_jobs_test.exs",
         "test/app_domain/extension_fleet_db_test.exs",
         "test/app_domain/fieldsurvey_raw_ingest_test.exs",
+        "test/app_domain/mobile_queries_db_test.exs",
         "test/app_domain/otel_services_access_db_test.exs",
         "test/app_domain/outbound_mail_settings_test.exs",
         "test/app_domain/plugins/assignments_test.exs",
         "test/app_domain/srql_alert_order_db_test.exs",
+        "test/app_domain/srql_interface_count_db_test.exs",
+        "test/app_domain/srql_package_rollup_db_test.exs",
         "test/app_domain/srql_param_types_test.exs",
         "test/app_domain/tenant_usage_test.exs",
         "test/phoenix/auth/error_handler_test.exs",
@@ -967,7 +971,9 @@ NETWORKS_LIVE_DB_SHARD_SRCS = [
         ] + ([
             "//elixir/serviceradar_core_elx:recording_browser_fixture",
             "//third_party/membrane:media_test_tools",
-        ] if "test/integration/camera_media_upload_db_test.exs" in shard_srcs else []),
+        ] if "test/integration/camera_media_upload_db_test.exs" in shard_srcs else []) + ([
+            "//contracts/mobile:query_texts",
+        ] if "test/app_domain/mobile_queries_db_test.exs" in shard_srcs else []),
         elixir_opts = [
             "-r",
             "../serviceradar_core/test/db/integration_env.exs",

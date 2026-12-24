@@ -60,3 +60,11 @@ exports_files(
     _FIXTURES + ["queries.json"],
     visibility = ["//visibility:public"],
 )
+
+# Every file of query texts. //elixir/web-ng:networks_live_db_test runs each text against
+# a migrated database, a file added later included.
+filegroup(
+    name = "query_texts",
+    srcs = glob(["*queries.json"]),
+    visibility = ["//elixir/web-ng:__pkg__"],
+)

@@ -1,26 +1,8 @@
-use super::{stats::parse_stats_spec, to_sql_and_params};
+use super::to_sql_and_params;
 use crate::{
     parser::{Entity, Filter, FilterOp, FilterValue, OrderClause, OrderDirection},
     query::{BindParam, QueryPlan},
-    time::TimeRange,
 };
-use chrono::{Duration as ChronoDuration, TimeZone, Utc};
-
-#[test]
-fn stats_count_interfaces_emits_count_query() {
-    let plan = stats_plan("count() as interface_count");
-    let spec = parse_stats_spec(plan.stats.as_ref().map(|s| s.as_raw()))
-        .expect("stats parse should succeed")
-        .expect("stats expected");
-    assert_eq!(spec.alias, "interface_count");
-
-    let (sql, _) = to_sql_and_params(&plan).expect("stats SQL should be generated");
-    assert!(
-        sql.to_lowercase().contains("count("),
-        "unexpected stats SQL: {}",
-        sql
-    );
-}
 
 #[test]
 fn interfaces_query_includes_error_metric_joins() {
@@ -236,33 +218,6 @@ fn interfaces_mac_filter_preserves_wildcards() {
     match binds.as_slice().first() {
         Some(BindParam::Text(value)) => assert_eq!(value, "%0eea1432d278%"),
         other => panic!("unexpected binds: {other:?}"),
-    }
-}
-
-fn stats_plan(stats: &str) -> QueryPlan {
-    let start = Utc.with_ymd_and_hms(2025, 1, 1, 0, 0, 0).unwrap();
-    let end = start + ChronoDuration::hours(1);
-    QueryPlan {
-        entity: Entity::Interfaces,
-        filters: vec![Filter {
-            field: "device_id".into(),
-            value: FilterValue::Scalar("dev-1".into()),
-            op: FilterOp::Eq,
-        }],
-        order: vec![OrderClause {
-            field: "timestamp".into(),
-            direction: OrderDirection::Desc,
-        }],
-        limit: 50,
-        offset: 0,
-        time_range: Some(TimeRange { start, end }),
-        stats: Some(crate::parser::StatsSpec::from_raw(stats)),
-        downsample: None,
-        rollup_stats: None,
-        other: false,
-        include_deleted: false,
-        exhaustive_window: false,
-        keyset: None,
     }
 }
 

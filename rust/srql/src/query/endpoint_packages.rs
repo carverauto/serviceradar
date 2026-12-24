@@ -1,6 +1,6 @@
 //! Query execution for endpoint package inventory rows.
 
-use super::{BindParam, QueryPlan, bucket_overlap_clause, rewrite_numbered_to_question_marks};
+use super::{BindParam, QueryPlan, bucket_overlap_clause};
 use crate::{
     error::{Result, ServiceError},
     jsonb::DbJson,
@@ -73,14 +73,13 @@ pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindPar
     ensure_entity(plan)?;
 
     if let Some(rollup_sql) = build_rollup_stats_query(plan)? {
-        let sql = rewrite_numbered_to_question_marks(&rollup_sql.sql);
         let params = rollup_sql
             .binds
             .into_iter()
             .map(bind_param_from_rollup)
             .collect();
 
-        return Ok((sql, params));
+        return Ok((rollup_sql.sql, params));
     }
 
     let query = build_query(plan)?.limit(plan.limit).offset(plan.offset);
@@ -1046,6 +1045,10 @@ mod tests {
         assert!(
             !sql.to_ascii_uppercase().contains("GROUP BY"),
             "current rollup must not GROUP BY current-state rows, got: {sql}"
+        );
+        assert!(
+            sql.contains("name = $1"),
+            "Postgres knows no `?` placeholder, got: {sql}"
         );
         assert_eq!(params.len(), 1);
     }
