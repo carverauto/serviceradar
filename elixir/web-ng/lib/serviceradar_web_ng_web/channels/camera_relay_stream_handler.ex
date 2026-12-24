@@ -18,9 +18,11 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
   alias ServiceRadar.Camera.RelaySession
   alias ServiceRadar.Camera.RelaySourceFailure
   alias ServiceRadar.Telemetry
+  alias ServiceRadarWebNG.Auth.UserSockets
   alias ServiceRadarWebNG.CameraRelayWebRTC
 
   require Logger
+  require UserSockets
 
   @default_poll_interval_ms 1_000
   @media_frame_magic "SRCM"
@@ -65,6 +67,7 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
 
     case current_snapshot(state) do
       {:ok, snapshot} ->
+        :ok = UserSockets.subscribe(scope.user.id)
         :ok = subscribe(relay_session_id)
         :ok = subscribe_viewer(relay_session_id, viewer_id)
         :ok = RelayPubSub.viewer_join(relay_session_id, viewer_id)
@@ -213,6 +216,8 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler do
         {:push, {:binary, encode_media_frame(payload)}, state}
     end
   end
+
+  def handle_info(UserSockets.ended(), state), do: {:stop, :normal, {1008, "sign-in ended"}, state}
 
   def handle_info({:EXIT, _pid, :normal}, state), do: {:ok, state}
   def handle_info({:EXIT, _pid, :shutdown}, state), do: {:ok, state}

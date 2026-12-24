@@ -77,8 +77,7 @@ defmodule ServiceRadarWebNGWeb.UserLive.SettingsTest do
           actor: actor
         )
 
-      {:ok, sso_user} =
-        User.admin_set_password(sso_user, %{password: valid_user_password()}, actor: actor)
+      sso_user = set_password(sso_user)
 
       {:ok, _lv, html} =
         conn

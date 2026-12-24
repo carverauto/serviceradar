@@ -5,12 +5,16 @@ defmodule ServiceRadarWebNGWeb.Channels.ArrowStreamHandler do
   """
   @behaviour WebSock
 
+  alias ServiceRadarWebNG.Auth.UserSockets
+
   require Logger
+  require UserSockets
 
   @impl true
   def init(options) do
     session_id = Keyword.fetch!(options, :session_id)
     user_id = Keyword.fetch!(options, :user_id)
+    :ok = UserSockets.subscribe(user_id)
 
     Logger.info("ArrowStreamHandler initialized [session: #{session_id}, user: #{user_id}]")
 
@@ -57,6 +61,8 @@ defmodule ServiceRadarWebNGWeb.Channels.ArrowStreamHandler do
   end
 
   @impl true
+  def handle_info(UserSockets.ended(), state), do: {:stop, :normal, {1008, "sign-in ended"}, state}
+
   def handle_info(message, state) do
     Logger.debug("ArrowStreamHandler received internal message: #{inspect(message)}")
     {:ok, state}

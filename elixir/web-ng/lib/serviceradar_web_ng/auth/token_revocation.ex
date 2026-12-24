@@ -7,13 +7,13 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.RevokedToken
+  alias ServiceRadarWebNG.Auth.UserSockets
 
   require Logger
 
   @table :revoked_tokens
   @cleanup_interval to_timeout(hour: 1)
   @default_ttl_seconds 30 * 24 * 60 * 60
-  @user_marker_ttl_seconds 366 * 24 * 60 * 60
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -59,34 +59,28 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
   @spec revoke_all_for_user(String.t(), keyword()) :: :ok | {:error, term()}
   def revoke_all_for_user(user_id, opts \\ []) when is_binary(user_id) do
     reason = Keyword.get(opts, :reason, :user_tokens_revoked)
-    revoked_before = DateTime.utc_now()
 
-    entry = %{
-      jti: user_marker_jti(user_id),
-      user_id: user_id,
-      reason: reason,
-      revoked_at: revoked_before,
-      revoked_before: revoked_before,
-      expires_at: DateTime.add(revoked_before, user_marker_ttl_ms(), :millisecond)
-    }
-
-    case persist_entry(entry) do
-      {:ok, persisted} ->
-        cache_entry(persisted)
-        Logger.info("Token revoked", jti: persisted.jti, user_id: persisted.user_id, reason: persisted.reason)
+    case RevokedToken.revoke_user(user_id, normalize_reason(reason), actor: system_actor()) do
+      {:ok, marker} ->
+        Logger.info("Token revoked", jti: marker.jti, user_id: user_id, reason: reason)
         :ok
 
-      {:error, reason} = error ->
-        Logger.warning("Failed to persist token revocation", jti: entry.jti, reason: inspect(reason))
-        error
+      {:error, error} = failure ->
+        Logger.warning("Failed to persist token revocation",
+          jti: RevokedToken.user_marker_jti(user_id),
+          reason: inspect(error)
+        )
+
+        failure
     end
   end
 
   @doc """
   Revokes every Guardian token issued to a user and disconnects their live
-  sockets. The broadcast still runs when persistence fails so connected
-  sessions end immediately; callers retain the inactive-user check as the
-  durable authorization boundary for deactivation.
+  sockets and streams (see `ServiceRadarWebNG.Auth.UserSockets`). The broadcast
+  still runs when persistence fails so connected sessions end immediately; callers
+  retain the inactive-user check as the durable authorization boundary for
+  deactivation.
   """
   @spec end_user_sessions(String.t(), atom()) :: :ok
   def end_user_sessions(user_id, reason) when is_binary(user_id) and is_atom(reason) do
@@ -102,13 +96,7 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
         )
     end
 
-    topic = "users_sessions:#{user_id}"
-
-    Phoenix.PubSub.broadcast(
-      ServiceRadarWebNG.PubSub,
-      topic,
-      %Phoenix.Socket.Broadcast{topic: topic, event: "disconnect", payload: %{}}
-    )
+    UserSockets.end_all(user_id)
   end
 
   @spec check_user_revoked(String.t(), DateTime.t() | integer() | binary() | nil) ::
@@ -116,7 +104,7 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
   def check_user_revoked(_user_id, nil), do: :ok
 
   def check_user_revoked(user_id, issued_at) when is_binary(user_id) do
-    case lookup_active_entry(user_marker_jti(user_id)) do
+    case lookup_active_entry(RevokedToken.user_marker_jti(user_id)) do
       {:ok, %{revoked_before: %DateTime{} = revoked_before}} ->
         check_revoked_before(issued_at, revoked_before, user_id)
 
@@ -160,7 +148,6 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
   end
 
   defp default_ttl_ms, do: @default_ttl_seconds * 1000
-  defp user_marker_ttl_ms, do: @user_marker_ttl_seconds * 1000
 
   defp schedule_cleanup do
     Process.send_after(self(), :cleanup, @cleanup_interval)
@@ -301,6 +288,10 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
     end
   end
 
+  # A user's marker is always read from the database, because any node can move it
+  # forward.
+  defp cache_entry(%{revoked_before: %DateTime{}}), do: :ok
+
   defp cache_entry(entry) do
     if :ets.whereis(@table) != :undefined do
       :ets.insert(@table, {entry.jti, entry})
@@ -423,5 +414,4 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
   defp normalize_issued_at(_issued_at), do: :error
 
   defp system_actor, do: SystemActor.system(:token_revocation)
-  defp user_marker_jti(user_id), do: "user:#{user_id}:all"
 end

@@ -1,0 +1,184 @@
+defmodule ServiceRadarWebNGWeb.OAuthSessionApprovalDbTest do
+  use ServiceRadarWebNGWeb.ConnCase, async: false
+  use ServiceRadarWebNG.AshTestHelpers
+
+  import Phoenix.LiveViewTest
+  import ServiceRadarWebNGWeb.MobileOAuthHelpers
+  import ServiceRadarWebNGWeb.SignInPolicyHelpers
+
+  alias Guardian.Token.Jwt
+  alias ServiceRadar.Identity.CliAuthorizationCode
+  alias ServiceRadar.Identity.DeviceAuthorization
+  alias ServiceRadar.Identity.McpOAuthGrant
+  alias ServiceRadar.Identity.User
+  alias ServiceRadar.Identity.Users
+  alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNG.Auth.Guardian
+  alias ServiceRadarWebNG.OAuth
+  alias ServiceRadarWebNG.OAuth.IdP
+  alias ServiceRadarWebNG.OAuth.Pkce
+  alias ServiceRadarWebNG.OAuth.Server
+  alias ServiceRadarWebNGWeb.UserAuth
+
+  require Ash.Query
+
+  @moduletag :web_ng_shared_fixture_db
+
+  @sso %{"service_radar_auth_method" => "oidc", "iss" => "https://idp.example.com", "sid" => "sid-1"}
+
+  setup do
+    restore_sign_in_policy_on_exit()
+    put_auth_mode(:active_sso)
+    %{user: operator()}
+  end
+
+  describe "an app sign-in" do
+    test "is approved by a session from after the user's sign-ins were ended, not from before", %{user: user} do
+      for claims <- [%{}, @sso] do
+        before = session(user, issued_seconds_ago: 60)
+        User.admin_set_password!(user, %{password: "test_password_456!"}, actor: system_actor())
+
+        assert approve_app(user, before, claims) == {:error, :session_ended}
+        assert grants(user) == []
+      end
+
+      assert {:ok, _grant, _url} = approve_app(user, session(user, issued_seconds_ago: -1), %{})
+    end
+
+    test "is decided by the account as it is now", %{user: user} do
+      session = session(user)
+      put_local_login(user, false)
+
+      # `user` is what the page loaded before.
+      assert user.local_login_enabled
+      assert approve_app(user, session, %{}) == {:error, :local_login_denied}
+
+      User.deactivate!(user, %{}, actor: system_actor())
+      assert approve_app(user, session, @sso) == {:error, :session_ended}
+      assert grants(user) == []
+    end
+  end
+
+  describe "a CLI session" do
+    test "is approved by a password session only while its account may use a password", %{user: user} do
+      user = put_local_login(user, false)
+
+      for {path, stored} <- cli_requests() do
+        {:ok, view, _html} = user |> browser(%{}) |> live(path)
+
+        assert render_click(view, "approve") =~ "must sign in via your organization"
+        assert stored.(user) == []
+      end
+    end
+
+    test "is approved by an SSO session whether or not its account may use a password", %{user: user} do
+      user = put_local_login(user, false)
+
+      for {path, stored} <- cli_requests() do
+        {:ok, view, _html} = user |> browser(@sso) |> live(path)
+        render_click(view, "approve")
+
+        assert [_approval] = stored.(user)
+      end
+    end
+
+    test "is not approved on a page left open since before the user's sign-ins were ended", %{user: user} do
+      for {path, stored} <- cli_requests() do
+        {:ok, view, _html} = user |> browser(%{}, issued_seconds_ago: 60) |> live(path)
+        # Moves the marker without the message that closes the page.
+        User.admin_set_password!(user, %{password: "test_password_456!"}, actor: system_actor())
+
+        assert render_click(view, "approve") =~ "Your sign-in has ended"
+        assert stored.(user) == []
+      end
+    end
+  end
+
+  test "a web session is not renewed after the user's sign-ins were ended", %{user: user} do
+    conn = browser(user, %{}, issued_seconds_ago: 60)
+    User.admin_set_password!(user, %{password: "test_password_456!"}, actor: system_actor())
+
+    # The request was authenticated just before.
+    assert {:error, conn} = conn |> assign(:current_scope, Scope.for_user(user)) |> UserAuth.keepalive_session()
+    assert is_nil(get_session(conn, "user_token"))
+  end
+
+  # The lowest built-in role that may approve a CLI session.
+  defp operator do
+    :ok = ensure_admin_user()
+    {:ok, user} = Users.update_role(user_fixture(), :operator, actor: system_actor())
+    record_password_sign_in(user)
+  end
+
+  defp approve_app(user, session, claims) do
+    idp = IdP.from_session(session, %Scope{user: user, identity_claims: claims})
+    Server.complete_authorization(user, installation().params, idp)
+  end
+
+  defp session(user, opts \\ []), do: %{"user_token" => token(user, opts)}
+
+  defp browser(user, claims, opts \\ []) do
+    build_conn()
+    |> log_in_user(user)
+    |> put_session("user_token", token(user, opts))
+    |> put_session("identity_claims", claims)
+  end
+
+  # A token names whole seconds, so one from the second of the change is refused.
+  defp token(user, opts) do
+    issued_at = System.system_time(:second) - Keyword.get(opts, :issued_seconds_ago, 0)
+    {:ok, _token, claims} = Guardian.create_access_token(user)
+    {:ok, token} = Jwt.create_token(Guardian, %{claims | "iat" => issued_at})
+    token
+  end
+
+  # Each CLI approval page with a new request, and what an approval stores for the user.
+  defp cli_requests do
+    code = user_code()
+
+    DeviceAuthorization.create!(
+      %{
+        device_code_hash: OAuth.sha256_hex(code),
+        user_code: code,
+        client_id: "serviceradar-cli",
+        scope: "dashboard.publish",
+        expires_at: DateTime.shift(DateTime.utc_now(), minute: 15),
+        interval_seconds: 5
+      },
+      actor: system_actor()
+    )
+
+    query =
+      URI.encode_query(%{
+        "response_type" => "code",
+        "client_id" => "serviceradar-cli",
+        "redirect_uri" => "http://127.0.0.1:4317/cli/auth/callback",
+        "code_challenge" => Pkce.challenge_s256(OAuth.random_token()),
+        "code_challenge_method" => "S256",
+        "state" => "state-1",
+        "scope" => "dashboard.publish"
+      })
+
+    [
+      {"/cli/auth/device?user_code=#{code}", &stored(DeviceAuthorization, &1)},
+      {"/api/v1/cli/auth/authorize?#{query}", &stored(CliAuthorizationCode, &1)}
+    ]
+  end
+
+  defp user_code do
+    letters = for _ <- 1..8, do: Enum.random(~c"BCDFGHJKLMNPQRSTVWXZ")
+    letters |> Enum.chunk_every(4) |> Enum.map_join("-", &to_string/1)
+  end
+
+  defp stored(resource, user) do
+    resource
+    |> Ash.Query.filter(user_id == ^user.id)
+    |> Ash.read!(actor: system_actor())
+  end
+
+  defp grants(user) do
+    McpOAuthGrant
+    |> Ash.Query.filter(user_id == ^user.id and is_nil(revoked_at))
+    |> Ash.read!(actor: system_actor())
+  end
+end

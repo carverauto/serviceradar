@@ -51,6 +51,13 @@ defmodule ServiceRadarWebNGWeb.OAuthConsentLive do
          {:ok, _grant, url} <- Server.complete_authorization(user, request, idp) do
       {:noreply, redirect_to_client(socket, url)}
     else
+      {:error, :local_login_denied} ->
+        message = "This account must sign in via your organization's SSO. Sign out, then sign in again with SSO."
+        {:noreply, put_flash(socket, :error, message)}
+
+      {:error, :session_ended} ->
+        {:noreply, put_flash(socket, :error, "Your sign-in has ended. Sign in again.")}
+
       _ ->
         {:noreply, put_flash(socket, :error, "Unable to complete authorization.")}
     end

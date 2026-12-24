@@ -5,10 +5,12 @@ defmodule ServiceRadarWebNGWeb.Channels.FieldSurveyArrowStreamHandler do
   @behaviour WebSock
 
   alias ServiceRadar.Repo
+  alias ServiceRadarWebNG.Auth.UserSockets
   alias ServiceRadarWebNG.FieldSurveyStreamLimiter
   alias ServiceRadarWebNG.Topology.Native
 
   require Logger
+  require UserSockets
 
   @max_frame_size 8 * 1024 * 1024
   # A long walk at 10 Hz stays under this. The socket stops instead of
@@ -45,6 +47,7 @@ defmodule ServiceRadarWebNGWeb.Channels.FieldSurveyArrowStreamHandler do
 
     case state.acquire_stream.(to_string(user_id), session_id) do
       {:ok, limiter_token} ->
+        :ok = UserSockets.subscribe(user_id)
         Logger.info("FieldSurvey #{stream_type} stream initialized [session: #{session_id}, user: #{user_id}]")
 
         {:ok, %{state | limiter_token: limiter_token}}
@@ -102,6 +105,8 @@ defmodule ServiceRadarWebNGWeb.Channels.FieldSurveyArrowStreamHandler do
   end
 
   @impl true
+  def handle_info(UserSockets.ended(), state), do: {:stop, :normal, {1008, "sign-in ended"}, state}
+
   def handle_info(message, state) do
     Logger.debug("FieldSurvey stream handler received internal message: #{inspect(message)}")
     {:ok, state}

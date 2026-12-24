@@ -336,6 +336,12 @@ defmodule ServiceRadarWebNGWeb.Auth.ConfigCache do
         Logger.error("Failed to load auth_settings: #{inspect(error)}")
         {:error, :load_failed}
     end
+  catch
+    # Report it like any other failed read, so that the refresh completes for
+    # everybody waiting for it.
+    kind, reason ->
+      Logger.error("Failed to load auth_settings: #{Exception.format_banner(kind, reason, __STACKTRACE__)}")
+      {:error, :load_failed}
   end
 
   defp cache_refresh_result({:ok, settings}, ttl_ms), do: cache_settings(settings, ttl_ms)

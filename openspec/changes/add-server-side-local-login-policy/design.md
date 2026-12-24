@@ -78,8 +78,8 @@ path (`:update` only accepts display fields).
   `allow_password_fallback` was true (or unset/defaulted true), preserving exactly
   today's effective behavior. SSO-only rows (null password) stay `false`.
 - Risk: operator confusion when SSO users can no longer use a password. → Mitigation:
-  generic, non-enumerating flash ("This account must sign in via your organization's
-  SSO"), plus the per-account toggle and break-glass env for recovery.
+  generic, non-enumerating flash that is the same for a wrong password ("If your
+  organization uses SSO, sign in with SSO."), plus the per-account toggle and break-glass env for recovery.
 - Trade-off: keeping the `allow_password_fallback` column avoids a risky multi-ref
   drop now; a follow-up migration removes it.
 

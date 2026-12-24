@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNGWeb.Settings.AuthUserLive.Show do
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Identity.UserAuthEvent
   alias ServiceRadarWebNG.AdminApi
+  alias ServiceRadarWebNG.Auth.TokenRevocation
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   @event_page_limit 50
@@ -220,14 +221,14 @@ defmodule ServiceRadarWebNGWeb.Settings.AuthUserLive.Show do
                  record
                  |> Ash.Changeset.for_update(:admin_set_password, %{password: password}, scope: scope)
                  |> Ash.update(scope: scope) do
-            :ok
+            TokenRevocation.end_user_sessions(record.id, :password_reset)
           end
 
         case result do
           :ok ->
             {:noreply,
              socket
-             |> put_flash(:info, "Password updated")
+             |> put_flash(:info, "Password updated. This user is signed out.")
              |> assign(:show_password_modal, false)}
 
           {:error, error} ->

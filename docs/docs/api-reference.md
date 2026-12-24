@@ -99,17 +99,23 @@ Separately, 20 failed sign-ins for one account within an hour, over all
 addresses, lock the account for an hour. An account that does not exist is
 limited, locked and answered like one that does.
 
-A browser that has signed in to an account with its password on a web form is
-known for 90 days, by an encrypted cookie. Neither a lockout nor a full limit of
-its address stops it, and its wrong passwords count towards neither. After 10
-wrong passwords in an hour it is treated like any other browser. Setting a new
-password ends all this. The OAuth password grant knows no browsers, so a lockout
-and the limit of the address always apply to it: while others at the address have
-used up the 30 failures, a grant with the right password receives `429` too.
+A browser that has signed in to an account with its password on a web form, or
+set that password from a reset link, is known for 90 days, by an encrypted
+cookie. Neither a lockout nor a full limit of its address stops it, and its
+wrong passwords count towards neither. After 10 wrong passwords in an hour it is
+treated like any other browser. Setting a new password ends all this. The OAuth
+password grant knows no browsers, so a lockout and the limit of the address
+always apply to it: while others at the address have used up the 30 failures, a
+grant with the right password receives `429` too.
 
 A request over its limit receives `429` with `error: "slow_down"` and a
 `retry-after` header from the OAuth endpoints. The web forms and the single
 sign-on callback return to the sign-in page with a message.
+
+An account that must sign in with SSO cannot sign in with a password on the web
+forms or the OAuth password grant. The answer, the limits and the count towards
+the lockout are those of a wrong password. **Settings -> Audit Trail** shows the
+reason `local_login_denied`.
 
 The OAuth password grant refuses a request that carries the `Origin` of another
 site with `400`, so that a web page cannot use up the limits of its visitors.

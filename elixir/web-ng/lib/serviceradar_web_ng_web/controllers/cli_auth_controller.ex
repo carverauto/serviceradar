@@ -42,6 +42,7 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
   alias ServiceRadar.Identity.User
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.Auth.Guardian
+  alias ServiceRadarWebNG.Auth.TokenRevocation
   alias ServiceRadarWebNGWeb.CliPkce
 
   require Logger
@@ -311,6 +312,8 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
              scopes: scopes,
              ttl: {ttl_days, :day}
            ),
+         # Asked once the token exists: whatever ends the user's sign-ins later ends it too.
+         :ok <- TokenRevocation.check_user_revoked(user.id, approved_at(row)),
          {:ok, _session} <- persist_cli_session(row, user, claims, actor) do
       expires_in =
         case claims["exp"] do
@@ -340,11 +343,19 @@ defmodule ServiceRadarWebNGWeb.CliAuthController do
         Logger.error("CLI token issue failed: approving user #{row.user_id} not found")
         error_response(conn, 400, "invalid_grant", "Approving user no longer exists")
 
+      {:error, :user_revoked} ->
+        error_response(conn, 400, "invalid_grant", "The approval has ended. Sign in again")
+
       {:error, reason} ->
         Logger.error("CLI token issue failed: #{inspect(reason)}")
         error_response(conn, 500, "server_error", "Failed to issue token")
     end
   end
+
+  # Whatever ends the user's sign-ins, such as a new password, also ends the
+  # approvals given before it.
+  defp approved_at(%DeviceAuthorization{approved_at: approved_at}), do: approved_at
+  defp approved_at(%CliAuthorizationCode{inserted_at: approved_at}), do: approved_at
 
   defp load_user(nil, _actor), do: {:error, :user_not_found}
 

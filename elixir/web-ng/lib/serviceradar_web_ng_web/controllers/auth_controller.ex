@@ -25,19 +25,19 @@ defmodule ServiceRadarWebNGWeb.AuthController do
   alias ServiceRadarWebNG.Audit.UserAuthEvents
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.Auth.Hooks
-  alias ServiceRadarWebNGWeb.Auth.ConfigCache
   alias ServiceRadarWebNGWeb.Auth.LoginPolicy
+  alias ServiceRadarWebNGWeb.Auth.PasswordReset
   alias ServiceRadarWebNGWeb.AuthURL
   alias ServiceRadarWebNGWeb.ClientIP
   alias ServiceRadarWebNGWeb.KnownBrowser
   alias ServiceRadarWebNGWeb.PasswordLogin
   alias ServiceRadarWebNGWeb.UserAuth
 
-  # Shown on a server-side local-login deny. Intentionally generic so it is not an
-  # account-enumeration oracle (the bcrypt verify already ran before this point).
   require Logger
 
-  @sso_required_flash "This account must sign in via your organization's SSO."
+  # One text for every refused password. It helps a person whose account signs in
+  # with SSO, and does not show whether the account exists or the password is right.
+  @refused_flash "Invalid email or password. If your organization uses SSO, sign in with SSO."
 
   plug :fetch_session
 
@@ -61,29 +61,15 @@ defmodule ServiceRadarWebNGWeb.AuthController do
     # The `:rate_limit_auth_local` pipeline (router.ex) has taken this request's
     # places in the limits and refused a locked account.
     case PasswordLogin.verify(conn, email, password, "password") do
-      {:ok, user} ->
-        # Credentials are valid; the bcrypt verify already ran. Now enforce
-        # local-login-vs-SSO server-side (fail closed) before creating a session.
-        case enforce_local_login(user) do
-          :allow ->
-            case record_successful_auth(conn, user, :password, break_glass?: LoginPolicy.force_local_login?()) do
-              {:ok, user} ->
-                conn
-                |> KnownBrowser.remember(user)
-                |> put_flash(:info, "Signed in successfully.")
-                |> UserAuth.log_in_user(user)
-
-              {:error, reason} ->
-                login_recording_failed(conn, user, reason, ~p"/users/log-in")
-            end
-
-          :deny ->
-            deny_local_login(conn, user.email)
+      {:ok, verified} ->
+        case record_password_auth(conn, verified, "password") do
+          {:ok, user} -> start_session(conn, user, verified)
+          {:error, reason} -> login_recording_failed(conn, verified, reason, ~p"/users/log-in")
         end
 
       {:error, _} ->
         conn
-        |> put_flash(:error, "Invalid email or password.")
+        |> put_flash(:error, @refused_flash)
         |> redirect(to: ~p"/users/log-in")
     end
   end
@@ -110,38 +96,19 @@ defmodule ServiceRadarWebNGWeb.AuthController do
     client_ip = ClientIP.get(conn)
 
     case PasswordLogin.verify(conn, email, password, "local_password") do
-      {:ok, user} ->
-        # The /auth/local backdoor must honor the same server-side policy as the
-        # main login — a valid password is not sufficient when SSO is enforced.
-        case enforce_local_login(user) do
-          :allow ->
-            Logger.info("Successful local admin login for #{email} from IP: #{client_ip}")
+      {:ok, verified} ->
+        Logger.info("Successful local admin login for #{email} from IP: #{client_ip}")
 
-            case record_successful_auth(conn, user, :password,
-                   hook_method: "local_password",
-                   break_glass?: LoginPolicy.force_local_login?()
-                 ) do
-              {:ok, user} ->
-                conn
-                |> KnownBrowser.remember(user)
-                |> put_flash(:info, "Signed in successfully.")
-                |> UserAuth.log_in_user(user)
-
-              {:error, reason} ->
-                login_recording_failed(conn, user, reason, ~p"/auth/local")
-            end
-
-          :deny ->
-            Logger.warning("Local admin login denied by policy (SSO-enforced) for #{email} from IP: #{client_ip}")
-
-            deny_local_login(conn, user.email)
+        case record_password_auth(conn, verified, "local_password") do
+          {:ok, user} -> start_session(conn, user, verified)
+          {:error, reason} -> login_recording_failed(conn, verified, reason, ~p"/auth/local")
         end
 
       {:error, _} ->
         Logger.warning("Failed local admin login attempt for #{email} from IP: #{client_ip}")
 
         conn
-        |> put_flash(:error, "Invalid email or password.")
+        |> put_flash(:error, @refused_flash)
         |> redirect(to: ~p"/auth/local")
     end
   end
@@ -169,7 +136,7 @@ defmodule ServiceRadarWebNGWeb.AuthController do
 
   defp maybe_send_password_reset(email, actor) do
     with {:ok, user} <- User.get_by_email(email, actor: actor),
-         :ok <- enforce_password_recovery(user),
+         true <- PasswordReset.permitted?(user),
          {:ok, token, _claims} <-
            Guardian.create_access_token(user, token_type: "reset", ttl: {1, :hour}) do
       reset_url = AuthURL.password_reset_url(token)
@@ -183,43 +150,13 @@ defmodule ServiceRadarWebNGWeb.AuthController do
     :ok
   end
 
-  defp enforce_password_recovery(user) do
-    settings =
-      case ConfigCache.get_settings() do
-        {:ok, settings} -> settings
-        {:error, _reason} -> nil
-      end
-
-    if LoginPolicy.password_recovery_allowed?(user, settings),
-      do: :ok,
-      else: {:error, :password_recovery_denied}
-  end
-
-  # Resolves AuthSettings (fail closed on error) and applies the server-side
-  # local-login policy. Returns `:allow` or `:deny`.
-  defp enforce_local_login(user) do
-    settings =
-      case ConfigCache.get_settings() do
-        {:ok, settings} -> settings
-        # Fail closed: do NOT fall back to a password_only default on error. With
-        # nil settings only the per-account flag or the env break-glass can permit.
-        {:error, _} -> nil
-      end
-
-    if LoginPolicy.local_login_allowed?(user, settings), do: :allow, else: :deny
-  end
-
-  # Generic deny: no session, generic flash (no enumeration oracle), back to the
-  # sign-in page, where the SSO button is a plain link. Redirecting a form POST on
-  # to the identity provider would end the submission on another origin, which the
-  # `form-action 'self'` policy forbids. The bcrypt verify already ran, so timing
-  # is uniform.
-  defp deny_local_login(conn, email) do
-    Logger.info("Local login denied by policy (SSO-enforced) for #{email}")
-
+  # `verified` is the account as `PasswordLogin` checked its password. The cookie
+  # and the session are for that password only, not for one set meanwhile.
+  defp start_session(conn, user, verified) do
     conn
-    |> put_flash(:error, @sso_required_flash)
-    |> redirect(to: ~p"/users/log-in")
+    |> KnownBrowser.remember(verified)
+    |> put_flash(:info, "Signed in successfully.")
+    |> UserAuth.log_in_user(user, %{confirm: fn -> PasswordLogin.confirm(verified) end})
   end
 
   # Persist the authentication method before creating a browser session. In
@@ -227,28 +164,17 @@ defmodule ServiceRadarWebNGWeb.AuthController do
   # value so downstream authorization cannot mistake it for the current
   # authentication method. Hooks and audit enrichment remain best-effort async
   # work after that security-relevant write succeeds.
-  defp record_successful_auth(conn, user, auth_method, opts) do
-    hook_method = Keyword.get(opts, :hook_method, Atom.to_string(auth_method))
-    break_glass? = Keyword.get(opts, :break_glass?, false)
+  defp record_password_auth(conn, user, hook_method) do
+    break_glass? = LoginPolicy.force_local_login?()
     ip = ClientIP.get(conn)
     user_agent = conn |> Plug.Conn.get_req_header("user-agent") |> List.first()
     actor = SystemActor.system(:auth_controller)
 
-    with {:ok, user} <- Users.record_login(user, auth_method, actor: actor) do
+    with {:ok, user} <- Users.record_login(user, :password, actor: actor) do
       task = fn ->
         _ = User.record_authentication(user, actor: actor)
         _ = Hooks.on_user_authenticated(user, %{"method" => hook_method})
-        _ = UserAuthEvents.record_login_context(user, auth_method, ip, user_agent)
-
-        if break_glass? do
-          Logger.warning(
-            "[break-glass] Local login permitted by SERVICERADAR_AUTH_FORCE_LOCAL_LOGIN " <>
-              "for #{user.email} from IP: #{ip}"
-          )
-
-          _ = UserAuthEvents.record_login_context(user, :break_glass_local_login, ip, user_agent)
-        end
-
+        _ = UserAuthEvents.record_password_login(user, :password, ip, user_agent, break_glass?)
         :ok
       end
 
@@ -292,33 +218,23 @@ defmodule ServiceRadarWebNGWeb.AuthController do
   @doc """
   Handles password reset form submission.
 
-  Updates the user's password and signs them in.
+  Updates the password and leaves the person at the sign-in form (see
+  `ServiceRadarWebNGWeb.Auth.PasswordReset`).
   """
   def reset_password(conn, %{
         "token" => token,
         "user" => %{"password" => password, "password_confirmation" => password_confirmation}
       }) do
-    actor = SystemActor.system(:auth_controller)
-
     with :ok <- validate_reset_password_confirmation(password, password_confirmation),
-         {:ok, user, _claims} <- Guardian.verify_token(token, token_type: "reset"),
-         :ok <- enforce_password_recovery(user),
-         {:ok, user} <-
-           user
-           |> Ash.Changeset.for_update(
-             :admin_set_password,
-             %{password: password},
-             actor: actor
-           )
-           |> Ash.update(),
-         {:ok, user} <-
-           record_successful_auth(conn, user, :password,
-             hook_method: "password_reset",
-             break_glass?: false
-           ) do
+         {:ok, user} <- PasswordReset.complete(token, password) do
+      _ = UserAuthEvents.record_password_reset(conn, user)
+
+      # Whoever opened the link and chose the password may sign in here, even while
+      # wrong passwords of others lock the account.
       conn
-      |> put_flash(:info, "Password reset successfully.")
-      |> UserAuth.log_in_user(user)
+      |> KnownBrowser.remember(user)
+      |> put_flash(:info, "Password reset. Sign in with your new password.")
+      |> sign_in_again()
     else
       {:error, %Invalid{} = error} ->
         errors = Ash.Error.to_error_class(error)
@@ -333,6 +249,13 @@ defmodule ServiceRadarWebNGWeb.AuthController do
         |> put_flash(:error, "Reset password link is invalid or has expired.")
         |> redirect(to: ~p"/users/log-in")
     end
+  end
+
+  # Somebody signed in here is signed out: the page is that of the account just reset.
+  defp sign_in_again(conn) do
+    if get_session(conn, "user_token"),
+      do: UserAuth.log_out_user(conn),
+      else: redirect(conn, to: ~p"/users/log-in")
   end
 
   defp validate_reset_password_confirmation(password, password_confirmation) when password == password_confirmation,

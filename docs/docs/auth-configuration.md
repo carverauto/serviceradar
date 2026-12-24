@@ -57,6 +57,28 @@ When Direct SSO or Gateway Proxy mode is enabled, local password login is contro
 
 `SERVICERADAR_AUTH_FORCE_LOCAL_LOGIN` is a deployment-level break-glass switch. Leave it unset or `false` for normal installs. When set to `true`, any account with a valid local password can sign in locally even when SSO is enforced. This is intended only for recovering from broken AuthSettings or an unavailable identity provider.
 
+The same rule applies wherever a password is accepted: both sign-in pages, the
+OAuth password grant, and the app, MCP and CLI sign-ins approved from a password
+session. Browser sessions, app sign-ins and MCP sign-ins made with a password are
+checked again each time their tokens are renewed. They end at the next renewal
+after the account needs SSO or the break-glass switch is turned off. A CLI
+session keeps the lifetime it was approved with; end it under **Settings -> CLI
+Sessions**. Sign-ins through SSO or a gateway proxy are not affected.
+
+A password sign-in and an SSO or gateway sign-in never share an MCP
+authorization. When a user authorizes MCP in one way after the other, the MCP
+clients authorized before sign in again. An MCP client that was authorized behind
+a gateway proxy before this version can need one new approval, if its user also
+signed in with a password.
+
+The sign-in pages show one message for a wrong password and for an account that
+needs SSO. The reason is in **Settings -> Audit Trail** (`local_login_denied`)
+and in the log.
+
+Scripts that use the OAuth password grant with an account that needs SSO receive
+`invalid_grant`. Give such a script an API token or an OAuth client, or enable
+**Local password login** for its account.
+
 ## Authentication Modes
 
 ServiceRadar supports three instance-level modes:
@@ -66,7 +88,11 @@ ServiceRadar supports three instance-level modes:
 Users authenticate with email + password.
 
 - Sign-in UI: `GET /users/log-in`
-- Password reset: `POST /auth/password-reset` (the reset link is valid for 1 hour).
+- Password reset: `POST /auth/password-reset` (the reset link is valid for 1 hour
+  and works once). After choosing a new password, the user signs in with it.
+  A reset, by e-mail or by an administrator, signs the user out of every browser,
+  app, MCP client and CLI session, and closes open consoles and streams. API
+  tokens and OAuth clients keep working.
   Delivery uses the shared outbound mailer. Configure SMTP under
   **Settings -> Mail**; see [Outbound Mail](./outbound-mail.md).
 

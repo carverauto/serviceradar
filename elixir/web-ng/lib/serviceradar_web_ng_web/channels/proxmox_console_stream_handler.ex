@@ -13,8 +13,10 @@ defmodule ServiceRadarWebNGWeb.Channels.ProxmoxConsoleStreamHandler do
   alias ServiceRadar.Edge.ProxmoxConsoleBroker
   alias ServiceRadar.Edge.ProxmoxConsoleSession
   alias ServiceRadar.Edge.ProxmoxConsoleSessions
+  alias ServiceRadarWebNG.Auth.UserSockets
 
   require Logger
+  require UserSockets
 
   @min_terminal_cols 1
   @max_terminal_cols 500
@@ -27,10 +29,13 @@ defmodule ServiceRadarWebNGWeb.Channels.ProxmoxConsoleStreamHandler do
 
   @impl true
   def init(options) do
+    scope = Keyword.fetch!(options, :scope)
+    :ok = UserSockets.subscribe(scope.user.id)
+
     {:ok,
      %{
        session_id: Keyword.fetch!(options, :session_id),
-       scope: Keyword.fetch!(options, :scope),
+       scope: scope,
        broker_module: Keyword.get(options, :broker_module, ProxmoxConsoleBroker),
        sessions_module: Keyword.get(options, :sessions_module, ProxmoxConsoleSessions),
        authorization_module: Keyword.get(options, :authorization_module, ServiceRadarWebNG.RBAC),
@@ -136,6 +141,8 @@ defmodule ServiceRadarWebNGWeb.Channels.ProxmoxConsoleStreamHandler do
       {:error, :permission_revoked} -> stop_for_permission_revoked(state)
     end
   end
+
+  def handle_info(UserSockets.ended(), state), do: stop_for_permission_revoked(state)
 
   def handle_info(message, state) do
     Logger.debug("Ignoring unexpected Proxmox console websocket message: #{inspect(message)}")
