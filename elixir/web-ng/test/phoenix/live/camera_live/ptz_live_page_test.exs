@@ -21,6 +21,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzLivePageTest do
   @user_id "00000000-0000-4000-8000-000000000b99"
   @move %{"hold_id" => "hold-1", "pan" => 50, "tilt" => 0, "zoom" => 0}
 
+  # A connected camera page hears of agents that come back.
+  setup_all do
+    {:ok, _apps} = Application.ensure_all_started(:phoenix_pubsub)
+    if is_nil(Process.whereis(ServiceRadar.PubSub)), do: start_supervised!({Phoenix.PubSub, name: ServiceRadar.PubSub})
+    :ok
+  end
+
   setup do
     if !Process.whereis(Cache), do: start_supervised!(Cache)
     permissions = MapSet.new(["devices.cameras.view", "devices.cameras.recordings.view"])
@@ -118,6 +125,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzLivePageTest do
         %Socket{
           endpoint: ServiceRadarWebNGWeb.Endpoint,
           transport_pid: transport_pid,
+          private: %{lifecycle: %Phoenix.LiveView.Lifecycle{}, live_temp: %{}},
           assigns: %{__changed__: %{}, flash: %{}}
         },
         current_scope: scope,

@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
   alias ServiceRadarWebNGWeb.CameraLive.LayoutOpening
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
+  alias ServiceRadarWebNGWeb.CameraRelayRecovery
   alias ServiceRadarWebNGWeb.CameraSemanticSearch
   alias ServiceRadarWebNGWeb.CameraStillComponents
   alias ServiceRadarWebNGWeb.LogLive.EventSummary
@@ -70,7 +71,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
 
     if connected?(socket), do: CameraAccessRecheck.schedule()
 
-    {:ok, socket}
+    {:ok, CameraRelayRecovery.attach(socket, & &1.assigns.camera_tiles, &show_recovered_tile/3)}
   end
 
   @impl true
@@ -909,6 +910,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
     |> assign(:camera_tiles, tiles)
     |> schedule_refreshes(tiles)
     |> subscribe_camera_tiles(tiles)
+  end
+
+  defp show_recovered_tile(socket, shown, tile) do
+    socket = show_refreshed_tile(socket, shown, tile)
+    refresh_relay_notice(socket, cameras(socket.assigns.camera_tiles), socket.assigns.layout_count)
   end
 
   # The layout still opening may yet show any of its candidates, so they are

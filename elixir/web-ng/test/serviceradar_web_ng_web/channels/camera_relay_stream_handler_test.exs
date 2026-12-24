@@ -275,6 +275,9 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandlerTest do
           # Core's own failures are free text: the viewer keeps showing them as-is.
           {"relay session failed", nil}
         ] do
+      # Only core's own failure can pass; the camera or its agent has to change for the others.
+      retryable = is_nil(summary)
+
       assert {:push, {:text, _payload}, state} =
                CameraRelayStreamHandler.init(
                  relay_session_id: relay_session_id,
@@ -299,7 +302,8 @@ defmodule ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandlerTest do
                  state
                )
 
-      assert %{"failure_reason" => ^failure_reason, "failure_summary" => ^summary} = Jason.decode!(payload)
+      assert %{"failure_reason" => ^failure_reason, "failure_summary" => ^summary, "retryable" => ^retryable} =
+               Jason.decode!(payload)
     end
   end
 

@@ -11,10 +11,12 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Tiles do
 
   A tile whose relay failed or was refused keeps its camera, its still and the
   reason. The reason stays until the next open starts. It is tried again when
-  it comes back into view or when its page is read again.
+  it comes back into view or when its page is read again; a camera that refused
+  its credentials, or whose setup cannot work, only when it comes back into view.
   """
 
   alias ServiceRadarWebNGWeb.CameraMultiview
+  alias ServiceRadarWebNGWeb.CameraRelayRetry
 
   @opening "Opening camera relay"
 
@@ -32,7 +34,7 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Tiles do
       before = Map.get(shown, tile.camera_source_id)
 
       cond do
-        before && streamable?(tile) && (before[:opening] || CameraMultiview.live_session?(before.session)) ->
+        before && streamable?(tile) && keep?(before) ->
           Map.merge(before, Map.take(tile, [:label, :detail]))
 
         before && streamable?(before) && streamable?(tile) ->
@@ -107,6 +109,9 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Tiles do
   @doc "The relay sessions the tiles show."
   @spec session_ids([tile()]) :: MapSet.t(String.t())
   def session_ids(tiles), do: for(tile <- tiles, id = CameraMultiview.session_id(tile), into: MapSet.new(), do: id)
+
+  defp keep?(%{session: session} = tile),
+    do: tile[:opening] || CameraMultiview.live_session?(session) || CameraRelayRetry.final_failure?(session)
 
   defp idle(tile) do
     if streamable?(tile) do

@@ -14,6 +14,7 @@ import {
   CAMERA_RELAY_WEBRTC_TRANSPORT,
 } from "./player"
 import {createLiveAdmission} from "./live_admission"
+import {createRelayRetry} from "./relay_retry"
 import {createTilePlaceholder} from "./tile_placeholder"
 import {CameraRelayViewer, jsonHeaders, playbackMetadataFromSnapshot} from "./viewer"
 
@@ -24,6 +25,9 @@ export const DEFAULT_HIDDEN_RELEASE_GRACE_MS = 30_000
 export const CAMERA_STREAM_VIEW_CAPABILITY = "camera.stream.view"
 const RELAY_SESSIONS_PATH = "/api/camera-relay-sessions"
 const RELEASE_REASON = "dashboard viewer closed"
+// Refusals of a relay request that asking again cannot change.
+const FINAL_REQUEST_STATUSES = [400, 404]
+const CAMERA_RETIRED = "camera_retired"
 
 export const CAMERA_API_ERRORS = Object.freeze({
   CAPABILITY_DENIED: "capability_denied",
@@ -94,6 +98,8 @@ export function createDashboardCameraApi({
   hiddenReleaseGraceMs = DEFAULT_HIDDEN_RELEASE_GRACE_MS,
   setTimer = (callback, delayMs) => globalThis.setTimeout(callback, delayMs),
   clearTimer = (timer) => globalThis.clearTimeout(timer),
+  random = Math.random,
+  now = () => Date.now(),
 } = {}) {
   // handle -> {start, stop, wait}: how admission drives each handle.
   const handles = new Map()
@@ -153,6 +159,10 @@ export function createDashboardCameraApi({
     let relaySession = null
     let viewer = null
     let requestToken = 0
+    // Another relay is asked for after one ended or was refused. The viewer of an
+    // ended one stays until then, holding the last picture.
+    let replacing = false
+    const retry = createRelayRetry({setTimer, clearTimer, random, now})
 
     const showPlaceholder = () => {
       placeholder?.remove?.()
@@ -204,6 +214,8 @@ export function createDashboardCameraApi({
         setSurfaceVisibility,
         onStateChange: (viewerState, viewerDetail = {}) => {
           if (viewerState === CAMERA_HANDLE_STATES.CLOSED) return
+          if (viewerState === CAMERA_HANDLE_STATES.PLAYING) retry.playing()
+          if (viewerDetail.retryable && replaceRelay(viewerDetail)) return
 
           emit(viewerState, {...viewerDetail, relay_session_id: relaySession?.id || null})
           if (viewerState === CAMERA_HANDLE_STATES.FAILED) admission.end(handle)
@@ -212,15 +224,26 @@ export function createDashboardCameraApi({
       viewer.start()
     }
 
+    const replaceRelay = ({reason, message}) => {
+      replacing = retry.schedule(requestSession)
+      if (replacing) emit(CAMERA_HANDLE_STATES.REQUESTING, {reason, message})
+      return replacing
+    }
+
     const fail = (failedState, failedDetail) => {
       emit(failedState, failedDetail)
       admission.end(handle)
     }
 
+    // A refusal may pass, as when the agent is offline, so the relay is asked for again.
+    const requestFailed = (failedDetail) => {
+      if (!replaceRelay(failedDetail)) fail(CAMERA_HANDLE_STATES.FAILED, failedDetail)
+    }
+
     const requestSession = async () => {
       const token = ++requestToken
       const stale = () => token !== requestToken
-      emit(CAMERA_HANDLE_STATES.REQUESTING)
+      if (!replacing) emit(CAMERA_HANDLE_STATES.REQUESTING)
 
       try {
         const profile = streamProfileId ? {stream_profile_id: streamProfileId} : {tile: tileSize(container)}
@@ -243,23 +266,31 @@ export function createDashboardCameraApi({
         }
 
         if (!response.ok || !body?.data?.id) {
-          fail(CAMERA_HANDLE_STATES.FAILED, {
+          const refused = {
             reason: body?.error || "relay_session_unavailable",
             message: body?.message || "camera relay session could not be opened",
-          })
+          }
+          const final = FINAL_REQUEST_STATUSES.includes(response.status) || body?.error === CAMERA_RETIRED
+          if (final) fail(CAMERA_HANDLE_STATES.FAILED, refused)
+          else requestFailed(refused)
           return
         }
 
+        replacing = false
+        viewer?.close()
+        viewer = null
         relaySession = body.data
         startViewer()
       } catch (error) {
         if (stale()) return
-        fail(CAMERA_HANDLE_STATES.FAILED, {reason: "request_failed", message: error?.message || "request failed"})
+        requestFailed({reason: "request_failed", message: error?.message || "request failed"})
       }
     }
 
     const release = () => {
       requestToken += 1
+      replacing = false
+      retry.cancel()
 
       if (viewer) {
         viewer.close()

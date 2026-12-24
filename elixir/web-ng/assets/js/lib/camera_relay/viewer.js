@@ -240,6 +240,8 @@ export class CameraRelayViewer {
     this.picturedTransports = new Set()
     this.pictureSource = null
     this.holdPlayerStatus = false
+    this.interrupted = false
+    this.relayEnded = false
     this.state = null
   }
 
@@ -255,7 +257,7 @@ export class CameraRelayViewer {
   }
 
   losePicture() {
-    if (!this.pictureSource) return
+    if (!this.pictureSource || (this.interrupted && !this.destroyedFlag)) return
     this.pictureSource = null
     this.onPlayingChange(false)
   }
@@ -284,10 +286,21 @@ export class CameraRelayViewer {
   // The viewer's last media source closed: nothing will take over, so the
   // player is failed whether or not it had shown a picture.
   endStream(source) {
-    if (this.destroyedFlag) return
+    if (this.destroyedFlag || this.interrupted) return
     if (this.pictureSource === source) this.pictureSource = null
     this.reportPlayerStatus("Live video stopped")
     this.onPlayingChange(false, true)
+  }
+
+  // The relay ended for a reason a new one gets past, and the page asks for that.
+  // The last picture stays meanwhile, under a status that says it is not live.
+  interrupt(message) {
+    if (this.interrupted) return
+    this.interrupted = true
+    this.report("player-status", "Live video interrupted. Reconnecting...")
+    this.holdPlayerStatus = true
+    if (!this.pictureSource) this.onPlayingChange(false, true)
+    this.setState(CAMERA_VIEWER_STATES.FAILED, {reason: "relay_interrupted", retryable: true, message})
   }
 
   start() {
@@ -632,7 +645,8 @@ export class CameraRelayViewer {
       this.report("transport-status", "WebRTC answer applied")
       this.reportPlayerStatus("Waiting for WebRTC media...")
     } catch (error) {
-      this.useWebsocketFallback(error.message || "WebRTC viewer setup failed")
+      if (this.relayEnded) this.endStream(null)
+      else this.useWebsocketFallback(error.message || "WebRTC viewer setup failed")
     }
   }
 
@@ -950,7 +964,7 @@ export class CameraRelayViewer {
     let lastError = null
 
     for (let attempt = 1; attempt <= WEBRTC_CREATE_MAX_ATTEMPTS; attempt += 1) {
-      if (this.destroyedFlag) {
+      if (this.destroyedFlag || this.relayEnded) {
         throw new Error("WebRTC viewer setup was stopped")
       }
 
@@ -1038,7 +1052,7 @@ export class CameraRelayViewer {
   }
 
   useWebsocketFallback(reason) {
-    if (this.destroyedFlag || this.transportSelection.selectedTransport !== CAMERA_RELAY_WEBRTC_TRANSPORT) {
+    if (this.destroyedFlag || this.interrupted || this.transportSelection.selectedTransport !== CAMERA_RELAY_WEBRTC_TRANSPORT) {
       return
     }
 
@@ -1140,11 +1154,14 @@ export class CameraRelayViewer {
     )
     this.reportState("playback-state", payload.playback_state)
 
-    if (payload.status === "active" || payload.playback_state === "ready") {
+    this.relayEnded = ["closed", "failed"].includes(payload.status)
+    if (this.relayEnded || payload.status === "active" || payload.playback_state === "ready") {
       this.wakeRelayActivation()
     }
 
-    if (payload.termination_kind === "failure") {
+    if (payload.retryable) {
+      this.interrupt(payload.failure_summary || payload.close_reason)
+    } else if (payload.termination_kind === "failure") {
       this.setState(CAMERA_VIEWER_STATES.FAILED, {
         reason: "relay_failure",
         message: payload.failure_summary || payload.failure_reason,
