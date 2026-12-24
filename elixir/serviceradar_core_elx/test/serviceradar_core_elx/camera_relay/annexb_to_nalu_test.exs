@@ -50,6 +50,44 @@ defmodule ServiceRadarCoreElx.CameraRelay.AnnexBToNALUTest do
     end
   end
 
+  test "splits mixed 3-byte and 4-byte Annex B start codes without leaking trailing zero bytes" do
+    sps = <<0x67, 0x42, 0xC0, 0x1E>>
+    pps = <<0x68, 0xCE, 0x3C, 0x80>>
+    idr = <<0x65, 0x88, 0x84, 0x21>>
+
+    mixed =
+      <<0, 0, 0, 1>> <>
+        sps <>
+        <<0, 0, 1>> <>
+        pps <>
+        <<0, 0, 0, 1>> <>
+        idr
+
+    chunks = [
+      %Buffer{payload: mixed, pts: 90_000, dts: 90_000, metadata: %{keyframe: true}}
+    ]
+
+    pipeline =
+      Testing.Pipeline.start_link_supervised!(
+        spec:
+          :source
+          |> child(%Testing.Source{output: chunks})
+          |> child(:nalu, AnnexBToNALU)
+          |> child(:sink, Testing.Sink)
+      )
+
+    assert_end_of_stream(pipeline, :sink)
+    nalus = collect_sink_buffers(pipeline)
+
+    assert Enum.map(nalus, & &1.payload) == [
+             <<0, 0, 0, 1>> <> sps,
+             <<0, 0, 0, 1>> <> pps,
+             <<0, 0, 0, 1>> <> idr
+           ]
+
+    assert Enum.map(nalus, & &1.metadata.h264.end_access_unit) == [false, false, true]
+  end
+
   defp collect_sink_buffers(pipeline, acc \\ []) do
     receive do
       {Testing.Pipeline, ^pipeline, {:handle_child_notification, {{:buffer, buffer}, :sink}}} ->
