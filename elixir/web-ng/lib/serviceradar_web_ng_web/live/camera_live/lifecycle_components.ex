@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LifecycleComponents do
   @doc "A compact \"Removed\" badge for a retired camera."
   attr :id, :string, required: true
   attr :source, :map, required: true
+  attr :on_dark, :boolean, default: false
 
   def removed_badge(assigns) do
     ~H"""
@@ -19,7 +20,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LifecycleComponents do
       id={@id}
       data-role="camera-removed-badge"
       title={"Removed: #{CameraLifecycleView.reason_label(@source.retired_reason)}"}
-      class="inline-flex items-center gap-1 rounded-md border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-200"
+      class={[
+        "inline-flex items-center gap-1 rounded-md border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-semibold",
+        if(@on_dark, do: "text-amber-200", else: "text-amber-700 dark:text-amber-200")
+      ]}
     >
       <.icon name="hero-archive-box-x-mark" class="size-3" /> Removed
     </span>
@@ -80,6 +84,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LifecycleComponents do
   attr :recordings_path, :string, default: nil
   attr :recordings_event, :string, default: nil
   attr :class, :string, default: nil
+  attr :on_dark, :boolean, default: false
 
   def removed_notice(assigns) do
     ~H"""
@@ -88,15 +93,22 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LifecycleComponents do
       role="status"
       data-role="camera-removed-notice"
       class={[
-        "flex flex-col items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-left text-sm text-sr-ink",
+        "flex flex-col items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-left text-sm",
+        if(@on_dark, do: "text-zinc-100", else: "text-sr-ink"),
         @class
       ]}
     >
       <div class="flex items-center gap-2 font-semibold">
-        <.icon name="hero-archive-box-x-mark" class="size-5 text-amber-700 dark:text-amber-400" />
+        <.icon
+          name="hero-archive-box-x-mark"
+          class={[
+            "size-5",
+            if(@on_dark, do: "text-amber-400", else: "text-amber-700 dark:text-amber-400")
+          ]}
+        />
         <span>This camera was removed</span>
       </div>
-      <p class="text-xs text-sr-muted">
+      <p class={["text-xs", if(@on_dark, do: "text-zinc-400", else: "text-sr-muted")]}>
         Removed
         <.user_time
           id={"#{@id}-retired-at"}

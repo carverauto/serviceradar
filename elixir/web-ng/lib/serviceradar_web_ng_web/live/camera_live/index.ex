@@ -415,6 +415,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                   <LifecycleComponents.removed_badge
                     id={"#{dom_id}-removed-badge"}
                     source={removed_source(hit)}
+                    on_dark={true}
                   />
                 </span>
               </div>
@@ -472,7 +473,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                     id={"#{dom_id}-open-timeline"}
                     data-role="open-in-timeline-link"
                     navigate={hit.timeline_path}
-                    class="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400 transition-colors hover:text-emerald-300"
+                    class="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400 transition-colors hover:text-emerald-800 dark:hover:text-emerald-300"
                   >
                     <span>Open in Timeline</span>
                     <.icon

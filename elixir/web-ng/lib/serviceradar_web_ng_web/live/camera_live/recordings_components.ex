@@ -1606,6 +1606,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                     retired={@live_tile.retired}
                     timezone={@timezone}
                     recordings_event="switch_recordings_mode"
+                    on_dark={true}
                   />
                 </div>
                 <div
