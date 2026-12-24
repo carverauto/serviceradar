@@ -30,6 +30,22 @@ defmodule ServiceRadar.Edge.AgentCommandBusCameraPtzTest do
     assert {:error, :agent_offline} = AgentCommandBus.camera_ptz_control_session(agent_id)
   end
 
+  test "a camera is prepared only when both the agent and its gateway know how", %{
+    agent_id: agent_id
+  } do
+    for {capabilities, gateway, expected} <- [
+          {["camera_ptz", "camera_ptz_prepare"], %{forwards_camera_ptz_prepare: true}, :ok},
+          {["camera_ptz", "camera_ptz_prepare"], %{}, :agent_upgrade_required},
+          {["camera_ptz"], %{forwards_camera_ptz_prepare: true}, :agent_upgrade_required}
+        ] do
+      agent_id = "#{agent_id}-#{System.unique_integer([:positive])}"
+      pid = start_control_session!(agent_id, capabilities, gateway)
+
+      expected = if expected == :ok, do: {:ok, pid}, else: {:error, expected}
+      assert AgentCommandBus.camera_ptz_prepare_session(agent_id) == expected
+    end
+  end
+
   test "a request to a control session that ended is an error", %{agent_id: agent_id} do
     pid = start_control_session!(agent_id, ["camera_ptz"])
     :ok = Agent.stop(pid)
@@ -38,13 +54,14 @@ defmodule ServiceRadar.Edge.AgentCommandBusCameraPtzTest do
              AgentCommandBus.send_camera_ptz_request(pid, %CameraPtzRequest{})
   end
 
-  defp start_control_session!(agent_id, capabilities) do
-    metadata = %{
-      agent_id: agent_id,
-      partition_id: "partition-a",
-      gateway_node: node(),
-      capabilities: capabilities
-    }
+  defp start_control_session!(agent_id, capabilities, gateway \\ %{}) do
+    metadata =
+      Map.merge(gateway, %{
+        agent_id: agent_id,
+        partition_id: "partition-a",
+        gateway_node: node(),
+        capabilities: capabilities
+      })
 
     name = ProcessRegistry.via({:agent_control, "partition-a", agent_id, node()}, metadata)
 
