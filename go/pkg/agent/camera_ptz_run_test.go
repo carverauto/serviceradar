@@ -38,6 +38,30 @@ func TestCameraPTZNeedsAPluginThatKnowsIt(t *testing.T) {
 	require.Equal(t, cameraPTZDocument{FailureClass: "assignment_not_found"}, got)
 }
 
+// The compiled plugin outlives a run, so that the next one need not compile it
+// again, but not the session or the assignment.
+func TestCameraPTZHoldsTheCompiledPluginForTheSession(t *testing.T) {
+	t.Parallel()
+
+	answer := submitResultTestModule([]byte(`{"schema":"serviceradar.camera_ptz.v1"}`))
+	manager, assignmentID := newCameraPTZTestPlugin(t, answer)
+	assignment, ok := manager.lookupRunnerAssignment(assignmentID)
+	require.True(t, ok)
+	held := func() bool { return manager.cameraPTZModules.holds(assignmentID, assignment.ContentHash) }
+	run := func() { manager.RunCameraPTZ(t.Context(), assignmentID, cameraPTZRequest{Action: cameraPTZActionStop}) }
+
+	run()
+	require.True(t, held())
+	manager.ReleaseCameraPTZ(assignmentID)
+	require.False(t, held())
+
+	run()
+	require.True(t, held())
+	delete(manager.runners, assignmentID)
+	run()
+	require.False(t, held())
+}
+
 func TestDecodeCameraPTZDocument(t *testing.T) {
 	t.Parallel()
 

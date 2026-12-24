@@ -53,11 +53,23 @@ func (m *cameraPTZManager) pump(c *ptzCamera) {
 			m.finishCommand(c, command, wasMoving, document.FailureClass)
 		})
 	case c.session == nil && m.cameras[c.key] == c:
-		delete(m.cameras, c.key)
+		m.forget(c.key)
 		if m.drained != nil && len(m.cameras) == 0 {
 			close(m.drained)
 		}
 	}
+}
+
+func (m *cameraPTZManager) forget(key cameraPTZKey) {
+	delete(m.cameras, key)
+	for other := range m.cameras {
+		if other.AssignmentID == key.AssignmentID {
+			return
+		}
+	}
+	// Not under the lock, which a stop needs. A run that this overtakes sets up
+	// again what it needs.
+	go m.release(key.AssignmentID)
 }
 
 // start runs one request and hands its answer to finish under the lock.
@@ -75,6 +87,10 @@ func (m *cameraPTZManager) start(c *ptzCamera, request cameraPTZRequest, receive
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		c.running = false
+		// The plugin may return a newer locator with any answer.
+		if request.Action != cameraPTZActionOpen && document.Locator != "" {
+			c.locator = document.Locator
+		}
 		finish(document)
 		m.pump(c)
 	}()

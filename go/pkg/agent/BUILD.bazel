@@ -152,6 +152,7 @@ go_library(
         "bumblebee_spool_service.go",
         "camera_ptz_dispatch.go",
         "camera_ptz_marker.go",
+        "camera_ptz_module.go",
         "camera_ptz_run.go",
         "camera_ptz_session.go",
         "camera_ptz_stream.go",

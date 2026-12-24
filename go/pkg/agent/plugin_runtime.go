@@ -134,6 +134,7 @@ type PluginManager struct {
 	credentialCache               map[string]credentialBrokerCacheEntry
 	credentialNow                 func() time.Time
 	oauth2Tokens                  oauth2TokenCache
+	cameraPTZModules              cameraPTZModules
 	httpTransports                pluginHTTPTransportCache
 	httpETags                     pluginHTTPETagCache
 	credentialMu                  sync.Mutex
