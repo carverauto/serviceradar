@@ -4871,8 +4871,8 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
 }
 
 .sr-ops-camera-tile .sr-camera-relay-player[data-playback-state="pending"]::before,
-.sr-ops-camera-tile .sr-camera-relay-player[data-playback-state="failed"]::before,
-.sr-ops-camera-tile .sr-camera-relay-player[data-playback-state="closed"]::before {
+.sr-ops-camera-tile .sr-camera-relay-player[data-playback-state="failed"]:not(.is-playing)::before,
+.sr-ops-camera-tile .sr-camera-relay-player[data-playback-state="closed"]:not(.is-playing)::before {
   content: "";
   position: absolute;
   z-index: 1;
@@ -5416,12 +5416,12 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
 }
 
 /* On the wall, video that plays needs no status text. */
-.sr-camera-multiview .is-playing .sr-camera-relay-meta {
+.sr-camera-multiview .is-playing:not(.is-failed) .sr-camera-relay-meta {
   display: none;
 }
 
 /* A player whose video failed lays its status over the still, as an empty
-   viewport lays its reason. */
+   viewport lays its reason. One that is reconnecting lays it over its last picture. */
 .sr-camera-stage > .sr-camera-relay-player.is-failed .sr-camera-relay-meta {
   position: absolute;
   inset: 0 0 auto;

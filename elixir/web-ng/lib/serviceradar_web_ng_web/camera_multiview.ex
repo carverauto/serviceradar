@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   alias ServiceRadar.Camera.RelaySourceFailure
   alias ServiceRadar.Camera.Source, as: CameraSource
   alias ServiceRadarWebNGWeb.CameraLifecycleView
+  alias ServiceRadarWebNGWeb.CameraRelayRetry
 
   require Ash.Query
 
@@ -20,6 +21,8 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   # agent command; that has no bound of its own.
   @open_timeout_ms 30_000
   @terminal_statuses [:closing, :closed, :failed, "closing", "closed", "failed"]
+  # Answers to an open that asking again cannot change.
+  @final_open_errors [:forbidden, :camera_retired, :not_found, :invalid_uuid]
 
   def quality_options, do: @quality_options
 
@@ -281,6 +284,10 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   session, or the camera behind it, is no longer readable by the caller: the
   tile, its label and links must leave the page. Any other failed read keeps the
   tile until the next refresh.
+
+  A relay that ended for a passing reason (`CameraRelayRetry`) is asked for again.
+  Until a new one opens the tile keeps the ended session, whose player still
+  shows the last picture.
   """
   def refresh_tile_session(scope, tile) when is_map(tile) do
     case session_id(tile) do
@@ -339,19 +346,18 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   defp open_tile(%{missing: %{}} = tile, _scope), do: tile
 
   defp open_tile(candidate, scope) do
-    opts = maybe_put_insecure_skip_verify([scope: scope], candidate)
-
-    case relay_session_manager().request_open(
-           candidate.camera_source_id,
-           candidate.stream_profile_id,
-           opts
-         ) do
+    case request_relay(candidate, scope) do
       {:ok, session} ->
         playing_tile(candidate, session)
 
       {:error, reason} ->
         failed_tile(candidate, format_error(reason))
     end
+  end
+
+  defp request_relay(candidate, scope) do
+    opts = maybe_put_insecure_skip_verify([scope: scope], candidate)
+    relay_session_manager().request_open(candidate.camera_source_id, candidate.stream_profile_id, opts)
   end
 
   defp refresh_or_retry_session(scope, tile, session) do
@@ -365,8 +371,32 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
       stale_pending_session?(session) ->
         failed_tile(tile, "Relay opening timed out")
 
+      CameraRelayRetry.retryable?(session) ->
+        reopen_ended_relay(scope, tile, session)
+
       true ->
         playing_tile(tile, session)
+    end
+  end
+
+  defp reopen_ended_relay(scope, tile, session) do
+    case CameraRelayRetry.next(Map.get(tile, :relay_retry), session, System.monotonic_time(:second)) do
+      {:open, retry} -> tile |> Map.put(:relay_retry, retry) |> request_replacement(session, scope)
+      {:wait, retry} -> tile |> Map.put(:relay_retry, retry) |> playing_tile(session)
+      :give_up -> failed_tile(tile, stopped_reason(session))
+    end
+  end
+
+  defp stopped_reason(session) do
+    RelaySourceFailure.describe(Map.get(session, :failure_reason)) || "Live video stopped and could not be reopened"
+  end
+
+  defp request_replacement(tile, ended_session, scope) do
+    case request_relay(tile, scope) do
+      # A relay that opens late gets its own reopening.
+      {:ok, session} -> tile |> Map.delete(:relay_retry_attempted) |> playing_tile(session)
+      {:error, reason} when reason in @final_open_errors -> failed_tile(tile, format_error(reason))
+      {:error, _passing} -> playing_tile(tile, ended_session)
     end
   end
 

@@ -6,48 +6,13 @@ import {
   DashboardCameraError,
   createDashboardCameraApi,
 } from "./dashboard_camera"
+import {fakeContainerElement, fakeDocument} from "./test_dom"
 
 const SOURCE = "11111111-1111-4111-8111-111111111111"
 const PROFILE = "22222222-2222-4222-8222-222222222222"
 
-function fakeElement(tagName) {
-  const element = {
-    tagName,
-    style: {},
-    children: [],
-    listeners: {},
-    parent: null,
-    appendChild(child) {
-      child.parent = element
-      element.children.push(child)
-    },
-    addEventListener(type, listener) {
-      element.listeners[type] = listener
-    },
-    remove() {
-      if (element.parent) element.parent.children = element.parent.children.filter((child) => child !== element)
-      element.parent = null
-    },
-  }
-  return element
-}
-
-function fakeDocument() {
-  return {createElement: (tagName) => fakeElement(tagName)}
-}
-
 function fakeContainer({width = 320, height = 180} = {}) {
   return {...fakeContainerElement(), getBoundingClientRect: () => ({width, height})}
-}
-
-function fakeContainerElement() {
-  return {
-    children: [],
-    appendChild(child) {
-      child.parent = this
-      this.children.push(child)
-    },
-  }
 }
 
 function jsonResponse(status, body) {
