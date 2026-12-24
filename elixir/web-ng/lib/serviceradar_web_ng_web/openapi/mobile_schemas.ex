@@ -2,7 +2,9 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileSchemas do
   @moduledoc "Building blocks for the OpenAPI definitions of the mobile apps' endpoints."
 
   alias OpenApiSpex.MediaType
+  alias OpenApiSpex.Parameter
   alias OpenApiSpex.Reference
+  alias OpenApiSpex.RequestBody
   alias OpenApiSpex.Response
   alias OpenApiSpex.Schema
 
@@ -28,6 +30,14 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileSchemas do
 
   def json_response(description, schema) do
     %Response{description: description, content: %{"application/json" => %MediaType{schema: reference(schema)}}}
+  end
+
+  def path_parameter(name, description) do
+    %Parameter{name: name, in: :path, required: true, schema: string(), description: description}
+  end
+
+  def body(schema) do
+    %RequestBody{required: true, content: %{"application/json" => %MediaType{schema: reference(schema)}}}
   end
 
   @doc "The answers every signed-in endpoint can give besides its own."

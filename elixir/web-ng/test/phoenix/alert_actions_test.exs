@@ -9,6 +9,8 @@ defmodule ServiceRadarWebNG.AlertActionsTest do
 
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Identity.User
+  alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.AlertActions
 
   @moduletag :db_free
@@ -255,6 +257,23 @@ defmodule ServiceRadarWebNG.AlertActionsTest do
 
     test "renders the state machine refusal verbatim" do
       assert "Already resolved" == AlertActions.describe_error({:not_allowed, "Already resolved"})
+    end
+  end
+
+  describe "load/2" do
+    setup do
+      user = %User{id: "00000000-0000-4000-8000-0000000000a1", role: :viewer, status: :active}
+      %{scope: Scope.for_user(user, permissions: MapSet.new(["observability.alerts.view"]))}
+    end
+
+    test "an id that names no alert is not found", %{scope: scope} do
+      assert {:error, :not_found} = AlertActions.load(scope, "not-an-alert-id")
+      assert {:error, :not_found} = AlertActions.load(scope, nil)
+    end
+
+    # These tests run without a database, so every read of an alert fails.
+    test "a read that fails is unavailable, not a missing alert", %{scope: scope} do
+      assert {:error, :unavailable} = AlertActions.load(scope, "00000000-0000-4000-8000-0000000000e1")
     end
   end
 end

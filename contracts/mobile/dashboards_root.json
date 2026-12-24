@@ -6,6 +6,7 @@
       "favorite": false,
       "folder_id": null,
       "id": "00000000-0000-4000-8000-000000000003",
+      "native": false,
       "path": [],
       "template": true,
       "title": "Hall wall",
@@ -17,6 +18,7 @@
       "favorite": true,
       "folder_id": null,
       "id": "terminal-map",
+      "native": true,
       "path": [],
       "template": false,
       "title": "Terminal map",
@@ -30,6 +32,7 @@
       "favorite": true,
       "folder_id": null,
       "id": "00000000-0000-4000-8000-000000000002",
+      "native": false,
       "path": [
         {
           "id": "00000000-0000-4000-8000-0000000000f1",
@@ -50,6 +53,7 @@
       "favorite": true,
       "folder_id": null,
       "id": "terminal-map",
+      "native": true,
       "path": [],
       "template": false,
       "title": "Terminal map",

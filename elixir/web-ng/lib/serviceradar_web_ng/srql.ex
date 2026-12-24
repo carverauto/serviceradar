@@ -233,11 +233,7 @@ defmodule ServiceRadarWebNG.SRQL do
          {:ok, opts} <- statement_opts(translation) do
       case StarRocksQuery.execute(sql, opts) do
         {:ok, result} ->
-          shape = warehouse_shape(Map.get(translation, "_query"), mode)
-
-          build_response(translation, result, fn columns, rows ->
-            columns |> build_arrow_rows(rows) |> shape.()
-          end)
+          build_response(translation, result, mode)
 
         {:error, reason} ->
           {:error, reason}
@@ -465,16 +461,23 @@ defmodule ServiceRadarWebNG.SRQL do
     end
   end
 
-  defp build_response(
-         translation,
-         %Postgrex.Result{columns: columns, rows: rows} = result,
-         row_builder \\ &build_results/2
-       ) do
+  # Public for the example answers in contracts/mobile, which show the apps real rows.
+  @doc false
+  def build_response(translation, result, mode \\ nil)
+
+  def build_response(translation, %Postgrex.Result{columns: columns, rows: rows} = result, mode)
+      when mode in ["starrocks", "starrocks_raw"] do
     results =
       columns
-      |> row_builder.(rows)
+      |> build_arrow_rows(rows)
+      |> warehouse_shape(Map.get(translation, "_query"), mode).()
       |> enrich_downsample_aliases(translation)
 
+    response(translation, result, results)
+  end
+
+  def build_response(translation, %Postgrex.Result{columns: columns, rows: rows} = result, _mode) do
+    results = columns |> build_results(rows) |> enrich_downsample_aliases(translation)
     response(translation, result, results)
   end
 
@@ -608,6 +611,9 @@ defmodule ServiceRadarWebNG.SRQL do
     |> maybe_alias("first_seen_time", "first_seen")
     |> maybe_alias("last_seen_time", "last_seen")
   end
+
+  # A downsample query may name only one of its two fields.
+  defp maybe_alias(row, _from, nil), do: row
 
   defp maybe_alias(row, from, to) do
     cond do

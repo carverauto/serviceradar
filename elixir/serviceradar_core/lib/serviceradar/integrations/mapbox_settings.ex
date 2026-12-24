@@ -5,6 +5,9 @@ defmodule ServiceRadar.Integrations.MapboxSettings do
   We store the access token encrypted at rest so admins can manage it from the UI.
   The Mapbox access token is still a "public" token client-side, but we treat it
   as a managed secret.
+
+  The `tile_*` attributes are the raster tile source for maps in the mobile apps.
+  They do not depend on `enabled`, which is about Mapbox in the web UI.
   """
 
   use Ash.Resource,
@@ -13,7 +16,17 @@ defmodule ServiceRadar.Integrations.MapboxSettings do
     authorizers: [Ash.Policy.Authorizer],
     extensions: [AshCloak]
 
-  @mapbox_fields [:enabled, :style_light, :style_dark]
+  alias ServiceRadar.Integrations.Validations.TileSource
+  alias ServiceRadar.Integrations.Validations.TileUrl
+
+  @mapbox_fields [
+    :enabled,
+    :style_light,
+    :style_dark,
+    :tile_url_light,
+    :tile_url_dark,
+    :tile_attribution
+  ]
 
   @manage_check {ServiceRadar.Policies.Checks.ActorHasPermission,
                  permission: "settings.integrations.manage"}
@@ -107,6 +120,12 @@ defmodule ServiceRadar.Integrations.MapboxSettings do
     action_with_permission([:create, :update], @manage_check)
   end
 
+  validations do
+    validate {TileUrl, attribute: :tile_url_light}
+    validate {TileUrl, attribute: :tile_url_dark}
+    validate TileSource
+  end
+
   attributes do
     attribute :id, :uuid do
       primary_key? true
@@ -136,6 +155,21 @@ defmodule ServiceRadar.Integrations.MapboxSettings do
       allow_nil? false
       default "mapbox://styles/mapbox/dark-v11"
       public? true
+    end
+
+    attribute :tile_url_light, :string do
+      public? true
+      description "Raster tile address for the mobile apps, with {z}, {x} and {y}"
+    end
+
+    attribute :tile_url_dark, :string do
+      public? true
+      description "Tile address in dark mode. The light one is used when empty."
+    end
+
+    attribute :tile_attribution, :string do
+      public? true
+      description "The credit that the tile provider's terms ask for, shown on the map"
     end
 
     create_timestamp :inserted_at

@@ -351,12 +351,14 @@ defmodule ServiceRadar.Monitoring.Alert do
         message "must be in the future"
       end
 
+      change filter(expr(status in [:pending, :escalated]))
       change set_attribute(:snooze_until, arg(:snooze_until))
     end
 
     update :unsnooze do
       description "Clear an active snooze so dispatch resumes immediately"
 
+      change filter(expr(status in [:pending, :escalated] and snooze_until > now()))
       change set_attribute(:snooze_until, nil)
     end
 

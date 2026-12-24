@@ -786,6 +786,7 @@ diesel::table! {
         notification_count -> Nullable<Int8>,
         last_notification_at -> Nullable<Timestamptz>,
         suppressed_until -> Nullable<Timestamptz>,
+        snooze_until -> Nullable<Timestamptz>,
         metadata -> Nullable<Jsonb>,
         tags -> Nullable<Array<Text>>,
         created_at -> Timestamptz,

@@ -49,6 +49,7 @@ export function normalizeManifest(
   delete manifest.build
   delete manifest.vite
   delete manifest.manifest
+  delete manifest.mobile
 
   manifest.schema_version ??= 1
   manifest.renderer = {

@@ -97,6 +97,7 @@ defmodule ServiceRadar.Identity.Homepage do
     DashboardInstance
     |> Ash.Query.for_read(:enabled)
     |> Ash.Query.filter(route_slug == ^slug)
+    |> Ash.Query.load(:dashboard_package)
     |> Ash.Query.limit(1)
     |> Ash.read_one(authorized(opts))
     |> case do
