@@ -79,6 +79,23 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.TilesTest do
     assert Tiles.camera_ids(needed) == ~w(ended)
   end
 
+  test "a tile that recovered once is retrying only while its relay is down for a passing reason" do
+    recovered = fn id, session ->
+      Map.merge(tile(id), %{session: session, relay_retry: CameraRelayRetry.refused(0)})
+    end
+
+    live = recovered.("live", %{id: "session-live", status: :active})
+    rejected = %{id: "session-refused", status: :failed, failure_reason: "authentication_failed: 401"}
+    refused = recovered.("refused", rejected)
+    stopped = recovered.("stopped", %{id: "session-stopped", status: :closed, close_reason: "viewer disconnected"})
+
+    # Refresh on the panel leaves a playing tile, and one whose camera refused its credentials, as they are.
+    assert Tiles.retry_now([live, refused], fn _tile -> false end) == [live, refused]
+
+    # A relay somebody closed is not kept across a page read: the tile is opened afresh.
+    assert %{session: nil} = [stopped] |> Tiles.show([tile("stopped")]) |> find("stopped")
+  end
+
   test "only an open says the relay is opening; a failed tile keeps its reason out of view until its retry starts" do
     assert [%{error: nil}] = Tiles.release_hidden([tile("idle")], MapSet.new())
 

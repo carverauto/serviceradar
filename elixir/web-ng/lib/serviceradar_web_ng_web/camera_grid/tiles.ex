@@ -127,8 +127,12 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Tiles do
       tile[:opening] || CameraMultiview.live_session?(session) || CameraRelayRetry.final_failure?(session) ||
         retrying?(tile)
 
-  defp retrying?(tile),
-    do: is_struct(tile[:relay_retry], CameraRelayRetry) or CameraRelayRetry.retryable?(Map.get(tile, :session))
+  defp retrying?(tile) do
+    case Map.get(tile, :session) do
+      nil -> is_struct(tile[:relay_retry], CameraRelayRetry)
+      session -> CameraRelayRetry.retryable?(session)
+    end
+  end
 
   defp idle(tile) do
     if streamable?(tile) do
