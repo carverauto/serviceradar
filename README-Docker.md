@@ -137,6 +137,10 @@ volume: this image keeps its StarRocks binaries inside the `starrocks-data`
 volume, so changing the image tag alone leaves the old version running. Follow
 [the Compose upgrade procedure](docs/starrocks-upgrade.md#docker-compose-allin1).
 
+For WebRTC camera viewing from outside the Docker host, set
+`TURN_EXTERNAL_HOSTNAME` in `.env` and add `--profile turn`; see
+[WebRTC TURN Relay](docs/docs/webrtc-turn-relay.md#docker-compose).
+
 ### StarRocks root password
 
 The warehouse's Frontend `root` account is never left passwordless.

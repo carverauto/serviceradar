@@ -710,10 +710,9 @@ For the TURN server itself, the chart can deploy one
 desktop still mints from its own `remoteAccess.desktop.rdp.webRTC.turn` Secret,
 so to point RDP at the chart TURN server, reference the same Secret there as in
 `webrtc.iceCredentials.staticSecret`, and use `webrtc.turnServer.externalHostname`
-as the host in `iceServers`. With
-[single hop](./webrtc-turn-relay.md#single-hop) core-elx recognizes that host and
-sends straight to the browser's relay address. It still allocates its own relay
-address on any other TURN server in the list.
+as the host in `iceServers`. core-elx recognizes that host and
+[sends straight to the browser's relay address](./webrtc-turn-relay.md#how-the-relay-works).
+It allocates its own relay address on any other TURN server in the list.
 
 STUN-only example for a deployment whose public server-reflexive candidates
 are reachable:

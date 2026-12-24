@@ -182,12 +182,37 @@ The system SHALL refuse PTZ control before contacting the agent when the camera 
 - **THEN** the operator is told the camera account lacks PTZ rights
 
 ### Requirement: PTZ controls in the workspace and on tiles
-The system SHALL offer direction, zoom, speed, Home and preset controls by pointer and by keyboard in the live camera workspace, and a compact version on the one selected live tile on `/cameras`. Keyboard control SHALL be active only while the PTZ controls have focus. PTZ controls SHALL NOT appear during recorded playback, on posters, or inside dashboard packages.
+The system SHALL offer a stick for direction, a lever for zoom, and Home and preset controls in the live camera workspace, and a compact version on the one selected live tile on `/cameras`. The speed SHALL follow how far the stick or lever is pushed. The system SHALL also offer direction and zoom by keyboard. Letter keys SHALL work anywhere on the live page except while the operator types in a field or a dialog is open; arrow keys SHALL move the camera only while the PTZ controls have focus. PTZ controls SHALL NOT appear during recorded playback, on posters, or inside dashboard packages.
 
 #### Scenario: Keyboard control
 - **GIVEN** the PTZ controls have focus
 - **WHEN** the operator holds the left arrow key and releases it
 - **THEN** the camera pans left and stops on release
+
+#### Scenario: Stick
+- **WHEN** the operator drags the stick halfway to the left, then to its edge, and lets go
+- **THEN** the camera pans left slowly, then at full speed, and stops on release
+
+#### Scenario: Letter keys on the page
+- **GIVEN** the live page of a PTZ camera, with nothing focused
+- **WHEN** the operator holds `W` and releases it
+- **THEN** the camera tilts up and stops on release
+
+#### Scenario: Letter keys in a field
+- **GIVEN** the operator types in the camera search field
+- **WHEN** they press `W`
+- **THEN** the camera does not move
+
+#### Scenario: USB joystick
+- **GIVEN** a joystick connected to the operator's computer and the live page in front
+- **WHEN** the operator pushes it, and later lets go
+- **THEN** the camera moves as with the stick on the page and stops on release
+
+#### Scenario: Joystick while another window is in front
+- **GIVEN** the operator holds the joystick
+- **WHEN** another window comes to the front
+- **THEN** the camera stops
+- **AND** it does not move again until the joystick was let go and the page is in front
 
 #### Scenario: Control is still opening
 - **GIVEN** an operator took control and the camera has not answered yet

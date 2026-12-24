@@ -31,7 +31,7 @@ flowchart TB
     DB["CNPG (Postgres + Timescale + AGE)"]
     DgraphDB["Dgraph (topology graph)"]
 
-    TURN["TURN relay (eturnal, optional)<br/>WebRTC live media"]
+    TURN["TURN relay (Go, optional)<br/>WebRTC live media"]
   end
 
   subgraph Edge["Edge Site / Monitored Network"]
@@ -94,8 +94,8 @@ Camera live view can play over WebRTC. The sending peer is an ExWebRTC peer in
 `core` (the `serviceradar_core_elx` release). `web-ng` relays WebRTC signaling
 and serves the viewer's status and media WebSocket.
 A browser outside the cluster cannot reach that peer directly, so the chart can
-deploy an optional TURN relay (eturnal). By default, both sides allocate a relay
-address on it and video flows from core through TURN to the browser:
+deploy an optional TURN relay. The browser allocates a relay address on it, and
+core sends the video to that address:
 
 ```mermaid
 sequenceDiagram
@@ -105,23 +105,23 @@ sequenceDiagram
   participant T as TURN relay
   B->>W: POST camera relay webrtc/session
   W->>C: create viewer session (ERTS RPC, STUN-only ICE list)
-  C->>C: mint peer TURN credential (shared provider)
+  C->>C: bind one media port for this viewer
   C-->>W: SDP offer, returned before ICE gathering finishes
   W->>W: mint browser TURN credential for this viewer
   W-->>B: offer + ice_servers + remote_ice_candidates so far
-  C->>T: allocate relay after the offer, candidates trickle
   B->>W: answer, browser candidates, and GET polls for late ones
   W-->>B: gathered remote_ice_candidates (at most 64)
   B->>B: addIceCandidate, which installs the TURN permission
   B->>T: allocate relay (gateway or load balancer)
   W->>C: forward answer and browser candidates
-  C-->>B: video over the two relay allocations on T
+  C->>T: video from the media port to the browser's relay address
+  T-->>B: relayed video
 ```
 
 Credentials are short-lived TURN REST HMAC credentials minted per viewer by the
-shared ICE credential provider from a shared secret that only web-ng, core and
-the TURN server mount. For single-hop relay mode, playback during negotiation,
-and fallback, see [WebRTC TURN Relay](./webrtc-turn-relay.md).
+shared ICE credential provider from a shared secret that web-ng and the TURN
+relay mount. Core mounts it, and allocates a relay address of its own, only for
+TURN servers outside the cluster. For playback during negotiation and fallback, see [WebRTC TURN Relay](./webrtc-turn-relay.md).
 
 ## Notification Availability And The Failure Domain
 

@@ -1,4 +1,4 @@
-suite: WebRTC ICE credentials and the chart-managed TURN relay
+suite: chart-managed TURN relay
 templates:
   - templates/core.yaml
   - templates/web.yaml
@@ -6,95 +6,211 @@ templates:
   - templates/gateway-api.yaml
 release:
   namespace: serviceradar-test
-# Assertions are scoped with `template:` and select documents by a path that is
-# unique within that template. The ICE validation helper runs in core.yaml,
-# web.yaml and webrtc-turn-server.yaml. Helm renders templates in reverse name
-# order and reports the first failure, so an assert names the TURN template
-# when it is enabled and web.yaml otherwise. See README.md.
+set:
+  global.imageTag: v1.0.0
+  webrtc.iceCredentials.backend: static_secret
+  webrtc.iceCredentials.staticSecret.existingSecretName: turn-shared-secret
+  webrtc.turnServer.enabled: true
+  webrtc.turnServer.externalHostname: turn.example.com
+  webrtc.turnServer.exposure: service
+# Helm renders templates in reverse name order and reports the first failure, so
+# an assert on a failure names webrtc-turn-server.yaml.
 tests:
-  - it: keeps the provider off and renders no TURN server by default
+  - it: configures the relay for the media pods and ports, and for this pod's address
+    template: templates/webrtc-turn-server.yaml
+    documentSelector: &deployment
+      path: kind
+      value: Deployment
+    set:
+      webrtc.media.portRange.min: 30000
+      webrtc.media.portRange.max: 30099
+      webrtc.turnServer.relayPortRange.min: 50000
+      webrtc.turnServer.relayPortRange.max: 50099
+      webrtc.turnServer.socketBuffers.receiveBytes: 16777216
+      webrtc.turnServer.logLevel: debug
     asserts:
+      - equal:
+          path: spec.template.spec.containers[0].env
+          value:
+            - {name: TURN_RELAY_REALM, value: turn.example.com}
+            - {name: TURN_RELAY_SHARED_SECRET_FILE, value: /etc/serviceradar/webrtc-turn/shared-secret}
+            - {name: TURN_RELAY_MEDIA_HOST, value: serviceradar-webrtc-media.serviceradar-test.svc.cluster.local}
+            - {name: TURN_RELAY_MEDIA_PORT_MIN, value: "30000"}
+            - {name: TURN_RELAY_MEDIA_PORT_MAX, value: "30099"}
+            - {name: TURN_RELAY_ADDRESS, valueFrom: {fieldRef: {fieldPath: status.podIP}}}
+            - {name: TURN_RELAY_PORT_MIN, value: "50000"}
+            - {name: TURN_RELAY_PORT_MAX, value: "50099"}
+            - {name: TURN_RELAY_RECEIVE_BUFFER_BYTES, value: "16777216"}
+            - {name: TURN_RELAY_SEND_BUFFER_BYTES, value: "8388608"}
+            - {name: LOG_LEVEL, value: debug}
+            # Half of the default limit of 1Gi.
+            - {name: GOMEMLIMIT, value: "536870912"}
+
+  - it: resolves every core-elx pod that serves media, ready or not
+    asserts:
+      - equal:
+          path: spec
+          value:
+            clusterIP: None
+            publishNotReadyAddresses: true
+            selector:
+              serviceradar.io/webrtc-media: "true"
+            ports:
+              - name: media
+                port: 20000
+                protocol: UDP
+        template: templates/webrtc-turn-server.yaml
+        documentSelector:
+          path: metadata.name
+          value: serviceradar-webrtc-media
+      - equal:
+          path: spec.template.metadata.labels["serviceradar.io/webrtc-media"]
+          value: "true"
+        template: templates/core.yaml
+        documentSelector: *deployment
+
+  - it: gives core-elx the status port of every relay pod, ready or not
+    asserts:
+      - equal:
+          path: spec
+          value:
+            clusterIP: None
+            publishNotReadyAddresses: true
+            selector:
+              app: serviceradar-turn
+            ports:
+              - name: status
+                port: 9478
+                targetPort: status
+                protocol: TCP
+        template: templates/webrtc-turn-server.yaml
+        documentSelector:
+          path: metadata.name
+          value: serviceradar-turn-status
       - contains:
           path: spec.template.spec.containers[0].env
           content:
-            name: SERVICERADAR_WEBRTC_ICE_BACKEND
-            value: none
-        template: templates/web.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
-      - notContains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: SERVICERADAR_WEBRTC_TURN_SHARED_SECRET_FILE
-          any: true
+            name: SERVICERADAR_WEBRTC_RELAY_STATUS_ADDRESS
+            value: serviceradar-turn-status.serviceradar-test.svc.cluster.local:9478
         template: templates/core.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
-      - notContains:
+        documentSelector: *deployment
+
+  - it: runs without privileges and probes the status port
+    template: templates/webrtc-turn-server.yaml
+    documentSelector: *deployment
+    asserts:
+      - equal:
+          path: spec.template.spec.securityContext
+          value:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            fsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+      - contains:
           path: spec.template.spec.volumes
           content:
-            name: webrtc-turn-shared-secret
-          any: true
-        template: templates/web.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
-      - hasDocuments:
-          count: 0
-        template: templates/webrtc-turn-server.yaml
+            name: shared-secret
+            secret:
+              secretName: turn-shared-secret
+              defaultMode: 0440
+              items:
+                - key: shared-secret
+                  path: shared-secret
+      - equal:
+          path: spec.template.spec.containers[0].readinessProbe.httpGet
+          value: {path: /readyz, port: status}
+      - equal:
+          path: spec.template.spec.containers[0].livenessProbe.httpGet
+          value: {path: /healthz, port: status}
+      - notExists:
+          path: spec.template.spec.initContainers
 
-  - it: mounts the shared secret into web-ng and core-elx and gives each its own TURN URLs
-    set:
-      webrtc.iceCredentials.backend: static_secret
-      webrtc.iceCredentials.ttlSeconds: 900
-      webrtc.iceCredentials.staticSecret.existingSecretName: turn-shared-secret
-      webrtc.turnServer.enabled: true
-      webrtc.turnServer.externalHostname: turn.example.com
-      webrtc.turnServer.tls.enabled: true
-      webrtc.turnServer.gateway.udp.parentRefs: &udpRefs
-        - name: shared-gateway
-          namespace: gateway-system
-          sectionName: turn-udp
-      webrtc.turnServer.gateway.tcp.parentRefs: &tcpRefs
-        - name: shared-gateway
-          namespace: gateway-system
-          sectionName: turn-tcp
-      webrtc.turnServer.gateway.tls.parentRefs: &tlsRefs
-        - name: shared-gateway
-          namespace: gateway-system
-          sectionName: turn-tls
+  # A relay that cannot start must not replace one that serves viewers.
+  - it: keeps the running relay until its successor is ready
+    template: templates/webrtc-turn-server.yaml
+    documentSelector: *deployment
     asserts:
-      # Browsers get the external listeners.
+      - equal:
+          path: spec.strategy
+          value:
+            type: RollingUpdate
+            rollingUpdate:
+              maxUnavailable: 0
+              maxSurge: 1
+
+  - it: takes the image from the first-party registry, tag and digest values
+    template: templates/webrtc-turn-server.yaml
+    documentSelector: *deployment
+    set:
+      image.registry: mirror.example/serviceradar
+      image.registryPullSecret: mirror-cred
+      image.digests.turnRelay: sha256:0000000000000000000000000000000000000000000000000000000000000001
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].image
+          value: mirror.example/serviceradar/serviceradar-turn-relay@sha256:0000000000000000000000000000000000000000000000000000000000000001
+      - equal:
+          path: spec.template.spec.imagePullSecrets
+          value: [{name: mirror-cred}]
+
+  - it: leaves GOMEMLIMIT unset without a memory limit
+    template: templates/webrtc-turn-server.yaml
+    documentSelector: *deployment
+    set:
+      webrtc.turnServer.resources.limits: null
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: GOMEMLIMIT
+          any: true
+
+  - it: places the TURN pod by the configured affinity
+    template: templates/webrtc-turn-server.yaml
+    documentSelector: *deployment
+    set:
+      webrtc.turnServer.affinity: &turnAffinity
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: example.com/media
+                    operator: In
+                    values: ["true"]
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity
+          value: *turnAffinity
+
+  - it: gives browsers credentials for the relay, and core-elx its media ports and none
+    set:
+      webrtc.iceCredentials.ttlSeconds: 900
+      webrtc.media.portRange.min: 30000
+      webrtc.media.portRange.max: 30099
+    asserts:
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: SERVICERADAR_WEBRTC_TURN_URLS_JSON
-            value: '["turn:turn.example.com:3478?transport=udp","turn:turn.example.com:3478?transport=tcp","turns:turn.example.com:5349?transport=tcp"]'
+            value: '["turn:turn.example.com:3478?transport=udp","turn:turn.example.com:3478?transport=tcp"]'
         template: templates/web.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
-      # core-elx gets the in-cluster Service, over UDP (ex_ice's only TURN transport).
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: SERVICERADAR_WEBRTC_TURN_URLS_JSON
-            value: '["turn:serviceradar-turn.serviceradar-test.svc.cluster.local:3478?transport=udp"]'
-        template: templates/core.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
+        documentSelector: *deployment
       - contains:
           path: spec.template.spec.containers[0].env
           content:
             name: SERVICERADAR_WEBRTC_ICE_CREDENTIAL_TTL_SECONDS
             value: "900"
-        template: templates/core.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
+        template: templates/web.yaml
+        documentSelector: *deployment
       - contains:
           path: spec.template.spec.volumes
           content:
@@ -106,215 +222,145 @@ tests:
                 - key: shared-secret
                   path: shared-secret
         template: templates/web.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
+        documentSelector: *deployment
       - contains:
-          path: spec.template.spec.containers[0].volumeMounts
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_MEDIA_PORT_RANGE
+            value: "30000-30099"
+        template: templates/core.yaml
+        documentSelector: *deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_SINGLE_HOP_TURN_HOST
+            value: turn.example.com
+        template: templates/core.yaml
+        documentSelector: *deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_ICE_BACKEND
+            value: none
+        template: templates/core.yaml
+        documentSelector: *deployment
+      - notContains:
+          path: spec.template.spec.volumes
           content:
             name: webrtc-turn-shared-secret
-            mountPath: /etc/serviceradar/webrtc-turn
-            readOnly: true
-        template: templates/core.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
-      # The TURN server verifies the same Secret, read by its init container only.
-      - contains:
-          path: spec.template.spec.initContainers[0].volumeMounts
-          content:
-            name: shared-secret
-            mountPath: /etc/eturnal-secret
-            readOnly: true
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
-      - notContains:
-          path: spec.template.spec.containers[0].volumeMounts
-          content:
-            name: shared-secret
           any: true
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
-      # Routes attach to the shared gateway's listeners; the relay range is not routed.
+        template: templates/core.yaml
+        documentSelector: *deployment
+
+  - it: keeps core-elx allocating on an external relay next to the chart-managed one
+    set:
+      webrtc.iceCredentials.turnUrls: ["turn:external.example.com:3478"]
+      webrtc.iceCredentials.peerTurnUrls: ["turn:external.example.com:3478"]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_TURN_URLS_JSON
+            value: '["turn:external.example.com:3478"]'
+        template: templates/core.yaml
+        documentSelector: *deployment
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: webrtc-turn-shared-secret
+          any: true
+        template: templates/core.yaml
+        documentSelector: *deployment
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_TURN_URLS_JSON
+            value: '["turn:turn.example.com:3478?transport=udp","turn:turn.example.com:3478?transport=tcp","turn:external.example.com:3478"]'
+        template: templates/web.yaml
+        documentSelector: *deployment
+
+  - it: routes a shared gateway's listeners to the client ports only
+    template: templates/webrtc-turn-server.yaml
+    set:
+      webrtc.turnServer.exposure: gateway
+      webrtc.turnServer.tls.enabled: true
+      webrtc.turnServer.externalPorts.udp: 3479
+      webrtc.turnServer.gateway.udp.parentRefs: &udpRefs
+        - {name: shared-gateway, namespace: gateway-system, sectionName: turn-udp}
+      webrtc.turnServer.gateway.tcp.parentRefs: &tcpRefs
+        - {name: shared-gateway, namespace: gateway-system, sectionName: turn-tcp}
+      webrtc.turnServer.gateway.tls.parentRefs: &tlsRefs
+        - {name: shared-gateway, namespace: gateway-system, sectionName: turn-tls}
+    asserts:
       - equal:
           path: spec.parentRefs
           value: *udpRefs
-        template: templates/webrtc-turn-server.yaml
         documentSelector:
           path: kind
           value: UDPRoute
       - equal:
           path: spec.parentRefs
           value: *tcpRefs
-        template: templates/webrtc-turn-server.yaml
         documentSelector:
           path: kind
           value: TCPRoute
       - equal:
           path: spec.parentRefs
           value: *tlsRefs
-        template: templates/webrtc-turn-server.yaml
         documentSelector:
           path: kind
           value: TLSRoute
       - equal:
           path: spec.hostnames
-          value:
-            - turn.example.com
-        template: templates/webrtc-turn-server.yaml
+          value: [turn.example.com]
         documentSelector:
           path: kind
           value: TLSRoute
+      # The pod listen ports, whatever externalPorts says.
       - equal:
+          path: spec
+          value:
+            type: ClusterIP
+            selector:
+              app: serviceradar-turn
+            ports:
+              - {name: turn-udp, port: 3478, targetPort: turn-udp, protocol: UDP}
+              - {name: turn-tcp, port: 3478, targetPort: turn-tcp, protocol: TCP}
+              - {name: turn-tls, port: 5349, targetPort: turn-tls, protocol: TCP}
+        documentSelector:
           path: spec.type
           value: ClusterIP
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: kind
-          value: Service
+
+  - it: publishes externalPorts on the LoadBalancer and gives them to browsers
+    set:
+      webrtc.turnServer.tls.enabled: true
+      webrtc.turnServer.externalPorts.udp: 3479
+      webrtc.turnServer.externalPorts.tcp: 3480
+      webrtc.turnServer.externalPorts.tls: 5350
+    asserts:
       - equal:
           path: spec.ports
           value:
-            - name: turn-udp
-              port: 3478
-              targetPort: turn-udp
-              protocol: UDP
-            - name: turn-tcp
-              port: 3478
-              targetPort: turn-tcp
-              protocol: TCP
-            - name: turn-tls
-              port: 5349
-              targetPort: turn-tls
-              protocol: TCP
+            - {name: turn-udp, port: 3479, targetPort: turn-udp, protocol: UDP}
+            - {name: turn-tcp, port: 3480, targetPort: turn-tcp, protocol: TCP}
+            - {name: turn-tls, port: 5350, targetPort: turn-tls, protocol: TCP}
         template: templates/webrtc-turn-server.yaml
         documentSelector:
-          path: kind
-          value: Service
-
-  - it: refuses relaying to private and cluster networks except its own relay address
-    set:
-      networkPolicy.enabled: true
-      webrtc.iceCredentials.backend: static_secret
-      webrtc.iceCredentials.staticSecret.existingSecretName: turn-shared-secret
-      webrtc.turnServer.enabled: true
-      webrtc.turnServer.externalHostname: turn.example.com
-      webrtc.turnServer.exposure: service
-      webrtc.turnServer.deniedPeerCIDRs:
-        - 198.18.0.0/15
-      webrtc.turnServer.relayPortRange.min: 50000
-      webrtc.turnServer.relayPortRange.max: 50099
-    asserts:
-      - matchRegex:
-          path: data["eturnal.yml.tmpl"]
-          pattern: '(?s)blacklist_peers:\n\s+- recommended\n\s+- "198\.18\.0\.0/15"\n\s+whitelist_peers:\n\s+- "__POD_IP__"\n'
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: kind
-          value: ConfigMap
-      - matchRegex:
-          path: data["eturnal.yml.tmpl"]
-          pattern: 'relay_ipv4_addr: "__POD_IP__"\n\s+relay_ipv6_addr: none\n\s+relay_min_port: 50000\n\s+relay_max_port: 50099\n'
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: kind
-          value: ConfigMap
-      # The relay range is reachable only from core-elx and the TURN pod itself.
-      - equal:
-          path: spec.ingress[1]
-          value:
-            from:
-              - podSelector:
-                  matchLabels:
-                    app: serviceradar-core
-            ports:
-              - protocol: UDP
-                port: 3478
-              - protocol: UDP
-                port: 50000
-                endPort: 50099
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: metadata.name
-          value: serviceradar-turn-ingress
-      - equal:
-          path: spec.ingress[2].from[0].podSelector.matchLabels.app
-          value: serviceradar-turn
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: metadata.name
-          value: serviceradar-turn-ingress
-
-  - it: admits only the client ports from the exposure path and lets core-elx reach the relay
-    set:
-      networkPolicy.enabled: true
-      networkPolicy.calicoLogDenied.enabled: true
-      networkPolicy.calicoLogDenied.order: 1000
-      webrtc.iceCredentials.backend: static_secret
-      webrtc.iceCredentials.staticSecret.existingSecretName: turn-shared-secret
-      webrtc.turnServer.enabled: true
-      webrtc.turnServer.externalHostname: turn.example.com
-      webrtc.turnServer.exposure: service
-      webrtc.turnServer.service.allowedCIDRs:
-        - 203.0.113.0/24
-    asserts:
-      - equal:
           path: spec.type
           value: LoadBalancer
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: kind
-          value: Service
-      - equal:
-          path: spec.ingress[0]
-          value:
-            from:
-              - ipBlock:
-                  cidr: 203.0.113.0/24
-            ports:
-              - protocol: UDP
-                port: 3478
-              - protocol: TCP
-                port: 3478
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: metadata.name
-          value: serviceradar-turn-ingress
-      - equal:
-          path: spec.egress[0].ports
-          value:
-            - protocol: UDP
-              port: 3478
-            - protocol: UDP
-              port: 49160
-              endPort: 50159
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: metadata.name
-          value: serviceradar-turn-core-egress
-      - equal:
-          path: spec.order
-          value: 999
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: metadata.name
-          value: serviceradar-turn-core-egress-calico
-      - hasDocuments:
-          count: 0
-        template: templates/gateway-api.yaml
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_TURN_URLS_JSON
+            value: '["turn:turn.example.com:3479?transport=udp","turn:turn.example.com:3480?transport=tcp","turns:turn.example.com:5350?transport=tcp"]'
+        template: templates/web.yaml
+        documentSelector: *deployment
 
-  - it: adds TURN listeners to the chart-managed gateway when no parentRefs are given
+  - it: adds TURN listeners to the chart-managed gateway and serves the issued certificate
     set:
       gatewayApi.enabled: true
       gatewayApi.host: serviceradar.example.com
-      webrtc.iceCredentials.backend: static_secret
-      webrtc.iceCredentials.staticSecret.existingSecretName: turn-shared-secret
-      webrtc.turnServer.enabled: true
-      webrtc.turnServer.externalHostname: turn.example.com
+      webrtc.turnServer.exposure: gateway
       webrtc.turnServer.tls.enabled: true
       webrtc.turnServer.tls.certManager.issuerRef.name: example-issuer
     asserts:
@@ -328,7 +374,7 @@ tests:
               namespaces:
                 from: Same
         template: templates/gateway-api.yaml
-        documentSelector:
+        documentSelector: &gateway
           path: kind
           value: Gateway
       - contains:
@@ -344,9 +390,7 @@ tests:
               namespaces:
                 from: Same
         template: templates/gateway-api.yaml
-        documentSelector:
-          path: kind
-          value: Gateway
+        documentSelector: *gateway
       - equal:
           path: spec.parentRefs
           value:
@@ -359,391 +403,168 @@ tests:
           value: UDPRoute
       - equal:
           path: spec.dnsNames
-          value:
-            - turn.example.com
+          value: [turn.example.com]
         template: templates/webrtc-turn-server.yaml
         documentSelector:
           path: kind
           value: Certificate
-
-  - it: fails rendering an unknown backend
-    set:
-      webrtc.iceCredentials.backend: cloudflare
-    asserts:
-      - failedTemplate:
-          errorMessage: webrtc.iceCredentials.backend must be none or static_secret, got "cloudflare"
-        template: templates/web.yaml
-
-  - it: fails rendering static_secret without its Secret
-    set:
-      webrtc.iceCredentials.backend: static_secret
-      webrtc.iceCredentials.turnUrls:
-        - turn:turn.example.com:3478
-      webrtc.iceCredentials.peerTurnUrls:
-        - turn:turn.example.com:3478?transport=udp
-    asserts:
-      - failedTemplate:
-          errorMessage: webrtc.iceCredentials.staticSecret.existingSecretName is required when webrtc.iceCredentials.backend=static_secret
-        template: templates/web.yaml
-
-  - it: fails rendering static_secret with no TURN URL core-elx can reach
-    set:
-      webrtc.iceCredentials.backend: static_secret
-      webrtc.iceCredentials.staticSecret.existingSecretName: turn-shared-secret
-      webrtc.iceCredentials.turnUrls:
-        - turn:turn.example.com:3478
-    asserts:
-      - failedTemplate:
-          errorMessage: "webrtc.iceCredentials.backend=static_secret needs a TURN URL core-elx can reach: enable webrtc.turnServer or set webrtc.iceCredentials.peerTurnUrls"
-        template: templates/web.yaml
-
-  - it: fails rendering a TTL outside 60..3600
-    set:
-      webrtc.iceCredentials.ttlSeconds: 3601
-    asserts:
-      - failedTemplate:
-          errorMessage: webrtc.iceCredentials.ttlSeconds must be between 60 and 3600
-        template: templates/web.yaml
-
-  - it: rejects credentials in TURN URLs
-    set:
-      webrtc.iceCredentials.turnUrls:
-        - turn:user@turn.example.com:3478
-    asserts:
-      - failedTemplate:
-          errorMessage: "webrtc.iceCredentials.turnUrls entries must be turn:/turns: URLs with a host, optional port and optional transport=udp|tcp; credentials are forbidden"
-        template: templates/web.yaml
-
-  - it: renders peer TURN URLs that omit transport or set transport=udp
-    set:
-      webrtc.iceCredentials.backend: static_secret
-      webrtc.iceCredentials.staticSecret.existingSecretName: turn-shared-secret
-      webrtc.iceCredentials.turnUrls:
-        - turn:turn.example.com:3478
-      webrtc.iceCredentials.peerTurnUrls:
-        - turn:turn.example.com:3478
-        - turn:turn-udp.example.com:3478?transport=udp
-    asserts:
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: tls
+            secret:
+              secretName: serviceradar-turn-tls
+              defaultMode: 0440
+        template: templates/webrtc-turn-server.yaml
+        documentSelector: *deployment
       - contains:
           path: spec.template.spec.containers[0].env
           content:
-            name: SERVICERADAR_WEBRTC_TURN_URLS_JSON
-            value: '["turn:turn.example.com:3478","turn:turn-udp.example.com:3478?transport=udp"]'
-        template: templates/core.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
+            name: TURN_RELAY_TLS_CERT_FILE
+            value: /etc/serviceradar/webrtc-turn-tls/tls.crt
+        template: templates/webrtc-turn-server.yaml
+        documentSelector: *deployment
 
-  - it: rejects peer TURN URLs that use turns
+  - it: names every removed value an existing install still sets
+    template: templates/webrtc-turn-server.yaml
     set:
-      webrtc.iceCredentials.peerTurnUrls:
-        - turns:turn.example.com:5349?transport=tcp
+      webrtc.turnServer.image.repository: mirror.example/eturnal
+      webrtc.turnServer.singleHop: true
+      webrtc.turnServer.mediaPeerCIDRs: ["192.0.2.0/24"]
+      webrtc.turnServer.deniedPeerCIDRs: []
+      webrtc.turnServer.maxPermissions: 10
     asserts:
       - failedTemplate:
-          errorMessage: "webrtc.iceCredentials.peerTurnUrls entries must be turn: URLs with transport omitted or transport=udp; turns: and transport=tcp are not allocated by core-elx"
-        template: templates/web.yaml
+          errorPattern: "webrtc.turnServer.image, webrtc.turnServer.singleHop, webrtc.turnServer.mediaPeerCIDRs, webrtc.turnServer.deniedPeerCIDRs, webrtc.turnServer.maxPermissions no longer exists: remove it.*--reset-then-reuse-values"
 
-  - it: rejects peer TURN URLs that use TCP
+  # Off is what the old default said, but the double hop it stood for is gone.
+  - it: fails on a removed value that is set to false
+    template: templates/webrtc-turn-server.yaml
     set:
-      webrtc.iceCredentials.peerTurnUrls:
-        - turn:turn.example.com:3478?transport=tcp
+      webrtc.turnServer.singleHop: false
     asserts:
       - failedTemplate:
-          errorMessage: "webrtc.iceCredentials.peerTurnUrls entries must be turn: URLs with transport omitted or transport=udp; turns: and transport=tcp are not allocated by core-elx"
-        template: templates/web.yaml
+          errorPattern: "webrtc.turnServer.singleHop no longer exists"
 
-  - it: fails rendering the TURN server without an external hostname
+  - it: fails rendering a relay on the host network
+    template: templates/webrtc-turn-server.yaml
     set:
-      webrtc.iceCredentials.backend: static_secret
-      webrtc.iceCredentials.staticSecret.existingSecretName: turn-shared-secret
-      webrtc.turnServer.enabled: true
+      webrtc.turnServer.hostNetwork: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "webrtc.turnServer.hostNetwork is not supported.*must not share a node address"
+
+  - it: fails rendering media pods on the host network
+    template: templates/webrtc-turn-server.yaml
+    set:
+      core.hostNetwork: true
+    asserts:
+      - failedTemplate:
+          errorPattern: "core.hostNetwork is not supported"
+
+  - it: fails rendering a log level the relay does not know
+    template: templates/webrtc-turn-server.yaml
+    set:
+      webrtc.turnServer.logLevel: notice
+    asserts:
+      - failedTemplate:
+          errorPattern: "webrtc.turnServer.logLevel must be debug, info, warn or error"
+
+  - it: fails rendering without an external hostname
+    template: templates/webrtc-turn-server.yaml
+    set:
+      webrtc.turnServer.externalHostname: ""
     asserts:
       - failedTemplate:
           errorMessage: webrtc.turnServer.externalHostname is required when webrtc.turnServer.enabled=true
-        template: templates/webrtc-turn-server.yaml
 
-  - it: fails rendering the TURN server without the static_secret backend
+  - it: fails rendering without the static_secret backend
+    template: templates/webrtc-turn-server.yaml
     set:
-      webrtc.turnServer.enabled: true
-      webrtc.turnServer.externalHostname: turn.example.com
+      webrtc.iceCredentials.backend: none
     asserts:
       - failedTemplate:
           errorMessage: webrtc.turnServer.enabled requires webrtc.iceCredentials.backend=static_secret (the TURN server verifies the same shared secret)
-        template: templates/webrtc-turn-server.yaml
 
   - it: fails rendering gateway exposure with neither parentRefs nor a managed gateway
+    template: templates/webrtc-turn-server.yaml
     set:
-      webrtc.iceCredentials.backend: static_secret
-      webrtc.iceCredentials.staticSecret.existingSecretName: turn-shared-secret
-      webrtc.turnServer.enabled: true
-      webrtc.turnServer.externalHostname: turn.example.com
+      webrtc.turnServer.exposure: gateway
     asserts:
       - failedTemplate:
           errorMessage: webrtc.turnServer.gateway.udp.parentRefs is required unless gatewayApi is enabled in managed mode
-        template: templates/webrtc-turn-server.yaml
 
-  - it: publishes externalPorts on the LoadBalancer and points core-elx at that UDP port
+  - it: rejects a non-LoadBalancer service type for service exposure
+    template: templates/webrtc-turn-server.yaml
     set:
-      networkPolicy.enabled: true
-      networkPolicy.calicoLogDenied.enabled: true
-      networkPolicy.calicoLogDenied.order: 1000
-      webrtc.iceCredentials.backend: static_secret
-      webrtc.iceCredentials.staticSecret.existingSecretName: turn-shared-secret
-      webrtc.turnServer.enabled: true
-      webrtc.turnServer.externalHostname: turn.example.com
-      webrtc.turnServer.exposure: service
-      webrtc.turnServer.tls.enabled: true
-      webrtc.turnServer.externalPorts.udp: 3479
-      webrtc.turnServer.externalPorts.tcp: 3480
-      webrtc.turnServer.externalPorts.tls: 5350
-    asserts:
-      - equal:
-          path: spec.type
-          value: LoadBalancer
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: kind
-          value: Service
-      - equal:
-          path: spec.ports
-          value:
-            - name: turn-udp
-              port: 3479
-              targetPort: turn-udp
-              protocol: UDP
-            - name: turn-tcp
-              port: 3480
-              targetPort: turn-tcp
-              protocol: TCP
-            - name: turn-tls
-              port: 5350
-              targetPort: turn-tls
-              protocol: TCP
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: kind
-          value: Service
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: SERVICERADAR_WEBRTC_TURN_URLS_JSON
-            value: '["turn:turn.example.com:3479?transport=udp","turn:turn.example.com:3480?transport=tcp","turns:turn.example.com:5350?transport=tcp"]'
-        template: templates/web.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: SERVICERADAR_WEBRTC_TURN_URLS_JSON
-            value: '["turn:serviceradar-turn.serviceradar-test.svc.cluster.local:3479?transport=udp"]'
-        template: templates/core.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
-      - equal:
-          path: spec.egress[0].ports
-          value:
-            - protocol: UDP
-              port: 3478
-            - protocol: UDP
-              port: 49160
-              endPort: 50159
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: metadata.name
-          value: serviceradar-turn-core-egress
-      - equal:
-          path: spec.egress[0].destination.ports
-          value:
-            - 3478
-            - "49160:50159"
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: metadata.name
-          value: serviceradar-turn-core-egress-calico
-      - equal:
-          path: spec.ingress[1].ports[0]
-          value:
-            protocol: UDP
-            port: 3478
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: metadata.name
-          value: serviceradar-turn-ingress
-
-  - it: keeps the gateway Service on the pod listen port when externalPorts differ
-    set:
-      webrtc.iceCredentials.backend: static_secret
-      webrtc.iceCredentials.staticSecret.existingSecretName: turn-shared-secret
-      webrtc.turnServer.enabled: true
-      webrtc.turnServer.externalHostname: turn.example.com
-      webrtc.turnServer.externalPorts.udp: 3479
-      webrtc.turnServer.externalPorts.tcp: 3480
-      webrtc.turnServer.gateway.udp.parentRefs:
-        - name: shared-gateway
-          namespace: gateway-system
-          sectionName: turn-udp
-      webrtc.turnServer.gateway.tcp.parentRefs:
-        - name: shared-gateway
-          namespace: gateway-system
-          sectionName: turn-tcp
-    asserts:
-      - equal:
-          path: spec.type
-          value: ClusterIP
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: kind
-          value: Service
-      - equal:
-          path: spec.ports
-          value:
-            - name: turn-udp
-              port: 3478
-              targetPort: turn-udp
-              protocol: UDP
-            - name: turn-tcp
-              port: 3478
-              targetPort: turn-tcp
-              protocol: TCP
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: kind
-          value: Service
-      - contains:
-          path: spec.template.spec.containers[0].env
-          content:
-            name: SERVICERADAR_WEBRTC_TURN_URLS_JSON
-            value: '["turn:serviceradar-turn.serviceradar-test.svc.cluster.local:3478?transport=udp"]'
-        template: templates/core.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
-
-  - it: rejects NodePort for service exposure
-    set:
-      webrtc.iceCredentials.backend: static_secret
-      webrtc.iceCredentials.staticSecret.existingSecretName: turn-shared-secret
-      webrtc.turnServer.enabled: true
-      webrtc.turnServer.externalHostname: turn.example.com
-      webrtc.turnServer.exposure: service
       webrtc.turnServer.service.type: NodePort
     asserts:
       - failedTemplate:
           errorMessage: webrtc.turnServer.exposure=service supports only service.type LoadBalancer; use webrtc.turnServer.exposure=gateway instead
-        template: templates/webrtc-turn-server.yaml
-
-  - it: rejects a non-LoadBalancer service type for service exposure
-    set:
-      webrtc.iceCredentials.backend: static_secret
-      webrtc.iceCredentials.staticSecret.existingSecretName: turn-shared-secret
-      webrtc.turnServer.enabled: true
-      webrtc.turnServer.externalHostname: turn.example.com
-      webrtc.turnServer.exposure: service
-      webrtc.turnServer.service.type: ClusterIP
-    asserts:
-      - failedTemplate:
-          errorMessage: webrtc.turnServer.exposure=service supports only service.type LoadBalancer; use webrtc.turnServer.exposure=gateway instead
-        template: templates/webrtc-turn-server.yaml
-
-  - it: lets the TURN pod send relay media to itself when same-namespace egress is off
-    set:
-      networkPolicy.enabled: true
-      networkPolicy.egress.allowSameNamespace: false
-      networkPolicy.calicoLogDenied.enabled: true
-      networkPolicy.calicoLogDenied.order: 1000
-      webrtc.iceCredentials.backend: static_secret
-      webrtc.iceCredentials.staticSecret.existingSecretName: turn-shared-secret
-      webrtc.turnServer.enabled: true
-      webrtc.turnServer.externalHostname: turn.example.com
-      webrtc.turnServer.exposure: service
-      webrtc.turnServer.relayPortRange.min: 50000
-      webrtc.turnServer.relayPortRange.max: 50099
-    asserts:
-      - equal:
-          path: spec
-          value:
-            podSelector:
-              matchLabels:
-                app: serviceradar-turn
-            policyTypes:
-              - Egress
-            egress:
-              - to:
-                  - podSelector:
-                      matchLabels:
-                        app: serviceradar-turn
-                ports:
-                  - protocol: UDP
-                    port: 50000
-                    endPort: 50099
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: metadata.name
-          value: serviceradar-turn-relay-egress
-      - equal:
-          path: spec.order
-          value: 999
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: metadata.name
-          value: serviceradar-turn-relay-egress-calico
-      - equal:
-          path: spec.selector
-          value: app == 'serviceradar-turn'
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: metadata.name
-          value: serviceradar-turn-relay-egress-calico
-      - equal:
-          path: spec.egress[0]
-          value:
-            action: Allow
-            protocol: UDP
-            destination:
-              selector: app == 'serviceradar-turn'
-              ports:
-                - "50000:50099"
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: metadata.name
-          value: serviceradar-turn-relay-egress-calico
-
-  - it: places the TURN pod by the configured affinity
-    set:
-      webrtc.iceCredentials.backend: static_secret
-      webrtc.iceCredentials.staticSecret.existingSecretName: turn-shared-secret
-      webrtc.turnServer.enabled: true
-      webrtc.turnServer.externalHostname: turn.example.com
-      webrtc.turnServer.exposure: service
-      webrtc.turnServer.affinity: &turnAffinity
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-              - matchExpressions:
-                  - key: example.com/media
-                    operator: In
-                    values: ["true"]
-    asserts:
-      - equal:
-          path: spec.template.spec.affinity
-          value: *turnAffinity
-        template: templates/webrtc-turn-server.yaml
-        documentSelector:
-          path: kind
-          value: Deployment
 
   - it: fails rendering a relay range wider than 1000 ports
+    template: templates/webrtc-turn-server.yaml
     set:
-      webrtc.iceCredentials.backend: static_secret
-      webrtc.iceCredentials.staticSecret.existingSecretName: turn-shared-secret
-      webrtc.turnServer.enabled: true
-      webrtc.turnServer.externalHostname: turn.example.com
-      webrtc.turnServer.exposure: service
       webrtc.turnServer.relayPortRange.min: 50000
       webrtc.turnServer.relayPortRange.max: 51000
     asserts:
       - failedTemplate:
           errorMessage: webrtc.turnServer.relayPortRange may span at most 1000 ports
-        template: templates/webrtc-turn-server.yaml
+
+  - it: fails rendering an explicit media port of 0
+    template: templates/webrtc-turn-server.yaml
+    set:
+      webrtc.media.portRange.min: 0
+    asserts:
+      - failedTemplate:
+          errorPattern: "webrtc.media.portRange must satisfy"
+
+  - it: fails rendering an explicit relay port of 0
+    template: templates/webrtc-turn-server.yaml
+    set:
+      webrtc.turnServer.relayPortRange.min: 0
+    asserts:
+      - failedTemplate:
+          errorMessage: webrtc.turnServer.relayPortRange must satisfy 1025 <= min <= max <= 65535
+
+  - it: fails rendering a socket buffer of 0
+    template: templates/webrtc-turn-server.yaml
+    set:
+      webrtc.turnServer.socketBuffers.sendBytes: 0
+    asserts:
+      - failedTemplate:
+          errorMessage: webrtc.turnServer.socketBuffers.sendBytes must be a whole number of bytes from 65536 to 268435456, got "0"
+
+  - it: fails rendering a socket buffer above 256 MiB
+    template: templates/webrtc-turn-server.yaml
+    set:
+      webrtc.turnServer.socketBuffers.receiveBytes: 268435457
+    asserts:
+      - failedTemplate:
+          errorMessage: webrtc.turnServer.socketBuffers.receiveBytes must be a whole number of bytes from 65536 to 268435456, got "268435457"
+
+  - it: fails rendering a socket buffer that is not a number of bytes
+    template: templates/webrtc-turn-server.yaml
+    set:
+      webrtc.turnServer.socketBuffers.receiveBytes: 8Mi
+    asserts:
+      - failedTemplate:
+          errorMessage: webrtc.turnServer.socketBuffers.receiveBytes must be a whole number of bytes from 65536 to 268435456, got "8Mi"
+
+  - it: halves a memory limit given as a plain number of bytes
+    template: templates/webrtc-turn-server.yaml
+    documentSelector: *deployment
+    values:
+      - values/webrtc-turn-memory-bytes.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: GOMEMLIMIT, value: "1000000000"}
+
+  - it: fails rendering a memory limit of 0
+    template: templates/webrtc-turn-server.yaml
+    set:
+      webrtc.turnServer.resources.limits.memory: "0"
+    asserts:
+      - failedTemplate:
+          errorMessage: memory limit "0" must be greater than zero

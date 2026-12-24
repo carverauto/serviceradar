@@ -3,8 +3,8 @@ defmodule ServiceRadar.WebRTC.IceCredentials.StaticSecret do
   The `static_secret` ICE credential backend: TURN REST API HMAC
   credentials from a file-mounted shared secret.
 
-  This is the scheme remote desktop ships today (coturn `use-auth-secret`
-  and eturnal `secret` verify it), lifted out of web-ng into the shared
+  This is the scheme remote desktop ships today (our TURN relay and coturn
+  `use-auth-secret` verify it), lifted out of web-ng into the shared
   provider:
 
     * `username = \"<unix_expiry>:<subject>\"` where `<subject>` is the
