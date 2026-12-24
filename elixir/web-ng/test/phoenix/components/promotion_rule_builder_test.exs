@@ -14,10 +14,32 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilderTest do
   use ExUnit.Case, async: true
 
   import Phoenix.Component, only: [to_form: 2]
+  import Phoenix.LiveViewTest, only: [render_component: 2]
+
+  alias Phoenix.LiveView.Socket
+  alias ServiceRadarWebNGWeb.BrowserClick
+  alias ServiceRadarWebNGWeb.Components.PromotionRuleBuilder
 
   # Tag this test module to run even without database
   @moduletag :unit
   @moduletag :db_free
+
+  describe "attribute suggestions" do
+    test "clicking a suggested attribute fills in its key and value" do
+      assigns = %{id: "rule-builder", log: %{"body" => "link down", "attributes" => %{"ifname" => "eth0"}}}
+
+      html = render_component(PromotionRuleBuilder, assigns)
+      params = BrowserClick.params(html, ~s(button[phx-click="select_attribute"]))
+
+      {:ok, socket} = PromotionRuleBuilder.mount(%Socket{})
+      {:ok, socket} = PromotionRuleBuilder.update(assigns, socket)
+
+      assert {:noreply, socket} = PromotionRuleBuilder.handle_event("select_attribute", params, socket)
+      assert socket.assigns.form[:attribute_key].value == "ifname"
+      assert socket.assigns.form[:attribute_value].value == "eth0"
+      assert socket.assigns.form[:attribute_enabled].value == true
+    end
+  end
 
   describe "attribute string parsing (via parse_log_attributes)" do
     # We test through the component's expected behavior since parse_log_attributes is private
