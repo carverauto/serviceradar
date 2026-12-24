@@ -1,0 +1,59 @@
+/*
+ * Copyright 2026 Carver Automation Corporation.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+syntax = "proto3";
+
+// Phase 0 prototype of openspec/changes/scale-camera-media-uplink. Only the
+// uplink bench uses it. The package is separate from "camera", so the released
+// contract does not change and nothing here has to stay compatible.
+package camera.prototype.v1;
+
+import "proto/camera_media.proto";
+
+option go_package = "github.com/carverauto/serviceradar/proto/camera/prototype/v1;cameraprototypev1";
+
+service CameraMediaPrototypeService {
+  // StreamMedia carries one camera for as long as it is relayed.
+  rpc StreamMedia(stream MediaClientMessage) returns (stream MediaServerMessage) {}
+}
+
+message MediaClientMessage {
+  oneof message {
+    // The first message on the stream.
+    camera.OpenRelaySessionRequest open = 1;
+    // Identity fields stay empty: the gateway binds them at open.
+    camera.MediaChunk chunk = 2;
+    MediaClose close = 3;
+  }
+}
+
+message MediaServerMessage {
+  oneof message {
+    camera.OpenRelaySessionResponse opened = 1;
+    MediaAck ack = 2;
+    MediaClose close = 3;
+  }
+}
+
+// MediaAck means "accepted by core", never "stored".
+message MediaAck {
+  uint64 last_sequence = 1;
+  int64 lease_expires_at_unix = 2;
+}
+
+message MediaClose {
+  string reason = 1;
+}

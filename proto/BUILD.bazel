@@ -3,6 +3,7 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library")
 load("@aspect_bazel_lib//lib:write_source_files.bzl", "write_source_files")
 load("@io_bazel_rules_go//extras:gomock.bzl", "gomock")
+load("@rules_proto//proto:defs.bzl", "proto_library")
 
 # Same source-relative descriptor names and pinned generators as generate-proto.
 # This target permits hermetic regeneration without reading Bazel's output cache.
@@ -66,6 +67,13 @@ filegroup(
     name = "camera_media_proto_src",
     srcs = ["camera_media.proto"],
     visibility = ["//visibility:public"],
+)
+
+# For packages that import camera_media.proto, such as //proto/camera/prototype/v1.
+proto_library(
+    name = "camera_media_proto",
+    srcs = ["camera_media.proto"],
+    visibility = ["//proto:__subpackages__"],
 )
 
 filegroup(
