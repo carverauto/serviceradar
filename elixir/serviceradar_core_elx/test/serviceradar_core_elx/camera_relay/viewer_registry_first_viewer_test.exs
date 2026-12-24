@@ -28,7 +28,11 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistryFirstViewerTest do
     def sync_viewer_count(_relay_session_id, _viewer_count, _attrs \\ %{}), do: :ok
 
     def mark_closing(relay_session_id, attrs) do
-      send(Application.fetch_env!(:serviceradar_core_elx, :first_viewer_test_pid), {:mark_closing, relay_session_id, attrs})
+      send(
+        Application.fetch_env!(:serviceradar_core_elx, :first_viewer_test_pid),
+        {:mark_closing, relay_session_id, attrs}
+      )
+
       :ok
     end
 

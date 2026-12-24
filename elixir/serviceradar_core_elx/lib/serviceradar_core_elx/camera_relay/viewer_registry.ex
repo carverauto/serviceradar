@@ -211,6 +211,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
   defp idle_close_finished(state, ref, result) do
     {relay_session_id, closing} = Map.pop!(state.closing, ref)
     state = %{state | closing: closing}
+
     if result == :retained,
       do: maybe_schedule_idle_close(state, relay_session_id),
       else: put_unwatched(state, relay_session_id, false)
@@ -268,7 +269,9 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
       if Map.has_key?(state.close_timers, relay_session_id) do
         state
       else
-        timer_ref = Process.send_after(self(), {:idle_close_relay, relay_session_id}, close_delay(state, relay_session_id))
+        timer_ref =
+          Process.send_after(self(), {:idle_close_relay, relay_session_id}, close_delay(state, relay_session_id))
+
         put_in(state, [:close_timers, relay_session_id], timer_ref)
       end
     else

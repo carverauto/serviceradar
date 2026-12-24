@@ -56,7 +56,6 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecoveryTest do
     @moduledoc false
     use Phoenix.LiveView
 
-    alias ServiceRadarWebNGWeb.CameraMultiview
     alias ServiceRadarWebNGWeb.CameraRelayRecovery
 
     def mount(_params, %{"scope" => scope, "tiles" => tiles}, socket) do
@@ -80,7 +79,9 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecoveryTest do
 
     def render(assigns) do
       ~H"""
-      <p :for={tile <- @tiles} id={tile.camera_source_id}>{if tile.session, do: tile.session.id, else: tile.error}</p>
+      <p :for={tile <- @tiles} id={tile.camera_source_id}>
+        {if tile.session, do: tile.session.id, else: tile.error}
+      </p>
       """
     end
 
@@ -208,7 +209,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecoveryTest do
     hold_opens()
     ended = %{id: "relay-old", status: :closed, close_reason: "relay lease expired"}
     # What a refresh would read: a session stuck opening, which the page asks for again.
-    opened_at = DateTime.add(DateTime.utc_now(), -60)
+    opened_at = DateTime.shift(DateTime.utc_now(), minute: -1)
     stuck = %{id: "relay-old", status: :opening, media_ingest_id: nil, updated_at: opened_at}
     Application.put_env(:serviceradar_web_ng, :camera_relay_session_fetcher, fn _id, _opts -> {:ok, stuck} end)
 
