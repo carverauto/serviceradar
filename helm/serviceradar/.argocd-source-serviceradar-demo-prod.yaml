@@ -18,3 +18,6 @@ helm:
   - name: image.digests.agent
     value: sha256:4c87d63b7499e6dbbe0372652e7f792feebe12fe411d16d934a718e818ed2a28
     forcestring: true
+  - name: agent.resources.limits.cpu
+    value: "4"
+    forcestring: true
