@@ -1,0 +1,82 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: uplink-core
+  namespace: @NAMESPACE@
+  labels: {uplink-bench-run: "true"}
+spec:
+  clusterIP: None
+  # The nodes look each other up while they start.
+  publishNotReadyAddresses: true
+  selector: {app: uplink-core}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: uplink-core
+  namespace: @NAMESPACE@
+  labels: {app: uplink-core, uplink-bench-run: "true"}
+spec:
+  nodeSelector: {kubernetes.io/hostname: "@CORE_NODE@"}
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  restartPolicy: Never
+  activeDeadlineSeconds: @DEADLINE@
+  terminationGracePeriodSeconds: 5
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile: {type: RuntimeDefault}
+  initContainers:
+    - name: certificates
+      image: @BENCH_IMAGE@
+      args:
+        - fetch
+        - -pki=http://uplink-pki:8080
+        - -role=core
+        - -name=uplink-core
+        - -hosts=uplink-core,uplink-core.@NAMESPACE@.svc.cluster.local
+        - -out=/bench/run
+        - -copy=/bench-assets
+      resources:
+        requests: {cpu: 100m, memory: 64Mi}
+        limits: {cpu: 100m, memory: 64Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+      volumeMounts:
+        - {name: run, mountPath: /bench}
+  containers:
+    - name: main
+      image: @CORE_IMAGE@
+      command: [/app/bin/serviceradar_core_elx, start]
+      env:
+        - {name: HOME, value: "/bench"}
+        - {name: RELEASE_TMP, value: "/bench/tmp"}
+        - {name: RELEASE_NODE, value: "serviceradar_core@uplink-core.@NAMESPACE@.svc.cluster.local"}
+        - {name: RELEASE_MODE, value: "interactive"}
+        - {name: RELEASE_BOOT_SCRIPT, value: "start_clean"}
+        - {name: RELEASE_SYS_CONFIG, value: "/bench/run/sys"}
+        - {name: SPIFFE_CERT_DIR, value: "/bench/run"}
+        - {name: GATEWAY_CERT_DIR, value: "/bench/run"}
+        - {name: ENABLE_TLS_DIST, value: "true"}
+        - {name: ERL_ZFLAGS, value: "+S @SCHEDULERS@:@SCHEDULERS@ +SDcpu @SCHEDULERS@:@SCHEDULERS@"}
+        - {name: UPLINK_ACCOUNTING, value: "cgroup"}
+        - {name: UPLINK_STATS_PORT, value: "9100"}
+        # Loads the bench script instead of the release's own application.
+        - name: ELIXIR_ERL_OPTIONS
+          value: >-
+            -eval application:ensure_all_started(elixir),'Elixir.Code':require_file(<<"/bench/run/bench/core_node.exs">>).
+      resources:
+        requests: {cpu: "@CORE_CPU@", memory: @CORE_MEMORY@}
+        limits: {cpu: "@CORE_CPU@", memory: @CORE_MEMORY@}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+      volumeMounts:
+        - {name: run, mountPath: /bench}
+  volumes:
+    - name: run
+      emptyDir: {}

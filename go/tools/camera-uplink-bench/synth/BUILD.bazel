@@ -1,0 +1,23 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "synth",
+    srcs = [
+        "bits.go",
+        "frame.go",
+        "schedule.go",
+    ],
+    importpath = "github.com/carverauto/serviceradar/go/tools/camera-uplink-bench/synth",
+    visibility = ["//go/tools/camera-uplink-bench:__subpackages__"],
+)
+
+go_test(
+    name = "synth_test",
+    size = "small",
+    srcs = ["synth_test.go"],
+    deps = [
+        ":synth",
+        "@com_github_bluenviron_mediacommon_v2//pkg/codecs/h264",
+        "@com_github_stretchr_testify//require",
+    ],
+)

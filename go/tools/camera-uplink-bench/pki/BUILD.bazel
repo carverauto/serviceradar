@@ -1,0 +1,11 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "pki",
+    srcs = [
+        "files.go",
+        "pki.go",
+    ],
+    importpath = "github.com/carverauto/serviceradar/go/tools/camera-uplink-bench/pki",
+    visibility = ["//go/tools/camera-uplink-bench:__subpackages__"],
+)

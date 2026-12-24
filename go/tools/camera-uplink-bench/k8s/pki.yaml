@@ -1,0 +1,41 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: uplink-pki
+  namespace: @NAMESPACE@
+spec:
+  clusterIP: None
+  # The nodes look each other up while they start.
+  publishNotReadyAddresses: true
+  selector: {app: uplink-pki}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: uplink-pki
+  namespace: @NAMESPACE@
+  labels: {app: uplink-pki}
+spec:
+  nodeSelector: {kubernetes.io/hostname: "@GENERATOR_NODE@"}
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 5
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: main
+      image: @BENCH_IMAGE@
+      args:
+        - pki
+        - -listen=:8080
+      resources:
+        requests: {cpu: "100m", memory: 64Mi}
+        limits: {cpu: "100m", memory: 64Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}

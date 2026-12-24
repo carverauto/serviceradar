@@ -1,0 +1,12 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "measure",
+    srcs = ["measure.go"],
+    importpath = "github.com/carverauto/serviceradar/go/tools/camera-uplink-bench/measure",
+    visibility = ["//go/tools/camera-uplink-bench:__subpackages__"],
+    deps = [
+        "//go/tools/camera-uplink-bench/meter",
+        "//go/tools/camera-uplink-bench/verdict",
+    ],
+)

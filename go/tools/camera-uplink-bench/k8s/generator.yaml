@@ -1,0 +1,76 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: uplink-generator
+  namespace: @NAMESPACE@
+  labels: {uplink-bench-run: "true"}
+spec:
+  clusterIP: None
+  # The nodes look each other up while they start.
+  publishNotReadyAddresses: true
+  selector: {app: uplink-generator}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: uplink-generator
+  namespace: @NAMESPACE@
+  labels: {app: uplink-generator, uplink-bench-run: "true"}
+spec:
+  nodeSelector: {kubernetes.io/hostname: "@GENERATOR_NODE@"}
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  restartPolicy: Never
+  activeDeadlineSeconds: @DEADLINE@
+  terminationGracePeriodSeconds: 5
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile: {type: RuntimeDefault}
+  initContainers:
+    - name: certificates
+      image: @BENCH_IMAGE@
+      args:
+        - fetch
+        - -pki=http://uplink-pki:8080
+        - -role=agent
+        - -name=uplink-agent-0
+        - -hosts=uplink-generator,uplink-generator.@NAMESPACE@.svc.cluster.local
+        - -out=/bench/run
+      resources:
+        requests: {cpu: 100m, memory: 64Mi}
+        limits: {cpu: 100m, memory: 64Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+      volumeMounts:
+        - {name: run, mountPath: /bench}
+  containers:
+    - name: main
+      image: @BENCH_IMAGE@
+      env:
+        - {name: UPLINK_ACCOUNTING, value: cgroup}
+      args:
+        - generate
+        - -gateway=@TARGET@:50052
+        - -server-name=uplink-gateway
+        - -cert-dir=/bench/run
+        - -agent-id=uplink-agent-0
+        - -streams-per-connection=@STREAMS_PER_CONNECTION@
+        - -cameras=@CAMERAS@
+        - -profile=@PROFILE@
+        - -blocked-every=@BLOCKED_EVERY@
+        - -mode=@MODE@
+      resources:
+        requests: {cpu: "@GENERATOR_CPU@", memory: @GENERATOR_MEMORY@}
+        limits: {cpu: "@GENERATOR_CPU@", memory: @GENERATOR_MEMORY@}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
+      volumeMounts:
+        - {name: run, mountPath: /bench}
+  volumes:
+    - name: run
+      emptyDir: {}

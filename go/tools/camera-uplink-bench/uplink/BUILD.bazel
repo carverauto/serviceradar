@@ -1,0 +1,28 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+# Compiles only with the uplink_prototype gotag, which :camera-uplink-bench sets.
+go_library(
+    name = "uplink",
+    srcs = [
+        "run.go",
+        "sink.go",
+    ],
+    importpath = "github.com/carverauto/serviceradar/go/tools/camera-uplink-bench/uplink",
+    tags = ["manual"],
+    visibility = ["//go/tools/camera-uplink-bench:__subpackages__"],
+    deps = [
+        "//go/pkg/agent",
+        "//go/pkg/agentgateway",
+        "//go/pkg/logger",
+        "//go/pkg/models",
+        "//go/tools/camera-uplink-bench/meter",
+        "//go/tools/camera-uplink-bench/rtspsim",
+        "//go/tools/camera-uplink-bench/synth",
+        "//proto",
+        "//proto/camera/prototype/v1:cameraprototypev1",
+        "@org_golang_google_grpc//:grpc",
+        "@org_golang_google_grpc//codes",
+        "@org_golang_google_grpc//credentials",
+        "@org_golang_google_grpc//status",
+    ],
+)

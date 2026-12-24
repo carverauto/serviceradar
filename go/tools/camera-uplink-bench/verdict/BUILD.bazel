@@ -1,0 +1,28 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "verdict",
+    srcs = [
+        "gates.go",
+        "verdict.go",
+        "window.go",
+    ],
+    importpath = "github.com/carverauto/serviceradar/go/tools/camera-uplink-bench/verdict",
+    visibility = ["//go/tools/camera-uplink-bench:__subpackages__"],
+    deps = [
+        "//go/tools/camera-uplink-bench/meter",
+        "//go/tools/camera-uplink-bench/synth",
+    ],
+)
+
+go_test(
+    name = "verdict_test",
+    size = "small",
+    srcs = ["verdict_test.go"],
+    deps = [
+        ":verdict",
+        "//go/tools/camera-uplink-bench/meter",
+        "//go/tools/camera-uplink-bench/synth",
+        "@com_github_stretchr_testify//require",
+    ],
+)

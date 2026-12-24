@@ -1,0 +1,83 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library")
+load("@rules_oci//oci:defs.bzl", "oci_push")
+load("@rules_pkg//pkg:mappings.bzl", "pkg_files", "strip_prefix")
+load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
+load("//docker/images:service_images.bzl", "declare_service_container_amd64", "declare_serviceradar_user_layer")
+
+# Phase 0 of openspec/changes/scale-camera-media-uplink. Nothing here is part of a
+# release, and nothing outside this directory sets the uplink_prototype gotag.
+
+go_library(
+    name = "camera-uplink-bench_lib",
+    srcs = [
+        "commands.go",
+        "main.go",
+    ],
+    importpath = "github.com/carverauto/serviceradar/go/tools/camera-uplink-bench",
+    tags = ["manual"],
+    visibility = ["//visibility:private"],
+    deps = [
+        "//go/pkg/lifecycle",
+        "//go/pkg/logger",
+        "//go/tools/camera-uplink-bench/measure",
+        "//go/tools/camera-uplink-bench/meter",
+        "//go/tools/camera-uplink-bench/pki",
+        "//go/tools/camera-uplink-bench/rtspsim",
+        "//go/tools/camera-uplink-bench/synth",
+        "//go/tools/camera-uplink-bench/uplink",
+        "//go/tools/camera-uplink-bench/verdict",
+    ],
+)
+
+go_binary(
+    name = "camera-uplink-bench",
+    embed = [":camera-uplink-bench_lib"],
+    gotags = ["uplink_prototype"],
+    pure = "on",
+    static = "on",
+    visibility = [":__subpackages__"],
+)
+
+pkg_files(
+    name = "scripts",
+    srcs = ["//elixir/serviceradar_agent_gateway:camera_uplink_bench_scripts"],
+    strip_prefix = strip_prefix.files_only(),
+)
+
+# What the bench loads into the stock gateway and core releases. The directory of
+# generated modules keeps its own name.
+pkg_tar(
+    name = "release_assets",
+    srcs = [
+        ":scripts",
+        "//proto/camera/prototype/v1:camera_media_prototype_ex",
+    ],
+    package_dir = "bench-assets",
+    visibility = [":__subpackages__"],
+)
+
+declare_serviceradar_user_layer()
+
+declare_service_container_amd64(
+    name = "image_amd64",
+    entrypoint = ["/usr/local/bin/camera-uplink-bench"],
+    extra_tars = [":release_assets"],
+    files = {":camera-uplink-bench": "usr/local/bin/camera-uplink-bench"},
+    image_title = "serviceradar-camera-uplink-bench",
+    modes = {"usr/local/bin/camera-uplink-bench": "0755"},
+    repo_tags = ["registry.carverauto.dev/serviceradar-builds/serviceradar-camera-uplink-bench:local"],
+    runtime = "scratch",
+    target_compatible_with = [
+        "@platforms//cpu:x86_64",
+        "@platforms//os:linux",
+    ],
+    workdir = "/",
+)
+
+# Run by the operator only. Disposable registry project, never the release one.
+oci_push(
+    name = "image_push",
+    image = ":image_amd64",
+    remote_tags = ["uplink-bench"],
+    repository = "registry.carverauto.dev/serviceradar-builds/serviceradar-camera-uplink-bench",
+)

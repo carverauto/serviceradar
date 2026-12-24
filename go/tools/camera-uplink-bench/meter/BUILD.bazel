@@ -1,0 +1,24 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
+
+go_library(
+    name = "meter",
+    srcs = [
+        "meter.go",
+        "server.go",
+        "usage.go",
+    ],
+    importpath = "github.com/carverauto/serviceradar/go/tools/camera-uplink-bench/meter",
+    visibility = ["//go/tools/camera-uplink-bench:__subpackages__"],
+    deps = ["//go/tools/camera-uplink-bench/synth"],
+)
+
+go_test(
+    name = "meter_test",
+    size = "small",
+    srcs = ["meter_test.go"],
+    deps = [
+        ":meter",
+        "//go/tools/camera-uplink-bench/synth",
+        "@com_github_stretchr_testify//require",
+    ],
+)

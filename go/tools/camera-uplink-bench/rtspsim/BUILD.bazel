@@ -1,0 +1,21 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_library")
+
+go_library(
+    name = "rtspsim",
+    srcs = [
+        "reader.go",
+        "server.go",
+    ],
+    importpath = "github.com/carverauto/serviceradar/go/tools/camera-uplink-bench/rtspsim",
+    visibility = ["//go/tools/camera-uplink-bench:__subpackages__"],
+    deps = [
+        "//go/tools/camera-uplink-bench/meter",
+        "//go/tools/camera-uplink-bench/synth",
+        "@com_github_bluenviron_gortsplib_v5//:gortsplib",
+        "@com_github_bluenviron_gortsplib_v5//pkg/base",
+        "@com_github_bluenviron_gortsplib_v5//pkg/description",
+        "@com_github_bluenviron_gortsplib_v5//pkg/format",
+        "@com_github_bluenviron_gortsplib_v5//pkg/format/rtph264",
+        "@com_github_pion_rtp//:rtp",
+    ],
+)

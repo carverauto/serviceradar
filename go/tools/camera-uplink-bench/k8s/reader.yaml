@@ -1,0 +1,46 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: uplink-reader
+  namespace: @NAMESPACE@
+  labels: {uplink-bench-run: "true"}
+spec:
+  clusterIP: None
+  # The nodes look each other up while they start.
+  publishNotReadyAddresses: true
+  selector: {app: uplink-reader}
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: uplink-reader
+  namespace: @NAMESPACE@
+  labels: {app: uplink-reader, uplink-bench-run: "true"}
+spec:
+  nodeSelector: {kubernetes.io/hostname: "@AGENT_NODE@"}
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  restartPolicy: Never
+  activeDeadlineSeconds: @DEADLINE@
+  terminationGracePeriodSeconds: 5
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10001
+    runAsGroup: 10001
+    fsGroup: 10001
+    seccompProfile: {type: RuntimeDefault}
+  containers:
+    - name: main
+      image: @BENCH_IMAGE@
+      env:
+        - {name: UPLINK_ACCOUNTING, value: cgroup}
+      args:
+        - rtsp-read
+        - -rtsp=uplink-rtsp:8554
+        - -cameras=@CAMERAS@
+      resources:
+        requests: {cpu: "@AGENT_CPU@", memory: @AGENT_MEMORY@}
+        limits: {cpu: "@AGENT_CPU@", memory: @AGENT_MEMORY@}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: [ALL]}
