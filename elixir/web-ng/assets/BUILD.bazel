@@ -364,6 +364,7 @@ vitest_bin.vitest_test(
         "js/lib/camera_relay/dashboard_camera.test.js",
         "js/lib/camera_relay/dashboard_camera_retry.test.js",
         "js/lib/camera_relay/viewer_interruption.test.js",
+        "js/lib/camera_relay/viewer_webrtc_ended.test.js",
         "js/lib/camera_relay/live_admission.test.js",
         "js/hooks/CameraGridViewport.test.js",
         "js/hooks/CameraPtzPad.test.js",

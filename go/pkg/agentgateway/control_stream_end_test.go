@@ -1,6 +1,7 @@
 package agentgateway
 
 import (
+	"context"
 	"io"
 	"testing"
 
@@ -47,21 +48,21 @@ func TestControlStreamEndedClosesOnlyAnUnusableConnection(t *testing.T) {
 func TestCallFailuresKeepTheSharedConnection(t *testing.T) {
 	t.Parallel()
 
-	calls := map[string]func(*testing.T, *GatewayClient) error{
-		"config poll": func(t *testing.T, client *GatewayClient) error {
-			_, err := client.GetConfig(t.Context(), &proto.AgentConfigRequest{AgentId: "agent-1"})
+	calls := map[string]func(context.Context, *GatewayClient) error{
+		"config poll": func(ctx context.Context, client *GatewayClient) error {
+			_, err := client.GetConfig(ctx, &proto.AgentConfigRequest{AgentId: "agent-1"})
 			return err
 		},
-		"desktop open": func(t *testing.T, client *GatewayClient) error {
-			_, err := client.OpenDesktopMediaSession(t.Context(), &proto.OpenDesktopMediaSessionRequest{})
+		"desktop open": func(ctx context.Context, client *GatewayClient) error {
+			_, err := client.OpenDesktopMediaSession(ctx, &proto.OpenDesktopMediaSessionRequest{})
 			return err
 		},
-		"desktop heartbeat": func(t *testing.T, client *GatewayClient) error {
-			_, err := client.HeartbeatDesktopMediaSession(t.Context(), &proto.DesktopMediaHeartbeat{})
+		"desktop heartbeat": func(ctx context.Context, client *GatewayClient) error {
+			_, err := client.HeartbeatDesktopMediaSession(ctx, &proto.DesktopMediaHeartbeat{})
 			return err
 		},
-		"desktop close": func(t *testing.T, client *GatewayClient) error {
-			_, err := client.CloseDesktopMediaSession(t.Context(), &proto.CloseDesktopMediaSessionRequest{})
+		"desktop close": func(ctx context.Context, client *GatewayClient) error {
+			_, err := client.CloseDesktopMediaSession(ctx, &proto.CloseDesktopMediaSessionRequest{})
 			return err
 		},
 	}
@@ -74,7 +75,7 @@ func TestCallFailuresKeepTheSharedConnection(t *testing.T) {
 			client.client = proto.NewAgentGatewayServiceClient(client.conn)
 
 			// The test gateway implements neither service.
-			require.Equal(t, codes.Unimplemented, status.Code(call(t, client)))
+			require.Equal(t, codes.Unimplemented, status.Code(call(t.Context(), client)))
 			require.True(t, client.IsConnected())
 		})
 	}

@@ -570,12 +570,12 @@ export class CameraRelayViewer {
   // on it, so it is reopened while media lives. Codes 1000 and 1008 are the
   // server ending the session.
   scheduleStatusReconnect(code) {
-    if (this.destroyedFlag || !this.receivedRelaySnapshot || !this.peerConnection) return
-    if (code === 1000 || code === 1008) return
+    const reconnects = () => !this.destroyedFlag && !this.relayEnded && this.peerConnection
+    if (!this.receivedRelaySnapshot || !reconnects() || code === 1000 || code === 1008) return
 
     clearTimeout(this.statusReconnectTimer)
     this.statusReconnectTimer = setTimeout(() => {
-      if (!this.destroyedFlag && this.peerConnection) this.connectStatusWebsocket()
+      if (reconnects()) this.connectStatusWebsocket()
     }, STATUS_RECONNECT_DELAY_MS)
   }
 
@@ -604,8 +604,9 @@ export class CameraRelayViewer {
         throw new Error("WebRTC offer was not returned for this relay session")
       }
 
-      if (this.destroyedFlag || this.transportSelection.selectedTransport !== CAMERA_RELAY_WEBRTC_TRANSPORT) {
+      if (this.destroyedFlag || this.relayEnded || this.transportSelection.selectedTransport !== CAMERA_RELAY_WEBRTC_TRANSPORT) {
         this.releaseWebRtcViewer(viewerSessionId)
+        this.stopSetupIfEnded()
         return
       }
 
@@ -648,8 +649,9 @@ export class CameraRelayViewer {
       this.report("transport-status", "WebRTC answer applied")
       this.reportPlayerStatus("Waiting for WebRTC media...")
     } catch (error) {
-      if (this.relayEnded) this.endStream(null)
-      else this.useWebsocketFallback(error.message || "WebRTC viewer setup failed")
+      if (!this.relayEnded) return this.useWebsocketFallback(error.message || "WebRTC viewer setup failed")
+      if (!this.destroyedFlag) this.report("transport-status", "Relay session ended")
+      this.endStream(null)
     }
   }
 
@@ -954,9 +956,7 @@ export class CameraRelayViewer {
       await Promise.resolve()
     }
 
-    if (this.destroyedFlag) {
-      throw new Error("WebRTC viewer setup was stopped")
-    }
+    this.stopSetupIfEnded()
 
     if (this.preloadedWebRtcSession) {
       const preloaded = this.preloadedWebRtcSession
@@ -967,10 +967,6 @@ export class CameraRelayViewer {
     let lastError = null
 
     for (let attempt = 1; attempt <= WEBRTC_CREATE_MAX_ATTEMPTS; attempt += 1) {
-      if (this.destroyedFlag || this.relayEnded) {
-        throw new Error("WebRTC viewer setup was stopped")
-      }
-
       const createResponse = await fetch(this.webrtcSignalingPath, {
         method: "POST",
         headers: jsonHeaders(),
@@ -982,6 +978,7 @@ export class CameraRelayViewer {
       if (createResponse.ok) {
         return createBody
       }
+      this.stopSetupIfEnded()
 
       const retryableNotReady =
         attempt < WEBRTC_CREATE_MAX_ATTEMPTS &&
@@ -1001,11 +998,16 @@ export class CameraRelayViewer {
         WEBRTC_CREATE_MAX_RETRY_DELAY_MS
       )
       await this.waitForRelayActivation(retryDelayMs)
+      this.stopSetupIfEnded()
       this.report("transport-status", "Creating WebRTC viewer session...")
       this.reportPlayerStatus("Waiting for WebRTC offer...")
     }
 
     throw new Error(lastError || "WebRTC viewer session could not be created")
+  }
+
+  stopSetupIfEnded() {
+    if (this.destroyedFlag || this.relayEnded) throw new Error("WebRTC viewer setup was stopped")
   }
 
   destroyWebRtc() {
