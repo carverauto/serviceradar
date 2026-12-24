@@ -517,7 +517,9 @@ defmodule ServiceRadarWebNGWeb.Components.EventTypePicker do
               class="flex w-full items-center gap-2 px-3 py-2 text-left text-xs text-sr-brand hover:bg-sr-subtle/50"
             >
               <.icon name="hero-plus" class="size-4 shrink-0" />
-              <span class="min-w-0 break-all">Filter by exact value &ldquo;{String.trim(@picker.search)}&rdquo;</span>
+              <span class="min-w-0 break-all">Filter by exact value &ldquo;{String.trim(
+                @picker.search
+              )}&rdquo;</span>
             </button>
           </li>
         </ul>
