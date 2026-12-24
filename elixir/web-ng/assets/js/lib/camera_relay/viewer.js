@@ -623,10 +623,14 @@ export class CameraRelayViewer {
       })
 
       const peerConnection = this.peerConnection
-      const isCurrentViewer = this.watchWebRtcMedia(peerConnection)
+      this.watchWebRtcMedia(peerConnection)
+      const stillSettingUp = () => {
+        this.stopSetupIfEnded()
+        return this.peerConnection === peerConnection
+      }
 
       await peerConnection.setRemoteDescription({type: "offer", sdp: offerSdp})
-      if (!isCurrentViewer()) return
+      if (!stillSettingUp()) return
       this.webrtcRemoteDescriptionApplied = true
       this.addRemoteCandidates(peerConnection, session.remote_ice_candidates)
       if (this.webrtcPendingRemoteCandidates.length > 0) {
@@ -634,24 +638,23 @@ export class CameraRelayViewer {
         this.addRemoteCandidates(peerConnection, pending)
       }
       const answer = await peerConnection.createAnswer()
-      if (!isCurrentViewer()) return
+      if (!stillSettingUp()) return
       await peerConnection.setLocalDescription(answer)
-      if (!isCurrentViewer()) return
+      if (!stillSettingUp()) return
 
       const answerBody = await this.submitWebRtcAnswer(answer.sdp)
-      if (!isCurrentViewer()) return
+      if (!stillSettingUp()) return
 
       this.addRemoteCandidates(peerConnection, answerBody?.data?.remote_ice_candidates)
       if (answerBody?.data?.ice_gathering_state === "complete") {
         this.webrtcIceGatheringComplete = true
       }
-      this.pollRemoteCandidates(peerConnection, isCurrentViewer)
+      this.pollRemoteCandidates(peerConnection, () => this.isLiveViewer(peerConnection))
       this.report("transport-status", "WebRTC answer applied")
       this.reportPlayerStatus("Waiting for WebRTC media...")
     } catch (error) {
-      if (!this.relayEnded) return this.useWebsocketFallback(error.message || "WebRTC viewer setup failed")
-      if (!this.destroyedFlag) this.report("transport-status", "Relay session ended")
-      this.endStream(null)
+      if (this.relayEnded && !this.destroyedFlag) this.report("transport-status", "Relay session ended")
+      this.useWebsocketFallback(error.message || "WebRTC viewer setup failed")
     }
   }
 
@@ -686,7 +689,7 @@ export class CameraRelayViewer {
     })
 
     peerConnection.addEventListener("icecandidate", (event) => {
-      if (!isCurrentViewer() || !this.webrtcViewerSessionId) {
+      if (!this.isLiveViewer(peerConnection) || !this.webrtcViewerSessionId) {
         return
       }
 
@@ -701,7 +704,10 @@ export class CameraRelayViewer {
         this.flushOutboundCandidates()
       }
     })
-    return isCurrentViewer
+  }
+
+  isLiveViewer(peerConnection) {
+    return !this.destroyedFlag && !this.relayEnded && this.peerConnection === peerConnection
   }
 
   setPreloadedWebRtcSession(session) {
@@ -890,7 +896,7 @@ export class CameraRelayViewer {
   }
 
   attachWebRtcTrack(peerConnection, event) {
-    const isCurrentViewer = () => !this.destroyedFlag && this.peerConnection === peerConnection
+    const isCurrentViewer = () => this.isLiveViewer(peerConnection)
     if (!isCurrentViewer()) return
     const video = this.getVideo()
     const stream = webRtcTrackStream(event)
@@ -1057,9 +1063,12 @@ export class CameraRelayViewer {
   }
 
   useWebsocketFallback(reason) {
-    if (this.destroyedFlag || this.interrupted || this.transportSelection.selectedTransport !== CAMERA_RELAY_WEBRTC_TRANSPORT) {
-      return
+    if (this.destroyedFlag || this.transportSelection.selectedTransport !== CAMERA_RELAY_WEBRTC_TRANSPORT) return
+    if (this.relayEnded) {
+      if (!(this.interrupted && this.pictureSource)) this.destroyWebRtc()
+      return this.endStream(this.pictureSource)
     }
+    if (this.interrupted) return
 
     if (this.earlyPlayer && this.isStatusSocketOpen()) {
       this.destroyWebRtc()

@@ -29,19 +29,34 @@ class FakeSocket {
 class FakePeerConnection {
   static instances = []
 
+  static remoteDescription = null
+
   constructor() {
     this.connectionState = "new"
+    this.listeners = {}
+    this.closed = false
     FakePeerConnection.instances.push(this)
   }
 
-  addEventListener() {}
-  async setRemoteDescription() {}
+  addEventListener(event, callback) {
+    this.listeners[event] = callback
+  }
+
+  emit(event) {
+    this.listeners[event]?.()
+  }
+
+  async setRemoteDescription() {
+    await FakePeerConnection.remoteDescription
+  }
   async createAnswer() {
     return {type: "answer", sdp: "v=0 answer"}
   }
   async setLocalDescription() {}
   async addIceCandidate() {}
-  close() {}
+  close() {
+    this.closed = true
+  }
 }
 
 function controlled() {
@@ -82,6 +97,7 @@ describe("a WebRTC viewer whose relay ends during setup", () => {
   beforeEach(() => {
     FakeSocket.instances = []
     FakePeerConnection.instances = []
+    FakePeerConnection.remoteDescription = null
     fetchMock = vi.fn()
     vi.stubGlobal("WebSocket", FakeSocket)
     vi.stubGlobal("fetch", fetchMock)
@@ -184,5 +200,42 @@ describe("a WebRTC viewer whose relay ends during setup", () => {
 
     expect(seen.states.at(-1)).toMatchObject({state: "failed", retryable: true})
     expect(FakeSocket.instances).toHaveLength(1)
+  })
+
+  test("releases its peer connection and viewer session when the relay ends while the offer is applied", async () => {
+    const remoteDescription = controlled()
+    FakePeerConnection.remoteDescription = remoteDescription.promise
+    fetchMock.mockResolvedValue(response(204, {}))
+    const view = startViewer({sendWebRtcAnswer: vi.fn(async () => ({data: {}}))})
+    view.setPreloadedWebRtcSession(offer)
+    view.start()
+    await flush()
+    const [peerConnection] = FakePeerConnection.instances
+
+    FakeSocket.instances[0].emit("message", ended())
+    remoteDescription.resolve()
+    await flush()
+
+    expect(peerConnection.closed).toBe(true)
+    expect(fetchMock).toHaveBeenCalledWith(`${SIGNALING_PATH}/viewer-1`, expect.objectContaining({method: "DELETE"}))
+    expect(FakeSocket.instances).toHaveLength(1)
+    expect(seen.status["transport-status"]).toBe("Relay session ended")
+    expect(seen.status["player-status"]).toBe("Live video stopped")
+  })
+
+  test("does not fall back to a websocket for a relay that someone closed", async () => {
+    const view = startViewer({sendWebRtcAnswer: async () => ({data: {}})})
+    view.setPreloadedWebRtcSession(offer)
+    view.start()
+    await flush()
+    const [peerConnection] = FakePeerConnection.instances
+
+    FakeSocket.instances[0].emit("message", ended({status: "closed", playback_state: "closed", termination_kind: "manual_stop"}))
+    peerConnection.connectionState = "failed"
+    peerConnection.emit("connectionstatechange")
+
+    expect(FakeSocket.instances).toHaveLength(1)
+    expect(peerConnection.closed).toBe(true)
+    expect(seen.status["player-status"]).toBe("Live video stopped")
   })
 })
