@@ -30,6 +30,8 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
 
   @current_path "/settings/networks/credentials"
   @tls_policies ~w(verify skip_verify)a
+  # The choice in a rule's credential list that opens the form for a new one.
+  @new_secret_option "new"
 
   @impl true
   def mount(_params, _session, socket) do
@@ -137,7 +139,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     end
   end
 
-  def handle_event("change_rule", %{"credential_rule" => params}, socket) do
+  def handle_event("change_rule", %{"credential_rule" => params} = event, socket) do
     normalized = normalize_rule_form_params(params, socket.assigns.integration_profiles)
 
     compatible =
@@ -154,7 +156,12 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
         do: normalized,
         else: Map.put(normalized, "secret_id", "")
 
-    {:noreply, assign(socket, :rule_form, rule_form(params))}
+    socket = assign(socket, :rule_form, rule_form(params))
+
+    # Only when just chosen: the browser may still show it after a cancel.
+    if event["_target"] == ["credential_rule", "secret_id"] and normalized["secret_id"] == @new_secret_option,
+      do: handle_event("new_rule_secret", %{}, socket),
+      else: {:noreply, socket}
   end
 
   def handle_event("disable_rule", %{"id" => id}, socket) do
@@ -1170,6 +1177,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
         :show_tls_policy?,
         Map.get(rule_controls, "transport", false) and ssh_host_key_policies == []
       )
+      |> assign(:new_secret_option, @new_secret_option)
       |> assign(:provider_tls_policies, tls_policies)
       |> assign(:provider_ssh_host_key_policies, ssh_host_key_policies)
       |> assign(
@@ -1265,19 +1273,19 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
                 field={@form[:secret_id]}
                 type="select"
                 label="Credential"
-                options={@secret_options_for_rule}
-                prompt="Select a compatible credential"
+                options={@secret_options_for_rule ++ [{"+ Add new credential...", @new_secret_option}]}
+                prompt="Select a saved credential"
                 required
               />
-              <button
+              <.ui_button
                 id="credential-rule-new-secret"
                 type="button"
-                size="xs"
-                variant="ghost"
+                size="sm"
+                variant="outline"
                 phx-click="new_rule_secret"
               >
-                Create a credential for this rule
-              </button>
+                <.icon name="hero-plus" class="size-4" /> New credential
+              </.ui_button>
             </div>
             <fieldset class="rounded-lg border border-base-300 p-3 md:col-span-2">
               <legend class="px-1 text-sm font-medium">Purpose</legend>

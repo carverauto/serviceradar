@@ -1187,6 +1187,29 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLiveTest do
   end
 
   @tag :web_ng_shared_fixture_db
+  test "the credential picker offers a new credential and keeps the rule", %{conn: conn} do
+    {:ok, lv, _html} = live(conn, ~p"/settings/networks/credentials/new?provider=example-camera")
+    picked = %{"credential_rule" => %{"name" => "Gate cameras", "secret_id" => "new"}}
+
+    html =
+      lv
+      |> element("#credential-rule-form")
+      |> render_change(Map.put(picked, "_target", ["credential_rule", "secret_id"]))
+
+    assert html =~ "New Example Cameras credential"
+    lv |> element("button[phx-click='close_secret_form']", "Cancel") |> render_click()
+    assert has_element?(lv, "#credential-rule-form input[value='Gate cameras']")
+
+    # The browser still shows the picked option while the operator edits another field.
+    html =
+      lv
+      |> element("#credential-rule-form")
+      |> render_change(Map.put(picked, "_target", ["credential_rule", "name"]))
+
+    refute html =~ "New Example Cameras credential"
+  end
+
+  @tag :web_ng_shared_fixture_db
   test "edits and disables a package-declared credential rule", %{conn: conn, scope: scope} do
     secret = api_token_secret_fixture(scope)
     rule = credential_rule_fixture(scope, secret, %{name: "Original rule"})
