@@ -43,22 +43,24 @@ func TestCameraPTZNeedsAPluginThatKnowsIt(t *testing.T) {
 func TestCameraPTZHoldsTheCompiledPluginForTheSession(t *testing.T) {
 	t.Parallel()
 
-	answer := submitResultTestModule([]byte(`{"schema":"serviceradar.camera_ptz.v1"}`))
+	answer := submitResultEntrypointTestModule(cameraPTZEntrypoint, []byte(`{"schema":"serviceradar.camera_ptz.v1"}`))
 	manager, assignmentID := newCameraPTZTestPlugin(t, answer)
 	assignment, ok := manager.lookupRunnerAssignment(assignmentID)
 	require.True(t, ok)
 	held := func() bool { return manager.cameraPTZModules.holds(assignmentID, assignment.ContentHash) }
-	run := func() { manager.RunCameraPTZ(t.Context(), assignmentID, cameraPTZRequest{Action: cameraPTZActionStop}) }
+	run := func() string {
+		return manager.RunCameraPTZ(t.Context(), assignmentID, cameraPTZRequest{Action: cameraPTZActionStop}).FailureClass
+	}
 
-	run()
+	require.Empty(t, run())
 	require.True(t, held())
 	manager.ReleaseCameraPTZ(assignmentID)
 	require.False(t, held())
 
-	run()
+	require.Empty(t, run())
 	require.True(t, held())
 	delete(manager.runners, assignmentID)
-	run()
+	require.Equal(t, cameraPTZFailureAssignmentNotFound, run())
 	require.False(t, held())
 }
 

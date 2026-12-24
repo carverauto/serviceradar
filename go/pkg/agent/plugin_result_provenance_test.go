@@ -330,6 +330,12 @@ func telemetryAssignmentLoads(t *testing.T, manager *PluginManager) map[string]m
 // submitResultTestModule returns a Wasm module whose run_check entrypoint hands
 // payload to the host submit_result function.
 func submitResultTestModule(payload []byte) []byte {
+	return submitResultEntrypointTestModule("run_check", payload)
+}
+
+// submitResultEntrypointTestModule returns a Wasm module whose entrypoint
+// export hands payload to the host submit_result function.
+func submitResultEntrypointTestModule(entrypoint string, payload []byte) []byte {
 	section := func(id byte, content []byte) []byte {
 		return append(append([]byte{id}, wasmULEB128(uint32(len(content)))...), content...)
 	}
@@ -340,7 +346,7 @@ func submitResultTestModule(payload []byte) []byte {
 	types := []byte{
 		0x02,
 		0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7f, // submit_result: (i32, i32) -> i32
-		0x60, 0x00, 0x00, // run_check: () -> ()
+		0x60, 0x00, 0x00, // entrypoint: () -> ()
 	}
 
 	imports := append([]byte{0x01}, name("env")...)
@@ -352,7 +358,7 @@ func submitResultTestModule(payload []byte) []byte {
 
 	exports := append([]byte{0x02}, name("memory")...)
 	exports = append(exports, 0x02, 0x00)
-	exports = append(exports, name("run_check")...)
+	exports = append(exports, name(entrypoint)...)
 	exports = append(exports, 0x00, 0x01) // function index 1 (after the import)
 
 	body := make([]byte, 0, 16)
