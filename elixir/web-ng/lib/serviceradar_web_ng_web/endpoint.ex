@@ -122,7 +122,8 @@ defmodule ServiceRadarWebNGWeb.Endpoint do
     # plus the 256 KB manifest plus multipart framing overhead. The
     # DashboardPackagePublishController enforces strict per-part caps
     # before any DB write — this is just the outer envelope.
-    length: 67_108_864
+    length: 67_108_864,
+    file_length: 67_108_864
 
   plug Plug.MethodOverride
   plug Plug.Head
