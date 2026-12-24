@@ -372,9 +372,13 @@ vitest_bin.vitest_test(
         "js/hooks/CameraTimelinePlayer.test.js",
         "js/hooks/CameraVerticalTimeline.test.js",
         "js/lib/fullscreen.test.js",
+        "js/lib/camera_ptz/stick.test.js",
     ],
     chdir = package_name(),
-    data = glob(["js/lib/camera_relay/*.js"]) + [
+    data = glob([
+        "js/lib/camera_ptz/*.js",
+        "js/lib/camera_relay/*.js",
+    ]) + [
         "js/hooks/CameraGridViewport.js",
         "js/hooks/CameraGridViewport.test.js",
         "js/hooks/CameraPtzPad.js",

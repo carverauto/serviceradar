@@ -25,18 +25,19 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
   describe "what the page offers" do
     test "only the controls the camera supports" do
       all = shown()
-      assert count(all, "[data-ptz-move]") == 10
+      assert has?(all, "[data-ptz-stick]")
+      assert has?(all, "[data-ptz-zoom]")
       assert has?(all, "[data-ptz-home]")
       assert has?(all, "#camera-ptz-take")
 
       zoom_only = shown(ptz_capabilities: %{"pan_tilt" => false, "zoom" => true, "presets" => false})
-      assert count(zoom_only, "[data-ptz-move]") == 2
+      refute has?(zoom_only, "[data-ptz-stick]")
+      assert has?(zoom_only, "[data-ptz-zoom]")
       refute has?(zoom_only, "[data-ptz-home]")
       refute has?(zoom_only, "#camera-ptz-presets")
 
       presets_only = shown(ptz_capabilities: %{"pan_tilt" => false, "zoom" => false, "presets" => true})
-      assert count(presets_only, "[data-ptz-move]") == 0
-      refute has?(presets_only, "[data-ptz-speed]")
+      refute has?(presets_only, "[data-ptz-stick], [data-ptz-zoom]")
       assert count(presets_only, "[data-ptz-home]") == 1
     end
 
@@ -264,7 +265,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
     test "the operator releases it" do
       page = event(controlling(), "ptz_release", %{})
       assert_received {:ptz, :release}
-      assert status(page) == "Hold a button to move the camera."
+      assert status(page) == "Nobody is moving this camera."
     end
 
     test "the last event of a released session does not end the next one" do
@@ -406,7 +407,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
   defp disabled?(page) do
     html = html(page)
     disabled? = attribute(html, "[data-role=camera-ptz-pad]", "data-disabled") == ["true"]
-    assert count(html, "button[data-ptz-move]:disabled") == if(disabled?, do: 10, else: 0)
+    assert has?(html, "[data-ptz-home]:disabled") == disabled?
     disabled?
   end
 

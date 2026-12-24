@@ -2,21 +2,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzComponents do
   @moduledoc """
   The controls that move the live camera, from the `:ptz` state of
   `ServiceRadarWebNGWeb.CameraLive.PtzControl`. The `CameraPtzPad` hook turns
-  presses and keys into `ptz_move`, `ptz_hold` and `ptz_stop`.
+  the stick, the zoom lever and keys into `ptz_move`, `ptz_hold` and `ptz_stop`.
   """
   use ServiceRadarWebNGWeb, :html
-
-  @directions [
-    {"Up and left", "hero-arrow-up-left", -1, 1},
-    {"Up", "hero-arrow-up", 0, 1},
-    {"Up and right", "hero-arrow-up-right", 1, 1},
-    {"Left", "hero-arrow-left", -1, 0},
-    :home,
-    {"Right", "hero-arrow-right", 1, 0},
-    {"Down and left", "hero-arrow-down-left", -1, -1},
-    {"Down", "hero-arrow-down", 0, -1},
-    {"Down and right", "hero-arrow-down-right", 1, -1}
-  ]
 
   @reasons %{
     forbidden: "You may not move this camera.",
@@ -29,11 +17,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzComponents do
     agent_upgrade_required: "The camera's agent must be upgraded before it can move cameras.",
     plugin_upgrade_required: "The camera plugin must be upgraded before it can move cameras.",
     unavailable: "Control could not be started. Try again.",
-    session_closed: "Control ended. Press again to continue.",
-    session_unknown: "Control ended. Press again to continue.",
+    session_closed: "Control ended. Move the camera again to continue.",
+    session_unknown: "Control ended. Move the camera again to continue.",
     superseded: "Control ended because it was started again elsewhere.",
     idle: "Control ended after 15 seconds without use.",
-    dead_man: "The camera stopped because the connection was interrupted. Press again.",
+    dead_man: "The camera stopped because the connection was interrupted. Move it again.",
     not_ready: "The camera is not ready yet. Try again.",
     rate_limited: "Wait a second before choosing another position.",
     preset_not_found: "That preset no longer exists on the camera.",
@@ -55,8 +43,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzComponents do
         disabled?: assigns.ptz.unavailable != nil or in_use?(assigns.ptz),
         pan_tilt?: assigns.ptz.capabilities["pan_tilt"] == true,
         zoom?: assigns.ptz.capabilities["zoom"] == true,
-        presets?: assigns.ptz.capabilities["presets"] == true,
-        directions: @directions
+        presets?: assigns.ptz.capabilities["presets"] == true
       )
 
     ~H"""
@@ -66,44 +53,50 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzComponents do
       role="group"
       tabindex="0"
       aria-label="Move the camera"
-      aria-describedby="camera-ptz-status"
+      aria-describedby="camera-ptz-status camera-ptz-keys"
       data-role="camera-ptz-pad"
       data-disabled={to_string(@disabled?)}
-      class="flex select-none flex-wrap items-center gap-x-5 gap-y-3 border-t border-sr-line bg-sr-surface px-3 py-2.5 text-xs text-sr-ink"
+      class="group/ptz flex select-none flex-wrap items-center gap-x-5 gap-y-3 border-t border-sr-line bg-sr-surface px-3 py-2.5 text-xs text-sr-ink"
     >
-      <div :if={@pan_tilt?} class="grid touch-none grid-cols-3 gap-1">
-        <%= for direction <- @directions do %>
-          <.home_button :if={direction == :home} disabled={@disabled?} />
-          <.move_button
-            :if={direction != :home}
-            label={elem(direction, 0)}
-            icon={elem(direction, 1)}
-            pan={elem(direction, 2)}
-            tilt={elem(direction, 3)}
-            disabled={@disabled?}
+      <%!-- The browser owns where the knobs are, so a render must not reset them. --%>
+      <div
+        :if={@pan_tilt? or @zoom?}
+        id="camera-ptz-sticks"
+        phx-update="ignore"
+        class="flex items-center gap-4 group-data-[disabled=true]/ptz:pointer-events-none group-data-[disabled=true]/ptz:opacity-40"
+      >
+        <div
+          :if={@pan_tilt?}
+          data-ptz-stick
+          title="Drag to move the camera"
+          class="relative size-36 cursor-grab touch-none rounded-full border border-sr-line bg-sr-canvas shadow-inner active:cursor-grabbing"
+        >
+          <span class="pointer-events-none absolute inset-x-3 top-1/2 border-t border-sr-line"></span>
+          <span class="pointer-events-none absolute inset-y-3 left-1/2 border-l border-sr-line"></span>
+          <span
+            data-ptz-knob
+            class="absolute inset-0 m-auto size-14 translate-x-[calc(var(--ptz-x,0)*2.75rem)] translate-y-[calc(var(--ptz-y,0)*2.75rem)] rounded-full border-2 border-sr-brand bg-sr-brand/20 shadow-md"
+          ></span>
+        </div>
+        <div
+          :if={@zoom?}
+          data-ptz-zoom
+          title="Drag up to zoom in, down to zoom out"
+          class="relative h-36 w-12 cursor-grab touch-none rounded-full border border-sr-line bg-sr-canvas shadow-inner active:cursor-grabbing"
+        >
+          <.icon
+            name="hero-magnifying-glass-plus"
+            class="pointer-events-none absolute inset-x-0 top-2 mx-auto size-4 text-sr-muted"
           />
-        <% end %>
-      </div>
-
-      <div :if={@zoom?} class="flex touch-none flex-col gap-1">
-        <.move_button label="Zoom in" icon="hero-plus" zoom={1} disabled={@disabled?} />
-        <.move_button label="Zoom out" icon="hero-minus" zoom={-1} disabled={@disabled?} />
-      </div>
-
-      <%!-- The browser owns the speed, so a render must not reset it. --%>
-      <div :if={@pan_tilt? or @zoom?} id="camera-ptz-speed" phx-update="ignore">
-        <label class="flex flex-col gap-1 text-sr-muted">
-          Speed
-          <input
-            type="range"
-            min="1"
-            max="3"
-            step="1"
-            value="2"
-            data-ptz-speed
-            class="w-24 accent-sr-brand"
+          <.icon
+            name="hero-magnifying-glass-minus"
+            class="pointer-events-none absolute inset-x-0 bottom-2 mx-auto size-4 text-sr-muted"
           />
-        </label>
+          <span
+            data-ptz-knob
+            class="absolute inset-0 m-auto size-10 translate-y-[calc(var(--ptz-y,0)*3.25rem)] rounded-full border-2 border-sr-brand bg-sr-brand/20 shadow-md"
+          ></span>
+        </div>
       </div>
 
       <div class="flex min-w-48 flex-1 flex-col gap-1.5">
@@ -120,6 +113,18 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzComponents do
             Release
           </.ui_button>
         </div>
+        <p :if={not @disabled? and (@pan_tilt? or @zoom?)} id="camera-ptz-keys" class="text-sr-muted">
+          <span :if={@pan_tilt?}><.key>W</.key>
+          <.key>A</.key>
+          <.key>S</.key>
+          <.key>D</.key>
+          move</span>
+          <span :if={@zoom?}><.key>Q</.key>
+          <.key>E</.key>
+          zoom out and in</span>
+          <span><.key>Shift</.key>
+          faster</span>
+        </p>
         <p
           :if={@ptz.may_be_moving?}
           id="camera-ptz-may-be-moving"
@@ -132,13 +137,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzComponents do
           {reason(@ptz.notice)}
         </p>
         <div
-          :if={@presets?}
+          :if={@presets? or @pan_tilt?}
           id="camera-ptz-presets"
           class="flex max-h-24 flex-wrap items-center gap-1.5 overflow-y-auto"
         >
-          <.home_button :if={not @pan_tilt?} disabled={@disabled?} />
+          <.home_button disabled={@disabled?} />
           <.ui_button
-            :if={is_nil(@ptz.session)}
+            :if={@presets? and is_nil(@ptz.session)}
             id="camera-ptz-take"
             type="button"
             phx-click="ptz_take"
@@ -148,10 +153,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzComponents do
           >
             Take control to see presets
           </.ui_button>
-          <span :if={@ptz.session && is_nil(@ptz.presets)} class="text-sr-muted">
+          <span :if={@presets? and @ptz.session != nil and is_nil(@ptz.presets)} class="text-sr-muted">
             Reading presets...
           </span>
-          <span :if={@ptz.presets == []} class="text-sr-muted">This camera has no presets.</span>
+          <span :if={@presets? and @ptz.presets == []} class="text-sr-muted">This camera has no presets.</span>
           <.ui_button
             :for={{preset, index} <- Enum.with_index(@ptz.presets || [])}
             id={"camera-ptz-preset-#{index}"}
@@ -170,28 +175,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzComponents do
     """
   end
 
-  attr :label, :string, required: true
-  attr :icon, :string, required: true
-  attr :pan, :integer, default: 0
-  attr :tilt, :integer, default: 0
-  attr :zoom, :integer, default: 0
-  attr :disabled, :boolean, required: true
+  slot :inner_block, required: true
 
-  defp move_button(assigns) do
+  defp key(assigns) do
     ~H"""
-    <button
-      type="button"
-      data-ptz-move
-      data-pan={@pan}
-      data-tilt={@tilt}
-      data-zoom={@zoom}
-      aria-label={@label}
-      title={@label}
-      disabled={@disabled}
-      class={button_class()}
-    >
-      <.icon name={@icon} class="pointer-events-none size-4" />
-    </button>
+    <kbd class="rounded border border-sr-line bg-sr-canvas px-1.5 py-0.5 font-sans text-[11px] text-sr-ink">{render_slot(
+      @inner_block
+    )}</kbd>
     """
   end
 
@@ -221,11 +211,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzComponents do
   end
 
   defp status(%{unavailable: reason}) when not is_nil(reason), do: reason(reason)
-  # Presets arrive when the camera has answered. A press before that moves it only
-  # if it is still held by then.
+  # Presets arrive when the camera has answered. What is held before that
+  # moves it only if it is still held by then.
   defp status(%{session: session, presets: nil}) when not is_nil(session), do: "Connecting to the camera..."
   defp status(%{session: session}) when not is_nil(session), do: "You are in control."
-  defp status(%{controller: nil}), do: "Hold a button to move the camera."
+  defp status(%{controller: nil}), do: "Nobody is moving this camera."
   defp status(%{controller: %{user_id: id}, user_id: id}), do: "In use by you in another window."
   defp status(%{controller: %{name: name}}) when is_binary(name), do: "In use by #{name}."
   defp status(_ptz), do: "Someone else is moving this camera."

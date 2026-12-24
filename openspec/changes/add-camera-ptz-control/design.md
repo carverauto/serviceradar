@@ -263,13 +263,19 @@ account on the camera or the stored credential. No second credential is added.
 
 ### D11. UI
 
-- **Workspace, live view only:** direction pad with diagonals, zoom in and out,
-  three speeds, Home, preset list, who is in control. A camera with presets but
-  no hold-to-move shows only Home and presets. Until the camera has answered,
-  the status says that it is connecting. A press released before that is not
-  sent, because nobody holds it any more.
-- **Keyboard:** arrows to move, `+` and `-` to zoom, `H` for home. Active only
-  while the pad has focus, so timeline shortcuts keep working. Escape stops.
+- **Workspace, live view only:** a round stick for pan and tilt and a lever for
+  zoom, both of which spring back; Home, preset list, who is in control. The
+  speed follows how far the stick is pushed, squared, so that the first half is
+  for careful aiming. There is no speed setting. A camera with presets but no
+  hold-to-move shows only Home and presets. Until the camera has answered, the
+  status says that it is connecting. A move that ended before that is not sent,
+  because nobody holds it any more.
+- **Keyboard:** `W`, `A`, `S`, `D` to move and `Q`, `E` to zoom, by position on the
+  keyboard, anywhere on the live page except in a field or while a dialog is
+  open. Shift is full speed. Arrows, `+`, `-` and `H` for home need focus on the
+  controls, because arrows scroll the page and move the timeline. Escape stops.
+- An earlier version had eight arrow buttons and three speeds. Operators found it
+  hard to aim with. The keys remain the way to move without dragging.
 - **Tiles:** a compact pad on the selected live tile on `/cameras`. Never on
   posters or several tiles at once.
 - **Without permission:** the workspace shows the pad disabled with the reason,
