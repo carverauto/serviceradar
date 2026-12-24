@@ -28,6 +28,7 @@ mix_app(
     deps = [
         "@hex_ash//:erlang_app",
         "@hex_ash_phoenix//:erlang_app",
+        "@hex_ash_sql//:erlang_app",
         "@hex_gettext//:erlang_app",
         "@hex_phoenix_live_view//:erlang_app",
         "@rules_elixir//elixir",
