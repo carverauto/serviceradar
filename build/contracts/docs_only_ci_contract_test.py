@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -129,6 +130,9 @@ def _triggers(filter_patterns: list[str], diff) -> bool:
     return any(github_filter_matches(filter_patterns, path) for path in diff)
 
 
+BUILD_INPUTS_ANYWHERE = [pattern for pattern in BUILD_INPUT_PATTERNS if pattern.startswith("**/")]
+
+
 class DocsOnlyCiContractTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -187,6 +191,11 @@ class DocsOnlyCiContractTest(unittest.TestCase):
             with self.subTest(workflow=name, event=event):
                 self.assertEqual(expected, filter_patterns)
 
+    def test_scope_the_filter_cannot_narrow_is_refused(self):
+        for entry in ("docs/docs/guide.md", "docs/*/**", "**/LocalPackages/**"):
+            with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, re.escape(repr(entry))):
+                github_paths_filter(["mobile/**", entry])
+
     def test_docs_only_diff_skips_every_gated_workflow(self):
         self.assertTrue(all(is_docs_only_path(path) for path in DOCS_ONLY_DIFF))
         for name, event, filter_patterns in self.gated_filters():
@@ -207,13 +216,13 @@ class DocsOnlyCiContractTest(unittest.TestCase):
                     if github_filter_matches(scope, path) and not github_filter_matches(filter_patterns, path)
                 ]
                 self.assertEqual([], dropped[:20], "the docs-only tail suppressed a code path")
-                # Re-included build-input Markdown may reach outside the scope; nothing else may.
+                # Only Markdown that is a build input in any directory may start it from outside.
                 widened = [
                     path
                     for path in self.corpus
                     if github_filter_matches(filter_patterns, path)
                     and not github_filter_matches(scope, path)
-                    and not (path.endswith(".md") and not is_docs_only_path(path))
+                    and not (path.endswith(".md") and github_filter_matches(BUILD_INPUTS_ANYWHERE, path))
                 ]
                 self.assertEqual([], widened[:20], "the docs-only tail added paths outside the scope")
                 in_scope_code = next(

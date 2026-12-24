@@ -2,9 +2,23 @@ import Foundation
 
 /// The stub server that `open_installation.py` started. See `mobile/stubserver/stub_server.py`.
 enum StubServer {
+    struct Fault: Encodable {
+        let path: String
+        let status: Int
+        var retryAfter: Int?
+        var times: Int?
+    }
+
     /// What the app has asked.
     struct Request: Decodable {
+        /// The inputs of a request for data.
+        struct Body: Decodable {
+            let variables: [String: String]?
+            let time: String?
+        }
+
         let path: String
+        let body: Body?
     }
 
     private struct Requests: Decodable {
@@ -22,13 +36,21 @@ enum StubServer {
     static let deadAddress = "localhost:9"
 
     static let bootstrap = "/api/mobile/v1/bootstrap"
+    static let dashboards = "/api/mobile/v1/dashboards"
+    static let home = dashboards + "/authored/00000000-0000-4000-8000-000000000002"
 
-    /// Ends every session, and forgets the faults and the requests.
+    /// Ends every session, and forgets the faults, the favorites and the requests.
     static func reset() throws { try send("POST", "reset", Data("{}".utf8)) }
 
     /// From the oldest to the newest since the last reset.
     static func requests() throws -> [Request] {
         try JSONDecoder().decode(Requests.self, from: try send("GET", "requests")).requests
+    }
+
+    static func add(_ fault: Fault) throws {
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        try send("POST", "faults", try encoder.encode(fault))
     }
 
     /// Waits for the answer, because a failure cannot end a test that is asynchronous.

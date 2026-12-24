@@ -1,0 +1,23 @@
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+
+# An app with this map must ask for ACCESS_NETWORK_STATE in its own manifest. MapLibre crashes
+# without it, and Bazel does not take permissions over from libraries.
+kt_android_library(
+    name = "map",
+    srcs = glob(["src/**/*.kt"]),
+    custom_package = "com.serviceradar.mobile.map",
+    manifest = "AndroidManifest.xml",
+    plugins = ["//android/app:compose_compiler"],
+    visibility = ["//android:__subpackages__"],
+    deps = [
+        "//android/core",
+        "//map:android_assets",
+        "@mobile_maven//:androidx_compose_runtime_runtime",
+        "@mobile_maven//:androidx_compose_ui_ui",
+        "@mobile_maven//:androidx_lifecycle_lifecycle_common_jvm",
+        "@mobile_maven//:androidx_lifecycle_lifecycle_runtime_compose_android",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+        "@mobile_maven//:org_maplibre_gl_android_sdk_geojson",
+        "@mobile_maven//:org_maplibre_gl_android_sdk_vulkan_opengl",
+    ],
+)

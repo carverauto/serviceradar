@@ -159,6 +159,34 @@ docker compose logs cert-generator
 docker compose logs cert-permissions-fixer
 ```
 
+## Client Addresses
+
+Caddy forwards every request to web-ng, so by default web-ng sees Caddy's address
+for everybody. Audit events then name Caddy, and all clients share the
+[sign-in limits](./api-reference.md#sign-in-and-token-requests) of one address: a
+stranger who can reach the page can keep other people from signing in. Set this
+before you open the stack to a network you do not trust.
+
+Read the subnet of the Compose network:
+
+```bash
+docker inspect serviceradar-caddy-mtls \
+  --format '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}}{{end}}' \
+  | xargs docker network inspect --format '{{range .IPAM.Config}}{{.Subnet}} {{end}}'
+```
+
+Put it in `.env` and run `docker compose up -d web-ng`:
+
+```dotenv
+SERVICERADAR_TRUST_X_FORWARDED_FOR=true
+SERVICERADAR_TRUSTED_PROXY_CIDRS=<subnet>
+```
+
+Then sign in with a wrong password from another machine. The event under
+**Settings -> Audit -> Events** must show the address of that machine. If it still
+shows an address of the Compose network, Docker itself hides client addresses, as
+Docker Desktop does, and these settings cannot help.
+
 ## Runtime Volumes
 
 Docker Compose mounts the agent's mutable runtime directory from the `agent-data` named volume at `/var/lib/serviceradar`.

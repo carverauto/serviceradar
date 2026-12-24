@@ -1,5 +1,6 @@
 package com.serviceradar.mobile.appmodel
 
+import com.serviceradar.mobile.appmodel.screens.Screens
 import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.core.Bootstrap
 import com.serviceradar.mobile.core.IncompatibleInstallationException
@@ -26,8 +27,13 @@ sealed interface AppState {
 
     data class Loading(override val installation: Installation) : AppState
 
-    data class Ready(override val installation: Installation, val bootstrap: Bootstrap, val session: Session) :
-        AppState {
+    data class Ready(
+        override val installation: Installation,
+        val bootstrap: Bootstrap,
+        val session: Session,
+        val screens: Screens,
+    ) : AppState {
+        val areas = Areas(bootstrap)
         val account = Account.of(bootstrap)
     }
 

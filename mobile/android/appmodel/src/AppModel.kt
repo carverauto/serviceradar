@@ -1,17 +1,26 @@
 package com.serviceradar.mobile.appmodel
 
+import com.serviceradar.mobile.appmodel.screens.Home
+import com.serviceradar.mobile.appmodel.screens.Screens
+import com.serviceradar.mobile.appmodel.screens.Services
+import com.serviceradar.mobile.appmodel.screens.child
 import com.serviceradar.mobile.core.ApiException
+import com.serviceradar.mobile.core.Bootstrap
 import com.serviceradar.mobile.core.HttpTransport
 import com.serviceradar.mobile.core.InstallationAddress
+import com.serviceradar.mobile.core.Session
 import com.serviceradar.mobile.core.SignInAttempt
 import com.serviceradar.mobile.core.SignInException
 import com.serviceradar.mobile.core.bootstrap
 import java.time.Clock
 import java.util.UUID
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -23,9 +32,10 @@ import kotlinx.coroutines.launch
 /**
  * Decides what the app shows. Views read the flows and call the methods.
  *
- * All calls and [scope] use one thread. At most one piece of [work] may change the screen, and
- * the next one cancels it, so a late answer never reaches the screen. No piece starts and no
- * request is sent while the app is locked: they wait, also with a browser answer.
+ * All calls and [scope] use one thread. Only large answers are read on [decoding]. At most one
+ * piece of [work] may change the screen, and the next one cancels it, so a late answer never
+ * reaches the screen. No piece starts and no request is sent while the app is locked: they wait, also
+ * with a browser answer.
  */
 class AppModel(
     transport: HttpTransport,
@@ -34,6 +44,7 @@ class AppModel(
     private val deviceName: String,
     val lock: AppLock,
     private val clock: Clock = Clock.systemUTC(),
+    private val decoding: CoroutineDispatcher = Dispatchers.Default,
 ) {
     private val saved = SavedInstallations(storage.registry)
 
@@ -64,6 +75,9 @@ class AppModel(
     val browserPage: StateFlow<String?> = page.asStateFlow()
 
     private var work: Job? = null
+
+    /** The [work] that asks the server again what the user may do, while it is under way. */
+    private var refreshing: Job? = null
     private var isStarted = false
     private var pending: PendingSignIn? = null
     private var isBrowserOpen = false
@@ -210,10 +224,15 @@ class AppModel(
         }
         if (!session.isSignedIn()) return showSignIn(installation, null)
         try {
-            replace(AppState.Ready(installation, session.bootstrap(), session))
+            replace(ready(installation, session.bootstrap(), session))
         } catch (_: ApiException.SessionEnded) {
             showSignIn(installation, SignInNotice.SESSION_ENDED)
         }
+    }
+
+    private fun ready(installation: Installation, bootstrap: Bootstrap, session: Session): AppState.Ready {
+        val services = Services(session, decoding, clock) { refresh(installation.id) }
+        return AppState.Ready(installation, bootstrap, session, Screens(services, Home.of(bootstrap), scope.child()))
     }
 
     // Session
@@ -260,12 +279,23 @@ class AppModel(
         }
     }
 
-    /** Asks again what the user may do. Called when the app comes back to the front. */
+    /**
+     * Asks again what the user may do. Called when the app comes back to the front, and when
+     * a request of any screen ends with [ApiException.SessionEnded].
+     */
     fun refresh() {
-        val ready = shown.value as? AppState.Ready ?: return
+        (shown.value as? AppState.Ready)?.let { refresh(it.installation.id) }
+    }
+
+    /** Does nothing when [id] is no longer shown, or while the same question is on its way. */
+    private fun refresh(id: UUID) {
+        val ready = (shown.value as? AppState.Ready)?.takeIf { it.installation.id == id } ?: return
+        if (refreshing?.isActive == true && refreshing === work) return
         begin(ready) {
             try {
-                replace(ready.copy(bootstrap = ready.session.bootstrap()))
+                val bootstrap = ready.session.bootstrap()
+                ready.screens.show(Home.of(bootstrap))
+                replace(ready.copy(bootstrap = bootstrap))
             } catch (_: ApiException.SessionEnded) {
                 showSignIn(ready.installation, SignInNotice.SESSION_ENDED)
             } catch (e: ApiException) {
@@ -273,6 +303,7 @@ class AppModel(
                 if (e is ApiException.Forbidden) throw e
             }
         }
+        refreshing = work
     }
 
     private fun leaveBrowser(notice: SignInNotice?) {
@@ -327,6 +358,7 @@ class AppModel(
 
     /** Whoever sees the sign-in screen has nothing of the server left on the phone. */
     private suspend fun showSignIn(installation: Installation, notice: SignInNotice?) {
+        currentCoroutineContext().ensureActive()
         connections.signOut(installation)
         replace(AppState.SignIn(installation, notice))
     }
@@ -355,6 +387,8 @@ class AppModel(
     private fun replace(next: AppState) {
         page.value = null
         isBrowserOpen = false
+        val left = (shown.value as? AppState.Ready)?.screens
+        if (left != (next as? AppState.Ready)?.screens) left?.close()
         shown.value = next
     }
 

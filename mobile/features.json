@@ -88,6 +88,178 @@
       }
     },
     {
+      "id": "home.dashboard",
+      "title": "See the home dashboard or the favourites",
+      "requirement": "mobile-observability: The app browses the dashboard folder tree",
+      "scenarios": [],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/DashboardTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/DashboardTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "dashboards.catalog",
+      "title": "Browse the dashboard folders",
+      "requirement": "mobile-observability: The app browses the dashboard folder tree",
+      "scenarios": [
+        "folder_second_page.json"
+      ],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/CatalogTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/CatalogTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "dashboards.search",
+      "title": "Search dashboards and folders",
+      "requirement": "mobile-observability: The app browses the dashboard folder tree",
+      "scenarios": [],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/CatalogTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/CatalogTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "dashboards.favorite",
+      "title": "Mark a dashboard as a favourite",
+      "requirement": "mobile-observability: The app browses the dashboard folder tree",
+      "scenarios": [],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/CatalogTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/CatalogTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "dashboards.view",
+      "title": "Open a dashboard",
+      "requirement": "mobile-observability: Authored dashboards render natively",
+      "scenarios": [],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/CatalogTests.swift",
+          "ios/app/Tests/UI/DashboardTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/CatalogTest.kt",
+          "android/app/tests/ui/DashboardTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "dashboards.panels",
+      "title": "See the panels of a dashboard",
+      "requirement": "mobile-observability: Authored dashboards render natively",
+      "scenarios": [
+        "panel_error.json"
+      ],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/DashboardTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/DashboardTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "dashboards.variables",
+      "title": "Change the variables and the time range",
+      "requirement": "mobile-observability: Authored dashboards render natively",
+      "scenarios": [
+        "variable_change.json"
+      ],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/DashboardTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/DashboardTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "dashboards.package_link",
+      "title": "Open a package dashboard in the browser",
+      "requirement": "mobile-observability: Package dashboards stay reachable",
+      "scenarios": [],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/CatalogTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/CatalogTest.kt"
+        ]
+      }
+    },
+    {
+      "id": "dashboards.map",
+      "title": "See the map of a package dashboard and its rows",
+      "requirement": "mobile-observability: Package dashboards stay reachable",
+      "scenarios": [
+        "map_layer_limit.json"
+      ],
+      "ios": {
+        "state": "done",
+        "ui_tests": [
+          "ios/app/Tests/UI/MapTests.swift"
+        ]
+      },
+      "android": {
+        "state": "done",
+        "ui_tests": [
+          "android/app/tests/ui/MapTest.kt"
+        ]
+      }
+    },
+    {
       "id": "fieldsurvey",
       "title": "Capture, review, import and upload surveys",
       "requirement": "mobile-field-survey: FieldSurvey is part of the iOS app",

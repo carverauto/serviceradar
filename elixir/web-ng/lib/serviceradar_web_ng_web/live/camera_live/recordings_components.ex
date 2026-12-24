@@ -28,6 +28,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   attr :stream_profiles, :list, default: []
   attr :live_mode?, :boolean, default: false
   attr :live_tile, :map, default: nil
+  attr :live_overlay_labels, :list, default: []
   attr :ptz, :map, default: nil
   attr :roi_drawer_open?, :boolean, default: false
   attr :roi_paint_mode, :string, default: "focus"
@@ -250,6 +251,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
         stream_profiles={@stream_profiles}
         live_mode?={@live_mode?}
         live_tile={@live_tile}
+        live_overlay_labels={@live_overlay_labels}
         ptz={@ptz}
         roi_drawer_open?={@roi_drawer_open?}
         roi_paint_mode={@roi_paint_mode}
@@ -476,6 +478,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   attr :stream_profiles, :list, required: true
   attr :live_mode?, :boolean, default: false
   attr :live_tile, :map, default: nil
+  attr :live_overlay_labels, :list, default: []
   attr :ptz, :map, default: nil
   attr :roi_drawer_open?, :boolean, default: false
   attr :roi_paint_mode, :string, default: "focus"
@@ -1243,7 +1246,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 ]}
               >
                 <span :if={marker.merged_count > 1} data-role="event-cluster-count">
-                  {marker.cluster_count}
+                  {if(marker.cluster_count > 99, do: "99+", else: marker.cluster_count)}
                 </span>
                 <span class="sr-only">{marker.title}</span>
               </button>
@@ -1578,8 +1581,22 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
               <div
                 id="camera-timeline-live-screen"
                 data-fullscreen-stage
-                class="sr-camera-live-stage overflow-hidden rounded-lg border border-sr-line bg-black"
+                class="sr-camera-live-stage relative overflow-hidden rounded-lg border border-sr-line bg-black"
               >
+                <div
+                  :if={@live_overlay_labels != []}
+                  id="camera-live-stream-metadata-overlays"
+                  class="pointer-events-none absolute top-3 left-3 z-20 flex max-w-[90%] flex-col items-start gap-1.5"
+                >
+                  <div
+                    :for={item <- @live_overlay_labels}
+                    id={"camera-live-overlay-#{item.id}"}
+                    class="inline-flex items-center gap-1.5 rounded-md border border-amber-400/70 bg-zinc-950/90 px-2.5 py-1 text-xs font-semibold text-amber-300 shadow-lg backdrop-blur-sm"
+                  >
+                    <span class="size-2 shrink-0 rounded-full bg-amber-400"></span>
+                    <span class="truncate">{item.label}</span>
+                  </div>
+                </div>
                 <CameraRelayComponents.relay_player
                   :if={@live_tile && @live_tile.session}
                   session={@live_tile.session}
@@ -3958,7 +3975,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   defp build_event_markers(clips, from_us, to_us, now_us)
        when is_list(clips) and is_integer(from_us) and is_integer(to_us) and to_us > from_us do
     span_us = to_us - from_us
-    min_gap = 2.2
+    min_gap = 5.5
 
     clips
     |> Enum.filter(fn clip ->
@@ -4197,7 +4214,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
 
   defp build_window_scrubber_events(_, _, _, _), do: []
 
-  @max_horizontal_scrubber_events 60
+  @max_horizontal_scrubber_events 24
 
   defp cluster_dense_scrubber_events(events, _play_from_us, _play_to_us)
        when length(events) <= @max_horizontal_scrubber_events, do: events

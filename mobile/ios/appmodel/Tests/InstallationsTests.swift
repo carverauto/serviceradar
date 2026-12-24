@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import ServiceRadarAppModel
 import ServiceRadarCore
 import Testing
@@ -260,6 +261,20 @@ import Testing
         #expect(device.storage.content.tokens[other.id] == nil && !device.storage.content.data.contains(other.id))
     }
 
+    @Test func aNewInstallationCanBeRemovedAsSoonAsItIsInTheList() async throws {
+        app.start()
+        app.addressInput = host
+        withObservationTracking {
+            _ = app.list
+        } onChange: { [app] in
+            Task { @MainActor in if let added = app.list.active { app.remove(added) } }
+        }
+        app.connect()
+        try await device.settle()
+        try await device.letLateAnswersArrive()
+        #expect(app.state == .connect && app.list.installations.isEmpty)
+    }
+
     // MARK: The stored list
 
     nonisolated private static let id = "00000000-0000-4000-8000-000000000001"
@@ -292,7 +307,7 @@ import Testing
         document(entry(), entry(address: "https://host02.example.com")),
         document(entry(), entry(id: "00000000-0000-4000-8000-000000000002")),
     ])
-    func anUnreadableListIsShownAndKept(document: String) throws {
+    func anUnreadableListIsShownAndKept(document: String) async throws {
         let stored = Data(document.utf8)
         let id = UUID()
         device.storage.change {
@@ -306,6 +321,7 @@ import Testing
         #expect(device.storage.content.list == stored && device.storage.content.data == [id])
 
         app.startOver()
+        try await device.settle()
         #expect(app.state == .connect)
         #expect(device.storage.content.list == nil && device.storage.content.data.isEmpty)
     }
@@ -320,5 +336,23 @@ import Testing
         app.retry()
         try await device.settle()
         try device.shown(host)
+    }
+
+    @Test func anUnreadableListStaysUntilTheMapTilesAreGone() async throws {
+        let stored = Data("[]".utf8)
+        device.storage.change { $0.list = stored }
+        device.storage.lock(.tiles)
+        app.start()
+        app.startOver()
+        try await device.settle()
+        #expect(app.state == .failed(.storageUnavailable, during: .start))
+        app.retry()
+        #expect(app.state == .failed(.savedListUnreadable, during: .start))
+        #expect(device.storage.content.list == stored)
+
+        device.storage.unlock()
+        app.startOver()
+        try await device.settle()
+        #expect(app.state == .connect && device.storage.content.list == nil)
     }
 }

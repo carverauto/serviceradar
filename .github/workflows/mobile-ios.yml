@@ -14,19 +14,9 @@ on:
       # Derived from build/ci/detect_docs_only.py (--print-github-paths <these paths>) and
       # checked by //build/contracts:docs_only_ci_contract_test.
       - '!**/*.md'
-      - 'docs/sigstore/**/*.md'
-      - 'docs/docs/**/*.md'
-      - 'openspec/changes/parallelize-core-integration-tests/benchmark.md'
-      - 'third_party/**/*.md'
       - '**/vendor/**/*.md'
-      - 'swift/FieldSurvey/LocalPackages/**/*.md'
       - '**/priv/**/*.md'
       - '**/testdata/**/*.md'
-      - 'js/cli/templates/**/*.md'
-      - 'go/cmd/wasm-plugins/axis/EXTRACTION_MANIFEST.md'
-      - 'go/cmd/wasm-plugins/opentext-nom/docs/configuration.md'
-      - 'demo/README.md'
-      - 'k8s/starrocks/README.md'
 
 permissions:
   contents: read
@@ -46,12 +36,13 @@ jobs:
           persist-credentials: false
 
       # Device builds need a provisioning profile, which only the release workflow has.
-      - name: Build the app for the simulator
+      # MapProof is not part of the app, so it is built on its own.
+      - name: Build the apps for the simulator
         working-directory: mobile
         run: |
           set -euo pipefail
           xcodebuild -version
-          bazelisk build --config=ios_simulator //ios/app:ServiceRadar
+          bazelisk build --config=ios_simulator //ios/app:ServiceRadar //ios/mapproof:MapProof
 
   # Each target drives its own simulator for up to half an hour, so each has its own runner.
   ui_tests:

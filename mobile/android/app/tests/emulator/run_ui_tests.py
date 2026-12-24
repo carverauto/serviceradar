@@ -8,7 +8,9 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 
 import installation
@@ -22,6 +24,12 @@ PIN = "1234"
 RUNNER = "com.serviceradar.mobile.uitests/.UiTests"
 # Ends before the job does, so that the pictures of a run that hangs are kept.
 LIMIT_SECONDS = 40 * 60
+# How long the emulator may take to let adb in as root.
+ROOT_SECONDS = 120
+# The pause between two tries, so that an adb that fails at once is not started again and again.
+RETRY_SECONDS = 2
+# How long the stub server may take to end.
+SERVER_SECONDS = 10
 
 
 def adb(*arguments: str) -> str:
@@ -29,6 +37,29 @@ def adb(*arguments: str) -> str:
     if done.returncode:
         raise RuntimeError(f"adb {' '.join(arguments)}: {done.stdout}{done.stderr}")
     return done.stdout
+
+
+def become_root() -> None:
+    """The emulator can drop the connection while it still starts, also in the middle of `adb root`.
+
+    `adb root` returns before adbd has started again, so each try first waits for the device to come back.
+    """
+    answers = []
+    end = time.monotonic() + ROOT_SECONDS
+    while (left := end - time.monotonic()) > 0:
+        try:
+            user = subprocess.run(
+                ["adb", "wait-for-device", "shell", "id -u"], capture_output=True, text=True, timeout=left
+            )
+            if user.stdout.strip() == "0":
+                return
+            root = subprocess.run(["adb", "root"], capture_output=True, text=True, timeout=max(end - time.monotonic(), 1))
+            answers = [user.stdout, user.stderr, root.stdout, root.stderr]
+        except subprocess.TimeoutExpired as late:
+            answers = [f"{late.cmd} did not end in time"]
+            break
+        time.sleep(RETRY_SECONDS)
+    raise RuntimeError(f"the emulator does not allow adb root: {''.join(answers)}")
 
 
 def trust(authority: Path, scratch: Path) -> None:
@@ -53,12 +84,12 @@ class UiTest(unittest.TestCase):
         installation.make_certificates(directory)
         server, port = installation.start(directory, OUTPUTS / "stub_server.log")
         cls.addClassCleanup(server.stdout.close)
-        cls.addClassCleanup(server.wait)
+        cls.addClassCleanup(server.wait, SERVER_SECONDS)
         cls.addClassCleanup(server.terminate)
 
-        adb("root")
-        adb("wait-for-device")
+        become_root()
         adb("reverse", f"tcp:{port}", f"tcp:{port}")
+        cls.addClassCleanup(adb, "reverse", "--remove", f"tcp:{port}")
         trust(installation.authority(directory), Path(scratch.name))
         # Without its welcome, which asks for an account. Only a debugged Chrome reads the file.
         # It would leave out parts of a page for a screen reader that it does not know.
@@ -76,16 +107,23 @@ class UiTest(unittest.TestCase):
 
     @classmethod
     def collect(cls):
-        adb("pull", f"{PICTURES}/.", str(OUTPUTS))
-        (OUTPUTS / "logcat.txt").write_text(adb("logcat", "-d", "-v", "threadtime"))
+        try:
+            adb("pull", f"{PICTURES}/.", str(OUTPUTS))
+        finally:
+            (OUTPUTS / "logcat.txt").write_text(adb("logcat", "-d", "-v", "threadtime"))
 
     def run_on_device(self, *options: str) -> None:
         command = ["adb", "shell", "am", "instrument", "-w", "-r", *options, RUNNER]
         try:
-            report = subprocess.run(command, capture_output=True, text=True, timeout=LIMIT_SECONDS).stdout
+            done = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=LIMIT_SECONDS)
+            report, problems = done.stdout, done.stderr
         except subprocess.TimeoutExpired as late:
-            report = (late.stdout or b"").decode()
+            report, problems = (
+                (output or b"").decode(errors="replace") if isinstance(output, bytes) else output or ""
+                for output in (late.stdout, late.stderr)
+            )
         print(report, flush=True)
+        print(problems, file=sys.stderr, flush=True)
         # RESULT_OK. A crash of the app ends the report with another code or none.
         self.assertIn("INSTRUMENTATION_CODE: -1", report)
 

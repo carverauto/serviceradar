@@ -1,0 +1,9 @@
+{"columns": [
+  {"name": "a_longitude", "type": "Float64"},
+  {"name": "a_latitude", "type": "Float64"},
+  {"name": "b_longitude", "type": "Float64"},
+  {"name": "b_latitude", "type": "Float64"}
+],
+"rows": [
+  [-87.9073, 41.9742, -104.6737, 39.8561]
+]}

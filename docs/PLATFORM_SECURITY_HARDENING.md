@@ -51,7 +51,8 @@ Land + observe in this order. Each step is independently revertible.
    side-effect on the device row; that's a protocol requirement,
    not a shim holdover. The `local_sign_in` LiveView's pre-render
    display calls `ServiceRadar.Security.RateLimiter.check/3`
-   directly.
+   directly, for the limit of its address, unless the browser sends the
+   known-browser cookie (section 4).
 8. **Flip CSP to enforce.** `config :serviceradar_web_ng,
    ServiceRadarWebNGWeb.Plugs.SecurityHeaders, csp_mode: :enforce`
    once report-only has been clean for ≥ 7 days. Keep the report URI
@@ -85,9 +86,80 @@ config :serviceradar_core, ServiceRadar.Security.RateLimiter,
   }
 ```
 
-`config.exs` ships sensible defaults for all named buckets.
+`config.exs` ships sensible defaults for all named buckets. No environment
+variable or Helm value changes a bucket, so another number needs an image of
+your own.
+
+Sign-in buckets count failures, not people, so most offices behind one address
+need no higher number. `auth_password_address` and `auth_oidc_failure` are the
+two that a whole address shares: 30 wrong passwords and 100 failed callbacks a
+minute. A request takes its place before the password or the identity provider is
+checked and gets it back on success, so more than 30 password sign-ins, or 100
+callbacks, in flight at one moment from one address can still be refused. A very
+large office can reach 30 when many people sign in at once from browsers that are
+not known (section 4), for example after `SECRET_KEY_BASE` has changed. They can
+sign in again after at most a minute. A limit is exact on one web-ng node: a
+burst spread over several nodes can fill it once on each before they learn of
+each other. `auth_account_lockout` holds the number of failures, and the time
+they count for, that lock an account. The
+[API reference](docs/api-reference.md#sign-in-and-token-requests) lists all of
+them.
 
 ## 4. Unlocking an account
+
+Anybody who knows the name of an account can lock it with 20 wrong passwords,
+also for `/auth/local` and also the emergency administrator. This does not stop
+a browser that has signed in to the account with its password on a web form
+within the last 90 days. Such a browser has a limit of its own, 10 wrong
+passwords an hour (`auth_known_browser`), and is locked out like any other when
+it has used them up.
+
+So sign in once as the emergency administrator from the browser you would use in
+an emergency, and again after each change of the password or the email address,
+which makes every browser unknown. A new browser, a private window, deleted
+cookies and the OAuth password grant are not covered. Keep a second administrator
+account, and restrict `/auth/local` at the network.
+
+The limit of 30 wrong passwords a minute that a whole address shares
+(`auth_password_address`) does not stop a known browser either, and its wrong
+passwords do not count there. While that limit is full, every other password
+sign-in from the address is refused, also with the right password: browsers that
+are new or have used up their 10 wrong passwords, and the OAuth password grant,
+which knows no browsers. Single sign-on has a limit of its own and still works.
+
+Behind an ingress or gateway that hides client addresses, web-ng sees one address
+for everybody. Anybody on the internet can then keep that limit full, and only
+known browsers can sign in with a password. Let web-ng read the real address, and
+list only the proxy's own range:
+
+| | Helm | Docker Compose (`.env`) |
+| --- | --- | --- |
+| Trust the header | `webNg.clientIp.trustXForwardedFor: true` | `SERVICERADAR_TRUST_X_FORWARDED_FOR=true` |
+| The proxy | `webNg.clientIp.trustedProxyCidrs` | `SERVICERADAR_TRUSTED_PROXY_CIDRS` |
+
+The Caddy of the Compose stack hides client addresses until both are set. See
+[Client addresses](docs/docker-setup.md#client-addresses).
+
+While the limit is full, `/auth/local` shows a waiting message in place of the
+form. A browser that sends the cookie described below always gets the form. The
+page does not look inside the cookie, so it shows nobody whether an account
+exists or whether the cookie still holds.
+
+The browser is recognised by the cookie `_serviceradar_web_ng_known_browser`. It
+is encrypted with `SECRET_KEY_BASE`, `HttpOnly`, `SameSite=Lax`, limited to
+`/auth`, and `Secure` when the session cookie is. It holds, for at most 5
+accounts, a digest of the account name, a random browser id, a digest of the
+stored password hash and the time of the last sign-in. Changing
+`SECRET_KEY_BASE` makes every browser unknown. Signing out keeps the cookie. If
+somebody may have copied it, set a new password: until then the copy has the same
+10 attempts an hour and can use them up for the owner's browser.
+
+A lockout is therefore no way to keep a person out, also not one without an end.
+Deactivate the account or set a new password instead.
+
+Wrong passwords of a known browser appear under `Settings → Audit → Events` as
+`login_failed` with `known_browser: true` in the details. They do not count
+towards a lockout.
 
 1. `Settings → Audit → Lockouts`.
 2. Confirm the actor in the table (a lockout row also lists the
@@ -95,12 +167,15 @@ config :serviceradar_core, ServiceRadar.Security.RateLimiter,
 3. Click **Unlock**. Requires `settings.audit.manage`.
 4. A `:lockout_cleared` SecurityEvent records the admin who cleared
    it. The lockout row stays in the table with `cleared_at` /
-   `cleared_by` populated for audit history.
+   `cleared_by` populated for audit history. Failures from before the
+   unlock no longer count.
 
-Automatic expiration: lockouts default to a 1h `expires_at`. If you
-want a tenant-wide permanent lockout, drop a row directly via
-`ServiceRadar.Security.AuthLockout.lock_actor/2` with
-`expires_at: nil`.
+Automatic expiration: lockouts default to a 1h `expires_at`. A lockout
+added with `ServiceRadar.Security.AuthLockout.lock_actor/2` and
+`expires_at: nil` stays until it is unlocked, and known browsers pass it
+like any other. Accounts are compared in lower case and without surrounding
+space. `lock_actor/2` stores them that way; a row an earlier release stored in
+another spelling no longer locks the account and must be added again.
 
 ## 5. CSP escape hatch
 

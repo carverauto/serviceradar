@@ -1,0 +1,2 @@
+{"panel_id": "panel-1", "type": "availability", "generated_at": "2026-05-04T10:20:30.123456Z", "error": null,
+ "data": {"kind": "availability", "ratio": 0.995, "available": 199, "total": 200, "text": "99.5 %", "label": "Devices", "severity": "critical"}}

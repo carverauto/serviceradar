@@ -28,6 +28,9 @@ defmodule ServiceRadar.Integrations.MapboxSettings do
     :tile_attribution
   ]
 
+  @manage_check {ServiceRadar.Policies.Checks.ActorHasPermission,
+                 permission: "settings.integrations.manage"}
+
   postgres do
     table "mapbox_settings"
     repo ServiceRadar.Repo
@@ -107,8 +110,14 @@ defmodule ServiceRadar.Integrations.MapboxSettings do
     import ServiceRadar.Policies
 
     system_bypass()
-    read_viewer_plus()
-    operator_action([:create, :update])
+
+    # Pages that draw a map read this as the signed-in user.
+    policy action_type(:read) do
+      authorize_if is_viewer()
+      authorize_if @manage_check
+    end
+
+    action_with_permission([:create, :update], @manage_check)
   end
 
   validations do

@@ -111,18 +111,37 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   end
 
   @doc """
-  RFC 7009 revocation by refresh or access token. Ends the whole grant.
-
-  An unknown token, or one issued to another client, is not an error.
+  The grant a refresh token was issued under, spent or not. One indexed read that
+  decides nothing: it names whose limit a refresh counts against.
   """
-  @spec revoke_token(map()) :: :ok | {:error, token_error()}
-  def revoke_token(params) do
+  @spec known_refresh(term()) :: {:ok, Ecto.UUID.t()} | {:error, token_error()}
+  def known_refresh(plaintext) do
+    with {:ok, plaintext} <- require_binary(plaintext),
+         {:ok, token} <- fetch_refresh(plaintext),
+         do: {:ok, token.grant_id}
+  end
+
+  @doc "The digest of an authorization code this server issued, used or not."
+  @spec known_code(term()) :: {:ok, String.t()} | {:error, token_error()}
+  def known_code(plaintext) do
+    with {:ok, plaintext} <- require_binary(plaintext),
+         {:ok, code} <- fetch_code(plaintext),
+         do: {:ok, code.code_hash}
+  end
+
+  @doc """
+  The grant that RFC 7009 revocation by refresh or access token ends.
+
+  An unknown token, or one issued to another client, is not an error: it has none.
+  """
+  @spec revocable_grant(map()) :: {:ok, McpOAuthGrant.t() | nil} | {:error, token_error()}
+  def revocable_grant(params) do
     with {:ok, client} <- Client.fetch(params["client_id"]),
          {:ok, plaintext} <- require_binary(params["token"]) do
       case grant_for_token(plaintext) do
-        {:ok, %McpOAuthGrant{} = grant} when grant.client_id == client.id -> revoke_grant(grant, route: "/oauth/revoke")
+        {:ok, %McpOAuthGrant{} = grant} when grant.client_id == client.id -> {:ok, grant}
         {:error, :temporarily_unavailable} = error -> error
-        _ -> :ok
+        _ -> {:ok, nil}
       end
     else
       :error -> {:error, :invalid_client}

@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   alias ServiceRadar.Camera.Source
   alias ServiceRadar.Camera.TimelineEventLoader
   alias ServiceRadar.Camera.TimelineVisibility
+  alias ServiceRadar.Events.PubSub, as: EventsPubSub
   alias ServiceRadar.Repo
   alias ServiceRadar.TimeZone
   alias ServiceRadarWebNG.CameraArchiveWindow
@@ -29,6 +30,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   alias ServiceRadarWebNGWeb.CameraAccessRecheck
   alias ServiceRadarWebNGWeb.CameraArchiveAccess
   alias ServiceRadarWebNGWeb.CameraLifecycleView
+  alias ServiceRadarWebNGWeb.CameraLive.LiveMetadataOverlays
   alias ServiceRadarWebNGWeb.CameraLive.PtzControl
   alias ServiceRadarWebNGWeb.CameraLive.RecordingsComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
@@ -151,6 +153,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         live_mode?: false,
         can_view_live?: false,
         live_tile: nil,
+        live_overlay_labels: [],
         live_relay_subscriptions: MapSet.new(),
         pending_deferred_timeline_load?: false,
         deferred_timeline_timer_ref: nil,
@@ -187,7 +190,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
       |> assign_new(:recording_debounce_ms, fn -> @default_debounce_ms end)
       |> assign_new(:deferred_timeline_fallback_ms, fn -> @default_deferred_timeline_fallback_ms end)
 
-    if connected?(socket), do: CameraAccessRecheck.schedule()
+    if connected?(socket) do
+      CameraAccessRecheck.schedule()
+
+      if Process.whereis(ServiceRadar.PubSub) do
+        Phoenix.PubSub.subscribe(ServiceRadar.PubSub, EventsPubSub.rows_topic())
+      end
+    end
 
     {:ok, socket}
   end
@@ -392,7 +401,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
     socket = assign(socket, base_assigns ++ search_reset_assigns ++ switcher_reset_assigns ++ visibility_assigns)
 
     if connected?(socket) do
-      socket = if camera_changed?, do: PtzControl.leave(socket), else: socket
+      socket =
+        if camera_changed? do
+          socket |> PtzControl.leave() |> assign(live_overlay_labels: [])
+        else
+          socket
+        end
+
       socket = assign(socket, can_view_live?: CameraAccess.can_view?(socket.assigns.current_scope, source_id))
 
       socket =
@@ -429,6 +444,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         stream_profiles={@stream_profiles}
         live_mode?={@live_mode?}
         live_tile={@live_tile}
+        live_overlay_labels={@live_overlay_labels}
         ptz={@ptz}
         roi_drawer_open?={@roi_drawer_open?}
         roi_paint_mode={@roi_paint_mode}
@@ -1839,6 +1855,40 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   def handle_info({:camera_relay_webrtc_closed, _payload}, socket), do: {:noreply, socket}
   def handle_info({:camera_relay_chunk, _payload}, socket), do: {:noreply, socket}
   def handle_info({:camera_relay_viewer_chunk, _payload}, socket), do: {:noreply, socket}
+
+  def handle_info({:ocsf_event_rows, rows}, socket) when is_list(rows) do
+    if connected?(socket) and socket.assigns.live_mode? do
+      incoming = LiveMetadataOverlays.extract_for_camera(rows, current_source_id(socket))
+
+      if incoming == [] do
+        {:noreply, socket}
+      else
+        existing = socket.assigns.live_overlay_labels
+        existing_ids = MapSet.new(existing, & &1.id)
+
+        for item <- incoming, not MapSet.member?(existing_ids, item.id) do
+          Process.send_after(
+            self(),
+            {:expire_live_overlay_label, item.id},
+            LiveMetadataOverlays.ttl_ms()
+          )
+        end
+
+        {:noreply, assign(socket, :live_overlay_labels, LiveMetadataOverlays.merge(existing, incoming))}
+      end
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_info({:expire_live_overlay_label, id}, socket) do
+    {:noreply,
+     assign(
+       socket,
+       :live_overlay_labels,
+       LiveMetadataOverlays.expire(socket.assigns.live_overlay_labels, id)
+     )}
+  end
 
   def handle_info({:camera_recording_updated, %{camera_source_id: source_id}}, socket) do
     if connected?(socket) and source_id == current_source_id(socket) do

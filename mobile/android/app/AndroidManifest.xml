@@ -7,6 +7,8 @@
         android:targetSdkVersion="36" />
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- MapLibre crashes without it. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- For the app lock. Android gives it without asking the user. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <!-- androidx.core needs it on Android 12 and older, and Bazel does not merge the permissions of libraries. -->

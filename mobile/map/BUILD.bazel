@@ -1,0 +1,72 @@
+load("@rules_android//android:rules.bzl", "android_library")
+load("@rules_apple//apple:resources.bzl", "apple_resource_group")
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load(":downloads.bzl", "GLYPH_RANGES")
+
+# What both maps need without an internet connection: a font, country outlines, and their licences.
+# Both apps contain it as the folder "map".
+
+py_binary(
+    name = "outline",
+    srcs = ["outline.py"],
+)
+
+genrule(
+    name = "countries",
+    srcs = ["@map_downloads//:countries.geojson"],
+    outs = ["assets/map/countries.geojson"],
+    cmd = "$(execpath :outline) $< $@",
+    tools = [":outline"],
+)
+
+[
+    genrule(
+        name = target.replace("/", "_"),
+        srcs = ["@map_downloads//:" + source],
+        outs = ["assets/map/" + target],
+        cmd = "cp $< $@",
+    )
+    for source, target in [
+        ("glyphs/%s.pbf" % range, "glyphs/NotoSans-Regular/%s.pbf" % range)
+        for range in GLYPH_RANGES
+    ] + [
+        (license, license)
+        for license in [
+            "licenses/maplibre-android.md",
+            "licenses/maplibre-ios.md",
+            "licenses/natural-earth.md",
+            "licenses/noto-sans.txt",
+        ]
+    ]
+]
+
+COMMON_ASSETS = [
+    "assets/map/countries.geojson",
+    "assets/map/licenses/natural-earth.md",
+    "assets/map/licenses/noto-sans.txt",
+] + ["assets/map/glyphs/NotoSans-Regular/%s.pbf" % range for range in GLYPH_RANGES]
+
+android_library(
+    name = "android_assets",
+    assets = COMMON_ASSETS + ["assets/map/licenses/maplibre-android.md"],
+    assets_dir = "assets",
+    manifest = "AndroidManifest.xml",
+    visibility = ["//android:__subpackages__"],
+)
+
+apple_resource_group(
+    name = "ios_assets",
+    strip_structured_resources_prefixes = ["assets"],
+    structured_resources = COMMON_ASSETS + ["assets/map/licenses/maplibre-ios.md"],
+    visibility = ["//ios:__subpackages__"],
+)
+
+# Both cores have to pass the same cases.
+filegroup(
+    name = "shared_cases",
+    srcs = glob(["tests/*.json"]),
+    visibility = [
+        "//android:__subpackages__",
+        "//ios:__subpackages__",
+    ],
+)

@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNGWeb.Router do
 
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Mcp
+  alias ServiceRadarWebNGWeb.KnownBrowser
   alias ServiceRadarWebNGWeb.Plugs.ApiAuth
   alias ServiceRadarWebNGWeb.Plugs.ApiSourceContext
   alias ServiceRadarWebNGWeb.Plugs.ConfineNarrowScope
@@ -29,6 +30,7 @@ defmodule ServiceRadarWebNGWeb.Router do
   alias ServiceRadarWebNGWeb.Plugs.RumSessionSummaryAuth
   alias ServiceRadarWebNGWeb.Plugs.SecurityHeaders
   alias ServiceRadarWebNGWeb.Settings.ShellHook
+  alias ServiceRadarWebNGWeb.SignInLimits
 
   @frame_src if Mix.env() == :dev, do: "'self'", else: "'none'"
   @csp "default-src 'self'; " <>
@@ -373,16 +375,19 @@ defmodule ServiceRadarWebNGWeb.Router do
   # Wiring onto specific routes happens alongside the per-controller
   # migration that removes inline RateLimiter checks (rollout step).
   pipeline :rate_limit_auth_local do
+    # First: the limits and the lockout below depend on what it finds.
+    plug(KnownBrowser)
+
     plug(RateLimit,
-      bucket: :auth_local,
-      subject: :ip,
+      limits: &SignInLimits.password_form/1,
       response_mode: :auto,
       html_redirect_to: "/users/log-in",
       html_flash_template: "Too many login attempts. Please try again in {retry_after} seconds."
     )
 
     plug(LockoutCheck,
-      actor_id_param: "email",
+      actor_id_param: ["user", "email"],
+      unless: &KnownBrowser.known?/1,
       response_mode: :auto,
       html_redirect_to: "/users/log-in"
     )
@@ -400,8 +405,7 @@ defmodule ServiceRadarWebNGWeb.Router do
 
   pipeline :rate_limit_auth_oidc do
     plug(RateLimit,
-      bucket: :auth_oidc_callback,
-      subject: :ip,
+      limits: &SignInLimits.oidc_callback/1,
       response_mode: :auto,
       html_redirect_to: "/users/log-in"
     )
@@ -426,19 +430,6 @@ defmodule ServiceRadarWebNGWeb.Router do
 
   pipeline :rate_limit_plugin_upload do
     plug(RateLimit, bucket: :plugin_upload, subject: :ip_and_actor)
-  end
-
-  pipeline :rate_limit_oauth_password do
-    plug(RateLimit,
-      bucket: :oauth_password_grant,
-      subject: :ip,
-      response_mode: :json
-    )
-
-    plug(LockoutCheck,
-      actor_id_param: "username",
-      response_mode: :json
-    )
   end
 
   pipeline :rate_limit_oauth_client_credentials do
@@ -1737,6 +1728,7 @@ defmodule ServiceRadarWebNGWeb.Router do
     pipe_through(:browser)
 
     live_session :authentication,
+      session: {SignInLimits, :live_session, []},
       on_mount: [{ServiceRadarWebNGWeb.UserAuth, :mount_current_scope}] do
       live("/users/log-in", AuthLive.SignIn, :sign_in)
       live("/auth/local", AuthLive.LocalSignIn, :local_sign_in)

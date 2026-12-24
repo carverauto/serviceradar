@@ -7,7 +7,16 @@ A PTZ request run SHALL NOT collect inventory. The plugin SHALL treat a successf
 #### Scenario: Hold to pan
 - **WHEN** the plugin receives a move with pan -40
 - **THEN** it requests a continuous move at that speed from the camera
-- **AND** a following stop request sets pan, tilt and zoom speed to zero
+- **AND** a following stop request stops pan, tilt and zoom
+
+#### Scenario: Stop on a presets-only camera
+- **GIVEN** a camera with presets but no pan/tilt or zoom control
+- **WHEN** the plugin receives a stop while the camera travels to a preset
+- **THEN** it asks the camera to stop
+
+#### Scenario: Preset that cannot be requested
+- **WHEN** a named preset is requested on a camera without presets, or without a preset id
+- **THEN** the plugin reports `ptz_unsupported` and sends the camera nothing
 
 #### Scenario: Error in a successful response
 - **WHEN** the camera answers a preset request with status 200 and a body starting `Error:`

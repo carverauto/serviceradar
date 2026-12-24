@@ -1,0 +1,86 @@
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library", "kt_jvm_test")
+
+# Platform-free like the core. The screens are in the app.
+kt_jvm_library(
+    name = "dashboards",
+    srcs = glob(["src/**/*.kt"]),
+    visibility = ["//visibility:public"],
+    deps = [
+        "//android/core",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json_jvm",
+    ],
+)
+
+kt_jvm_library(
+    name = "test_support",
+    testonly = True,
+    srcs = glob(["tests/support/*.kt"]),
+    deps = [
+        ":dashboards",
+        "//android/core",
+        "//android/core:test_support",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test_jvm",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json_jvm",
+    ],
+)
+
+# One target for each test class, named after its file.
+[
+    kt_jvm_test(
+        name = name,
+        size = "small",
+        srcs = ["tests/%s.kt" % name],
+        data = glob(["tests/documents/*.json"]) + ["//map:shared_cases"],
+        test_class = "com.serviceradar.mobile.dashboards." + name,
+        deps = [
+            ":dashboards",
+            ":test_support",
+            "//android/core",
+            "//android/core:test_support",
+            "@mobile_maven//:io_kotest_kotest_property_jvm",
+            "@mobile_maven//:junit_junit",
+            "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+            "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test_jvm",
+            "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json_jvm",
+        ],
+    )
+    for name in [
+        path.removeprefix("tests/").removesuffix(".kt")
+        for path in glob(["tests/*Test.kt"])
+    ]
+]
+
+# One target for each fuzz class, named after its file. The test documents are the seeds.
+# Jazzer instruments the decoders while it loads them.
+[
+    kt_jvm_test(
+        name = name,
+        size = "small",
+        srcs = ["fuzz/%s.kt" % name],
+        args = [
+            "--target_class=com.serviceradar.mobile.dashboards." + name,
+            "--instrumentation_includes=com.serviceradar.**",
+            "-runs=50000",
+            "-max_len=2048",
+            "-seed=1",
+            "-seed_inputs=" + ",".join(["$(rootpath %s)" % seed for seed in seeds]),
+        ],
+        data = seeds,
+        main_class = "com.code_intelligence.jazzer.Jazzer",
+        deps = [
+            ":dashboards",
+            "//android/core",
+            "@mobile_maven//:com_code_intelligence_jazzer",
+            "@mobile_maven//:com_code_intelligence_jazzer_api",
+        ],
+    )
+    for name, seeds in {
+        "DocumentFuzz": glob(
+            ["tests/documents/*.json"],
+            exclude = ["tests/documents/srql_*.json"],
+        ),
+        "SrqlResultFuzz": glob(["tests/documents/srql_*.json"]),
+    }.items()
+]

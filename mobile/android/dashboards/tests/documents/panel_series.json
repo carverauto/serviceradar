@@ -1,0 +1,4 @@
+{"panel_id": "panel-1", "type": "area", "generated_at": "2026-05-04T10:20:30.123456Z", "error": null,
+ "data": {"kind": "series", "style": "area", "unit": "bps", "truncated": true,
+          "series": [{"name": "in", "points": [["2026-05-04T10:00:00Z", 10], ["2026-05-04T10:01:00Z", null]]},
+                     {"name": "out", "points": []}]}}

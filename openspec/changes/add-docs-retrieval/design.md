@@ -48,7 +48,7 @@ Chunks split at headings and target roughly 300-500 tokens. Long sections split 
 
 `docs-pages.yml` already builds the site on pull requests. It also builds the bundle and fails if any bundle URL is missing from the built `sitemap.xml`. That keeps citations from going stale without putting Node into Bazel.
 
-`docs/docs/**`, `docs/sidebars.json` and the denylist become inputs to the core-elx image, so a change to them is no longer docs-only. All three are added to `BUILD_INPUT_PATTERNS` in `build/ci/detect_docs_only.py`, and the workflow `paths:` filters derived from it are regenerated. Pull requests that edit published docs then run full CI, which is the cost of shipping those docs in an image. Existing exceptions in `BUILD_INPUT_PATTERNS` still apply.
+`docs/docs/**`, `docs/sidebars.json` and the denylist become inputs to the core-elx image, so a change to them is no longer docs-only. All three are added to `BUILD_INPUT_PATTERNS` in `build/ci/detect_docs_only.py`, and the workflow `paths:` filters derived from it are regenerated. Pull requests that edit published docs then run BazelCI and the catch-all workflows (path-scoped workflows outside `docs/docs/**` stay skipped per `build/ci/detect_docs_only.py`), which is the cost of shipping those docs in an image. Existing exceptions in `BUILD_INPUT_PATTERNS` still apply.
 
 The release changes in three places:
 - The core-elx image includes the bundle in the [loader directory](../../../docs/docs/mcp-integration.md#docs-search). That puts it in the same Bazel image graph that `release.yml` already builds, signs and promotes, so no separate docs workflow is needed.

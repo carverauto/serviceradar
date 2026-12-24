@@ -1117,11 +1117,11 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
       |> base_assigns()
       |> render_recordings_doc()
 
-    # Vertical markers stay bounded and preserve total event count across clusters
+    # Vertical markers stay bounded (min 5.5% spacing) and preserve total event count across clusters
     markers = LazyHTML.query(doc, "#camera-timeline-coverage-bar [data-role='event-clip-marker']")
     marker_count = Enum.count(markers)
     assert marker_count > 0
-    assert marker_count <= 50
+    assert marker_count <= 20
 
     total_represented =
       markers
@@ -1139,11 +1139,123 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
 
     assert has_selector?(doc, "#camera-timeline-coverage-bar [data-role='event-clip-marker'][data-severity-id='4']")
 
-    # Horizontal scrubber caps dense events at 60 buckets while preserving total occurrence counts
+    # Horizontal scrubber caps dense events at 24 spaced buckets while preserving total occurrence counts
     [scrubber_json] = attr_of(doc, "#camera-timeline-player", "data-window-events")
     scrubber_events = Jason.decode!(scrubber_json)
-    assert length(scrubber_events) <= 60
+    assert length(scrubber_events) <= 24
     assert Enum.sum(Enum.map(scrubber_events, & &1["occurrence_count"])) == 121
+  end
+
+  test "caps vertical rail cluster badge text at 99+ when cluster occurrences exceed 99" do
+    clips = [
+      %{
+        id: "evt-burst-a",
+        camera_source_id: @source_id,
+        started_at: DateTime.from_unix!(@base_us + 3_000_000_000, :microsecond),
+        ended_at: DateTime.from_unix!(@base_us + 3_005_000_000, :microsecond),
+        start_us: @base_us + 3_000_000_000,
+        end_us: @base_us + 3_005_000_000,
+        peak_ts_us: @base_us + 3_002_000_000,
+        duration_seconds: 5,
+        category: :person,
+        smart_type: :smart,
+        source_kind: :visual_ai,
+        label: "Person",
+        label_key: "person",
+        severity_id: 1,
+        occurrence_count: 60,
+        confidence: 0.91,
+        visual_frame_id: nil,
+        thumbnail_url: nil
+      },
+      %{
+        id: "evt-burst-b",
+        camera_source_id: @source_id,
+        started_at: DateTime.from_unix!(@base_us + 3_010_000_000, :microsecond),
+        ended_at: DateTime.from_unix!(@base_us + 3_015_000_000, :microsecond),
+        start_us: @base_us + 3_010_000_000,
+        end_us: @base_us + 3_015_000_000,
+        peak_ts_us: @base_us + 3_012_000_000,
+        duration_seconds: 5,
+        category: :person,
+        smart_type: :smart,
+        source_kind: :visual_ai,
+        label: "Person",
+        label_key: "person",
+        severity_id: 2,
+        occurrence_count: 45,
+        confidence: 0.89,
+        visual_frame_id: nil,
+        thumbnail_url: nil
+      },
+      %{
+        id: "evt-boundary-a",
+        camera_source_id: @source_id,
+        started_at: DateTime.from_unix!(@base_us + 1_200_000_000, :microsecond),
+        ended_at: DateTime.from_unix!(@base_us + 1_205_000_000, :microsecond),
+        start_us: @base_us + 1_200_000_000,
+        end_us: @base_us + 1_205_000_000,
+        peak_ts_us: @base_us + 1_202_000_000,
+        duration_seconds: 5,
+        category: :vehicle,
+        smart_type: :smart,
+        source_kind: :visual_ai,
+        label: "Vehicle",
+        label_key: "vehicle",
+        severity_id: 1,
+        occurrence_count: 50,
+        confidence: 0.88,
+        visual_frame_id: nil,
+        thumbnail_url: nil
+      },
+      %{
+        id: "evt-boundary-b",
+        camera_source_id: @source_id,
+        started_at: DateTime.from_unix!(@base_us + 1_210_000_000, :microsecond),
+        ended_at: DateTime.from_unix!(@base_us + 1_215_000_000, :microsecond),
+        start_us: @base_us + 1_210_000_000,
+        end_us: @base_us + 1_215_000_000,
+        peak_ts_us: @base_us + 1_212_000_000,
+        duration_seconds: 5,
+        category: :vehicle,
+        smart_type: :smart,
+        source_kind: :visual_ai,
+        label: "Vehicle",
+        label_key: "vehicle",
+        severity_id: 1,
+        occurrence_count: 49,
+        confidence: 0.86,
+        visual_frame_id: nil,
+        thumbnail_url: nil
+      }
+    ]
+
+    doc =
+      clips
+      |> page_assigns(%{
+        timeline_span: "1h",
+        timeline_play_from_us: @base_us,
+        timeline_play_to_us: @base_us + 3_600_000_000,
+        timeline_playlist_path: "/api/cameras/#{@source_id}/timeline/playlist.m3u8?from=1&to=2"
+      })
+      |> base_assigns()
+      |> render_recordings_doc()
+
+    over_cap_marker =
+      LazyHTML.query(doc, "#camera-timeline-coverage-bar [data-role='event-clip-marker'][data-cluster-count='105']")
+
+    assert Enum.count(over_cap_marker) == 1
+
+    assert over_cap_marker |> LazyHTML.query("[data-role='event-cluster-count']") |> LazyHTML.text() |> String.trim() ==
+             "99+"
+
+    at_cap_marker =
+      LazyHTML.query(doc, "#camera-timeline-coverage-bar [data-role='event-clip-marker'][data-cluster-count='99']")
+
+    assert Enum.count(at_cap_marker) == 1
+
+    assert at_cap_marker |> LazyHTML.query("[data-role='event-cluster-count']") |> LazyHTML.text() |> String.trim() ==
+             "99"
   end
 
   test "renders custom Vantage SDK PPE detection card, MQTT burst count, /events link, and visibility filter bar" do

@@ -1,0 +1,208 @@
+{
+  "sites-map": {
+    "type": "map",
+    "error": null,
+    "data": {
+      "kind": "map",
+      "fit": true,
+      "view": null,
+      "layers": [
+        {
+          "id": "coverage",
+          "type": "heatmap",
+          "position": [
+            "longitude",
+            "latitude"
+          ]
+        },
+        {
+          "id": "links",
+          "type": "line",
+          "source_position": [
+            "a_longitude",
+            "a_latitude"
+          ],
+          "target_position": [
+            "b_longitude",
+            "b_latitude"
+          ],
+          "width": 3,
+          "color_field": "state",
+          "color_map": {
+            "up": "muted",
+            "slow": "warning"
+          },
+          "default_color": "unknown"
+        },
+        {
+          "id": "backup-links",
+          "type": "arc",
+          "source_position": [
+            "a_longitude",
+            "a_latitude"
+          ],
+          "target_position": [
+            "b_longitude",
+            "b_latitude"
+          ],
+          "width": 2,
+          "color": "brand"
+        },
+        {
+          "id": "access-points",
+          "type": "scatterplot",
+          "position": [
+            "longitude",
+            "latitude"
+          ],
+          "radius": 5,
+          "fill_color": "brand",
+          "cluster": {
+            "radius_pixels": 50,
+            "disable_at_zoom": 7,
+            "aggregate_fields": [
+              "clients",
+              "down_count"
+            ]
+          }
+        },
+        {
+          "id": "sites",
+          "type": "scatterplot",
+          "position": [
+            "longitude",
+            "latitude"
+          ],
+          "fill_color_field": "status",
+          "fill_color_map": {
+            "up": "ok",
+            "degraded": "warning",
+            "down": "critical"
+          },
+          "default_fill_color": "unknown",
+          "radius_field": "ap_count",
+          "radius_min": 5,
+          "radius_max": 24,
+          "radius_scale": 0.7,
+          "radius_sqrt": true,
+          "sheet": {
+            "title_field": "name",
+            "fields": [
+              "ap_count",
+              "down_count",
+              "last_seen"
+            ],
+            "link": {
+              "type": "device",
+              "field": "device_uid"
+            }
+          }
+        },
+        {
+          "id": "names",
+          "type": "text",
+          "position": [
+            "longitude",
+            "latitude"
+          ],
+          "text_field": "name",
+          "size": 12,
+          "color": "ink"
+        }
+      ]
+    }
+  },
+  "sites-down": {
+    "type": "stat",
+    "data": {
+      "kind": "value",
+      "value": 1,
+      "text": "1",
+      "unit": null,
+      "label": "of 8 sites",
+      "severity": "critical",
+      "trend": null
+    },
+    "error": null
+  },
+  "clients": {
+    "type": "stat",
+    "data": {
+      "kind": "value",
+      "value": 1441,
+      "text": "1,441",
+      "unit": null,
+      "label": "on 66 access points",
+      "severity": "ok",
+      "trend": null
+    },
+    "error": null
+  },
+  "gateways": {
+    "type": "table",
+    "error": null,
+    "data": {
+      "kind": "table",
+      "columns": [
+        {
+          "key": "hostname",
+          "label": "Host",
+          "type": "string"
+        },
+        {
+          "key": "site",
+          "label": "Site",
+          "type": "string"
+        },
+        {
+          "key": "status",
+          "label": "Status",
+          "type": "string"
+        }
+      ],
+      "rows": [
+        [
+          "host01.example.com",
+          "SITE01",
+          "down"
+        ],
+        [
+          "host02.example.com",
+          "SITE02",
+          "up"
+        ],
+        [
+          "host03.example.com",
+          "SITE03",
+          "up"
+        ],
+        [
+          "host04.example.com",
+          "SITE04",
+          "degraded"
+        ],
+        [
+          "host05.example.com",
+          "SITE05",
+          "up"
+        ],
+        [
+          "host06.example.com",
+          "SITE06",
+          "up"
+        ],
+        [
+          "host07.example.com",
+          "SITE07",
+          "up"
+        ],
+        [
+          "host08.example.com",
+          "SITE08",
+          "closed"
+        ]
+      ],
+      "truncated": false
+    }
+  }
+}

@@ -28,6 +28,12 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClient do
   # stampede the IdP; this throttle bounds forced refetches to one per window.
   @jwks_refetch_min_interval_ms 60_000
 
+  # While the provider fails to answer, one request in this time asks it again and
+  # the others fail at once. Anybody can start a login or send a logout token, so
+  # each must not hold a connection to a provider that is down.
+  @provider_retry_ms 5_000
+  @provider_failure_ttl_ms 60_000
+
   @allowed_algs [
     "EdDSA",
     "ES256",
@@ -197,22 +203,7 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClient do
   Results are cached by ConfigCache for performance.
   """
   def fetch_discovery_metadata(discovery_url) do
-    cache_key = "oidc_metadata:#{discovery_url}"
-
-    case ConfigCache.get_cached(cache_key) do
-      {:ok, metadata} ->
-        {:ok, metadata}
-
-      :miss ->
-        case Discovery.fetch(discovery_url) do
-          {:ok, metadata} ->
-            ConfigCache.put_cached(cache_key, metadata, ttl: to_timeout(hour: 1))
-            {:ok, metadata}
-
-          {:error, _reason} ->
-            {:error, :discovery_failed}
-        end
-    end
+    fetch_cached("oidc_metadata:#{discovery_url}", :discovery_failed, fn -> Discovery.fetch(discovery_url) end)
   end
 
   @doc """
@@ -305,22 +296,51 @@ defmodule ServiceRadarWebNGWeb.Auth.OIDCClient do
   end
 
   defp fetch_jwks(jwks_uri) do
-    cache_key = "oidc_jwks:#{jwks_uri}"
+    fetch_cached("oidc_jwks:#{jwks_uri}", :jwks_fetch_failed, fn -> JWKS.get_or_fetch(jwks_uri, server: nil) end)
+  end
 
-    case ConfigCache.get_cached(cache_key) do
-      {:ok, jwks} ->
-        {:ok, jwks}
+  defp fetch_cached(cache_key, failure, fetch) do
+    failure_key = "failed:" <> cache_key
+
+    with :miss <- ConfigCache.get_cached(cache_key),
+         false <- failing?(failure_key),
+         {:ok, value} <- fetch.() do
+      ConfigCache.put_cached(cache_key, value, ttl: to_timeout(hour: 1))
+      ConfigCache.delete_cached(failure_key)
+      {:ok, value}
+    else
+      {:ok, cached} ->
+        {:ok, cached}
+
+      true ->
+        {:error, failure}
+
+      {:error, _reason} ->
+        put_failure(failure_key)
+        {:error, failure}
+    end
+  end
+
+  defp failing?(failure_key) do
+    now = System.monotonic_time(:millisecond)
+
+    case ConfigCache.get_cached(failure_key) do
+      {:ok, retry_at} when now < retry_at ->
+        true
+
+      {:ok, _past} ->
+        # This request asks, so the next one waits its turn from now on.
+        put_failure(failure_key)
+        false
 
       :miss ->
-        case JWKS.get_or_fetch(jwks_uri, server: nil) do
-          {:ok, keys} ->
-            ConfigCache.put_cached(cache_key, keys, ttl: to_timeout(hour: 1))
-            {:ok, keys}
-
-          {:error, _reason} ->
-            {:error, :jwks_fetch_failed}
-        end
+        false
     end
+  end
+
+  defp put_failure(failure_key) do
+    retry_at = System.monotonic_time(:millisecond) + @provider_retry_ms
+    ConfigCache.put_cached(failure_key, retry_at, ttl: @provider_failure_ttl_ms)
   end
 
   defp verify_jwt_with_refetch(token, jwks, jwks_uri, verifier_opts) do

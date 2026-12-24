@@ -23,10 +23,67 @@ final class LooksTests: XCTestCase {
         phone.screenshot("sign-in")
         phone.signIn { phone.screenshot("browser") }
 
-        phone.see(text: Phone.signedIn)
-        phone.screenshot("signed-in")
+        phone.see(text: "42")
+        phone.screenshot("home-1")
+        let last = phone.element("Flows need StarRocks on this installation")
+        var page = 2
+        while !(last.exists && last.isHittable), page < 30 {
+            phone.swipe(from: 0.8, to: 0.3)
+            phone.screenshot("home-\(page)")
+            page += 1
+        }
+        XCTAssertTrue(last.exists)
+
+        phone.openTab("Dashboards")
+        phone.see(text: "Favorites")
+        phone.screenshot("dashboards")
+        phone.scroll(to: phone.element("SITE01")).tap()
+        phone.see(text: "Closet A")
+        phone.screenshot("folder")
+        phone.goBack()
+        maps(phone)
+
+        phone.tap("Search")
+        phone.write("site", in: phone.app.searchFields.firstMatch)
+        phone.see(text: "SITE01 overview")
+        phone.screenshot("search")
+
+        try StubServer.add(.init(path: StubServer.dashboards, status: 503, retryAfter: 120))
+        phone.app.terminate()
+        phone.app.launch()
+        phone.see(text: "SITE01 overview")
+        phone.openTab("Dashboards")
+        phone.see(textWith: "localhost:8443 cannot answer right now.")
+        phone.screenshot("dashboards-failed")
+
+        phone.openTab("Home")
         phone.openAccountMenu("Switch installation")
         phone.scroll(to: phone.app.buttons["App lock, Off"])
         phone.screenshot("app-lock")
+    }
+
+    /// Starts and ends in the catalog.
+    @MainActor private func maps(_ phone: Phone) {
+        let map = phone.openMap("Site map", withPoint: .critical)
+        phone.screenshot("map")
+        map.tap()
+        phone.see(text: "Status, down")
+        phone.screenshot("map-row")
+        phone.tap("OK")
+        phone.scroll(to: phone.app.buttons["Show as list"])
+        phone.screenshot("map-below")
+        phone.tap("Show as list")
+        phone.see(text: "Sites (8)")
+        phone.screenshot("map-list")
+        phone.swipe(from: 0.8, to: 0.3)
+        phone.screenshot("map-list-below")
+        phone.tap("OK")
+        map.pinch(withScale: 6, velocity: 3)
+        phone.screenshot("map-closer")
+        phone.goBack()
+
+        _ = phone.openMap("Terminal map", withPoint: .ok)
+        phone.screenshot("map-tiles")
+        phone.goBack()
     }
 }

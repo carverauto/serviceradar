@@ -104,17 +104,24 @@ defmodule ServiceRadar.Integrations.MapTileSourceTest do
     refute Enum.any?(Map.keys(@source), &Ash.Changeset.changing_attribute?(changeset, &1))
   end
 
-  test "viewer and helpdesk cannot change the source" do
-    allowed? = fn role, action ->
-      actor = %{id: "00000000-0000-4000-8000-000000000002", role: role}
+  test "only actors with settings.integrations.manage can change the source" do
+    allowed? = fn role, permissions, action ->
+      actor = %{
+        id: "00000000-0000-4000-8000-000000000002",
+        role: role,
+        permissions: MapSet.new(permissions)
+      }
+
       subject = if action == :create, do: MapboxSettings, else: saved(@source)
-      Ash.can?({subject, action}, actor, run_queries?: false)
+      Ash.can?({subject, action}, actor, maybe_is: false, run_queries?: false)
     end
 
     for action <- [:create, :update] do
-      refute allowed?.(:viewer, action)
-      refute allowed?.(:helpdesk, action)
-      assert allowed?.(:operator, action)
+      refute allowed?.(:viewer, [], action)
+      refute allowed?.(:helpdesk, [], action)
+      refute allowed?.(:operator, [], action)
+      assert allowed?.(:viewer, ["settings.integrations.manage"], action)
+      assert allowed?.(:helpdesk, ["settings.integrations.manage"], action)
     end
   end
 

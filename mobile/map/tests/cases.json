@@ -1,0 +1,545 @@
+{
+  "features": [
+    {
+      "name": "colour by value in the light theme",
+      "theme": "light",
+      "layer": {
+        "id": "sites",
+        "type": "scatterplot",
+        "position": ["longitude", "latitude"],
+        "fill_color_field": "status",
+        "fill_color_map": {"up": "ok", "down": "critical", "maintenance": {"light": "#123456", "dark": "#ABCDEF"}},
+        "radius": 8
+      },
+      "rows": [
+        {"longitude": 0, "latitude": 0, "status": "up"},
+        {"longitude": 0, "latitude": 0, "status": "down"},
+        {"longitude": 0, "latitude": 0, "status": "maintenance"},
+        {"longitude": 0, "latitude": 0, "status": "other"},
+        {"longitude": 0, "latitude": 0, "status": null}
+      ],
+      "features": [
+        {"properties": {"row": 0, "color": "#0a7043", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 1, "color": "#c23b42", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 2, "color": "#123456", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 3, "color": "#5d6977", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 4, "color": "#5d6977", "radius": 8}, "coordinates": [0, 0]}
+      ],
+      "bounds": [0, 0, 0, 0]
+    },
+    {
+      "name": "colour by value in the dark theme",
+      "theme": "dark",
+      "layer": {
+        "id": "sites",
+        "type": "scatterplot",
+        "position": ["longitude", "latitude"],
+        "fill_color_field": "status",
+        "fill_color_map": {"up": "ok", "down": "critical", "maintenance": {"light": "#123456", "dark": "#ABCDEF"}},
+        "radius": 8
+      },
+      "rows": [
+        {"longitude": 0, "latitude": 0, "status": "up"},
+        {"longitude": 0, "latitude": 0, "status": "down"},
+        {"longitude": 0, "latitude": 0, "status": "maintenance"},
+        {"longitude": 0, "latitude": 0, "status": "other"},
+        {"longitude": 0, "latitude": 0, "status": null}
+      ],
+      "features": [
+        {"properties": {"row": 0, "color": "#74dfa6", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 1, "color": "#f2666b", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 2, "color": "#ABCDEF", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 3, "color": "#aab8b2", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 4, "color": "#aab8b2", "radius": 8}, "coordinates": [0, 0]}
+      ],
+      "bounds": [0, 0, 0, 0]
+    },
+    {
+      "name": "numbers select a colour as the author writes them",
+      "theme": "light",
+      "layer": {
+        "id": "sites",
+        "type": "scatterplot",
+        "position": ["longitude", "latitude"],
+        "fill_color_field": "level",
+        "fill_color_map": {"3": "warning", "0.5": "critical"},
+        "default_fill_color": "muted",
+        "radius": 8
+      },
+      "rows": [
+        {"longitude": 0, "latitude": 0, "level": 3.0},
+        {"longitude": 0, "latitude": 0, "level": 3},
+        {"longitude": 0, "latitude": 0, "level": 0.5},
+        {"longitude": 0, "latitude": 0, "level": 4.0}
+      ],
+      "features": [
+        {"properties": {"row": 0, "color": "#8a5300", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 1, "color": "#8a5300", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 2, "color": "#c23b42", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 3, "color": "#5d6977", "radius": 8}, "coordinates": [0, 0]}
+      ],
+      "bounds": [0, 0, 0, 0]
+    },
+    {
+      "name": "small and large numbers are written out in full",
+      "theme": "light",
+      "layer": {
+        "id": "losses",
+        "type": "text",
+        "position": ["longitude", "latitude"],
+        "text_field": "loss",
+        "color_field": "loss",
+        "color_map": {"0.00015": "critical"}
+      },
+      "rows": [
+        {"longitude": 1, "latitude": 2, "loss": 0.00015},
+        {"longitude": 1, "latitude": 2, "loss": -0.00002},
+        {"longitude": 1, "latitude": 2, "loss": 1234567.5},
+        {"longitude": 1, "latitude": 2, "loss": 3e15},
+        {"longitude": 1, "latitude": 2, "loss": -1.5e21}
+      ],
+      "features": [
+        {"properties": {"row": 0, "color": "#c23b42", "text": "0.00015"}, "coordinates": [1, 2]},
+        {"properties": {"row": 1, "color": "#5d6977", "text": "-0.00002"}, "coordinates": [1, 2]},
+        {"properties": {"row": 2, "color": "#5d6977", "text": "1234567.5"}, "coordinates": [1, 2]},
+        {"properties": {"row": 3, "color": "#5d6977", "text": "3000000000000000"}, "coordinates": [1, 2]},
+        {"properties": {"row": 4, "color": "#5d6977", "text": "-1500000000000000000000"}, "coordinates": [1, 2]}
+      ],
+      "bounds": [1, 2, 1, 2]
+    },
+    {
+      "name": "booleans select a colour",
+      "theme": "light",
+      "layer": {
+        "id": "sites",
+        "type": "scatterplot",
+        "position": ["longitude", "latitude"],
+        "fill_color_field": "online",
+        "fill_color_map": {"true": "ok", "false": "critical"},
+        "radius": 8
+      },
+      "rows": [{"longitude": 0, "latitude": 0, "online": true}, {"longitude": 0, "latitude": 0, "online": false}],
+      "features": [
+        {"properties": {"row": 0, "color": "#0a7043", "radius": 8}, "coordinates": [0, 0]},
+        {"properties": {"row": 1, "color": "#c23b42", "radius": 8}, "coordinates": [0, 0]}
+      ],
+      "bounds": [0, 0, 0, 0]
+    },
+    {
+      "name": "the radius follows the square root within the default limits",
+      "theme": "light",
+      "layer": {"id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"], "radius_field": "ap_count"},
+      "rows": [
+        {"longitude": 0, "latitude": 0, "ap_count": 0},
+        {"longitude": 0, "latitude": 0, "ap_count": 100},
+        {"longitude": 0, "latitude": 0, "ap_count": 10000},
+        {"longitude": 0, "latitude": 0, "ap_count": null},
+        {"longitude": 0, "latitude": 0, "ap_count": -4},
+        {"longitude": 0, "latitude": 0, "ap_count": 30.25}
+      ],
+      "features": [
+        {"properties": {"row": 0, "color": "#076b3e", "radius": 5}, "coordinates": [0, 0]},
+        {"properties": {"row": 1, "color": "#076b3e", "radius": 10}, "coordinates": [0, 0]},
+        {"properties": {"row": 2, "color": "#076b3e", "radius": 24}, "coordinates": [0, 0]},
+        {"properties": {"row": 3, "color": "#076b3e", "radius": 5}, "coordinates": [0, 0]},
+        {"properties": {"row": 4, "color": "#076b3e", "radius": 5}, "coordinates": [0, 0]},
+        {"properties": {"row": 5, "color": "#076b3e", "radius": 5.5}, "coordinates": [0, 0]}
+      ],
+      "bounds": [0, 0, 0, 0]
+    },
+    {
+      "name": "the radius follows the value itself",
+      "theme": "light",
+      "layer": {
+        "id": "sites",
+        "type": "scatterplot",
+        "position": ["longitude", "latitude"],
+        "radius_field": "ap_count",
+        "radius_min": 1,
+        "radius_max": 50,
+        "radius_scale": 2,
+        "radius_sqrt": false
+      },
+      "rows": [
+        {"longitude": 0, "latitude": 0, "ap_count": 10},
+        {"longitude": 0, "latitude": 0, "ap_count": 40},
+        {"longitude": 0, "latitude": 0, "ap_count": -3}
+      ],
+      "features": [
+        {"properties": {"row": 0, "color": "#076b3e", "radius": 20}, "coordinates": [0, 0]},
+        {"properties": {"row": 1, "color": "#076b3e", "radius": 50}, "coordinates": [0, 0]},
+        {"properties": {"row": 2, "color": "#076b3e", "radius": 1}, "coordinates": [0, 0]}
+      ],
+      "bounds": [0, 0, 0, 0]
+    },
+    {
+      "name": "radius limits outside the server's rules are moved inside them",
+      "theme": "light",
+      "layer": {
+        "id": "sites",
+        "type": "scatterplot",
+        "position": ["longitude", "latitude"],
+        "radius_field": "ap_count",
+        "radius_min": -5,
+        "radius_max": 1000,
+        "radius_sqrt": false
+      },
+      "rows": [
+        {"longitude": 0, "latitude": 0, "ap_count": 0},
+        {"longitude": 0, "latitude": 0, "ap_count": 30},
+        {"longitude": 0, "latitude": 0, "ap_count": 10000}
+      ],
+      "features": [
+        {"properties": {"row": 0, "color": "#076b3e", "radius": 1}, "coordinates": [0, 0]},
+        {"properties": {"row": 1, "color": "#076b3e", "radius": 30}, "coordinates": [0, 0]},
+        {"properties": {"row": 2, "color": "#076b3e", "radius": 64}, "coordinates": [0, 0]}
+      ],
+      "bounds": [0, 0, 0, 0]
+    },
+    {
+      "name": "a fixed radius above the server's rules is moved inside them",
+      "theme": "light",
+      "layer": {"id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"], "radius": 1000},
+      "rows": [{"longitude": 0, "latitude": 0}],
+      "features": [{"properties": {"row": 0, "color": "#076b3e", "radius": 64}, "coordinates": [0, 0]}],
+      "bounds": [0, 0, 0, 0]
+    },
+    {
+      "name": "a negative fixed radius is moved inside the server's rules",
+      "theme": "light",
+      "layer": {"id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"], "radius": -2},
+      "rows": [{"longitude": 0, "latitude": 0}],
+      "features": [{"properties": {"row": 0, "color": "#076b3e", "radius": 1}, "coordinates": [0, 0]}],
+      "bounds": [0, 0, 0, 0]
+    },
+    {
+      "name": "rows without a usable position are left out and the others keep their row number",
+      "theme": "light",
+      "layer": {
+        "id": "sites",
+        "type": "scatterplot",
+        "position": ["longitude", "latitude"],
+        "radius": 8,
+        "cluster": {"aggregate_fields": ["ap_count", "down_count"]}
+      },
+      "rows": [
+        {"longitude": null, "latitude": 10, "ap_count": 1, "down_count": 1},
+        {"longitude": 10, "latitude": 91, "ap_count": 1, "down_count": 1},
+        {"longitude": -181, "latitude": 10, "ap_count": 1, "down_count": 1},
+        {"longitude": 10, "latitude": 20, "ap_count": 7, "down_count": null},
+        {"longitude": -30.5, "latitude": -40.25, "ap_count": 2.5, "down_count": 1}
+      ],
+      "features": [
+        {"properties": {"row": 3, "color": "#076b3e", "radius": 8, "sum0": 7, "sum1": 0}, "coordinates": [10, 20]},
+        {
+          "properties": {"row": 4, "color": "#076b3e", "radius": 8, "sum0": 2.5, "sum1": 1},
+          "coordinates": [-30.5, -40.25]
+        }
+      ],
+      "bounds": [-30.5, -40.25, 10, 20]
+    },
+    {
+      "name": "nothing to show",
+      "theme": "light",
+      "layer": {"id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"], "radius": 8},
+      "rows": [{"longitude": null, "latitude": null}],
+      "features": [],
+      "bounds": null
+    },
+    {
+      "name": "labels keep every character and rows without text are left out",
+      "theme": "dark",
+      "layer": {"id": "names", "type": "text", "position": ["longitude", "latitude"], "text_field": "name"},
+      "rows": [
+        {"longitude": 1, "latitude": 2, "name": "Hall \"A\" \\ B"},
+        {"longitude": 1, "latitude": 2, "name": "two\nlines\t"},
+        {"longitude": 1, "latitude": 2, "name": "Zürich – Αθήνα"},
+        {"longitude": 1, "latitude": 2, "name": ""},
+        {"longitude": 1, "latitude": 2, "name": null},
+        {"longitude": 1, "latitude": 2, "name": 12.0}
+      ],
+      "features": [
+        {"properties": {"row": 0, "color": "#edf5f1", "text": "Hall \"A\" \\ B"}, "coordinates": [1, 2]},
+        {"properties": {"row": 1, "color": "#edf5f1", "text": "two\nlines\t"}, "coordinates": [1, 2]},
+        {"properties": {"row": 2, "color": "#edf5f1", "text": "Zürich – Αθήνα"}, "coordinates": [1, 2]},
+        {"properties": {"row": 5, "color": "#edf5f1", "text": "12"}, "coordinates": [1, 2]}
+      ],
+      "bounds": [1, 2, 1, 2]
+    },
+    {
+      "name": "a line takes the short way across the antimeridian",
+      "theme": "light",
+      "layer": {
+        "id": "links",
+        "type": "line",
+        "source_position": ["a_lng", "a_lat"],
+        "target_position": ["b_lng", "b_lat"],
+        "color": "warning"
+      },
+      "rows": [
+        {"a_lng": 170, "a_lat": 10, "b_lng": -170, "b_lat": 20},
+        {"a_lng": -170, "a_lat": 0, "b_lng": 170, "b_lat": 0},
+        {"a_lng": 1, "a_lat": 1, "b_lng": null, "b_lat": 1}
+      ],
+      "features": [
+        {"properties": {"row": 0, "color": "#8a5300"}, "coordinates": [[170, 10], [190, 20]]},
+        {"properties": {"row": 1, "color": "#8a5300"}, "coordinates": [[-170, 0], [-190, 0]]}
+      ],
+      "bounds": [-190, 0, 190, 20]
+    }
+  ],
+  "undrawable": [
+    {"id": "sites", "type": "heatmap", "position": ["longitude", "latitude"]},
+    {"id": "sites", "type": "scatterplot"},
+    {"id": "sites", "type": "scatterplot", "position": ["longitude"]},
+    {"id": "sites", "type": "scatterplot", "position": ["longitude", "latitude", "height"]},
+    {"id": "names", "type": "text", "position": ["longitude", "latitude"]},
+    {"id": "links", "type": "arc", "source_position": ["a_lng", "a_lat"]},
+    {"id": "", "type": "scatterplot", "position": ["longitude", "latitude"]},
+    {"id": "sites:clusters", "type": "scatterplot", "position": ["longitude", "latitude"]},
+    {"id": "site map", "type": "scatterplot", "position": ["longitude", "latitude"]},
+    {"id": "sites", "type": "scatterplot", "position": ["longitude", 123, "latitude"]},
+    {"id": "sites", "type": "scatterplot", "position": ["longitude", 123]}
+  ],
+  "limited": [
+    {
+      "name": "a text size of zero",
+      "layer": {"id": "a", "type": "text", "position": ["x", "y"], "text_field": "name", "size": 0},
+      "drawn_as": {"id": "a", "type": "text", "position": ["x", "y"], "text_field": "name", "size": 8}
+    },
+    {
+      "name": "clusters below every zoom level",
+      "layer": {
+        "id": "a",
+        "type": "scatterplot",
+        "position": ["x", "y"],
+        "cluster": {"disable_at_zoom": -9223372036854775808}
+      },
+      "drawn_as": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "cluster": {"disable_at_zoom": 1}}
+    },
+    {
+      "name": "clusters above every zoom level",
+      "layer": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "cluster": {"disable_at_zoom": 1e12}},
+      "drawn_as": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "cluster": {"disable_at_zoom": 22}}
+    },
+    {
+      "name": "lines thinner than the server's rules",
+      "layer": {"id": "a", "type": "line", "source_position": ["x", "y"], "target_position": ["u", "v"], "width": -3},
+      "drawn_as": {"id": "a", "type": "line", "source_position": ["x", "y"], "target_position": ["u", "v"], "width": 1}
+    },
+    {
+      "name": "arcs wider than the server's rules",
+      "layer": {"id": "a", "type": "arc", "source_position": ["x", "y"], "target_position": ["u", "v"], "width": 100},
+      "drawn_as": {"id": "a", "type": "arc", "source_position": ["x", "y"], "target_position": ["u", "v"], "width": 16}
+    },
+    {
+      "name": "zoom levels outside the map",
+      "layer": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "min_zoom": -1, "max_zoom": 1e12},
+      "drawn_as": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "min_zoom": 0, "max_zoom": 22}
+    },
+    {
+      "name": "clusters smaller than the server's rules",
+      "layer": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "cluster": {"radius_pixels": 0}},
+      "drawn_as": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "cluster": {"radius_pixels": 8}}
+    },
+    {
+      "name": "clusters larger than the server's rules",
+      "layer": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "cluster": {"radius_pixels": 1e6}},
+      "drawn_as": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "cluster": {"radius_pixels": 200}}
+    },
+    {
+      "name": "sums named by something other than a field",
+      "layer": {
+        "id": "a",
+        "type": "scatterplot",
+        "position": ["x", "y"],
+        "cluster": {"aggregate_fields": ["down_count", 1]}
+      },
+      "drawn_as": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "cluster": {}}
+    },
+    {
+      "name": "a colour with digits that are not ASCII",
+      "layer": {
+        "id": "a",
+        "type": "scatterplot",
+        "position": ["x", "y"],
+        "cluster": {"fill_color": {"light": "#\uff21\uff22", "dark": "#000000"}}
+      },
+      "drawn_as": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "cluster": {}}
+    },
+    {
+      "name": "a number too large for the app",
+      "layer": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "min_zoom": 1e999, "radius": 1e999},
+      "drawn_as": {"id": "a", "type": "scatterplot", "position": ["x", "y"]},
+      "rows": [{"x": 0, "y": 0}]
+    },
+    {
+      "name": "zoom levels the wrong way round",
+      "layer": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "min_zoom": 9, "max_zoom": 3},
+      "drawn_as": {"id": "a", "type": "scatterplot", "position": ["x", "y"], "min_zoom": 3, "max_zoom": 9}
+    },
+    {
+      "name": "radius bounds the wrong way round",
+      "layer": {
+        "id": "a",
+        "type": "scatterplot",
+        "position": ["x", "y"],
+        "radius_field": "n",
+        "radius_min": 30,
+        "radius_max": 10,
+        "radius_sqrt": false
+      },
+      "drawn_as": {
+        "id": "a",
+        "type": "scatterplot",
+        "position": ["x", "y"],
+        "radius_field": "n",
+        "radius_min": 10,
+        "radius_max": 30,
+        "radius_sqrt": false
+      },
+      "rows": [{"x": 0, "y": 0, "n": 0}, {"x": 0, "y": 0, "n": 20}, {"x": 0, "y": 0, "n": 100}]
+    },
+    {
+      "name": "a radius scale below the server's rules",
+      "layer": {
+        "id": "a",
+        "type": "scatterplot",
+        "position": ["x", "y"],
+        "radius_field": "n",
+        "radius_scale": -4,
+        "radius_sqrt": false
+      },
+      "drawn_as": {
+        "id": "a",
+        "type": "scatterplot",
+        "position": ["x", "y"],
+        "radius_field": "n",
+        "radius_scale": 0,
+        "radius_sqrt": false
+      },
+      "rows": [{"x": 0, "y": 0, "n": -5}, {"x": 0, "y": 0, "n": 5}]
+    },
+    {
+      "name": "a radius scale above the server's rules",
+      "layer": {
+        "id": "a",
+        "type": "scatterplot",
+        "position": ["x", "y"],
+        "radius_field": "n",
+        "radius_scale": 1e7,
+        "radius_sqrt": false
+      },
+      "drawn_as": {
+        "id": "a",
+        "type": "scatterplot",
+        "position": ["x", "y"],
+        "radius_field": "n",
+        "radius_scale": 1e6,
+        "radius_sqrt": false
+      },
+      "rows": [{"x": 0, "y": 0, "n": 0.00001}]
+    }
+  ],
+  "arcs": [
+    {
+      "from": [0, 0],
+      "to": [10, 0],
+      "points": {
+        "0": [0.0, 0.0],
+        "1": [0.416667, 0.319443],
+        "6": [2.5, 1.499829],
+        "12": [5.0, 1.999594],
+        "18": [7.5, 1.499829],
+        "24": [10.0, 0.0]
+      }
+    },
+    {
+      "from": [10, 0],
+      "to": [0, 0],
+      "points": {
+        "0": [10.0, 0.0],
+        "1": [9.583333, -0.319443],
+        "6": [7.5, -1.499829],
+        "12": [5.0, -1.999594],
+        "18": [2.5, -1.499829],
+        "24": [0.0, 0.0]
+      }
+    },
+    {
+      "from": [4.7639, 52.3086],
+      "to": [-73.7789, 40.6398],
+      "points": {
+        "0": [4.7639, 52.3086],
+        "1": [2.035581, 50.296507],
+        "6": [-12.315966, 41.392614],
+        "12": [-31.099721, 34.964576],
+        "18": [-51.587366, 34.691569],
+        "24": [-73.7789, 40.6398]
+      }
+    },
+    {
+      "from": [140.3864, 35.7647],
+      "to": [-122.375, 37.619],
+      "points": {
+        "0": [140.3864, 35.7647],
+        "1": [144.36413, 38.320519],
+        "6": [164.349144, 47.087315],
+        "12": [188.543158, 50.663172],
+        "18": [212.968444, 47.868842],
+        "24": [237.625, 37.619]
+      }
+    },
+    {
+      "from": [-122.375, 37.619],
+      "to": [140.3864, 35.7647],
+      "points": {
+        "0": [-122.375, 37.619],
+        "1": [-126.35273, 35.039357],
+        "6": [-146.337744, 24.689847],
+        "12": [-170.531758, 19.654168],
+        "18": [-194.957044, 23.634822],
+        "24": [-219.6136, 35.7647]
+      }
+    },
+    {
+      "from": [151.1772, -33.9461],
+      "to": [4.7639, 52.3086],
+      "points": {
+        "0": [151.1772, -33.9461],
+        "1": [141.955166, -34.446994],
+        "6": [99.916489, -31.87523],
+        "12": [58.427369, -16.32556],
+        "18": [26.709839, 15.023413],
+        "24": [4.7639, 52.3086]
+      }
+    },
+    {
+      "from": [8, 50],
+      "to": [8, 50],
+      "points": {
+        "0": [8.0, 50.0],
+        "1": [8.0, 50.0],
+        "6": [8.0, 50.0],
+        "12": [8.0, 50.0],
+        "18": [8.0, 50.0],
+        "24": [8.0, 50.0]
+      }
+    }
+  ],
+  "fit": [
+    {"bounds": [], "expected": null},
+    {"bounds": [[-10, -20, 0, 5], [4, 1, 8, 30]], "expected": [-10, -20, 8, 30]},
+    {"bounds": [[8, 50, 8, 50]], "expected": [7.95, 49.95, 8.05, 50.05]},
+    {"bounds": [[8, 90, 9, 90]], "expected": [8, 89.95, 9, 90]}
+  ],
+  "contrast": [
+    ["light", "#076b3e", "#f8fffb"],
+    ["dark", "#3ecf87", "#062b1a"],
+    ["light", "#f1ca78", "#0b1720"],
+    ["dark", "#c23b42", "#edf5f1"],
+    ["light", "#ffffff", "#0b1720"],
+    ["light", "#\uff21\uff22", "#f8fffb"],
+    ["light", "not a colour", "#f8fffb"]
+  ]
+}

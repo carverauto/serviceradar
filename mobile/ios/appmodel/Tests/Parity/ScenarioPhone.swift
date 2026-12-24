@@ -1,6 +1,7 @@
 import Foundation
 import ServiceRadarAppModel
 import ServiceRadarCore
+import ServiceRadarDashboards
 
 /// The app on a device, used and read in the words of the scenarios.
 @MainActor final class ScenarioPhone {
@@ -13,6 +14,9 @@ import ServiceRadarCore
     private let storage = MemoryStorage()
     private let user = PasscodeUser()
     private var app: AppModel
+    private var folder: PagedList<FolderPage>?
+    private var dashboardScreen: DashboardScreen?
+    private var dashboard: OpenDashboard? { dashboardScreen?.open }
 
     init() {
         app = Self.launch(storage, server, browser, user)
@@ -33,6 +37,7 @@ import ServiceRadarCore
         switch action {
         case "start": app.start()
         case "restart":
+            forgetScreens()
             app = Self.launch(storage, server, browser, user)
             app.start()
         case "connect":
@@ -50,7 +55,31 @@ import ServiceRadarCore
             app.lock.change(to: try delay.map { try known(LockDelay(rawValue: $0)) })
         case "leave": user.leave(app, for: try known(try seconds(parameters["seconds"])))
         case "unlock": app.lock.unlock()
-        case "sign_out": app.signOut()
+        case "sign_out":
+            forgetScreens()
+            app.signOut()
+        case "open_folder":
+            let (id, screens) = (try text(parameters["folder"]), try signedIn())
+            screens.openFolder(id, title: id, in: .dashboards)
+            guard case .folder(let screen)? = screens.path(of: .dashboards).last else {
+                throw ScenarioError("the folder is not shown")
+            }
+            folder = screen.list
+            await screen.load()
+        case "load_more": await (try shown(folder)).loadMore()
+        case "open_dashboard":
+            let screens = try signedIn()
+            screens.open(
+                try entry(try text(parameters["dashboard"]), in: try text(parameters["folder"])), in: .dashboards)
+            guard case .dashboard(let screen)? = screens.path(of: .dashboards).last else {
+                throw ScenarioError("the dashboard is not shown")
+            }
+            dashboardScreen = screen
+            screen.load()
+            try await settle()
+            await (try shown(dashboard)).reload()
+        case "set_variable":
+            try shown(dashboard).setVariable(try text(parameters["name"]), to: try text(parameters["value"]))
         default: throw ScenarioError("unknown action \(action)")
         }
         try await settle()
@@ -67,7 +96,12 @@ import ServiceRadarCore
         case "locked": .bool(app.lock.isLocked)
         case "signed_in": .bool(!storage.content.tokens.isEmpty)
         case "sent": .array(server.takeSent())
-        default: throw ScenarioError("unknown word \(key)")
+        case "pages":
+            .array(try shown(folder).pages.map { page in .array(page.dashboards.map { .string($0.title) }) })
+        case "more": .bool(try shown(folder).hasMore)
+        case "variables": .object(try shown(dashboard).inputs.variables.mapValues(JSONValue.string))
+        case "panels": .object(try shown(dashboard).states.mapValues(describe))
+        default: throw ScenarioError("unknown expectation \(key)")
         }
     }
 
@@ -85,6 +119,35 @@ import ServiceRadarCore
         return value
     }
 
+    private func shown<Model>(_ model: Model?) throws -> Model {
+        guard let model else { throw ScenarioError("nothing of this kind is open") }
+        return model
+    }
+
+    /// The screens of the installation the user is signed in to.
+    private func signedIn() throws -> Screens {
+        guard let screens = app.screens else { throw ScenarioError("not signed in") }
+        return screens
+    }
+
+    /// The entry of a dashboard that the user taps in a folder.
+    private func entry(_ id: String, in folder: String) throws -> DashboardEntry {
+        let entry: JSONValue = .object([
+            "type": .string("authored"), "id": .string(id), "title": .string(id), "description": .null,
+            "favorite": .bool(false), "template": .bool(true), "folder_id": .string(folder), "path": .array([]),
+            "web_path": .string("/dashboards/\(id)"),
+        ])
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(DashboardEntry.self, from: JSONEncoder().encode(entry))
+    }
+
+    /// What the user had open belongs to the app before.
+    private func forgetScreens() {
+        folder = nil
+        dashboardScreen = nil
+    }
+
     /// Waits until nothing has been under way for a while.
     private func settle() async throws {
         var quiet = 0
@@ -98,6 +161,9 @@ import ServiceRadarCore
     private var isAtRest: Bool {
         // The app waits for the user.
         if app.lock.isLocked { return true }
+        guard folder?.phase != .loadingFirst, folder?.phase != .loadingMore else { return false }
+        if let screen = dashboardScreen, screen.open == nil, screen.failure == nil { return false }
+        guard dashboard?.states.values.contains(where: \.isLoading) != true else { return false }
         return switch app.state {
         case .connect, .signIn, .ready, .failed: true
         case .starting, .checking, .signingIn, .loading, .signingOut: false
@@ -144,5 +210,19 @@ import ServiceRadarCore
         case .notAccepted: "not_accepted"
         case .noBrowser: "no_browser"
         }
+    }
+
+    private func describe(_ panel: OpenDashboard.PanelState) -> JSONValue {
+        if let failure = panel.failure { return .object(["failure": .string("\(failure)")]) }
+        if let error = panel.result?.error {
+            return .object(["error": .string(error.code.rawValue), "message": .string(error.message)])
+        }
+        if case .map(let map) = panel.result?.data {
+            let formats = Formats(timeZone: TimeZone(identifier: "UTC")!, locale: Locale(identifier: "en_US_POSIX"))
+            let notes = PanelView(panel, formats) { "\($0)" }.notes.map(JSONValue.string)
+            return .object(["layers": .array(map.layers.map { .string($0.id) }), "notes": .array(notes)])
+        }
+        guard case .value(let value) = panel.result?.data else { return .null }
+        return .object(["text": .string(value.text)])
     }
 }

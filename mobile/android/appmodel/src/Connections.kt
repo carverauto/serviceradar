@@ -13,6 +13,8 @@ import com.serviceradar.mobile.core.SignInStatus
 import java.time.Clock
 import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 /** The installation is ServiceRadar, but the app cannot sign in there. */
 class SignInUnavailableException(val status: SignInStatus) : Exception("sign-in is unavailable: $status")
@@ -58,11 +60,17 @@ class Connections(
      * @throws ApiException.StorageUnavailable when something could not be deleted.
      */
     suspend fun signOut(installation: Installation) {
-        val cache = runCatching { stored { storage.deleteCache(installation.id) } }
+        val cache = try {
+            stored { storage.deleteCache(installation.id) }
+            null
+        } catch (e: ApiException.StorageUnavailable) {
+            e
+        }
+        currentCoroutineContext().ensureActive()
         val document = TokenDocument(storage.tokens(installation.id))
         val session = open[installation.id]?.session ?: if (hasTokens(document)) reachable(installation) else null
         if (session != null) session.signOut() else stored { document.clear() }
-        cache.getOrThrow()
+        cache?.let { throw it }
     }
 
     fun forget(id: UUID) {
