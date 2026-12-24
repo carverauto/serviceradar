@@ -41,8 +41,10 @@ func TestAxisCameraWasmPTZRunsOutsideTheSharedPluginLimit(t *testing.T) {
 	)
 	digestFixtureValue := "fixture-digest-gamma"
 	var commands []string
+	challenges := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !axisFleetVerifyDigest(r.Method, r.URL.RequestURI(), r.Header.Get("Authorization"), user, digestFixtureValue, realm, nonce) {
+			challenges++
 			w.Header().Set("WWW-Authenticate", `Digest realm="`+realm+`", nonce="`+nonce+`", algorithm=SHA-256, qop="auth"`)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -118,13 +120,17 @@ func TestAxisCameraWasmPTZRunsOutsideTheSharedPluginLimit(t *testing.T) {
 	require.Empty(t, opened.FailureClass)
 	require.JSONEq(t, `{"pan_tilt":true,"zoom":true,"presets":false}`, string(opened.Capabilities))
 
+	locator := opened.Locator
 	for _, request := range []cameraPTZRequest{
 		{Action: cameraPTZActionMove, Pan: -40, Tilt: 25},
 		{Action: cameraPTZActionStop},
 	} {
-		request.VendorCameraID, request.Locator = "02005E100022", opened.Locator
-		require.Empty(t, manager.RunCameraPTZ(t.Context(), assignment.AssignmentID, request).FailureClass)
+		request.VendorCameraID, request.Locator = "02005E100022", locator
+		answer := manager.RunCameraPTZ(t.Context(), assignment.AssignmentID, request)
+		require.Empty(t, answer.FailureClass)
+		locator = answer.Locator
 	}
+	require.Equal(t, 1, challenges, "only open asks the camera for a Digest challenge")
 	require.Equal(t, []string{
 		"continuouspantiltmove=-40,25&continuouszoommove=0",
 		"move=stop&continuouszoommove=0",
