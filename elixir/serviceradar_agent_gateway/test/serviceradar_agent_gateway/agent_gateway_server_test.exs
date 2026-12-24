@@ -9,6 +9,7 @@ defmodule ServiceRadarAgentGateway.AgentGatewayServerTest do
   alias ServiceRadarAgentGateway.CertIssuer
   alias ServiceRadarAgentGateway.ComponentIdentityResolver
   alias ServiceRadarAgentGateway.ConfigTestHelpers
+  alias ServiceRadarAgentGateway.DistributionTestHelpers
 
   test "uses configured logical gateway id for external attribution" do
     ConfigTestHelpers.put_config!(gateway_id: "gateway-platform", domain: "demo")
@@ -739,11 +740,7 @@ defmodule ServiceRadarAgentGateway.AgentGatewayServerTest do
   end
 
   defp start_core_peer! do
-    if !Node.alive?() do
-      {_, 0} = System.cmd("epmd", ["-daemon"])
-      {:ok, _} = :net_kernel.start([:gateway_host_identity_test, :shortnames])
-      on_exit(fn -> :net_kernel.stop() end)
-    end
+    DistributionTestHelpers.start!(:gateway_host_identity_test)
 
     basename = "host_identity_core_#{System.unique_integer([:positive])}"
 
@@ -818,7 +815,7 @@ defmodule ServiceRadarAgentGateway.AgentGatewayServerTest do
     ])
 
     :ok = :peer.call(peer, :persistent_term, :put, [:host_identity_test_owner, self()])
-    assert Node.connect(core_node)
+    assert Node.connect(core_node) == true
   end
 
   defp build_test_csr_der!(component_id, partition_id) do
