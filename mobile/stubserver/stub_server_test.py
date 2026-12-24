@@ -456,6 +456,19 @@ class StubServerTest(unittest.TestCase):
             connection.getresponse()
         self.call("GET", "/.well-known/serviceradar/mobile")
 
+    def test_a_held_request_is_answered_after_the_release(self):
+        self.add_fault("/tiles/", hold=True)
+        connections = [http.client.HTTPConnection("127.0.0.1", self.port, timeout=20) for _ in range(2)]
+        for x, connection in enumerate(connections):
+            self.addCleanup(connection.close)
+            connection.request("GET", f"/tiles/light/2/{x}/1.png")
+        connections[0].sock.settimeout(0.5)
+        with self.assertRaises(TimeoutError):
+            connections[0].getresponse()
+        self.call("POST", "/_stub/release")
+        self.assertEqual(200, connections[1].getresponse().status)
+        self.assertEqual(200, self.request("GET", "/tiles/light/2/0/1.png").status)
+
     def test_it_listens_on_one_loopback_address_only(self):
         # On Linux every 127.x.x.x address reaches this machine.
         with self.assertRaises(OSError):

@@ -4,7 +4,9 @@ import Foundation
 enum StubServer {
     struct Fault: Encodable {
         let path: String
-        let status: Int
+        /// Holds the answer back until `release`.
+        var hold: Bool?
+        var status: Int?
         var retryAfter: Int?
         var times: Int?
     }
@@ -67,6 +69,9 @@ enum StubServer {
     static func requests() throws -> [Request] {
         try JSONDecoder().decode(Requests.self, from: try send("GET", "requests")).requests
     }
+
+    /// Answers what it holds, and holds nothing any more.
+    static func release() throws { try send("POST", "release", Data("{}".utf8)) }
 
     static func add(_ fault: Fault) throws {
         let encoder = JSONEncoder()

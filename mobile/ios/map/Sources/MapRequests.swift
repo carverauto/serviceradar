@@ -17,7 +17,7 @@ public struct MapAnswer: Sendable {
 ) {
     let network = MLNNetworkConfiguration.sharedManager
     let configuration = network.sessionConfiguration ?? .default
-    // It keeps a copy of the configuration, so its requests do not come back to the class below.
+    // It keeps a copy of the configuration, so its requests do not come back to the class below, and end in time.
     let session = URLSession(configuration: configuration)
     MapRequest.send.withLock {
         $0 = { request in
@@ -28,6 +28,10 @@ public struct MapAnswer: Sendable {
         }
     }
     configuration.protocolClasses = [MapRequest.self]
+    // The time limits count above, from when a request is sent. Here they would also count the wait for `gate`, and
+    // MapLibre never asks again for a tile that failed.
+    configuration.timeoutIntervalForRequest = .infinity
+    configuration.timeoutIntervalForResource = .infinity
     network.sessionConfiguration = configuration
 }
 

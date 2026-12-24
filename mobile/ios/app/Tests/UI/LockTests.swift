@@ -35,26 +35,36 @@ final class LockTests: XCTestCase {
         XCTAssertFalse(phone.isLocked)
     }
 
-    /// The map has a network client of its own, and tries again and again.
+    /// The map has a network client of its own. It sends some requests, and the next ones when these have an answer.
     @MainActor func testALockedAppAsksForNoTilesOfAMap() throws {
         let phone = try Phone(self)
         phone.signInFromStart()
         try switchLockOn(phone)
         phone.tap("Done")
-        try StubServer.add(.init(path: StubServer.tiles, status: 503))
+        try StubServer.add(.init(path: StubServer.tiles, hold: true))
         _ = phone.openMap("Terminal map", withPoint: .ok)
-        // MapLibre waits longer after each failure. The next requests come 4 seconds after these.
-        phone.waitUntil("the fifth request for a tile") {
-            let tiles = ((try? StubServer.requests()) ?? []).map(\.path).filter { $0.hasPrefix(StubServer.tiles) }
-            return Dictionary(grouping: tiles) { $0 }.values.contains { $0.count >= 5 }
-        }
+        // As many as it has under way at once. The map needs more tiles than that.
+        phone.waitUntil("eight requests for tiles") { tiles().count >= 8 }
 
-        let count = try lockAndUnlock(phone) { phone.app.activate() }
-        phone.waitForRequest("a tile after the unlock", after: count) { $0.path.hasPrefix(StubServer.tiles) }
+        let count = try lockAndUnlock(phone) {
+            phone.app.activate()
+            // With these answers, a map that knows nothing of the lock asks for the next tiles.
+            try StubServer.release()
+        }
+        // MapLibre asks only once for a tile, whether it gets it or not. So the lock has kept all these requests.
+        let underWay = tiles().prefix { $0.offset < count }.map(\.element)
+        phone.waitUntil("the tiles that were under way, and the next ones") {
+            Set(tiles().drop { $0.offset < count }.map(\.element)).isStrictSuperset(of: underWay)
+        }
 
         phone.openTab("Home")
         phone.openAccountMenu("Switch installation")
         phone.chooseLock("Off")
+    }
+
+    /// The path of each request for a tile, with its place among all requests.
+    private func tiles() -> [(offset: Int, element: String)] {
+        ((try? StubServer.requests()) ?? []).map(\.path).enumerated().filter { $0.element.hasPrefix(StubServer.tiles) }
     }
 
     /// Ends in the list of installations.
@@ -69,10 +79,10 @@ final class LockTests: XCTestCase {
 
     /// Leaves the app and comes back to a locked one. Returns how many requests there were before.
     @discardableResult
-    @MainActor private func lockAndUnlock(_ phone: Phone, comeBack: () -> Void) throws -> Int {
+    @MainActor private func lockAndUnlock(_ phone: Phone, comeBack: () throws -> Void) throws -> Int {
         phone.leaveApp()
         let count = try StubServer.requests().count
-        comeBack()
+        try comeBack()
         phone.see(text: "ServiceRadar is locked")
         XCTAssertEqual([], try phone.texts().subtracting(Phone.lockTexts), "found in the locked app")
         phone.screenshot("locked")

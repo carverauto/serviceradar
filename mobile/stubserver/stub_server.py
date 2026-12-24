@@ -5,18 +5,20 @@ user: /oauth/authorize goes straight back to the app with a code. With --sign-in
 page with a link "Allow" first, because browsers open an app only after a tap. With --certificate
 and --key it answers https, which is all the apps accept.
 
-Four endpoints are for the test itself:
+Five endpoints are for the test itself:
 
   POST /_stub/faults    makes requests to one path fail:
       {"path": "/oauth/token",  all queries have one path, so "/api/query in:logs" is that of the logs
                                 and "/api/query in:logs cursor:20" that of their page at this cursor;
                                 "/tiles/" is every tile
        "delay_ms": 500,          wait before answering
+       "hold": true,             wait for /_stub/release before answering
        "status": 503,            answer this instead of doing the work
        "error": "invalid_grant", the error code in that answer
        "retry_after": 5,         the Retry-After header of that answer
        "drop": true,             do the work, then close the connection without an answer
        "times": 1}               how many requests; without it, every one until a reset
+  POST /_stub/release   ends the faults with "hold", and answers what they hold. A reset does it too.
   GET  /_stub/requests  the requests since the reset, from the first one, also those that failed:
       {"requests": [{"method": "POST", "path": "/api/query", "query": {}, "body": {"query": "in:logs"}}]}
       Those that are not to /api/ hold secrets, and have only a method and a path.
@@ -68,11 +70,13 @@ class Reply:
 class Fault:
     path: str
     delay_ms: int = 0
+    hold: bool = False
     status: int | None = None
     error: str = "stub_fault"
     retry_after: int | None = None
     drop: bool = False
     times: int | None = None
+    released: threading.Event = field(default_factory=threading.Event, init=False)
 
     def reply(self) -> Reply:
         headers = {} if self.retry_after is None else {"Retry-After": str(self.retry_after)}
@@ -86,14 +90,17 @@ class Installation:
         self._data = data
         self._asks = asks
         self._lock = threading.Lock()
+        self._faults: list[Fault] = []
+        self._holds: list[Fault] = []
         self.reset()
 
     def reset(self):
+        self.release()
         with self._lock:
             self._sign_in = SignIn()
             self._catalog = Catalog(self._data)
             self._explore = Explore()
-            self._faults: list[Fault] = []
+            self._faults = []
             self._requests: list[dict] = []
 
     def add_starrocks(self):
@@ -103,6 +110,15 @@ class Installation:
     def add_fault(self, fault: Fault):
         with self._lock:
             self._faults.append(fault)
+            if fault.hold:
+                self._holds.append(fault)
+
+    def release(self):
+        with self._lock:
+            for fault in self._holds:
+                fault.released.set()
+            self._holds = []
+            self._faults = [fault for fault in self._faults if not fault.hold]
 
     @property
     def requests(self) -> list[dict]:
@@ -247,6 +263,8 @@ class Handler(BaseHTTPRequestHandler):
         installation.record(request)
         fault = installation.take_fault(paths) or Fault(url.path)
         time.sleep(fault.delay_ms / 1000)
+        if fault.hold:
+            fault.released.wait()
         if fault.status:
             reply = fault.reply()
         else:
@@ -268,6 +286,8 @@ class Handler(BaseHTTPRequestHandler):
                     return Reply(200, {"requests": self.server.installation.requests})
                 case "POST", "/_stub/starrocks":
                     self.server.installation.add_starrocks()
+                case "POST", "/_stub/release":
+                    self.server.installation.release()
                 case "POST", "/_stub/reset":
                     self.server.installation.reset()
                 case _:
