@@ -131,4 +131,36 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LiveMetadataOverlaysTest do
            )
            |> Enum.map(& &1.id) == ["e7", "e6"]
   end
+
+  test "uses a 5s TTL, drops far-future timestamps, and bounds the seen-ID window by TTL and count" do
+    assert LiveMetadataOverlays.ttl_ms() == 5_000
+
+    cam = "00000000-0000-4000-8000-000000000011"
+    now_dt = ~U[2026-01-15 12:01:00.000Z]
+    now_ms = DateTime.to_unix(now_dt, :millisecond)
+
+    future_row = %{
+      "id" => "future-skew-1",
+      "time" => "2026-01-15T12:01:30.000Z",
+      "log_provider" => "vantage_pos",
+      "activity_name" => "POS Sale",
+      "device" => %{"uid" => cam},
+      "metadata" => %{"camera_source_id" => cam}
+    }
+
+    assert LiveMetadataOverlays.extract_for_camera([future_row], cam, now_ms: now_ms) == []
+
+    # Seen entries older than 120s are pruned and allow re-extraction; seen map is capped at 128 newest entries.
+    expired_seen = %{"old-evt" => now_ms - 125_000}
+
+    seeded =
+      Enum.reduce(1..140, expired_seen, fn idx, acc ->
+        LiveMetadataOverlays.record_seen(acc, [%{id: "seen-#{idx}", label: "Item #{idx}"}], now_ms + idx)
+      end)
+
+    refute Map.has_key?(seeded, "old-evt")
+    assert map_size(seeded) == 128
+    refute Map.has_key?(seeded, "seen-1")
+    assert Map.has_key?(seeded, "seen-140")
+  end
 end

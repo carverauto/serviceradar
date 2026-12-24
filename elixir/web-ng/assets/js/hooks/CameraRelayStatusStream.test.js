@@ -1963,4 +1963,210 @@ describe("CameraRelayStatusStream", () => {
       vi.unstubAllGlobals()
     }
   })
+
+  it("toggles pause via keyboard Space/Enter and clears pause silently on hook destroy without video.play or pushEvent", async () => {
+    vi.useFakeTimers()
+    const element = buildHookElement()
+    element.dataset.webrtcPlaybackTransport = "membrane_webrtc"
+    element.dataset.webrtcSignalingPath = "/api/camera-relay-sessions/test/webrtc/session"
+    element.dataset.pausable = "true"
+    element.dataset.notifyPauseChange = "true"
+
+    const frame = Object.assign(new EventTarget(), {
+      attributes: new Map(),
+      setAttribute(name, value) {
+        this.attributes.set(name, value)
+      },
+    })
+    element.roles.set("relay-pause-surface", frame)
+
+    const video = new EventTarget()
+    video.dataset = {}
+    video.classList = {toggle() {}}
+    video.play = vi.fn(() => Promise.resolve())
+    video.pause = vi.fn()
+    element.roles.set("video-element", video)
+
+    class PeerConnection extends EventTarget {
+      constructor() {
+        super()
+        this.connectionState = "new"
+        this.iceConnectionState = "new"
+        this.closed = false
+      }
+      async setRemoteDescription() {}
+      async addIceCandidate() {}
+      async createAnswer() { return {type: "answer", sdp: "v=0\r\nm=video"} }
+      async setLocalDescription() {}
+      close() { this.closed = true }
+    }
+
+    const MockWebSocket = createMockWebSocketClass()
+    globalThis.WebSocket = MockWebSocket
+    globalThis.window = Object.assign(new EventTarget(), {
+      location: new URL("https://example.com/cameras/test/recordings"),
+      RTCPeerConnection: PeerConnection,
+      WebSocket: MockWebSocket,
+      VideoDecoder: function VideoDecoder() {},
+      MediaStream: class MediaStream {
+        constructor(tracks) { this.tracks = tracks }
+      },
+    })
+    globalThis.document = {querySelector: () => null}
+    globalThis.fetch = vi.fn(async (_url, options) => ({
+      ok: true,
+      json: async () =>
+        options.method === "POST" && !options.body
+          ? {data: {viewer_session_id: "viewer-pause-key", offer_sdp: "v=0\r\nm=video"}}
+          : {data: {signaling_state: "answer_applied"}},
+    }))
+
+    const pushedEvents = []
+    const hook = {
+      ...CameraRelayStatusStream,
+      el: element,
+      pushEvent(name, payload) {
+        pushedEvents.push({name, payload})
+      },
+    }
+
+    mountHook(hook)
+    await vi.advanceTimersByTimeAsync(0)
+
+    const track = new Event("track")
+    track.track = {kind: "video"}
+    track.streams = [{}]
+    hook.viewer.peerConnection.dispatchEvent(track)
+    video.dispatchEvent(new Event("playing"))
+    video.play.mockClear()
+
+    // Space pauses; Enter resumes; unrelated keys are ignored.
+    const ignoreKey = new Event("keydown")
+    ignoreKey.key = "a"
+    frame.dispatchEvent(ignoreKey)
+    expect(element.classList.contains("is-paused")).toBe(false)
+
+    const spaceKey = new Event("keydown")
+    spaceKey.key = " "
+    spaceKey.preventDefault = vi.fn()
+    frame.dispatchEvent(spaceKey)
+    expect(spaceKey.preventDefault).toHaveBeenCalledTimes(1)
+    expect(element.classList.contains("is-paused")).toBe(true)
+
+    const enterKey = new Event("keydown")
+    enterKey.key = "Enter"
+    enterKey.preventDefault = vi.fn()
+    frame.dispatchEvent(enterKey)
+    expect(enterKey.preventDefault).toHaveBeenCalledTimes(1)
+    expect(element.classList.contains("is-paused")).toBe(false)
+
+    // Pause again, then destroy hook: must not call video.play() or push camera_live_pause_changed during teardown.
+    frame.dispatchEvent(new Event("click"))
+    expect(element.classList.contains("is-paused")).toBe(true)
+    video.play.mockClear()
+    const eventCountBeforeDestroy = pushedEvents.length
+
+    CameraRelayStatusStream.destroyed.call(hook)
+    expect(video.play).not.toHaveBeenCalled()
+    expect(pushedEvents).toHaveLength(eventCountBeforeDestroy)
+  })
+
+  it("does not pause hidden WebRTC video during early WebCodecs media startup before WebRTC playing fires", async () => {
+    vi.useFakeTimers()
+    const drawImage = vi.fn()
+    const canvas = Object.assign(roleElement(), {
+      width: 0,
+      height: 0,
+      getContext: () => ({drawImage}),
+    })
+    const frame = Object.assign(new EventTarget(), {
+      setAttribute() {},
+    })
+    const video = new EventTarget()
+    video.dataset = {}
+    video.classList = {toggle() {}}
+    video.play = vi.fn(() => Promise.resolve())
+    video.pause = vi.fn()
+
+    const element = buildHookElement()
+    element.dataset.webrtcPlaybackTransport = "membrane_webrtc"
+    element.dataset.webrtcSignalingPath = "/api/camera-relay-sessions/test/webrtc/session"
+    element.dataset.pausable = "true"
+    element.roles.set("video-canvas", canvas)
+    element.roles.set("video-element", video)
+    element.roles.set("relay-pause-surface", frame)
+
+    class PeerConnection extends EventTarget {
+      constructor() {
+        super()
+        this.connectionState = "new"
+        this.iceConnectionState = "new"
+        this.closed = false
+      }
+      async setRemoteDescription() {}
+      async addIceCandidate() {}
+      async createAnswer() { return {type: "answer", sdp: "v=0\r\nm=video"} }
+      async setLocalDescription() {}
+      close() { this.closed = true }
+    }
+
+    const MockWebSocket = createMockWebSocketClass()
+    const FakeDecoder = fakeVideoDecoder()
+    class FakeEncodedVideoChunk {
+      constructor(init) {
+        Object.assign(this, init)
+      }
+    }
+    vi.stubGlobal("VideoDecoder", FakeDecoder)
+    vi.stubGlobal("EncodedVideoChunk", FakeEncodedVideoChunk)
+    globalThis.WebSocket = MockWebSocket
+    globalThis.window = Object.assign(new EventTarget(), {
+      location: new URL("https://example.com/cameras/test"),
+      RTCPeerConnection: PeerConnection,
+      WebSocket: MockWebSocket,
+      VideoDecoder: FakeDecoder,
+      EncodedVideoChunk: FakeEncodedVideoChunk,
+      MediaStream: class MediaStream {
+        constructor(tracks) { this.tracks = tracks }
+      },
+    })
+    globalThis.document = {querySelector: () => null}
+    globalThis.fetch = vi.fn(async (_url, options) => ({
+      ok: true,
+      json: async () =>
+        options.method === "POST" && !options.body
+          ? {data: {viewer_session_id: "viewer-early-pause", offer_sdp: "v=0\r\nm=video"}}
+          : {data: {signaling_state: "answer_applied"}},
+    }))
+
+    try {
+      const hook = {...CameraRelayStatusStream, el: element}
+      mountHook(hook)
+      await vi.advanceTimersByTimeAsync(0)
+
+      // Early WebCodecs frame arrives over statusSocket while WebRTC track is attached but has not yet fired "playing".
+      const statusWs = MockWebSocket.instances[0]
+      statusWs.emit("open", {})
+      statusWs.emit("message", {data: encodeFrame({keyframe: true, sequence: 1, pts: 33_000_000})})
+      FakeDecoder.instances.at(-1).outputAll()
+      expect(drawImage).toHaveBeenCalledTimes(1)
+
+      const track = new Event("track")
+      track.track = {kind: "video"}
+      track.streams = [{}]
+      hook.viewer.peerConnection.dispatchEvent(track)
+
+      // Pausing while canvas is visible must NOT pause the hidden WebRTC <video> before "playing".
+      frame.dispatchEvent(new Event("click"))
+      expect(element.classList.contains("is-paused")).toBe(true)
+      expect(video.pause).not.toHaveBeenCalled()
+
+      // Once WebRTC "playing" fires while paused, WebRTC takes over in paused state and keeps paused status.
+      video.dispatchEvent(new Event("playing"))
+      expect(video.pause).toHaveBeenCalledTimes(1)
+      expect(element.roles.get("player-status").textContent).toBe("Live video paused")
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })

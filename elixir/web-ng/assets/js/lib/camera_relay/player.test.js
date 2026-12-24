@@ -338,4 +338,51 @@ describe("CameraRelayMsePlayer", () => {
     video.dispatchEvent(new Event("playing"))
     expect(onFirstFrame).not.toHaveBeenCalled()
   })
+
+  it("pauses MSE video without overwriting paused status and jumps to buffered live edge on resume", () => {
+    vi.stubGlobal("window", {WebSocket: class {}, MediaSource: class { static isTypeSupported() { return true } }})
+    const video = Object.assign(new EventTarget(), {
+      currentTime: 2.0,
+      buffered: {
+        length: 1,
+        end: () => 5.5,
+      },
+      pause: vi.fn(),
+      play: vi.fn(() => Promise.resolve()),
+    })
+    const status = []
+    const pausedChanges = []
+    const viewer = new CameraRelayViewer({
+      streamPath: "/invented/stream",
+      playbackMetadata: {
+        preferred_playback_transport: CAMERA_RELAY_MSE_TRANSPORT,
+        available_playback_transports: [CAMERA_RELAY_MSE_TRANSPORT],
+      },
+      getVideo: () => video,
+      report: (role, text) => role === "player-status" && status.push(text),
+      onPausedChange: (paused) => pausedChanges.push(paused),
+    })
+    viewer.socket = {}
+    const player = viewer.buildPlayer()
+    viewer.player = player
+
+    player.consume(encodeFrame({sequence: 1, keyframe: true, pts: 0}))
+    video.dispatchEvent(new Event("playing"))
+
+    expect(viewer.togglePause()).toBe(true)
+    expect(video.pause).toHaveBeenCalledTimes(1)
+    expect(status.at(-1)).toBe("Live video paused")
+    expect(pausedChanges).toEqual([true])
+
+    // Subsequent incoming frames must not clobber the paused status text.
+    player.consume(encodeFrame({sequence: 2, pts: 33_000_000}))
+    expect(status.at(-1)).toBe("Live video paused")
+
+    // Resuming jumps to the buffered live edge and resumes playback.
+    expect(viewer.togglePause()).toBe(false)
+    expect(video.currentTime).toBe(5.5)
+    expect(video.play).toHaveBeenCalledTimes(1)
+    expect(status.at(-1)).toBe("Live video playing")
+    expect(pausedChanges).toEqual([true, false])
+  })
 })
