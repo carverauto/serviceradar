@@ -120,7 +120,7 @@ func (m *PluginManager) executeCameraPTZ(ctx context.Context, assignment *plugin
 	if err != nil {
 		return nil, &pluginModuleLoadError{err: err}
 	}
-	m.holdCameraPTZModule(ctx, assignment, module)
+	m.holdPluginModule(ctx, &m.cameraPTZModules, assignment, module)
 	return m.executeActionWithWasm(ctx, assignment, cameraPTZEntrypoint, module.wasm, configJSON, nil, nil, nil)
 }
 
@@ -140,18 +140,24 @@ func cameraPTZRunFailureClass(ctx context.Context, err error) string {
 // buildCameraPTZConfig returns the assignment's own params with the request
 // added, so the plugin authenticates exactly as a scheduled run does.
 func buildCameraPTZConfig(paramsJSON []byte, request cameraPTZRequest) ([]byte, error) {
+	request.Schema = cameraPTZRequestSchema
+	return addHostConfigKey(paramsJSON, cameraPTZRequestConfigKey, request)
+}
+
+// addHostConfigKey returns paramsJSON with a host-owned top-level key set,
+// replacing whatever the assignment carried under that name.
+func addHostConfigKey(paramsJSON []byte, key string, value any) ([]byte, error) {
 	config := map[string]json.RawMessage{}
 	if len(bytes.TrimSpace(paramsJSON)) > 0 {
 		if err := json.Unmarshal(paramsJSON, &config); err != nil || config == nil {
 			return nil, errCameraSourceResolverParams
 		}
 	}
-	request.Schema = cameraPTZRequestSchema
-	encoded, err := json.Marshal(request)
+	encoded, err := json.Marshal(value)
 	if err != nil {
-		return nil, fmt.Errorf("encode camera PTZ request: %w", err)
+		return nil, fmt.Errorf("encode %s: %w", key, err)
 	}
-	config[cameraPTZRequestConfigKey] = encoded
+	config[key] = encoded
 	return json.Marshal(config)
 }
 
