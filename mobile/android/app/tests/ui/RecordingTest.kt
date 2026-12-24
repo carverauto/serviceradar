@@ -59,14 +59,15 @@ class RecordingTest {
 
     /**
      * Waits for the picture of this minute of the hour, as `camera_picture.py` draws it: a white box in the lower half
-     * takes a step every three minutes, and one in the upper half with each picture. A paused player stands at a [step].
+     * takes a step every three minutes, and one in the upper half with each picture. The [step] of that one is only
+     * known while the player is paused.
      */
-    private fun Phone.seePicture(minute: Int, step: Int? = null) =
-        waitUntil("the picture of minute $minute") {
-            find("Recording of SITE01 entrance")?.let { picture ->
-                hasBox(picture.bounds, minute / 3, LOWER_BOX) && (step == null || hasBox(picture.bounds, step, UPPER_BOX))
-            } == true
-        }
+    private fun Phone.seePicture(minute: Int, step: Int? = null) = waitUntil("the picture of minute $minute") {
+        val picture = find("Recording of SITE01 entrance")?.bounds
+        picture != null &&
+            hasBox(picture, minute / 3, LOWER_BOX) &&
+            (step == null || hasBox(picture, step, UPPER_BOX))
+    }
 
     /** The boxes are the only plain white. The brightest colour bar is grey. */
     private fun Phone.hasBox(picture: Rect, column: Int, middle: Float): Boolean {

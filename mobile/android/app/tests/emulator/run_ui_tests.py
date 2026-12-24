@@ -6,11 +6,9 @@ google_apis image. The screenshots end up in the outputs of the test.
 
 import os
 from pathlib import Path
-import re
 import shutil
 import subprocess
 import tempfile
-import time
 import unittest
 
 import installation
@@ -59,34 +57,6 @@ def trust(authority: Path, scratch: Path) -> None:
     adb("shell", f"restorecon -R {AUTHORITIES}")
 
 
-def leave_out_decoder(name: str, scratch: Path) -> None:
-    """Android lists only the decoders that its configuration names."""
-    for file in adb("shell", "ls /vendor/etc/media_codecs*.xml").split():
-        text = adb("shell", f"cat {file}")
-        (OUTPUTS / Path(file).name).write_text(text)
-        entry = rf'<MediaCodec\s+name="{re.escape(name)}"[^>]*?(?:/>|>.*?</MediaCodec>)'
-        shorter = re.sub(entry, "", text, flags=re.DOTALL)
-        print(f"{file}: {len(text) - len(shorter)} characters left out", flush=True)
-        if shorter == text:
-            continue
-        copy = scratch / Path(file).name
-        copy.write_text(shorter)
-        adb("push", str(copy), "/data/local/tmp/")
-        ours = f"/data/local/tmp/{copy.name}"
-        adb("shell", f"chmod 644 {ours} && chcon u:object_r:vendor_configs_file:s0 {ours} && mount --bind {ours} {file}")
-    before = adb("shell", "pidof mediaserver")
-    adb("shell", "setprop ctl.restart media")
-    for _ in range(60):
-        now = subprocess.run(["adb", "shell", "pidof mediaserver"], capture_output=True, text=True).stdout
-        found = subprocess.run(["adb", "shell", "dumpsys media.player"], capture_output=True, text=True).stdout
-        if now and now != before and "video/avc" in found:
-            break
-        time.sleep(1)
-    (OUTPUTS / "decoders.txt").write_text(found)
-    if f'"{name}"' in found or "video/avc" not in found:
-        raise RuntimeError(f"Android still has {name}, or no list of decoders")
-
-
 class UiTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -111,8 +81,6 @@ class UiTest(unittest.TestCase):
         for scale in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
             adb("shell", f"settings put global {scale} 0")
 
-        if os.environ["DECODER"] == "software":
-            leave_out_decoder("c2.goldfish.h264.decoder", Path(scratch.name))
         adb("shell", f"rm -rf {PICTURES} && mkdir -p {PICTURES} && chmod 777 {PICTURES}")
         for apk in ("APP", "TESTS"):
             adb("install", "-r", os.environ[apk])
@@ -133,26 +101,25 @@ class UiTest(unittest.TestCase):
         # RESULT_OK. A crash of the app ends the report with another code or none.
         self.assertIn("INSTRUMENTATION_CODE: -1", report)
 
-    def test_a_probe(self):
-        adb("logcat", "-G", "64M")
-        self.run_on_device("-e", "test", "PictureProbe#all")
+    def test_every_screen(self):
+        self.run_on_device()
 
-    def test_b_recording(self):
-        """Every one counts, also after one that failed."""
-        results = {}
-        for _ in range(5):
-            for fixed in ("no", "yes"):
-                for late in ("no", "yes"):
-                    good = True
-                    try:
-                        test = "RecordingTest#playsUpToAGapAndGoesOnAfterIt"
-                        self.run_on_device("-e", "test", test, "-e", "fixed", fixed, "-e", "late", late)
-                    except AssertionError:
-                        good = False
-                    results.setdefault(f"fixed={fixed} late={late}", []).append(good)
-        print(f"RECORDING TESTS {results}", flush=True)
-        self.assertTrue(all(results["fixed=yes late=no"] + results["fixed=yes late=yes"]))
-        self.assertFalse(any(results["fixed=no late=yes"]))
+    def test_the_app_lock(self):
+        # A lock without its PIN would keep every other test out of the app.
+        self.addCleanup(self.unlock)
+        self.run_on_device("-e", "test", "LockTest#hidesTheAppUntilItIsUnlocked")
+
+    @staticmethod
+    def unlock() -> None:
+        adb("shell", "am force-stop com.serviceradar.mobile")
+        adb("shell", f"rm -f {LOCK_SETTING}")
+        # The test has done it, unless it crashed. Without a PIN the command fails.
+        subprocess.run(["adb", "shell", f"locksettings clear --old {PIN}"], check=False)
+
+    def test_the_session_outlives_the_app(self):
+        self.run_on_device("-e", "test", "RestartTest#signsIn")
+        # Android ends the app before it runs tests in it.
+        self.run_on_device("-e", "test", "RestartTest#isStillSignedIn")
 
 
 if __name__ == "__main__":

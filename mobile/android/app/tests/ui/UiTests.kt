@@ -20,8 +20,6 @@ class UiTests : Instrumentation() {
         super.onCreate(arguments)
         running = this
         chosen = arguments?.getString("test")
-        com.serviceradar.mobile.media.PictureTrial.isFixed = arguments?.getString("fixed") != "no"
-        com.serviceradar.mobile.media.PictureTrial.isLate = arguments?.getString("late") == "yes"
         start()
     }
 

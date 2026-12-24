@@ -103,7 +103,6 @@ java_library(
     exports = [
         "//android/core",
         "//android/map",
-        "//android/media",
         "@mobile_maven//:androidx_activity_activity",
         "@mobile_maven//:androidx_activity_activity_compose",
         "@mobile_maven//:androidx_compose_foundation_foundation_layout",
