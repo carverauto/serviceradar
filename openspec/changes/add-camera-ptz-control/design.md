@@ -42,7 +42,7 @@ What exists and is reused:
 - Goals: press-and-hold that feels immediate; a camera that stops when anything
   in the path fails; clear ownership; a record of who moved what.
 - Non-Goals: creating or editing presets; starting, stopping or editing patrols
-  and autotracking; click-to-center; joystick hardware; focus, iris, wiper;
+  and autotracking; click-to-center; RS-485 keyboards; focus, iris, wiper;
   automated moves from alerts; Dashboard SDK control (D11); undocumented UniFi
   move calls.
 

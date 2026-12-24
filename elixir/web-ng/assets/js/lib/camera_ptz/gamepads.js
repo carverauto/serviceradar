@@ -38,31 +38,35 @@ export class Gamepads {
    */
   read() {
     const state = {connected: null, x: 0, y: 0, zoom: 0, pressed: []}
-    for (const gamepad of navigator.getGamepads?.() ?? []) {
-      if (!gamepad?.connected || gamepad.axes.length === 0) continue
-      state.connected ??= gamepad.id.replace(/\s*\(.*$/, "") || "Joystick"
+    const gamepads = [...(navigator.getGamepads?.() ?? [])].filter((gamepad) => gamepad?.connected && gamepad.axes.length > 0)
 
-      const {positions, home, presets} = layout(gamepad)
-      const [x, y, zoom] = positions.map((position, axis) => {
-        const resting = Math.abs(position) < DEAD_ZONE
-        return this.wasReleased(`${gamepad.index} axis ${axis}`, resting) ? position : 0
-      })
-      if (x || y) Object.assign(state, {x, y})
-      if (zoom) state.zoom = zoom
+    const released = new Map()
+    for (const {index, id} of gamepads) {
+      const before = this.released.get(index)
+      released.set(index, before?.id === id ? before : {id, controls: new Set()})
+    }
+    this.released = released
+
+    for (const gamepad of gamepads) {
+      state.connected ??= gamepad.id.replace(/\s*\(.*$/, "") || "Joystick"
+      const {controls} = released.get(gamepad.index)
+      const moved = (control, resting) => {
+        if (resting) controls.add(control)
+        return !resting && controls.has(control)
+      }
+
+      const {positions: [x, y, zoom], home, presets} = layout(gamepad)
+      if (moved("stick", Math.hypot(x, y) <= DEAD_ZONE)) Object.assign(state, {x, y})
+      if (moved("zoom", Math.abs(zoom) <= DEAD_ZONE)) state.zoom = zoom
 
       gamepad.buttons.forEach(({pressed}, index) => {
-        const key = `${gamepad.index} button ${index}`
-        if (!this.wasReleased(key, !pressed) || !pressed) return
-        this.released.delete(key)
+        const button = `button ${index}`
+        if (!moved(button, !pressed)) return
+        controls.delete(button)
         if (index === home) state.pressed.push("home")
         else if (index < presets) state.pressed.push(index)
       })
     }
     return state
-  }
-
-  wasReleased(key, released) {
-    if (released) this.released.set(key, true)
-    return this.released.has(key)
   }
 }
