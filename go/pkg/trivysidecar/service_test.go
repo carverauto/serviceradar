@@ -210,7 +210,7 @@ func TestHealthzFailsWhenPublisherClosed(t *testing.T) {
 	svc := NewService(Config{}, nil, nil, pub, NewMetrics())
 	srv := NewHTTPServer(":0", svc)
 
-	req := httptest.NewRequest(http.MethodGet, "/healthz", nil)
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", nil)
 	rec := httptest.NewRecorder()
 	srv.healthz(rec, req)
 	if rec.Code != http.StatusOK {
