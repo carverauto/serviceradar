@@ -144,7 +144,8 @@ defmodule ServiceRadarWebNGWeb.Components.EventTypePicker do
     |> run_search()
   end
 
-  defp do_handle_event("event_type_picker_toggle", %{"value" => value}, socket, _context) when is_binary(value) do
+  # The key is not `value`: the browser sends a button's own (empty) value under that name.
+  defp do_handle_event("event_type_picker_toggle", %{"name" => value}, socket, _context) when is_binary(value) do
     update_state(socket, &toggle(&1, value))
   end
 
@@ -487,7 +488,7 @@ defmodule ServiceRadarWebNGWeb.Components.EventTypePicker do
             <button
               type="button"
               phx-click="event_type_picker_toggle"
-              phx-value-value={opt.value}
+              phx-value-name={opt.value}
               role="option"
               aria-selected={to_string(opt.selected?)}
               class="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-sm hover:bg-sr-subtle/50"
@@ -497,9 +498,9 @@ defmodule ServiceRadarWebNGWeb.Components.EventTypePicker do
                   type="checkbox"
                   checked={opt.selected?}
                   tabindex="-1"
-                  class="pointer-events-none size-4 rounded border-sr-line accent-sr-brand"
+                  class="pointer-events-none size-4 shrink-0 rounded border-sr-line accent-sr-brand"
                 />
-                <span class="truncate font-mono text-xs text-sr-ink">{opt.value}</span>
+                <span class="min-w-0 break-all font-mono text-xs text-sr-ink">{opt.value}</span>
               </span>
               <span
                 :if={is_integer(opt.count)}
