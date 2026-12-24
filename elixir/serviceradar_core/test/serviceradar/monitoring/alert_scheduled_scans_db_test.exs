@@ -102,6 +102,10 @@ defmodule ServiceRadar.Monitoring.AlertScheduledScansDbTest do
       assert :ok = run!(job)
       assert reload!(alert, actor).notification_count == 1
 
+      # The stored stamp keeps whole seconds and can lie ahead of the routing
+      # instant. The first page must not wait for it.
+      stamp_last_notification!(alert, DateTime.add(DateTime.utc_now(), 2))
+
       assert [%{args: %{"lifecycle_reason" => "fire"}} = routing_job] = routing_jobs(alert)
       assert :ok = run!(routing_job)
 
@@ -118,6 +122,24 @@ defmodule ServiceRadar.Monitoring.AlertScheduledScansDbTest do
       assert {:ok, %{planned: []}} = continue(alert, first.queued_at, 299, actor)
       assert {:ok, %{planned: [step_two]}} = continue(alert, first.queued_at, 300, actor)
       assert Ash.get!(NotificationDelivery, step_two, actor: actor).step_number == 2
+    end
+
+    test "a routing request that waited in the queue pages only the first step",
+         %{actor: actor} do
+      source_id = "scheduled-scan-#{Ash.UUID.generate()}"
+      route!(source_id, [{0, 1}, {300, 1}, {600, 1}], actor)
+      alert = alert_aged!(5 * 60, actor, %{source_id: source_id})
+
+      scan!(:send_notifications)
+      assert [job] = worker_jobs(:send_notifications, alert)
+      assert :ok = run!(job)
+
+      stamped_at = reload!(alert, actor).last_notification_at
+      routed_at = DateTime.add(stamped_at, 6 * 60)
+
+      assert {:ok, _plan} = Dispatcher.route(alert.id, :fire, actor: actor, now: routed_at)
+      assert [%{step_number: 1} = page] = deliveries(alert, actor)
+      assert DateTime.compare(page.queued_at, routed_at) == :eq
     end
 
     test "leaves out an alert older than a day and one that just fired", %{actor: actor} do
@@ -200,6 +222,13 @@ defmodule ServiceRadar.Monitoring.AlertScheduledScansDbTest do
     )
 
     alert
+  end
+
+  defp stamp_last_notification!(alert, at) do
+    Repo.query!(
+      "UPDATE platform.alerts SET last_notification_at = $1 WHERE id = $2",
+      [at |> DateTime.truncate(:second) |> DateTime.to_naive(), Ecto.UUID.dump!(alert.id)]
+    )
   end
 
   # A sibling merged into another alert's delivery owns a member row only.

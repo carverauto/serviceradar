@@ -19,6 +19,13 @@ defmodule ServiceRadar.Notifications.EscalationLateStartTest do
     assert plan.next_due_at == at(@late + 300)
   end
 
+  test "a late start a fraction of a second after now still pages the first step" do
+    plan = plan(now: at(@late), late_start_at: DateTime.add(at(@late), 500, :millisecond))
+
+    assert plan.dispatches == [{1, "chat", at(@late)}, {1, "mail", at(@late)}]
+    assert plan.next_due_at == at(@late + 300)
+  end
+
   test "later requests keep the late start without being told again" do
     started = [{1, "chat", at(@late)}, {1, "mail", at(@late)}]
 

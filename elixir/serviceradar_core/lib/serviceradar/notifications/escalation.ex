@@ -58,7 +58,8 @@ defmodule ServiceRadar.Notifications.Escalation do
   rung and repeat is already overdue. Measured from the fire time they would all
   page at once, and nobody could acknowledge in between. So the ladder starts at
   `context.late_start_at`: its first rung is due then, and later rungs keep their
-  distance to it.
+  distance to it. A `late_start_at` after `context.now` counts as `now`, so the
+  first rung can never be pushed into the future.
 
   Only the request that starts the ladder carries `late_start_at`. Later requests
   read the start back from the earliest entry in `context.dispatched`, which is
@@ -118,7 +119,7 @@ defmodule ServiceRadar.Notifications.Escalation do
       `:condition`, and its channel set as `:channel_ids` or as `:channels`
       (maps or structs with an `:id`).
     * `:late_start_at` - when a missed first notification is being made up.
-      Ignored once `:dispatched` has an entry.
+      Capped at `:now`. Ignored once `:dispatched` has an entry.
     * `:renotify_seconds` - the governing rule's floor. Falls back to
       `rule.renotify_seconds`.
     * `:rule` - the stateful alert rule.
@@ -257,7 +258,9 @@ defmodule ServiceRadar.Notifications.Escalation do
   defp late_start(context, steps) do
     with %DateTime{} = started_at <- Map.get(context, :late_start_at),
          [_ | _] = delays <- for(step <- steps, step.channel_ids != [], do: step.delay_seconds) do
-      before(started_at, Enum.min(delays))
+      [started_at, fetch_now!(context)]
+      |> Enum.min(DateTime)
+      |> before(Enum.min(delays))
     else
       _not_late -> nil
     end

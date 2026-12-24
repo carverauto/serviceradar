@@ -1137,7 +1137,7 @@ defmodule ServiceRadar.Notifications.Dispatcher do
           steps: policy_steps(policy),
           rule: scope.rule,
           dispatched: dispatched,
-          late_start_at: late_start_at(scope.alert, lifecycle_reason)
+          late_start_at: late_start_at(scope, lifecycle_reason)
         })
 
       log_plan_diagnostics(scope.alert, route, plan)
@@ -1148,8 +1148,13 @@ defmodule ServiceRadar.Notifications.Dispatcher do
 
   # The missed-notification scan stamps `last_notification_at` before it asks for
   # the first page. When `AlertLifecycle` asks for it, the stamp is still nil.
-  defp late_start_at(alert, :fire), do: field(alert, :last_notification_at)
-  defp late_start_at(_alert, _lifecycle_reason), do: nil
+  # The stamp only marks the first page as made up late; the ladder starts at
+  # `scope.now`, the instant the plan is computed for.
+  defp late_start_at(scope, :fire) do
+    if field(scope.alert, :last_notification_at), do: scope.now
+  end
+
+  defp late_start_at(_scope, _lifecycle_reason), do: nil
 
   defp persist_plan(scope, route, policy, dedupe_key, plan, lifecycle_reason, actor, opts) do
     channels = policy_channels(policy)
