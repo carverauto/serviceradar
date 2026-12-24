@@ -126,3 +126,29 @@ func TestAxisListenerKeepsWhatItKnowsWhenALookupFails(t *testing.T) {
 		t.Fatalf("events after a failed lookup = %+v", after)
 	}
 }
+
+func TestAxisListenerForgetsStatesWhenAnotherCameraTakesTheAddress(t *testing.T) {
+	config := listenerFleet()
+	camera := &viewerAxisCamera{}
+	locator := planListener(t, config)[0].Locator
+	first := connectListener(t, config, map[string]any{"id": "192.0.2.21", "locator": locator, "challenge": listenerChallenge}, camera.handle)
+	seen, before := readListener(t, first.State, listenerEvent(listenerMotion, "1", map[string]any{"active": "1"}, 0))
+	if len(before) != 1 {
+		t.Fatalf("events before the reconnect = %+v", before)
+	}
+	ended := listenerEvent(listenerMotion, "1", map[string]any{"active": "0"}, 20)
+
+	// The same camera reconnects: motion that ended meanwhile is an event.
+	same := connectListener(t, config, map[string]any{"id": "192.0.2.21", "locator": locator, "challenge": listenerChallenge, "state": seen}, camera.handle)
+	if _, events := readListener(t, same.State, ended); len(events) != 1 || events[0].Device != "axis:camera:192.0.2.21" {
+		t.Fatalf("events from the same camera = %+v", events)
+	}
+
+	// Another camera without a serial answers at the address with its own realm;
+	// its rest state ends nothing.
+	other := strings.Replace(listenerChallenge, "INVENTED0001", "INVENTED0009", 1)
+	replaced := connectListener(t, config, map[string]any{"id": "192.0.2.21", "locator": locator, "challenge": other, "state": seen}, camera.handle)
+	if _, events := readListener(t, replaced.State, ended); len(events) != 0 {
+		t.Fatalf("events from the replacing camera = %+v", events)
+	}
+}
