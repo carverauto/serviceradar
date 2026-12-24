@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LivePauseAndOverlaysTest do
   import Phoenix.Component, only: [assign: 2]
   import Phoenix.LiveViewTest, only: [render_component: 2]
 
+  alias Phoenix.LiveView.Lifecycle
   alias Phoenix.LiveView.Socket
   alias ServiceRadar.Camera.RecordingEventClips
   alias ServiceRadar.Identity.RBAC.AuthorizationContext
@@ -113,7 +114,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LivePauseAndOverlaysTest do
     answer = {ended, live_tile("relay-session-recovered")}
 
     {:halt, page} =
-      Phoenix.LiveView.Lifecycle.handle_async({CameraRelayRecovery, make_ref()}, {:ok, [answer]}, page)
+      Lifecycle.handle_async({CameraRelayRecovery, make_ref()}, {:ok, [answer]}, page)
 
     assert page.assigns.live_tile.session.id == "relay-session-recovered"
     assert page.assigns.live_paused? == false
@@ -216,7 +217,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LivePauseAndOverlaysTest do
         %Socket{
           endpoint: ServiceRadarWebNGWeb.Endpoint,
           transport_pid: self(),
-          private: %{lifecycle: %Phoenix.LiveView.Lifecycle{}, live_temp: %{}},
+          private: %{lifecycle: %Lifecycle{}, live_temp: %{}},
           assigns: %{__changed__: %{}, flash: %{}}
         },
         current_scope: scope,
