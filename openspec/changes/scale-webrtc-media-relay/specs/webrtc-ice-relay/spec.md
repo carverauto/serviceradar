@@ -138,7 +138,8 @@ An ICE restart SHALL keep the camera session, the peer connection and the author
 ### Requirement: Relay loss and load are measured
 The system SHALL publish, per TURN pod and through JetStream under `metrics.timeseries.webrtc`, receive-buffer drops split by client port and relay ports, relayed packets and bytes in each direction, open allocations, relay ports in use, and CPU throttling.
 It SHALL alert when the drop share of received datagrams or the share of relay ports in use crosses an operator-set threshold.
-The TURN pod SHALL NOT hold NATS credentials; core SHALL collect the figures from the pods.
+The TURN pod SHALL NOT hold NATS credentials; core SHALL collect the figures from the pods, each pod once per interval however many core replicas run.
+Without a configured relay, core SHALL collect nothing and SHALL NOT create the relay's alert rules.
 
 #### Scenario: Receive buffer overflows
 - **GIVEN** a TURN pod whose client-port sockets drop datagrams above the threshold for the alert window
@@ -148,6 +149,16 @@ The TURN pod SHALL NOT hold NATS credentials; core SHALL collect the figures fro
 #### Scenario: Relay statistics are unavailable
 - **WHEN** core cannot collect figures from a TURN pod for three intervals
 - **THEN** the relay health SHALL be reported as unknown rather than healthy
+
+#### Scenario: Relay process restarts
+- **GIVEN** a TURN pod whose counters start at zero again after a restart
+- **WHEN** core collects its figures
+- **THEN** the published increase SHALL be what the relay counted since its restart, and never negative
+
+#### Scenario: Relay leaves service with an open alert
+- **GIVEN** an open alert for a TURN pod
+- **WHEN** the pod is replaced and its address no longer resolves
+- **THEN** the alert SHALL close without operator action
 
 ### Requirement: Relay parity outside Kubernetes
 The Docker Compose stack SHALL offer the TURN server as an optional profile with the same credential scheme, port bounds, receive settings and metrics as the chart.

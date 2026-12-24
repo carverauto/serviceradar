@@ -36,7 +36,7 @@ can still cross the relay twice; slice 2 removes that mode, so slice 3 follows i
 - [x] 2.3 Per-credential allocation quota; TCP relaying (RFC 6062) not offered
 - [x] 2.4 Status endpoint on a cluster-only port: drops per socket class, packets,
       bytes, allocations, ports in use, granted buffer sizes, throttling, draining
-- [ ] 2.5 core collects status and publishes `metrics.timeseries.webrtc.relay.*` to
+- [x] 2.5 core collects status and publishes `metrics.timeseries.webrtc.relay.*` to
       JetStream; alert rules for drop share, ports in use and unknown health
 - [x] 2.6 Image with non-root user, no capabilities, SBOM and signature like other
       service images; fuzz the parser entry points in CI
