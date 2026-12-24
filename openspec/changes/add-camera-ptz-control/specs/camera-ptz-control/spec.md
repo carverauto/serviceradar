@@ -189,6 +189,11 @@ The system SHALL offer direction, zoom, speed, Home and preset controls by point
 - **WHEN** the operator holds the left arrow key and releases it
 - **THEN** the camera pans left and stops on release
 
+#### Scenario: Control is still opening
+- **GIVEN** an operator took control and the camera has not answered yet
+- **THEN** the controls say that they are connecting to the camera, not that the operator is in control
+- **AND** a press released before the camera answers does not move it afterwards
+
 #### Scenario: Timeline shortcuts unaffected
 - **GIVEN** the timeline has focus
 - **WHEN** the operator presses an arrow key
