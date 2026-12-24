@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.CanvasState do
   @moduledoc false
 
   alias ServiceRadarWebNG.Dashboards
+  alias ServiceRadarWebNG.Dashboards.PanelRefreshInterval
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.LayoutHelpers
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries
 
@@ -33,7 +34,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.CanvasState do
         visual_config: panel.visual_config || %{},
         field_metadata: field_metadata(panel.field_metadata || %{}),
         layout: layout,
-        refresh_interval_seconds: panel.refresh_interval_seconds || 0,
+        refresh_interval_seconds: PanelRefreshInterval.for_panel(panel),
         preview: panel_preview(Map.get(panel_results || %{}, panel.id), panel)
       }
     end)

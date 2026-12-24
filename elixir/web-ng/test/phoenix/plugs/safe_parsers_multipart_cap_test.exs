@@ -47,6 +47,27 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
     end
   end
 
+  test "multipart file uploads respect the per-route file_length cap" do
+    oversized_ordinary_file = :binary.copy("f", @ordinary + 1)
+
+    for path <- ["/api/v1/scans", "/devices"] do
+      conn = post_multipart_file(path, oversized_ordinary_file)
+
+      assert conn.halted
+      assert conn.status == 400
+      assert conn.resp_body =~ "malformed_request"
+    end
+
+    sign_in_conn = post_multipart_file("/auth/sign-in", :binary.copy("f", 70_000))
+    assert sign_in_conn.halted
+    assert sign_in_conn.status == 400
+    assert sign_in_conn.resp_body =~ "malformed_request"
+
+    package_conn = post_multipart_file("/api/v1/dashboard-packages", oversized_ordinary_file)
+    refute package_conn.halted
+    assert %Plug.Upload{filename: "upload.bin"} = package_conn.body_params["file"]
+  end
+
   test "sign-in and token requests take only a small body" do
     for path <- ["/auth/sign-in", "/auth/local/sign-in", "/oauth/token", "/oauth/backchannel-logout"] do
       conn = post_form(path, String.duplicate("a", 8_000))
@@ -84,6 +105,9 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
 
   defp post_multipart(path, payload),
     do: post_body(path, multipart_body(payload), "multipart/form-data; boundary=#{@boundary}")
+
+  defp post_multipart_file(path, payload),
+    do: post_body(path, multipart_file_body(payload), "multipart/form-data; boundary=#{@boundary}")
 
   defp post_form(path, value), do: post_body(path, "value=" <> value, "application/x-www-form-urlencoded")
 
@@ -194,6 +218,15 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
   defp multipart_body(payload) do
     "--#{@boundary}\r\n" <>
       "Content-Disposition: form-data; name=\"note\"\r\n" <>
+      "\r\n" <>
+      payload <>
+      "\r\n--#{@boundary}--\r\n"
+  end
+
+  defp multipart_file_body(payload) do
+    "--#{@boundary}\r\n" <>
+      ~s(Content-Disposition: form-data; name="file"; filename="upload.bin"\r\n) <>
+      "Content-Type: application/octet-stream\r\n" <>
       "\r\n" <>
       payload <>
       "\r\n--#{@boundary}--\r\n"

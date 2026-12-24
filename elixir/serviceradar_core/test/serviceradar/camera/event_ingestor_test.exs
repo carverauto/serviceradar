@@ -95,6 +95,7 @@ defmodule ServiceRadar.Camera.EventIngestorTest do
     assert attrs.id == "camera-event-1"
     assert attrs.device["uid"] == "device-camera-1"
     assert attrs.device["name"] == "North Lobby Camera"
+    assert attrs.metadata["event_type"] == "ip_camera"
     assert attrs.metadata["camera_source_id"] == "camera-source-1"
     assert attrs.metadata["camera_device_uid"] == "device-camera-1"
     assert attrs.metadata["camera_stream_profile_ids"] == ["profile-main-1", "profile-sub-1"]

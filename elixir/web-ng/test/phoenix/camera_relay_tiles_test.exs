@@ -219,7 +219,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
     end
   end
 
-  test "CameraLive.Index renders the Camera Events toolbar link with a 24h axis-camera query" do
+  test "CameraLive.Index renders the Camera Events toolbar link with a 24h ip_camera query" do
     scope = synthetic_camera_scope()
     {:ok, mounted} = CameraIndex.mount(%{}, %{}, render_socket(scope, :index))
 
@@ -234,7 +234,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
     assert [href] = doc |> LazyHTML.query("#cameras-events-button") |> LazyHTML.attribute("href")
 
     assert URI.decode_www_form(href) ==
-             "/observability/events?q=in:events log_provider:axis-camera time:last_24h sort:time:desc"
+             "/observability/events?q=in:events event_type:ip_camera time:last_24h sort:time:desc"
   end
 
   test "CameraLive.Show renders event ingestion badge and per-camera Events link for active, missing, and retired tiles" do
@@ -282,7 +282,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayTilesTest do
           {active_tile, "MQTT Connected", "in:events device_uid:sr:cam-active-01 time:last_24h sort:time:desc"},
           {retired_tile, "MQTT Disconnected", "in:events device_uid:sr:cam-retired-02 time:last_24h sort:time:desc"},
           {missing_tile, "VAPIX WebSocket", "in:events device_uid:sr:cam-missing-03 time:last_24h sort:time:desc"},
-          {blank_uid_tile, nil, "in:events log_provider:axis-camera time:last_24h sort:time:desc"}
+          {blank_uid_tile, nil, "in:events event_type:ip_camera time:last_24h sort:time:desc"}
         ] do
       {:ok, mounted} = CameraShow.mount(%{"camera_source_id" => source_id}, %{}, render_socket(scope, :show))
 

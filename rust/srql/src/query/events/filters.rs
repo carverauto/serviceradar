@@ -349,11 +349,21 @@ fn apply_event_type_filter<'a>(query: EventsQuery<'a>, filter: &Filter) -> Resul
         .map(|value| {
             let literal = sql_string_literal(&value);
 
-            format!(
-                "metadata ->> 'event_type' = {literal} OR \
-                 metadata #>> '{{service_radar,event_type}}' = {literal} OR \
-                 unmapped ->> 'event_type' = {literal}"
-            )
+            if value.eq_ignore_ascii_case("ip_camera") {
+                format!(
+                    "metadata ->> 'event_type' = {literal} OR \
+                     metadata #>> '{{service_radar,event_type}}' = {literal} OR \
+                     unmapped ->> 'event_type' = {literal} OR \
+                     \"ocsf_events\".\"log_provider\" LIKE '%-camera' OR \
+                     metadata #>> '{{service_radar,source_type}}' LIKE '%-camera'"
+                )
+            } else {
+                format!(
+                    "metadata ->> 'event_type' = {literal} OR \
+                     metadata #>> '{{service_radar,event_type}}' = {literal} OR \
+                     unmapped ->> 'event_type' = {literal}"
+                )
+            }
         })
         .map(|clause| format!("({clause})"))
         .collect::<Vec<_>>();
@@ -364,7 +374,7 @@ fn apply_event_type_filter<'a>(query: EventsQuery<'a>, filter: &Filter) -> Resul
 
     let clause = clauses.join(" OR ");
     let sql_clause = if negate {
-        format!("NOT ({clause})")
+        format!("NOT COALESCE(({clause}), FALSE)")
     } else {
         format!("({clause})")
     };

@@ -1040,6 +1040,36 @@ fn event_source_filter_sql(filter: &Filter) -> Result<String> {
     Ok(any_of(clauses, negate))
 }
 
+/// Filters events by their generic category (`event_type`). For the generic
+/// `ip_camera` category, also matches historical vendor-tagged camera rows
+/// (`*-camera` providers/sources) using only flat scalar columns so every IP
+/// camera brand is included without scanning 1 MiB JSON documents.
+fn event_type_filter_sql(filter: &Filter) -> Result<String> {
+    use crate::parser::FilterOp;
+
+    match filter.op {
+        FilterOp::Eq | FilterOp::NotEq | FilterOp::In | FilterOp::NotIn => {
+            let (values, negate) = exact_values(filter, &filter.field)?;
+            if !values.iter().any(|v| v.eq_ignore_ascii_case("ip_camera")) {
+                return text_filter_sql("event_type", filter, true);
+            }
+            let clauses = values
+                .into_iter()
+                .map(|value| {
+                    let literal = sql_literal(value);
+                    if value.eq_ignore_ascii_case("ip_camera") {
+                        "COALESCE(event_type = 'ip_camera' OR log_provider = 'ip_camera' OR log_provider LIKE '%-camera' OR source_type = 'ip_camera' OR source_type LIKE '%-camera', FALSE)".to_string()
+                    } else {
+                        format!("COALESCE(event_type = {literal}, FALSE)")
+                    }
+                })
+                .collect::<Vec<_>>();
+            Ok(any_of(clauses, negate))
+        }
+        _ => text_filter_sql("event_type", filter, true),
+    }
+}
+
 /// `device_id:` / `device_uid:` / `uid:` / `source_device_uid:` on events uses an
 /// exact-key lookup over the passed-in identifier values (pre-resolved on CNPG
 /// when the caller knows the device's inventory aliases), never a cross-catalog
@@ -1410,6 +1440,7 @@ fn dataset_filter_sql(dataset: Dataset, filter: &Filter) -> Result<Option<String
         }
         ("events", "finding_rollup") => event_finding_rollup_filter_sql(filter)?,
         ("events", "source" | "source_type" | "addon_id") => event_source_filter_sql(filter)?,
+        ("events", "event_type") => event_type_filter_sql(filter)?,
         ("events", "device_id" | "device_uid" | "uid" | "source_device_uid") => {
             event_device_identity_filter_sql(filter)?
         }
@@ -7385,6 +7416,28 @@ AND milliseconds_diff({home}, start_time) > 0)"
             "{}",
             compiled.sql
         );
+    }
+
+    #[test]
+    fn ip_camera_event_type_matches_generic_category_and_vendor_camera_providers() {
+        let compiled = translate(
+            &plan("in:events event_type:ip_camera time:last_24h sort:time:desc"),
+            "serviceradar",
+            None,
+        )
+        .expect("ip_camera query");
+        assert!(compiled.sql.contains("event_type = 'ip_camera'"), "{}", compiled.sql);
+        assert!(compiled.sql.contains("log_provider LIKE '%-camera'"), "{}", compiled.sql);
+        assert!(compiled.sql.contains("source_type LIKE '%-camera'"), "{}", compiled.sql);
+        assert!(!compiled.sql.contains("get_json_string"), "{}", compiled.sql);
+
+        let negated = translate(
+            &plan("in:events !event_type:ip_camera time:last_24h"),
+            "serviceradar",
+            None,
+        )
+        .expect("negated ip_camera query");
+        assert!(negated.sql.contains("NOT ((COALESCE(event_type = 'ip_camera'"), "{}", negated.sql);
     }
 
     fn refute_postgres(sql: &str) {
