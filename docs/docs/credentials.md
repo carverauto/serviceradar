@@ -427,6 +427,15 @@ Shown only for auth methods that declare host key policies (today, Proxmox's
 `trust_on_first_use` for first-connection pinning, `skip_verify` only for
 temporary testing.
 
+### Collect events
+
+Shown only when a provider's manifest reads `collect_events` from rule metadata
+in its provisioning consumers (today, `axis`). Defaults to the manifest's
+`default` value, and saving updates `metadata.collect_events` while preserving
+other metadata on the rule. See
+[AXIS camera fleets](./wasm-plugins.md#axis-camera-fleets) for how the AXIS
+plugin uses this setting.
+
 ## How a rule reaches a plugin
 
 1. **Materialisation.** A reconciliation worker resolves the rule's target query

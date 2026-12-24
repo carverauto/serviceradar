@@ -33,7 +33,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.EventCollecti
     end
   end
 
-  @doc "Gives form params the plugin's default when the form did not send the setting."
+  @doc "Gives form params the plugin's default when missing, or drops the setting when unsupported."
   def put_form_default(params, profile) do
     if supported?(profile),
       do: Map.put_new(params, @key, form_value(%{}, profile)),
