@@ -259,7 +259,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
       Session.answer(:hold, {:error, :session_closed})
       page = event(controlling(), "ptz_hold", %{"hold_id" => "hold-1"})
       refute PtzControl.moving?(page)
-      assert LazyHTML.text(html(page)) =~ "Control ended. Press again to continue."
+      assert LazyHTML.text(html(page)) =~ "Control ended. Move the camera again to continue."
     end
 
     test "the operator releases it" do
