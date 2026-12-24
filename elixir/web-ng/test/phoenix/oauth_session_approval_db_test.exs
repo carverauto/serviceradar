@@ -62,11 +62,12 @@ defmodule ServiceRadarWebNGWeb.OAuthSessionApprovalDbTest do
   end
 
   describe "a CLI session" do
-    test "is approved by a password session only while its account may use a password", %{user: user} do
-      user = put_local_login(user, false)
-
+    test "is approved by a password session only while its account may use a password" do
       for {path, stored} <- cli_requests() do
+        user = operator()
         {:ok, view, _html} = user |> browser(%{}) |> live(path)
+        # The page stays open: only the account changes.
+        put_local_login(user, false)
 
         assert render_click(view, "approve") =~ "must sign in via your organization"
         assert stored.(user) == []
