@@ -23,7 +23,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -47,10 +46,7 @@ import (
 	gproto "google.golang.org/protobuf/proto"
 )
 
-const (
-	controlStreamReconnectDelay    = 5 * time.Second
-	controlStreamHeartbeatInterval = 60 * time.Second
-)
+const controlStreamHeartbeatInterval = 60 * time.Second
 
 const (
 	commandStatusFailed    = "failed"
@@ -229,74 +225,6 @@ func (s *controlStreamSender) Close() {
 	s.closed = true
 	_ = s.stream.CloseSend()
 	s.mu.Unlock()
-}
-
-func (p *PushLoop) controlStreamLoop(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-p.stopCh:
-			return
-		default:
-		}
-
-		if !p.isEnrolled() {
-			time.Sleep(time.Second)
-			continue
-		}
-
-		if !p.gateway.IsConnected() {
-			p.logger.Warn().Msg("Control stream unavailable; reconnecting to gateway")
-
-			if err := p.gateway.ReconnectWithBackoff(ctx); err != nil {
-				p.logger.Warn().Err(err).Msg("Control stream gateway reconnect failed")
-				continue
-			}
-		}
-
-		stream, err := p.gateway.ControlStream(ctx)
-		if err != nil {
-			p.logger.Warn().Err(err).Msg("Control stream connection failed")
-			select {
-			case <-ctx.Done():
-				return
-			case <-time.After(controlStreamReconnectDelay):
-				continue
-			}
-		}
-
-		func() {
-			sender := newControlStreamSender(stream)
-			p.setControlStreamSender(sender)
-			defer func() {
-				sender.Close()
-				p.setControlStreamSender(nil)
-			}()
-
-			if err := p.openControlStream(sender); err != nil {
-				p.logger.Warn().Err(err).Msg("Failed to send control stream hello")
-				return
-			}
-
-			if err := p.handleControlStream(ctx, stream, sender); err != nil {
-				if !errors.Is(err, io.EOF) {
-					p.logger.Warn().Err(err).Msg("Control stream ended with error")
-				}
-
-				if err := p.gateway.Disconnect(); err != nil {
-					p.logger.Warn().Err(err).Msg("Failed to reset gateway connection after control stream ended")
-				}
-			}
-		}()
-
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(controlStreamReconnectDelay):
-			continue
-		}
-	}
 }
 
 // openControlStream sends a new stream's hello, then re-sends every held
