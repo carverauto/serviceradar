@@ -106,8 +106,8 @@ spec:
 ---
 # Clients reach the client ports from the gateway's data-plane namespace, or from
 # allowedCIDRs when the Service is exposed directly. Only core-elx reaches the
-# relay ports. Nothing is admitted to the status port; kubelet probes come from the
-# node and need no rule.
+# relay ports and the status port; kubelet probes come from the node and need no
+# rule.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -150,6 +150,8 @@ spec:
         - protocol: UDP
           port: {{ $relayPorts.min }}
           endPort: {{ $relayPorts.max }}
+        - protocol: TCP
+          port: 9478
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -174,7 +176,7 @@ spec:
           port: {{ $ice.mediaPortMin }}
           endPort: {{ $ice.mediaPortMax }}
 ---
-# core-elx sends to relay ports on the TURN pod. Explicit, so it holds when
+# core-elx sends to relay ports on the TURN pod and reads its status. Explicit, so it holds when
 # same-namespace egress is not allowed chart-wide.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
@@ -198,6 +200,8 @@ spec:
         - protocol: UDP
           port: {{ $relayPorts.min }}
           endPort: {{ $relayPorts.max }}
+        - protocol: TCP
+          port: 9478
 {{- if default false $calico.enabled }}
 ---
 # Calico's ordered final Deny outranks additive Kubernetes allows; insert the
@@ -221,6 +225,12 @@ spec:
         selector: {{ printf "app == '%s'" $name | quote }}
         ports:
           - {{ printf "%d:%d" (int $relayPorts.min) (int $relayPorts.max) | quote }}
+    - action: Allow
+      protocol: TCP
+      destination:
+        selector: {{ printf "app == '%s'" $name | quote }}
+        ports:
+          - 9478
 {{- end }}
 {{- end }}
 {{- end }}

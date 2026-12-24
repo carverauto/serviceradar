@@ -209,7 +209,9 @@ The values reach the releases as environment variables:
 `externalPorts`. core-elx gets the `peerTurnUrls`, and for the chart-managed relay
 `SERVICERADAR_WEBRTC_MEDIA_PORT_RANGE` (`20000-20499`) and
 `SERVICERADAR_WEBRTC_SINGLE_HOP_TURN_HOST`, which carries `externalHostname` so
-that remote desktop peers do not allocate on that server. Without a port range,
+that remote desktop peers do not allocate on that server. It also gets
+`SERVICERADAR_WEBRTC_RELAY_STATUS_ADDRESS`, the `host:port` from which it
+[collects the relay's figures](#monitoring). Without a port range,
 viewers bind ephemeral ports. A malformed value stops core-elx at startup.
 
 ### Example: chart-managed gateway
@@ -305,8 +307,9 @@ it.
   default) and, with TLS, `externalPorts.tls` (5349 by default). Nothing
   else. The relay port range is never exposed: relay addresses are the TURN
   pod's own address, and the far end of every relayed connection is core-elx
-  inside the cluster. The status port, 9478, answers without a login and is in no
-  Service; do not publish it.
+  inside the cluster. The status port, 9478, answers without a login. Only the
+  in-cluster headless Service `serviceradar-turn-status` carries it; do not
+  publish it.
 - **DNS.** Point `externalHostname` (for example `turn.example.com`) at the
   gateway or load balancer address that carries the TURN listeners. The chart
   does not publish this record.
@@ -339,12 +342,49 @@ because Kubernetes policies add up.
 When `networkPolicy.enabled` is true, the chart adds:
 
 - `serviceradar-turn-ingress`: client ports from the gateway namespace (or
-  from `service.allowedCIDRs`), and the relay range from core-elx pods.
-- `serviceradar-turn-core-egress`: core-elx to the relay range of the TURN pod.
+  from `service.allowedCIDRs`), and the relay range and the status port, TCP 9478,
+  from core-elx pods.
+- `serviceradar-turn-core-egress`: core-elx to the relay range and the status port of the
+  TURN pod.
 - `serviceradar-turn-media-ingress`: the TURN pod to core-elx's media ports.
 - With `networkPolicy.calicoLogDenied.enabled`, Calico variants of the two egress
   policies, ordered just before the final log-and-deny policy. The one for the
   relay ends in its own log-and-deny.
+
+## Monitoring
+
+The relay holds no NATS credentials. Core reads the status of every relay each 30
+seconds from the address in `SERVICERADAR_WEBRTC_RELAY_STATUS_ADDRESS`, a
+`host:port` whose host resolves to one address per relay. The chart and the Compose
+stack set it when their relay is enabled. Without it, core collects nothing and
+creates no alert rule for relays. A malformed value stops core at startup.
+
+The figures are stored as metrics of type `webrtc.relay` with the tags
+`relay_address`, `pod` and, for the figures of one kind of socket, `socket_class`
+(`client_udp`, `relay_udp` or `client_tcp`). Query them with SRQL, also in a
+dashboard panel:
+
+```text
+in:timeseries_metrics metric_type:"webrtc.relay" metric_name:"webrtc.relay.receive_drop_percent" time:last_1h sort:timestamp:desc
+in:timeseries_metrics metric_name:"webrtc.relay.ports_used_percent" time:last_24h bucket:5m agg:max series:tags.relay_address
+```
+
+They include `allocations`, `ports_in_use`, `packets_in`, `packets_out`, `bytes_in`,
+`bytes_out`, `receive_drops`, `receive_buffer_granted` and `cpu_throttled`, each with
+the prefix `webrtc.relay.`. Counters are stored as the increase since the last
+collection.
+
+Core creates three alert rules. Each fires on 3 samples in 5 minutes and opens one
+warning per relay. Change the limits under **Settings -> Rules**, tab **Alerts**.
+
+| Rule | Fires when | What to do |
+| --- | --- | --- |
+| `webrtc_relay_receive_drops` | More than 1% of the received datagrams are dropped, per relay and socket class | Raise the [node's socket buffers](#socket-buffers-and-node-settings), then the relay's CPU limit. |
+| `webrtc_relay_ports_in_use` | More than 80% of the relay ports are in use | Widen `relayPortRange`. |
+| `webrtc_relay_health_unknown` | Core cannot read the relay's status | Check that the relay runs, and that core can reach TCP 9478 on it. The alert names the reason. |
+
+These figures cover the relay only. They do not show packets that a gateway in front
+of it drops.
 
 ## Upgrading
 
@@ -405,6 +445,9 @@ secret is generated on first start, in the `webrtc-turn-secret` volume.
 - Set `net.core.rmem_max` and `net.core.wmem_max` on the Docker host as described in
   [Socket buffers and node settings](#socket-buffers-and-node-settings).
 - The relay shares a Docker network with core-elx and with no other service.
+- core-elx collects the relay's figures as in Kubernetes. The relay is named
+  `turn-relay` in metrics and alerts. If you set `TURN_EXTERNAL_HOSTNAME` without the
+  profile, the alert for unknown health fires.
 
 ## Verifying
 
@@ -448,6 +491,7 @@ relies on the network to rule out direct pairs.
 | No relay candidates at all in `webrtc-internals` | The browser cannot reach `externalHostname` on 3478: DNS, the edge firewall, or the gateway listener. Test with TLS 5349 if UDP is blocked. |
 | TURNS fails with a certificate error | The certificate does not cover `externalHostname`, or the gateway terminates TLS instead of passing it through. |
 | Relay candidates exist but the pair never connects | A NetworkPolicy or Calico policy blocks the relay ports or the media ports between core-elx and the TURN pod. Check `networkPolicy` and the policies listed above. |
+| The alert `webrtc_relay_health_unknown` is open | See [Monitoring](#monitoring). |
 | Works for a few viewers, then new viewers fall back | The relay port range is exhausted. Widen `relayPortRange` (at least three ports per concurrent viewer). |
 | New camera viewers fall back, or remote desktop sessions fail to open, with `webrtc_capacity` | core-elx has no free media port. Widen `webrtc.media.portRange`. |
 | The TURN pod runs but is not ready | It cannot resolve `serviceradar-webrtc-media`. Its log has the DNS error. Check that a core-elx pod of the same release is running, and set `dnsCIDRs` if the cluster's DNS is not in `kube-system`. |

@@ -85,7 +85,7 @@ tests:
               - action: Log
               - action: Deny
 
-  - it: admits clients to the client ports, core-elx to the relay ports, and nobody to status
+  - it: admits clients to the client ports, and core-elx alone to the relay and status ports
     set:
       networkPolicy.enabled: true
       webrtc.turnServer.tls.enabled: true
@@ -112,6 +112,7 @@ tests:
                       serviceradar.io/webrtc-media: "true"
               ports:
                 - {protocol: UDP, port: 50000, endPort: 50099}
+                - {protocol: TCP, port: 9478}
 
   - it: admits the gateway's namespace when the relay is behind a gateway
     set:
@@ -129,7 +130,7 @@ tests:
                 matchLabels:
                   kubernetes.io/metadata.name: edge-gateway
 
-  - it: opens the media path between the relay and core-elx under the chart-wide policy
+  - it: opens the media and status paths between the relay and core-elx under the chart-wide policy
     set:
       networkPolicy.enabled: true
       networkPolicy.calicoLogDenied.enabled: true
@@ -162,6 +163,7 @@ tests:
                   - podSelector: *relayPods
                 ports:
                   - {protocol: UDP, port: 49160, endPort: 50159}
+                  - {protocol: TCP, port: 9478}
         documentSelector:
           path: metadata.name
           value: serviceradar-turn-core-egress
@@ -177,6 +179,11 @@ tests:
                 destination:
                   selector: "app == 'serviceradar-turn'"
                   ports: ["49160:50159"]
+              - action: Allow
+                protocol: TCP
+                destination:
+                  selector: "app == 'serviceradar-turn'"
+                  ports: [9478]
         documentSelector:
           path: metadata.name
           value: serviceradar-turn-core-egress-calico

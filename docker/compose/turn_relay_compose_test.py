@@ -54,6 +54,15 @@ class TurnRelayComposeTest(unittest.TestCase):
             f"${{TURN_EXTERNAL_HOSTNAME:+{media}}}",
         )
 
+    def test_core_elx_collects_its_status_when_the_relay_is_set_up(self):
+        self.assertEqual(
+            self.environment("core-elx")["SERVICERADAR_WEBRTC_RELAY_STATUS_ADDRESS"],
+            f"${{TURN_EXTERNAL_HOSTNAME:+{RELAY}:9478}}",
+        )
+        # The status names the relay by its host name, which defaults to a new
+        # container id after every recreation.
+        self.assertEqual(self.relay["hostname"], RELAY)
+
     def test_is_off_in_the_default_stack(self):
         self.assertEqual(self.relay["profiles"], ["turn"])
 

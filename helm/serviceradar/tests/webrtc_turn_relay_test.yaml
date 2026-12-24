@@ -69,7 +69,33 @@ tests:
         template: templates/core.yaml
         documentSelector: *deployment
 
-  - it: runs without privileges and probes the status port, which no Service publishes
+  - it: gives core-elx the status port of every relay pod, ready or not
+    asserts:
+      - equal:
+          path: spec
+          value:
+            clusterIP: None
+            publishNotReadyAddresses: true
+            selector:
+              app: serviceradar-turn
+            ports:
+              - name: status
+                port: 9478
+                targetPort: status
+                protocol: TCP
+        template: templates/webrtc-turn-server.yaml
+        documentSelector:
+          path: metadata.name
+          value: serviceradar-turn-status
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SERVICERADAR_WEBRTC_RELAY_STATUS_ADDRESS
+            value: serviceradar-turn-status.serviceradar-test.svc.cluster.local:9478
+        template: templates/core.yaml
+        documentSelector: *deployment
+
+  - it: runs without privileges and probes the status port
     template: templates/webrtc-turn-server.yaml
     documentSelector: *deployment
     asserts:

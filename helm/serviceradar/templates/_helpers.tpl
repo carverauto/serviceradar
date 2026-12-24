@@ -1671,6 +1671,8 @@ keeps binding ephemeral ports otherwise.
   value: {{ printf "%d-%d" (int .ice.mediaPortMin) (int .ice.mediaPortMax) | quote }}
 - name: SERVICERADAR_WEBRTC_SINGLE_HOP_TURN_HOST
   value: {{ .values.webrtc.turnServer.externalHostname | quote }}
+- name: SERVICERADAR_WEBRTC_RELAY_STATUS_ADDRESS
+  value: {{ printf "%s-status.%s.svc.cluster.local:9478" .turnServerName .namespace | quote }}
 {{- end -}}
 {{- end -}}
 

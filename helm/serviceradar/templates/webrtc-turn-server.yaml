@@ -71,6 +71,26 @@ spec:
     port: {{ $ice.mediaPortMin }}
     protocol: UDP
 ---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}-status
+  labels:
+    app.kubernetes.io/part-of: serviceradar
+    app.kubernetes.io/component: turn-server
+spec:
+  # One DNS answer per relay pod, from which core collects the figures. A relay that
+  # is not ready has to stay visible.
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: {{ $name }}
+  ports:
+  - name: status
+    port: 9478
+    targetPort: status
+    protocol: TCP
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -162,7 +182,8 @@ spec:
           containerPort: 5349
           protocol: TCP
         {{- end }}
-        # Health and figures without a login. No Service or route carries it.
+        # Health and figures without a login. Only the headless status Service
+        # carries it, for core; never add it to the client Service or a route.
         - name: status
           containerPort: 9478
           protocol: TCP

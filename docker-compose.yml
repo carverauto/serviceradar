@@ -558,6 +558,8 @@ services:
       # no TURN credential. Unset, viewers bind ephemeral ports.
       - SERVICERADAR_WEBRTC_MEDIA_PORT_RANGE=${TURN_EXTERNAL_HOSTNAME:+20000-20499}
       - SERVICERADAR_WEBRTC_SINGLE_HOP_TURN_HOST=${TURN_EXTERNAL_HOSTNAME:-}
+      # Relay figures and alerts. Unset, core collects nothing.
+      - SERVICERADAR_WEBRTC_RELAY_STATUS_ADDRESS=${TURN_EXTERNAL_HOSTNAME:+turn-relay:9478}
       # OpenTelemetry
       - OTEL_EXPORTER_OTLP_ENDPOINT=https://log-collector:4317
       - OTEL_EXPORTER_OTLP_TIMEOUT_MS=${OTEL_EXPORTER_OTLP_TIMEOUT_MS:-30000}
@@ -1007,6 +1009,8 @@ services:
   turn-relay:
     image: ghcr.io/carverauto/serviceradar-turn-relay:${APP_TAG:-latest}
     container_name: serviceradar-turn-relay
+    # Names the relay in its metrics and alerts.
+    hostname: turn-relay
     profiles:
       - turn
     ports:
