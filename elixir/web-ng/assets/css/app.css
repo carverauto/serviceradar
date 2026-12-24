@@ -5006,6 +5006,19 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   background: #f59e0b;
 }
 
+/* The dot of a tile with a player says whether pictures arrive: green while
+   the player shows live media, red once playback failed or closed, and the
+   neutral colour while it is still connecting. */
+.sr-ops-camera-tile:has(.sr-camera-relay-player.is-playing) .sr-ops-camera-tile-caption i {
+  background: #22c55e;
+}
+
+.sr-ops-camera-tile:has(.sr-camera-relay-player.is-failed) .sr-ops-camera-tile-caption i,
+.sr-ops-camera-tile:has(.sr-camera-relay-player[data-playback-state="failed"]) .sr-ops-camera-tile-caption i,
+.sr-ops-camera-tile:has(.sr-camera-relay-player[data-playback-state="closed"]) .sr-ops-camera-tile-caption i {
+  background: #ef4444;
+}
+
 .sr-ops-camera-tile-caption small.sr-ops-camera-tile-degraded {
   justify-self: start;
   max-width: 100%;
