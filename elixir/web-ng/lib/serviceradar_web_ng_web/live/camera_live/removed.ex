@@ -99,7 +99,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Removed do
                   :if={camera.still_reported_at}
                   id={"#{dom_id}-still-reported"}
                   title="The vendor still reports this camera; ingest keeps it removed"
-                  class="rounded-md border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[11px] font-medium text-sky-200"
+                  class="rounded-md border border-sky-500/40 bg-sky-500/10 px-1.5 py-0.5 text-[11px] font-medium text-sky-700 dark:text-sky-200"
                 >
                   Still reported by vendor
                 </span>

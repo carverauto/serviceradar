@@ -31,7 +31,7 @@ defmodule ServiceRadarWebNGWeb.ServiceLive.Checks.Components do
         label: "Healthy",
         count: Map.get(assigns.summary, "healthy", 0),
         query: "in:declarative_check_results status:healthy limit:50",
-        accent: "text-emerald-400",
+        accent: "text-emerald-700 dark:text-emerald-400",
         dot: "bg-emerald-400"
       },
       %{
@@ -39,7 +39,7 @@ defmodule ServiceRadarWebNGWeb.ServiceLive.Checks.Components do
         label: "Degraded",
         count: Map.get(assigns.summary, "degraded", 0),
         query: "in:declarative_check_results status:degraded limit:50",
-        accent: "text-amber-400",
+        accent: "text-amber-700 dark:text-amber-400",
         dot: "bg-amber-400"
       },
       %{
@@ -47,7 +47,7 @@ defmodule ServiceRadarWebNGWeb.ServiceLive.Checks.Components do
         label: "Down",
         count: Map.get(assigns.summary, "down", 0),
         query: "in:declarative_check_results status:down limit:50",
-        accent: "text-rose-400",
+        accent: "text-rose-600 dark:text-rose-400",
         dot: "bg-rose-400"
       },
       %{
@@ -453,9 +453,9 @@ defmodule ServiceRadarWebNGWeb.ServiceLive.Checks.Components do
       data-status={@status_str}
       class={[
         "inline-flex items-center rounded-sr-control px-2 py-0.5 text-xs font-medium",
-        @status_str == "healthy" && "bg-emerald-500/15 text-emerald-400",
-        @status_str == "degraded" && "bg-amber-500/15 text-amber-400",
-        @status_str == "down" && "bg-rose-500/15 text-rose-400",
+        @status_str == "healthy" && "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
+        @status_str == "degraded" && "bg-amber-500/15 text-amber-700 dark:text-amber-400",
+        @status_str == "down" && "bg-rose-500/15 text-rose-600 dark:text-rose-400",
         @status_str not in ["healthy", "degraded", "down"] && "bg-sr-subtle text-sr-muted"
       ]}
     >

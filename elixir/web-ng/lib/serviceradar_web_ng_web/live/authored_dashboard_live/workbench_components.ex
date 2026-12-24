@@ -88,17 +88,17 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.WorkbenchComponents do
       :if={
         @settings_open? and AccessControls.settings_available?(@dashboard, access_assigns(assigns))
       }
-      class="rounded-lg border border-slate-800/80 bg-[#0b1220]/90 text-slate-100 shadow-xl shadow-cyan-950/10 backdrop-blur-md"
+      class="rounded-lg border border-sr-line bg-sr-surface text-sr-ink shadow-sm"
     >
-      <div class="flex flex-col gap-3 border-b border-slate-800/80 px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
+      <div class="flex flex-col gap-3 border-b border-sr-line px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <p class="text-xs font-semibold uppercase tracking-normal text-cyan-400">
+          <p class="text-xs font-semibold uppercase tracking-normal text-sr-brand">
             Dashboard Workbench
           </p>
-          <h2 class="mt-1 text-lg font-semibold tracking-normal text-slate-100">
+          <h2 class="mt-1 text-lg font-semibold tracking-normal text-sr-ink">
             Compose and arrange panels
           </h2>
-          <p class="text-xs text-slate-400">
+          <p class="text-xs text-sr-muted">
             Map SRQL output into supported visuals, then drag and resize panels on the canvas.
           </p>
         </div>
@@ -130,7 +130,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.WorkbenchComponents do
       <div class="space-y-6 p-4">
         <section
           :if={AccessControls.can_manage?(@dashboard, access_assigns(assigns))}
-          class="rounded-lg border border-slate-800/80 bg-slate-950/40"
+          class="rounded-lg border border-sr-line bg-sr-canvas"
         >
           <div class="space-y-4 p-4">
             <.source_query_workbench

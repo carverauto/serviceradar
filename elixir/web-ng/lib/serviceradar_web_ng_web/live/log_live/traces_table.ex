@@ -177,7 +177,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.TracesTable do
     end
   end
 
-  defp error_count_class(count) when is_integer(count) and count > 0, do: "text-rose-400 font-bold"
+  defp error_count_class(count) when is_integer(count) and count > 0, do: "text-rose-600 dark:text-rose-400 font-bold"
   defp error_count_class(_), do: "text-sr-muted"
 
   defp trace_service_name(trace) do

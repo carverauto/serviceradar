@@ -110,7 +110,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.IndexView.Table do
                       <.icon
                         :if={agent_device_row?(row, @agent_device_uids)}
                         name="hero-bolt"
-                        class="size-4 shrink-0 text-amber-400"
+                        class="size-4 shrink-0 text-amber-700 dark:text-amber-400"
                         title="Agent device"
                       />
                       <span :if={not is_binary(device_uid)} class="truncate text-sm">

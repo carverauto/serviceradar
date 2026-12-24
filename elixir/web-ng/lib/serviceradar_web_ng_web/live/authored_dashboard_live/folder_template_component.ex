@@ -164,11 +164,11 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.FolderTemplateComponent do
   @impl true
   def render(assigns) do
     ~H"""
-    <section id={@id} class="rounded-lg border border-slate-800/80 bg-slate-950/40 p-4">
+    <section id={@id} class="rounded-lg border border-sr-line bg-sr-canvas p-4">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h3 class="text-sm font-semibold">Folder template</h3>
-          <p class="text-xs text-slate-400">
+          <p class="text-xs text-sr-muted">
             A template is offered in every folder below its own and uses that folder's variables.
           </p>
         </div>
@@ -185,7 +185,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.FolderTemplateComponent do
         </.ui_button>
       </div>
 
-      <p :if={@error} class="mt-2 text-sm text-red-400">{@error}</p>
+      <p :if={@error} class="mt-2 text-sm text-red-600 dark:text-red-400">{@error}</p>
 
       <form phx-change="search" phx-submit="search" phx-target={@myself} class="mt-3">
         <input
@@ -239,19 +239,19 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.FolderTemplateComponent do
       </div>
 
       <div :if={@preview} id="folder-template-preview" class="mt-3 space-y-2 text-sm">
-        <p class="text-xs text-slate-400">
+        <p class="text-xs text-sr-muted">
           At {Enum.map_join(@preview.path, " / ", & &1.name)} with {Enum.map_join(
             @preview.values,
             ", ",
             fn {name, value} -> "#{name}=#{value}" end
           )}
         </p>
-        <div :for={panel <- @preview.panels} class="rounded border border-slate-800 p-2">
+        <div :for={panel <- @preview.panels} class="rounded border border-sr-line p-2">
           <div class="flex justify-between gap-2">
             <span class="font-medium">{panel.title}</span>
-            <span class="text-xs text-slate-400">{panel.result}</span>
+            <span class="text-xs text-sr-muted">{panel.result}</span>
           </div>
-          <code class="mt-1 block break-all text-xs text-slate-300">{panel.query}</code>
+          <code class="mt-1 block break-all text-xs text-sr-muted">{panel.query}</code>
         </div>
         <.ui_button
           :if={!@dashboard.folder_template}
