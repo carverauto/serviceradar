@@ -185,7 +185,8 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
     end
   end
 
-  def handle_event("copy_value", %{"value" => text}, socket) when is_binary(text) do
+  # Not `value`: the browser overwrites that key with the button's own (empty) value.
+  def handle_event("copy_value", %{"text" => text}, socket) when is_binary(text) do
     {:noreply, push_event(socket, "clipboard", %{text: text})}
   end
 
@@ -871,7 +872,7 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
                       variant="ghost"
                       size="xs"
                       phx-click="copy_value"
-                      phx-value-value={@web_property.rum_site_key}
+                      phx-value-text={@web_property.rum_site_key}
                     >
                       Copy
                     </.ui_button>
@@ -940,7 +941,7 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
                 variant="ghost"
                 size="xs"
                 phx-click="copy_value"
-                phx-value-value={rum_snippet_text(@web_property, @rum_script_url, @rum_beacon_url)}
+                phx-value-text={rum_snippet_text(@web_property, @rum_script_url, @rum_beacon_url)}
               >
                 Copy Snippet
               </.ui_button>
@@ -1014,7 +1015,7 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
                         variant="ghost"
                         size="xs"
                         phx-click="copy_value"
-                        phx-value-value={to_string(@revealed_rum_client.client.id)}
+                        phx-value-text={to_string(@revealed_rum_client.client.id)}
                       >
                         Copy
                       </.ui_button>
@@ -1083,7 +1084,7 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
                             variant="ghost"
                             size="xs"
                             phx-click="copy_value"
-                            phx-value-value={to_string(client.id)}
+                            phx-value-text={to_string(client.id)}
                           >
                             Copy
                           </.ui_button>

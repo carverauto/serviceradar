@@ -69,11 +69,12 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.CatalogIndex do
   end
 
   @impl true
-  def handle_event("filter_source", %{"value" => value}, socket) when value in @source_filters do
+  # Not `value`: the browser overwrites that key with the button's own (empty) value.
+  def handle_event("filter_source", %{"filter" => value}, socket) when value in @source_filters do
     apply_filters(socket, %{socket.assigns.filters | source: value})
   end
 
-  def handle_event("filter_binding", %{"value" => value}, socket) when value in @binding_filters do
+  def handle_event("filter_binding", %{"filter" => value}, socket) when value in @binding_filters do
     apply_filters(socket, %{socket.assigns.filters | binding: value})
   end
 
@@ -130,7 +131,7 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.CatalogIndex do
                 :for={src <- @source_filters}
                 type="button"
                 phx-click="filter_source"
-                phx-value-value={src}
+                phx-value-filter={src}
                 size="xs"
                 variant={if(src == @filters.source, do: "primary", else: "ghost")}
                 active={src == @filters.source}
@@ -147,7 +148,7 @@ defmodule ServiceRadarWebNGWeb.AnsibleLive.CatalogIndex do
                 :for={state <- @binding_filters}
                 type="button"
                 phx-click="filter_binding"
-                phx-value-value={state}
+                phx-value-filter={state}
                 size="xs"
                 variant={if(state == @filters.binding, do: "primary", else: "ghost")}
                 active={state == @filters.binding}

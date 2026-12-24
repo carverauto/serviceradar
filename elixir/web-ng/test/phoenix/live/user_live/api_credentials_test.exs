@@ -20,6 +20,7 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentialsTest do
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Identity.User
+  alias ServiceRadarWebNGWeb.BrowserClick
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -241,12 +242,22 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentialsTest do
       assert text == to_string(client.id)
     end
 
-    test "copy_value pushes the clipboard event with the value", %{conn: conn} do
+    test "the Copy button on a newly created client copies its client id", %{conn: conn, user: user} do
       {:ok, lv, _html} = live(conn, ~p"/settings/api-credentials")
 
-      render_click(lv, "copy_value", %{"value" => "copied-value"})
+      render_click(lv, "open_create_modal")
 
-      assert_push_event(lv, "clipboard", %{text: "copied-value"})
+      lv
+      |> form("#create-api-client-modal form", %{"client" => %{"name" => "Copy Button Client", "scopes" => ["read"]}})
+      |> render_submit()
+
+      {:ok, clients} = OAuthClient.list_by_user(user.id, actor: user)
+      client = Enum.find(clients, &(&1.name == "Copy Button Client"))
+
+      lv |> element(~s(#api-client-secret-modal button[phx-click="copy_value"])) |> BrowserClick.click()
+
+      assert_push_event(lv, "clipboard", %{text: text})
+      assert text == to_string(client.id)
     end
   end
 

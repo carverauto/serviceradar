@@ -322,7 +322,7 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilder do
                     class="inline-flex cursor-pointer items-center rounded-full border border-sr-line bg-sr-subtle px-2 text-xs font-semibold text-sr-muted transition-colors hover:border-sr-brand/40 hover:bg-sr-brand/10 hover:text-sr-brand"
                     phx-click="select_attribute"
                     phx-value-key={key}
-                    phx-value-value={value}
+                    phx-value-expected={value}
                     phx-target={@myself}
                   >
                     {key}={truncate(value, 20)}
@@ -472,7 +472,8 @@ defmodule ServiceRadarWebNGWeb.Components.PromotionRuleBuilder do
     {:noreply, socket}
   end
 
-  def handle_event("select_attribute", %{"key" => key, "value" => value}, socket) do
+  # Not `value`: the browser overwrites that key with the button's own (empty) value.
+  def handle_event("select_attribute", %{"key" => key, "expected" => value}, socket) do
     form_data = form_to_map(socket.assigns.form)
 
     updated =

@@ -41,7 +41,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.FlowComponents.Widgets do
           class="w-full text-left group"
           phx-click="topn_filter"
           phx-value-field={@filter_field}
-          phx-value-value={item["filter_value"] || item["label"]}
+          phx-value-filter={item["filter_value"] || item["label"]}
         >
           <div class="flex items-center justify-between text-xs">
             <span class="font-mono truncate max-w-[60%] group-hover:text-sr-brand transition-colors">
@@ -81,7 +81,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.FlowComponents.Widgets do
         variant={if(@active_value == item.label, do: "primary", else: "ghost")}
         phx-click="facet_toggle"
         phx-value-field={@field}
-        phx-value-value={Map.get(item, :filter_value) || item.label}
+        phx-value-filter={Map.get(item, :filter_value) || item.label}
       >
         {item.label}
       </.ui_button>

@@ -298,7 +298,7 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
                         variant="ghost"
                         size="xs"
                         phx-click="copy_value"
-                        phx-value-value={to_string(@revealed_docs_search_client.client.id)}
+                        phx-value-text={to_string(@revealed_docs_search_client.client.id)}
                       >
                         Copy
                       </.ui_button>
@@ -643,7 +643,7 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
             <.ui_button
               type="button"
               phx-click="copy_value"
-              phx-value-value={@client.id}
+              phx-value-text={@client.id}
               size="sm"
               variant="outline"
             >
@@ -806,7 +806,8 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
     {:noreply, push_event(socket, "clipboard", %{text: id})}
   end
 
-  def handle_event("copy_value", %{"value" => value}, socket) do
+  # Not `value`: the browser overwrites that key with the button's own (empty) value.
+  def handle_event("copy_value", %{"text" => value}, socket) do
     {:noreply, push_event(socket, "clipboard", %{text: value})}
   end
 

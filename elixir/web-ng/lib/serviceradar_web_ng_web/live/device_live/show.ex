@@ -1801,7 +1801,8 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     src_port dst_port
   )
 
-  def handle_event("topn_filter", %{"field" => field, "value" => value}, socket)
+  # Not `value`: the browser overwrites that key with the button's own (empty) value.
+  def handle_event("topn_filter", %{"field" => field, "filter" => value}, socket)
       when field in @allowed_flow_filter_fields do
     {:noreply,
      FlowRuntime.apply_topn_filter(
@@ -1818,7 +1819,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
     {:noreply, FlowRuntime.clear_topn_filter(socket, srql_module(), @flows_limit)}
   end
 
-  def handle_event("facet_toggle", %{"field" => field, "value" => value}, socket)
+  def handle_event("facet_toggle", %{"field" => field, "filter" => value}, socket)
       when field in @allowed_flow_filter_fields do
     {:noreply,
      FlowRuntime.toggle_facet(
