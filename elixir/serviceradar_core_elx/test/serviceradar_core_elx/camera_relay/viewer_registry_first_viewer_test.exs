@@ -60,9 +60,14 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistryFirstViewerTest do
     :ok = ViewerRegistry.relay_started(relay)
     fire(relay)
 
-    assert_receive {:request_close, ^relay, _closer, opts}
+    assert_receive {:request_close, ^relay, closer, opts}
     assert opts[:reason] == "viewer idle timeout"
     assert_receive {:mark_closing, ^relay, %{viewer_count: 0}}
+
+    state = await_close(closer)
+    assert state.closing == %{}
+    refute MapSet.member?(state.unwatched, relay)
+    refute Map.has_key?(state.close_timers, relay)
   end
 
   test "a relay a viewer joined before the first-viewer timer stays open", %{relay: relay} do
@@ -86,9 +91,10 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistryFirstViewerTest do
     fire(relay)
 
     assert_receive {:request_close, ^relay, closer, _opts}
-    ref = Process.monitor(closer)
-    assert_receive {:DOWN, ^ref, :process, ^closer, _reason}
 
+    state = await_close(closer)
+    assert state.closing == %{}
+    assert MapSet.member?(state.unwatched, relay)
     assert Process.read_timer(timer(relay)) > @idle_close_ms
     refute_received {:mark_closing, ^relay, _attrs}
   end
@@ -125,6 +131,13 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistryFirstViewerTest do
   end
 
   defp timer(relay), do: Map.fetch!(:sys.get_state(ViewerRegistry).close_timers, relay)
+
+  # Waits until the registry has taken the close task's answer.
+  defp await_close(closer) do
+    ref = Process.monitor(closer)
+    assert_receive {:DOWN, ^ref, :process, ^closer, _reason}
+    :sys.get_state(ViewerRegistry)
+  end
 
   # Fires the relay's pending timer now.
   defp fire(relay) do
