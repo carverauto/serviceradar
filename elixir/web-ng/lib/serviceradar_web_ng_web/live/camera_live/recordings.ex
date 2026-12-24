@@ -32,6 +32,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   alias ServiceRadarWebNGWeb.CameraLive.PtzControl
   alias ServiceRadarWebNGWeb.CameraLive.RecordingsComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
+  alias ServiceRadarWebNGWeb.CameraRelayRecovery
   alias ServiceRadarWebNGWeb.CameraSemanticSearch
 
   require Ash.Query
@@ -189,7 +190,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
 
     if connected?(socket), do: CameraAccessRecheck.schedule()
 
-    {:ok, socket}
+    {:ok, CameraRelayRecovery.attach(socket, &live_tiles/1, &show_recovered_tile/3)}
   end
 
   @impl true
@@ -4888,6 +4889,14 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
     else
       socket
     end
+  end
+
+  defp live_tiles(%{assigns: %{live_mode?: true, live_tile: %{} = tile}}), do: [tile]
+  defp live_tiles(_socket), do: []
+
+  defp show_recovered_tile(socket, shown, tile) do
+    if CameraMultiview.session_id(tile) != CameraMultiview.session_id(shown), do: schedule_live_relay_refresh(tile)
+    socket |> assign(:live_tile, tile) |> subscribe_live_tile(tile)
   end
 
   defp subscribe_live_tile(socket, tile) do

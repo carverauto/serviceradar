@@ -167,7 +167,7 @@ describe("dashboard camera API", () => {
   test("a camera that fails says why and leaves the other tiles playing", async () => {
     const fetchImpl = vi
       .fn(async () => jsonResponse(201, {data: relaySession()}))
-      .mockImplementationOnce(async () => jsonResponse(409, {error: "agent_offline", message: "assigned agent is offline"}))
+      .mockImplementationOnce(async () => jsonResponse(409, {error: "camera_retired", message: "This camera was removed"}))
     const {api} = build({fetchImpl})
     const events = []
 
@@ -177,7 +177,7 @@ describe("dashboard camera API", () => {
     const other = api.open({camera_source_id: SOURCE, stream_profile_id: PROFILE}).attach(fakeContainer())
     await flush()
 
-    expect(events.at(-1)).toEqual({state: "failed", reason: "agent_offline", message: "assigned agent is offline"})
+    expect(events.at(-1)).toEqual({state: "failed", reason: "camera_retired", message: "This camera was removed"})
     expect(other.relaySessionId).toBe("relay-1")
   })
 

@@ -159,8 +159,8 @@ export function createDashboardCameraApi({
     let relaySession = null
     let viewer = null
     let requestToken = 0
-    // An ended relay is being replaced. Its viewer stays until then, holding the
-    // last picture.
+    // Another relay is asked for after one ended or was refused. The viewer of an
+    // ended one stays until then, holding the last picture.
     let replacing = false
     const retry = createRelayRetry({setTimer, clearTimer, random, now})
 
@@ -235,9 +235,9 @@ export function createDashboardCameraApi({
       admission.end(handle)
     }
 
-    // A request that failed while an ended relay is being replaced is tried again.
+    // A refusal may pass, as when the agent is offline, so the relay is asked for again.
     const requestFailed = (failedDetail) => {
-      if (!replacing || !replaceRelay(failedDetail)) fail(CAMERA_HANDLE_STATES.FAILED, failedDetail)
+      if (!replaceRelay(failedDetail)) fail(CAMERA_HANDLE_STATES.FAILED, failedDetail)
     }
 
     const requestSession = async () => {
@@ -266,11 +266,13 @@ export function createDashboardCameraApi({
         }
 
         if (!response.ok || !body?.data?.id) {
-          if (FINAL_REQUEST_STATUSES.includes(response.status) || body?.error === CAMERA_RETIRED) replacing = false
-          requestFailed({
+          const refused = {
             reason: body?.error || "relay_session_unavailable",
             message: body?.message || "camera relay session could not be opened",
-          })
+          }
+          const final = FINAL_REQUEST_STATUSES.includes(response.status) || body?.error === CAMERA_RETIRED
+          if (final) fail(CAMERA_HANDLE_STATES.FAILED, refused)
+          else requestFailed(refused)
           return
         }
 

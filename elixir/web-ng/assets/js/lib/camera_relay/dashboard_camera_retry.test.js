@@ -20,7 +20,7 @@ async function flush() {
 
 // Opens one tile whose relay requests are answered by `answers` in order; the last
 // answer repeats. Timers run only when the test fires them.
-async function playingTile(answers) {
+async function openTile(answers) {
   const timers = []
   const viewers = []
   const clock = {ms: 0}
@@ -51,8 +51,6 @@ async function playingTile(answers) {
   handle.onState((event) => events.push(event))
   handle.attach(container)
   await flush()
-  viewers[0].options.setSurfaceVisibility("membrane_webrtc")
-  viewers[0].options.onStateChange("playing")
 
   const fireTimer = async () => {
     const timer = timers.at(-1)
@@ -62,7 +60,14 @@ async function playingTile(answers) {
   return {handle, viewers, timers, requests, events, clock, fireTimer, video: container.children.find(({tagName}) => tagName === "video")}
 }
 
-describe("a dashboard camera whose relay ended", () => {
+async function playingTile(answers) {
+  const tile = await openTile(answers)
+  tile.viewers[0].options.setSurfaceVisibility("membrane_webrtc")
+  tile.viewers[0].options.onStateChange("playing")
+  return tile
+}
+
+describe("a dashboard camera that lost or was refused its relay", () => {
   beforeEach(() => vi.stubGlobal("document", {querySelector: () => null}))
   afterEach(() => vi.unstubAllGlobals())
 
@@ -87,6 +92,18 @@ describe("a dashboard camera whose relay ended", () => {
     expect(viewers[1].start).toHaveBeenCalled()
     expect(handle.relaySessionId).toBe("relay-2")
     expect(timers.map(({delayMs}) => delayMs)).toEqual([2_000, 10_000])
+  })
+
+  test("a tile opened while its agent is offline plays once the agent is back", async () => {
+    const {handle, viewers, events, fireTimer} = await openTile([agentOffline(), agentOffline(), opened("relay-1")])
+    expect(events.at(-1)).toMatchObject({state: "requesting", reason: "agent_offline"})
+
+    await fireTimer()
+    expect(viewers).toHaveLength(0)
+    await fireTimer()
+
+    expect(viewers[0].start).toHaveBeenCalled()
+    expect(handle.relaySessionId).toBe("relay-1")
   })
 
   test("stops asking after a bounded number of attempts and says why", async () => {

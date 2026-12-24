@@ -56,6 +56,7 @@ describe("a viewer whose relay ended", () => {
 
   afterEach(() => {
     viewer?.close()
+    vi.useRealTimers()
     vi.unstubAllGlobals()
   })
 
@@ -102,5 +103,52 @@ describe("a viewer whose relay ended", () => {
 
     expect(seen.playing.at(-1)).toEqual({playing: false, failed: true})
     expect(seen.status["player-status"]).toBe("Live video stopped")
+  })
+
+  test("stops asking for a WebRTC session once the camera refused its credentials", async () => {
+    vi.useFakeTimers()
+    window.RTCPeerConnection = class {}
+    const fetchMock = vi.fn(async () => ({
+      ok: false,
+      status: 404,
+      json: async () => ({error: "relay_session_not_found", message: "relay session was not found"}),
+    }))
+    vi.stubGlobal("fetch", fetchMock)
+    vi.stubGlobal("document", {querySelector: () => null})
+    const states = []
+    viewer = new CameraRelayViewer({
+      streamPath: "/v1/camera-relay-sessions/relay-1/stream",
+      webrtcSignalingPath: "/api/camera-relay-sessions/relay-1/webrtc/session",
+      playbackMetadata: {
+        preferred_playback_transport: "membrane_webrtc",
+        available_playback_transports: ["membrane_webrtc", "websocket_h264_annexb_webcodecs"],
+        webrtc_playback_transport: "membrane_webrtc",
+      },
+      getCanvas: () => null,
+      getVideo: () => null,
+      report: () => {},
+      onStateChange: (state, detail) => states.push({state, ...detail}),
+    })
+    viewer.start()
+    await vi.advanceTimersByTimeAsync(0)
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    FakeSocket.instances[0].emit(
+      "message",
+      endedRelay({
+        status: "failed",
+        playback_state: "failed",
+        termination_kind: "failure",
+        failure_reason: "authentication_failed: 401",
+        failure_summary: "The camera refused the stream: authentication failed (401).",
+        retryable: false,
+      })
+    )
+    await vi.runOnlyPendingTimersAsync()
+    await vi.advanceTimersByTimeAsync(60_000)
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    expect(FakeSocket.instances).toHaveLength(1)
+    expect(states.at(-1)).toMatchObject({state: "failed", message: "The camera refused the stream: authentication failed (401)."})
   })
 })
