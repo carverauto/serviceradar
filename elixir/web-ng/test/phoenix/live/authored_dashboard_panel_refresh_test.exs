@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardPanelRefreshTest do
   import Phoenix.LiveViewTest
 
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelRefresh
+  alias ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelRefreshComponents
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelSchedule
 
   @moduletag :db_free
@@ -22,16 +23,23 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardPanelRefreshTest do
 
     def mount(_params, %{"panels" => panels, "test" => test}, socket) do
       load = fn scope, _dashboard, panel, values ->
-        send(test, {:load, self(), panel.id, {scope, values}})
+        case Process.delete(:answer) do
+          nil ->
+            send(test, {:load, self(), panel.id, {scope, values}})
 
-        receive do
-          {:answer, answer} -> answer
+            receive do
+              {:answer, answer} -> answer
+            end
+
+          answer ->
+            answer
         end
       end
 
       {:ok,
        socket
        |> assign(
+         test: test,
          current_scope: :viewer,
          dashboard: %{panels: panels},
          editing_panel_id: nil,
@@ -45,6 +53,20 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardPanelRefreshTest do
 
     def handle_event("edit", %{"id" => id}, socket), do: {:noreply, assign(socket, :editing_panel_id, id)}
     def handle_event("restart", _params, socket), do: {:noreply, PanelRefresh.start(socket)}
+
+    # A refresh the viewer asked for, answered at once.
+    def handle_event("run_now", %{"id" => id, "answer" => answer}, socket) do
+      Process.put(:answer, run_now_answer(answer))
+      panel = Enum.find(socket.assigns.dashboard.panels, &(&1.id == id))
+      {:noreply, PanelRefresh.run_now(socket, panel)}
+    end
+
+    def terminate(_reason, socket) do
+      send(socket.assigns.test, {:stopped_with_timers, Map.keys(socket.private[PanelRefresh].panels)})
+    end
+
+    defp run_now_answer("access_lost"), do: {:error, :access_lost}
+    defp run_now_answer("trend_failed"), do: {:ok, {:ok, table("now")}, {:error, "The trend is unavailable."}}
 
     def render(assigns) do
       ~H"""
@@ -163,6 +185,23 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardPanelRefreshTest do
     send(load, {:answer, {:error, :access_lost}})
 
     assert_redirect(view, "/analytics")
+    assert_receive {:stopped_with_timers, []}
+  end
+
+  test "a viewer who may no longer open the dashboard leaves it when refreshing a panel by hand" do
+    view = open([panel("events", 5), panel("alerts", 5)])
+    render_hook(view, "run_now", %{"id" => "events", "answer" => "access_lost"})
+
+    assert_redirect(view, "/analytics")
+    assert_receive {:stopped_with_timers, []}
+  end
+
+  test "a refresh by hand whose trend failed says that it failed" do
+    view = open([panel("events", 5)])
+    render_hook(view, "run_now", %{"id" => "events", "answer" => "trend_failed"})
+
+    assert :sys.get_state(view.pid).socket.assigns.flash == %{"error" => "Panel could not be refreshed"}
+    assert Map.has_key?(timers(view), "events")
   end
 
   test "the panel being edited waits until its editor is closed" do
@@ -204,6 +243,20 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardPanelRefreshTest do
     due = [{"a", now - 9_000_000}, {"later", now + 40}, {"b", now - 1}, {"c", now}]
 
     assert PanelSchedule.catch_up(due, now) == [{"a", now}, {"later", now + 40}, {"b", now + 250}, {"c", now + 500}]
+  end
+
+  test "the refresh badge abbreviates whole minutes and hours only" do
+    badge = fn seconds ->
+      render_component(&PanelRefreshComponents.refresh_badge/1, panel: panel("events", seconds))
+    end
+
+    labels = [{5, "5s"}, {60, "1m"}, {90, "90s"}, {120, "2m"}, {3_600, "1h"}, {5_400, "90m"}, {5_430, "5430s"}]
+
+    for {seconds, label} <- labels do
+      assert badge.(seconds) =~ ~r/Refresh #{label}\b/
+    end
+
+    refute badge.(0) =~ "Refresh"
   end
 
   defp panel(id, seconds) do

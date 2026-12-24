@@ -49,7 +49,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelRefreshComponents do
     """
   end
 
-  defp duration(seconds) when seconds < 60, do: "#{seconds}s"
-  defp duration(seconds) when seconds < 3_600, do: "#{div(seconds, 60)}m"
-  defp duration(seconds), do: "#{div(seconds, 3_600)}h"
+  defp duration(seconds) when rem(seconds, 3_600) == 0, do: "#{div(seconds, 3_600)}h"
+  defp duration(seconds) when rem(seconds, 60) == 0, do: "#{div(seconds, 60)}m"
+  defp duration(seconds), do: "#{seconds}s"
 end

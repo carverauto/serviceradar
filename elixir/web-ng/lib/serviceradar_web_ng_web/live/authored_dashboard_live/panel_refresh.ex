@@ -72,15 +72,19 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelRefresh do
     socket = stop(socket, panel.id)
     result = state(socket).load.(scope, dashboard, panel, values)
 
-    socket = socket |> show(panel.id, result) |> schedule(panel, interval_ms(panel))
+    socket = show(socket, panel.id, result)
 
     case result do
-      {:ok, {:error, _reason}, _trend} -> put_flash(socket, :error, "Panel could not be refreshed")
-      {:ok, _result, _trend} -> put_flash(socket, :info, "Panel refreshed")
       {:error, :access_lost} -> socket
-      {:error, _reason} -> put_flash(socket, :error, "Panel could not be refreshed")
+      {:ok, {:error, _reason}, _trend} -> refreshed(socket, panel, :error, "Panel could not be refreshed")
+      {:ok, _result, {:error, _reason}} -> refreshed(socket, panel, :error, "Panel could not be refreshed")
+      {:ok, _result, _trend} -> refreshed(socket, panel, :info, "Panel refreshed")
+      {:error, _reason} -> refreshed(socket, panel, :error, "Panel could not be refreshed")
     end
   end
+
+  defp refreshed(socket, panel, kind, message),
+    do: socket |> schedule(panel, interval_ms(panel)) |> put_flash(kind, message)
 
   defp handle_event("dashboard_tab_visibility", %{"visible" => visible?}, socket) when is_boolean(visible?),
     do: {:halt, set_visible(socket, visible?)}
@@ -161,7 +165,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelRefresh do
 
     panel = Enum.find(panels(socket), &(&1.id == panel_id))
     socket = socket |> stop(panel_id) |> show(panel_id, result)
-    if panel, do: schedule(socket, panel, interval_ms(panel)), else: socket
+    if panel && result != {:error, :access_lost}, do: schedule(socket, panel, interval_ms(panel)), else: socket
   end
 
   defp show(socket, _panel_id, {:error, :access_lost}) do

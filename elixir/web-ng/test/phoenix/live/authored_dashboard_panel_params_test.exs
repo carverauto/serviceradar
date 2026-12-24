@@ -94,5 +94,36 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParamsTest do
 
       assert {:error, "tour_interval_seconds" <> _} = CameraGrid.validate("in:cameras", attrs.visual_config)
     end
+
+    test "stores no refresh interval, even one entered before switching to it that could not be saved" do
+      camera_grid = fn seconds ->
+        PanelParams.default()
+        |> Map.merge(%{"visual_type" => "camera_grid", "refresh_interval_seconds" => seconds})
+        |> PanelParams.attrs()
+        |> Map.fetch!(:refresh_interval_seconds)
+      end
+
+      assert Enum.map(["30", "3", "soon"], camera_grid) == [0, 0, 0]
+    end
+
+    test "opens and duplicates without a stored refresh interval" do
+      panel = %{
+        dataset_key: "wall",
+        title: "Gates",
+        srql_query: "in:cameras",
+        builder_state: %{},
+        visual_type: :camera_grid,
+        data_binding: %{},
+        display_config: %{},
+        visual_config: %{},
+        field_metadata: %{},
+        layout: %{},
+        metadata: %{},
+        refresh_interval_seconds: 30
+      }
+
+      assert PanelParams.from_panel(panel)["refresh_interval_seconds"] == "0"
+      assert PanelParams.duplicate_attrs(panel, %{id: "dashboard", panels: [panel]}).refresh_interval_seconds == 0
+    end
   end
 end
