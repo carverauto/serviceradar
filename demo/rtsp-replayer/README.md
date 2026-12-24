@@ -153,7 +153,7 @@ default to the corresponding binaries under `/usr/local/bin`.
 Port: 8554/tcp (RTSP over TCP only). Use TCP probes on 8554. Mount an
 `emptyDir` at `/var/lib/replayer` so container restarts skip the clip
 re-download and the encode, and the supervisor can write its config beside
-`clips/`. Sources take about 135 MB and renditions about 95 MB. The probes only
+`clips/`. Sources take about 135 MB and renditions about 55 MB. The probes only
 cover MediaMTX: on a new pod the port opens before the clips are encoded.
 Deploy the image **by digest** from the workflow summary, not
 `:latest`.
