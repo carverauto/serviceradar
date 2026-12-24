@@ -1352,4 +1352,35 @@ defmodule ServiceRadar.EventWriter.PipelineAckTest do
       assert sized[:falco][:batch_size] == 128
     end
   end
+
+  describe "transient failure classification" do
+    alias ServiceRadar.EventWriter.Processors.EdgeRecord
+
+    test "exposure delivery contention reasons are wrapped as TransientMessageError" do
+      for reason <- [
+            :exposure_delivery_busy,
+            :exposure_delivery_ownership_lost,
+            {:exposure_delivery_session_unavailable, :closed}
+          ] do
+        assert %TransientMessageError{reason: ^reason} = Pipeline.transient_reason(reason)
+      end
+
+      assert :unexpected_error = Pipeline.transient_reason(:unexpected_error)
+    end
+
+    test "transient NATS publish failures on edge records are classified as retryable" do
+      for reason <- [
+            {:metrics_publish_failed, :no_responders},
+            {:metrics_publish_failed, :not_connected},
+            {:telemetry_metrics_publish_failed, :timeout},
+            {:flow_attribution_publish_failed, :no_responders},
+            {:otlp_relay_publish_failed, {:error, :disconnected}}
+          ] do
+        assert EdgeRecord.transient_publish_failure?(reason)
+      end
+
+      refute EdgeRecord.transient_publish_failure?({:metrics_publish_failed, :invalid_payload})
+      refute EdgeRecord.transient_publish_failure?(:unknown_reason)
+    end
+  end
 end

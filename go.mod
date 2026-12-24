@@ -29,7 +29,7 @@ require (
 	github.com/nats-io/nats-server/v2 v2.15.4
 	github.com/nats-io/nats.go v1.56.0
 	github.com/nats-io/nkeys v0.5.1
-	github.com/pierrec/lz4/v4 v4.1.30
+	github.com/pierrec/lz4/v4 v4.2.0
 	github.com/pion/logging v0.2.4
 	github.com/pion/rtcp v1.2.21
 	github.com/pion/rtp v1.10.6
@@ -58,7 +58,7 @@ require (
 	golang.org/x/sys v0.51.0
 	golang.org/x/time v0.16.0
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20261202194610-22e8acf14972
-	google.golang.org/grpc v1.85.0
+	google.golang.org/grpc v1.86.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
 	k8s.io/api v0.38.0
@@ -68,7 +68,7 @@ require (
 )
 
 require (
-	cloud.google.com/go/compute/metadata v0.9.0 // indirect
+	cloud.google.com/go/compute/metadata v0.10.0 // indirect
 	deps.dev/api/v3 v3.0.0-20261124225914-319c5d33029f // indirect
 	deps.dev/util/maven v0.0.0-20261124225914-319c5d33029f // indirect
 	deps.dev/util/resolve v0.0.0-20261124225914-319c5d33029f // indirect

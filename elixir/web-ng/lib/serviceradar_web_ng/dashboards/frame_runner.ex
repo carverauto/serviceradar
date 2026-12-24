@@ -14,7 +14,7 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
   @max_frames 12
   @default_frame_timeout_ms 10_000
   @max_frame_timeout_ms 30_000
-  @default_frame_concurrency 6
+  @default_frame_concurrency 8
   @event_frame_entities ~w(events security_findings scan_activity dns_activity)
   @synthetic_frame_fields ~w(resolved_device_uid)
 
@@ -441,7 +441,9 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
           map_value(raw_correlation, "hostname"),
           map_value(raw_output_fields, "k8s.node.name"),
           map_value(raw_output_fields, "host.name"),
-          value(row, "host")
+          value(row, "host"),
+          non_canonical_device_uid(string_at(row, ["device", "uid"])),
+          non_canonical_device_uid(string_at(raw, ["device", "uid"]))
         ]),
       name:
         first_present([
@@ -513,6 +515,9 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
   defp map_value(_map, _key), do: nil
 
   defp value(row, key), do: normalize_string(map_value(row, key))
+
+  defp non_canonical_device_uid("sr:" <> _), do: nil
+  defp non_canonical_device_uid(value), do: normalize_string(value)
 
   defp first_present(values) do
     Enum.find_value(values, &normalize_string/1)

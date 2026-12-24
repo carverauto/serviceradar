@@ -2111,6 +2111,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       <.obs_stat
         title="Errors"
         value={format_compact_int(@error_spans)}
+        subtitle="View in traces"
         icon="hero-exclamation-triangle"
         tone={if @error_spans > 0, do: "error", else: "success"}
         href={
@@ -2123,6 +2124,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
       <.obs_stat
         title="Error Rate"
         value={"#{format_pct(@error_rate)}%"}
+        subtitle="View in traces"
         icon="hero-trending-up"
         tone={if @error_rate > 1.0, do: "error", else: "success"}
         href={

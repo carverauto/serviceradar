@@ -554,10 +554,39 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecord do
       reason == :sync_run_incomplete ->
         raise EdgeRecordTransientError, reason: reason
 
+      transient_publish_failure?(reason) ->
+        raise EdgeRecordTransientError, reason: reason
+
       true ->
         raise "edge record publish failed: #{inspect(reason)}"
     end
   end
+
+  @transient_transport_reasons [
+    :timeout,
+    :no_responders,
+    :not_connected,
+    :disconnected,
+    :connection_closed,
+    :nats_unavailable,
+    :econnrefused,
+    :closed,
+    :ehostunreach,
+    :enetunreach
+  ]
+
+  @doc false
+  def transient_publish_failure?({tag, inner}) when is_atom(tag) do
+    String.ends_with?(Atom.to_string(tag), "_publish_failed") and
+      transient_transport_reason?(inner)
+  end
+
+  def transient_publish_failure?(_reason), do: false
+
+  defp transient_transport_reason?(reason) when reason in @transient_transport_reasons, do: true
+  defp transient_transport_reason?({:timeout, _}), do: true
+  defp transient_transport_reason?({:error, inner}), do: transient_transport_reason?(inner)
+  defp transient_transport_reason?(_reason), do: false
 
   defp run_transaction(
          repo,

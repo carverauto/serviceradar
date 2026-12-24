@@ -1166,7 +1166,7 @@ spec:
               - pid
           initialDelaySeconds: 10
           periodSeconds: 10
-          timeoutSeconds: 5
+          timeoutSeconds: 10
           failureThreshold: 3
       volumes:
       {{- include "serviceradar.nvrRecoveryVolume" . | nindent 6 }}
@@ -1300,6 +1300,7 @@ metadata:
     app.kubernetes.io/part-of: serviceradar
 spec:
   clusterIP: None
+  publishNotReadyAddresses: true
   selector:
     app: serviceradar-core
   ports:

@@ -1235,6 +1235,7 @@ metadata:
   name: serviceradar-web-ng-headless
 spec:
   clusterIP: None
+  publishNotReadyAddresses: true
   selector:
     app: serviceradar-web-ng
   ports:

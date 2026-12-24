@@ -470,16 +470,24 @@ defmodule ServiceRadar.EventWriter.Pipeline do
 
   defp mark_transient(result), do: result
 
-  defp transient_reason({:warehouse_load, _dataset, load_reason} = reason) do
+  @doc false
+  def transient_reason({:warehouse_load, _dataset, load_reason} = reason) do
     if StreamLoad.transient?(load_reason),
       do: %TransientMessageError{reason: reason},
       else: reason
   end
 
-  defp transient_reason(:trace_migration_paused = reason),
+  def transient_reason(:trace_migration_paused = reason),
     do: %TransientMessageError{reason: reason}
 
-  defp transient_reason(reason), do: reason
+  def transient_reason(reason)
+      when reason in [:exposure_delivery_busy, :exposure_delivery_ownership_lost],
+      do: %TransientMessageError{reason: reason}
+
+  def transient_reason({:exposure_delivery_session_unavailable, _} = reason),
+    do: %TransientMessageError{reason: reason}
+
+  def transient_reason(reason), do: reason
 
   # Returns the level it logged at. A denied republish is logged once per subject by the broker
   # error filter, and a refused edge record once by its dead-letter; both are dead-lettered

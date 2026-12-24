@@ -174,8 +174,8 @@ defmodule ServiceRadar.Plugins.OwnedAssignmentRetractionDbTest do
     test "narrowing a policy's inputs retracts only the agents it no longer resolves", ctx do
       kept_agent = "agent-kept-#{ctx.unique}"
       dropped_agent = "agent-dropped-#{ctx.unique}"
-      device!(kept_agent, "192.0.2.#{rem(ctx.unique, 254) + 1}")
-      device!(dropped_agent, "198.51.100.#{rem(ctx.unique, 254) + 1}")
+      device!(kept_agent)
+      device!(dropped_agent)
 
       policy = policy!(ctx, [agent_input(kept_agent), agent_input(dropped_agent)])
       kept = assignment!(ctx, to_string(policy.id), "SITE02-#{ctx.unique}", agent_uid: kept_agent)
@@ -205,9 +205,7 @@ defmodule ServiceRadar.Plugins.OwnedAssignmentRetractionDbTest do
     setup ctx do
       agents = Enum.map(1..101, &"agent-wide-#{ctx.unique}-#{&1}")
 
-      agents
-      |> Enum.with_index(1)
-      |> Enum.each(fn {agent_uid, n} -> device!(agent_uid, "198.51.100.#{n}") end)
+      Enum.each(agents, &device!/1)
 
       selection = "in:devices hostname:host-agent-wide-#{ctx.unique}-%"
       policy = policy!(ctx, [%{"name" => "wide", "entity" => "devices", "query" => selection}])
@@ -431,12 +429,13 @@ defmodule ServiceRadar.Plugins.OwnedAssignmentRetractionDbTest do
     %{"name" => agent_uid, "entity" => "devices", "query" => "in:devices agent_id:#{agent_uid}"}
   end
 
-  defp device!(agent_uid, ip) do
+  # No address: active addresses are unique, so devices on addresses that another
+  # async test also uses would wait for its transaction, or deadlock with it.
+  defp device!(agent_uid) do
     Device
     |> Ash.Changeset.for_create(:create, %{
       uid: "example-device-#{agent_uid}",
       hostname: "host-#{agent_uid}.example.com",
-      ip: ip,
       agent_id: agent_uid
     })
     |> Ash.create!(actor: @system)

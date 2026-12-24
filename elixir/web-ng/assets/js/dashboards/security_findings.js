@@ -11,12 +11,12 @@ const CLASS_LABELS = {
 }
 
 const QUERIES = {
-  findings: "in:security_findings sort:time:desc limit:100",
-  scans: "in:scan_activity sort:time:desc limit:80",
-  dns: "in:dns_activity sort:time:desc limit:80",
-  vulnerabilities: "in:security_findings class_uid:2002 sort:time:desc limit:80",
-  failedScans: "in:scan_activity status:Failure sort:time:desc limit:80",
-  dnsBlocks: "in:dns_activity source:powerdns sort:time:desc limit:80",
+  findings: "in:security_findings time:last_7d sort:time:desc limit:100",
+  scans: "in:scan_activity time:last_7d sort:time:desc limit:80",
+  dns: "in:dns_activity time:last_24h sort:time:desc limit:80",
+  vulnerabilities: "in:security_findings class_uid:2002 time:last_7d sort:time:desc limit:80",
+  failedScans: "in:scan_activity status:Failure time:last_7d sort:time:desc limit:80",
+  dnsBlocks: "in:dns_activity source:powerdns time:last_24h sort:time:desc limit:80",
 }
 
 export function mountSecurityFindings(element, host, api) {
@@ -268,13 +268,13 @@ function bindActions(element, api) {
 
 function scannerSignalRows(frames) {
   return [
-    signal("Trivy findings", "Finding", "in:security_findings source:trivy sort:time:desc limit:1", frames.trivy_findings_latest),
-    signal("Trivy scan", "Scan Activity", "in:scan_activity source:trivy sort:time:desc limit:1", frames.trivy_scan_latest),
-    signal("Bumblebee finding", "Finding", "in:security_findings source:bumblebee sort:time:desc limit:1", frames.bumblebee_findings_latest),
-    signal("Bumblebee scan", "Scan Activity", "in:scan_activity source:bumblebee sort:time:desc limit:1", frames.bumblebee_scan_latest),
-    signal("Falco detection", "Finding", "in:security_findings source:falco sort:time:desc limit:1", frames.falco_findings_latest),
-    signal("Endpoint inventory", "Finding", "in:security_findings source:endpoint_inventory sort:time:desc limit:1", frames.endpoint_inventory_findings_latest),
-    signal("PowerDNS DNS", "DNS Activity", "in:dns_activity source:powerdns sort:time:desc limit:1", frames.powerdns_dns_latest),
+    signal("Trivy findings", "Finding", "in:security_findings source:trivy time:last_7d sort:time:desc limit:1", frames.trivy_findings_latest),
+    signal("Trivy scan", "Scan Activity", "in:scan_activity source:trivy time:last_7d sort:time:desc limit:1", frames.trivy_scan_latest),
+    signal("Bumblebee finding", "Finding", "in:security_findings source:bumblebee time:last_7d sort:time:desc limit:1", frames.bumblebee_findings_latest),
+    signal("Bumblebee scan", "Scan Activity", "in:scan_activity source:bumblebee time:last_7d sort:time:desc limit:1", frames.bumblebee_scan_latest),
+    signal("Falco detection", "Finding", "in:security_findings source:falco time:last_7d sort:time:desc limit:1", frames.falco_findings_latest),
+    signal("Endpoint inventory", "Finding", "in:security_findings source:endpoint_inventory time:last_7d sort:time:desc limit:1", frames.endpoint_inventory_findings_latest),
+    signal("PowerDNS DNS", "DNS Activity", "in:dns_activity source:powerdns time:last_7d sort:time:desc limit:1", frames.powerdns_dns_latest),
   ]
 }
 
@@ -563,16 +563,16 @@ function statusBar(title, label, count, total) {
 
 function breakdownQuery(title, label) {
   if (title === "Severity" && label !== "Unknown") {
-    return `in:security_findings severity:${label} sort:time:desc limit:100`
+    return `in:security_findings severity:${label} time:last_7d sort:time:desc limit:100`
   }
 
   if (title === "OCSF Classes") {
     const classUid = Object.entries(CLASS_LABELS).find(([, value]) => value === label)?.[0]
-    if (classUid) return `in:security_findings class_uid:${classUid} sort:time:desc limit:100`
+    if (classUid) return `in:security_findings class_uid:${classUid} time:last_7d sort:time:desc limit:100`
   }
 
   if (title === "Signal Sources" && label !== "unknown") {
-    return `in:events source:${label} sort:time:desc limit:100`
+    return `in:events source:${label} time:last_7d sort:time:desc limit:100`
   }
 
   return QUERIES.findings
@@ -616,6 +616,7 @@ function sourceType(row) {
   return (
     stringAt(row, ["metadata", "service_radar", "source_type"]) ||
     stringAt(row, ["metadata", "service_radar", "addon_id"]) ||
+    row.source_type ||
     row.source ||
     row.log_provider ||
     row.log_name ||

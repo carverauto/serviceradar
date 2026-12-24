@@ -9,7 +9,7 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
 
   require Ash.Query
 
-  @security_overview_query "in:security_findings sort:time:desc limit:25"
+  @security_overview_query "in:security_findings time:last_7d sort:time:desc limit:25"
   @critical_severities MapSet.new(["critical", "fatal", "high"])
 
   @impl true
@@ -63,7 +63,9 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
                   <.icon name="hero-squares-2x2" class="size-4" /> Security Findings
                 </.ui_button>
                 <.ui_button
-                  navigate={observability_href("in:security_findings sort:time:desc limit:100")}
+                  navigate={
+                    observability_href("in:security_findings time:last_7d sort:time:desc limit:100")
+                  }
                   size="sm"
                   variant="outline"
                   class="border-sr-line-strong text-sr-ink hover:border-sr-brand hover:bg-sr-brand/10 hover:text-sr-brand"
@@ -92,19 +94,25 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
                 <.workflow_card
                   title="Scanner findings"
                   description="OCSF Finding rows from Trivy, Bumblebee, Falco, endpoint inventory, and add-on sources."
-                  href={observability_href("in:security_findings sort:time:desc limit:100")}
+                  href={
+                    observability_href("in:security_findings time:last_7d sort:time:desc limit:100")
+                  }
                   icon="hero-shield-exclamation"
                 />
                 <.workflow_card
                   title="Scan activity"
                   description="OCSF Scan Activity rows that explain scanner runs separately from finding outcomes."
-                  href={observability_href("in:scan_activity sort:time:desc limit:80")}
+                  href={observability_href("in:scan_activity time:last_7d sort:time:desc limit:80")}
                   icon="hero-magnifying-glass-circle"
                 />
                 <.workflow_card
                   title="DNS activity"
                   description="PowerDNS RPZ and policy events normalized as OCSF DNS Activity rows."
-                  href={observability_href("in:dns_activity source:powerdns sort:time:desc limit:80")}
+                  href={
+                    observability_href(
+                      "in:dns_activity source:powerdns time:last_24h sort:time:desc limit:80"
+                    )
+                  }
                   icon="hero-globe-alt"
                 />
               </div>
@@ -149,19 +157,19 @@ defmodule ServiceRadarWebNGWeb.SecurityLive.Index do
           <div class="mt-4 grid gap-3 md:grid-cols-2 xl:grid-cols-4">
             <.query_shortcut
               label="Critical and high findings"
-              query="in:security_findings severity:Critical sort:time:desc limit:100"
+              query="in:security_findings severity:Critical time:last_7d sort:time:desc limit:100"
             />
             <.query_shortcut
               label="Trivy vulnerabilities"
-              query="in:security_findings source:trivy sort:time:desc limit:100"
+              query="in:security_findings source:trivy time:last_7d sort:time:desc limit:100"
             />
             <.query_shortcut
               label="Failed scans"
-              query="in:scan_activity status:Failure sort:time:desc limit:80"
+              query="in:scan_activity status:Failure time:last_7d sort:time:desc limit:80"
             />
             <.query_shortcut
               label="DNS blocks"
-              query="in:dns_activity source:powerdns sort:time:desc limit:80"
+              query="in:dns_activity source:powerdns time:last_24h sort:time:desc limit:80"
             />
           </div>
         </section>

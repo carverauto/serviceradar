@@ -95,6 +95,26 @@ describe("built-in dashboard user-time rendering", () => {
     expect(element.innerHTML).toContain("GMT-5")
   })
 
+  it("renders DNS class label and bounded 7d SRQL links on security signal cards", () => {
+    const element = dashboardElement()
+    const host = hostWithFrame("powerdns_dns_latest", [
+      {
+        id: "dns-1",
+        time: canonical,
+        class_uid: 4003,
+        source_type: "powerdns",
+        device: {name: "powerdns"},
+        message: "PowerDNS RPZ NXDOMAIN match",
+      },
+    ])
+
+    mountSecurityFindings(element, host, dashboardApi())
+
+    expect(element.innerHTML).toContain(">DNS<")
+    expect(element.innerHTML).not.toContain("Class unknown")
+    expect(element.innerHTML).toContain("in:dns_activity source:powerdns time:last_7d sort:time:desc limit:1")
+  })
+
   it("uses the service dashboard root timezone for observed timestamps", () => {
     const element = dashboardElement()
     const host = {

@@ -100,6 +100,43 @@ defmodule ServiceRadar.Analytics.StarRocks.RowsTest do
              ])
   end
 
+  test "event rows flatten source_type and addon_id aliases into scalar columns" do
+    assert [%{"source_type" => "anomaly_detection", "source" => "anomaly-detection"}] =
+             Rows.encode(:events, [
+               encode_event(%{
+                 "metadata" => %{
+                   "service_radar" => %{
+                     "source_type" => "anomaly_detection",
+                     "addon_id" => "anomaly-detection"
+                   }
+                 }
+               })
+             ])
+
+    assert [%{"source_type" => "external-probe", "source" => "external-probe"}] =
+             Rows.encode(:events, [
+               encode_event(%{
+                 "metadata" => %{},
+                 "unmapped" => %{"addon_id" => "external-probe"}
+               })
+             ])
+
+    assert [%{"source_type" => "custom-source", "source" => nil}] =
+             Rows.encode(:events, [
+               encode_event(%{
+                 "metadata" => %{"source" => "custom-source"}
+               })
+             ])
+
+    # A nested map under metadata.source (as anomaly_detection emits) is not coerced into source_type.
+    assert [%{"source_type" => nil, "source" => nil}] =
+             Rows.encode(:events, [
+               encode_event(%{
+                 "metadata" => %{"source" => %{"collector" => "anomaly_addon"}}
+               })
+             ])
+  end
+
   test "an identifier past its protocol width is stored as NULL and counted, never cut" do
     handler = {__MODULE__, :scalar_invalid, System.unique_integer()}
     parent = self()
