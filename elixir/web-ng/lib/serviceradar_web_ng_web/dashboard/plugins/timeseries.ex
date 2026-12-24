@@ -135,7 +135,7 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries do
   @impl true
   def render(assigns) do
     compact = Map.get(assigns, :compact, false)
-    series_points = assigns.series_points || []
+    series_points = assigns.series_points
     max_speed = Map.get(assigns, :max_speed_bytes_per_sec)
     chart_mode = Map.get(assigns, :chart_mode, :single)
     combine_all_series = Map.get(assigns, :combine_all_series, false)
@@ -206,7 +206,7 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries do
         Spec.series_to_points(Spec.fetch_panel_value(panel_assigns, :series))
 
       true ->
-        Map.get(assigns, :series_points, [])
+        Map.get(assigns, :series_points) || []
     end
   end
 

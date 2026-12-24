@@ -39,6 +39,39 @@ defmodule ServiceRadarWebNGWeb.Components.TimeseriesFocusWindowTest do
     assert_not_yet_after_samples(chart, drawn)
   end
 
+  test "a combined chart whose series have axis labels of different widths shows one centred marker" do
+    anomaly = ~U[2025-01-01 12:00:00Z]
+    first = DateTime.shift(anomaly, second: -@side_seconds)
+    last = DateTime.shift(anomaly, second: @side_seconds)
+    small = for {dt, _v} <- samples(first, last), do: {dt, 5.0}
+    large = for {dt, _v} <- samples(first, last), do: {dt, 120_560_000.0}
+
+    chart =
+      render_chart([{"ifInOctets", small}, {"ifOutOctets", large}],
+        chart_mode: :combined,
+        chart_focus: focus(anomaly)
+      )
+
+    markers = chart |> LazyHTML.query("[data-testid=timeseries-annotation]") |> LazyHTML.attribute("x1")
+    assert length(markers) == 1
+    assert_centred(chart, anomaly)
+  end
+
+  test "a chart mounted without samples shows the empty state" do
+    chart =
+      Timeseries
+      |> render_component(%{
+        id: "empty",
+        title: "Empty",
+        panel_assigns: %{chart_mode: :single, rate_mode: :none, compact: true},
+        series_points: nil
+      })
+      |> LazyHTML.from_fragment()
+
+    assert LazyHTML.text(chart) =~ "No chart data"
+    assert Enum.empty?(LazyHTML.query(chart, "[data-testid=timeseries-annotation]"))
+  end
+
   test "missing samples leave their time empty instead of moving the anomaly" do
     anomaly = ~U[2025-01-01 12:00:00Z]
     points = samples(~U[2025-01-01 11:00:00Z], ~U[2025-01-01 12:30:00Z])

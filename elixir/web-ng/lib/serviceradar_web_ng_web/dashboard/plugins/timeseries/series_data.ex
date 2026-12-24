@@ -153,6 +153,7 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.SeriesData do
       annotations: annotation_markers(annotations, points, series, display_name, geometry),
       overlays: overlay_markers(chart_overlays, points, series, display_name, y_domain, unit, geometry),
       reference_lines: reference_line_markers(reference_lines, y_domain, series, display_name, unit),
+      raw_annotations: annotations,
       raw_reference_lines: reference_lines,
       raw_chart_overlays: chart_overlays,
       first_dt: axis_first_dt(Points.series_first_dt(points), Map.get(geometry, :time_first)),
@@ -289,6 +290,14 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.SeriesData do
           chart_min: y_domain.min,
           chart_max: y_domain.max,
           y_scale: y_domain.scale,
+          annotations:
+            annotation_markers(
+              Map.get(series, :raw_annotations, []),
+              points,
+              series.raw_series,
+              series.series,
+              geometry
+            ),
           reference_lines:
             reference_line_markers(
               Map.get(series, :raw_reference_lines, []),
