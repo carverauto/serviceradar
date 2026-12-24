@@ -61,7 +61,7 @@ image:
   # subchart does not read it; see dgraph.image.pullSecrets.
   registryPullSecret: ""
   # Third-party images the chart's own templates render, as repository + tag
-  # like gobgp.image, webrtc.turnServer.image and dgraph.image. To pull through
+  # like gobgp.image and dgraph.image. To pull through
   # a mirror, override only `repository` so chart upgrades keep moving the tag.
   # Docker Hub official images live under library/ on most mirrors, e.g.
   # registry.example.com/dockerhub/library/alpine.
@@ -107,6 +107,7 @@ image:
     tools: *appTag
     trivySidecar: *appTag
     k8sInventory: *appTag
+    turnRelay: *appTag
     dgraphMigrate: *appTag
   # Optional per-service digest pins. Keys match image.tags service names
   # (core, webNg, agent, agentGateway, datasvc, tools, etc.). Values can be
@@ -3082,13 +3083,15 @@ webrtc:
     #   peerTurnUrls: what core-elx dials (must be reachable from the pod).
     #                 turn: only, with transport omitted or transport=udp.
     #                 turns: and transport=tcp are rejected at render.
-    # The chart-managed turnServer below adds its own URLs to both lists.
+    # The chart-managed turnServer below adds its URLs for browsers. core-elx
+    # needs none for it, because it sends straight to the browser's relay address.
     turnUrls: []
     peerTurnUrls: []
   # UDP ports core-elx binds for camera WebRTC viewers and remote desktop
   # sessions, one each. A camera viewer that finds none free plays over the
   # websocket instead; a remote desktop session does not open. Used with
-  # turnServer.singleHop. Without it core-elx binds ephemeral ports.
+  # turnServer.enabled, whose relay sends to these ports only. Without it core-elx
+  # binds ephemeral ports.
   media:
     portRange:
       min: 20000
@@ -3104,28 +3107,16 @@ webrtc:
     allowedCIDRs: []
     allowedUDPPorts: []
     allowedTCPPorts: []
-  # Chart-managed TURN relay (eturnal). Requires iceCredentials.backend
-  # static_secret. Browsers reach it on UDP/TCP 3478 and, with tls.enabled, TLS
-  # 5349; core-elx reaches it through the in-cluster Service. The relay port
-  # range is never published: every relayed connection's far end is core-elx,
-  # so relay addresses are the pod address and only in-cluster traffic reaches
-  # them.
+  # Chart-managed TURN relay (image serviceradar-turn-relay). Requires
+  # iceCredentials.backend static_secret. Browsers reach it on UDP/TCP 3478 and,
+  # with tls.enabled, TLS 5349. It relays to the core-elx pods on media.portRange
+  # and to nothing else, so its own relay ports are only reached from inside the
+  # cluster and are never published.
+  #
+  # The chart always renders an egress policy for the relay pods, also with
+  # networkPolicy.enabled=false. Do not add an egress policy that selects them.
   turnServer:
     enabled: false
-    # Let core-elx send straight to the browser's relay address instead of
-    # through an allocation of its own, which halves the relay's work and ports.
-    # Needs a network plugin that enforces NetworkPolicy: the chart renders an
-    # egress policy for the TURN pod even with networkPolicy.enabled=false, and
-    # the pod does not start while it can reach the Kubernetes API.
-    singleHop: false
-    # Required with singleHop: the pod network(s) core-elx runs in. The TURN
-    # server relays to nothing else, and core-elx binds media ports only on
-    # addresses inside them.
-    mediaPeerCIDRs: []
-    image:
-      repository: ghcr.io/processone/eturnal
-      tag: "1.12.3"
-      pullPolicy: IfNotPresent
     # Required. The DNS name browsers dial in the turn:/turns: URLs; it must
     # resolve to the gateway (exposure gateway) or the Service (exposure
     # service) and match the TLS certificate when tls.enabled.
@@ -3165,7 +3156,7 @@ webrtc:
       allowedCIDRs:
         - "0.0.0.0/0"
     tls:
-      # TURNS on 5349 for clients whose networks block UDP. eturnal terminates
+      # TURNS on 5349 for clients whose networks block UDP. The relay terminates
       # TLS itself (the gateway passes it through), so it needs a certificate
       # for externalHostname: an existing kubernetes.io/tls Secret, or one
       # cert-manager issues when certManager.issuerRef.name is set.
@@ -3175,29 +3166,38 @@ webrtc:
         issuerRef:
           kind: ClusterIssuer
           name: ""
-    # Relay ports. Each viewer holds one allocation per TURN URL its browser
-    # gathers (up to three) plus one for core-elx, so budget about four ports
-    # per concurrent viewer: 1000 ports serve about 250. With singleHop core-elx
-    # needs none, so about three. In-cluster only; at most 1000 ports.
+    # Relay ports, one per allocation. A browser allocates one per TURN URL while
+    # it connects, so allow at least three per concurrent viewer: 1000 ports serve
+    # about 330. In-cluster only; at most 1000 ports.
     relayPortRange:
       min: 49160
       max: 50159
-    # Extra peer networks to refuse relaying to, on top of eturnal's
-    # "recommended" list (RFC 1918, loopback, link-local, CGNAT, ULA, ...).
-    # Add the cluster pod and service CIDRs when they fall outside it. Not with
-    # singleHop, which refuses everything outside mediaPeerCIDRs.
-    deniedPeerCIDRs: []
+    # Kernel buffer the relay asks for on each UDP socket. A camera keyframe
+    # arrives as one burst and is lost if it does not fit. Linux caps the request at
+    # the node settings net.core.rmem_max and net.core.wmem_max, which are about
+    # 208 KiB on many nodes. The chart does not change node settings: raise both to
+    # at least these values on the nodes that run the relay. The relay logs the
+    # size it was granted when it starts.
+    socketBuffers:
+      receiveBytes: 8388608
+      sendBytes: 8388608
+    # DNS servers outside the kube-system namespace that the relay may query on
+    # port 53, such as a node-local DNS cache ("169.254.20.10/32"). The relay
+    # resolves the core-elx pods through DNS and is not ready until it can.
+    dnsCIDRs: []
     # Kubernetes affinity for the TURN pod. The relay forwards live video, so a
     # node that stalls stalls every viewer.
     affinity: {}
-    # Per-username TURN permission cap (eturnal max_permissions).
-    maxPermissions: 10
+    # debug, info, warn or error.
     logLevel: info
+    # The relay opens one UDP listener per CPU of its limit, and half of the memory
+    # limit is left to the kernel for socket buffers.
     resources:
       requests:
         cpu: 250m
         memory: 256Mi
       limits:
+        cpu: "2"
         memory: 1Gi
 
 # External-command SSH user-certificate signer. The chart mounts only one key

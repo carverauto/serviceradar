@@ -164,8 +164,8 @@ spec:
       labels:
         app: serviceradar-core
         app.kubernetes.io/part-of: serviceradar
-        {{- if $webrtcIce.singleHop }}
-        # The pods the TURN server may relay to.
+        {{- if $webrtcIce.turnServer }}
+        # The pods the TURN relay may send to.
         serviceradar.io/webrtc-media: "true"
         {{- end }}
       annotations:
@@ -218,7 +218,7 @@ spec:
         - name: LC_ALL
           value: "C.UTF-8"
         {{- include "serviceradar.webrtcIceEnv" (dict "ice" $webrtcIce "audience" "peer") | nindent 8 }}
-        {{- with include "serviceradar.webrtcMediaEnv" (dict "ice" $webrtcIce "values" .Values) }}
+        {{- with include "serviceradar.webrtcMediaEnv" (dict "ice" $webrtcIce "values" .Values "namespace" .Release.Namespace "turnServerName" (include "serviceradar.webrtcTurnServerName" .)) }}
         {{- . | nindent 8 }}
         {{- end }}
         {{- with (default (dict) $coreVals.netprobeAddon) }}

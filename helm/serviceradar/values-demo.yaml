@@ -1024,10 +1024,6 @@ webrtc:
   turnServer:
     enabled: true
     externalHostname: turn-demo.serviceradar.cloud
-    # The relay reads one socket in one process, and it drops packets at eight
-    # cameras. Single hop halves its work. The CIDR is the cluster pod network.
-    singleHop: true
-    mediaPeerCIDRs: ["10.42.0.0/16"]
     # CI runners take the CPU on the cp2 hosts, and the cp3-worker2 VM pauses.
     affinity:
       nodeAffinity:

@@ -7,20 +7,23 @@ helm:
     value: registry.carverauto.dev/serviceradar/serviceradar-web-ng
     forcestring: true
   - name: image.digests.core
-    value: sha256:a6b871fd43cb76652bc09c935265f13e4636c4edb3c18c19faba598da6248593
+    value: sha256:da510258e7fc23c7625a851075a1cf0a12429ada057fbe12524cb8e7870a7ce4
     forcestring: true
   - name: image.digests.webNg
     value: sha256:f092919f96cbe1669252a2ea11bf7c04340de1385bedd4ce2b19de78d81037dd
     forcestring: true
   - name: image.digests.agentGateway
-    value: sha256:caba565c02d2bef86d5d3f85c8e1b5807b69de672e25bf2c6ee14925d67ff6f7
+    value: sha256:eafba2a20544b65167483786ce22f38d5db04e5d2f31f9614682e4b500444a74
     forcestring: true
   - name: core.migrations.expectedVersion
     value: "20261223210000"
     forcestring: true
   - name: image.digests.agent
-    value: sha256:4c87d63b7499e6dbbe0372652e7f792feebe12fe411d16d934a718e818ed2a28
+    value: sha256:e810a56129fd638a81bcd267b29ca0898f30563e962d65e83f88e682a9b514a1
     forcestring: true
   - name: agent.resources.limits.cpu
     value: "4"
+    forcestring: true
+  - name: image.digests.turnRelay
+    value: sha256:4f0df96d23454eaeff5caaf4c2c10b3abb396cfbb2c93d3862f5937f3a2498f9
     forcestring: true
