@@ -107,6 +107,12 @@ func TestCameraEventsRealWasmApplyConfigAndHeldModules(t *testing.T) {
 		listenParams = `{"event_mode":"listen_websocket"}`
 	)
 	manager := newTestPluginManager(t)
+	// Names every finished listen_camera_events run.
+	runs := make(chan string, 16)
+	manager.cameraEvents.deps.run = func(ctx context.Context, assignment *pluginAssignment, request cameraEventsRequest) (cameraEventsDocument, error) {
+		defer func() { runs <- request.Action }()
+		return manager.runCameraEvents(ctx, assignment, request)
+	}
 	peer := startLoopbackCameraPeer(t)
 	permissionsJSON := fmt.Sprintf(`{"allowed_networks":["127.0.0.0/8"],"allowed_ports":[%d]}`, peer.port)
 
@@ -139,13 +145,9 @@ func TestCameraEventsRealWasmApplyConfigAndHeldModules(t *testing.T) {
 	}
 
 	waitInitialScheduledRun := func() map[string]json.RawMessage {
-		var results []PluginResult
-		require.Eventually(t, func() bool {
-			results = manager.DrainResults(8)
-			return len(results) > 0
-		}, 10*time.Second, 10*time.Millisecond)
+		result := <-manager.results
 		var echoed map[string]json.RawMessage
-		require.NoError(t, json.Unmarshal(results[len(results)-1].Payload, &echoed))
+		require.NoError(t, json.Unmarshal(result.Payload, &echoed))
 		return echoed
 	}
 
@@ -175,11 +177,8 @@ func TestCameraEventsRealWasmApplyConfigAndHeldModules(t *testing.T) {
 	manager.ApplyConfig(makeConfig(legacyMod.contentHash, listenParams))
 	upgradeListener := manager.cameraEvents.listener(assignmentID)
 	require.NotNil(t, upgradeListener)
-	select {
-	case <-upgradeListener.done:
-	case <-time.After(10 * time.Second):
-		t.Fatal("upgrade-required listener did not stop")
-	}
+	<-upgradeListener.done
+	require.Equal(t, cameraEventsActionPlan, <-runs)
 	_ = waitInitialScheduledRun()
 	require.Equal(t, cameraEventsFailurePluginUpgrade, upgradeListener.status().FailureClass)
 
@@ -202,24 +201,13 @@ func TestCameraEventsRealWasmApplyConfigAndHeldModules(t *testing.T) {
 	liveMod := persistModule(cameraEventsEchoAndActionTestModule(cameraEventsEntrypoint, []byte(actionDoc)))
 	manager.ApplyConfig(makeConfig(liveMod.contentHash, listenParams))
 
-	select {
-	case gotSub := <-peer.subscribed:
-		require.Equal(t, testCameraEventsSubscribe, gotSub)
-	case <-time.After(10 * time.Second):
-		t.Fatal("camera server did not receive subscribe message")
-	}
+	require.Equal(t, testCameraEventsSubscribe, <-peer.subscribed)
+	require.Equal(t, cameraEventsActionPlan, <-runs)
+	require.Equal(t, cameraEventsActionConnect, <-runs)
 	_ = waitInitialScheduledRun()
 
-	require.Eventually(t, func() bool {
-		l := manager.cameraEvents.listener(assignmentID)
-		return l != nil && l.status().Connected == 1
-	}, 5*time.Second, 20*time.Millisecond)
-
-	execsBeforeEvent := manager.Snapshot().ExecTotal
 	peer.sendEvent <- `{"topic":"motion","active":true}`
-	require.Eventually(t, func() bool {
-		return manager.Snapshot().ExecTotal > execsBeforeEvent
-	}, 5*time.Second, 20*time.Millisecond, "incoming WebSocket message should run listen_camera_events")
+	require.Equal(t, cameraEventsActionEvents, <-runs)
 
 	var liveStatus cameraEventsStatus
 	require.NoError(t, json.Unmarshal(runScheduledCheck()[cameraEventsStatusConfigKey], &liveStatus))
@@ -248,14 +236,9 @@ func TestCameraEventsRealWasmApplyConfigAndHeldModules(t *testing.T) {
 	manager.holdPluginModule(t.Context(), &manager.cameraPTZModules, assignment, ptzMod)
 	manager.ApplyConfig(&proto.PluginConfig{})
 
-	select {
-	case <-peer.socketClosed:
-	case <-time.After(10 * time.Second):
-		t.Fatal("removing assignment did not close camera WebSocket")
-	}
-	require.Eventually(t, func() bool {
-		return !manager.cameraEventModules.holds(assignmentID, liveMod.contentHash)
-	}, 5*time.Second, 20*time.Millisecond)
+	<-peer.socketClosed
+	manager.cameraEvents.running.Wait()
+	require.False(t, manager.cameraEventModules.holds(assignmentID, liveMod.contentHash))
 	require.True(t, manager.cameraPTZModules.holds(assignmentID, ptzMod.contentHash),
 		"stopping camera event listener must not evict PTZ module")
 	require.Zero(t, manager.Snapshot().OpenConnections)
