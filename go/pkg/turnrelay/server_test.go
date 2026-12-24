@@ -26,6 +26,9 @@ const (
 	// failAfter only bounds a failing test; no assertion waits for it to pass.
 	failAfter = 20 * time.Second
 
+	testMediaPortMin = 30000
+	testMediaPortMax = 30999
+
 	codeUnauthorized  = 401
 	codeForbidden     = 403
 	codeConnectFailed = 447
@@ -33,13 +36,9 @@ const (
 	codeCapacity      = 508
 )
 
-var (
-	errLookup = errors.New("invented DNS failure")
+var errLookup = errors.New("invented DNS failure")
 
-	// Loopback stands in for the pod network: one address per pod.
-	testMediaPorts = PortRange{Min: 30000, Max: 30999}
-)
-
+// Loopback stands in for the pod network: one address per pod.
 func loopback(last byte) netip.Addr { return netip.AddrFrom4([4]byte{127, 0, 0, last}) }
 
 // fixture is a relay with injected DNS and clock.
@@ -72,7 +71,7 @@ func testConfig(t *testing.T) Config {
 
 	return Config{
 		Realm: testRealm, SecretFile: secretFile,
-		MediaHost: "media.example.com", MediaPorts: testMediaPorts,
+		MediaHost: "media.example.com", MediaPorts: PortRange{Min: testMediaPortMin, Max: testMediaPortMax},
 		MediaRefresh: time.Second, MediaStaleAfter: time.Minute,
 		RelayAddress: loopback(1), RelayPorts: PortRange{Min: 20000, Max: 20099},
 		UDPListeners: 2, ReceiveBuffer: minBufferBytes, SendBuffer: minBufferBytes,

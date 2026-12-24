@@ -93,7 +93,7 @@ func TestCredentialChecks(t *testing.T) {
 // A viewer plays longer than its credential lives.
 func TestExpiryStopsOnlyNewAllocations(t *testing.T) {
 	f := startRelay(t, nil)
-	_, mediaAddr := f.pod(2, testMediaPorts.Min)
+	_, mediaAddr := f.pod(2, testMediaPortMin)
 	credential := f.credential("viewer", time.Minute)
 
 	viewer := f.viewer(credential)
@@ -121,7 +121,7 @@ func TestTCPRelayingIsNotOffered(t *testing.T) {
 	require.Zero(t, f.Status().Allocations)
 
 	// RFC 6062 Connect on a UDP allocation, to a listener that would accept it.
-	listener := listenTCP(t, netip.AddrPortFrom(loopback(2), testMediaPorts.Min))
+	listener := listenTCP(t, netip.AddrPortFrom(loopback(2), testMediaPortMin))
 
 	_, err = viewer.Allocate(f.ctx)
 	require.NoError(t, err)
@@ -140,7 +140,7 @@ func TestPortReservationIsNotOffered(t *testing.T) {
 
 func TestDrainingRefusesNewAllocationsOnly(t *testing.T) {
 	f := startRelay(t, nil)
-	media, mediaAddr := f.pod(2, testMediaPorts.Min)
+	media, mediaAddr := f.pod(2, testMediaPortMin)
 	viewer := f.viewer(f.credential("viewer", time.Hour))
 
 	_, err := viewer.Allocate(f.ctx)
@@ -172,7 +172,7 @@ func TestChannelsPerAllocationAreBounded(t *testing.T) {
 	require.NoError(t, err)
 
 	peer := func(i int) netip.AddrPort {
-		return netip.AddrPortFrom(loopback(2), testMediaPorts.Min+uint16(i))
+		return netip.AddrPortFrom(loopback(2), testMediaPortMin+uint16(i))
 	}
 
 	for i := range maxChannels {

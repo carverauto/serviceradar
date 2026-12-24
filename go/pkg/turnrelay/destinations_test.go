@@ -19,7 +19,7 @@ func TestLastKnownMediaPodsExpireForPermissions(t *testing.T) {
 
 	f.advance(2 * time.Second)
 	require.False(t, f.destinations.allowPermission(pod))
-	require.True(t, f.destinations.allowDatagram(netip.AddrPortFrom(pod, testMediaPorts.Min)),
+	require.True(t, f.destinations.allowDatagram(netip.AddrPortFrom(pod, testMediaPortMin)),
 		"running viewers end when they cannot renew, not at once")
 	require.True(t, f.destinations.status().Stale)
 
@@ -43,15 +43,17 @@ func TestUnusableAnswersAreIgnored(t *testing.T) {
 	f.destinations.usable = podAddress
 
 	pod := netip.MustParseAddr("192.0.2.20")
-	refused := []netip.Addr{
+	answers := []netip.Addr{
 		netip.MustParseAddr("127.0.0.1"), netip.MustParseAddr("::1"),
 		netip.MustParseAddr("169.254.169.254"), netip.MustParseAddr("fe80::1"),
 		netip.MustParseAddr("0.0.0.0"), netip.MustParseAddr("::"),
 		netip.MustParseAddr("224.0.0.1"), netip.MustParseAddr("255.255.255.255"),
 		netip.MustParseAddr("::ffff:127.0.0.1"),
+		netip.AddrFrom16(pod.As16()),
 	}
+	refused := answers[:len(answers)-1]
 
-	f.setMedia(append(refused, netip.AddrFrom16(pod.As16()))...)
+	f.setMedia(answers...)
 	require.NoError(t, f.destinations.refresh(f.ctx))
 	require.Equal(t, 1, f.destinations.status().Addresses)
 	require.True(t, f.destinations.allowPermission(pod), "a mapped answer names an IPv4 pod")

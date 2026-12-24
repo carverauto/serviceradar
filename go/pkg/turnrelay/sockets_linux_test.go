@@ -44,7 +44,7 @@ func overflow(t *testing.T, receiver net.PacketConn, target netip.AddrPort, send
 
 func TestDropsPerSocketClass(t *testing.T) {
 	f := startRelay(t, nil)
-	media, _ := f.pod(2, testMediaPorts.Min)
+	media, _ := f.pod(2, testMediaPortMin)
 
 	conn, addr, err := f.relay.AllocatePacketConn(turn.AllocateListenerConfig{Network: networkUDP4, UserID: "1:x"})
 	require.NoError(t, err)

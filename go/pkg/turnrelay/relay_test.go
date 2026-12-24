@@ -21,7 +21,7 @@ func TestRelayCarriesMediaBothWays(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := startRelay(t, func(c *Config) { c.TLSCertFile, c.TLSKeyFile = testKeyPair(t, t.TempDir()) })
-			media, mediaAddr := f.pod(2, testMediaPorts.Min)
+			media, mediaAddr := f.pod(2, testMediaPortMin)
 
 			played := make(chan string, 1)
 			config := f.credential("viewer", time.Hour)
@@ -77,7 +77,7 @@ func TestPermissionsOnlyForMediaPods(t *testing.T) {
 	channel := uint16(testChannel)
 
 	for name, addr := range refused {
-		peer := netip.AddrPortFrom(addr, testMediaPorts.Min)
+		peer := netip.AddrPortFrom(addr, testMediaPortMin)
 
 		requireCode(t, viewer.Permit(f.ctx, peer), codeForbidden)
 		// The library answers a refused channel with 401.
@@ -88,14 +88,14 @@ func TestPermissionsOnlyForMediaPods(t *testing.T) {
 	}
 
 	require.EqualValues(t, 2*len(refused), f.Status().PermissionsRefused)
-	require.NoError(t, viewer.Permit(f.ctx, netip.AddrPortFrom(loopback(2), testMediaPorts.Min)))
+	require.NoError(t, viewer.Permit(f.ctx, netip.AddrPortFrom(loopback(2), testMediaPortMin)))
 }
 
 // A permission covers every port of a pod, so ports are checked per datagram.
 func TestDatagramsOnlyBetweenMediaPorts(t *testing.T) {
 	f := startRelay(t, nil)
-	media, mediaAddr := f.pod(2, testMediaPorts.Max)
-	database, databaseAddr := f.pod(2, testMediaPorts.Max+1)
+	media, mediaAddr := f.pod(2, testMediaPortMax)
+	database, databaseAddr := f.pod(2, testMediaPortMax+1)
 
 	played := make(chan string, 1)
 	config := f.credential("viewer", time.Hour)
@@ -134,8 +134,8 @@ func TestDatagramsOnlyBetweenMediaPorts(t *testing.T) {
 
 func TestReplacedMediaPod(t *testing.T) {
 	f := startRelay(t, nil)
-	oldPod, oldAddr := f.pod(2, testMediaPorts.Min)
-	newPod, newAddr := f.pod(3, testMediaPorts.Min)
+	oldPod, oldAddr := f.pod(2, testMediaPortMin)
+	newPod, newAddr := f.pod(3, testMediaPortMin)
 	viewer := f.viewer(f.credential("viewer", time.Hour))
 
 	_, err := viewer.Allocate(f.ctx)
