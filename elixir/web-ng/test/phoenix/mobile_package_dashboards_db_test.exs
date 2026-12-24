@@ -29,7 +29,7 @@ defmodule ServiceRadarWebNGWeb.MobilePackageDashboardsDbTest do
   end
 
   test "a map is drawn from its definition, its layers and their rows", ctx do
-    slug = instance!(ctx, visibility: :shared).route_slug
+    slug = instance!(ctx, visibility: :public).route_slug
     path = "#{@base}/package/#{slug}"
 
     assert %{"id" => ^slug, "basemap" => nil, "panels" => panels} = ctx.phone |> get_json(path) |> json_response(200)
@@ -60,7 +60,7 @@ defmodule ServiceRadarWebNGWeb.MobilePackageDashboardsDbTest do
   end
 
   test "every viewer gets the tile source that an administrator set", ctx do
-    path = "#{@base}/package/#{instance!(ctx, visibility: :shared).route_slug}"
+    path = "#{@base}/package/#{instance!(ctx, visibility: :public).route_slug}"
     light = "https://tiles.example.com/{z}/{x}/{y}.png"
     {:ok, settings} = MapboxSettings.get_settings(actor: system_actor())
     source = %{tile_url_light: light, tile_attribution: "Example Maps"}
@@ -74,7 +74,7 @@ defmodule ServiceRadarWebNGWeb.MobilePackageDashboardsDbTest do
   end
 
   test "a query the viewer may not run is refused for that panel or layer alone", ctx do
-    slug = instance!(ctx, visibility: :shared).route_slug
+    slug = instance!(ctx, visibility: :public).route_slug
     path = "#{@base}/package/#{slug}"
     %{"panels" => [map, _table, audit]} = ctx.phone |> get_json(path) |> json_response(200)
 
@@ -95,7 +95,7 @@ defmodule ServiceRadarWebNGWeb.MobilePackageDashboardsDbTest do
   end
 
   test "a package that the web does not run, or without a mobile view, is not found", ctx do
-    instance = instance!(ctx, visibility: :shared)
+    instance = instance!(ctx, visibility: :public)
     slug = instance.route_slug
     [map | _] = panel_ids(ctx.phone, slug)
     assert native?(ctx, slug)
@@ -123,7 +123,7 @@ defmodule ServiceRadarWebNGWeb.MobilePackageDashboardsDbTest do
   end
 
   test "a panel and a layer that are not in the dashboard are not found", ctx do
-    slug = instance!(ctx, visibility: :shared).route_slug
+    slug = instance!(ctx, visibility: :public).route_slug
     [map, table | _] = panel_ids(ctx.phone, slug)
     path = "#{@base}/package/#{slug}/panels"
 
@@ -138,7 +138,7 @@ defmodule ServiceRadarWebNGWeb.MobilePackageDashboardsDbTest do
   end
 
   test "an API token that may only read can load a layer", ctx do
-    slug = instance!(ctx, visibility: :shared).route_slug
+    slug = instance!(ctx, visibility: :public).route_slug
     {:ok, token, _claims} = Guardian.create_api_token(ctx.owner, scopes: [:read])
     [map | _] = panel_ids(token, slug)
 
