@@ -2414,6 +2414,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     |> Map.put_new("controller_host", "")
     |> put_plugin_defaults(profile, defaults)
     |> clear_unsupported_profile_fields(profile)
+    |> EventCollection.put_form_default(profile)
   end
 
   defp normalize_rule_form_params(_, integration_profiles), do: default_rule_params(%{}, integration_profiles)
@@ -2671,7 +2672,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
 
     {:ok,
      metadata
-     |> EventCollection.put_metadata(profile, boolean_param(params, "collect_events"))
+     |> EventCollection.put_metadata(profile, params)
      |> maybe_put_credential_use_policy(credential_use_policy)}
   end
 

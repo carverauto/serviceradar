@@ -7,28 +7,53 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.EventCollecti
   form offers the setting only for such a plugin.
   """
 
+  alias ServiceRadar.Credentials.CredentialParameterTemplate
+
   @key "collect_events"
 
   @doc "Whether a plugin provisioned from this profile reads the setting from the rule."
   def supported?(profile), do: param(profile) != nil
 
-  @doc "The value to show for a rule, or the plugin's default when the rule has none."
+  @doc """
+  The value the plugin would read from a rule's metadata, or the plugin's default
+  when the rule has none or an unreadable one.
+  """
   def form_value(metadata, profile) do
-    case metadata do
-      %{@key => value} when is_boolean(value) -> value
-      _missing -> default(profile)
+    case param(profile) do
+      nil ->
+        false
+
+      param ->
+        with :error <- read(param, metadata),
+             :error <- read(param, %{}) do
+          false
+        else
+          {:ok, value} -> value
+        end
     end
   end
 
-  @doc "Adds the chosen value to a rule's metadata when the profile supports it."
-  def put_metadata(metadata, profile, enabled?) do
-    if supported?(profile), do: Map.put(metadata, @key, enabled?), else: metadata
+  @doc "Gives form params the plugin's default when the form did not send the setting."
+  def put_form_default(params, profile) do
+    if supported?(profile),
+      do: Map.put_new(params, @key, form_value(%{}, profile)),
+      else: Map.delete(params, @key)
   end
 
-  defp default(profile) do
-    case param(profile) do
-      %{"default" => true} -> true
-      _off_or_unsupported -> false
+  @doc "Adds the value chosen in the form params to a rule's metadata when the profile supports it."
+  def put_metadata(metadata, profile, params) do
+    if supported?(profile),
+      do: Map.put(metadata, @key, form_value(Map.take(params, [@key]), profile)),
+      else: metadata
+  end
+
+  defp read(param, metadata) do
+    case CredentialParameterTemplate.render(
+           %{@key => Map.put(param, "type", "boolean")},
+           %{rule: %{metadata: metadata}}
+         ) do
+      {:ok, %{@key => value}} when is_boolean(value) -> {:ok, value}
+      _unreadable -> :error
     end
   end
 
