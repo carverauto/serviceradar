@@ -125,10 +125,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LiveMetadataOverlaysTest do
 
     assert Enum.map(merged, & &1.id) == ["e3", "e2"]
 
-    assert LiveMetadataOverlays.merge(
-             [],
-             [%{id: "e5", label: "POS Sale"}, %{id: "e6", label: "POS Void"}, %{id: "e7", label: "POS Refund"}]
-           )
+    assert []
+           |> LiveMetadataOverlays.merge([
+             %{id: "e5", label: "POS Sale"},
+             %{id: "e6", label: "POS Void"},
+             %{id: "e7", label: "POS Refund"}
+           ])
            |> Enum.map(& &1.id) == ["e7", "e6"]
   end
 
