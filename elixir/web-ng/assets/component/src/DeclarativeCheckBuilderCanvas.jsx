@@ -458,6 +458,7 @@ export function DeclarativeCheckBuilderCanvas({
   const [showPalette, setShowPalette] = useState(true)
   const [showInspector, setShowInspector] = useState(true)
 
+  const scopeRef = useRef(null)
   const baselineManagedSigRef = useRef(defaultDoc.managed ? structuralSignature(defaultDoc) : null)
   const debounceTimerRef = useRef(null)
 
@@ -505,7 +506,42 @@ export function DeclarativeCheckBuilderCanvas({
     if (!isFullscreen || typeof document === "undefined") return undefined
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = "hidden"
+
+    const scopeEl = scopeRef.current
+    let promotedToTopLayer = false
+    if (scopeEl && typeof scopeEl.showPopover === "function") {
+      try {
+        scopeEl.setAttribute("popover", "manual")
+        scopeEl.showPopover()
+        promotedToTopLayer = true
+      } catch (_err) {
+        scopeEl.removeAttribute("popover")
+      }
+    }
+
+    // If mounted inside a top-layer <dialog> (such as the Solution Pack detail
+    // drawer), prevent Escape from dismissing the enclosing dialog while
+    // fullscreen is active; our keydown handler exits fullscreen first.
+    const enclosingDialog =
+      scopeEl && typeof scopeEl.closest === "function" ? scopeEl.closest("dialog") : null
+    const handleDialogCancel = event => {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    enclosingDialog?.addEventListener("cancel", handleDialogCancel, true)
+
     return () => {
+      enclosingDialog?.removeEventListener("cancel", handleDialogCancel, true)
+      if (promotedToTopLayer && scopeEl) {
+        try {
+          if (typeof scopeEl.hidePopover === "function") {
+            scopeEl.hidePopover()
+          }
+        } catch (_err) {
+          // Element may already be detached or closed.
+        }
+        scopeEl.removeAttribute("popover")
+      }
       document.body.style.overflow = previousOverflow
     }
   }, [isFullscreen])
@@ -962,6 +998,7 @@ export function DeclarativeCheckBuilderCanvas({
 
   return (
     <div
+      ref={scopeRef}
       className={`sr-bp6-scope${isDark ? " bp6-dark" : ""}${isFullscreen ? " sr-declarative-builder-fullscreen" : ""}`}
       data-bp-color-scheme={isDark ? "dark" : "light"}
       data-fullscreen={isFullscreen ? "true" : "false"}
@@ -973,12 +1010,16 @@ export function DeclarativeCheckBuilderCanvas({
           ? {
               position: "fixed",
               inset: 0,
+              margin: 0,
+              border: "none",
               zIndex: 50,
               display: "flex",
               flexDirection: "column",
               gap: 10,
               height: "100vh",
               width: "100vw",
+              maxWidth: "none",
+              maxHeight: "none",
               minHeight: 0,
               padding: 12,
               boxSizing: "border-box",
