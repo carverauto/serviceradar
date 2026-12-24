@@ -105,11 +105,11 @@ Users authenticate with email + password.
 - Sign-in UI: `GET /users/log-in`
 - Password reset: `POST /auth/password-reset` (the reset link is valid for 1 hour
   and works once). After choosing a new password, the user signs in with it.
-  A reset, by e-mail or by an administrator, signs the user out of every browser,
-  app, MCP client and CLI session, and closes open pages, consoles, camera views
-  and streams. API tokens and the credentials of OAuth clients stay valid. An
-  access token that an OAuth client already holds is refused; the client requests a
-  new one.
+  Changing a password, or resetting it by e-mail or by an administrator, signs
+  the user out of every browser, app, MCP client and CLI session, and closes
+  open pages, consoles, camera views and streams. API tokens and the credentials
+  of OAuth clients stay valid. An access token that an OAuth client already
+  holds is refused; the client requests a new one.
   Delivery uses the shared outbound mailer. Configure SMTP under
   **Settings -> Mail**; see [Outbound Mail](./outbound-mail.md).
 

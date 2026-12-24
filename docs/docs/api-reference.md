@@ -103,10 +103,11 @@ A browser that has signed in to an account with its password on a web form, or
 set that password from a reset link, is known for 90 days, by an encrypted
 cookie. Neither a lockout nor a full limit of its address stops it, and its
 wrong passwords count towards neither. After 10 wrong passwords in an hour it is
-treated like any other browser. Setting a new password ends all this. The OAuth
-password grant knows no browsers, so a lockout and the limit of the address
-always apply to it: while others at the address have used up the 30 failures, a
-grant with the right password receives `429` too.
+treated like any other browser. Setting a new password makes prior browsers
+unknown (when done from a reset link, that browser becomes known for the new
+password). The OAuth password grant knows no browsers, so a lockout and the
+limit of the address always apply to it: while others at the address have used
+up the 30 failures, a grant with the right password receives `429` too.
 
 A request over its limit receives `429` with `error: "slow_down"` and a
 `retry-after` header from the OAuth endpoints. The web forms and the single
