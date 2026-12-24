@@ -7,8 +7,8 @@ import (
 	"time"
 )
 
-// relaySocket is the socket of one allocation. It holds the destination check:
-// the library knows permissions by address only.
+// relaySocket is the socket of one allocation. It holds the destination check,
+// which covers the address and the port.
 type relaySocket struct {
 	conn       *net.UDPConn
 	port       uint16
@@ -19,8 +19,7 @@ type relaySocket struct {
 	closeErr   error
 }
 
-// ReadFrom returns the next datagram from a media pod. Others are dropped here,
-// before the library logs them one by one.
+// ReadFrom returns the next datagram from a media pod. Others are dropped here.
 func (s *relaySocket) ReadFrom(p []byte) (int, net.Addr, error) {
 	for {
 		n, peer, err := s.conn.ReadFromUDPAddrPort(p)

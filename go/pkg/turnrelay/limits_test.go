@@ -1,7 +1,9 @@
 package turnrelay
 
 import (
+	"log/slog"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,31 +86,74 @@ func TestCredentialChecks(t *testing.T) {
 	forged.Password = restPassword("another-"+testSecret, forged.Username)
 	_, err := f.viewer(forged).Allocate(f.ctx)
 	requireCode(t, err, codeUnauthorized)
+	require.EqualValues(t, 1, f.Status().AuthRejected, "the first, unsigned request does not count")
 
 	_, err = f.viewer(f.credential("viewer", 0)).Allocate(f.ctx)
 	requireCode(t, err, codeUnauthorized)
+	require.EqualValues(t, 2, f.Status().AuthRejected)
 	require.Zero(t, f.Status().RelayPorts.InUse)
 }
 
-// A viewer plays longer than its credential lives.
-func TestExpiryStopsOnlyNewAllocations(t *testing.T) {
-	f := startRelay(t, nil)
-	_, mediaAddr := f.pod(2, testMediaPortMin)
-	credential := f.credential("viewer", time.Minute)
+// logSignal is a log output that reports one message.
+type logSignal struct {
+	message string
+	seen    chan struct{}
+}
 
-	viewer := f.viewer(credential)
-	_, err := viewer.Allocate(f.ctx)
-	require.NoError(t, err)
+func (s *logSignal) Write(line []byte) (int, error) {
+	if strings.Contains(string(line), s.message) {
+		s.seen <- struct{}{}
+	}
 
-	f.advance(time.Hour)
-	require.NoError(t, f.destinations.refresh(f.ctx))
+	return len(line), nil
+}
 
-	require.NoError(t, viewer.Refresh(f.ctx, 10*time.Minute))
-	require.NoError(t, viewer.Permit(f.ctx, mediaAddr))
-	require.NoError(t, viewer.Bind(f.ctx, testChannel, mediaAddr))
+// A viewer plays longer than its credential lives, but not without end.
+func TestExpiryStopsNewAllocationsFirst(t *testing.T) {
+	for name, open := range map[string]func(*fixture, turnclient.Config) *turnclient.Client{
+		"udp": func(f *fixture, c turnclient.Config) *turnclient.Client { return f.viewer(c) },
+		"tcp": func(f *fixture, c turnclient.Config) *turnclient.Client { return f.streamViewer(0, c) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			ended := &logSignal{message: "allocation ended", seen: make(chan struct{}, 1)}
+			f := startLoggingRelay(t, slog.New(slog.NewTextHandler(ended, &slog.HandlerOptions{Level: slog.LevelDebug})), nil)
+			_, mediaAddr := f.pod(2, testMediaPortMin)
+			credential := f.credential("viewer", time.Minute)
+			viewer := open(f, credential)
 
-	_, err = f.viewer(credential).Allocate(f.ctx)
-	requireCode(t, err, codeUnauthorized)
+			_, err := viewer.Allocate(f.ctx)
+			require.NoError(t, err)
+
+			// Up to a minute before the limit.
+			f.advance(maxContinuation)
+			f.maintain(f.ctx)
+
+			require.NoError(t, viewer.Refresh(f.ctx, time.Hour-time.Second))
+			require.NoError(t, viewer.Permit(f.ctx, mediaAddr))
+			require.NoError(t, viewer.Bind(f.ctx, testChannel, mediaAddr))
+			require.Equal(t, 1, f.Status().Allocations)
+
+			_, err = f.viewer(credential).Allocate(f.ctx)
+			requireCode(t, err, codeUnauthorized)
+
+			f.advance(time.Minute)
+			requireCode(t, viewer.Refresh(f.ctx, time.Hour-time.Second), codeUnauthorized)
+			requireCode(t, viewer.Permit(f.ctx, mediaAddr), codeUnauthorized)
+			requireCode(t, viewer.Bind(f.ctx, testChannel, mediaAddr), codeUnauthorized)
+
+			f.maintain(f.ctx)
+			require.Zero(t, f.Status().RelayPorts.InUse)
+			<-ended.seen
+			require.Zero(t, f.Status().Allocations)
+
+			for range f.config.MaxAllocationsPerCredential {
+				conn, _, err := f.relay.AllocatePacketConn(
+					turn.AllocateListenerConfig{Network: networkUDP4, UserID: credential.Username})
+				require.NoError(t, err, "the quota is free again")
+				t.Cleanup(func() { _ = conn.Close() })
+			}
+		})
+	}
 }
 
 func TestTCPRelayingIsNotOffered(t *testing.T) {
@@ -129,7 +174,7 @@ func TestTCPRelayingIsNotOffered(t *testing.T) {
 	requireCode(t, err, codeConnectFailed)
 }
 
-// EVEN-PORT would make the library open extra ports outside any quota.
+// One allocation has one port, so EVEN-PORT is refused.
 func TestPortReservationIsNotOffered(t *testing.T) {
 	f := startRelay(t, nil)
 

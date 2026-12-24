@@ -1,12 +1,16 @@
 package turnrelay
 
 import (
+	"bytes"
+	"io"
 	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/pion/stun/v4"
 	"github.com/pion/turn/v5"
 	"github.com/stretchr/testify/require"
 )
@@ -14,8 +18,8 @@ import (
 // fuzzSecret is invented.
 const fuzzSecret = "fuzz-fuzz-fuzz-fuzz-fuzz-fuzz-fuzz"
 
-// Everything a client controls that our own code interprets: the username and
-// the peer address. The secret file and cpu.stat are read from the pod. Each
+// Everything a client controls that our own code interprets: the username, the
+// peer address, the framing of a stream and the nonce. The secret file and cpu.stat are read from the pod. Each
 // target has its own Bazel test that generates inputs in CI.
 
 func FuzzUsername(f *testing.F) {
@@ -32,11 +36,120 @@ func FuzzUsername(f *testing.F) {
 		user, key, accepted := checker.authenticate(&turn.RequestAttributes{Username: username})
 		require.Equal(t, ok && expiry > 1<<40, accepted)
 
+		_, _, continues := checker.authenticate(&turn.RequestAttributes{Username: username, Method: stun.MethodRefresh})
+		require.Equal(t, ok && expiry > 1<<40-int64(maxContinuation/time.Second), continues)
+
 		if accepted {
 			digits, _, _ := strings.Cut(username, ":")
 			require.Empty(t, strings.Trim(digits, "0123456789"))
 			require.Equal(t, username, user)
 			require.Len(t, key, 16)
+		}
+	})
+}
+
+// pieces is a connection that delivers its data a few bytes at a time.
+type pieces struct {
+	net.Conn
+
+	data []byte
+	size int
+}
+
+func (*pieces) RemoteAddr() net.Addr { return &net.TCPAddr{} }
+
+func (c *pieces) Read(p []byte) (int, error) {
+	if len(c.data) == 0 {
+		return 0, io.EOF
+	}
+
+	n := copy(p, c.data[:min(c.size, len(c.data))])
+	c.data = c.data[n:]
+
+	return n, nil
+}
+
+type countedReads struct {
+	net.Conn
+
+	reads int
+}
+
+func (c *countedReads) Read(p []byte) (int, error) {
+	c.reads++
+	return c.Conn.Read(p)
+}
+
+// FuzzFrames checks the framing through the reader the relay uses: it needs at
+// most one Read per frame, and the frames do not depend on how they arrive.
+func FuzzFrames(f *testing.F) {
+	f.Add([]byte("\x40\x01\x00\x00\x40\x01\x00\x01a\x00\x00\x00\x40\x01\x00\x05abcde\x00\x00\x00"+noOperation), uint8(0))
+	f.Add([]byte("\x40\x01\x00\x08\x21\x12\xa4\x42abcd\x40\x01\xff\xff\x00\x00\x00\x00"), uint8(3))
+	f.Add([]byte("\x00\x01\x00\x20\x21\x12\xa4\x42abcdefghijkl\x00\x15\x00\x1a"+strings.Repeat("Z", 28)+noOperation), uint8(7))
+
+	f.Fuzz(func(t *testing.T, data []byte, size uint8) {
+		read := func(size int) [][]byte {
+			counted := &countedReads{Conn: newFramedConn(&pieces{data: data, size: size})}
+			library := turn.NewSTUNConn(counted)
+
+			for frames := [][]byte(nil); ; {
+				counted.reads = 0
+				buffer := make([]byte, maxFrameBytes)
+
+				n, _, err := library.ReadFrom(buffer)
+				require.LessOrEqual(t, counted.reads, 1)
+
+				if err != nil {
+					return frames
+				}
+
+				frames = append(frames, buffer[:n])
+			}
+		}
+
+		frames := read(int(size) + 1)
+		require.Equal(t, read(max(1, len(data))), frames)
+
+		rest := data
+
+		for _, frame := range frames {
+			if string(frame) == noOperation && !bytes.HasPrefix(rest, frame) {
+				continue // added after a short frame
+			}
+
+			// A dropped message may lie in between.
+			at := bytes.Index(rest, frame)
+			require.GreaterOrEqual(t, at, 0)
+
+			rest = rest[at+len(frame):]
+		}
+	})
+}
+
+// FuzzNonceFilter compares the filter with the library's decoder.
+func FuzzNonceFilter(f *testing.F) {
+	for _, length := range []int{maxNonceBytes, maxNonceBytes + 1} {
+		message, err := stun.Build(stun.TransactionID, stun.BindingRequest, stun.NewUsername("1:x"),
+			stun.NewNonce(strings.Repeat("Z", length)), stun.NewShortTermIntegrity("invented"))
+		require.NoError(f, err)
+		f.Add(message.Raw)
+	}
+
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		dropped := hasOversizedNonce(raw)
+
+		message := &stun.Message{Raw: bytes.Clone(raw)}
+		if isChannelData(raw) || message.Decode() != nil {
+			return
+		}
+
+		oversized := slices.ContainsFunc(message.Attributes, func(a stun.RawAttribute) bool {
+			return a.Type == stun.AttrNonce && len(a.Value) > maxNonceBytes
+		})
+
+		// The decoder hides what follows the signature; the filter need not.
+		if oversized || !message.Contains(stun.AttrMessageIntegrity) && !message.Contains(stun.AttrMessageIntegritySHA256) {
+			require.Equal(t, oversized, dropped)
 		}
 	})
 }

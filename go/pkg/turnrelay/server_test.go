@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"log/slog"
 	"net"
 	"net/netip"
 	"os"
@@ -80,8 +81,20 @@ func testConfig(t *testing.T) Config {
 	}
 }
 
+func withTLS(t *testing.T) func(*Config) {
+	t.Helper()
+
+	return func(c *Config) { c.TLSCertFile, c.TLSKeyFile = testKeyPair(t, t.TempDir()) }
+}
+
 // startRelay serves with 127.0.0.2 as the only media pod.
 func startRelay(t *testing.T, change func(*Config)) *fixture {
+	t.Helper()
+
+	return startLoggingRelay(t, discardLog(), change)
+}
+
+func startLoggingRelay(t *testing.T, log *slog.Logger, change func(*Config)) *fixture {
 	t.Helper()
 
 	ctx, cancel := context.WithTimeout(t.Context(), failAfter)
@@ -95,7 +108,7 @@ func startRelay(t *testing.T, change func(*Config)) *fixture {
 	f := &fixture{t: t, ctx: ctx}
 	f.setMedia(loopback(2))
 
-	server, err := newServer(ctx, config, discardLog(), environment{
+	server, err := newServer(ctx, config, log, environment{
 		lookup: f.lookup,
 		usable: netip.Addr.IsLoopback,
 		now:    func() time.Time { return time.Now().Add(time.Duration(f.skew.Load())) },
@@ -126,15 +139,17 @@ func (f *fixture) serverAddr(port netip.AddrPort) net.Addr {
 func (f *fixture) viewer(config turnclient.Config) *turnclient.Client {
 	f.t.Helper()
 
-	conn := f.listenUDP(netip.AddrPortFrom(loopback(1), 0))
+	conn := f.listenUDP(f.anyPort())
 	client := turnclient.New(conn, f.serverAddr(addrPortOf(f.clientSockets[0].LocalAddr())), config)
 	f.t.Cleanup(func() { _ = client.Close() })
 
 	return client
 }
 
-// streamViewer opens a TURN client over TCP (0) or TLS (1).
-func (f *fixture) streamViewer(listener int, config turnclient.Config) *turnclient.Client {
+func (*fixture) anyPort() netip.AddrPort { return netip.AddrPortFrom(loopback(1), 0) }
+
+// dialTCP connects to the TCP (0) or TLS (1) port.
+func (f *fixture) dialTCP(listener int) net.Conn {
 	f.t.Helper()
 
 	_, port, err := net.SplitHostPort(f.clientListeners[listener].Addr().String())
@@ -144,15 +159,44 @@ func (f *fixture) streamViewer(listener int, config turnclient.Config) *turnclie
 
 	conn, err := dialer.DialContext(f.ctx, "tcp", net.JoinHostPort("127.0.0.1", port))
 	require.NoError(f.t, err)
+	f.t.Cleanup(func() { _ = conn.Close() })
+	require.NoError(f.t, conn.SetDeadline(time.Now().Add(failAfter)))
 
+	return conn
+}
+
+// dial is dialTCP with TLS on the TLS port.
+func (f *fixture) dial(listener int) net.Conn {
+	f.t.Helper()
+
+	conn := f.dialTCP(listener)
 	if listener == 1 {
 		conn = tls.Client(conn, &tls.Config{ServerName: testRealm, RootCAs: testRoots(f.t, f.config.TLSCertFile)})
 	}
 
+	return conn
+}
+
+// streamViewer opens a TURN client over TCP (0) or TLS (1).
+func (f *fixture) streamViewer(listener int, config turnclient.Config) *turnclient.Client {
+	f.t.Helper()
+
+	conn := f.dial(listener)
 	client := turnclient.New(turn.NewSTUNConn(conn), conn.RemoteAddr(), config)
 	f.t.Cleanup(func() { _ = client.Close() })
 
 	return client
+}
+
+// settled returns the status after the relay has finished with everything the
+// viewer sent. It counts a datagram after sending it, so the pod can have it
+// first; but it handles one client's messages in order, and answers this one last.
+func (f *fixture) settled(viewer *turnclient.Client) Status {
+	f.t.Helper()
+
+	require.NoError(f.t, viewer.Refresh(f.ctx, 10*time.Minute))
+
+	return f.Status()
 }
 
 func (f *fixture) listenUDP(addr netip.AddrPort) *net.UDPConn {
@@ -233,6 +277,42 @@ func TestRunRefreshesMediaPodsAndStops(t *testing.T) {
 	cancel()
 	require.NoError(t, <-done)
 	require.True(t, server.Status().Draining)
+}
+
+func TestRunEndsClientConnections(t *testing.T) {
+	for name, test := range map[string]struct {
+		end  func(f *fixture, cancel func())
+		want string
+	}{
+		"asked to stop":        {end: func(_ *fixture, cancel func()) { cancel() }},
+		"status server failed": {end: func(f *fixture, _ func()) { _ = f.statusListener.Close() }, want: "status server"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := startRelay(t, nil)
+			viewer := f.streamViewer(0, f.credential("viewer", time.Hour))
+
+			_, err := viewer.Allocate(f.ctx)
+			require.NoError(t, err)
+
+			ctx, cancel := context.WithCancel(f.ctx)
+			defer cancel()
+
+			done := make(chan error, 1)
+
+			go func() { done <- f.Run(ctx) }()
+
+			test.end(f, cancel)
+
+			if err := <-done; test.want == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, test.want)
+			}
+
+			require.Zero(t, f.Status().ClientTCP.Connections)
+			require.Error(t, viewer.Refresh(f.ctx, time.Minute))
+		})
+	}
 }
 
 func TestNewReleasesPortsWhenStartupFails(t *testing.T) {

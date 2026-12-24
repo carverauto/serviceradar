@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -24,6 +25,10 @@ const (
 	maxSecretBytes     = 512
 	maxSecretFileBytes = maxSecretBytes + 2
 )
+
+// maxContinuation is how long a running allocation may outlast the expiry of
+// its credential.
+const maxContinuation = 12 * time.Hour
 
 var (
 	errSecretLength = errors.New("shared secret must be 32 to 512 bytes")
@@ -100,8 +105,12 @@ type credentials struct {
 //
 // The user ID is the complete username, so quotas count per minted credential.
 func (c *credentials) authenticate(request *turn.RequestAttributes) (userID string, key []byte, ok bool) {
-	expiry, ok := parseUsername(request.Username)
-	if !ok || (c.now().Unix() >= expiry && !continuesAllocation(request.Method)) {
+	var grace time.Duration
+	if continuesAllocation(request.Method) {
+		grace = maxContinuation
+	}
+
+	if !c.valid(request.Username, grace) {
 		c.rejected.Add(1)
 		return "", nil, false
 	}
@@ -111,10 +120,32 @@ func (c *credentials) authenticate(request *turn.RequestAttributes) (userID stri
 	return request.Username, turn.GenerateAuthKey(request.Username, c.realm, password), true
 }
 
+// countResult counts requests with a wrong signature. It is the library's
+// OnAuth, which it calls only for signed requests that authenticate accepted.
+func (c *credentials) countResult(_, _ net.Addr, _, _, _, _ string, verified bool) {
+	if !verified {
+		c.rejected.Add(1)
+	}
+}
+
+// valid reports whether a credential expired less than grace ago, or not yet.
+func (c *credentials) valid(username string, grace time.Duration) bool {
+	expiry, ok := parseUsername(username)
+
+	// Neither side is negative, so the difference cannot overflow; expiry plus
+	// grace could.
+	return ok && c.now().Unix()-expiry < int64(grace/time.Second)
+}
+
+// mayContinue reports whether a running allocation of this credential may go on.
+func (c *credentials) mayContinue(username string) bool {
+	return c.valid(username, maxContinuation)
+}
+
 // continuesAllocation reports whether a method only works on an allocation the
 // same credential already holds. A credential lives for minutes and a viewer
-// plays for hours, so expiry stops new allocations and not running ones. The
-// library's own REST handler would cut every viewer at the expiry.
+// plays for hours, so expiry stops new allocations at once and running ones
+// after maxContinuation.
 func continuesAllocation(method stun.Method) bool {
 	return method == stun.MethodRefresh ||
 		method == stun.MethodCreatePermission ||

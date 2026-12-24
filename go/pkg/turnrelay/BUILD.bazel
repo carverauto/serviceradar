@@ -10,6 +10,7 @@ go_library(
         "cpu.go",
         "credentials.go",
         "destinations.go",
+        "frames.go",
         "library_log.go",
         "relay_ports.go",
         "relay_socket.go",
@@ -25,6 +26,7 @@ go_library(
         "@com_github_pion_logging//:logging",
         "@com_github_pion_stun_v4//:stun",
         "@com_github_pion_turn_v5//:turn",
+        "@org_golang_x_net//netutil",
         "@org_golang_x_sys//unix",
     ],
 )
@@ -39,10 +41,12 @@ go_test(
         "cpu_test.go",
         "credentials_test.go",
         "destinations_test.go",
+        "frames_test.go",
         "limits_test.go",
         "relay_test.go",
         "server_test.go",
         "sockets_linux_test.go",
+        "status_test.go",
     ],
     embed = [":turnrelay"],
     # The sockets bind 127.0.0.2 and up, which only Linux has by default.
@@ -71,12 +75,15 @@ go_test(
         ],
         embed = [":turnrelay"],
         deps = [
+            "@com_github_pion_stun_v4//:stun",
             "@com_github_pion_turn_v5//:turn",
             "@com_github_stretchr_testify//require",
         ],
     )
     for target in [
         "CPUStat",
+        "Frames",
+        "NonceFilter",
         "PeerAddress",
         "Secret",
         "Username",

@@ -20,8 +20,14 @@ func TestLastKnownMediaPodsExpireForPermissions(t *testing.T) {
 	f.advance(2 * time.Second)
 	require.False(t, f.destinations.allowPermission(pod))
 	require.True(t, f.destinations.allowDatagram(netip.AddrPortFrom(pod, testMediaPortMin)),
-		"running viewers end when they cannot renew, not at once")
+		"running viewers go on for a moment")
 	require.True(t, f.destinations.status().Stale)
+
+	f.advance(staleGrace)
+	require.Error(t, f.destinations.refresh(f.ctx))
+	require.False(t, f.destinations.allowDatagram(netip.AddrPortFrom(pod, testMediaPortMin)))
+	require.True(t, f.destinations.status().Stale)
+	require.True(t, f.ready())
 
 	f.setMedia(pod)
 	require.NoError(t, f.destinations.refresh(f.ctx))
@@ -41,6 +47,7 @@ func TestAnEmptyAnswerKeepsTheLastKnownSet(t *testing.T) {
 func TestUnusableAnswersAreIgnored(t *testing.T) {
 	f := startRelay(t, nil)
 	f.destinations.usable = podAddress
+	f.destinations.self = netip.MustParseAddr("192.0.2.10")
 
 	pod := netip.MustParseAddr("192.0.2.20")
 	answers := []netip.Addr{
@@ -48,7 +55,9 @@ func TestUnusableAnswersAreIgnored(t *testing.T) {
 		netip.MustParseAddr("169.254.169.254"), netip.MustParseAddr("fe80::1"),
 		netip.MustParseAddr("0.0.0.0"), netip.MustParseAddr("::"),
 		netip.MustParseAddr("224.0.0.1"), netip.MustParseAddr("255.255.255.255"),
-		netip.MustParseAddr("::ffff:127.0.0.1"),
+		netip.MustParseAddr("::ffff:127.0.0.1"), netip.MustParseAddr("0.1.2.3"),
+		netip.MustParseAddr("2001:db8::20"), netip.MustParseAddr("2001:db8::20%eth0"),
+		f.destinations.self, netip.AddrFrom16(f.destinations.self.As16()),
 		netip.AddrFrom16(pod.As16()),
 	}
 	refused := answers[:len(answers)-1]
@@ -61,4 +70,8 @@ func TestUnusableAnswersAreIgnored(t *testing.T) {
 	for _, addr := range refused {
 		require.False(t, f.destinations.allowPermission(addr), addr)
 	}
+
+	f.destinations.network = lookupIPv6
+	f.setMedia(netip.MustParseAddr("2001:db8::20%eth0"), netip.AddrFrom16(pod.As16()))
+	require.ErrorIs(t, f.destinations.refresh(f.ctx), errNoMediaAddress)
 }

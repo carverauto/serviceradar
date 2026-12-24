@@ -20,7 +20,7 @@ func TestRelayCarriesMediaBothWays(t *testing.T) {
 		"tls": func(f *fixture, c turnclient.Config) *turnclient.Client { return f.streamViewer(1, c) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			f := startRelay(t, func(c *Config) { c.TLSCertFile, c.TLSKeyFile = testKeyPair(t, t.TempDir()) })
+			f := startRelay(t, withTLS(t))
 			media, mediaAddr := f.pod(2, testMediaPortMin)
 
 			played := make(chan string, 1)
@@ -43,7 +43,7 @@ func TestRelayCarriesMediaBothWays(t *testing.T) {
 			require.Equal(t, "feedback", payload)
 			require.Equal(t, relayed, from, "the media pod sees the relay address, not the viewer")
 
-			status := f.Status()
+			status := f.settled(viewer)
 			require.Equal(t, 1, status.Allocations)
 			require.Equal(t, 1, status.RelayPorts.InUse)
 			require.EqualValues(t, 1, status.RelayUDP.PacketsIn)
@@ -125,7 +125,7 @@ func TestDatagramsOnlyBetweenMediaPorts(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "frame", <-played)
 
-	status := f.Status().RelayUDP
+	status := f.settled(viewer).RelayUDP
 	require.EqualValues(t, 3, status.DeniedOut)
 	require.EqualValues(t, 1, status.PacketsOut)
 	require.EqualValues(t, 1, status.DeniedIn)

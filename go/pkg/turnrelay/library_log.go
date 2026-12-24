@@ -8,9 +8,8 @@ import (
 	"github.com/pion/logging"
 )
 
-// libraryLog passes the library's messages on at debug level. Its warnings and
-// errors describe single datagrams from the internet, so any sender could fill
-// the log; the counters in the status document cover them.
+// libraryLog passes the messages of pion/turn on at debug level. Operators
+// follow the counters in the status document instead.
 type libraryLog struct {
 	log *slog.Logger
 }
@@ -22,7 +21,7 @@ func (l libraryLog) write(msg string) {
 	l.log.Debug(msg)
 }
 
-// writef formats only when debug is on: the library logs every datagram.
+// writef formats only when debug is on.
 func (l libraryLog) writef(format string, args ...any) {
 	if l.log.Enabled(context.Background(), slog.LevelDebug) {
 		l.log.Debug(fmt.Sprintf(format, args...))

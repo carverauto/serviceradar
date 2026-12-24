@@ -85,7 +85,8 @@ type Config struct {
 	MediaPorts   PortRange
 	MediaRefresh time.Duration
 	// MediaStaleAfter is how long the last known media pods are still offered
-	// to new permissions when MediaHost no longer resolves.
+	// to new permissions when MediaHost no longer resolves. Running viewers
+	// keep them for staleGrace more.
 	MediaStaleAfter time.Duration
 
 	// RelayAddress is this pod's address. Invalid means: find it.

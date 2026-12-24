@@ -78,7 +78,7 @@ func (r *relayPorts) AllocatePacketConn(request turn.AllocateListenerConfig) (ne
 		r.refused.Draining++
 		return nil, nil, errDraining
 	case request.UserID == "" || request.RequestedPort != 0:
-		// EVEN-PORT makes the library probe for ports without a credential.
+		// EVEN-PORT is not offered.
 		return nil, nil, errPortReservation
 	case request.Network != r.network:
 		return nil, nil, errAddressFamily
@@ -158,6 +158,26 @@ func (r *relayPorts) close(s *relaySocket) error {
 	}
 
 	return err
+}
+
+// closeUnless closes the sockets of all credentials that may not continue. The
+// library ends an allocation when its socket is closed.
+func (r *relayPorts) closeUnless(mayContinue func(credential string) bool) {
+	var ended []*relaySocket
+
+	r.mu.Lock()
+
+	for _, socket := range r.open {
+		if !mayContinue(socket.credential) {
+			ended = append(ended, socket)
+		}
+	}
+
+	r.mu.Unlock()
+
+	for _, socket := range ended {
+		_ = socket.Close()
+	}
 }
 
 // relayPortStatus is the port and allocation part of the status document.

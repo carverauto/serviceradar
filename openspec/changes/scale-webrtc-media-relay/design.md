@@ -139,6 +139,18 @@ each listener in its own loop and lets the caller supply every socket, which is 
 need. The benchmark used 4.1.4; the service starts on the current major version and is
 measured again.
 
+**How long a credential works.** Expiry stops new allocations at once. A running
+allocation may go on for at most 12 hours after the expiry of its credential, because a
+credential lives for minutes and a viewer plays for hours. From then on the relay
+refuses Refresh, CreatePermission and ChannelBind, and closes the allocation itself at
+its next periodic check, so media does not run on until the last granted lifetime ends.
+The 12 hours are fixed and not a setting. A viewer that plays longer needs an ICE
+restart with a new credential.
+
+**When DNS stops answering.** New permissions end when the last known media pods are
+older than the configured limit. Running viewers keep them for one minute more; then
+the relay stops relaying to them, because an address may belong to another pod by then.
+
 The eturnal patch is still worth sending upstream, but it is not our path: it helps
 the double hop three- to sixfold and gains little in single hop, which is where we go.
 

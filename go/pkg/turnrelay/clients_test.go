@@ -6,11 +6,14 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/carverauto/serviceradar/go/internal/turnclient"
 )
 
 func discardLog() *slog.Logger { return slog.New(slog.DiscardHandler) }
@@ -25,19 +28,89 @@ func listenTCP(t *testing.T, addr netip.AddrPort) netip.AddrPort {
 	return addr
 }
 
+// Connections without an allocation leave half of the places to the others.
 func TestTCPConnectionsAreBounded(t *testing.T) {
-	f := startRelay(t, func(c *Config) { c.MaxTCPConnections = 1 })
-	first := f.streamViewer(0, f.credential("first", time.Hour))
-	require.NoError(t, first.Challenge(f.ctx))
+	f := startRelay(t, nil) // four connections
 
-	require.Error(t, f.streamViewer(0, f.credential("second", time.Hour)).Challenge(f.ctx))
+	connect := func(subject string) (*turnclient.Client, error) {
+		viewer := f.streamViewer(0, f.credential(subject, time.Hour))
+		return viewer, viewer.Challenge(f.ctx)
+	}
+	allocate := func(viewer *turnclient.Client) {
+		_, err := viewer.Allocate(f.ctx)
+		require.NoError(t, err)
+	}
+
+	first, err := connect("first")
+	require.NoError(t, err)
+	second, err := connect("second")
+	require.NoError(t, err)
+	_, err = connect("no place without an allocation")
+	require.Error(t, err)
+
+	allocate(first)
+	allocate(second)
+
+	third, err := connect("third")
+	require.NoError(t, err)
+	allocate(third)
+	_, err = connect("fourth")
+	require.NoError(t, err)
+	_, err = connect("no place at all")
+	require.Error(t, err)
 
 	status := f.Status().ClientTCP
-	require.Equal(t, 1, status.Connections)
-	require.EqualValues(t, 1, status.Refused)
+	require.Equal(t, 4, status.Connections)
+	require.EqualValues(t, 2, status.Refused)
+}
 
-	_, err := first.Allocate(f.ctx)
-	require.NoError(t, err, "the admitted connection keeps working")
+func TestFailedHandshakeEndsTheConnection(t *testing.T) {
+	f := startRelay(t, withTLS(t))
+
+	f.dialTCP(1) // says nothing, and must not hold up the next one
+	conn := f.dialTCP(1)
+	_, err := io.WriteString(conn, "this is not TLS")
+	require.NoError(t, err)
+	requireClosed(t, conn)
+	require.LessOrEqual(t, f.Status().ClientTCP.Connections, 1)
+}
+
+// Both ends of a pipe have the same name, like a client that comes back from
+// the same port.
+func TestReplacedConnectionIsClosed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clients := newClients(4, discardLog())
+		client, earlier := net.Pipe()
+		require.NotNil(t, clients.admit(earlier))
+
+		_, later := net.Pipe()
+		current := clients.admit(later)
+		require.NotNil(t, current)
+
+		_, err := client.Read(make([]byte, 1))
+		require.ErrorIs(t, err, io.EOF)
+		require.Equal(t, 1, clients.status().Connections)
+
+		require.NoError(t, current.Close())
+		require.Zero(t, clients.status().Connections)
+	})
+}
+
+// The client has an allocation but reads nothing.
+func TestStalledClientIsClosed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		clients := newClients(4, discardLog())
+		client, server := net.Pipe()
+		conn := clients.admit(server)
+		clients.hold(conn.key)
+
+		_, err := conn.Write([]byte("frame"))
+		require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+		require.Zero(t, clients.status().Connections)
+
+		_, err = client.Read(make([]byte, 1))
+		require.ErrorIs(t, err, io.EOF)
+	})
 }
 
 // A connection may exist only for as long as it has an allocation, plus a
@@ -99,7 +172,7 @@ func TestAllocationHoldsItsConnection(t *testing.T) {
 }
 
 func TestTLSRefusesOldVersions(t *testing.T) {
-	f := startRelay(t, func(c *Config) { c.TLSCertFile, c.TLSKeyFile = testKeyPair(t, t.TempDir()) })
+	f := startRelay(t, withTLS(t))
 
 	_, port, err := net.SplitHostPort(f.clientListeners[1].Addr().String())
 	require.NoError(t, err)

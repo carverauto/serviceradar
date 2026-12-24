@@ -12,6 +12,10 @@ import (
 	"time"
 )
 
+// staleGrace is how much longer than new permissions running viewers may use
+// media pods that are no longer confirmed.
+const staleGrace = time.Minute
+
 var errNoMediaAddress = errors.New("media host has no usable address")
 
 // lookupFunc is net.Resolver.LookupNetIP.
@@ -28,7 +32,8 @@ type mediaSet struct {
 // to keep complete.
 type destinations struct {
 	host       string
-	network    string // "ip4" or "ip6"
+	network    string     // "ip4" or "ip6"
+	self       netip.Addr // the relay's own address
 	ports      PortRange
 	staleAfter time.Duration
 	lookup     lookupFunc
@@ -43,14 +48,14 @@ type destinations struct {
 }
 
 // podAddress refuses loopback, link-local (and so the cloud metadata address),
-// multicast and unspecified addresses.
+// multicast and unspecified addresses, all of 0.0.0.0/8, and zones.
 func podAddress(addr netip.Addr) bool {
-	return addr.IsGlobalUnicast()
+	return addr.IsGlobalUnicast() && addr.Zone() == "" && (!addr.Is4() || addr.As4()[0] != 0)
 }
 
-// refresh resolves the media pods once. A failure keeps the last known set;
-// an empty answer counts as a failure, because a headless Service without
-// ready pods looks the same as a DNS fault.
+// refresh resolves the media pods once. A failure keeps the last known set for
+// a while; an empty answer counts as a failure, because a headless Service
+// without ready pods looks the same as a DNS fault.
 func (d *destinations) refresh(ctx context.Context) error {
 	resolved, err := d.resolve(ctx)
 	if err != nil {
@@ -59,6 +64,8 @@ func (d *destinations) refresh(ctx context.Context) error {
 		if !d.failing.Swap(true) {
 			d.log.Warn("media pods cannot be resolved, keeping the last known set", "host", d.host, "error", err)
 		}
+
+		d.dropOutdated()
 
 		return err
 	}
@@ -73,6 +80,19 @@ func (d *destinations) refresh(ctx context.Context) error {
 	return nil
 }
 
+// dropOutdated ends the datagrams of running viewers once the set is staleGrace
+// past staleAfter. Emptying the set here, and not comparing times in
+// allowDatagram, keeps the clock out of the media path.
+func (d *destinations) dropOutdated() {
+	set := d.current.Load()
+	if set == nil || len(set.addrs) == 0 || d.now().Sub(set.resolvedAt) <= d.staleAfter+staleGrace {
+		return
+	}
+
+	d.current.Store(&mediaSet{resolvedAt: set.resolvedAt})
+	d.log.Warn("last known media pods are too old, relaying stopped", "host", d.host)
+}
+
 func (d *destinations) resolve(ctx context.Context) (map[netip.Addr]struct{}, error) {
 	answers, err := d.lookup(ctx, d.network, d.host)
 	if err != nil {
@@ -83,7 +103,8 @@ func (d *destinations) resolve(ctx context.Context) (map[netip.Addr]struct{}, er
 
 	for _, answer := range answers {
 		// Some resolvers return IPv4 answers in their IPv6-mapped form.
-		if addr := answer.Unmap(); d.usable(addr) {
+		addr := answer.Unmap()
+		if addr != d.self && addr.Is4() == (d.network == lookupIPv4) && d.usable(addr) {
 			addrs[addr] = struct{}{}
 		}
 	}
@@ -109,10 +130,8 @@ func (d *destinations) allowPermission(addr netip.Addr) bool {
 	return known
 }
 
-// allowDatagram decides on one datagram, by address and port. It does not look
-// at the age of the set, so a DNS fault does not cut running viewers at once:
-// clients renew permissions and channels every few minutes, and that renewal
-// goes through allowPermission.
+// allowDatagram decides on one datagram, by address and port. A DNS fault does
+// not cut running viewers before dropOutdated empties the set.
 func (d *destinations) allowDatagram(peer netip.AddrPort) bool {
 	set := d.current.Load()
 	if set == nil || !d.ports.contains(peer.Port()) {

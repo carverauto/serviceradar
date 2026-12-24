@@ -2,7 +2,6 @@ package turnrelay
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/pion/turn/v5"
+	"golang.org/x/net/netutil"
 )
 
 const (
@@ -21,11 +21,18 @@ const (
 	// receive buffer.
 	minAutoListeners    = 2
 	statusHeaderTimeout = 5 * time.Second
+	statusReadTimeout   = 10 * time.Second
 	statusWriteTimeout  = 10 * time.Second
-	networkUDP4         = "udp4"
-	networkUDP6         = "udp6"
-	lookupIPv4          = "ip4"
-	lookupIPv6          = "ip6"
+	statusIdleTimeout   = 30 * time.Second
+	// maxStatusConns covers the kubelet and core. More wait to be accepted.
+	maxStatusConns = 32
+	// permissionLifetime is what RFC 8656 sets. Channels get the same instead of
+	// its 10 minutes, so both end together when a client may not renew them.
+	permissionLifetime = 5 * time.Minute
+	networkUDP4        = "udp4"
+	networkUDP6        = "udp6"
+	lookupIPv4         = "ip4"
+	lookupIPv6         = "ip6"
 )
 
 var errRelayAddress = errors.New("set " + envRelayAddress + ": the host does not have exactly one usable address")
@@ -87,7 +94,7 @@ func newServer(ctx context.Context, config Config, log *slog.Logger, env environ
 		startedAt:   env.now().UTC(),
 		credentials: &credentials{secret: secret, realm: config.Realm, now: env.now},
 		destinations: &destinations{
-			host: config.MediaHost, network: lookupNetwork, ports: config.MediaPorts,
+			host: config.MediaHost, network: lookupNetwork, self: config.RelayAddress, ports: config.MediaPorts,
 			staleAfter: config.MediaStaleAfter, lookup: env.lookup, now: env.now, usable: env.usable, log: log,
 		},
 		clients: newClients(config.MaxTCPConnections, log),
@@ -196,8 +203,8 @@ func (s *Server) listen(ctx context.Context) (err error) {
 			return fmt.Errorf("tls port: %w", err)
 		}
 
-		guarded := &clientListener{Listener: raw, clients: s.clients}
-		s.clientListeners = append(s.clientListeners, tls.NewListener(guarded, s.certificate.config()))
+		s.clientListeners = append(s.clientListeners,
+			&clientListener{Listener: raw, clients: s.clients, tls: s.certificate.config()})
 	}
 
 	if s.statusListener, err = lc.Listen(ctx, "tcp", s.config.StatusAddress); err != nil {
@@ -209,14 +216,20 @@ func (s *Server) listen(ctx context.Context) (err error) {
 
 // serve starts the TURN library on the open sockets.
 func (s *Server) serve() error {
+	events := s.clients.events()
+	events.OnAuth = s.credentials.countResult
+
 	config := turn.ServerConfig{
 		Realm:         s.config.Realm,
 		AuthHandler:   s.credentials.authenticate,
 		QuotaHandler:  s.relay.hasQuota,
-		EventHandler:  s.clients.events(),
+		EventHandler:  events,
 		LoggerFactory: libraryLog{log: s.log},
 		// Without a requested family an IPv4 relay must not try IPv6.
 		StrictAddressFamily: s.config.RelayAddress.Is4(),
+		PermissionTimeout:   permissionLifetime,
+		ChannelBindTimeout:  permissionLifetime,
+		InboundMTU:          maxFrameBytes,
 	}
 
 	for _, socket := range s.clientSockets {
@@ -259,14 +272,10 @@ func (s *Server) permissions(listener net.Addr) turn.PermissionHandler {
 func (s *Server) Run(ctx context.Context) error {
 	s.logBuffers()
 
-	status := &http.Server{
-		Handler:           s.handler(),
-		ReadHeaderTimeout: statusHeaderTimeout,
-		WriteTimeout:      statusWriteTimeout,
-	}
+	status := s.statusServer()
 	statusDone := make(chan error, 1)
 
-	go func() { statusDone <- status.Serve(s.statusListener) }()
+	go func() { statusDone <- serveStatus(status, s.statusListener) }()
 
 	ticker := time.NewTicker(s.config.MediaRefresh)
 	defer ticker.Stop()
@@ -278,20 +287,44 @@ func (s *Server) Run(ctx context.Context) error {
 		case <-ticker.C:
 			s.maintain(ctx)
 		case err := <-statusDone:
-			return errors.Join(fmt.Errorf("status server: %w", err), s.turn.Close())
+			return errors.Join(fmt.Errorf("status server: %w", err), s.closeClients())
 		case <-ctx.Done():
 			// Refusing new allocations is all the drain there is so far. Slice 3
 			// waits here, bounded, until Status().Allocations is zero.
 			s.relay.draining.Store(true)
 
-			return errors.Join(s.turn.Close(), status.Close())
+			return errors.Join(s.closeClients(), status.Close())
 		}
 	}
+}
+
+// closeClients closes the client ports, and then the accepted connections.
+func (s *Server) closeClients() error {
+	err := s.turn.Close()
+	s.clients.closeAll()
+
+	return err
+}
+
+func (s *Server) statusServer() *http.Server {
+	return &http.Server{
+		Handler:           s.handler(),
+		ReadHeaderTimeout: statusHeaderTimeout,
+		ReadTimeout:       statusReadTimeout,
+		WriteTimeout:      statusWriteTimeout,
+		IdleTimeout:       statusIdleTimeout,
+	}
+}
+
+func serveStatus(server *http.Server, listener net.Listener) error {
+	return server.Serve(netutil.LimitListener(listener, maxStatusConns))
 }
 
 // maintain does the periodic work. Failures are logged and counted where they
 // happen, and the last good state stays in use.
 func (s *Server) maintain(ctx context.Context) {
+	s.relay.closeUnless(s.credentials.mayContinue)
+
 	lookupCtx, cancel := context.WithTimeout(ctx, s.config.MediaRefresh)
 	defer cancel()
 

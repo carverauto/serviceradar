@@ -1,9 +1,12 @@
 package turnrelay
 
 import (
+	"crypto/tls"
 	"errors"
 	"log/slog"
+	"maps"
 	"net"
+	"slices"
 	"sync"
 	"time"
 
@@ -13,9 +16,12 @@ import (
 const (
 	// idleGrace is how long a TCP or TLS connection may exist without an
 	// allocation. It covers the TLS handshake and the two Allocate requests.
-	idleGrace = 30 * time.Second
+	idleGrace = 10 * time.Second
+	// writeTimeout ends a connection whose client takes no more data. The
+	// kernel's send buffer is full by then.
+	writeTimeout = 10 * time.Second
 	// maxChannels bounds the channels of one allocation. A viewer binds one per
-	// remote candidate; the library searches channels one by one per datagram.
+	// remote candidate, so this leaves ample room.
 	maxChannels = 64
 	// acceptRetry is the pause after a failed accept, such as when the process
 	// has no free file descriptor.
@@ -35,15 +41,18 @@ func keyOf(listener, client net.Addr) clientKey {
 	return clientKey{network: listener.Network(), port: port, client: client.String()}
 }
 
-// clients enforces the limits the library does not have: a cap on TCP
-// connections, an end for connections without an allocation, and a cap on
-// channels per allocation.
+// clients enforces the relay's limits per client: a cap on TCP
+// connections, of which those without an allocation get half, an end for
+// connections without an allocation, and a cap on channels per allocation.
 type clients struct {
 	maxConns int
 	log      *slog.Logger
 
 	mu       sync.Mutex
 	conns    map[clientKey]*clientConn
+	open     int // connections not closed yet
+	holding  int // those with an allocation
+	closed   bool
 	channels map[clientKey]int
 	refused  uint64
 	traffic  socketCounters
@@ -98,45 +107,97 @@ func (c *clients) hold(key clientKey) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if conn := c.conns[key]; conn != nil {
+	if conn := c.conns[key]; conn != nil && !conn.holding {
 		conn.idle.Stop()
+		conn.holding = true
+		c.holding++
 	}
 }
 
 func (c *clients) expire(key clientKey) {
+	c.log.Debug("allocation ended", "client", key.client)
+
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
 	if conn := c.conns[key]; conn != nil {
 		conn.idle.Reset(idleGrace)
+		c.release(conn)
 	}
 }
 
-// admit registers a new connection, or returns nil when the relay is full.
-func (c *clients) admit(conn net.Conn) *clientConn {
+// release takes a connection out of the holding count. The caller has the lock.
+func (c *clients) release(conn *clientConn) {
+	if conn.holding {
+		conn.holding = false
+		c.holding--
+	}
+}
+
+func (c *clients) find(key clientKey) *clientConn {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	if len(c.conns) >= c.maxConns {
+	return c.conns[key]
+}
+
+// admit registers a new connection, or returns nil when the relay is full. Each
+// listener admits one connection at a time.
+func (c *clients) admit(conn net.Conn) *clientConn {
+	key := keyOf(conn.LocalAddr(), conn.RemoteAddr())
+
+	// The client can only reuse its port when the earlier connection is dead.
+	if replaced := c.find(key); replaced != nil {
+		_ = replaced.Close()
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.closed {
+		return nil
+	}
+
+	if c.open >= c.maxConns || c.open-c.holding >= (c.maxConns+1)/2 {
 		c.refused++
 		return nil
 	}
 
-	admitted := &clientConn{Conn: conn, key: keyOf(conn.LocalAddr(), conn.RemoteAddr()), owner: c}
-	// Closing, and not a read deadline: the library leaves a connection open
-	// when its TLS handshake fails.
+	admitted := &clientConn{Conn: conn, key: key, owner: c}
 	admitted.idle = time.AfterFunc(idleGrace, func() { _ = admitted.Close() })
-	c.conns[admitted.key] = admitted
+	c.conns[key] = admitted
+	c.open++
 
 	return admitted
 }
 
+// forget frees a connection's slot once.
 func (c *clients) forget(conn *clientConn) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	if conn.closed {
+		return
+	}
+
+	conn.closed = true
+	c.open--
+	c.release(conn)
+
 	if c.conns[conn.key] == conn {
 		delete(c.conns, conn.key)
+	}
+}
+
+// closeAll ends every connection and admits no more.
+func (c *clients) closeAll() {
+	c.mu.Lock()
+	c.closed = true
+	conns := slices.Collect(maps.Values(c.conns))
+	c.mu.Unlock()
+
+	for _, conn := range conns {
+		_ = conn.Close()
 	}
 }
 
@@ -155,7 +216,7 @@ func (c *clients) status() tcpStatus {
 	defer c.mu.Unlock()
 
 	return tcpStatus{
-		Connections:    len(c.conns),
+		Connections:    c.open,
 		MaxConnections: c.maxConns,
 		Refused:        c.refused,
 		BytesIn:        c.traffic.in.bytes.Load(),
@@ -168,10 +229,11 @@ type clientListener struct {
 	net.Listener
 
 	clients *clients
+	tls     *tls.Config // nil for plain TCP
 }
 
-// Accept implements net.Listener. It returns an error only when the listener is
-// closed, because the library stops accepting for good after any error.
+// Accept implements net.Listener. It retries after a failed accept and returns
+// an error only when the listener is closed.
 func (l *clientListener) Accept() (net.Conn, error) {
 	for {
 		conn, err := l.Listener.Accept()
@@ -187,20 +249,28 @@ func (l *clientListener) Accept() (net.Conn, error) {
 		}
 
 		if admitted := l.clients.admit(conn); admitted != nil {
-			return admitted, nil
+			if l.tls != nil {
+				return newFramedConn(tls.Server(admitted, l.tls)), nil
+			}
+
+			return newFramedConn(admitted), nil
 		}
 
 		_ = conn.Close()
 	}
 }
 
-// clientConn is one TCP connection of a client.
+// clientConn is one TCP connection of a client, below TLS.
 type clientConn struct {
 	net.Conn
 
 	key   clientKey
 	owner *clients
 	idle  *time.Timer
+
+	// Guarded by owner.mu.
+	holding bool // has an allocation
+	closed  bool
 }
 
 func (c *clientConn) Read(p []byte) (int, error) {
@@ -210,9 +280,19 @@ func (c *clientConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// Write closes the connection on any error: after a partial write the client
+// can no longer tell where the next frame starts.
 func (c *clientConn) Write(p []byte) (int, error) {
+	if err := c.SetWriteDeadline(time.Now().Add(writeTimeout)); err != nil {
+		return 0, err
+	}
+
 	n, err := c.Conn.Write(p)
 	c.owner.traffic.out.add(n)
+
+	if err != nil {
+		_ = c.Close()
+	}
 
 	return n, err
 }

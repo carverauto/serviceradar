@@ -119,6 +119,8 @@ func TestBenchDrivesLiveRelay(t *testing.T) {
 	relay.Env = []string{
 		"TURN_RELAY_REALM=turn.example.com",
 		"TURN_RELAY_SHARED_SECRET_FILE=" + secretFile,
+		// The host is the media pod, so the relay needs another address.
+		"TURN_RELAY_ADDRESS=127.0.0.1",
 		"TURN_RELAY_MEDIA_HOST=" + host.String(),
 		"TURN_RELAY_MEDIA_PORT_MIN=30000",
 		"TURN_RELAY_MEDIA_PORT_MAX=30099",

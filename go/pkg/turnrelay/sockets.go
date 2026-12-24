@@ -61,12 +61,21 @@ type clientSocket struct {
 
 // ReadFrom implements net.PacketConn.
 func (s *clientSocket) ReadFrom(p []byte) (int, net.Addr, error) {
-	n, addr, err := s.UDPConn.ReadFrom(p)
-	if err == nil {
-		s.counters.in.add(n)
-	}
+	for {
+		n, addr, err := s.UDPConn.ReadFrom(p)
+		if err != nil {
+			return n, addr, err
+		}
 
-	return n, addr, err
+		if hasOversizedNonce(p[:n]) {
+			s.counters.deniedIn.Add(1)
+			continue
+		}
+
+		s.counters.in.add(n)
+
+		return n, addr, nil
+	}
 }
 
 // WriteTo implements net.PacketConn.
