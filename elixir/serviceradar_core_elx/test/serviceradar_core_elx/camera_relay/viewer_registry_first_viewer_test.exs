@@ -1,0 +1,136 @@
+defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistryFirstViewerTest do
+  @moduledoc """
+  A relay that opened on this node and that no viewer joins. The timers are
+  fired by the test, so the intervals are long enough never to fire themselves.
+  """
+  use ExUnit.Case, async: false
+
+  alias ServiceRadar.Camera.RelayPubSub
+  alias ServiceRadarCoreElx.CameraRelay.ViewerRegistry
+
+  @idle_close_ms 1_000
+  @first_viewer_ms 3_600_000
+
+  defmodule CloserStub do
+    @moduledoc false
+
+    # RelaySessionManager answers an idle close with the session as it left it:
+    # closing, or still active while another consumer holds a lease on it.
+    def request_close(relay_session_id, opts) do
+      send(opts[:test_pid], {:request_close, relay_session_id, self(), opts})
+      {:ok, %{id: relay_session_id, status: opts[:status]}}
+    end
+  end
+
+  defmodule TrackerStub do
+    @moduledoc false
+
+    def sync_viewer_count(_relay_session_id, _viewer_count, _attrs \\ %{}), do: :ok
+
+    def mark_closing(relay_session_id, attrs) do
+      send(Application.fetch_env!(:serviceradar_core_elx, :first_viewer_test_pid), {:mark_closing, relay_session_id, attrs})
+      :ok
+    end
+
+    def fetch_session(relay_session_id), do: %{relay_session_id: relay_session_id, status: "active"}
+  end
+
+  setup_all do
+    {:ok, _} = Application.ensure_all_started(:phoenix_pubsub)
+    if !Process.whereis(ServiceRadar.PubSub), do: start_supervised!({Phoenix.PubSub, name: ServiceRadar.PubSub})
+    if !Process.whereis(ViewerRegistry), do: start_supervised!(ViewerRegistry)
+    :ok
+  end
+
+  setup do
+    previous = :sys.get_state(ViewerRegistry)
+    Application.put_env(:serviceradar_core_elx, :first_viewer_test_pid, self())
+    use_closer(:closing)
+
+    on_exit(fn ->
+      Application.delete_env(:serviceradar_core_elx, :first_viewer_test_pid)
+      Enum.each(Map.values(:sys.get_state(ViewerRegistry).close_timers), &Process.cancel_timer/1)
+      :sys.replace_state(ViewerRegistry, fn _state -> previous end)
+    end)
+
+    {:ok, relay: "relay-first-viewer-#{System.unique_integer([:positive])}"}
+  end
+
+  test "a relay no viewer joined is closed as idle", %{relay: relay} do
+    :ok = ViewerRegistry.relay_started(relay)
+    fire(relay)
+
+    assert_receive {:request_close, ^relay, _closer, opts}
+    assert opts[:reason] == "viewer idle timeout"
+    assert_receive {:mark_closing, ^relay, %{viewer_count: 0}}
+  end
+
+  test "a relay a viewer joined before the first-viewer timer stays open", %{relay: relay} do
+    :ok = ViewerRegistry.relay_started(relay)
+    :ok = RelayPubSub.viewer_join(relay, "viewer-a")
+
+    refute Map.has_key?(:sys.get_state(ViewerRegistry).close_timers, relay)
+    # A timer message already on its way when the viewer joined.
+    send(ViewerRegistry, {:idle_close_relay, relay})
+    assert :sys.get_state(ViewerRegistry).closing == %{}
+    assert ViewerRegistry.viewer_count(relay) == 1
+
+    :ok = RelayPubSub.viewer_leave(relay, "viewer-a")
+    assert Process.read_timer(timer(relay)) <= @idle_close_ms
+  end
+
+  test "a relay another consumer holds is kept, and asked again only after another first-viewer interval",
+       %{relay: relay} do
+    use_closer(:active)
+    :ok = ViewerRegistry.relay_started(relay)
+    fire(relay)
+
+    assert_receive {:request_close, ^relay, closer, _opts}
+    ref = Process.monitor(closer)
+    assert_receive {:DOWN, ^ref, :process, ^closer, _reason}
+
+    assert Process.read_timer(timer(relay)) > @idle_close_ms
+    refute_received {:mark_closing, ^relay, _attrs}
+  end
+
+  test "a page that joins a relay after its opener's viewer left keeps its picture", %{relay: relay} do
+    :ok = ViewerRegistry.relay_started(relay)
+    :ok = RelayPubSub.viewer_join(relay, "viewer-opener")
+    :ok = RelayPubSub.viewer_leave(relay, "viewer-opener")
+    :ok = RelayPubSub.viewer_join(relay, "viewer-second")
+
+    refute Map.has_key?(:sys.get_state(ViewerRegistry).close_timers, relay)
+    send(ViewerRegistry, {:idle_close_relay, relay})
+    assert :sys.get_state(ViewerRegistry).closing == %{}
+    assert ViewerRegistry.viewer_count(relay) == 1
+
+    :ok = RelayPubSub.viewer_leave(relay, "viewer-second")
+  end
+
+  defp use_closer(status) do
+    test_pid = self()
+
+    :sys.replace_state(ViewerRegistry, fn state ->
+      Map.merge(state, %{
+        viewers: %{},
+        close_timers: %{},
+        unwatched: MapSet.new(),
+        idle_close_ms: @idle_close_ms,
+        first_viewer_ms: @first_viewer_ms,
+        session_closer: CloserStub,
+        session_closer_opts: [test_pid: test_pid, status: status],
+        session_tracker: TrackerStub
+      })
+    end)
+  end
+
+  defp timer(relay), do: Map.fetch!(:sys.get_state(ViewerRegistry).close_timers, relay)
+
+  # Fires the relay's pending timer now.
+  defp fire(relay) do
+    ref = timer(relay)
+    assert Process.read_timer(ref) > @idle_close_ms
+    Process.cancel_timer(ref)
+    send(ViewerRegistry, {:idle_close_relay, relay})
+  end
+end

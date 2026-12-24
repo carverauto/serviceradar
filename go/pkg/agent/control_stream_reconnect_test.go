@@ -143,6 +143,8 @@ func TestControlStreamBackoff(t *testing.T) {
 	assert.Equal(t, 10*time.Second, backoff.after(refused))
 }
 
+var errTestHelloMarshal = errors.New("synthetic marshal failure")
+
 type endedControlStream struct {
 	err error
 }
@@ -157,6 +159,5 @@ func TestHelloRefusalReadsTheStatusOfAnEndedStream(t *testing.T) {
 
 	assert.Equal(t, codes.Unauthenticated, status.Code(helloRefusal(stream, io.EOF)))
 
-	local := errors.New("synthetic marshal failure")
-	assert.Equal(t, local, helloRefusal(stream, local))
+	assert.Equal(t, errTestHelloMarshal, helloRefusal(stream, errTestHelloMarshal))
 }

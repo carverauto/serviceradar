@@ -8,6 +8,13 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
   The per-chunk path never enters it. Viewers are mirrored into a protected ETS
   table, so fan-out runs in the calling pipeline sink and `viewer_count/1` is a
   table read.
+
+  A relay is closed once its last viewer has been gone for `idle_close_ms`. A
+  relay that opened on this node and that no viewer ever joined is closed the
+  same way after `first_viewer_ms`, which outlasts a page's open and its
+  browser's join: the page that asked for it may have left before joining. The
+  close keeps a relay another consumer holds; such a relay is asked again only
+  every `first_viewer_ms`.
   """
 
   use GenServer
@@ -20,6 +27,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
   require Logger
 
   @default_idle_close_ms 5_000
+  @default_first_viewer_ms 60_000
   @viewers_table :camera_relay_viewers
   @task_supervisor ServiceRadarCoreElx.CameraRelay.ViewerRegistry.TaskSupervisor
 
@@ -52,6 +60,10 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
         viewer_chunk(relay_session_id, viewer_id, payload)
       )
   end
+
+  @doc "Starts the wait for the first viewer of a relay that opened on this node. Never blocks."
+  def relay_started(relay_session_id) when is_binary(relay_session_id),
+    do: GenServer.cast(__MODULE__, {:relay_started, relay_session_id})
 
   @doc "Current viewer count for a relay session; a table read, never a call."
   def viewer_count(relay_session_id) when is_binary(relay_session_id) do
@@ -98,6 +110,13 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
        viewers: %{},
        close_timers: %{},
        closing: %{},
+       unwatched: MapSet.new(),
+       first_viewer_ms:
+         Keyword.get(
+           opts,
+           :first_viewer_ms,
+           Application.get_env(:serviceradar_core_elx, :camera_relay_first_viewer_ms, @default_first_viewer_ms)
+         ),
        idle_close_ms:
          Keyword.get(
            opts,
@@ -126,10 +145,20 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
   end
 
   @impl true
+  def handle_cast({:relay_started, relay_session_id}, state) do
+    if viewer_count_from_state(state, relay_session_id) == 0 do
+      {:noreply, state |> put_unwatched(relay_session_id, true) |> maybe_schedule_idle_close(relay_session_id)}
+    else
+      {:noreply, state}
+    end
+  end
+
+  @impl true
   def handle_info({:camera_relay_viewer_join, %{relay_session_id: relay_session_id, viewer_id: viewer_id} = join}, state) do
     updated =
       state
       |> cancel_close_timer(relay_session_id)
+      |> put_unwatched(relay_session_id, false)
       |> update_viewers(relay_session_id, &Map.put(&1, viewer_id, media_path(join)))
 
     if media_path(join) != :webrtc, do: PipelineManager.websocket_viewer_joined(relay_session_id)
@@ -166,7 +195,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
       task = Task.Supervisor.async_nolink(@task_supervisor, fn -> close_relay_session(state, relay_session_id) end)
       {:noreply, put_in(state, [:closing, task.ref], relay_session_id)}
     else
-      {:noreply, state}
+      {:noreply, put_unwatched(state, relay_session_id, false)}
     end
   end
 
@@ -182,7 +211,21 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
   defp idle_close_finished(state, ref, result) do
     {relay_session_id, closing} = Map.pop!(state.closing, ref)
     state = %{state | closing: closing}
-    if result == :retained, do: maybe_schedule_idle_close(state, relay_session_id), else: state
+    if result == :retained,
+      do: maybe_schedule_idle_close(state, relay_session_id),
+      else: put_unwatched(state, relay_session_id, false)
+  end
+
+  defp put_unwatched(state, relay_session_id, true),
+    do: Map.update(state, :unwatched, MapSet.new([relay_session_id]), &MapSet.put(&1, relay_session_id))
+
+  defp put_unwatched(state, relay_session_id, false),
+    do: Map.update(state, :unwatched, MapSet.new(), &MapSet.delete(&1, relay_session_id))
+
+  defp close_delay(state, relay_session_id) do
+    if MapSet.member?(Map.get(state, :unwatched, MapSet.new()), relay_session_id),
+      do: Map.get(state, :first_viewer_ms, @default_first_viewer_ms),
+      else: state.idle_close_ms
   end
 
   defp viewers_for(state, relay_session_id) do
@@ -225,7 +268,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.ViewerRegistry do
       if Map.has_key?(state.close_timers, relay_session_id) do
         state
       else
-        timer_ref = Process.send_after(self(), {:idle_close_relay, relay_session_id}, state.idle_close_ms)
+        timer_ref = Process.send_after(self(), {:idle_close_relay, relay_session_id}, close_delay(state, relay_session_id))
         put_in(state, [:close_timers, relay_session_id], timer_ref)
       end
     else

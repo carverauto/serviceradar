@@ -219,10 +219,8 @@ defmodule ServiceRadarWebNGWeb.CameraGridLive do
   end
 
   @impl true
-  def handle_info({:camera_grid_relay, batch, tile}, socket) do
-    socket = update(socket, :tiles, &Tiles.opened(&1, batch, tile))
-    {:noreply, socket |> CameraRelayRecovery.release_unshown(socket.assigns.tiles, tile.session) |> follow_sessions()}
-  end
+  def handle_info({:camera_grid_relay, batch, tile}, socket),
+    do: {:noreply, socket |> update(:tiles, &Tiles.opened(&1, batch, tile)) |> follow_sessions()}
 
   def handle_info({:camera_grid_page_due, timer}, %{assigns: %{page_timer: timer, page: page}} = socket) do
     if socket.assigns.settings.tour_interval_seconds && page,

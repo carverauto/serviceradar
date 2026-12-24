@@ -184,39 +184,23 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecoveryTest do
     refute_received {:asked, _camera, _opener}
   end
 
-  test "a relay opened for a tile that left the page is released, as a viewer that closed" do
+  # Core closes a relay that no viewer joins, and keeps one that another viewer or
+  # consumer holds; the page cannot know whether one is about to join.
+  test "an answer for a tile that left the page is ignored, and the page closes nothing" do
     Application.put_env(:serviceradar_web_ng, :camera_relay_session_manager_test_pid, self())
     hold_opens()
-    view = open_wall([waiting("front")])
-
-    assert_receive {:asked, "front", opener}, 10_000
-    send(view.pid, {:tiles, []})
-    render(view)
-
-    send(opener, {:answer, {:ok, %RelaySession{id: "relay-front", status: :active}}})
-
-    # RelaySessionManager keeps a relay open for its other viewers on a viewer's release, never on a forced one.
-    assert_receive {:close_session, "relay-front", opts}, 10_000
-    assert opts[:reason] =~ "viewer closed"
-    refute opts[:force]
-  end
-
-  test "a relay opened for a tile that left the page stays open while another tile shows it" do
-    Application.put_env(:serviceradar_web_ng, :camera_relay_session_manager_test_pid, self())
-    hold_opens()
-    shared = %RelaySession{id: "relay-shared", status: :active}
-    back = Map.put(candidate("back", "agent-1"), :session, shared)
+    back = Map.put(candidate("back", "agent-1"), :session, %RelaySession{id: "relay-back", status: :active})
     view = open_wall([waiting("front"), back])
 
     assert_receive {:asked, "front", opener}, 10_000
     send(view.pid, {:tiles, [back]})
     render(view)
 
-    send(opener, {:answer, {:ok, shared}})
-    render_async(view)
+    send(opener, {:answer, {:ok, %RelaySession{id: "relay-front", status: :active}}})
     render_async(view)
 
-    assert has_element?(view, "#back", "relay-shared")
+    refute has_element?(view, "#front")
+    assert has_element?(view, "#back", "relay-back")
     refute_received {:close_session, _session, _opts}
   end
 

@@ -6,8 +6,8 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecovery do
   offline or has no room, waits (`CameraRelayRetry`) and is tried again. When its
   agent comes back it is tried at once, also after its attempts were used up.
   A tile whose relay is being asked for is left alone until the answer comes,
-  also by the page (`opening?/2`, `refresh_tile/2`). A relay opened for a tile
-  that is no longer on the page is released unless another tile shows it.
+  also by the page (`opening?/2`, `refresh_tile/2`). An answer for a tile that
+  changed or left the page is ignored: core closes a relay no viewer joins.
   Tiles whose relay ended follow their session through
   `CameraMultiview.refresh_tile_session/2`; here they only gain from the agent's
   return.
@@ -79,23 +79,6 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecovery do
     if opening?(socket, tile),
       do: tile,
       else: CameraMultiview.refresh_tile_session(socket.assigns.current_scope, tile)
-  end
-
-  @doc """
-  Releases `session`, opened for a tile that no longer waits for it, unless it
-  ended or one of `tiles` shows it. Another viewer of the relay keeps it open.
-  """
-  @spec release_unshown(Socket.t(), [map()], map() | nil) :: Socket.t()
-  def release_unshown(socket, tiles, session) do
-    id = CameraMultiview.session_id(%{session: session})
-
-    if is_binary(id) and CameraMultiview.live_session?(session) and
-         not Enum.any?(tiles, &(CameraMultiview.session_id(&1) == id)) do
-      scope = socket.assigns.current_scope
-      start_async(socket, {__MODULE__, :release, make_ref()}, fn -> CameraMultiview.release_relay(scope, id) end)
-    else
-      socket
-    end
   end
 
   defp state(socket), do: socket.private[__MODULE__]
@@ -170,27 +153,18 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecovery do
     {:halt, socket |> answered(ref) |> arm(page)}
   end
 
-  defp handle_async({__MODULE__, :release, _ref}, _result, socket, _page), do: {:halt, socket}
-
   defp handle_async(_name, _result, socket, _page), do: {:cont, socket}
 
   defp answered(socket, ref),
     do: put_state(socket, opening: Map.reject(state(socket).opening, fn {_camera, asked} -> asked == ref end))
 
-  # A tile that changed since it was asked for, or left the page, keeps what it
-  # is, and the relay opened for it is released.
+  # A tile that changed since it was asked for, or left the page, keeps what it is.
   defp show_answer(socket, {asked, answer}, page) do
     asked_for = &{&1[:camera_source_id], &1[:relay_retry], CameraMultiview.session_id(&1)}
-    tiles = page.tiles.(socket)
 
-    case Enum.find(tiles, &(asked_for.(&1) == asked_for.(asked))) do
-      nil ->
-        if CameraMultiview.session_id(answer) == CameraMultiview.session_id(asked),
-          do: socket,
-          else: release_unshown(socket, tiles, answer.session)
-
-      shown ->
-        page.show.(socket, shown, answer)
+    case Enum.find(page.tiles.(socket), &(asked_for.(&1) == asked_for.(asked))) do
+      nil -> socket
+      shown -> page.show.(socket, shown, answer)
     end
   end
 end
