@@ -107,7 +107,8 @@ defmodule ServiceRadarWebNG.OAuth.SessionLimits do
     }
   end
 
-  defp absolute_seconds(client, %McpOAuthGrant{auth_method: :password}), do: client.absolute_seconds
+  defp absolute_seconds(client, %McpOAuthGrant{auth_method: method}) when method in [:password, :gateway],
+    do: client.absolute_seconds
 
   defp absolute_seconds(client, %McpOAuthGrant{auth_method: :oidc} = grant) do
     cond do

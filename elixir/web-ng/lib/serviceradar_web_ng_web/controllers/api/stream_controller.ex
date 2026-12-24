@@ -1,6 +1,8 @@
 defmodule ServiceRadarWebNGWeb.Api.StreamController do
   use ServiceRadarWebNGWeb, :controller
 
+  alias ServiceRadarWebNGWeb.StreamSignIn
+
   require Logger
 
   @doc """
@@ -17,7 +19,7 @@ defmodule ServiceRadarWebNGWeb.Api.StreamController do
     conn
     |> WebSockAdapter.upgrade(
       ServiceRadarWebNGWeb.Channels.ArrowStreamHandler,
-      [session_id: session_id, user_id: user.id],
+      [session_id: session_id, user_id: user.id, check_sign_in: StreamSignIn.check(conn, user.id)],
       timeout: 60_000
     )
     |> halt()

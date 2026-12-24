@@ -75,7 +75,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.FolderTemplateComponent do
     end
   end
 
-  def handle_event("set_template", %{"value" => value}, socket) do
+  # Not `value`: the browser overwrites that key with the button's own (empty) value.
+  def handle_event("set_template", %{"enabled" => value}, socket) do
     template? = value == "true"
 
     if template? and is_nil(socket.assigns.preview) do
@@ -178,7 +179,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.FolderTemplateComponent do
           size="xs"
           variant="neutral"
           phx-click="set_template"
-          phx-value-value="false"
+          phx-value-enabled="false"
           phx-target={@myself}
         >
           Stop being a template
@@ -259,7 +260,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.FolderTemplateComponent do
           size="xs"
           variant="primary"
           phx-click="set_template"
-          phx-value-value="true"
+          phx-value-enabled="true"
           phx-target={@myself}
         >
           Make folder template

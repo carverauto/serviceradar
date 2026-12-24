@@ -41,6 +41,14 @@ defmodule ServiceRadarWebNG.OAuth.SessionLimitsTest do
     assert SessionLimits.refresh_expires_at(mcp, grant(auth_method: :oidc), @start) == :not_refreshable
   end
 
+  test "MCP refreshes a gateway sign-in, which has the limits of a password sign-in", %{mcp: mcp} do
+    limits =
+      for method <- [:gateway, :password], do: SessionLimits.refresh_expires_at(mcp, grant(auth_method: method), @start)
+
+    assert mcp.gateway_auth_method == :gateway
+    assert [{:ok, _expiry} = limit, limit] = limits
+  end
+
   describe "a limit changed after the token was issued" do
     test "shorter idle and absolute limits cut the token short", %{mobile: mobile} do
       grant = grant(auth_method: :password)

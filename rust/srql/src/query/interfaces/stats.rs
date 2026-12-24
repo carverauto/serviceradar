@@ -31,27 +31,25 @@ pub(super) fn build_stats_sql(plan: &QueryPlan, spec: &CountStatsSpec) -> Result
         }
     }
 
-    let mut base =
-        String::from("SELECT di.device_id, di.interface_uid FROM discovered_interfaces di");
+    let select = if latest_only {
+        "SELECT DISTINCT"
+    } else {
+        "SELECT"
+    };
+    let mut interfaces =
+        format!("{select} di.device_id, di.interface_uid FROM discovered_interfaces di");
     if filters_need_interface_settings(&filters) {
-        base.push_str(&interface_settings_join("di"));
+        interfaces.push_str(&interface_settings_join("di"));
     }
     if !clauses.is_empty() {
-        base.push_str(" WHERE ");
-        base.push_str(&clauses.join(" AND "));
+        interfaces.push_str(" WHERE ");
+        interfaces.push_str(&clauses.join(" AND "));
     }
 
-    let sql = if latest_only {
-        format!(
-            "SELECT jsonb_build_object('{}', COALESCE(COUNT(*), 0)::bigint) AS payload FROM (SELECT DISTINCT ON (di.device_id, di.interface_uid) {} ORDER BY di.device_id, di.interface_uid, di.timestamp DESC, di.created_at DESC) AS latest",
-            spec.alias, base
-        )
-    } else {
-        format!(
-            "SELECT jsonb_build_object('{}', COALESCE(COUNT(*), 0)::bigint) AS payload FROM {}",
-            spec.alias, base
-        )
-    };
+    let sql = format!(
+        "SELECT jsonb_build_object('{}', COUNT(*)) AS payload FROM ({interfaces}) AS interfaces",
+        spec.alias
+    );
 
     Ok(SqlBuildResult { sql, binds })
 }

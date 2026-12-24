@@ -49,6 +49,28 @@ defmodule ServiceRadar.Camera.RelayPubSub do
     end
   end
 
+  @doc "Subscribes the calling process, a WebRTC viewer that `user_id` opened."
+  @spec subscribe_user(term()) :: :ok | {:error, term()}
+  def subscribe_user(user_id), do: Phoenix.PubSub.subscribe(@pubsub, user_topic(user_id))
+
+  @doc """
+  Ends the WebRTC viewers of a user on every node.
+
+  Their media does not run through the browser's socket, so closing that does not
+  end them. Each gets `{:camera_relay_user_ended, user_id}`.
+  """
+  @spec end_user_viewers(term()) :: :ok | {:error, term()}
+  def end_user_viewers(user_id) do
+    event = {:camera_relay_user_ended, user_id}
+
+    case Process.whereis(@pubsub) do
+      nil -> :ok
+      _pid -> Phoenix.PubSub.broadcast(@pubsub, user_topic(user_id), event)
+    end
+  end
+
+  defp user_topic(user_id), do: "camera:relay:user:#{user_id}"
+
   def broadcast_state(relay_session_id, payload) when is_map(payload) do
     broadcast(relay_session_id, {:camera_relay_state, payload})
   end

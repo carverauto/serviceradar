@@ -50,4 +50,16 @@
 - [x] 8.1 `LoginPolicy` unit test: full matrix (env on/off × mode × flag × hashed_password nil)
 - [x] 8.2 Auth controller server-side deny path test/coverage
 - [x] 8.3 `MIX_ENV=test mix compile --warnings-as-errors` + `mix format` (core + web-ng)
-</content>
+
+## 9. One rule for every password
+
+- [x] 9.1 `PasswordLogin.verify/4` asks the rule for both forms and the OAuth password grant
+- [x] 9.2 Password grants ask it when tokens are issued; gateway sign-ins have their own method
+- [x] 9.3 A new password ends sessions, grants, tokens, streams and reset links; a reset signs nobody in
+- [x] 9.4 A refusal is answered, limited, recorded and counted as a wrong password
+- [x] 9.5 App, MCP and CLI approvals ask the rule in the transaction that stores them
+- [x] 9.6 Password web sessions ask the rule on every request and when they are renewed
+- [x] 9.7 Creating an OAuth client or giving it a new secret asks the rule like an approval
+- [x] 9.8 A rule that turns against an account has its open pages, channels and streams asked again
+- [x] 9.9 Camera viewers over WebRTC end with the user's sign-ins
+- [x] 9.10 A revocation that cannot be read accepts and issues no token

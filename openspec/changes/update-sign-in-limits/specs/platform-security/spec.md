@@ -82,7 +82,7 @@ Failures SHALL count towards the lockout when they happen, whether or not their 
 
 ### Requirement: Known browsers
 
-A successful password sign-in on a web form SHALL give the browser a cookie that makes it known for that account. Nothing else may give one: not single sign-on, not the OAuth password grant, not a password reset. The cookie MUST be encrypted and authenticated with the endpoint's secret, MUST be `HttpOnly` and `SameSite=Lax`, MUST be `Secure` when the session cookie is, and MUST NOT show an account in its name or value. It MUST hold for one account, one random browser id and the account's present password, and end 90 days after the last sign-in to that account. One browser SHALL be known for at most the 5 accounts it signed in to last. A cookie that is missing, unreadable, too old, for another account or from before the last password change MUST have the same effect as none and MUST NOT cause an error. The account MUST be read only for a cookie that names it. A form that carries no password MUST be treated as one of an unknown browser, so that its answer shows nobody whether an old cookie still holds.
+A successful password sign-in on a web form SHALL give the browser a cookie that makes it known for that account. Setting the account's password from a reset link SHALL give one too. Nothing else may give one: not single sign-on, not the OAuth password grant. The cookie MUST be encrypted and authenticated with the endpoint's secret, MUST be `HttpOnly` and `SameSite=Lax`, MUST be `Secure` when the session cookie is, and MUST NOT show an account in its name or value. It MUST hold for one account, one random browser id and the account's present password, and end 90 days after the last sign-in to that account. One browser SHALL be known for at most the 5 accounts it signed in to last. A cookie that is missing, unreadable, too old, for another account or from before the last password change MUST have the same effect as none and MUST NOT cause an error. The account MUST be read only for a cookie that names it. A form that carries no password MUST be treated as one of an unknown browser, so that its answer shows nobody whether an old cookie still holds.
 
 A lockout MUST NOT stop a known browser on `POST /auth/sign-in` and `POST /auth/local/sign-in`; every other rule of signing in still applies. A known browser SHALL have 10 wrong passwords an hour, counted by its browser id before the password is checked, in place of the limit for account and address and the limit of the address. A lockout added by hand has the same exception. Its wrong passwords MUST NOT count towards the lockout, and each MUST be recorded as a security event. With no attempt left, the browser MUST be treated as unknown until the hour is over, also after a successful sign-in.
 
@@ -91,6 +91,11 @@ While the limit of an address is full, `/auth/local` SHALL show a waiting messag
 #### Scenario: A stranger locks an account
 - **WHEN** a stranger has locked an account, and its owner signs in with the right password from a browser that signed in to it before
 - **THEN** the owner is signed in
+- **AND** every other browser still receives the answer for a locked account
+
+#### Scenario: Reset while the account is locked
+- **WHEN** an account is locked and its owner sets a new password from a reset link
+- **THEN** that browser can sign in with the new password
 - **AND** every other browser still receives the answer for a locked account
 
 #### Scenario: Cookies are deleted

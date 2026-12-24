@@ -662,8 +662,13 @@ describe("DeclarativeCheckBuilderCanvas", () => {
 
     const scopeEl = host.querySelector('[data-testid="declarative-check-builder-scope"]')
     const fullscreenBtn = host.querySelector('[data-testid="toggle-fullscreen-btn"]')
+    const showPopover = vi.fn()
+    const hidePopover = vi.fn()
+    scopeEl.showPopover = showPopover
+    scopeEl.hidePopover = hidePopover
 
     expect(scopeEl.getAttribute("data-fullscreen")).toBe("false")
+    expect(scopeEl.getAttribute("popover")).toBeNull()
     expect(scopeEl.style.position).toBe("relative")
     expect(fullscreenBtn.textContent).toContain("Fullscreen")
     expect(document.body.style.overflow).toBe("auto")
@@ -674,6 +679,8 @@ describe("DeclarativeCheckBuilderCanvas", () => {
     })
 
     expect(scopeEl.getAttribute("data-fullscreen")).toBe("true")
+    expect(scopeEl.getAttribute("popover")).toBe("manual")
+    expect(showPopover).toHaveBeenCalledTimes(1)
     expect(scopeEl.style.position).toBe("fixed")
     expect(scopeEl.style.height).toBe("100vh")
     expect(scopeEl.style.zIndex).toBe("50")
@@ -695,6 +702,8 @@ describe("DeclarativeCheckBuilderCanvas", () => {
       window.dispatchEvent(new KeyboardEvent("keydown", {key: "Escape", bubbles: true}))
     })
     expect(scopeEl.getAttribute("data-fullscreen")).toBe("false")
+    expect(scopeEl.getAttribute("popover")).toBeNull()
+    expect(hidePopover).toHaveBeenCalledTimes(1)
     expect(scopeEl.style.position).toBe("relative")
     expect(document.body.style.overflow).toBe("auto")
 

@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayStreamController do
   alias ServiceRadarWebNGWeb.Api.CameraRelaySessionController
   alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.Channels.CameraRelayStreamHandler
+  alias ServiceRadarWebNGWeb.StreamSignIn
 
   @default_browser_stream_timeout_ms to_timeout(day: 1)
 
@@ -29,7 +30,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayStreamController do
       conn
       |> WebSockAdapter.upgrade(
         CameraRelayStreamHandler,
-        [relay_session_id: normalized_id, scope: scope],
+        [relay_session_id: normalized_id, scope: scope, check_sign_in: StreamSignIn.check(conn, scope.user.id)],
         timeout: browser_stream_timeout_ms()
       )
       |> halt()

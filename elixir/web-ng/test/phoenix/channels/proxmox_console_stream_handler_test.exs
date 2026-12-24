@@ -666,6 +666,7 @@ defmodule ServiceRadarWebNGWeb.Channels.ProxmoxConsoleStreamHandlerTest do
     ProxmoxConsoleStreamHandler.init(
       session_id: session_id,
       scope: scope,
+      check_sign_in: fn -> :ok end,
       sessions_module: SessionsStub,
       broker_module: BrokerStub,
       authorization_module: AuthorizationStub

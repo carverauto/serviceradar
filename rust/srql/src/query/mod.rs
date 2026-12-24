@@ -90,7 +90,7 @@ pub(crate) use sql::{
     bind_sql_param, diesel_sql, max_dollar_placeholder, reconcile_limit_offset_binds, reject_stats,
     shift_dollar_placeholders, validate_stats_alias,
 };
-pub(crate) use sql_placeholders::{rewrite_numbered_to_question_marks, rewrite_placeholders};
+pub(crate) use sql_placeholders::rewrite_placeholders;
 pub use translate::translate_request;
 pub use types::{
     BindParam, KeysetMeta, KeysetPlan, PaginationMeta, QueryDirection, QueryPlan, QueryRequest,

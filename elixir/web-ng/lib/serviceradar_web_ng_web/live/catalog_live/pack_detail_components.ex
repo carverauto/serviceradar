@@ -38,15 +38,15 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.PackDetailComponents do
       |> assign(:readme_blocks, readme_html)
 
     ~H"""
-    <div
+    <dialog
       id="pack-detail-drawer"
       data-role="pack-detail-drawer"
-      class="fixed inset-0 z-40 flex justify-end bg-black/50 backdrop-blur-xs"
-      role="dialog"
-      aria-modal="true"
+      phx-hook="DialogTopLayer"
+      data-cancel="close_pack_detail"
+      class="sr-ui-modal sr-ui-modal-open grid-rows-[minmax(0,1fr)]"
       aria-label={"Pack detail: #{@pack["name"]}"}
     >
-      <div class="flex h-full w-full max-w-4xl flex-col border-l border-sr-line bg-sr-surface shadow-2xl">
+      <div class="flex h-full min-h-0 w-full max-w-4xl flex-col justify-self-end self-stretch border-l border-sr-line bg-sr-surface shadow-2xl">
         <div class="flex items-start justify-between gap-4 border-b border-sr-line px-6 py-4">
           <div class="flex min-w-0 items-start gap-3">
             <div class="flex size-12 shrink-0 items-center justify-center rounded-xl border border-sr-line bg-sr-subtle p-1.5">
@@ -184,7 +184,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.PackDetailComponents do
           <% end %>
         </div>
       </div>
-    </div>
+    </dialog>
     """
   end
 

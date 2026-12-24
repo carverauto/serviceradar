@@ -39,7 +39,7 @@ defmodule ServiceRadarWebNG.OAuth.IdPSession do
   defp normalize_checker({:error, reason}) when reason in @unsent, do: :unanswered
   defp normalize_checker(_), do: :error
 
-  defp default_check(%McpOAuthGrant{auth_method: :password}), do: {:ok, nil}
+  defp default_check(%McpOAuthGrant{auth_method: method}) when method in [:password, :gateway], do: {:ok, nil}
 
   defp default_check(%McpOAuthGrant{auth_method: :oidc} = grant) do
     refresh = grant.idp_refresh_token

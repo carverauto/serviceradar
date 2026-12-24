@@ -222,6 +222,7 @@ defmodule ServiceRadarWebNGWeb.Channels.FieldSurveyArrowStreamHandlerTest do
 
   defp init_handler(opts) do
     default_opts = [
+      check_sign_in: fn -> :ok end,
       acquire_stream: fn _user_id, _session_id -> {:ok, nil} end,
       release_stream: fn _token -> :ok end
     ]

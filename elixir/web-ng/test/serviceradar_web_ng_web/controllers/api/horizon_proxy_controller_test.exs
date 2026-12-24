@@ -1731,7 +1731,9 @@ defmodule ServiceRadarWebNGWeb.Api.HorizonProxyControllerTest do
         id: "00000000-0000-4000-8000-000000000001",
         email: "viewer@example.com",
         role: :viewer,
-        role_profile_id: nil
+        role_profile_id: nil,
+        hashed_password: "hash",
+        local_login_enabled: true
       }
 
       viewer_scope = Scope.for_user(user, permissions: Catalog.permissions_for_role(:viewer))

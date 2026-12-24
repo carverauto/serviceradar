@@ -16,6 +16,7 @@ defmodule ServiceRadarAgentGateway.StatusRpcTest do
   alias ServiceRadarAgentGateway.CertificateTestHelpers
   alias ServiceRadarAgentGateway.CertIssuer
   alias ServiceRadarAgentGateway.ConfigTestHelpers
+  alias ServiceRadarAgentGateway.DistributionTestHelpers
   alias ServiceRadarAgentGateway.RuntimeMetrics
   alias ServiceRadarAgentGateway.StatusBuffer
   alias ServiceRadarAgentGateway.StatusHandlerTestHelpers
@@ -295,14 +296,16 @@ defmodule ServiceRadarAgentGateway.StatusRpcTest do
 
     assert StatusBuffer.size() >= 1
 
+    # Only the newest depth sample waits to be published, so read this one while the buffer
+    # cannot drain: once core recovers, the depth after delivery may replace it.
+    depth = await_runtime_metric("agent_gateway_status_buffer_depth", fn row -> row.value >= 1 end)
+    assert depth.value >= 1
+
     _handler = start_recording_status_handler(self())
     StatusBuffer.request_flush()
 
     assert_receive {:forwarded, "later"}, 1_000
     refute_receive {:forwarded, "later"}, 100
-
-    depth = await_runtime_metric("agent_gateway_status_buffer_depth", fn row -> row.value >= 1 end)
-    assert depth.value >= 1
   end
 
   test "a core-call sample reported while the metrics process is busy is still published" do
@@ -411,11 +414,7 @@ defmodule ServiceRadarAgentGateway.StatusRpcTest do
 
   # A connected node under the core basename whose AgentGatewaySync answers the gateway's RPCs.
   defp start_core_peer! do
-    if !Node.alive?() do
-      {_, 0} = System.cmd("epmd", ["-daemon"])
-      {:ok, _} = :net_kernel.start([:status_rpc_test, :shortnames])
-      on_exit(fn -> :net_kernel.stop() end)
-    end
+    DistributionTestHelpers.start!(:status_rpc_test)
 
     basename = "status_rpc_core_#{System.unique_integer([:positive])}"
     previous = Application.get_env(:serviceradar_agent_gateway, :cluster_core_node_basename)
@@ -469,7 +468,7 @@ defmodule ServiceRadarAgentGateway.StatusRpcTest do
     ])
 
     :ok = :peer.call(peer, :persistent_term, :put, [:status_rpc_test_owner, self()])
-    assert Node.connect(core_node)
+    assert Node.connect(core_node) == true
   end
 
   defp cert_stream(cert_der) do

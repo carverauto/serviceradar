@@ -17,10 +17,13 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandler do
   alias ServiceRadar.Edge.RemoteAccessSession
   alias ServiceRadar.Edge.RemoteAccessSessions
   alias ServiceRadar.Edge.RemoteAccessSSHSessionCredentials
+  alias ServiceRadarWebNG.Auth.UserSockets
   alias ServiceRadarWebNG.RemoteDesktopWebRTC
   alias ServiceRadarWebNGWeb.Channels.RemoteAccessHostKeyFailure
+  alias ServiceRadarWebNGWeb.StreamSignIn
 
   require Logger
+  require UserSockets
 
   @min_terminal_cols 1
   @max_terminal_cols 500
@@ -72,25 +75,33 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandler do
 
   @impl true
   def init(options) do
-    {:ok,
-     %{
-       session_id: Keyword.fetch!(options, :session_id),
-       scope: Keyword.fetch!(options, :scope),
-       broker_module: Keyword.get(options, :broker_module, RemoteAccessBroker),
-       sessions_module: Keyword.get(options, :sessions_module, RemoteAccessSessions),
-       credential_grant_resolver: Keyword.get(options, :credential_grant_resolver, RemoteAccessCentralCredentialGrants),
-       desktop_webrtc_module: Keyword.get(options, :desktop_webrtc_module, RemoteDesktopWebRTC),
-       authorization_module: Keyword.get(options, :authorization_module, ServiceRadarWebNG.RBAC),
-       reauth_interval_ms: Keyword.get(options, :reauth_interval_ms, @default_reauth_interval_ms),
-       broker: nil,
-       session: nil,
-       attached?: false,
-       idle_timer: nil,
-       absolute_timer: nil,
-       reauth_timer: nil,
-       last_activity_persisted_at_ms: nil,
-       closing_action: nil
-     }}
+    scope = Keyword.fetch!(options, :scope)
+
+    state =
+      %{
+        session_id: Keyword.fetch!(options, :session_id),
+        scope: scope,
+        check_sign_in: Keyword.fetch!(options, :check_sign_in),
+        broker_module: Keyword.get(options, :broker_module, RemoteAccessBroker),
+        sessions_module: Keyword.get(options, :sessions_module, RemoteAccessSessions),
+        credential_grant_resolver: Keyword.get(options, :credential_grant_resolver, RemoteAccessCentralCredentialGrants),
+        desktop_webrtc_module: Keyword.get(options, :desktop_webrtc_module, RemoteDesktopWebRTC),
+        authorization_module: Keyword.get(options, :authorization_module, ServiceRadarWebNG.RBAC),
+        reauth_interval_ms: Keyword.get(options, :reauth_interval_ms, @default_reauth_interval_ms),
+        broker: nil,
+        session: nil,
+        attached?: false,
+        idle_timer: nil,
+        absolute_timer: nil,
+        reauth_timer: nil,
+        last_activity_persisted_at_ms: nil,
+        closing_action: nil
+      }
+
+    case StreamSignIn.open(scope.user.id, state.check_sign_in) do
+      :ok -> {:ok, state}
+      {:error, _close} -> stop_for_permission_revoked(state)
+    end
   end
 
   @impl true
@@ -260,6 +271,12 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandler do
       {:ok, state} -> {:ok, schedule_reauth_timer(state)}
       {:error, :permission_revoked} -> stop_for_permission_revoked(state)
     end
+  end
+
+  def handle_info(UserSockets.disconnect() = message, state) do
+    if StreamSignIn.ended?(message, state.check_sign_in),
+      do: stop_for_permission_revoked(state),
+      else: {:ok, state}
   end
 
   # `start_broker/3` links the broker to the Bandit/ThousandIsland connection,

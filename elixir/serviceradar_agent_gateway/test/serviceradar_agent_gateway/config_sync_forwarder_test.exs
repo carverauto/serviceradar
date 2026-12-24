@@ -5,6 +5,7 @@ defmodule ServiceRadarAgentGateway.ConfigSyncForwarderTest do
 
   alias ServiceRadarAgentGateway.ClusterProcessLocator
   alias ServiceRadarAgentGateway.ConfigSyncForwarder
+  alias ServiceRadarAgentGateway.DistributionTestHelpers
 
   setup do
     test_pid = self()
@@ -113,7 +114,7 @@ defmodule ServiceRadarAgentGateway.ConfigSyncForwarderTest do
 
   test "caller facing an older core node neither crashes nor logs an error, and succeeds once a capable node exists" do
     Application.delete_env(:serviceradar_agent_gateway, :config_sync_rpc)
-    ensure_distribution_started!()
+    DistributionTestHelpers.start!(:"config_sync_rpc_#{System.unique_integer([:positive])}")
 
     if !Process.whereis(ClusterProcessLocator) do
       start_supervised!(ClusterProcessLocator)
@@ -155,7 +156,7 @@ defmodule ServiceRadarAgentGateway.ConfigSyncForwarderTest do
       end
       """)
 
-    assert Node.connect(old_node)
+    assert Node.connect(old_node) == true
     assert [_] = ClusterProcessLocator.nodes(ServiceRadar.ClusterHealth)
 
     unready_log =
@@ -204,14 +205,6 @@ defmodule ServiceRadarAgentGateway.ConfigSyncForwarderTest do
     assert Task.await(joiner)
     assert capable_log == ""
     assert_receive {:refreshed_sweep_leases, ^capable_node, "agent-rolling-upgraded", ^test_pid}, 1_000
-  end
-
-  defp ensure_distribution_started! do
-    if !Node.alive?() do
-      {_, 0} = System.cmd("epmd", ["-daemon"])
-      {:ok, _} = :net_kernel.start([:"config_sync_rpc_#{System.unique_integer([:positive])}", :shortnames])
-      on_exit(fn -> :net_kernel.stop() end)
-    end
   end
 
   # Boots a peer VM running `code` without connecting it to this node.

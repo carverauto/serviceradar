@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNG.AdminApi.LocalTest do
   use ServiceRadarWebNG.DataCase, async: false
   use ServiceRadarWebNG.AshTestHelpers
 
+  alias Phoenix.Socket.Broadcast
   alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Accounts.Scope
@@ -23,7 +24,7 @@ defmodule ServiceRadarWebNG.AdminApi.LocalTest do
 
     assert {:ok, %User{status: :inactive}} = Local.deactivate_user(scope, user.id)
 
-    assert_receive %Phoenix.Socket.Broadcast{event: "disconnect"}
+    assert_receive %Broadcast{event: "disconnect"}
 
     assert {:error, _revoked} =
              ServiceRadarWebNG.Auth.TokenRevocation.check_user_revoked(user.id, issued_before)
@@ -52,6 +53,20 @@ defmodule ServiceRadarWebNG.AdminApi.LocalTest do
     wait_until_next_unix_second()
     assert {:ok, fresh_token, _fresh_claims} = Guardian.create_access_token(reactivated)
     assert {:ok, _fresh_user, _claims} = Guardian.verify_token(fresh_token, token_type: "access")
+  end
+
+  test "taking local sign-in from an account has its open sockets asked again", %{scope: scope} do
+    user = viewer_user_fixture()
+    ServiceRadarWebNGWeb.Endpoint.subscribe("users_sessions:#{user.id}")
+
+    assert {:ok, %User{local_login_enabled: true}} = Local.set_user_local_login(scope, user.id, true)
+    refute_received %Broadcast{}
+
+    assert {:ok, %User{local_login_enabled: false}} = Local.set_user_local_login(scope, user.id, false)
+    assert_receive %Broadcast{event: "disconnect", payload: payload}
+
+    # Their sign-ins have not ended: one through SSO goes on.
+    assert payload == %{}
   end
 
   test "update_user rolls back earlier changes when a later update fails", %{scope: scope} do

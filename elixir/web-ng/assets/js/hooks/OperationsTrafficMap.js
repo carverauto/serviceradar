@@ -79,7 +79,12 @@ function hashLabel(value) {
 // Brand flow palette (marketing green — not Nocturne cyan/sky)
 const BRAND_GREEN = [62, 207, 135] // #3ecf87
 const BRAND_GREEN_SOFT = [91, 222, 155] // #5bde9b
+const ATTRIBUTED_FLOW = [14, 165, 233] // #0ea5e9 sky-500: distinct process-attributed flows
 const MUTED_LINE = [143, 163, 154] // brand muted
+
+function isAttributedFlow(link) {
+  return Number(link?.attributedFlowCount ?? link?.attributed_flow_count ?? 0) > 0
+}
 
 function scaledColor(color, alphaMultiplier = 1) {
   const rgba = Array.isArray(color) ? color : [...BRAND_GREEN, 180]
@@ -87,12 +92,13 @@ function scaledColor(color, alphaMultiplier = 1) {
   return [Number(rgba[0] ?? BRAND_GREEN[0]), Number(rgba[1] ?? BRAND_GREEN[1]), Number(rgba[2] ?? BRAND_GREEN[2]), alpha]
 }
 
-function netflowLinkColor(link, magnitude) {
+export function netflowLinkColor(link, magnitude) {
   const flowCount = Number(link?.flow_count || 0)
   const sourceLocal = Boolean(link?.source_local_anchor)
   const targetLocal = Boolean(link?.target_local_anchor)
 
   if (link?.threat_matched) return [244, 63, 94, 245]
+  if (isAttributedFlow(link)) return [...ATTRIBUTED_FLOW, 240]
   if (magnitude >= 1_000_000_000 || flowCount >= 50) return [251, 146, 60, 235]
   if (magnitude >= 100_000_000 || flowCount >= 15) return [167, 139, 250, 230]
   // local↔local cluster: primary brand green
@@ -261,6 +267,8 @@ function normalizeTrafficLinks(rawLinks, mapView) {
         threatMaxSeverity: Number(link?.threat_max_severity || 0),
         threatSources: Array.isArray(link?.threat_sources) ? link.threat_sources : [],
         attributedFlowCount: Number(link?.attributed_flow_count || 0),
+        attributionSrcIp: link?.attribution_src_ip || "",
+        attributionDstIp: link?.attribution_dst_ip || "",
         attributionAgentId: link?.attribution_agent_id || "",
         attributionComm: link?.attribution_comm || "",
         attributionPid: Number(link?.attribution_pid || 0),
@@ -759,17 +767,24 @@ function visualMagnitude(link) {
   return Number.isFinite(value) ? value : 0
 }
 
-function netflowPathClass(link) {
+export function netflowPathClass(link) {
   const magnitude = visualMagnitude(link)
   const flowCount = Number(link?.flowCount || 0)
 
   if (link?.threatMatched) return "is-netflow-threat"
+  if (isAttributedFlow(link)) return "is-netflow-attributed"
   if (magnitude >= 1_000_000_000 || flowCount >= 50) return "is-netflow-hot"
   if (magnitude >= 100_000_000 || flowCount >= 15) return "is-netflow-busy"
   if (link?.sourceLocalAnchor && link?.targetLocalAnchor) return "is-netflow-local"
   if (link?.sourceLocalAnchor || link?.targetLocalAnchor) return "is-netflow-edge"
 
   return "is-netflow-external"
+}
+
+function netflowPaintPriority(link) {
+  if (link?.threatMatched) return 2
+  if (isAttributedFlow(link)) return 1
+  return 0
 }
 
 // How many of the heaviest NetFlow arcs frame the automatic view, and how many
@@ -1511,6 +1526,8 @@ export default {
     const sourceThreatMatched = flowNode.dataset.sourceThreatMatched === "true"
     const targetThreatMatched = flowNode.dataset.targetThreatMatched === "true"
     const attributedFlowCount = Number(flowNode.dataset.attributedFlowCount || 0)
+    const attributionSrcIp = flowNode.dataset.attributionSrcIp || sourceIp
+    const attributionDstIp = flowNode.dataset.attributionDstIp || targetIp
     const attributionAgentId = flowNode.dataset.attributionAgentId || ""
     const attributionComm = flowNode.dataset.attributionComm || ""
     const attributionPid = Number(flowNode.dataset.attributionPid || 0)
@@ -1525,7 +1542,7 @@ export default {
     const containerParts = [attributionContainerName, attributionImage].filter(Boolean)
     const containerLabel = containerParts.length > 0 ? containerParts.join(" / ") : ""
     const flowHref = flowDetailsUrlForPair(sourceIp, targetIp)
-    const attributedHref = attributedFlowCount > 0 ? attributedFlowsUrlForPair(sourceIp, targetIp) : null
+    const attributedHref = attributedFlowCount > 0 ? attributedFlowsUrlForPair(attributionSrcIp, attributionDstIp) : null
     const actionsHtml = flowActionsHtml(flowHref, attributedHref)
 
     const header = `<strong>Flow path</strong>`
@@ -1606,13 +1623,20 @@ export default {
     nodeGroup.setAttribute("class", "sr-ops-traffic-overlay-nodes")
     labelGroup.setAttribute("class", "sr-ops-traffic-overlay-labels")
 
-    visualLinks.forEach((link, idx) => {
+    const paintOrderLinks =
+      this.mapView === "netflow"
+        ? visualLinks
+            .map((link, idx) => ({link, idx}))
+            .sort((a, b) => netflowPaintPriority(a.link) - netflowPaintPriority(b.link) || a.idx - b.idx)
+        : visualLinks.map((link, idx) => ({link, idx}))
+
+    paintOrderLinks.forEach(({link, idx}) => {
       const pathData = svgPathForLink(link, idx, this.mapView)
       const path = document.createElementNS("http://www.w3.org/2000/svg", "path")
       const baseStrokeWidth = this.mapView === "topology_traffic" && visualMagnitude(link) <= 0 ? 1.15 : strokeWidthFor(link, this.mapView)
       const strokeWidth = this.mapView === "netflow" ? baseStrokeWidth * geometryStyle.scale : baseStrokeWidth
 
-      if (this.mapView === "netflow" && idx < NETFLOW_HALO_LINKS) {
+      if (this.mapView === "netflow" && (idx < NETFLOW_HALO_LINKS || isAttributedFlow(link) || link.threatMatched)) {
         const halo = document.createElementNS("http://www.w3.org/2000/svg", "path")
         halo.setAttribute("d", pathData)
         halo.setAttribute("class", `sr-ops-traffic-path-halo ${netflowPathClass(link)}`)
@@ -1647,6 +1671,8 @@ export default {
         hit.dataset.sourceThreatMatched = link.sourceThreatMatched ? "true" : "false"
         hit.dataset.targetThreatMatched = link.targetThreatMatched ? "true" : "false"
         hit.dataset.attributedFlowCount = String(link.attributedFlowCount || 0)
+        hit.dataset.attributionSrcIp = link.attributionSrcIp || ""
+        hit.dataset.attributionDstIp = link.attributionDstIp || ""
         hit.dataset.attributionAgentId = link.attributionAgentId || ""
         hit.dataset.attributionComm = link.attributionComm || ""
         hit.dataset.attributionPid = String(link.attributionPid || 0)

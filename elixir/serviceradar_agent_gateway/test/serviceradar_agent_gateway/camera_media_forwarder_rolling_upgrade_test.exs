@@ -7,11 +7,12 @@ defmodule ServiceRadarAgentGateway.CameraMediaForwarderRollingUpgradeTest do
   import ExUnit.CaptureLog
 
   alias ServiceRadarAgentGateway.CameraMediaForwarder
+  alias ServiceRadarAgentGateway.DistributionTestHelpers
 
   @ingress RollingUpgradeTest.CameraMediaIngress
 
   setup do
-    ensure_distribution_started!()
+    DistributionTestHelpers.start!(:"camera_rolling_#{System.unique_integer([:positive])}")
 
     basename = "rolling_camera_core_#{System.unique_integer([:positive])}"
     previous_basename = Application.get_env(:serviceradar_agent_gateway, :cluster_core_node_basename)
@@ -147,14 +148,6 @@ defmodule ServiceRadarAgentGateway.CameraMediaForwarderRollingUpgradeTest do
 
   defp opts(core_node) do
     [core_node: core_node, ingress_module: @ingress, rpc_module: :rpc, timeout: 2_000]
-  end
-
-  defp ensure_distribution_started! do
-    if !Node.alive?() do
-      {_, 0} = System.cmd("epmd", ["-daemon"])
-      {:ok, _} = :net_kernel.start([:"camera_rolling_#{System.unique_integer([:positive])}", :shortnames])
-      on_exit(fn -> :net_kernel.stop() end)
-    end
   end
 
   defp start_core_peer!(id, peer_name, code) do

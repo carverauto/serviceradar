@@ -32,12 +32,14 @@ defmodule ServiceRadarWebNGWeb.CliDeviceAuthorizeLive do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.DeviceAuthorization
   alias ServiceRadar.Identity.RBAC
+  alias ServiceRadarWebNG.OAuth.IdP
+  alias ServiceRadarWebNGWeb.BrowserApproval
 
   @valid_user_code ~r/^[BCDFGHJKLMNPQRSTVWXZ]{4}-[BCDFGHJKLMNPQRSTVWXZ]{4}$/
   @approval_permission "cli.session.create"
 
   @impl true
-  def mount(params, _session, socket) do
+  def mount(params, session, socket) do
     case socket.assigns[:current_scope] do
       %{user: %{} = user} ->
         permissions = RBAC.permissions_for_user(user)
@@ -45,6 +47,7 @@ defmodule ServiceRadarWebNGWeb.CliDeviceAuthorizeLive do
         socket =
           socket
           |> assign(:page_title, "Authorize CLI Session")
+          |> assign(:idp, IdP.from_session(session, socket.assigns.current_scope))
           |> assign(:can_approve?, MapSet.member?(permissions, @approval_permission))
           |> load_state(params)
 
@@ -65,15 +68,19 @@ defmodule ServiceRadarWebNGWeb.CliDeviceAuthorizeLive do
     if socket.assigns[:can_approve?] do
       case socket.assigns.row do
         %DeviceAuthorization{status: :pending} = row ->
-          actor = SystemActor.system(:cli_auth)
+          %{current_scope: %{user: user}, idp: idp} = socket.assigns
+          store = fn user -> DeviceAuthorization.approve(row, user.id, actor: SystemActor.system(:cli_auth)) end
 
-          case DeviceAuthorization.approve(row, socket.assigns.current_scope.user.id, actor: actor) do
+          case BrowserApproval.run(user, idp, DeviceAuthorization, store) do
             {:ok, updated} ->
               {:noreply,
                socket
                |> put_flash(:info, "CLI session approved. You can close this tab.")
                |> assign(:row, updated)
                |> assign(:state, :approved)}
+
+            {:error, message} when is_binary(message) ->
+              {:noreply, put_flash(socket, :error, message)}
 
             {:error, reason} ->
               {:noreply, put_flash(socket, :error, "Failed to approve: #{inspect(reason)}")}
