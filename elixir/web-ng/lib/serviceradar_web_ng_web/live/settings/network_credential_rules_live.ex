@@ -1298,7 +1298,9 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
                 field={@form[:secret_id]}
                 type="select"
                 label="Credential"
-                options={@secret_options_for_rule ++ [{"+ Add new credential...", @new_secret_option}]}
+                options={
+                  @secret_options_for_rule ++ [{"+ Add new credential...", @new_secret_option}]
+                }
                 prompt="Select a saved credential"
                 required
               />
@@ -3148,10 +3150,6 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     |> Map.get("purposes", [to_string(rule.purpose)])
     |> normalize_purpose_values()
   end
-
-  defp empty_label_part?(nil), do: true
-  defp empty_label_part?(value) when is_binary(value), do: String.trim(value) == ""
-  defp empty_label_part?(_value), do: false
 
   defp form_string(form, field) do
     form
