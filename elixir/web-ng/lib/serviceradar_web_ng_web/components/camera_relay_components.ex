@@ -13,6 +13,8 @@ defmodule ServiceRadarWebNGWeb.CameraRelayComponents do
   attr(:liveview_webrtc_signaling, :boolean, default: false)
   attr(:notify_viewer_ready, :boolean, default: false)
   attr(:fullscreen, :boolean, default: false, doc: "offers full screen while video plays")
+  attr(:pausable, :boolean, default: false, doc: "allows clicking the live video frame to pause/resume")
+  attr(:notify_pause_change, :boolean, default: false, doc: "pushes camera_live_pause_changed to LiveView")
 
   def relay_player(assigns) do
     ~H"""
@@ -31,10 +33,20 @@ defmodule ServiceRadarWebNGWeb.CameraRelayComponents do
       data-webrtc-ice-servers={relay_webrtc_ice_servers_json(@session)}
       data-liveview-webrtc-signaling={@liveview_webrtc_signaling && "true"}
       data-notify-viewer-ready={@notify_viewer_ready && "true"}
+      data-pausable={@pausable && "true"}
+      data-notify-pause-change={@notify_pause_change && "true"}
+      data-paused="false"
       data-playback-state={relay_playback_state(@session)}
       class={["sr-camera-relay-player", @compact && "sr-camera-relay-player-compact", @class]}
     >
-      <div class="sr-camera-relay-frame">
+      <div
+        data-role="relay-frame"
+        tabindex={@pausable && "0"}
+        role={@pausable && "button"}
+        aria-label={@pausable && "Toggle live video pause"}
+        aria-pressed={@pausable && "false"}
+        class="sr-camera-relay-frame"
+      >
         <img
           :if={is_binary(@poster_url) and @poster_url != ""}
           src={@poster_url}
@@ -51,6 +63,15 @@ defmodule ServiceRadarWebNGWeb.CameraRelayComponents do
           playsinline
           autoplay
         />
+        <div
+          :if={@pausable}
+          data-role="live-paused-indicator"
+          class="sr-camera-relay-paused-badge"
+          aria-live="polite"
+        >
+          <.icon name="hero-pause-solid" class="size-3.5" />
+          <span>Paused · Click to resume</span>
+        </div>
         <button
           :if={@fullscreen}
           type="button"

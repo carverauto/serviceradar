@@ -37,6 +37,11 @@ export default {
       this.el.dataset.liveviewWebrtcSignaling === "true" && supportsPushEvent
     this.notifyViewerReady = this.el.dataset.notifyViewerReady === "true" && supportsPushEvent
     this.notifiedViewerReady = false
+    this.pausable = this.el.dataset.pausable === "true"
+    this.notifyPauseChange = this.el.dataset.notifyPauseChange === "true" && supportsPushEvent
+    this.frameElement = null
+    this.frameClickHandler = null
+    this.frameKeydownHandler = null
 
     const sendWebRtcAnswer = useLiveViewSignaling
       ? ({relaySessionId, viewerSessionId, sdp}) =>
@@ -85,6 +90,7 @@ export default {
       setSurfaceVisibility: (transport) => this.setSurfaceVisibility(transport),
       onStateChange: (state) => this.handleViewerStateChange(state),
       onPlayingChange: (playing, failed) => announceVideoState(this.el, playing, failed),
+      onPausedChange: (paused) => this.handlePausedChange(paused),
     })
 
     if (supportsLiveViewEvents) {
@@ -96,19 +102,58 @@ export default {
     }
 
     const fullscreenButton = this.el.querySelector("[data-role='live-fullscreen']")
-    fullscreenButton?.addEventListener("click", () => {
+    fullscreenButton?.addEventListener("click", (event) => {
+      event.stopPropagation?.()
       // A page with controls beside the video marks the element that holds both.
       const stage = this.el.closest("[data-fullscreen-stage]") || fullscreenButton.parentElement
       toggleFullscreen(stage, this.el.querySelector("[data-role='video-element']"))
     })
 
+    if (this.pausable) {
+      this.frameElement = this.el.querySelector("[data-role='relay-frame']")
+      if (this.frameElement?.addEventListener) {
+        this.frameClickHandler = (event) => {
+          if (event.target?.closest?.("button, a, input, select, textarea, summary, details")) return
+          this.viewer?.togglePause()
+        }
+        this.frameKeydownHandler = (event) => {
+          if (event.target !== this.frameElement) return
+          if (event.key !== " " && event.key !== "Enter") return
+          event.preventDefault?.()
+          this.viewer?.togglePause()
+        }
+        this.frameElement.addEventListener("click", this.frameClickHandler)
+        this.frameElement.addEventListener("keydown", this.frameKeydownHandler)
+      }
+    }
+
     this.viewer.start()
   },
 
   destroyed() {
+    if (this.frameElement?.removeEventListener) {
+      if (this.frameClickHandler) this.frameElement.removeEventListener("click", this.frameClickHandler)
+      if (this.frameKeydownHandler) this.frameElement.removeEventListener("keydown", this.frameKeydownHandler)
+    }
+    this.frameElement = null
+    this.frameClickHandler = null
+    this.frameKeydownHandler = null
+
     if (this.viewer) {
       this.viewer.close()
       this.viewer = null
+    }
+  },
+
+  handlePausedChange(paused) {
+    this.el.classList?.toggle?.("is-paused", paused)
+    if (this.el.dataset) {
+      this.el.dataset.paused = paused ? "true" : "false"
+    }
+    this.frameElement?.setAttribute?.("aria-pressed", paused ? "true" : "false")
+
+    if (this.notifyPauseChange) {
+      this.pushEvent("camera_live_pause_changed", {paused})
     }
   },
 

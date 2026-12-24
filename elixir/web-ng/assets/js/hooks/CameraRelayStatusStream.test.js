@@ -1793,4 +1793,171 @@ describe("CameraRelayStatusStream", () => {
 
     expect(pushedEvents.filter((e) => e.name === "camera_live_viewer_ready")).toHaveLength(1)
   })
+
+  it("toggles live WebRTC video pause on frame click, ignores button clicks, and notifies LiveView", async () => {
+    vi.useFakeTimers()
+    const element = buildHookElement()
+    element.dataset.webrtcPlaybackTransport = "membrane_webrtc"
+    element.dataset.webrtcSignalingPath = "/api/camera-relay-sessions/test/webrtc/session"
+    element.dataset.pausable = "true"
+    element.dataset.notifyPauseChange = "true"
+
+    const frame = Object.assign(new EventTarget(), {
+      attributes: new Map(),
+      setAttribute(name, value) {
+        this.attributes.set(name, value)
+      },
+    })
+    element.roles.set("relay-frame", frame)
+
+    const video = new EventTarget()
+    video.dataset = {}
+    video.classList = {toggle() {}}
+    video.play = vi.fn(() => Promise.resolve())
+    video.pause = vi.fn()
+    element.roles.set("video-element", video)
+
+    class PeerConnection extends EventTarget {
+      constructor() {
+        super()
+        this.connectionState = "new"
+        this.iceConnectionState = "new"
+        this.closed = false
+      }
+      async setRemoteDescription() {}
+      async addIceCandidate() {}
+      async createAnswer() { return {type: "answer", sdp: "v=0\r\nm=video"} }
+      async setLocalDescription() {}
+      close() { this.closed = true }
+    }
+
+    const MockWebSocket = createMockWebSocketClass()
+    globalThis.WebSocket = MockWebSocket
+    globalThis.window = Object.assign(new EventTarget(), {
+      location: new URL("https://example.com/cameras/test/recordings"),
+      RTCPeerConnection: PeerConnection,
+      WebSocket: MockWebSocket,
+      VideoDecoder: function VideoDecoder() {},
+      MediaStream: class MediaStream {
+        constructor(tracks) { this.tracks = tracks }
+      },
+    })
+    globalThis.document = {querySelector: () => null}
+    globalThis.fetch = vi.fn(async (_url, options) => ({
+      ok: true,
+      json: async () =>
+        options.method === "POST" && !options.body
+          ? {data: {viewer_session_id: "viewer-pause-1", offer_sdp: "v=0\r\nm=video"}}
+          : {data: {signaling_state: "answer_applied"}},
+    }))
+
+    const pushedEvents = []
+    const hook = {
+      ...CameraRelayStatusStream,
+      el: element,
+      pushEvent(name, payload) {
+        pushedEvents.push({name, payload})
+      },
+    }
+
+    mountHook(hook)
+    await vi.advanceTimersByTimeAsync(0)
+
+    // Clicking before a picture is rendered does nothing.
+    frame.dispatchEvent(new Event("click"))
+    expect(video.pause).not.toHaveBeenCalled()
+    expect(element.classList.contains("is-paused")).toBe(false)
+
+    // Once WebRTC video starts playing, clicking the frame pauses and notifies LiveView.
+    const track = new Event("track")
+    track.track = {kind: "video"}
+    track.streams = [{}]
+    hook.viewer.peerConnection.dispatchEvent(track)
+    video.dispatchEvent(new Event("playing"))
+    video.play.mockClear()
+
+    frame.dispatchEvent(new Event("click"))
+    expect(video.pause).toHaveBeenCalledTimes(1)
+    expect(element.classList.contains("is-paused")).toBe(true)
+    expect(element.dataset.paused).toBe("true")
+    expect(frame.attributes.get("aria-pressed")).toBe("true")
+    expect(pushedEvents).toContainEqual({name: "camera_live_pause_changed", payload: {paused: true}})
+
+    // Clicking a nested button inside the frame does not toggle pause.
+    const buttonClick = new Event("click")
+    Object.defineProperty(buttonClick, "target", {
+      value: {closest: (selector) => (selector.includes("button") ? {} : null)},
+    })
+    frame.dispatchEvent(buttonClick)
+    expect(element.classList.contains("is-paused")).toBe(true)
+
+    // Clicking the frame again resumes live video and notifies LiveView.
+    frame.dispatchEvent(new Event("click"))
+    expect(video.play).toHaveBeenCalledTimes(1)
+    expect(element.classList.contains("is-paused")).toBe(false)
+    expect(element.dataset.paused).toBe("false")
+    expect(frame.attributes.get("aria-pressed")).toBe("false")
+    expect(pushedEvents).toContainEqual({name: "camera_live_pause_changed", payload: {paused: false}})
+  })
+
+  it("freezes canvas redraws while WebCodecs live playback is paused and resumes immediately", () => {
+    const drawImage = vi.fn()
+    const canvas = Object.assign(roleElement(), {
+      width: 0,
+      height: 0,
+      getContext: () => ({drawImage}),
+    })
+    const frame = Object.assign(new EventTarget(), {
+      setAttribute() {},
+    })
+    const element = buildHookElement()
+    element.dataset.pausable = "true"
+    element.roles.set("video-canvas", canvas)
+    element.roles.set("relay-frame", frame)
+
+    const MockWebSocket = createMockWebSocketClass()
+    const FakeDecoder = fakeVideoDecoder()
+    class FakeEncodedVideoChunk {
+      constructor(init) {
+        Object.assign(this, init)
+      }
+    }
+    vi.stubGlobal("VideoDecoder", FakeDecoder)
+    vi.stubGlobal("EncodedVideoChunk", FakeEncodedVideoChunk)
+    globalThis.WebSocket = MockWebSocket
+    globalThis.window = Object.assign(new EventTarget(), {
+      location: new URL("https://example.com/cameras/test"),
+      WebSocket: MockWebSocket,
+      VideoDecoder: FakeDecoder,
+      EncodedVideoChunk: FakeEncodedVideoChunk,
+    })
+    globalThis.document = {querySelector: () => null}
+
+    try {
+      const hook = {...CameraRelayStatusStream, el: element}
+      mountHook(hook)
+
+      const ws = MockWebSocket.instances[0]
+      ws.emit("open", {})
+      ws.emit("message", {data: encodeFrame({keyframe: true, sequence: 1, pts: 33_000_000})})
+      FakeDecoder.instances.at(-1).outputAll()
+      expect(drawImage).toHaveBeenCalledTimes(1)
+
+      // Pause freezes canvas redraws while still decoding incoming frames.
+      frame.dispatchEvent(new Event("click"))
+      expect(element.classList.contains("is-paused")).toBe(true)
+      ws.emit("message", {data: encodeFrame({keyframe: false, sequence: 2, pts: 66_000_000})})
+      FakeDecoder.instances.at(-1).outputAll()
+      expect(drawImage).toHaveBeenCalledTimes(1)
+
+      // Resume draws the next incoming frame immediately.
+      frame.dispatchEvent(new Event("click"))
+      expect(element.classList.contains("is-paused")).toBe(false)
+      ws.emit("message", {data: encodeFrame({keyframe: false, sequence: 3, pts: 99_000_000})})
+      FakeDecoder.instances.at(-1).outputAll()
+      expect(drawImage).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
 })

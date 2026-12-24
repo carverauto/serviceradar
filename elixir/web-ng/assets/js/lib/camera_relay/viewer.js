@@ -196,6 +196,8 @@ export class CameraRelayViewer {
     this.setSurfaceVisibility = options.setSurfaceVisibility || noop
     this.onStateChange = options.onStateChange || noop
     this.onPlayingChange = options.onPlayingChange || noop
+    this.onPausedChange = options.onPausedChange || noop
+    this.paused = false
 
     this.socket = null
     this.statusSocket = null
@@ -255,9 +257,62 @@ export class CameraRelayViewer {
   }
 
   losePicture() {
+    if (this.paused) this.setPaused(false)
     if (!this.pictureSource) return
     this.pictureSource = null
     this.onPlayingChange(false)
+  }
+
+  isPaused() {
+    return this.paused
+  }
+
+  togglePause() {
+    return this.setPaused(!this.paused)
+  }
+
+  setPaused(nextPaused) {
+    const paused = Boolean(nextPaused)
+    if (paused && (this.destroyedFlag || !this.pictureSource)) {
+      return false
+    }
+    if (this.paused === paused) {
+      return this.paused
+    }
+
+    this.paused = paused
+    this.player?.setPaused?.(paused)
+    this.earlyPlayer?.setPaused?.(paused)
+
+    const video = this.webrtcVideo || (this.player instanceof CameraRelayMsePlayer ? this.getVideo() : null)
+    if (video) {
+      if (paused) {
+        video.pause?.()
+      } else {
+        // For buffered MSE playback, jump back to the live edge on resume.
+        if (this.player instanceof CameraRelayMsePlayer && video.buffered?.length > 0) {
+          const liveEdge = video.buffered.end(video.buffered.length - 1)
+          if (Number.isFinite(liveEdge) && liveEdge > video.currentTime) {
+            try {
+              video.currentTime = liveEdge
+            } catch (_error) {
+              // Ignore seek errors while MediaSource updates.
+            }
+          }
+        }
+        video.play?.()?.catch?.(() => {})
+      }
+    }
+
+    this.reportPlayerStatus(
+      paused
+        ? "Live video paused"
+        : this.webrtcVideo
+          ? "WebRTC live media playing"
+          : "Live video playing"
+    )
+    this.onPausedChange(this.paused)
+    return this.paused
   }
 
   // A playback error on a source fails the player, picture or not, and its
@@ -455,6 +510,7 @@ export class CameraRelayViewer {
       },
       onFailure: (message) => this.failSource(source, message),
     })
+    this.earlyPlayer.setPaused?.(this.paused)
 
     this.earlyPlayer.consume(data)
   }
@@ -888,6 +944,11 @@ export class CameraRelayViewer {
         this.setSurfaceVisibility(CAMERA_RELAY_WEBRTC_TRANSPORT)
         this.stopEarlyMedia()
         this.handlePicture(CAMERA_RELAY_WEBRTC_TRANSPORT, peerConnection)
+        if (this.paused) {
+          video.pause?.()
+          this.reportPlayerStatus("Live video paused")
+          return
+        }
         this.reportPlayerStatus("WebRTC live media playing")
       }
       video.addEventListener("playing", this.webrtcPlayingHandler, {once: true})
@@ -1159,13 +1220,16 @@ export class CameraRelayViewer {
     switch (this.transportSelection.selectedTransport) {
       case CAMERA_RELAY_WEBRTC_TRANSPORT:
         return null
-      case CAMERA_RELAY_WEBCODECS_TRANSPORT:
-        return new CameraRelayCanvasPlayer({
+      case CAMERA_RELAY_WEBCODECS_TRANSPORT: {
+        const player = new CameraRelayCanvasPlayer({
           canvas: this.getCanvas(),
           setStatus: (value) => this.reportPlayerStatus(value),
           onFirstFrame,
           onFailure: (message) => this.failSource(this.socket, message),
         })
+        player.setPaused(this.paused)
+        return player
+      }
 
       case CAMERA_RELAY_MSE_TRANSPORT:
         return new CameraRelayMsePlayer({

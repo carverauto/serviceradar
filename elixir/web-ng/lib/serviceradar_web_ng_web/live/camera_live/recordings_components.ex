@@ -1595,6 +1595,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                   liveview_webrtc_signaling={true}
                   notify_viewer_ready={true}
                   fullscreen={true}
+                  pausable={true}
+                  notify_pause_change={true}
                 />
                 <div
                   :if={@live_tile && @live_tile[:retired]}
