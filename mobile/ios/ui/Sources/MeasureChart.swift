@@ -43,13 +43,7 @@ public struct MeasureChart: View {
             Canvas { context, size in draw(context, size) }
                 .contentShape(.rect)
                 .onTapGesture { choose(at: $0.x, width) }
-                // The page still scrolls where the chart is.
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 8).onChanged { drag in
-                        if abs(drag.translation.width) > abs(drag.translation.height) {
-                            choose(at: drag.location.x, width)
-                        }
-                    })
+                .gesture(SidewaysMove { choose(at: $0.x, width) })
         }
         .frame(height: 158 + bottom)
         .background {

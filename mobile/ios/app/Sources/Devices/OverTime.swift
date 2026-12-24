@@ -40,7 +40,7 @@ struct OverTime: View {
                     Text("at \(time)").font(TypeScale.detail.monospacedDigit())
                         .foregroundStyle(Palette.muted)
                 }
-                ranges
+                RangeMenu(range: view.range, choose: chooseRange).equatable()
             }
         }
         .padding(.horizontal, side)
@@ -63,15 +63,23 @@ struct OverTime: View {
             ProgressView().accessibilityLabel("Loading").frame(maxWidth: .infinity, minHeight: 180)
         }
     }
+}
 
-    private var ranges: some View {
+/// Equal while the range is, so that the page around it can change and an open menu still takes the choice.
+private struct RangeMenu: View, Equatable {
+    let range: TimeRange
+    let choose: (TimeRange) -> Void
+
+    nonisolated static func == (one: Self, other: Self) -> Bool { one.range == other.range }
+
+    var body: some View {
         Menu {
-            Picker("Time", selection: Binding(get: { view.range }, set: { chooseRange($0) })) {
+            Picker("Time", selection: Binding(get: { range }, set: { choose($0) })) {
                 ForEach(TimeRange.allCases, id: \.self) { Text($0.words).tag($0) }
             }
         } label: {
             HStack(spacing: 5) {
-                Text(view.range.words)
+                Text(range.words)
                 Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold))
             }
             .font(TypeScale.label)
@@ -81,6 +89,6 @@ struct OverTime: View {
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
-        .accessibilityLabel("Time: \(view.range.words)")
+        .accessibilityLabel("Time: \(range.words)")
     }
 }
