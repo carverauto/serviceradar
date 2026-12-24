@@ -1245,13 +1245,17 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
       LazyHTML.query(doc, "#camera-timeline-coverage-bar [data-role='event-clip-marker'][data-cluster-count='105']")
 
     assert Enum.count(over_cap_marker) == 1
-    assert over_cap_marker |> LazyHTML.query("[data-role='event-cluster-count']") |> LazyHTML.text() |> String.trim() == "99+"
+
+    assert over_cap_marker |> LazyHTML.query("[data-role='event-cluster-count']") |> LazyHTML.text() |> String.trim() ==
+             "99+"
 
     at_cap_marker =
       LazyHTML.query(doc, "#camera-timeline-coverage-bar [data-role='event-clip-marker'][data-cluster-count='99']")
 
     assert Enum.count(at_cap_marker) == 1
-    assert at_cap_marker |> LazyHTML.query("[data-role='event-cluster-count']") |> LazyHTML.text() |> String.trim() == "99"
+
+    assert at_cap_marker |> LazyHTML.query("[data-role='event-cluster-count']") |> LazyHTML.text() |> String.trim() ==
+             "99"
   end
 
   test "renders custom Vantage SDK PPE detection card, MQTT burst count, /events link, and visibility filter bar" do
