@@ -21,6 +21,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordAddonRecordDbTest do
   alias Serviceradar.Edge.V1.EdgeOutputContractRef
   alias Serviceradar.Edge.V1.EdgeProducerContext
   alias Serviceradar.Edge.V1.EdgeRecordV1
+  alias ServiceRadar.EventWriter.EdgeRecordTransientError
   alias ServiceRadar.EventWriter.Processors.EdgeRecord
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Infrastructure.Partition
@@ -92,7 +93,7 @@ defmodule ServiceRadar.EventWriter.Processors.EdgeRecordAddonRecordDbTest do
       {:error, :timeout}
     end
 
-    assert_raise RuntimeError, ~r/addon_record_publish_failed/, fn ->
+    assert_raise EdgeRecordTransientError, ~r/addon_record_publish_failed/, fn ->
       EdgeRecord.ingest(frame.record_bytes, frame.headers, Repo, request: unanswered)
     end
 

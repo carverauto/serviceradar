@@ -70,11 +70,7 @@ defmodule ServiceRadar.Observability.SeasonalBaselineFreshnessWorker do
         if Enum.any?(events, &healthy_heartbeat?/1) do
           health.(@check_name, true, %{})
         else
-          Logger.error(
-            "Seasonal baseline producer has not recorded a successful delivery " <>
-              "heartbeat within #{hours}h"
-          )
-
+          log_stale_heartbeat(events, hours)
           health.(@check_name, false, %{"freshness_hours" => hours})
         end
 
@@ -83,6 +79,30 @@ defmodule ServiceRadar.Observability.SeasonalBaselineFreshnessWorker do
       {:error, reason} ->
         skip_run(reason)
     end
+  end
+
+  defp log_stale_heartbeat([%{new_state: :degraded, reason: :no_eligible_baselines} | _], hours) do
+    Logger.warning(
+      "Seasonal baseline producer has not recorded a healthy delivery heartbeat " <>
+        "within #{hours}h (latest state=degraded reason=no_eligible_baselines; " <>
+        "waiting for sufficient seasonal history)"
+    )
+  end
+
+  defp log_stale_heartbeat([%{new_state: state} = latest | _], hours) do
+    reason = Map.get(latest, :reason)
+
+    Logger.error(
+      "Seasonal baseline producer has not recorded a successful delivery " <>
+        "heartbeat within #{hours}h (latest state=#{state} reason=#{inspect(reason)})"
+    )
+  end
+
+  defp log_stale_heartbeat(_events, hours) do
+    Logger.error(
+      "Seasonal baseline producer has not recorded a successful delivery " <>
+        "heartbeat within #{hours}h"
+    )
   end
 
   defp skip_run(reason) do
