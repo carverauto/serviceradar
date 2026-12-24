@@ -5,7 +5,9 @@ defmodule ServiceRadar.Security.AuthLockout do
   rolling 1-hour window. Subsequent auth attempts for that actor are
   short-circuited by `ServiceRadarWebNGWeb.Plugs.LockoutCheck` with a
   generic "account temporarily locked" message — no information leak
-  about the lockout reason.
+  about the lockout reason. The web sign-in forms let a browser through that
+  signed in to the account before (`ServiceRadarWebNGWeb.KnownBrowser`), also when
+  the lockout was added by hand or has no end.
 
   Unlock requires the `:security_admin` capability. Lockouts may also
   expire automatically when `expires_at` is set and reached.
@@ -54,6 +56,21 @@ defmodule ServiceRadar.Security.AuthLockout do
       accept [:actor_id, :reason, :locked_by, :expires_at]
 
       change set_attribute(:locked_at, &DateTime.utc_now/0)
+
+      # Lookups use this form of the name, so a lockout added by hand must too.
+      change fn changeset, _context ->
+        case Ash.Changeset.get_attribute(changeset, :actor_id) do
+          nil ->
+            changeset
+
+          account ->
+            Ash.Changeset.force_change_attribute(
+              changeset,
+              :actor_id,
+              ServiceRadar.Security.Lockouts.account_key(account)
+            )
+        end
+      end
     end
 
     update :unlock do
@@ -64,6 +81,9 @@ defmodule ServiceRadar.Security.AuthLockout do
     read :active_for do
       argument :actor_id, :string, allow_nil?: false
       get? true
+
+      # Failures at the same moment can each open a lockout. One is enough.
+      prepare build(sort: [locked_at: :desc], limit: 1)
 
       filter expr(
                actor_id == ^arg(:actor_id) and is_nil(cleared_at) and
