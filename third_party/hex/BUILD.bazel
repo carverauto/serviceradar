@@ -4,7 +4,7 @@ load("@rules_elixir//:hex_stubs.bzl", "hex_stubs", "hex_stubs_test", "hex_stubs_
 # replaces `mix deps.get` + `mix deps.compile`: each package becomes a real Bazel target
 # producing ErlangAppInfo.
 #
-# Everything here except bundlex.BUILD is generated -- see :write below. The closure itself is
+# Everything here except HAND_WRITTEN is generated -- see :write below. The closure itself is
 # declared from hex_packages.bzl by //third_party/hex:extensions.bzl, which the root
 # MODULE.bazel loads as a single module extension.
 #

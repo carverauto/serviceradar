@@ -206,7 +206,7 @@ Three consequences that bite:
 `//third_party/hex:extensions.bzl`, in the same extension as the fetched packages, so sibling
 stubs can name `@hex_bundlex`, `@hex_ex_turn` and `@hex_ex_webrtc`. Each has a hand-written stub listed in
 `HAND_WRITTEN` in `third_party/hex/BUILD.bazel`, and an entry in that file's `path_deps`
-map so edges to it are not dropped. Why each fork is pinned is next to its `git_pkg`.
+map so edges to it are not dropped. Why each is pinned is next to its `git_pkg`.
 
 ### Compile-time config a dependency reads
 
