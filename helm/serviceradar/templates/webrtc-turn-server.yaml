@@ -35,6 +35,20 @@ cannot do so never replaces one that works.
   {{- fail (printf "webrtc.turnServer.logLevel must be debug, info, warn or error, got %q" $logLevel) -}}
 {{- end -}}
 {{- $buffers := default (dict) $turn.socketBuffers -}}
+{{- $bufferBytes := dict -}}
+{{- range $key := list "receiveBytes" "sendBytes" -}}
+  {{- $value := index $buffers $key -}}
+  {{- $bytes := "8388608" -}}
+  {{- if and (kindIs "float64" $value) (eq (floor $value) $value) -}}
+    {{- $bytes = printf "%.0f" $value -}}
+  {{- else if not (kindIs "invalid" $value) -}}
+    {{- $bytes = trim (toString $value) -}}
+  {{- end -}}
+  {{- if or (not (regexMatch `^[0-9]{1,10}$` $bytes)) (lt (int64 $bytes) 65536) (gt (int64 $bytes) 268435456) -}}
+    {{- fail (printf "webrtc.turnServer.socketBuffers.%s must be a whole number of bytes from 65536 to 268435456, got %q" $key $bytes) -}}
+  {{- end -}}
+  {{- $_ := set $bufferBytes $key $bytes -}}
+{{- end -}}
 {{- $memoryLimit := (default (dict) (default (dict) $turn.resources).limits).memory -}}
 {{- $gateway := default (dict) $turn.gateway -}}
 {{- $gatewayApi := default (dict) .Values.gatewayApi -}}
@@ -155,9 +169,9 @@ spec:
         - name: TURN_RELAY_PORT_MAX
           value: {{ $relayPorts.max | quote }}
         - name: TURN_RELAY_RECEIVE_BUFFER_BYTES
-          value: {{ default 8388608 $buffers.receiveBytes | int64 | quote }}
+          value: {{ $bufferBytes.receiveBytes | quote }}
         - name: TURN_RELAY_SEND_BUFFER_BYTES
-          value: {{ default 8388608 $buffers.sendBytes | int64 | quote }}
+          value: {{ $bufferBytes.sendBytes | quote }}
         {{- if $tlsEnabled }}
         - name: TURN_RELAY_TLS_CERT_FILE
           value: /etc/serviceradar/webrtc-turn-tls/tls.crt

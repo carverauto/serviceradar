@@ -518,3 +518,53 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "webrtc.media.portRange must satisfy"
+
+  - it: fails rendering an explicit relay port of 0
+    template: templates/webrtc-turn-server.yaml
+    set:
+      webrtc.turnServer.relayPortRange.min: 0
+    asserts:
+      - failedTemplate:
+          errorMessage: webrtc.turnServer.relayPortRange must satisfy 1025 <= min <= max <= 65535
+
+  - it: fails rendering a socket buffer of 0
+    template: templates/webrtc-turn-server.yaml
+    set:
+      webrtc.turnServer.socketBuffers.sendBytes: 0
+    asserts:
+      - failedTemplate:
+          errorMessage: webrtc.turnServer.socketBuffers.sendBytes must be a whole number of bytes from 65536 to 268435456, got "0"
+
+  - it: fails rendering a socket buffer above 256 MiB
+    template: templates/webrtc-turn-server.yaml
+    set:
+      webrtc.turnServer.socketBuffers.receiveBytes: 268435457
+    asserts:
+      - failedTemplate:
+          errorMessage: webrtc.turnServer.socketBuffers.receiveBytes must be a whole number of bytes from 65536 to 268435456, got "268435457"
+
+  - it: fails rendering a socket buffer that is not a number of bytes
+    template: templates/webrtc-turn-server.yaml
+    set:
+      webrtc.turnServer.socketBuffers.receiveBytes: 8Mi
+    asserts:
+      - failedTemplate:
+          errorMessage: webrtc.turnServer.socketBuffers.receiveBytes must be a whole number of bytes from 65536 to 268435456, got "8Mi"
+
+  - it: halves a memory limit given as a plain number of bytes
+    template: templates/webrtc-turn-server.yaml
+    documentSelector: *deployment
+    values:
+      - values/webrtc-turn-memory-bytes.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: GOMEMLIMIT, value: "1000000000"}
+
+  - it: fails rendering a memory limit of 0
+    template: templates/webrtc-turn-server.yaml
+    set:
+      webrtc.turnServer.resources.limits.memory: "0"
+    asserts:
+      - failedTemplate:
+          errorMessage: memory limit "0" must be greater than zero

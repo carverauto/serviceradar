@@ -1611,8 +1611,14 @@ Relay ports of the chart-managed TURN relay, as YAML with min and max.
 */}}
 {{- define "serviceradar.webrtcRelayPorts" -}}
 {{- $range := default (dict) .relayPortRange -}}
-{{- $min := int (default 49160 $range.min) -}}
-{{- $max := int (default 50159 $range.max) -}}
+{{- $min := 49160 -}}
+{{- if not (kindIs "invalid" $range.min) -}}
+  {{- $min = int $range.min -}}
+{{- end -}}
+{{- $max := 50159 -}}
+{{- if not (kindIs "invalid" $range.max) -}}
+  {{- $max = int $range.max -}}
+{{- end -}}
 {{- if or (lt $min 1025) (gt $max 65535) (gt $min $max) -}}
   {{- fail "webrtc.turnServer.relayPortRange must satisfy 1025 <= min <= max <= 65535" -}}
 {{- end -}}
@@ -1629,14 +1635,23 @@ there is no limit.
   {{ include "serviceradar.goMemoryLimit" "1Gi" }}
 */}}
 {{- define "serviceradar.goMemoryLimit" -}}
-{{- $quantity := . | toString -}}
-{{- if and . (not (regexMatch `^[0-9]+(\.[0-9]+)?(k|M|G|T|Ki|Mi|Gi|Ti)?$` $quantity)) -}}
-  {{- fail (printf "memory limit %q must be a number with an optional k, M, G, T, Ki, Mi, Gi or Ti" $quantity) -}}
+{{- $quantity := "" -}}
+{{- if and (kindIs "float64" .) (eq (floor .) .) -}}
+  {{- $quantity = printf "%.0f" . -}}
+{{- else if not (kindIs "invalid" .) -}}
+  {{- $quantity = trim (toString .) -}}
 {{- end -}}
-{{- if . -}}
+{{- if $quantity -}}
+  {{- if not (regexMatch `^[0-9]+(\.[0-9]+)?(k|M|G|T|Ki|Mi|Gi|Ti)?$` $quantity) -}}
+    {{- fail (printf "memory limit %q must be a number with an optional k, M, G, T, Ki, Mi, Gi or Ti" $quantity) -}}
+  {{- end -}}
   {{- $units := dict "" 1 "k" 1000 "M" 1000000 "G" 1000000000 "T" 1000000000000 "Ki" 1024 "Mi" 1048576 "Gi" 1073741824 "Ti" 1099511627776 -}}
   {{- $unit := regexFind `[A-Za-z]+$` $quantity -}}
-  {{- mulf (trimSuffix $unit $quantity | float64) (get $units $unit) 0.5 | int64 -}}
+  {{- $limit := mulf (trimSuffix $unit $quantity | float64) (get $units $unit) 0.5 | int64 -}}
+  {{- if le $limit 0 -}}
+    {{- fail (printf "memory limit %q must be greater than zero" $quantity) -}}
+  {{- end -}}
+  {{- $limit -}}
 {{- end -}}
 {{- end -}}
 
