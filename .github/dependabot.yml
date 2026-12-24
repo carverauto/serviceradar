@@ -24,3 +24,17 @@ updates:
         update-types:
           - "minor"
           - "patch"
+
+  # Bazel modules from the Bazel Central Registry. Dependabot edits MODULE.bazel
+  # and regenerates MODULE.bazel.lock. The mobile workspace has its own module.
+  - package-ecosystem: "bazel"
+    open-pull-requests-limit: 10  # avoid spam, if no one reacts
+    directory: "/"
+    schedule:
+      interval: "weekly"
+
+  - package-ecosystem: "bazel"
+    open-pull-requests-limit: 10  # avoid spam, if no one reacts
+    directory: "/mobile"
+    schedule:
+      interval: "weekly"
