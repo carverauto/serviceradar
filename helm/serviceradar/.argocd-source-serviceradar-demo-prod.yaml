@@ -10,7 +10,7 @@ helm:
     value: sha256:023a612627baa4b12b6bd78f58db1d0ecb067f90a359ff2599f3494db1dac8b0
     forcestring: true
   - name: image.digests.webNg
-    value: sha256:71d92e2b79600ad4b49cf968dd5c71fe07f92dcbde1440594ff76e31c9070041
+    value: sha256:951c288cfbe5c6f5f7c87f1bd69991aa5e396c0a7ab535dea53dd0c886c9c8a1
     forcestring: true
   - name: image.digests.agentGateway
     value: sha256:36d02faeb72be1085cb8e98abd1ffdabd5d4204e153672fc64454ff1240d788b
