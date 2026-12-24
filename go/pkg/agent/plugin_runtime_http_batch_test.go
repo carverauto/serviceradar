@@ -18,6 +18,7 @@ package agent
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -312,4 +313,55 @@ func TestHostHTTPRequestBatchResponseBoundedByGuestBufferOnly(t *testing.T) {
 
 	smallCode, _ := callPluginHostHTTPBatchWithRespLen(t, exec, mod, pluginHTTPBatchTestRequest{Requests: reqs}, 2*1024*1024)
 	assert.Equal(t, pluginErrTooLarge, smallCode)
+}
+
+func TestHostHTTPRequestBatchCapsItemTimeoutBelowParentDeadline(t *testing.T) {
+	t.Parallel()
+
+	unblock := make(chan struct{})
+	t.Cleanup(func() { close(unblock) })
+
+	srv, exec, mod := newPluginHTTPBatchTestServerExecution(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/hang" {
+			select {
+			case <-unblock:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		_, _ = w.Write([]byte("fast-ok"))
+	}, 16)
+
+	req := pluginHTTPBatchTestRequest{
+		Requests: []any{
+			httpRequestPayload{Method: http.MethodGet, URL: srv.URL + "/fast", TimeoutMS: 30000},
+			httpRequestPayload{Method: http.MethodGet, URL: srv.URL + "/hang", TimeoutMS: 30000},
+		},
+	}
+	rawReq, err := json.Marshal(req)
+	require.NoError(t, err)
+
+	const (
+		reqPtr  = uint32(0)
+		respPtr = uint32(64 * 1024)
+		respLen = uint32(256 * 1024)
+	)
+	require.True(t, mod.Memory().Write(reqPtr, rawReq))
+
+	parentCtx, cancel := context.WithTimeout(t.Context(), 1200*time.Millisecond)
+	defer cancel()
+
+	n := exec.hostHTTPRequestBatch(parentCtx, mod, reqPtr, uint32(len(rawReq)), respPtr, respLen)
+	require.Positive(t, n)
+	require.NoError(t, parentCtx.Err(), "batch must finish with headroom before parent deadline")
+
+	rawResp, ok := mod.Memory().Read(respPtr, uint32(n))
+	require.True(t, ok)
+
+	var out httpBatchResponsePayload
+	require.NoError(t, json.Unmarshal(rawResp, &out))
+	require.Len(t, out.Results, 2)
+	assert.True(t, out.Results[0].OK)
+	assert.False(t, out.Results[1].OK)
+	assert.Equal(t, pluginErrTimeout, out.Results[1].ErrorCode)
 }

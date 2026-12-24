@@ -131,7 +131,7 @@ integrations:
                 $source: metadata
                 key: timeout_ms
                 type: integer
-                default: 30000
+                default: 5000
               insecure_skip_verify:
                 $source: rule
                 field: tls_policy
