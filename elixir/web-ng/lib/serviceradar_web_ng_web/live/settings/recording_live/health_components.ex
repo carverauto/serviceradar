@@ -63,6 +63,14 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.HealthComponents do
         </p>
 
         <p
+          :if={Enum.any?(@storage_rows, &(not &1.storage_registered?))}
+          id="recorder-storage-not-qualified"
+          class="text-xs text-sr-ink"
+        >
+          Recorder storage not yet qualified.
+        </p>
+
+        <p
           :if={@storage_rows == []}
           id="recording-storage-settings-empty"
           class="text-xs text-sr-muted"

@@ -230,7 +230,7 @@ describe("CameraTimelinePlayer hook", () => {
         {getResponseHeader: name => (name.toLowerCase() === "x-recording-copy" ? "local; provisional" : null)}
       )
 
-      expect(copyBadge.textContent).toBe("Serving: local; provisional")
+      expect(copyBadge.textContent).toBe("Serving: local")
       expect(copyBadge.dataset.servedCopy).toBe("local; provisional")
 
       // Not yet at window end (10s remaining): does not advance prematurely

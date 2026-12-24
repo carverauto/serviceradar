@@ -704,7 +704,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
       |> assign(:roi_total_cells, roi_total_cells)
       |> assign(:time_basis_label, format_time_basis(time_basis, time_uncertainty))
       |> assign(:time_basis_short, to_string(time_basis))
-      |> assign(:has_provisional?, any_provisional?(buckets, blocks))
       |> assign(:has_local_only_after_archive?, any_local_only_after_archive?(buckets, blocks))
       |> assign(:scheduled_continuous?, coverage_field(coverage, :scheduled_continuous?) == true)
       |> assign(:recorder_running?, coverage_field(coverage, :continuous_recording_active?) == true)
@@ -1179,7 +1178,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                     :for={{bucket, idx} <- @vertical_buckets}
                     id={"camera-timeline-bucket-#{idx}"}
                     data-bucket-state={bucket_state_name(bucket)}
-                    data-provisional={to_string(bucket_provisional?(bucket))}
                     title={bucket_title(bucket)}
                     class={[
                       "w-full flex-1",
@@ -1445,15 +1443,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
             <div id="camera-timeline-basis-banner" class="flex flex-wrap items-center gap-1.5">
               <.ui_badge id="camera-timeline-time-basis" variant="info" size="xs">
                 {@time_basis_label}
-              </.ui_badge>
-              <.ui_badge
-                :if={@has_provisional?}
-                id="camera-timeline-provisional-badge"
-                data-role="provisional-copy-badge"
-                variant="warning"
-                size="xs"
-              >
-                provisional
               </.ui_badge>
               <.ui_badge
                 :if={@reanchors != []}
@@ -2893,14 +2882,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                       }
                       profile={@recording_evidence.profile}
                     />
-                    <.ui_badge
-                      :if={block_provisional?(block)}
-                      data-role="block-provisional-badge"
-                      variant="warning"
-                      size="xs"
-                    >
-                      provisional
-                    </.ui_badge>
                     <.ui_badge :if={block_reanchored?(block)} variant="outline" size="xs">
                       Clock re-anchored
                     </.ui_badge>
@@ -3694,14 +3675,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
     to_string(state)
   end
 
-  defp bucket_provisional?(bucket) do
-    coverage_field(bucket, :provisional?) == true or coverage_field(bucket, :provisional) == true
-  end
-
-  defp block_provisional?(block) do
-    coverage_field(block, :provisional?) == true or coverage_field(block, :provisional) == true
-  end
-
   defp block_reanchored?(block) do
     coverage_field(block, :reanchored?) == true or coverage_field(block, :reanchored) == true
   end
@@ -3710,15 +3683,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
     label = copy_state_label(bucket_state_name(bucket))
     reason = coverage_field(bucket, :gap_reason) || coverage_field(bucket, :reason)
 
-    cond do
-      bucket_provisional?(bucket) -> "#{label} (provisional)"
-      not is_nil(reason) -> "#{label}: #{reason}"
-      true -> label
-    end
-  end
-
-  defp any_provisional?(buckets, blocks) do
-    Enum.any?(buckets, &bucket_provisional?/1) or Enum.any?(blocks, &block_provisional?/1)
+    if is_nil(reason), do: label, else: "#{label}: #{reason}"
   end
 
   defp any_local_only_after_archive?(buckets, blocks) do
