@@ -68,6 +68,7 @@ defmodule ServiceRadarWebNGWeb.Components.CameraRadarLabelTest do
     policies = [
       %{id: "with-camera", camera_source_id: "radar-a", camera_source: %{display_name: "Yard", sensor_kind: :radar}},
       %{id: "from-list", camera_source_id: "radar-b"},
+      %{id: "unloaded", camera_source_id: "radar-b", camera_source: %Ash.NotLoaded{field: :camera_source}},
       %{id: "camera", camera_source_id: "camera-a"},
       %{id: "unknown", camera_source_id: "not-listed"}
     ]
@@ -78,7 +79,7 @@ defmodule ServiceRadarWebNGWeb.Components.CameraRadarLabelTest do
     ]
 
     assigns = [policies: policies, sources: sources, can_manage?: false]
-    assert radar_labels(&PolicyComponents.policies_table_card/1, assigns) == 2
+    assert radar_labels(&PolicyComponents.policies_table_card/1, assigns) == 3
   end
 
   defp radar_labels(component, assigns) do

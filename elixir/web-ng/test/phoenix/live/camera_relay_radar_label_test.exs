@@ -12,7 +12,8 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRadarLabelTest do
   @user_id "00000000-0000-4000-8000-0000000008b1"
 
   test "a radar's live and ended relay sessions are labelled Radar, a camera's are not" do
-    sessions = [session("radar", :radar), session("camera", :camera), session("gone", nil)]
+    unloaded = Map.put(session("unloaded", nil), :camera_source, %Ash.NotLoaded{field: :camera_source})
+    sessions = [session("radar", :radar), session("camera", :camera), session("gone", nil), unloaded]
 
     for list <- [:active_sessions, :terminal_sessions] do
       labels =

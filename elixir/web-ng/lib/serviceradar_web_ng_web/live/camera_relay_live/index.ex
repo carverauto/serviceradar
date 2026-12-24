@@ -949,6 +949,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayLive.Index do
   # The session's camera, or an empty map when it was not loaded or is gone.
   defp camera_source(session) do
     case Map.get(session, :camera_source) do
+      %Ash.NotLoaded{} -> %{}
       %{} = source -> source
       nil -> %{}
     end

@@ -857,7 +857,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLive.PolicyComponents do
 
   defp policy_camera_source(policy, sources_by_id) do
     case fetch_val(policy, :camera_source) do
-      %{} = source -> source
+      %{} = source when not is_struct(source, Ash.NotLoaded) -> source
       _not_loaded -> Map.get(sources_by_id, to_string(fetch_val(policy, :camera_source_id) || ""))
     end
   end
