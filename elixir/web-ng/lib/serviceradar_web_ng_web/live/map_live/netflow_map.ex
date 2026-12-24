@@ -80,6 +80,7 @@ defmodule ServiceRadarWebNGWeb.MapLive.NetflowMap do
               <ul class="sr-ops-map-legend" aria-label="NetFlow map legend">
                 <li><span class="bg-[#3ecf87]"></span>Network cluster</li>
                 <li><span class="bg-[#5bde9b]"></span>Private/public flow</li>
+                <li><span class="bg-sky-500"></span>Attributed flow</li>
                 <li><span class="bg-rose-500"></span>AlienVault IOC match</li>
                 <li><span class="bg-violet-400"></span>Busy flow</li>
                 <li><span class="bg-orange-400"></span>High volume flow</li>
