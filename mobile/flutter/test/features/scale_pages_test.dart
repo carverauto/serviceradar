@@ -752,6 +752,47 @@ void main() {
     );
   });
 
+  group('ScalePortRecord.fromSrqlRow', () {
+    testWidgets(
+      'live in:interfaces rows keep WAN importance and the oper-status transition time',
+      (tester) async {
+        final records = <Map<String, Object?>>[
+          {
+            'device_id': 'sr:rtr-01',
+            'interface_uid': 'ifindex:1',
+            'if_index': 1,
+            'if_name': 'wan0',
+            'if_admin_status': 1,
+            'if_oper_status': 2,
+            'interface_kind': 'wan',
+            'favorited': false,
+            'timestamp': '2026-12-24T10:00:00Z',
+            'oper_status_changed_at': '2026-12-24T09:16:00Z',
+          },
+          {
+            'device_id': 'sr:sw-01',
+            'interface_uid': 'ifindex:7',
+            'if_index': 7,
+            'if_name': 'gi0/7',
+            'if_admin_status': 1,
+            'if_oper_status': 2,
+            'interface_kind': 'access',
+            'timestamp': '2026-12-24T10:00:00Z',
+          },
+        ].map(ScalePortRecord.fromSrqlRow).toList();
+
+        expect(records[0].isExplicitlyImportant, isTrue);
+        expect(records[0].noticedAt, DateTime.utc(2026, 12, 24, 9, 16));
+        expect(records[1].isExplicitlyImportant, isFalse);
+        expect(records[1].noticedAt, DateTime.utc(2026, 12, 24, 10));
+
+        await tester.pumpWidget(_wrap(ScalePortsScreen(ports: records)));
+        expect(find.text('No important ports lost link'), findsNothing);
+        expect(find.textContaining('noticed at'), findsWidgets);
+      },
+    );
+  });
+
   group('ScaleRequestsScreen', () {
     testWidgets(
       'enforces and states minimum sample threshold with matching bars',

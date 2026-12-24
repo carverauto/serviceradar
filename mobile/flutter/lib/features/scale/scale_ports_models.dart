@@ -2,6 +2,8 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/models/device.dart';
+import '../../core/models/json_helpers.dart';
 import '../../core/models/scale_models.dart';
 import 'scale_shared.dart';
 
@@ -25,6 +27,20 @@ class ScalePortRecord {
     this.outPackets,
     this.rateBps,
   });
+
+  factory ScalePortRecord.fromSrqlRow(Map<String, Object?> row) {
+    final kind = asString(row['interface_kind']);
+    return ScalePortRecord(
+      port: PortThatMatters.fromJson(row),
+      ifIndex: asInt(row['if_index']) ?? 0,
+      classifications: isImportantInterfaceKind(kind)
+          ? <String>[kind!.trim().toLowerCase()]
+          : const <String>[],
+      noticedAt:
+          asDateTime(row['oper_status_changed_at']) ??
+          asDateTime(row['timestamp']),
+    );
+  }
 
   final PortThatMatters port;
   final int ifIndex;

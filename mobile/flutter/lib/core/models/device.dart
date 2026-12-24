@@ -313,6 +313,11 @@ class DeviceRecord {
   }
 }
 
+const Set<String> importantInterfaceKinds = {'wan', 'uplink', 'trunk'};
+
+bool isImportantInterfaceKind(String? kind) =>
+    kind != null && importantInterfaceKinds.contains(kind.trim().toLowerCase());
+
 class InterfaceRecord {
   const InterfaceRecord({
     required this.deviceId,
@@ -332,6 +337,7 @@ class InterfaceRecord {
     this.favorited = false,
     this.ipAddresses = const [],
     this.timestamp,
+    this.operStatusChangedAt,
   });
 
   final String deviceId;
@@ -351,6 +357,7 @@ class InterfaceRecord {
   final bool favorited;
   final List<String> ipAddresses;
   final DateTime? timestamp;
+  final DateTime? operStatusChangedAt;
 
   bool get isAdminUp => ifAdminStatus == 1;
   bool get isOperUp => ifOperStatus == 1;
@@ -378,6 +385,7 @@ class InterfaceRecord {
       favorited: asBool(json['favorited']) ?? false,
       ipAddresses: asStringList(json['ip_addresses']),
       timestamp: asDateTime(json['timestamp']),
+      operStatusChangedAt: asDateTime(json['oper_status_changed_at']),
     );
   }
 }

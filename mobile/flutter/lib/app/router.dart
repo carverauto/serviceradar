@@ -571,14 +571,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           query: SrqlQueryBuilder.largeInstallPortsDown(),
           fallbackQuery:
               'in:interfaces if_admin_status:1 if_oper_status:2 limit:100',
-          parse: (rows) => rows
-              .map(
-                (r) => ScalePortRecord(
-                  port: PortThatMatters.fromJson(r),
-                  ifIndex: asInt(r['if_index']) ?? 0,
-                ),
-              )
-              .toList(),
+          parse: (rows) => rows.map(ScalePortRecord.fromSrqlRow).toList(),
           builder: (_, ports, _) => ScalePortsScreen(ports: ports),
         ),
       ),

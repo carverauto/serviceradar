@@ -72,6 +72,28 @@ Widget _wrap(Widget child, {Brightness brightness = Brightness.light}) {
 }
 
 void main() {
+  test(
+    'InterfaceRecord prefers the recorded oper-status transition time for noticed-at',
+    () {
+      final port = InterfaceRecord.fromJson(const {
+        'device_id': 'sr:sw-02',
+        'interface_uid': 'ifindex:3',
+        'if_index': 3,
+        'if_admin_status': 1,
+        'if_oper_status': 2,
+        'interface_kind': 'uplink',
+        'timestamp': '2026-12-24T10:00:00Z',
+        'oper_status_changed_at': '2026-12-22T08:30:00Z',
+      });
+      final summary = classifyPorts(<InterfaceRecord>[port]);
+      expect(summary.importantDownPorts, hasLength(1));
+      expect(
+        summary.importantDownPorts.single.effectiveNoticedAt,
+        DateTime.utc(2026, 12, 22, 8, 30),
+      );
+    },
+  );
+
   group('SrqlDevicesDataSource live-server resilience & scale', () {
     test('falls back from availability_changed_at HTTP 400 to last_seen and keeps server totals/groups', () async {
       final client = _FakeHttpClient((query, _) {

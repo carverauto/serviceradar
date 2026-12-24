@@ -126,7 +126,8 @@ class ClassifiedPort {
     return port.interfaceUid;
   }
 
-  DateTime? get effectiveNoticedAt => noticedAt ?? port.timestamp;
+  DateTime? get effectiveNoticedAt =>
+      noticedAt ?? port.operStatusChangedAt ?? port.timestamp;
 }
 
 /// Partitioned view of a device's ports.

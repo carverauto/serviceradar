@@ -74,10 +74,7 @@ ClassifiedPortsSummary classifyPorts(
       reasons.add(PortImportanceReason.neighbor);
     }
     if (portClass != null && portClass.isNotEmpty) {
-      final lower = portClass.toLowerCase();
-      if (lower == 'wan' ||
-          lower == 'uplink' ||
-          lower == 'trunk' ||
+      if (isImportantInterfaceKind(portClass) ||
           portClasses.containsKey(port.interfaceUid)) {
         reasons.add(PortImportanceReason.portClass);
       }
