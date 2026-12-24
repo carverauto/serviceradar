@@ -2,7 +2,7 @@ package turnrelay
 
 import "sync/atomic"
 
-// traffic counts one direction. The JSON form is in trafficStatus.
+// traffic counts one direction. The JSON form is in socketTotals.
 type traffic struct {
 	packets, bytes atomic.Uint64
 }
