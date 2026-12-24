@@ -248,7 +248,9 @@ func connectAxisListener(ctx context.Context, raw []byte, input cameraEventsDevi
 		if len(deviceInfo) == 0 && refusedAxisLogin(endpoints) {
 			return cameraEventsDeviceAnswer{FailureClass: cameraEventsFailureAuthentication}
 		}
-		state.identify(deviceInfo, cfg.Host, target, realm)
+		if len(deviceInfo) > 0 || state.CameraID == "" || state.Realm != realm {
+			state.identify(deviceInfo, cfg.Host, target, realm)
+		}
 	}
 
 	header := client.cachedAuthHeader(http.MethodGet, client.base.URL(axisEventsWSPath(cfg.EventSources)))

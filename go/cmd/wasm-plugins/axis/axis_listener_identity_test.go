@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -12,9 +14,12 @@ import (
 
 // viewerAxisCamera refuses getAllProperties with a bare 401, as a camera does
 // for an account that may not read it, and answers getAllUnrestrictedProperties.
-// Once serial is set, getAllProperties answers with it.
+// Once serial is set, getAllProperties answers with it; while down is set, the
+// camera fails every request with a server error.
 type viewerAxisCamera struct {
-	serial string
+	serial   string
+	prodType string
+	down     bool
 }
 
 func (c *viewerAxisCamera) handle(_ context.Context, req sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
@@ -25,10 +30,17 @@ func (c *viewerAxisCamera) handle(_ context.Context, req sdk.HTTPRequest) (*sdk.
 	if req.Method != http.MethodPost || parsed.Path != "/axis-cgi/basicdeviceinfo.cgi" {
 		return &sdk.HTTPResponse{Status: http.StatusNotFound}, nil
 	}
+	if c.down {
+		return &sdk.HTTPResponse{Status: http.StatusServiceUnavailable}, nil
+	}
+	prodType := c.prodType
+	if prodType == "" {
+		prodType = "Network Camera"
+	}
 	body := string(req.Body)
 	switch {
 	case strings.Contains(body, `"getAllUnrestrictedProperties"`):
-		return &sdk.HTTPResponse{Status: http.StatusOK, Body: []byte(`{"data":{"propertyList":{"ProdType":"Network Camera"}}}`)}, nil
+		return &sdk.HTTPResponse{Status: http.StatusOK, Body: []byte(`{"data":{"propertyList":{"ProdType":"` + prodType + `"}}}`)}, nil
 	case strings.Contains(body, `"getAllProperties"`) && c.serial != "":
 		return &sdk.HTTPResponse{Status: http.StatusOK, Body: []byte(
 			`{"data":{"propertyList":{"SerialNumber":"` + c.serial + `","ProdType":"Network Camera"}}}`)}, nil
@@ -78,5 +90,39 @@ func TestAxisListenerIdentifiesTheCameraOnceItGivesItsSerial(t *testing.T) {
 	second := connectListener(t, config, device, camera.handle)
 	if got := listenedDevice(t, second.State); got != "axis:camera:INVENTED0042" {
 		t.Fatalf("device after the serial is known = %q", got)
+	}
+}
+
+func TestAxisListenerKeepsWhatItKnowsWhenALookupFails(t *testing.T) {
+	config := listenerFleet()
+	radar := &viewerAxisCamera{prodType: "Security Radar"}
+	device := map[string]any{"id": "192.0.2.21", "locator": planListener(t, config)[0].Locator, "challenge": listenerChallenge}
+	first := connectListener(t, config, device, radar.handle)
+	alarm := listenerEvent(listenerMotion, "1", map[string]any{"active": "1"}, 0)
+	seen, before := readListener(t, first.State, alarm)
+	if len(before) != 1 || before[0].Device != "axis:camera:192.0.2.21" {
+		t.Fatalf("events before the reconnect = %+v", before)
+	}
+
+	// The radar is briefly unreachable for the lookup on the next connection.
+	radar.down = true
+	device["state"] = seen
+	second := connectListener(t, config, device, radar.handle)
+	want := map[string]any{
+		"apiVersion": "1.0",
+		"method":     "events:configure",
+		"params": map[string]any{"eventFilterList": []any{
+			map[string]any{"topicFilter": "tnsaxis:RadarSource//."},
+			map[string]any{"topicFilter": "tns1:Device/tnsaxis:HardwareFailure/RadarFailure"},
+		}},
+	}
+	var got map[string]any
+	if second.FailureClass != "" || len(second.Messages) != 1 ||
+		json.Unmarshal([]byte(second.Messages[0]), &got) != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("answer after a failed lookup = %+v", second)
+	}
+	_, after := readListener(t, second.State, alarm, listenerEvent(listenerInput, "2", map[string]any{"active": "1"}, 5))
+	if len(after) != 1 || after[0].Topic != listenerInput || after[0].Device != "axis:camera:192.0.2.21" {
+		t.Fatalf("events after a failed lookup = %+v", after)
 	}
 }
