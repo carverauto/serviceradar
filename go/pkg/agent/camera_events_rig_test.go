@@ -34,7 +34,13 @@ import (
 	"github.com/carverauto/serviceradar/go/pkg/logger"
 )
 
-const eventsRigAssignment = "assignment-example"
+const (
+	eventsRigAssignment = "assignment-example"
+
+	// How a device that cannot be reached behaves.
+	eventsRigRefuses = "refused"
+	eventsRigSilent  = "silent"
+)
 
 var errEventsRigUnreachable = errors.New("no route to host")
 
@@ -59,7 +65,7 @@ type eventsRig struct {
 type eventsRigDevice struct {
 	server      *http.Server
 	conns       chan net.Conn
-	unreachable string // "", "refused" or "silent"
+	unreachable string // "", eventsRigRefuses or eventsRigSilent
 	password    string
 	noPong      bool
 
@@ -152,9 +158,9 @@ func (r *eventsRig) dial(ctx context.Context, _, addr string) (net.Conn, error) 
 	unreachable := device.unreachable
 	r.mu.Unlock()
 	switch unreachable {
-	case "refused":
+	case eventsRigRefuses:
 		return nil, errEventsRigUnreachable
-	case "silent":
+	case eventsRigSilent:
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
@@ -234,11 +240,11 @@ func (r *eventsRig) edit(change func()) {
 	change()
 }
 
-// say sends messages over the device's latest connection.
-func (r *eventsRig) say(host string, messages ...string) {
+// say sends messages over the latest connection of eventsCamA.
+func (r *eventsRig) say(messages ...string) {
 	r.t.Helper()
 	r.mu.Lock()
-	sockets := r.devices[host].sockets
+	sockets := r.devices[eventsCamA].sockets
 	r.mu.Unlock()
 	for _, message := range messages {
 		require.NoError(r.t, sockets[len(sockets)-1].WriteMessage(websocket.TextMessage, []byte(message)))
