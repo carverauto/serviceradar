@@ -11,6 +11,9 @@ import (
 // at zero with the process; StartedAt tells a restart from a counter that
 // stood still.
 type Status struct {
+	// Instance is the host name, which in Kubernetes is the pod name. Core names
+	// the relay with it in alerts.
+	Instance           string          `json:"instance"`
 	StartedAt          time.Time       `json:"started_at"`
 	Ready              bool            `json:"ready"`
 	Draining           bool            `json:"draining"`
@@ -63,6 +66,7 @@ func (s *Server) Status() Status {
 	clientUDP.ReceiveBuffer, clientUDP.SendBuffer = s.buffers(clientMemory)
 
 	status := Status{
+		Instance:           s.instance,
 		StartedAt:          s.startedAt,
 		Ready:              s.ready(),
 		Draining:           s.relay.draining.Load(),
