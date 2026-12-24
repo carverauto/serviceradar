@@ -46,7 +46,7 @@ jobs:
       max-parallel: 3
       matrix:
         try: [1, 2, 3]
-        start: [unchanged, wait, quiet]
+        start: [unchanged, off, off-wait]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
@@ -54,7 +54,7 @@ jobs:
           persist-credentials: false
 
       - name: Stop Spotlight
-        if: ${{ matrix.start == 'quiet' }}
+        if: ${{ matrix.start != 'unchanged' }}
         run: |
           time sudo mdutil -a -s
           time sudo mdutil -a -i off

@@ -13,7 +13,20 @@ PUSH = "user/foreground/com.apple.apsd"
 # ESRCH, as launchctl gives it back.
 NOT_RUNNING = 3
 
+# What starts by itself in a new simulator, keeps the processor busy and serves no test.
+NOT_NEEDED = (
+    "com.apple.chronod",  # the widgets on the Home Screen
+    "com.apple.siriactionsd",  # shortcuts
+    "com.apple.amsengagementd",  # messages of the App Store
+    "com.apple.photoanalysisd",
+    "com.apple.mediaanalysisd",  # looks for faces and things in the sample photos
+)
 e.note("prepare")
+if e.KIND != "unchanged":
+    launch = ("xcrun", "simctl", "spawn", os.environ["SIMULATOR_UDID"], "launchctl")
+    for service in NOT_NEEDED:
+        results = [subprocess.run([*launch, action, "user/foreground/" + service], capture_output=True, text=True) for action in ("disable", "bootout")]
+        e.note(f"off {service} {[(r.returncode, r.stderr.strip()[:60]) for r in results]}")
 directory = Path(os.environ["TEST_TMPDIR"]) / "installation"
 installation.make_certificates(directory)
 appearance = "dark" if os.environ["TEST_TARGET"].endswith(":dark_ui_tests") else "light"
@@ -33,20 +46,6 @@ if stopped not in (0, NOT_RUNNING):
     raise SystemExit(f"cannot stop {PUSH}: {stopped}")
 process, _ = installation.start(directory, Path(os.environ["TEST_UNDECLARED_OUTPUTS_DIR"]) / "stub_server.log")
 (directory / "pid").write_text(str(process.pid))
-
-if e.KIND == "quiet":
-    for action in ("disable", "bootout"):
-        done = subprocess.run([*launchctl, action, "user/foreground/com.apple.chronod"], capture_output=True, text=True)
-        e.note(f"{action} chronod {done.returncode} {done.stderr.strip()}")
-if e.KIND in ("wait", "quiet"):
-    e.note(f"settled after {settled.wait_until_settled(average=40, over=10, limit=120)}")
-if e.DEEP:
-    for name, command in {
-        "help.txt": ["xcrun", "simctl", "help", "boot"],
-        "services_before.txt": [*launchctl, "list"],
-        "foreground.txt": [*launchctl, "print", "user/foreground"],
-        "system.txt": [*launchctl, "print", "system"],
-    }.items():
-        with open(os.path.join(e.OUT, name), "w") as f:
-            subprocess.run(command, stdout=f, stderr=f)
+if e.KIND == "off-wait":
+    e.note(f"settled after {settled.wait_until_settled(average=15, over=10, limit=120)}")
 e.note("tests may start")
