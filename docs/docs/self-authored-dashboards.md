@@ -176,7 +176,7 @@ from the source query output.
 ### Automatic refresh
 
 Set **Refresh interval seconds** in the panel editor to reload a panel by itself:
-5 to 86400 seconds, or 0 for no refresh. Panels saved earlier with less than 5
+5 to 86400 seconds, or 0 for no refresh. Panels saved earlier with 1 to 4
 seconds reload every 5 seconds.
 
 - The next interval starts when the last reload has finished, so a slow query is
@@ -189,7 +189,8 @@ seconds reload every 5 seconds.
 - A panel does not reload while you edit it.
 
 Your access is checked at every reload. If you may no longer open the dashboard,
-you are taken off it.
+you are taken off it; if you may no longer run a panel's query, its rows are
+cleared.
 
 A camera grid has no refresh interval, because it keeps itself up to date (see
 below).

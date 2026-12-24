@@ -8,6 +8,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardPanelRefreshTest do
   import Phoenix.ConnTest, only: [build_conn: 0]
   import Phoenix.LiveViewTest
 
+  alias ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelFormComponents
+  alias ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParams
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelRefresh
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelRefreshComponents
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelSchedule
@@ -29,6 +31,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardPanelRefreshTest do
 
             receive do
               {:answer, answer} -> answer
+              {:crash, reason} -> exit(reason)
             end
 
           answer ->
@@ -170,6 +173,27 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardPanelRefreshTest do
     refute has_element?(view, "[data-role=panel-refresh-error]")
   end
 
+  test "a reload task crash keeps the last rows, shows the error, and reschedules" do
+    view = open([panel("events", 5)])
+    due(view, "events")
+    assert_receive {:load, load, "events", _}
+    send(load, {:crash, :boom})
+
+    html = render_async(view)
+    assert html =~ "first events"
+    assert has_element?(view, "[data-role=panel-refresh-error]", "The query stopped unexpectedly.")
+    assert Map.has_key?(timers(view), "events")
+  end
+
+  test "a failed trend reload keeps the last trend and shows the refresh error banner" do
+    view = open([panel("events", 5)])
+    assert reload(view, "events", {:ok, {:ok, Dashboard.table("first events")}, {:ok, Dashboard.table("prior trend")}})
+
+    html = reload(view, "events", {:ok, {:ok, Dashboard.table("second events")}, {:error, "The trend is unavailable."}})
+    assert html =~ "second events"
+    assert has_element?(view, "[data-role=panel-refresh-error]", "The trend is unavailable.")
+  end
+
   test "a viewer who may no longer run the query loses its rows" do
     view = open([panel("events", 5)])
     html = reload(view, "events", {:ok, {:error, :forbidden}, nil})
@@ -257,6 +281,32 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardPanelRefreshTest do
     end
 
     refute badge.(0) =~ "Refresh"
+
+    camera_badge =
+      render_component(&PanelRefreshComponents.refresh_badge/1,
+        panel: %{panel("wall", 30) | visual_type: :camera_grid}
+      )
+
+    refute camera_badge =~ "Refresh"
+  end
+
+  test "the panel form shows the refresh interval for tables and hides it for camera grids" do
+    table_form =
+      render_component(&PanelFormComponents.panel_form_fields/1,
+        form: Phoenix.Component.to_form(PanelParams.default(), as: :panel),
+        current_scope: nil
+      )
+
+    assert table_form =~ "Refresh interval seconds"
+    assert table_form =~ "The shortest is 5 seconds."
+
+    camera_form =
+      render_component(&PanelFormComponents.panel_form_fields/1,
+        form: Phoenix.Component.to_form(Map.put(PanelParams.default(), "visual_type", "camera_grid"), as: :panel),
+        current_scope: nil
+      )
+
+    refute camera_form =~ "Refresh interval seconds"
   end
 
   defp panel(id, seconds) do
