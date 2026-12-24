@@ -3,6 +3,8 @@ load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
 go_library(
     name = "agentgateway",
     srcs = [
+        # Compiled only with the uplink_prototype gotag of //go/tools/camera-uplink-bench.
+        "camera_media_stream_prototype.go",
         "control_stream_end.go",
         "gateway_client.go",
         "goaway_span_status.go",
@@ -14,6 +16,7 @@ go_library(
         "//go/pkg/logger",
         "//go/pkg/models",
         "//proto",
+        "//proto/camera/prototype/v1:cameraprototypev1",
         "@io_opentelemetry_go_contrib_instrumentation_google_golang_org_grpc_otelgrpc//:otelgrpc",
         "@io_opentelemetry_go_otel//attribute",
         "@io_opentelemetry_go_otel//codes",

@@ -162,6 +162,9 @@ go_library(
         "camera_relay_rtcp_clock.go",
         "camera_relay_rtsp.go",
         "camera_relay_source_resolver.go",
+        # Compiled only with the uplink_prototype gotag of //go/tools/camera-uplink-bench.
+        "camera_uplink_prototype.go",
+        "camera_uplink_prototype_stream.go",
         "camera_snapshot.go",
         "cert_renewal.go",
         "config_section_state.go",
@@ -351,6 +354,7 @@ go_library(
         "//proto",
         "//proto/agent/addon/v1:addonpb",
         "//proto/agent/netprobe/v1:netprobepb",
+        "//proto/camera/prototype/v1:cameraprototypev1",
         "//proto/discovery",
         "//proto/edge/v1:edgev1",
         "//proto/metric/v1:metricpb",
