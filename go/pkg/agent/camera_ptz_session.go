@@ -67,7 +67,10 @@ type cameraPTZRunner func(ctx context.Context, assignmentID string, request came
 // each camera one request at a time, the owed stop before anything else, and
 // stops a camera by itself when nobody confirms its movement.
 type cameraPTZManager struct {
-	run     cameraPTZRunner
+	run cameraPTZRunner
+	// release tells the runner that no camera of an assignment is controlled any
+	// more.
+	release func(assignmentID string)
 	markers cameraPTZMarkers
 	logger  logger.Logger
 
@@ -131,9 +134,10 @@ type ptzCamera struct {
 	failingSince time.Time
 }
 
-func newCameraPTZManager(run cameraPTZRunner, markerDir string, log logger.Logger) *cameraPTZManager {
+func newCameraPTZManager(run cameraPTZRunner, release func(string), markerDir string, log logger.Logger) *cameraPTZManager {
 	return &cameraPTZManager{
 		run:     run,
+		release: release,
 		markers: cameraPTZMarkers{dir: markerDir},
 		logger:  log,
 		cameras: make(map[cameraPTZKey]*ptzCamera),

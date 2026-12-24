@@ -25,18 +25,19 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
   describe "what the page offers" do
     test "only the controls the camera supports" do
       all = shown()
-      assert count(all, "[data-ptz-move]") == 10
+      assert has?(all, "[data-ptz-stick]")
+      assert has?(all, "[data-ptz-zoom]")
       assert has?(all, "[data-ptz-home]")
       assert has?(all, "#camera-ptz-take")
 
       zoom_only = shown(ptz_capabilities: %{"pan_tilt" => false, "zoom" => true, "presets" => false})
-      assert count(zoom_only, "[data-ptz-move]") == 2
+      refute has?(zoom_only, "[data-ptz-stick]")
+      assert has?(zoom_only, "[data-ptz-zoom]")
       refute has?(zoom_only, "[data-ptz-home]")
       refute has?(zoom_only, "#camera-ptz-presets")
 
       presets_only = shown(ptz_capabilities: %{"pan_tilt" => false, "zoom" => false, "presets" => true})
-      assert count(presets_only, "[data-ptz-move]") == 0
-      refute has?(presets_only, "[data-ptz-speed]")
+      refute has?(presets_only, "[data-ptz-stick], [data-ptz-zoom]")
       assert count(presets_only, "[data-ptz-home]") == 1
     end
 
@@ -125,7 +126,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
       assert_received {:ptz, {:open, @camera_id}}
       assert_received {:ptz, {:move, %{hold_id: "hold-1", pan: -50, tilt: 0, zoom: 0}}}
       assert PtzControl.moving?(page)
-      assert status(page) == "You are in control."
 
       page = event(page, "ptz_move", %{@left | "pan" => 0, "tilt" => 50})
       refute_received {:ptz, {:open, _id}}
@@ -137,6 +137,23 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
       page = event(page, "ptz_stop", %{})
       assert_received {:ptz, :stop}
       refute PtzControl.moving?(page)
+    end
+
+    test "says it is connecting until the camera has answered, and does not repeat a released press" do
+      for {name, params} <- [{"ptz_move", @left}, {"ptz_take", %{}}] do
+        page = page() |> PtzControl.sync() |> event(name, params)
+        assert status(page) == "Connecting to the camera..."
+        refute disabled?(page)
+
+        page = event(page, "ptz_stop", %{})
+        assert status(page) == "Connecting to the camera..."
+        flush_requests()
+
+        # A camera without presets has answered too.
+        page = session(page, {:opened, opened([])})
+        assert status(page) == "You are in control."
+        refute_received {:ptz, {:move, _move}}
+      end
     end
 
     test "sends nothing for a value the pad cannot produce" do
@@ -242,13 +259,13 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
       Session.answer(:hold, {:error, :session_closed})
       page = event(controlling(), "ptz_hold", %{"hold_id" => "hold-1"})
       refute PtzControl.moving?(page)
-      assert LazyHTML.text(html(page)) =~ "Control ended. Press again to continue."
+      assert LazyHTML.text(html(page)) =~ "Control ended. Move the camera again to continue."
     end
 
     test "the operator releases it" do
       page = event(controlling(), "ptz_release", %{})
       assert_received {:ptz, :release}
-      assert status(page) == "Hold a button to move the camera."
+      assert status(page) == "Nobody is moving this camera."
     end
 
     test "the last event of a released session does not end the next one" do
@@ -262,7 +279,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
       assert_received {:ptz, {:open, @camera_id}}
 
       page = handle_session_events(page)
-      assert status(page) == "You are in control."
+      assert has?(html(page), "#camera-ptz-release")
       event(page, "ptz_hold", %{"hold_id" => "hold-2"})
       assert_received {:ptz, {:hold, "hold-2"}}
     end
@@ -348,12 +365,21 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
     )
   end
 
-  # A page whose operator is pressing "left", with that exchange already received.
+  # A page whose operator is pressing "left" on a camera that has answered, with
+  # that exchange already received.
   defp controlling do
     page = page() |> PtzControl.sync() |> event("ptz_move", @left)
     assert_received {:ptz, {:open, @camera_id}}
     assert_received {:ptz, {:move, _move}}
-    page
+    session(page, {:opened, opened([])})
+  end
+
+  defp flush_requests do
+    receive do
+      {:ptz, _call} -> flush_requests()
+    after
+      0 -> :ok
+    end
   end
 
   defp with_access(page, result) do
@@ -381,7 +407,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
   defp disabled?(page) do
     html = html(page)
     disabled? = attribute(html, "[data-role=camera-ptz-pad]", "data-disabled") == ["true"]
-    assert count(html, "button[data-ptz-move]:disabled") == if(disabled?, do: 10, else: 0)
+    assert has?(html, "[data-ptz-home]:disabled") == disabled?
     disabled?
   end
 

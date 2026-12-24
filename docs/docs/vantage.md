@@ -139,12 +139,22 @@ its controls below the video, also in full screen. You need the
 [**Move cameras**](./rbac-and-roles.md) permission and live view for that
 camera; without the permission the controls are disabled. Recorded playback has none.
 
-Hold a direction or zoom button to move the camera and let go to stop it. Slide
-to another direction without letting go to change course. After you click the
-controls, the arrow keys, `+`, `-` and `H` (home) work too, and Esc stops.
-**Speed** has three steps.
+Drag the round stick to move the camera and the lever beside it to zoom. The
+further you push, the faster it goes; let go and it stops.
 
-Your first press takes control. Others then see your name and wait until you
+You can also use the keyboard anywhere on the page, except while you type in a
+field: `W`, `A`, `S` and `D` move, `E` zooms in and `Q` zooms out. Hold Shift for
+full speed. After you click the controls, the arrow keys, `+`, `-` and `H` (home)
+work too. Esc stops the camera.
+
+You can also use a USB joystick or a game controller. Connect it, open the
+camera's live page and press any button; its name appears below the controls. The
+stick moves the camera. Twist a joystick to zoom; on a game controller use the
+right stick or the triggers. The first buttons go to the camera's first presets,
+and Menu on a game controller goes home. The camera follows the joystick only
+while the page is in front.
+
+Your first move takes control. Others then see your name and wait until you
 choose **Release**, leave the page, or do nothing for 15 seconds. To see the
 camera's presets, choose **Take control to see presets**.
 

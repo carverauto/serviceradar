@@ -126,7 +126,7 @@ func TestCameraPTZRetriesAFailedStop(t *testing.T) {
 		// Every half second for 30 seconds, then every five.
 		require.Len(t, requests, 2+61+2)
 		require.Equal(t, []string{"30000 stop", "35000 stop", "40000 stop"}, requests[len(requests)-3:])
-		require.Equal(t, "locator-1", locators[0])
+		require.Equal(t, "after move 40,0,0", locators[0], "each request carries the locator of the last answer")
 		require.Empty(t, locators[len(locators)-1], "a stop that keeps failing looks the camera up again")
 		requirePTZMarkers(t, dir, ptzCam)
 
@@ -134,6 +134,29 @@ func TestCameraPTZRetriesAFailedStop(t *testing.T) {
 		rig.sleep(5 * time.Second)
 		requirePTZ(t, rig, []string{"45000 stop"}, []string{"s1 stopped released true"})
 		requirePTZMarkers(t, dir)
+	})
+}
+
+// The runs of an assignment share a compiled plugin, which must last until the
+// last stop is accepted and not longer.
+func TestCameraPTZReleasesAnAssignmentWithItsLastCamera(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		rig := newPTZRig(dir)
+		rig.open("s1", ptzCam)
+		rig.open("s2", "camera-vendor-2")
+		rig.closeSession("s2")
+		require.Empty(t, rig.released, "another camera of the assignment is still controlled")
+
+		rig.move("s1", "press-1", 40, 0)
+		rig.answerWith(func(cameraPTZRequest) string { return cameraPTZFailureTimeout })
+		rig.closeSession("s1")
+		require.Empty(t, rig.released, "the camera has not accepted its stop")
+
+		rig.answerWith(nil)
+		rig.sleep(cameraPTZStopRetry)
+		require.Equal(t, []string{"assignment-example"}, rig.released)
 	})
 }
 
