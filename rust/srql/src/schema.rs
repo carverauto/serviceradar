@@ -594,6 +594,10 @@ diesel::table! {
         ip_addresses -> Nullable<Array<Text>>,
         if_admin_status -> Nullable<Int4>,
         if_oper_status -> Nullable<Int4>,
+        oper_status_changed_at -> Nullable<Timestamp>,
+        prev_if_oper_status -> Nullable<Int4>,
+        last_up_at -> Nullable<Timestamp>,
+        classifications -> Nullable<Array<Text>>,
         metadata -> Nullable<Jsonb>,
         available_metrics -> Nullable<Jsonb>,
         created_at -> Timestamptz,
@@ -1122,6 +1126,38 @@ diesel::table! {
         prefix_tag -> Nullable<Text>,
         attributes -> Jsonb,
         created_at -> Timestamptz,
+    }
+}
+
+diesel::table! {
+    use diesel::pg::sql_types::Array;
+    use diesel::sql_types::*;
+
+    /// Current BGP peer session state (`platform.bmp_peer_sessions`).
+    /// Timestamps use `:utc_datetime_usec` (naive UTC `timestamp without time zone`).
+    bmp_peer_sessions (id) {
+        id -> Uuid,
+        router_ip -> Text,
+        peer_type -> Int4,
+        peer_distinguisher -> Text,
+        peer_ip -> Text,
+        peer_asn -> Int8,
+        peer_bgp_id -> Nullable<Text>,
+        local_asn -> Nullable<Int8>,
+        state -> Text,
+        confidence -> Text,
+        last_transition_at -> Timestamp,
+        last_reason_code -> Nullable<Int4>,
+        last_reason -> Nullable<Text>,
+        connection_id -> Text,
+        last_stream_seq -> Nullable<Int8>,
+        unknown_or_down_since -> Nullable<Timestamp>,
+        device_uid -> Nullable<Text>,
+        interface_uid -> Nullable<Text>,
+        interface_join_status -> Text,
+        interface_join_candidates -> Array<Text>,
+        inserted_at -> Timestamp,
+        updated_at -> Timestamp,
     }
 }
 

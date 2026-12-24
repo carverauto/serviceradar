@@ -291,6 +291,34 @@ pub(crate) fn is_valid_jsonb_key(key: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
 }
 
+/// Parses a scalar timestamp filter into either a range (relative keywords like
+/// `last_7d` or bracketed `[start,end]`) or an RFC3339 instant.
+pub(crate) fn parse_timestamp_or_range(
+    raw: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<crate::time::TimeRange> {
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw.trim()) {
+        let utc = dt.with_timezone(&chrono::Utc);
+        return Ok(crate::time::TimeRange {
+            start: utc,
+            end: utc,
+        });
+    }
+    crate::time::parse_time_value(raw)?.resolve(now)
+}
+
+/// Parses a scalar comparison bound (`>`, `>=`, `<`, `<=`) as either an RFC3339
+/// instant or the start of a relative SRQL time spec (e.g. `last_24h`).
+pub(crate) fn parse_timestamp_bound(
+    raw: &str,
+    now: chrono::DateTime<chrono::Utc>,
+) -> Result<chrono::DateTime<chrono::Utc>> {
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(raw.trim()) {
+        return Ok(dt.with_timezone(&chrono::Utc));
+    }
+    Ok(crate::time::parse_time_value(raw)?.resolve(now)?.start)
+}
+
 #[cfg(test)]
 mod jsonb_key_tests {
     use super::is_valid_jsonb_key;

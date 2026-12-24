@@ -1,0 +1,269 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:serviceradar_mobile/core/models/device.dart';
+import 'package:serviceradar_mobile/core/queries/query_builder.dart';
+import 'package:serviceradar_mobile/core/queries/question_model.dart';
+
+void main() {
+  final now = DateTime.utc(2026, 6, 12, 12);
+  final oneHourAgo = now.subtract(const Duration(hours: 1));
+
+  group('SrqlQueryBuilder invariants', () {
+    final allQueries = <String, String>{
+      'openAlerts': SrqlQueryBuilder.openAlerts(),
+      'openAlertsOfDevice': SrqlQueryBuilder.openAlertsOfDevice(
+        'sr:00000000-0000-4000-8000-0000000000d1',
+      ),
+      'openAlertsWithoutDevice': SrqlQueryBuilder.openAlertsWithoutDevice(),
+      'criticalOpenAlerts': SrqlQueryBuilder.criticalOpenAlerts(),
+      'alertsBySeverity': SrqlQueryBuilder.alertsBySeverity(),
+      'alertsByDevice': SrqlQueryBuilder.alertsByDevice(),
+      'alertById': SrqlQueryBuilder.alertById('a1'),
+      'alertsResolvedCount': SrqlQueryBuilder.alertsResolvedCount(),
+      'newOpenAlerts': SrqlQueryBuilder.newOpenAlerts(),
+      'raisedAlerts': SrqlQueryBuilder.raisedAlerts(),
+      'deviceOpenAlertsCount': SrqlQueryBuilder.deviceOpenAlertsCount('d1'),
+      'devicesByAvailability': SrqlQueryBuilder.devicesByAvailability(),
+      'devicesBySite': SrqlQueryBuilder.devicesBySite(),
+      'devicesByType': SrqlQueryBuilder.devicesByType(),
+      'devicesByKind': SrqlQueryBuilder.devicesByKind(),
+      'devicesOfflineBySite': SrqlQueryBuilder.devicesOfflineBySite(),
+      'devicesByRisk': SrqlQueryBuilder.devicesByRisk(),
+      'devicesAtRisk': SrqlQueryBuilder.devicesAtRisk(),
+      'devicesOfflineScale': SrqlQueryBuilder.devicesOfflineScale(
+        now: now,
+        site: 'SITE01',
+        network: '192.0.2.0/24',
+        limit: 500,
+      ),
+      'devicesNotSeenOver30Days': SrqlQueryBuilder.devicesNotSeenOver30Days(
+        now: now,
+        network: '198.51.100.0/24',
+      ),
+      'devicesOnlineScale': SrqlQueryBuilder.devicesOnlineScale(
+        site: 'SITE01',
+        network: '203.0.113.0/24',
+      ),
+      'devicesSearchIp': SrqlQueryBuilder.devicesSearch('192.0.2.10'),
+      'devicesSearchMac': SrqlQueryBuilder.devicesSearch('00-00-5E-00-53-01'),
+      'devicesSearchHost': SrqlQueryBuilder.devicesSearch('host01'),
+      'trafficTotal': SrqlQueryBuilder.trafficTotal(
+        start: oneHourAgo,
+        end: now,
+      ),
+      'trafficByReceiver': SrqlQueryBuilder.trafficByReceiver(
+        start: oneHourAgo,
+        end: now,
+      ),
+      'trafficBySender': SrqlQueryBuilder.trafficBySender(
+        start: oneHourAgo,
+        end: now,
+      ),
+      'trafficByConversation': SrqlQueryBuilder.trafficByConversation(
+        start: oneHourAgo,
+        end: now,
+      ),
+      'trafficByApplication': SrqlQueryBuilder.trafficByApplication(
+        start: oneHourAgo,
+        end: now,
+      ),
+      'trafficByPort': SrqlQueryBuilder.trafficByPort(
+        start: oneHourAgo,
+        end: now,
+      ),
+      'trafficByCountry': SrqlQueryBuilder.trafficByCountry(
+        start: oneHourAgo,
+        end: now,
+      ),
+      'trafficByExporter': SrqlQueryBuilder.trafficByExporter(
+        start: oneHourAgo,
+        end: now,
+      ),
+      'trafficByTransport': SrqlQueryBuilder.trafficByTransport(
+        start: oneHourAgo,
+        end: now,
+      ),
+      'trafficByDirection': SrqlQueryBuilder.trafficByDirection(
+        start: oneHourAgo,
+        end: now,
+      ),
+      'trafficOverTime': SrqlQueryBuilder.trafficOverTime(
+        start: oneHourAgo,
+        end: now,
+      ),
+      'largeInstallDevicesSummary':
+          SrqlQueryBuilder.largeInstallDevicesSummary(),
+      'largeInstallAlertsSummary': SrqlQueryBuilder.largeInstallAlertsSummary(),
+      'largeInstallAnomaliesOpen': SrqlQueryBuilder.largeInstallAnomaliesOpen(),
+      'largeInstallBgpPeers': SrqlQueryBuilder.largeInstallBgpPeers(),
+      'largeInstallEvents': SrqlQueryBuilder.largeInstallEvents(),
+      'largeInstallPortsDown': SrqlQueryBuilder.largeInstallPortsDown(),
+      'largeInstallWeaknesses': SrqlQueryBuilder.largeInstallWeaknesses(),
+      'camerasByState': SrqlQueryBuilder.camerasByState(),
+      'camerasByVendor': SrqlQueryBuilder.camerasByVendor(),
+      'logsByLevel': SrqlQueryBuilder.logsByLevel(),
+    };
+
+    test('never emits sort:severity:asc', () {
+      for (final entry in allQueries.entries) {
+        expect(
+          entry.value,
+          isNot(contains('sort:severity:asc')),
+          reason: '${entry.key} must sort severity descending',
+        );
+      }
+    });
+
+    test('open alert queries always include acknowledged', () {
+      expect(
+        SrqlQueryBuilder.openAlerts(),
+        contains('status:(pending,acknowledged,escalated)'),
+      );
+      expect(
+        SrqlQueryBuilder.openAlertsOfDevice('d1'),
+        contains('status:(pending,acknowledged,escalated)'),
+      );
+      expect(
+        SrqlQueryBuilder.openAlertsWithoutDevice(),
+        contains('status:(pending,acknowledged,escalated)'),
+      );
+      expect(
+        SrqlQueryBuilder.criticalOpenAlerts(),
+        contains('status:(pending,acknowledged,escalated)'),
+      );
+      expect(
+        SrqlQueryBuilder.alertsBySeverity(),
+        contains('status:(pending,acknowledged,escalated)'),
+      );
+    });
+
+    test('every grouped count query specifies an explicit limit:', () {
+      for (final entry in allQueries.entries) {
+        if (entry.value.contains('stats:') && entry.value.contains(' by ')) {
+          expect(
+            entry.value,
+            contains('limit:'),
+            reason: '${entry.key} grouped count missing limit:',
+          );
+        }
+      }
+    });
+
+    test('devices scale queries enforce 30d cutoff and <=100 row cap', () {
+      final q = SrqlQueryBuilder.devicesOfflineScale(
+        now: now,
+        network: '192.0.2.0/24',
+        limit: 999,
+      );
+      expect(q, contains('availability_changed_at:>=2026-05-13T12:00:00Z'));
+      expect(q, contains('ip:"192.0.2.0/24"'));
+      expect(q, endsWith('limit:100'));
+
+      final stale = SrqlQueryBuilder.devicesNotSeenOver30Days(
+        now: now,
+        network: '198.51.100.0/24',
+      );
+      expect(stale, contains('availability_changed_at:<2026-05-13T12:00:00Z'));
+      expect(stale, contains('limit:100'));
+    });
+
+    test('escapes quotes and backslashes cleanly', () {
+      expect(srqlQuote(r'a "b" \ c'), r'"a \"b\" \\ c"');
+    });
+  });
+
+  group('SentenceQuestion engine', () {
+    const names = {
+      'sr:00000000-0000-4000-8000-0000000000d1': 'sw-01',
+      'sr:00000000-0000-4000-8000-0000000000d2': 'sw-02',
+    };
+
+    test('round-trips all 7 kinds cleanly', () {
+      final cases = [
+        'in:logs time:last_24h sort:timestamp:desc',
+        'in:alerts severity:(critical,emergency) status:(pending,escalated) time:last_7d sort:severity:desc,triggered_at:desc,id:desc',
+        'in:camera_sources !availability:available !availability:online !availability:active !availability:healthy tags.site:"SITE01" sort:display_name:asc',
+        'in:interfaces latest:true if_admin_status:1 if_oper_status:2 sort:if_name:asc',
+        'in:devices availability:unavailable tags.site:"SITE01" sort:last_seen:desc',
+        'in:events severity:(High,Critical,Fatal) device_uid:("sr:00000000-0000-4000-8000-0000000000d1","sw-01","192.0.2.21") time:last_24h sort:time:desc',
+        'in:agents status:(connecting,disconnected,unavailable) sort:last_seen:desc',
+      ];
+      for (final srql in cases) {
+        final parsed = SentenceQuestion.parse(srql);
+        expect(parsed, isNotNull, reason: 'failed to parse: $srql');
+        final regenerated = parsed!.toSrql();
+        final reparsed = SentenceQuestion.parse(regenerated);
+        expect(reparsed, isNotNull);
+        expect(reparsed!.kind, parsed.kind);
+        expect(reparsed.conditions, parsed.conditions);
+        expect(reparsed.time, parsed.time);
+      }
+    });
+
+    test('preserves unknown clauses as "N more condition(s)"', () {
+      final one = SentenceQuestion.parse(
+        'in:logs !source_ip:192.0.2.5 time:last_1h sort:timestamp:desc',
+      )!;
+      expect(one.extra, ['!source_ip:192.0.2.5']);
+      expect(one.describe(now: now), endsWith('1 more condition'));
+      expect(one.toSrql(), contains('!source_ip:192.0.2.5'));
+
+      final two = SentenceQuestion.parse(
+        'in:logs service_name:"checkout-api" source:otel time:last_1h sort:timestamp:desc',
+      )!;
+      expect(two.extra.length, 2);
+      expect(two.describe(now: now), endsWith('2 more conditions'));
+    });
+
+    test('renders group and time view modes and device names', () {
+      final grouped = SentenceQuestion.parse(
+        'in:alerts time:last_7d stats:"count() as alerts by device_uid" sort:alerts:desc',
+      )!;
+      expect(grouped.view, const QuestionView.group('device'));
+      expect(grouped.describe(names: names, now: now), contains('by device'));
+
+      final overTime = SentenceQuestion.parse(
+        'in:logs device_id:"sr:00000000-0000-4000-8000-0000000000d1" time:last_24h stats:"count() as lines by time:1h" sort:bucket:asc',
+      )!;
+      expect(overTime.view, const QuestionView.time('1h'));
+      expect(
+        overTime.describe(names: names, now: now),
+        'Log lines from sw-01, last 24 hours, by hour',
+      );
+    });
+
+    test('provides one-tap relaxation options', () {
+      final q = SentenceQuestion.parse(
+        'in:logs body:"%timeout%" device_id:"sr:00000000-0000-4000-8000-0000000000d1" custom:flag time:last_1h sort:timestamp:desc',
+      )!;
+      final options = q.relax();
+      expect(options.map((o) => o.label), [
+        'Remove text filter',
+        'Expand time range',
+        'Remove device filter',
+        'Remove extra condition',
+      ]);
+      expect(options[1].question.time, 'time:last_6h');
+    });
+
+    test('rejects unsupported queries', () {
+      expect(SentenceQuestion.parse('in:gateways'), isNull);
+      expect(SentenceQuestion.parse('in:logs in:events'), isNull);
+      expect(SentenceQuestion.parse('in:logs limit:5'), isNull);
+      expect(SentenceQuestion.parse(''), isNull);
+    });
+  });
+
+  group('classifyDeviceKind', () {
+    test('normalizes known types and preserves compound non-network ones', () {
+      expect(classifyDeviceKind('Access Point').name, 'Access points');
+      expect(classifyDeviceKind('Outdoor WAP').name, 'Access points');
+      expect(classifyDeviceKind('Core  switch').name, 'Switches');
+      expect(classifyDeviceKind('Light Switch').name, 'Light Switch');
+      expect(classifyDeviceKind('USB Hub').name, 'USB Hub');
+      expect(classifyDeviceKind('Voice Gateway').name, 'Voice Gateway');
+      expect(classifyDeviceKind('gateway').name, 'Routers');
+      expect(classifyDeviceKind('Unknown').name, 'Other devices');
+      expect(classifyDeviceKind('-').name, 'Other devices');
+    });
+  });
+}

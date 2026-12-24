@@ -4,7 +4,7 @@ use super::super::filters::is_valid_jsonb_key;
 /// These mirror the sub-key filters in `filters/jsonb.rs`.
 const JSONB_GROUP_COLUMNS: [&str; 2] = ["tags", "metadata"];
 
-pub(in crate::query::devices) const SUPPORTED_GROUP_FIELDS: &str = "type, vendor_name, risk_level, availability, is_available, is_active, gateway_id, tags.<key>, metadata.<key>";
+pub(in crate::query::devices) const SUPPORTED_GROUP_FIELDS: &str = "type, vendor_name, risk_level, availability, is_available, is_active, gateway_id, network, availability_changed_at, tags.<key>, metadata.<key>";
 
 #[derive(Debug, Clone, PartialEq)]
 pub(in crate::query::devices) enum DeviceGroupField {
@@ -16,6 +16,10 @@ pub(in crate::query::devices) enum DeviceGroupField {
     IsAvailable,
     IsActive,
     GatewayId,
+    /// IPv4 `/24` or IPv6 `/64` prefix derived from the device's first valid IP.
+    Network,
+    /// 5-minute UTC bucket derived from naive UTC `availability_changed_at`.
+    AvailabilityChangedAt,
     /// A sub-key of a JSONB column, e.g. `tags.gate`. `key` is always validated
     /// by `is_valid_jsonb_key` before construction because it is interpolated
     /// into SQL rather than bound as a parameter.
@@ -35,6 +39,10 @@ impl DeviceGroupField {
             "is_available" | "available" => return Some(Self::IsAvailable),
             "is_active" | "active" => return Some(Self::IsActive),
             "gateway_id" | "gateway" => return Some(Self::GatewayId),
+            "network" => return Some(Self::Network),
+            "availability_changed_at" | "availability_changed_at_5m" => {
+                return Some(Self::AvailabilityChangedAt);
+            }
             _ => {}
         }
 
@@ -71,6 +79,18 @@ impl DeviceGroupField {
             Self::IsAvailable => "COALESCE(is_available, false)".to_string(),
             Self::IsActive => "COALESCE(is_active, true)".to_string(),
             Self::GatewayId => "gateway_id".to_string(),
+            Self::Network => {
+                let ip = super::super::filters::safe_device_ip_inet_sql();
+                format!(
+                    "COALESCE(CASE WHEN {ip} IS NULL THEN NULL \
+                     WHEN family({ip}) = 4 THEN text(network(set_masklen({ip}, 24))) \
+                     WHEN family({ip}) = 6 THEN text(network(set_masklen({ip}, 64))) \
+                     ELSE NULL END, 'Unknown')"
+                )
+            }
+            Self::AvailabilityChangedAt => {
+                "to_timestamp(floor(extract(epoch from (availability_changed_at AT TIME ZONE 'UTC')) / 300) * 300)".to_string()
+            }
             // Devices missing the key group together under 'Unknown' rather
             // than being dropped, matching how `type` and `vendor_name` behave.
             Self::Jsonb { column, key } => {
@@ -88,6 +108,8 @@ impl DeviceGroupField {
             Self::IsAvailable => "is_available".to_string(),
             Self::IsActive => "is_active".to_string(),
             Self::GatewayId => "gateway_id".to_string(),
+            Self::Network => "network".to_string(),
+            Self::AvailabilityChangedAt => "availability_changed_at".to_string(),
             Self::Jsonb { column, key } => format!("{column}.{key}"),
         }
     }

@@ -66,3 +66,19 @@ comes from discovery or entry.
   before the old app is removed.
 - FieldSurvey raises the main app's size and review scope. Apple reviewers will
   see hotspot and Wi-Fi entitlements and need an explanation.
+
+## Addendum (2026-12-24): Flutter MethodChannel bridge on iOS
+
+The Flutter client in `mobile/flutter/` integrates FieldSurvey over a dedicated
+`MethodChannel` named `com.serviceradar.mobile/fieldsurvey`. On iOS,
+`FieldSurveyPlugin.swift` is compiled into the `Runner` target and registered
+in `AppDelegate.didInitializeImplicitFlutterEngine(_:)`.
+
+- `checkCapability` reports LiDAR scene-reconstruction availability on device
+  and returns unavailable on simulators or non-LiDAR hardware.
+- `startSurvey` and `uploadSurvey` accept the active `serverUrl` and
+  `bearerToken` from the Flutter app session without storing credentials or
+  hardcoded hosts inside the plugin.
+- Camera permission is requested lazily only when a user starts a survey.
+- On Android (and non-LiDAR hardware), `FieldSurveyChannel` returns a graceful
+  unavailable state without invoking platform capture APIs.

@@ -61,6 +61,13 @@ pub(super) fn build_filter_clause(
         "if_oper_status" | "oper_status" | "status" => {
             build_int_clause("di.if_oper_status", filter, binds, bind_idx)
         }
+        "prev_if_oper_status" => {
+            build_int_clause("di.prev_if_oper_status", filter, binds, bind_idx)
+        }
+        "oper_status_changed_at" => {
+            build_timestamp_clause("di.oper_status_changed_at", filter, binds, bind_idx)
+        }
+        "last_up_at" => build_timestamp_clause("di.last_up_at", filter, binds, bind_idx),
         "if_speed" | "speed" | "speed_bps" => build_int_clause(
             "COALESCE(di.speed_bps, di.if_speed)",
             filter,
@@ -68,7 +75,21 @@ pub(super) fn build_filter_clause(
             bind_idx,
         ),
         "mtu" => build_int_clause("di.mtu", filter, binds, bind_idx),
-        "ip_addresses" | "ip_address" => build_ip_addresses_clause(filter, binds, bind_idx),
+        "ip_addresses" | "ip_address" => build_text_array_overlap_clause(
+            "di.ip_addresses",
+            filter,
+            binds,
+            bind_idx,
+            "ip_addresses",
+        ),
+        "classifications" | "classification" => build_text_array_overlap_clause(
+            "di.classifications",
+            filter,
+            binds,
+            bind_idx,
+            "classifications",
+        ),
+        "has_neighbor" => build_has_neighbor_clause(filter),
         // Boolean filters from interface_settings (via LEFT JOIN)
         "favorited" => build_bool_clause("COALESCE(ifs.favorited, false)", filter, binds, bind_idx),
         "metrics_enabled" => build_bool_clause(
@@ -262,10 +283,117 @@ fn build_bool_clause(
     Ok(Some(clause))
 }
 
-fn build_ip_addresses_clause(
+/// `oper_status_changed_at` and `last_up_at` are naive UTC (`:utc_datetime_usec`),
+/// so bind timestamptz parameters with `AT TIME ZONE 'UTC'`.
+fn build_timestamp_clause(
+    column: &str,
     filter: &Filter,
     binds: &mut Vec<BindParam>,
     bind_idx: &mut usize,
+) -> Result<Option<String>> {
+    let now = chrono::Utc::now();
+    match filter.op {
+        FilterOp::Eq => {
+            let range = crate::query::filters_common::parse_timestamp_or_range(
+                filter.value.as_scalar()?,
+                now,
+            )?;
+            if range.start == range.end {
+                let clause = format!("{column} = (${bind_idx}::timestamptz AT TIME ZONE 'UTC')");
+                binds.push(BindParam::timestamptz(range.start));
+                *bind_idx += 1;
+                Ok(Some(clause))
+            } else {
+                let clause = format!(
+                    "{column} >= (${bind_idx}::timestamptz AT TIME ZONE 'UTC') \
+                     AND {column} <= (${}::timestamptz AT TIME ZONE 'UTC')",
+                    *bind_idx + 1
+                );
+                binds.push(BindParam::timestamptz(range.start));
+                binds.push(BindParam::timestamptz(range.end));
+                *bind_idx += 2;
+                Ok(Some(clause))
+            }
+        }
+        FilterOp::NotEq => {
+            let range = crate::query::filters_common::parse_timestamp_or_range(
+                filter.value.as_scalar()?,
+                now,
+            )?;
+            if range.start == range.end {
+                let clause = format!(
+                    "({column} IS NULL OR {column} <> (${bind_idx}::timestamptz AT TIME ZONE 'UTC'))"
+                );
+                binds.push(BindParam::timestamptz(range.start));
+                *bind_idx += 1;
+                Ok(Some(clause))
+            } else {
+                let clause = format!(
+                    "({column} IS NULL OR {column} < (${bind_idx}::timestamptz AT TIME ZONE 'UTC') \
+                     OR {column} > (${}::timestamptz AT TIME ZONE 'UTC'))",
+                    *bind_idx + 1
+                );
+                binds.push(BindParam::timestamptz(range.start));
+                binds.push(BindParam::timestamptz(range.end));
+                *bind_idx += 2;
+                Ok(Some(clause))
+            }
+        }
+        FilterOp::Gt | FilterOp::Gte | FilterOp::Lt | FilterOp::Lte => {
+            let ts = crate::query::filters_common::parse_timestamp_bound(
+                filter.value.as_scalar()?,
+                now,
+            )?;
+            let op = match filter.op {
+                FilterOp::Gt => ">",
+                FilterOp::Gte => ">=",
+                FilterOp::Lt => "<",
+                FilterOp::Lte => "<=",
+                _ => unreachable!("matched above"),
+            };
+            let clause = format!("{column} {op} (${bind_idx}::timestamptz AT TIME ZONE 'UTC')");
+            binds.push(BindParam::timestamptz(ts));
+            *bind_idx += 1;
+            Ok(Some(clause))
+        }
+        _ => Err(ServiceError::InvalidRequest(format!(
+            "unsupported operator for timestamp filter: {:?}",
+            filter.op
+        ))),
+    }
+}
+
+fn build_has_neighbor_clause(filter: &Filter) -> Result<Option<String>> {
+    let raw = filter.value.as_scalar()?.trim().to_lowercase();
+    let value = parse_bool(&raw).ok_or_else(|| {
+        ServiceError::InvalidRequest(format!("has_neighbor expects true/false, got '{raw}'"))
+    })?;
+    let want = match filter.op {
+        FilterOp::Eq => value,
+        FilterOp::NotEq => !value,
+        _ => {
+            return Err(ServiceError::InvalidRequest(
+                "has_neighbor filter only supports equality".into(),
+            ));
+        }
+    };
+    let exists = "EXISTS (SELECT 1 FROM platform.mapper_topology_links mtl \
+        WHERE mtl.local_device_id = di.device_id \
+        AND ((di.if_index IS NOT NULL AND mtl.local_if_index = di.if_index) \
+          OR (di.if_name IS NOT NULL AND mtl.local_if_name = di.if_name)))";
+    Ok(Some(if want {
+        exists.to_string()
+    } else {
+        format!("NOT {exists}")
+    }))
+}
+
+fn build_text_array_overlap_clause(
+    column: &str,
+    filter: &Filter,
+    binds: &mut Vec<BindParam>,
+    bind_idx: &mut usize,
+    label: &str,
 ) -> Result<Option<String>> {
     let values: Vec<String> = match &filter.value {
         FilterValue::Scalar(value) => vec![value.to_string()],
@@ -277,28 +405,28 @@ fn build_ip_addresses_clause(
     }
     if values.len() > MAX_IP_ADDRESS_FILTER_VALUES {
         return Err(ServiceError::InvalidRequest(format!(
-            "ip_addresses filter supports at most {MAX_IP_ADDRESS_FILTER_VALUES} values"
+            "{label} filter supports at most {MAX_IP_ADDRESS_FILTER_VALUES} values"
         )));
     }
 
     match filter.op {
         FilterOp::Eq | FilterOp::In => {
-            let clause = format!("coalesce(di.ip_addresses, ARRAY[]::text[]) && ${bind_idx}");
+            let clause = format!("coalesce({column}, ARRAY[]::text[]) && ${bind_idx}");
             binds.push(BindParam::TextArray(values));
             *bind_idx += 1;
             Ok(Some(clause))
         }
         FilterOp::NotEq | FilterOp::NotIn => {
-            let clause = format!("NOT (coalesce(di.ip_addresses, ARRAY[]::text[]) && ${bind_idx})");
+            let clause = format!("NOT (coalesce({column}, ARRAY[]::text[]) && ${bind_idx})");
             binds.push(BindParam::TextArray(values));
             *bind_idx += 1;
             Ok(Some(clause))
         }
-        FilterOp::Like | FilterOp::NotLike => Err(ServiceError::InvalidRequest(
-            "ip_addresses filter does not support pattern matching".into(),
-        )),
+        FilterOp::Like | FilterOp::NotLike => Err(ServiceError::InvalidRequest(format!(
+            "{label} filter does not support pattern matching"
+        ))),
         _ => Err(ServiceError::InvalidRequest(format!(
-            "ip_addresses filter does not support operator {:?}",
+            "{label} filter does not support operator {:?}",
             filter.op
         ))),
     }

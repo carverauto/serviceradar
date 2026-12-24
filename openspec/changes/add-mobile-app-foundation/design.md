@@ -199,3 +199,28 @@ system controls follow each platform. FieldSurvey (capture, review, import and u
 - The application ID is `com.serviceradar.mobile` on both stores. It cannot
   change after the first upload.
 - The existing Apple and Google Play accounts are used.
+
+## Addendum (2026-12-24): Flutter client alongside native apps
+
+An approved Flutter client lives under `mobile/flutter/` beside the existing
+`mobile/ios/` and `mobile/android/` apps until the Flutter client is verified
+on real devices and accepted as a replacement. Neither native tree is removed
+during this transition.
+
+### Toolchain and CI exception to Bazel
+
+The Flutter client uses the standard Flutter/Dart toolchain (`pubspec.yaml`,
+`dart format`, `flutter analyze`, `flutter test`, `flutter build apk`) rather
+than the nested Bazel module in `mobile/`. It is verified in its own GitHub
+Actions workflow (`.github/workflows/mobile-flutter.yml`) scoped strictly to
+`mobile/flutter/**` and `.github/workflows/mobile-flutter.yml` with the shared
+docs-only negation tail from `build/ci/detect_docs_only.py`. Server pull
+requests and BazelCI Mobile remain unaffected.
+
+### Shared contracts
+
+The Flutter client consumes the same OpenAPI specifications, synthetic test
+fixtures under `contracts/mobile/`, and Shift design tokens (generated via
+`dart run tool/generate_tokens.dart` into `lib/theme/tokens.g.dart` and checked
+for drift in CI). Dashboard favorite mutations follow the server contract:
+`POST /api/mobile/v1/dashboards/favorite` with `{"type", "id", "favorite"}`.

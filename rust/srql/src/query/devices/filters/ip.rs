@@ -86,7 +86,7 @@ pub(super) fn collect_ip_params(params: &mut Vec<BindParam>, filter: &Filter) ->
     }
 }
 
-fn parse_cidr(value: &str) -> Result<Option<String>> {
+pub(in crate::query::devices) fn parse_cidr(value: &str) -> Result<Option<String>> {
     if !value.contains('/') {
         return Ok(None);
     }
@@ -124,7 +124,7 @@ fn parse_cidr(value: &str) -> Result<Option<String>> {
     Ok(Some(format!("{}/{}", ip, prefix)))
 }
 
-fn parse_ip_range(value: &str) -> Result<Option<(String, String)>> {
+pub(in crate::query::devices) fn parse_ip_range(value: &str) -> Result<Option<(String, String)>> {
     if !value.contains('-') {
         return Ok(None);
     }

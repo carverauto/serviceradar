@@ -339,4 +339,20 @@ defmodule ServiceRadarWebNGWeb.StatsTest do
       assert status.messages == []
     end
   end
+
+  describe "open alert parity" do
+    test "counts pending, acknowledged, and escalated alerts as open" do
+      summary = %{
+        total: 15,
+        pending: 2,
+        acknowledged: 3,
+        escalated: 4,
+        resolved: 5,
+        suppressed: 1
+      }
+
+      assert Stats.open_alert_count(summary) == 9
+      assert Stats.empty_alerts_summary().open == 0
+    end
+  end
 end

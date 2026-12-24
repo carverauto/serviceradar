@@ -9,6 +9,8 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Index do
   alias ServiceRadarWebNGWeb.Helpers.InterfaceTypes
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
 
+  require Logger
+
   @default_limit 20
   @max_limit 100
 
@@ -322,7 +324,12 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.Index do
       {:ok, %{"results" => [%{"total" => total} | _]}} when is_integer(total) ->
         total
 
-      _ ->
+      {:error, reason} ->
+        Logger.warning("Interface total count query failed: #{inspect(reason)}")
+        nil
+
+      unexpected ->
+        Logger.warning("Interface total count query returned unexpected response: #{inspect(unexpected, limit: 10)}")
         nil
     end
   end

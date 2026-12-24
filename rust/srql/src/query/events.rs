@@ -9,11 +9,17 @@ use self::{
     query::{build_count_query, build_query},
     rollup::{EventsRollupPayload, bind_param_from_rollup, build_rollup_stats_query},
 };
-use super::{BindParam, QueryPlan, rewrite_placeholders};
+use super::{
+    BindParam, QueryPlan, bind_sql_param, rewrite_placeholders,
+    stats_common::{
+        GroupedCountSpec, default_order_clause, group_by_clause, jsonb_payload_expr,
+        parse_grouped_count_spec,
+    },
+};
 use crate::{
     error::{Result, ServiceError},
     models::EventRow,
-    parser::Entity,
+    parser::{Entity, split_stats_group_by},
     time::TimeRange,
 };
 use diesel::prelude::*;
@@ -54,6 +60,24 @@ pub(super) async fn execute(
             .collect());
     }
 
+    if let Some(spec) = parse_grouped_stats(plan)? {
+        let sql = build_grouped_stats_sql(plan, &spec)?;
+        let mut params = Vec::new();
+        push_event_filter_params(&mut params, plan)?;
+        let mut query = diesel::sql_query(sql).into_boxed();
+        for param in params {
+            query = bind_sql_param(query, param)?;
+        }
+        let rows: Vec<EventsRollupPayload> = query
+            .load::<EventsRollupPayload>(conn)
+            .await
+            .map_err(|err| ServiceError::Internal(err.into()))?;
+        return Ok(rows
+            .into_iter()
+            .filter_map(|row| row.payload.map(serde_json::Value::from))
+            .collect());
+    }
+
     if has_count_stats(plan)? {
         let total = build_count_query(plan)?
             .count()
@@ -86,6 +110,13 @@ pub(super) fn to_sql_and_params(plan: &QueryPlan) -> Result<(String, Vec<BindPar
             .into_iter()
             .map(bind_param_from_rollup)
             .collect();
+        return Ok((sql, params));
+    }
+
+    if let Some(spec) = parse_grouped_stats(plan)? {
+        let sql = build_grouped_stats_sql(plan, &spec)?;
+        let mut params = Vec::new();
+        push_event_filter_params(&mut params, plan)?;
         return Ok((sql, params));
     }
 
@@ -142,6 +173,42 @@ fn push_event_filter_params(params: &mut Vec<BindParam>, plan: &QueryPlan) -> Re
     }
 
     Ok(())
+}
+
+fn parse_grouped_stats(plan: &QueryPlan) -> Result<Option<GroupedCountSpec>> {
+    let raw = match plan.stats.as_ref().map(|s| s.as_raw().trim()) {
+        Some(raw) if !raw.is_empty() => raw,
+        _ => return Ok(None),
+    };
+    let (_, group_part) = split_stats_group_by(raw);
+    if group_part.is_none() {
+        return Ok(None);
+    }
+    parse_grouped_count_spec(raw, "events", false, |_| None, resolve_event_group).map(Some)
+}
+
+fn resolve_event_group(field: &str) -> Option<(&'static str, &'static str)> {
+    match field {
+        "severity_id" => Some(("severity_id", "src.severity_id")),
+        "log_name" => Some(("log_name", "src.log_name")),
+        "device" | "device_uid" => Some((
+            "device",
+            "COALESCE(NULLIF(src.device->>'uid', ''), NULLIF(src.metadata #>> '{service_radar,device_uid}', ''), 'Unknown')",
+        )),
+        _ => None,
+    }
+}
+
+fn build_grouped_stats_sql(plan: &QueryPlan, spec: &GroupedCountSpec) -> Result<String> {
+    let inner = super::diesel_sql(&build_count_query(plan)?)?;
+    let payload = jsonb_payload_expr(spec);
+    let group_sql = group_by_clause(&spec.groups);
+    let order_sql = default_order_clause(spec);
+    let limit = plan.limit.max(1);
+    let offset = plan.offset.max(0);
+    Ok(format!(
+        "SELECT {payload} FROM ({inner}) src{group_sql}{order_sql} LIMIT {limit} OFFSET {offset}"
+    ))
 }
 
 fn has_count_stats(plan: &QueryPlan) -> Result<bool> {

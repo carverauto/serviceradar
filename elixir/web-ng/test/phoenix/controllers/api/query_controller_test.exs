@@ -55,6 +55,12 @@ defmodule ServiceRadarWebNGWeb.Api.QueryControllerTest do
           %Ash.Error.Invalid{errors: [%{message: "host01"}]},
           {:timeout, "host01"},
           %ServiceRadar.Dgraph.TransientError{operation: :query, kind: :transient, reason: "host01 has no leader"},
+          "ERROR 42P01 (undefined_table) relation \"platform.host01\" does not exist",
+          "column \"host01\" does not exist",
+          "syntax error at or near \"SELECT\"",
+          "SELECT uid FROM platform.host01 LIMIT 1",
+          "NIF panic while compiling host01",
+          %{detail: "host01 internal map"},
           :connect_failed,
           :provider_unavailable
         ] do

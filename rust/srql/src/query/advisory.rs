@@ -4,7 +4,7 @@ use super::{BindParam, QueryPlan, bind_sql_param, rewrite_placeholders};
 use crate::{
     error::{Result, ServiceError},
     jsonb::DbJson,
-    parser::{Filter, FilterOp, FilterValue, OrderClause, OrderDirection, StatsSpec},
+    parser::{Filter, FilterOp, FilterValue, OrderClause, OrderDirection},
     time::TimeRange,
 };
 use diesel::deserialize::QueryableByName;
@@ -25,12 +25,6 @@ pub(super) struct JsonPayload {
 pub(super) struct BuiltSql {
     pub(super) sql: String,
     pub(super) binds: Vec<BindParam>,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct CountStats {
-    pub(super) alias: String,
-    pub(super) group_fields: Vec<String>,
 }
 
 pub(super) async fn execute_json(
@@ -106,67 +100,6 @@ pub(super) fn cve_eq_values(filter: &Filter) -> Result<Vec<String>> {
         FilterValue::Scalar(value) => Ok(vec![uppercase_cve(value)]),
         FilterValue::List(values) => Ok(values.iter().map(|value| uppercase_cve(value)).collect()),
     }
-}
-
-pub(super) fn parse_count_stats(stats: Option<&StatsSpec>) -> Result<Option<CountStats>> {
-    let Some(stats) = stats else {
-        return Ok(None);
-    };
-    let raw = stats.as_raw().trim();
-    if raw.is_empty() {
-        return Ok(None);
-    }
-    let tokens: Vec<&str> = raw.split_whitespace().collect();
-    if tokens.len() < 3
-        || !tokens[0].eq_ignore_ascii_case("count()")
-        || !tokens[1].eq_ignore_ascii_case("as")
-    {
-        return Err(ServiceError::InvalidRequest(
-            "advisory stats only support count() as <alias> [by <field>[,<field>]]".into(),
-        ));
-    }
-    let alias = tokens[2]
-        .trim_matches('"')
-        .trim_matches('\'')
-        .to_ascii_lowercase();
-    if alias.is_empty()
-        || alias
-            .chars()
-            .any(|ch| !ch.is_ascii_alphanumeric() && ch != '_')
-    {
-        return Err(ServiceError::InvalidRequest(
-            "stats alias must be alphanumeric".into(),
-        ));
-    }
-    let group_fields = if tokens.len() >= 5 {
-        if !tokens[3].eq_ignore_ascii_case("by") {
-            return Err(ServiceError::InvalidRequest(
-                "expected 'by <field>' after stats alias".into(),
-            ));
-        }
-        tokens[4..]
-            .join(" ")
-            .split(',')
-            .map(|field| {
-                field
-                    .trim()
-                    .trim_matches('"')
-                    .trim_matches('\'')
-                    .to_string()
-            })
-            .filter(|field| !field.is_empty())
-            .collect()
-    } else if tokens.len() > 3 {
-        return Err(ServiceError::InvalidRequest(
-            "expected 'by <field>' after stats alias".into(),
-        ));
-    } else {
-        Vec::new()
-    };
-    Ok(Some(CountStats {
-        alias,
-        group_fields,
-    }))
 }
 
 pub(super) fn text_condition(
@@ -384,30 +317,6 @@ pub(super) fn order_sql(
         })
         .collect::<Result<Vec<_>>>()?;
     Ok(format!(" ORDER BY {}", clauses.join(", ")))
-}
-
-pub(super) fn stats_select(alias: &str, groups: &[(&str, &str)]) -> String {
-    if groups.is_empty() {
-        return format!("SELECT jsonb_build_object('{alias}', COUNT(*)) AS payload");
-    }
-    let pairs = groups
-        .iter()
-        .map(|(key, expr)| format!("'{key}', {expr}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!("SELECT jsonb_build_object({pairs}, '{alias}', COUNT(*)) AS payload")
-}
-
-pub(super) fn stats_order_sql(groups: &[(&str, &str)]) -> String {
-    if groups.is_empty() {
-        return " ORDER BY COUNT(*) DESC".into();
-    }
-    let group_order = groups
-        .iter()
-        .map(|(_, expr)| format!("{expr} ASC NULLS LAST"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(" ORDER BY COUNT(*) DESC, {group_order}")
 }
 
 #[cfg(test)]

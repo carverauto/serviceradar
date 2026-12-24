@@ -23,7 +23,7 @@
 //!   skipped, exactly as the CNPG builder skips them, and with no sort the
 //!   newest rows come first (`time` DESC).
 
-use super::super::bmp_events::refuse_unsupported_clauses;
+use super::super::bmp_events::{parse_stats_spec, refuse_unsupported_clauses};
 use super::super::{PaginationMeta, QueryPlan, TranslateResponse, types::BindParam};
 use super::{pg_order_sql, sql_literal, text_filter_sql};
 use crate::{
@@ -83,7 +83,10 @@ pub(super) fn translate(plan: &QueryPlan, database: &str) -> Result<TranslateRes
         format!(" WHERE {}", predicates.join(" AND "))
     };
 
-    let sql = rows_sql(plan, &from, &where_sql);
+    let sql = match parse_stats_spec(plan)? {
+        Some(spec) => stats_sql(plan, &spec, &from, &where_sql),
+        None => rows_sql(plan, &from, &where_sql),
+    };
 
     Ok(TranslateResponse {
         read_model: None,
@@ -200,6 +203,43 @@ fn parse_uuid(raw: &str) -> Result<uuid::Uuid> {
 /// `bmp_events::apply_ordering`: the recognized terms in the order given, with
 /// no sort defaulting to newest first (`time` DESC). Unknown fields are
 /// skipped, exactly as the CNPG builder skips them.
+fn stats_sql(
+    plan: &QueryPlan,
+    spec: &super::super::stats_common::GroupedCountSpec,
+    from: &str,
+    where_sql: &str,
+) -> String {
+    let mut select_parts = Vec::with_capacity(spec.groups.len() + spec.aggs.len());
+    let mut group_cols = Vec::with_capacity(spec.groups.len());
+    for (key, _) in &spec.groups {
+        let col = quoted(key);
+        select_parts.push(col.clone());
+        group_cols.push(col);
+    }
+    for agg in &spec.aggs {
+        select_parts.push(format!("{} AS {}", agg.sql_expr, quoted(&agg.alias)));
+    }
+    if group_cols.is_empty() {
+        return format!("SELECT {} FROM {from}{where_sql}", select_parts.join(", "));
+    }
+    let primary_alias = quoted(&spec.aggs[0].alias);
+    let mut order_parts = vec![format!(
+        "{primary_alias} {}",
+        pg_order_sql(OrderDirection::Desc)
+    )];
+    for col in &group_cols {
+        order_parts.push(format!("{col} {}", pg_order_sql(OrderDirection::Asc)));
+    }
+    format!(
+        "SELECT {} FROM {from}{where_sql} GROUP BY {} ORDER BY {} LIMIT {} OFFSET {}",
+        select_parts.join(", "),
+        group_cols.join(", "),
+        order_parts.join(", "),
+        plan.limit.max(1),
+        plan.offset.max(0)
+    )
+}
+
 fn rows_sql(plan: &QueryPlan, from: &str, where_sql: &str) -> String {
     let mut terms = Vec::new();
     for clause in &plan.order {
@@ -407,16 +447,26 @@ mod tests {
     }
 
     #[test]
-    fn stats_and_bucket_are_refused_on_both_backends() {
+    fn bucket_is_refused_and_stats_compile_on_both_backends() {
+        assert!(matches!(
+            refused("in:bmp_events bucket:5m"),
+            ServiceError::InvalidRequest(_)
+        ));
+        assert!(cnpg("in:bmp_events bucket:5m").is_err());
+
         for query in [
             "in:bmp_events stats:count() as n",
-            "in:bmp_events bucket:5m",
+            "in:bmp_events router_ip:192.0.2.10 stats:\"count() as flaps by router_ip,peer_ip\" time:last_1h",
         ] {
-            assert!(
-                matches!(refused(query), ServiceError::InvalidRequest(_)),
-                "{query}"
-            );
-            assert!(cnpg(query).is_err(), "{query} must be refused by CNPG too");
+            let sr = compile(query);
+            let pg =
+                cnpg(query).unwrap_or_else(|err| panic!("{query} must compile for CNPG: {err}"));
+            assert!(sr.contains("COUNT(*) AS `"), "{query}: {sr}");
+            assert!(pg.contains("COUNT(*)::bigint"), "{query}: {pg}");
+            if query.contains(" by ") {
+                assert!(sr.contains("GROUP BY `router_ip`, `peer_ip`"), "{sr}");
+                assert!(pg.contains("GROUP BY src.router_ip, src.peer_ip"), "{pg}");
+            }
         }
     }
 
@@ -484,6 +534,8 @@ mod tests {
                 "in:bmp_events id:not-a-uuid limit:5",
                 "in:bmp_events unknown_field:x limit:5",
                 "in:bmp_events stats:count() as n",
+                "in:bmp_events stats:\"count() as flaps by router_ip,peer_ip\"",
+                "in:bmp_events stats:\"count() as flaps by peer_addr\"",
                 "in:bmp_events rollup_stats:severity",
                 "in:bmp_events bucket:5m",
                 "in:bmp_events event_type:(route_update,peer_down) limit:5",

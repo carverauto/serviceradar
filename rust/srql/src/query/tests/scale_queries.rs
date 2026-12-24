@@ -1,0 +1,278 @@
+//! Focused unit tests for the Devices scale page and large-installation SRQL additions.
+//! All fixtures are 100% synthetic.
+
+use super::*;
+use crate::config::{TraceLayout, TraceSummaryRead};
+
+fn translate_pg(query: &str) -> TranslateResponse {
+    translate_request(&test_config(), request_for(query))
+        .unwrap_or_else(|err| panic!("{query} must compile on CNPG: {err}"))
+}
+
+fn translate_sr(query: &str) -> TranslateResponse {
+    let config = AppConfig {
+        trace_summary_read: Some(TraceSummaryRead {
+            horizon_seconds: 4 * 3600,
+            layout: TraceLayout::Partitioned,
+        }),
+        ..test_config()
+    };
+    let request = QueryRequest {
+        mode: Some("starrocks".into()),
+        ..request_for(query)
+    };
+    translate_request(&config, request)
+        .unwrap_or_else(|err| panic!("{query} must compile on StarRocks: {err}"))
+}
+
+#[test]
+fn devices_grouped_stats_support_cidr_vendor_alias_network_and_availability_bucket() {
+    let res = translate_pg(
+        r#"in:devices ip:"192.0.2.0/24" vendor:"Acme" stats:"count() as n by network,availability_changed_at""#,
+    );
+    assert!(res.sql.contains("pg_input_is_valid"), "{}", res.sql);
+    assert!(res.sql.contains("<<= $1::text::cidr"), "{}", res.sql);
+    assert!(res.sql.contains("vendor_name = $2"), "{}", res.sql);
+    assert!(res.sql.contains("network(set_masklen("), "{}", res.sql);
+    assert!(res.sql.contains("24)))"), "{}", res.sql);
+    assert!(res.sql.contains("64)))"), "{}", res.sql);
+    assert!(
+        res.sql
+            .contains("availability_changed_at AT TIME ZONE 'UTC'"),
+        "{}",
+        res.sql
+    );
+    assert_eq!(max_dollar_placeholder(&res.sql), res.params.len());
+}
+
+#[test]
+fn devices_support_availability_changed_at_last_seen_name_and_missing_vendor() {
+    let res = translate_pg(
+        r#"in:devices availability_changed_at:>=2026-01-10T00:00:00Z last_seen:last_24h name:%edge% vendor_name:"" sort:name:asc,availability_changed_at:desc"#,
+    );
+    assert!(
+        res.sql.contains("::timestamptz AT TIME ZONE 'UTC'"),
+        "{}",
+        res.sql
+    );
+    assert!(res.sql.contains("\"last_seen_time\" >="), "{}", res.sql);
+    assert!(res.sql.contains("\"name\" ILIKE"), "{}", res.sql);
+    assert!(
+        res.sql
+            .contains("(vendor_name IS NULL OR vendor_name = '')"),
+        "{}",
+        res.sql
+    );
+    assert!(
+        res.sql
+            .contains("\"ocsf_devices\".\"availability_changed_at\" DESC NULLS LAST"),
+        "{}",
+        res.sql
+    );
+    assert_eq!(max_dollar_placeholder(&res.sql), res.params.len());
+
+    let not_missing = translate_pg(r#"in:devices !vendor:"""#);
+    assert!(
+        not_missing
+            .sql
+            .contains("(vendor_name IS NOT NULL AND vendor_name <> '')"),
+        "{}",
+        not_missing.sql
+    );
+    assert_eq!(
+        max_dollar_placeholder(&not_missing.sql),
+        not_missing.params.len()
+    );
+
+    let grouped_missing = translate_pg(r#"in:devices vendor_name:"" stats:"count() as n by type""#);
+    assert!(
+        grouped_missing
+            .sql
+            .contains("(vendor_name IS NULL OR vendor_name = '')"),
+        "{}",
+        grouped_missing.sql
+    );
+    assert_eq!(
+        max_dollar_placeholder(&grouped_missing.sql),
+        grouped_missing.params.len()
+    );
+}
+
+#[test]
+fn bmp_peer_sessions_support_filters_sorts_and_grouping() {
+    for alias in ["bmp_peer_sessions", "bgp_peers"] {
+        let res = translate_pg(&format!(
+            "in:{alias} confidence:live state:down router_ip:192.0.2.1 peer_ip:203.0.113.1 peer_asn:64512 device_uid:sr:dev-1 unknown_or_down_since:>=2026-01-10T00:00:00Z last_transition_at:last_24h sort:last_transition_at:desc"
+        ));
+        assert!(
+            res.sql.contains("FROM platform.bmp_peer_sessions"),
+            "{}",
+            res.sql
+        );
+        assert!(
+            res.sql.contains("AT TIME ZONE 'UTC' AS last_transition_at"),
+            "{}",
+            res.sql
+        );
+        assert!(
+            res.sql
+                .contains("unknown_or_down_since >= ($7::timestamptz AT TIME ZONE 'UTC')"),
+            "{}",
+            res.sql
+        );
+        assert_eq!(max_dollar_placeholder(&res.sql), res.params.len());
+    }
+
+    let stats = translate_pg(
+        r#"in:bmp_peer_sessions stats:"count() as peers by confidence,state,router_ip" limit:20"#,
+    );
+    assert!(
+        stats.sql.contains("GROUP BY confidence, state, router_ip"),
+        "{}",
+        stats.sql
+    );
+    assert_eq!(max_dollar_placeholder(&stats.sql), stats.params.len());
+}
+
+#[test]
+fn anomaly_episodes_support_count_and_distinct_device_stats() {
+    let res = translate_pg(
+        r#"in:anomaly_episodes stats:"count() as total, count(distinct device_uid) as devices by device_uid,severity_id,peak_severity_id,metric_class,status""#,
+    );
+    assert!(
+        res.sql
+            .contains("COUNT(DISTINCT device_uid)::bigint AS devices"),
+        "{}",
+        res.sql
+    );
+    assert!(
+        res.sql
+            .contains("GROUP BY device_uid, severity_id, peak_severity_id, metric_class, status"),
+        "{}",
+        res.sql
+    );
+    assert_eq!(max_dollar_placeholder(&res.sql), res.params.len());
+
+    let mut no_window_plan = plan_for(r#"in:anomaly_episodes stats:"count() as total""#);
+    no_window_plan.time_range = None;
+    let (ungrouped_sql, ungrouped_params) =
+        anomalies::to_sql_and_params(&no_window_plan).expect("ungrouped anomaly stats");
+    assert!(!ungrouped_sql.contains("WHERE "), "{ungrouped_sql}");
+    assert_eq!(
+        max_dollar_placeholder(&ungrouped_sql),
+        ungrouped_params.len()
+    );
+    assert!(
+        translate_request(
+            &test_config(),
+            request_for(r#"in:anomaly_transitions stats:"count() as total""#),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn vulnerability_assessments_support_distinct_and_package_groups() {
+    let res = translate_pg(
+        r#"in:endpoint_vulnerability_assessments stats:"count() as rows, count(distinct cve_id) as cves, count(distinct device_uid) as devices by package_name,fixed_version""#,
+    );
+    for fragment in [
+        "COUNT(DISTINCT a.cve_id)::bigint",
+        "COUNT(DISTINCT a.device_uid)::bigint",
+        "GROUP BY a.package_name, a.fixed_version",
+    ] {
+        assert!(
+            res.sql.contains(fragment),
+            "missing {fragment}: {}",
+            res.sql
+        );
+    }
+    assert_eq!(max_dollar_placeholder(&res.sql), res.params.len());
+}
+
+#[test]
+fn events_support_grouped_count_by_severity_log_name_and_device() {
+    let res = translate_pg(
+        r#"in:events time:last_1h severity_id:4 stats:"count() as n by severity_id,log_name,device" limit:15"#,
+    );
+    assert!(
+        res.sql.contains("GROUP BY src.severity_id, src.log_name,"),
+        "{}",
+        res.sql
+    );
+    assert!(res.sql.contains("service_radar,device_uid"), "{}", res.sql);
+    assert!(res.sql.contains("LIMIT 15 OFFSET 0"), "{}", res.sql);
+    assert_eq!(max_dollar_placeholder(&res.sql), res.params.len());
+}
+
+#[test]
+fn trace_summaries_support_group_by_percentiles_and_min_count_on_both_backends() {
+    let query = r#"in:otel_trace_summaries time:last_1h min_count:5 stats:"count() as total, p95(duration_ms) as p95_ms, p99(duration_ms) as p99_ms by root_service_name,root_span_name" sort:p95_ms:desc limit:10"#;
+    let pg = translate_pg(query);
+    for fragment in [
+        "percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms)",
+        "percentile_cont(0.99) WITHIN GROUP (ORDER BY duration_ms)",
+        "GROUP BY root_service_name, root_span_name",
+        "HAVING COUNT(*) >= $3",
+        "LIMIT $4 OFFSET $5",
+    ] {
+        assert!(pg.sql.contains(fragment), "missing {fragment}: {}", pg.sql);
+    }
+    assert_eq!(max_dollar_placeholder(&pg.sql), pg.params.len());
+
+    let sr = translate_sr(query);
+    for fragment in [
+        "percentile_cont(`duration_ms`, 0.95)",
+        "percentile_cont(`duration_ms`, 0.99)",
+        "GROUP BY `root_service_name`, `root_span_name`",
+        "HAVING COUNT(*) >= 5",
+        "ORDER BY `p95_ms` DESC NULLS FIRST",
+        "LIMIT 10 OFFSET 0",
+    ] {
+        assert!(sr.sql.contains(fragment), "missing {fragment}: {}", sr.sql);
+    }
+
+    assert!(
+        translate_request(
+            &test_config(),
+            request_for("in:otel_trace_summaries min_count:5 limit:10"),
+        )
+        .is_err()
+    );
+    assert!(
+        translate_request(
+            &test_config(),
+            request_for(r#"in:otel_trace_summaries stats:"p95(span_count) as p95_s""#),
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn agents_gateways_and_camera_sources_support_requested_stats() {
+    let agents = translate_pg(r#"in:agents stats:"count() as n by status""#);
+    assert!(agents.sql.contains("GROUP BY src.status"), "{}", agents.sql);
+    assert!(agents.sql.contains("superseded_at"), "{}", agents.sql);
+
+    let gateways = translate_pg(r#"in:gateways stats:"count() as n by status""#);
+    assert!(
+        gateways.sql.contains("GROUP BY src.status"),
+        "{}",
+        gateways.sql
+    );
+
+    let cameras = translate_request(
+        &AppConfig {
+            camera_scope: Some(crate::config::CameraScope::All),
+            ..test_config()
+        },
+        request_for(r#"in:camera_sources stats:"count() as n by tags.site" sort:tags.site:asc"#),
+    )
+    .expect("camera tags.site stats");
+    assert!(cameras.sql.contains("d.tags ->> 'site'"), "{}", cameras.sql);
+    assert!(
+        cameras.sql.contains("ORDER BY g0 ASC, g0"),
+        "{}",
+        cameras.sql
+    );
+}

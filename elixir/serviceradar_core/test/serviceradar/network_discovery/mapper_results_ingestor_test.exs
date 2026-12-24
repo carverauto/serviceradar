@@ -1913,6 +1913,69 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
 
       assert result.ip_addresses == ["192.0.2.1", "fe80::1"]
     end
+
+    test "normalize_interface seeds oper status transition fields for up, down, and missing status" do
+      observed_at = ~U[2026-12-24 09:00:00.123456Z]
+
+      up =
+        MapperResultsIngestor.normalize_interface(%{
+          "device_id" => "sr:router-01",
+          "device_ip" => "192.0.2.1",
+          "if_index" => 1,
+          "if_name" => "eth0",
+          "if_oper_status" => 1,
+          "timestamp" => DateTime.to_iso8601(observed_at)
+        })
+
+      assert up.oper_status_changed_at == observed_at
+      assert up.prev_if_oper_status == nil
+      assert up.last_up_at == observed_at
+
+      down =
+        MapperResultsIngestor.normalize_interface(%{
+          "device_id" => "sr:router-01",
+          "device_ip" => "192.0.2.1",
+          "if_index" => 2,
+          "if_name" => "eth1",
+          "if_oper_status" => 2,
+          "timestamp" => DateTime.to_iso8601(observed_at)
+        })
+
+      assert down.oper_status_changed_at == observed_at
+      assert down.prev_if_oper_status == nil
+      assert down.last_up_at == nil
+
+      unknown =
+        MapperResultsIngestor.normalize_interface(%{
+          "device_id" => "sr:router-01",
+          "device_ip" => "192.0.2.1",
+          "if_index" => 3,
+          "if_name" => "eth2",
+          "timestamp" => DateTime.to_iso8601(observed_at)
+        })
+
+      assert unknown.oper_status_changed_at == nil
+      assert unknown.prev_if_oper_status == nil
+      assert unknown.last_up_at == nil
+    end
+
+    test "Interface upsert actions track oper status transitions without overwriting them via upsert_fields" do
+      for action_name <- [:observe_host, :observe_mapper] do
+        action = Ash.Resource.Info.action(ServiceRadar.Inventory.Interface, action_name)
+        assert action.upsert? == true
+        assert action.upsert_identity == :unique_interface
+
+        for field <- [:oper_status_changed_at, :prev_if_oper_status, :last_up_at] do
+          assert field in action.accept
+          refute field in action.upsert_fields
+        end
+
+        assert Enum.any?(action.changes, fn
+                 %{change: {ServiceRadar.Inventory.Changes.OperStatusTransition, _}} -> true
+                 _ -> false
+               end)
+      end
+    end
   end
 
   describe "find_device_uid_by_alias/3" do

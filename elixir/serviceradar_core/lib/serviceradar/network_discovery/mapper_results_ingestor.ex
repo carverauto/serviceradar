@@ -5276,34 +5276,41 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
     speed_bps = get_integer(update, ["speed_bps", :speed_bps])
     if_speed = get_integer(update, ["if_speed", :if_speed])
 
-    record = %{
-      timestamp: parse_timestamp(get_value(update, ["timestamp", :timestamp])),
-      device_id: get_string(update, ["device_id", :device_id]),
-      interface_uid: interface_uid,
-      agent_id: get_string(update, ["agent_id", :agent_id]),
-      gateway_id: get_string(update, ["gateway_id", :gateway_id]),
-      partition: get_string(update, ["partition", :partition]) || "default",
-      device_ip: get_string(update, ["device_ip", :device_ip]),
-      if_index: if_index,
-      if_name: if_name,
-      if_descr: if_descr,
-      if_alias: get_string(update, ["if_alias", :if_alias]),
-      if_speed: if_speed,
-      speed_bps: speed_bps || if_speed,
-      if_phys_address: get_string(update, ["if_phys_address", :if_phys_address]),
-      ip_addresses: ip_addresses,
-      if_admin_status: get_integer(update, ["if_admin_status", :if_admin_status]),
-      if_oper_status: get_integer(update, ["if_oper_status", :if_oper_status]),
-      if_type: if_type,
-      if_type_name: if_type_name,
-      interface_kind: interface_kind,
-      mtu: get_integer(update, ["mtu", :mtu]) || get_integer(metadata, ["mtu", :mtu]),
-      duplex:
-        get_string(update, ["duplex", :duplex]) || get_string(metadata, ["duplex", :duplex]),
-      metadata: metadata,
-      available_metrics: get_metrics_list(update, ["available_metrics", :available_metrics]),
-      created_at: DateTime.truncate(DateTime.utc_now(), :microsecond)
-    }
+    timestamp = parse_timestamp(get_value(update, ["timestamp", :timestamp]))
+    if_oper_status = get_integer(update, ["if_oper_status", :if_oper_status])
+
+    record =
+      Map.merge(
+        %{
+          timestamp: timestamp,
+          device_id: get_string(update, ["device_id", :device_id]),
+          interface_uid: interface_uid,
+          agent_id: get_string(update, ["agent_id", :agent_id]),
+          gateway_id: get_string(update, ["gateway_id", :gateway_id]),
+          partition: get_string(update, ["partition", :partition]) || "default",
+          device_ip: get_string(update, ["device_ip", :device_ip]),
+          if_index: if_index,
+          if_name: if_name,
+          if_descr: if_descr,
+          if_alias: get_string(update, ["if_alias", :if_alias]),
+          if_speed: if_speed,
+          speed_bps: speed_bps || if_speed,
+          if_phys_address: get_string(update, ["if_phys_address", :if_phys_address]),
+          ip_addresses: ip_addresses,
+          if_admin_status: get_integer(update, ["if_admin_status", :if_admin_status]),
+          if_oper_status: if_oper_status,
+          if_type: if_type,
+          if_type_name: if_type_name,
+          interface_kind: interface_kind,
+          mtu: get_integer(update, ["mtu", :mtu]) || get_integer(metadata, ["mtu", :mtu]),
+          duplex:
+            get_string(update, ["duplex", :duplex]) || get_string(metadata, ["duplex", :duplex]),
+          metadata: metadata,
+          available_metrics: get_metrics_list(update, ["available_metrics", :available_metrics]),
+          created_at: DateTime.truncate(DateTime.utc_now(), :microsecond)
+        },
+        Interface.initial_oper_status_timestamps(if_oper_status, timestamp)
+      )
 
     if record.device_id && record.interface_uid do
       record
@@ -5951,9 +5958,10 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
   defp insert_bulk(records, resource, actor, label) do
     {prepared_records, opts} = prepare_bulk_records(records, resource, actor)
+    action = if resource == Interface, do: :observe_mapper, else: :create
 
     prepared_records
-    |> Ash.bulk_create(resource, :create, opts)
+    |> Ash.bulk_create(resource, action, opts)
     |> handle_bulk_result(prepared_records, label)
   end
 
@@ -5965,50 +5973,14 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestor do
 
     log_deduped_interfaces(filtered, deduped)
 
+    # Upsert identity and fields live on Interface's :observe_mapper action so
+    # oper-status transitions stay atomic and sync/interfaces.ex keeps its own
+    # disjoint upsert_fields list.
     {deduped,
      [
        actor: actor,
        return_errors?: true,
-       stop_on_error?: false,
-       upsert?: true,
-       upsert_identity: :unique_interface,
-       # Enumerated, and deliberately NOT shared with the sync writer.
-       #
-       # An empty list becomes `DO UPDATE SET <key> = EXCLUDED.<key>` and
-       # freezes every column at its first-observed value. A writer must list
-       # ONLY the fields it actually sets. `inventory/sync/` does not set
-       # if_index, if_speed, speed_bps, if_admin_status, if_oper_status,
-       # if_type, mtu, duplex or available_metrics; if it shared this list it
-       # would write NULL over the mapper's operational data on every sync run.
-       #
-       # :created_at is excluded on purpose -- first observation, not latest.
-       upsert_fields: [
-         :timestamp,
-         :agent_id,
-         :gateway_id,
-         :partition,
-         :device_ip,
-         :if_index,
-         :if_name,
-         :if_descr,
-         :if_alias,
-         :if_speed,
-         :speed_bps,
-         :if_phys_address,
-         :ip_addresses,
-         :if_admin_status,
-         :if_oper_status,
-         :if_type,
-         :if_type_name,
-         :interface_kind,
-         :classifications,
-         :classification_meta,
-         :classification_source,
-         :mtu,
-         :duplex,
-         :metadata,
-         :available_metrics
-       ]
+       stop_on_error?: false
      ]}
   end
 

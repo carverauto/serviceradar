@@ -141,7 +141,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Data.StatesCards do
         ]
       end
 
-      defp active_alert_count(alerts), do: to_int(alerts.pending) + to_int(alerts.escalated)
+      defp active_alert_count(alerts), do: ServiceRadarWebNGWeb.Stats.open_alert_count(alerts)
 
       defp priority_event_count(events) do
         to_int(events.fatal) + to_int(events.critical) + to_int(events.high)

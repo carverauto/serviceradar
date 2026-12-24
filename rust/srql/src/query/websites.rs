@@ -1,6 +1,11 @@
 //! SRQL for L7 web property inventory (`platform.web_properties`).
 
-use super::{BindParam, QueryPlan, bind_sql_param, reject_stats, rewrite_placeholders};
+use super::{
+    BindParam, QueryPlan, bind_sql_param, rewrite_placeholders,
+    stats_common::{
+        default_order_clause, group_by_clause, jsonb_payload_expr, parse_grouped_count_spec,
+    },
+};
 use crate::{
     error::{Result, ServiceError},
     jsonb::DbJson,
@@ -98,8 +103,17 @@ fn ensure_entity(plan: &QueryPlan) -> Result<()> {
             "entity not supported by websites query".into(),
         ));
     }
-    reject_stats(plan, "websites")?;
     Ok(())
+}
+
+fn resolve_website_group(field: &str) -> Option<(&'static str, &'static str)> {
+    match field {
+        "environment" | "env" => Some(("environment", "wp.environment")),
+        "edge_provider" | "provider" => Some(("edge_provider", "wp.edge_provider")),
+        "rum_enabled" => Some(("rum_enabled", "wp.rum_enabled")),
+        "tags.site" => Some(("tags.site", "COALESCE(wp.tags->>'site', 'Unknown')")),
+        _ => None,
+    }
 }
 
 fn build_sql(plan: &QueryPlan) -> Result<BuiltSql> {
@@ -121,6 +135,39 @@ fn build_sql(plan: &QueryPlan) -> Result<BuiltSql> {
     } else {
         format!(" WHERE {}", where_parts.join(" AND "))
     };
+
+    if let Some(raw_stats) = plan
+        .stats
+        .as_ref()
+        .map(|s| s.as_raw().trim())
+        .filter(|s| !s.is_empty())
+    {
+        let spec = parse_grouped_count_spec(
+            raw_stats,
+            "websites",
+            false,
+            |_| None,
+            resolve_website_group,
+        )?;
+        let payload = jsonb_payload_expr(&spec);
+        if spec.groups.is_empty() {
+            return Ok(BuiltSql {
+                sql: format!("SELECT {payload} FROM platform.web_properties AS wp{where_sql}"),
+                binds,
+            });
+        }
+        let group_sql = group_by_clause(&spec.groups);
+        let order_sql = default_order_clause(&spec);
+        binds.push(BindParam::Int(plan.limit.max(1)));
+        binds.push(BindParam::Int(plan.offset.max(0)));
+        return Ok(BuiltSql {
+            sql: format!(
+                "SELECT {payload} FROM platform.web_properties AS wp{where_sql}{group_sql}{order_sql} LIMIT ? OFFSET ?"
+            ),
+            binds,
+        });
+    }
+
     binds.push(BindParam::Int(plan.limit));
     binds.push(BindParam::Int(plan.offset));
 
@@ -579,8 +626,32 @@ mod tests {
     }
 
     #[test]
-    fn rejects_unknown_fields_and_stats() {
+    fn supports_count_and_grouped_stats_and_rejects_invalid_fields() {
+        let (sql, binds) =
+            to_sql_and_params(&plan(r#"in:websites stats:"count() as total" limit:5"#))
+                .expect("ungrouped stats");
+        assert!(
+            sql.contains("jsonb_build_object('total', COUNT(*)::bigint)"),
+            "{sql}"
+        );
+        assert!(binds.is_empty(), "{binds:?}");
+
+        let (sql, binds) = to_sql_and_params(&plan(
+            r#"in:websites stats:"count() as total by environment,tags.site" limit:5"#,
+        ))
+        .expect("grouped stats");
+        assert!(
+            sql.contains("GROUP BY wp.environment, COALESCE(wp.tags->>'site', 'Unknown')"),
+            "{sql}"
+        );
+        assert_eq!(binds.len(), 2);
+
         assert!(to_sql_and_params(&plan("in:websites bogus_field:x limit:5")).is_err());
-        assert!(to_sql_and_params(&plan("in:websites stats:count() limit:5")).is_err());
+        assert!(
+            to_sql_and_params(&plan(r#"in:websites stats:"sum(name) as total" limit:5"#)).is_err()
+        );
+        assert!(
+            to_sql_and_params(&plan(r#"in:websites stats:"count() as total by bogus""#)).is_err()
+        );
     }
 }

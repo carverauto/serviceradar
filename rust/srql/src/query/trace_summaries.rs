@@ -39,9 +39,10 @@ pub(super) async fn execute(conn: &mut AsyncPgConnection, plan: &QueryPlan) -> R
                 })?;
             Ok(rows.into_iter().map(TraceSummaryRow::into_json).collect())
         }
-        SummaryMode::Stats => {
+        SummaryMode::Stats { grouped } => {
             let sql_debug = summary_query.sql.clone();
             let binds_debug = summary_query.binds.clone();
+            let has_min_count = summary_query.has_min_count;
             let query = summary_query.to_boxed_query();
             let rows: Vec<TraceStatsPayload> =
                 query.load::<TraceStatsPayload>(conn).await.map_err(|err| {
@@ -53,6 +54,12 @@ pub(super) async fn execute(conn: &mut AsyncPgConnection, plan: &QueryPlan) -> R
                     );
                     ServiceError::Internal(err.into())
                 })?;
+            if grouped || has_min_count {
+                return Ok(rows
+                    .into_iter()
+                    .filter_map(|row| row.payload.map(serde_json::Value::from))
+                    .collect());
+            }
             let payload = rows
                 .into_iter()
                 .next()
@@ -111,6 +118,7 @@ struct TraceSummarySql {
     sql: String,
     binds: Vec<SqlBindValue>,
     mode: SummaryMode,
+    has_min_count: bool,
 }
 
 impl TraceSummarySql {
@@ -126,7 +134,7 @@ impl TraceSummarySql {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SummaryMode {
     Data,
-    Stats,
+    Stats { grouped: bool },
 }
 
 #[derive(Debug, Clone)]
@@ -176,6 +184,7 @@ fn build_summary_query(plan: &QueryPlan) -> Result<TraceSummarySql> {
     let mut binds = Vec::new();
 
     // Handle stats mode (aggregation queries)
+    let (min_count, filters) = extract_min_count(&plan.filters)?;
     if let Some(raw_stats) = plan.stats.as_ref().and_then(|s| {
         let trimmed = s.as_raw().trim();
         if trimmed.is_empty() {
@@ -184,8 +193,8 @@ fn build_summary_query(plan: &QueryPlan) -> Result<TraceSummarySql> {
             Some(trimmed)
         }
     }) {
-        let stats = parse_stats(raw_stats)?;
-        let (select_sql, mut stats_binds) = build_stats_select(&stats)?;
+        let stats = parse_stats_query(raw_stats, min_count)?;
+        let (select_sql, mut stats_binds) = build_stats_select(&stats.exprs, &stats.group_fields)?;
 
         let mut sql = String::from("SELECT ");
         sql.push_str(&select_sql);
@@ -204,7 +213,7 @@ fn build_summary_query(plan: &QueryPlan) -> Result<TraceSummarySql> {
             binds.push(SqlBindValue::Timestamp(*end));
         }
 
-        let (filter_sql, mut filter_binds) = build_filters_clause_raw(plan)?;
+        let (filter_sql, mut filter_binds) = build_filters_clause_raw(&filters)?;
         where_clauses.extend(filter_sql);
         binds.append(&mut filter_binds);
 
@@ -213,11 +222,36 @@ fn build_summary_query(plan: &QueryPlan) -> Result<TraceSummarySql> {
             sql.push_str(&where_clauses.join(" AND "));
         }
 
+        let grouped = !stats.group_fields.is_empty();
+        if grouped {
+            sql.push_str("\nGROUP BY ");
+            sql.push_str(&stats.group_fields.join(", "));
+        }
+
+        if let Some(min_count) = stats.min_count {
+            sql.push_str("\nHAVING COUNT(*) >= ?");
+            binds.push(SqlBindValue::BigInt(min_count));
+        }
+
+        if grouped {
+            sql.push_str(&build_stats_order_clause(&plan.order, &stats)?);
+            sql.push_str("\nLIMIT ? OFFSET ?");
+            binds.push(SqlBindValue::BigInt(plan.limit.max(1)));
+            binds.push(SqlBindValue::BigInt(plan.offset.max(0)));
+        }
+
         return Ok(TraceSummarySql {
             sql,
             binds,
-            mode: SummaryMode::Stats,
+            mode: SummaryMode::Stats { grouped },
+            has_min_count: stats.min_count.is_some(),
         });
+    }
+
+    if min_count.is_some() {
+        return Err(ServiceError::InvalidRequest(
+            "min_count requires a stats query".into(),
+        ));
     }
 
     // Data mode: return trace summary rows
@@ -235,7 +269,7 @@ fn build_summary_query(plan: &QueryPlan) -> Result<TraceSummarySql> {
         binds.push(SqlBindValue::Timestamp(*end));
     }
 
-    let (filter_clauses, mut filter_binds) = build_filters_clause_raw(plan)?;
+    let (filter_clauses, mut filter_binds) = build_filters_clause_raw(&filters)?;
     where_clauses.extend(filter_clauses);
     binds.append(&mut filter_binds);
 
@@ -254,15 +288,16 @@ fn build_summary_query(plan: &QueryPlan) -> Result<TraceSummarySql> {
         sql,
         binds,
         mode: SummaryMode::Data,
+        has_min_count: false,
     })
 }
 
 /// Build filter clauses as a list (without WHERE prefix)
-fn build_filters_clause_raw(plan: &QueryPlan) -> Result<(Vec<String>, Vec<SqlBindValue>)> {
+fn build_filters_clause_raw(filters: &[Filter]) -> Result<(Vec<String>, Vec<SqlBindValue>)> {
     let mut clauses = Vec::new();
     let mut binds = Vec::new();
 
-    for filter in &plan.filters {
+    for filter in filters {
         match filter.field.as_str() {
             "trace_id" => add_text_condition(&mut clauses, &mut binds, "trace_id", filter)?,
             "root_span_id" => add_text_condition(&mut clauses, &mut binds, "root_span_id", filter)?,
@@ -533,6 +568,13 @@ fn build_order_clause(order: &[OrderClause]) -> Result<String> {
 }
 
 #[derive(Debug)]
+pub(super) struct TraceStatsQuery {
+    pub(super) exprs: Vec<TraceStatsExpr>,
+    pub(super) group_fields: Vec<&'static str>,
+    pub(super) min_count: Option<i64>,
+}
+
+#[derive(Debug)]
 pub(super) struct TraceStatsExpr {
     pub(super) alias: String,
     pub(super) kind: StatsExprKind,
@@ -541,6 +583,9 @@ pub(super) struct TraceStatsExpr {
 #[derive(Debug)]
 pub(super) enum StatsExprKind {
     Count,
+    Percentile {
+        percentile: f64,
+    },
     StatusCompare {
         comparator: StatsComparator,
         value: i32,
@@ -549,6 +594,122 @@ pub(super) enum StatsExprKind {
         comparator: StatsComparator,
         threshold: f64,
     },
+}
+
+pub(super) fn extract_min_count(filters: &[Filter]) -> Result<(Option<i64>, Vec<Filter>)> {
+    let mut min_count = None;
+    let mut remaining = Vec::with_capacity(filters.len());
+    for filter in filters {
+        if filter.field == "min_count" {
+            if !matches!(filter.op, FilterOp::Eq | FilterOp::Gte) {
+                return Err(ServiceError::InvalidRequest(
+                    "min_count only supports equality or >= comparisons".into(),
+                ));
+            }
+            let parsed = filter
+                .value
+                .as_scalar()?
+                .parse::<i64>()
+                .ok()
+                .filter(|v| *v >= 1)
+                .ok_or_else(|| {
+                    ServiceError::InvalidRequest("min_count must be a positive integer".into())
+                })?;
+            min_count = Some(parsed);
+        } else {
+            remaining.push(filter.clone());
+        }
+    }
+    Ok((min_count, remaining))
+}
+
+fn stats_group_column(field: &str) -> Option<&'static str> {
+    match field {
+        "root_service_name" => Some("root_service_name"),
+        "root_span_name" => Some("root_span_name"),
+        _ => None,
+    }
+}
+
+pub(super) fn parse_stats_query(raw: &str, min_count: Option<i64>) -> Result<TraceStatsQuery> {
+    let (agg_part, group_part) = crate::parser::split_stats_group_by(raw);
+    let exprs = parse_stats(&agg_part)?;
+    let mut group_fields = Vec::new();
+    if let Some(group_raw) = group_part {
+        for candidate in group_raw.split(',') {
+            let field = candidate
+                .trim()
+                .trim_matches(['"', '\''])
+                .to_ascii_lowercase();
+            if field.is_empty() {
+                continue;
+            }
+            let column = stats_group_column(&field).ok_or_else(|| {
+                ServiceError::InvalidRequest(format!(
+                    "unsupported otel_trace_summaries stats group field '{field}'"
+                ))
+            })?;
+            if !group_fields.contains(&column) {
+                group_fields.push(column);
+            }
+        }
+        if group_fields.is_empty() {
+            return Err(ServiceError::InvalidRequest(
+                "otel_trace_summaries stats requires at least one group field after 'by'".into(),
+            ));
+        }
+    }
+    Ok(TraceStatsQuery {
+        exprs,
+        group_fields,
+        min_count,
+    })
+}
+
+fn build_stats_order_clause(order: &[OrderClause], stats: &TraceStatsQuery) -> Result<String> {
+    let mut clauses = Vec::new();
+    for clause in order {
+        let field = clause.field.as_str();
+        let expr = if let Some(agg) = stats
+            .exprs
+            .iter()
+            .find(|agg| agg.alias.eq_ignore_ascii_case(field))
+        {
+            match &agg.kind {
+                StatsExprKind::Count => "COUNT(*)".to_string(),
+                StatsExprKind::Percentile { percentile } => {
+                    format!(
+                        "COALESCE(percentile_cont({percentile}) WITHIN GROUP (ORDER BY duration_ms), 0)"
+                    )
+                }
+                _ => {
+                    return Err(ServiceError::InvalidRequest(format!(
+                        "cannot sort grouped otel_trace_summaries stats by '{field}'"
+                    )));
+                }
+            }
+        } else if stats.group_fields.contains(&field) {
+            field.to_string()
+        } else {
+            return Err(ServiceError::InvalidRequest(format!(
+                "unsupported sort field for grouped otel_trace_summaries stats: '{field}'"
+            )));
+        };
+        let dir = match clause.direction {
+            OrderDirection::Asc => "ASC",
+            OrderDirection::Desc => "DESC",
+        };
+        clauses.push(format!("{expr} {dir}"));
+    }
+    if clauses.is_empty() {
+        clauses.push("COUNT(*) DESC".to_string());
+    }
+    for group in &stats.group_fields {
+        if !clauses.iter().any(|c| c.starts_with(group)) {
+            clauses.push(format!("{group} ASC NULLS LAST"));
+        }
+    }
+    Ok(format!("\nORDER BY {}", clauses.join(", ")))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -574,6 +735,12 @@ impl TraceStatsExpr {
     fn to_sql(&self) -> (String, Vec<SqlBindValue>) {
         match &self.kind {
             StatsExprKind::Count => ("coalesce(COUNT(*), 0)".into(), Vec::new()),
+            StatsExprKind::Percentile { percentile } => (
+                format!(
+                    "coalesce(percentile_cont({percentile}) WITHIN GROUP (ORDER BY duration_ms), 0)"
+                ),
+                Vec::new(),
+            ),
             StatsExprKind::StatusCompare { comparator, value } => {
                 let op = comparator.sql();
                 let fragment = format!(
@@ -595,13 +762,19 @@ impl TraceStatsExpr {
     }
 }
 
-fn build_stats_select(exprs: &[TraceStatsExpr]) -> Result<(String, Vec<SqlBindValue>)> {
-    if exprs.is_empty() {
+fn build_stats_select(
+    exprs: &[TraceStatsExpr],
+    group_fields: &[&'static str],
+) -> Result<(String, Vec<SqlBindValue>)> {
+    if exprs.is_empty() && group_fields.is_empty() {
         return Ok(("jsonb_build_object()".to_string(), Vec::new()));
     }
 
     let mut parts = Vec::new();
     let mut binds = Vec::new();
+    for field in group_fields {
+        parts.push(format!("'{field}', {field}"));
+    }
     for expr in exprs {
         let (fragment, mut expr_binds) = expr.to_sql();
         parts.push(format!("'{}', {}", expr.alias, fragment));
@@ -665,15 +838,45 @@ fn parse_stats_expr(segment: &str) -> Result<TraceStatsExpr> {
     let (expr, alias) = split_alias(segment)?;
     let alias = sanitize_alias(alias)?;
     let normalized = expr.trim();
-    if normalized.eq_ignore_ascii_case("count()") {
+    if normalized.eq_ignore_ascii_case("count()") || normalized.eq_ignore_ascii_case("count(*)") {
         return Ok(TraceStatsExpr {
             alias,
             kind: StatsExprKind::Count,
         });
     }
 
+    if let Some(percentile) = parse_percentile(normalized)? {
+        return Ok(TraceStatsExpr {
+            alias,
+            kind: StatsExprKind::Percentile { percentile },
+        });
+    }
+
     let kind = parse_sum_if(normalized)?;
     Ok(TraceStatsExpr { alias, kind })
+}
+
+fn parse_percentile(expr: &str) -> Result<Option<f64>> {
+    let lower = expr.to_ascii_lowercase();
+    let (percentile, rest) = if let Some(rest) = lower.strip_prefix("p95(") {
+        (0.95, rest)
+    } else if let Some(rest) = lower.strip_prefix("p99(") {
+        (0.99, rest)
+    } else {
+        return Ok(None);
+    };
+    let Some(arg) = rest.strip_suffix(')') else {
+        return Err(ServiceError::InvalidRequest(format!(
+            "invalid percentile stats expression '{expr}'"
+        )));
+    };
+    if arg.trim() != "duration_ms" {
+        return Err(ServiceError::InvalidRequest(format!(
+            "percentile stats only support duration_ms, got '{}'",
+            arg.trim()
+        )));
+    }
+    Ok(Some(percentile))
 }
 
 fn split_alias(segment: &str) -> Result<(String, String)> {

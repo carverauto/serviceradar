@@ -1,6 +1,6 @@
 use super::{
     PaginationMeta, QueryRequest, TranslateResponse, addon_statuses, agents, alerts, bmp_events,
-    build_query_plan, camera_sources, capacity_forecasts, composite_results,
+    bmp_peer_sessions, build_query_plan, camera_sources, capacity_forecasts, composite_results,
     dashboard_service_views, dashboards, declarative_check_results, device_availability_history,
     device_graph, device_sweep_overlap, devices, downsample, endpoint_inventory_scans,
     endpoint_package_catalog, endpoint_packages, endpoint_vulnerability_assessments, events,
@@ -125,6 +125,7 @@ pub fn translate_request(
             | Entity::ScanActivity
             | Entity::DnsActivity => events::to_sql_and_params(&plan)?,
             Entity::BmpEvents => bmp_events::to_sql_and_params(&plan)?,
+            Entity::BmpPeerSessions => bmp_peer_sessions::to_sql_and_params(&plan)?,
             Entity::HorizonOutages
             | Entity::HorizonBgp
             | Entity::HorizonZombies

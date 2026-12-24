@@ -52,6 +52,7 @@ defmodule ServiceRadarWebNGWeb.Stats do
 
   @type alerts_summary :: %{
           total: non_neg_integer(),
+          open: non_neg_integer(),
           pending: non_neg_integer(),
           acknowledged: non_neg_integer(),
           resolved: non_neg_integer(),
@@ -305,7 +306,7 @@ defmodule ServiceRadarWebNGWeb.Stats do
 
     case Repo.one(query) do
       %{total: _} = summary ->
-        %{
+        counts = %{
           total: to_int(summary.total),
           pending: to_int(summary.pending),
           acknowledged: to_int(summary.acknowledged),
@@ -314,11 +315,24 @@ defmodule ServiceRadarWebNGWeb.Stats do
           suppressed: to_int(summary.suppressed)
         }
 
+        Map.put(counts, :open, open_alert_count(counts))
+
       _ ->
         empty_alerts_summary()
     end
   rescue
     _ -> empty_alerts_summary()
+  end
+
+  @doc """
+  Count open alerts (`pending`, `acknowledged`, or `escalated`), matching
+  `ServiceRadar.Monitoring.Alert`'s `:active` action.
+  """
+  @spec open_alert_count(map()) :: non_neg_integer()
+  def open_alert_count(summary) when is_map(summary) do
+    to_int(Map.get(summary, :pending, 0)) +
+      to_int(Map.get(summary, :acknowledged, 0)) +
+      to_int(Map.get(summary, :escalated, 0))
   end
 
   @doc """
@@ -735,7 +749,7 @@ defmodule ServiceRadarWebNGWeb.Stats do
 
   @spec empty_alerts_summary() :: alerts_summary()
   def empty_alerts_summary do
-    %{total: 0, pending: 0, acknowledged: 0, resolved: 0, escalated: 0, suppressed: 0}
+    %{total: 0, open: 0, pending: 0, acknowledged: 0, resolved: 0, escalated: 0, suppressed: 0}
   end
 
   @spec empty_events_summary() :: events_summary()

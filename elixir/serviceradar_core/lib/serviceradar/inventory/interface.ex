@@ -19,6 +19,8 @@ defmodule ServiceRadar.Inventory.Interface do
     authorizers: [Ash.Policy.Authorizer],
     extensions: [AshJsonApi.Resource]
 
+  alias ServiceRadar.Inventory.Changes.OperStatusTransition
+  alias ServiceRadar.Inventory.Interface
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
   @devices_view_check {ActorHasPermission, permission: "devices.view"}
@@ -41,6 +43,9 @@ defmodule ServiceRadar.Inventory.Interface do
     :ip_addresses,
     :if_admin_status,
     :if_oper_status,
+    :oper_status_changed_at,
+    :prev_if_oper_status,
+    :last_up_at,
     :if_type,
     :if_type_name,
     :interface_kind,
@@ -55,6 +60,33 @@ defmodule ServiceRadar.Inventory.Interface do
     :created_at
   ]
   @device_fields [:device_id]
+  @mapper_upsert_fields [
+    :timestamp,
+    :agent_id,
+    :gateway_id,
+    :partition,
+    :device_ip,
+    :if_index,
+    :if_name,
+    :if_descr,
+    :if_alias,
+    :if_speed,
+    :speed_bps,
+    :if_phys_address,
+    :ip_addresses,
+    :if_admin_status,
+    :if_oper_status,
+    :if_type,
+    :if_type_name,
+    :interface_kind,
+    :classifications,
+    :classification_meta,
+    :classification_source,
+    :mtu,
+    :duplex,
+    :metadata,
+    :available_metrics
+  ]
 
   postgres do
     table "discovered_interfaces"
@@ -92,19 +124,7 @@ defmodule ServiceRadar.Inventory.Interface do
       primary? true
       accept @interface_fields
 
-      change fn changeset, _context ->
-        case Ash.Changeset.fetch_change(changeset, :ip_addresses) do
-          {:ok, addresses} when is_list(addresses) ->
-            Ash.Changeset.change_attribute(
-              changeset,
-              :ip_addresses,
-              ServiceRadar.Inventory.Interface.canonical_ip_addresses(addresses)
-            )
-
-          _ ->
-            changeset
-        end
-      end
+      change &Interface.canonicalize_ip_addresses/2
     end
 
     create :observe_host do
@@ -121,6 +141,9 @@ defmodule ServiceRadar.Inventory.Interface do
         :if_index,
         :if_name,
         :if_oper_status,
+        :oper_status_changed_at,
+        :prev_if_oper_status,
+        :last_up_at,
         :interface_kind,
         :if_phys_address,
         :metadata
@@ -129,6 +152,8 @@ defmodule ServiceRadar.Inventory.Interface do
       upsert? true
       upsert_identity :unique_interface
       upsert_fields [:timestamp, :if_name, :if_index, :if_oper_status, :interface_kind]
+
+      change OperStatusTransition
 
       change atomic_update(
                :if_phys_address,
@@ -140,6 +165,19 @@ defmodule ServiceRadar.Inventory.Interface do
                  end
                )
              )
+    end
+
+    create :observe_mapper do
+      description "Upsert a mapper-discovered interface while tracking oper status transitions"
+
+      accept @interface_fields
+
+      upsert? true
+      upsert_identity :unique_interface
+      upsert_fields @mapper_upsert_fields
+
+      change &Interface.canonicalize_ip_addresses/2
+      change OperStatusTransition
     end
 
     update :reassign_device do
@@ -302,6 +340,21 @@ defmodule ServiceRadar.Inventory.Interface do
     attribute :if_oper_status, :integer do
       public? true
       description "Operational status (1=up, 2=down, 3=testing)"
+    end
+
+    attribute :oper_status_changed_at, :utc_datetime_usec do
+      public? true
+      description "When if_oper_status last changed"
+    end
+
+    attribute :prev_if_oper_status, :integer do
+      public? true
+      description "Previous operational status before the last transition"
+    end
+
+    attribute :last_up_at, :utc_datetime_usec do
+      public? true
+      description "When the interface was last observed operationally up (if_oper_status == 1)"
     end
 
     attribute :if_type, :integer do
@@ -482,6 +535,41 @@ defmodule ServiceRadar.Inventory.Interface do
   end
 
   def canonical_ip_addresses(_addresses), do: []
+
+  @doc false
+  def canonicalize_ip_addresses(changeset, _context) do
+    case Ash.Changeset.fetch_change(changeset, :ip_addresses) do
+      {:ok, addresses} when is_list(addresses) ->
+        Ash.Changeset.change_attribute(
+          changeset,
+          :ip_addresses,
+          canonical_ip_addresses(addresses)
+        )
+
+      _ ->
+        changeset
+    end
+  end
+
+  @doc "Initial operational-status transition fields for a newly observed interface row."
+  @spec initial_oper_status_timestamps(integer() | nil, DateTime.t() | nil) :: %{
+          oper_status_changed_at: DateTime.t() | nil,
+          prev_if_oper_status: nil,
+          last_up_at: DateTime.t() | nil
+        }
+  def initial_oper_status_timestamps(status, %DateTime{} = observed_at) when is_integer(status) do
+    ts = DateTime.truncate(observed_at, :microsecond)
+
+    %{
+      oper_status_changed_at: ts,
+      prev_if_oper_status: nil,
+      last_up_at: if(status == 1, do: ts)
+    }
+  end
+
+  def initial_oper_status_timestamps(_status, _observed_at) do
+    %{oper_status_changed_at: nil, prev_if_oper_status: nil, last_up_at: nil}
+  end
 
   @doc "Whether a host port name encodes a dedicated guest and NIC slot."
   def guest_port_name?(name) when is_binary(name),

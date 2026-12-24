@@ -581,6 +581,34 @@ defmodule ServiceRadarWebNG.SRQL.EntityAccessTest do
       end
     end
 
+    test "bmp_peer_sessions requires observability.events.view and is exposed in Catalog" do
+      events_scope = %Scope{user: nil, permissions: MapSet.new(["observability.events.view"])}
+      devices_scope = %Scope{user: nil, permissions: MapSet.new(["devices.view"])}
+
+      for alias_name <- ~w(
+            bmp_peer_sessions
+            bmp_peer_session
+            bgp_peer_sessions
+            bgp_peer_session
+            bgp_peers
+            bmp_peers
+          ) do
+        assert {:ok, "observability.events.view"} = EntityAccess.permission_for_entity(alias_name)
+        assert :ok = EntityAccess.authorize("in:#{alias_name} limit:1", events_scope)
+        assert {:error, :forbidden} = EntityAccess.authorize("in:#{alias_name} limit:1", devices_scope)
+        assert {:error, :forbidden} = EntityAccess.authorize("in:#{alias_name} limit:1", nil)
+        assert Catalog.entity(alias_name).id == "bmp_peer_sessions"
+        assert {:ok, _ast} = Native.parse_ast("in:#{alias_name} limit:1")
+      end
+
+      entry = Catalog.entity("bmp_peer_sessions")
+      assert entry.default_sort_field == "last_transition_at"
+      assert "router_ip" in entry.filter_fields
+      assert "peer_asn" in entry.filter_fields
+      assert "interface_join_status" in entry.filter_fields
+      assert "router_ambiguous" in entry.known_values["interface_join_status"]
+    end
+
     test "horizon_paths requires observability.traces.view" do
       events_scope = %Scope{user: nil, permissions: MapSet.new(["observability.events.view"])}
       traces_scope = %Scope{user: nil, permissions: MapSet.new(["observability.traces.view"])}

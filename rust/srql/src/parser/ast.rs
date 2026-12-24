@@ -25,6 +25,7 @@ pub enum Entity {
     ScanActivity,
     DnsActivity,
     BmpEvents,
+    BmpPeerSessions,
     HorizonOutages,
     HorizonBgp,
     HorizonZombies,

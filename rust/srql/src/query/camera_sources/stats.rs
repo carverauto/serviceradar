@@ -143,6 +143,10 @@ fn group_field(field: &str) -> Result<(&'static str, &'static str)> {
         "assigned_agent_id" | "agent_id" => Ok(("assigned_agent_id", "cs.assigned_agent_id")),
         "region" => Ok(("region", REGION_SQL)),
         "model" => Ok(("model", MODEL_SQL)),
+        "tags.site" => Ok((
+            "tags.site",
+            "COALESCE((SELECT d.tags ->> 'site' FROM platform.ocsf_devices AS d WHERE d.uid = cs.device_uid), 'Unknown')",
+        )),
         other => Err(ServiceError::InvalidRequest(format!(
             "unsupported stats group field for camera_sources: '{other}'"
         ))),
