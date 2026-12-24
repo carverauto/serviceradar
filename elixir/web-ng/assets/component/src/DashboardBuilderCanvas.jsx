@@ -362,6 +362,15 @@ export function Component({
   const gridInstance = useRef(null)
   const syncingRef = useRef(false)
   const panelEntries = useMemo(() => normalizedPanelEntries(panels), [panels])
+  // Compared by value: new rows in a panel must not move the grid, which would
+  // undo a drag the operator has not finished.
+  const layoutKey = JSON.stringify(panelEntries.map(({panel, layout}) => ({id: panel.id, stored: panel.layout, layout})))
+  const gridLayouts = useMemo(() => JSON.parse(layoutKey), [layoutKey])
+  const pushEventRef = useRef(pushEvent)
+
+  useEffect(() => {
+    pushEventRef.current = pushEvent
+  }, [pushEvent])
 
   useEffect(() => {
     if (!gridRef.current) return
@@ -385,7 +394,7 @@ export function Component({
       gridInstance.current.on("change", (_event, _items) => {
         if (syncingRef.current) return
 
-        pushEvent("canvas_layout_change", {
+        pushEventRef.current("canvas_layout_change", {
           layouts: gridInstance.current
             .getGridItems()
             .map(item => ({
@@ -401,7 +410,7 @@ export function Component({
     }
 
     const grid = gridInstance.current
-    const ids = new Set(panelEntries.map(entry => entry.panel.id))
+    const ids = new Set(gridLayouts.map(entry => entry.id))
     syncingRef.current = true
     grid.getGridItems().forEach(item => {
       if (!ids.has(item.dataset.panelId)) {
@@ -410,8 +419,8 @@ export function Component({
     })
 
     grid.batchUpdate()
-    panelEntries.forEach(({panel, layout}) => {
-      const item = gridRef.current.querySelector(`[data-panel-id="${escapeSelector(panel.id)}"]`)
+    gridLayouts.forEach(({id, layout}) => {
+      const item = gridRef.current.querySelector(`[data-panel-id="${escapeSelector(id)}"]`)
       if (!item) return
       if (!item.gridstackNode) {
         grid.makeWidget(item)
@@ -424,7 +433,7 @@ export function Component({
     })
 
     return undefined
-  }, [panelEntries, canManage, pushEvent])
+  }, [gridLayouts, canManage])
 
   useEffect(() => {
     if (!gridInstance.current) return

@@ -15,6 +15,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.LayoutHelpers
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParams
+  alias ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelRefresh
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.ReportSchedules
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries
@@ -66,6 +67,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
       |> assign_report_schedule_form()
       |> assign_source_query_form()
       |> assign_panel_form()
+      |> PanelRefresh.attach(&RuntimeData.reload_panel/4)
 
     {:ok, socket}
   end
@@ -75,7 +77,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
     scope = socket.assigns.current_scope
     access_assigns = AccessControls.assigns(socket.assigns)
     folder_id = params["folder"]
-    socket = clear_stale_rendering(socket, {dashboard_id, folder_id})
+    socket = socket |> PanelRefresh.stop() |> clear_stale_rendering({dashboard_id, folder_id})
     current_variable_values = socket.assigns.variable_values
 
     socket =
@@ -141,7 +143,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
        |> assign(:page_title, dashboard.title)
        |> assign(:loading?, false)
        |> assign_grant_forms()
-       |> assign_panel_form()}
+       |> assign_panel_form()
+       |> PanelRefresh.start()}
     end
   end
 
@@ -157,14 +160,16 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
     {:noreply,
      socket
      |> assign(:loading?, false)
-     |> put_flash(:error, "Could not load dashboard: #{format_error(reason)}")}
+     |> put_flash(:error, "Could not load dashboard: #{format_error(reason)}")
+     |> PanelRefresh.start()}
   end
 
   def handle_async({:load_dashboard, _dashboard_id}, {:exit, reason}, socket) do
     {:noreply,
      socket
      |> assign(:loading?, false)
-     |> put_flash(:error, "Could not load dashboard: #{format_error(reason)}")}
+     |> put_flash(:error, "Could not load dashboard: #{format_error(reason)}")
+     |> PanelRefresh.start()}
   end
 
   @impl true
@@ -449,7 +454,6 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
 
   def handle_event("refresh_panel", %{"id" => id}, socket) do
     panel = Enum.find(socket.assigns.dashboard.panels || [], &(&1.id == id))
-    variables = DashboardVariables.list(socket.assigns.dashboard)
 
     case require_record(panel) do
       # A camera grid reads its own page; its panel result is only a query.
@@ -458,27 +462,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
         {:noreply, put_flash(socket, :info, "Panel refreshed")}
 
       {:ok, panel} ->
-        result =
-          RuntimeData.panel_result(
-            socket.assigns.current_scope,
-            panel,
-            socket.assigns.variable_values,
-            variables
-          )
-
-        trend =
-          RuntimeData.preview_trend_query(
-            socket.assigns.current_scope,
-            panel,
-            socket.assigns.variable_values,
-            variables
-          )
-
-        {:noreply,
-         socket
-         |> assign(:panel_results, Map.put(socket.assigns.panel_results, panel.id, result))
-         |> assign(:trend_results, Map.put(socket.assigns.trend_results, panel.id, trend))
-         |> put_flash(:info, "Panel refreshed")}
+        {:noreply, PanelRefresh.run_now(socket, panel)}
 
       {:error, reason} ->
         {:noreply, put_flash(socket, :error, "Panel refresh failed: #{format_error(reason)}")}
@@ -896,6 +880,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
 
         <section
           :if={!@loading? and @dashboard}
+          id="authored-dashboard-panels"
+          phx-hook="DashboardPanels"
           class="sr-authored-dashboard-grid grid grid-cols-1 gap-4 lg:grid-cols-12"
         >
           <.panel_result
@@ -1015,6 +1001,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
   defp reload_report_schedules(socket), do: socket
 
   defp reload_dashboard_panels(%{assigns: %{dashboard: %{id: dashboard_id} = dashboard}} = socket) do
+    socket = PanelRefresh.stop(socket)
     panels = Dashboards.list_authored_panels(socket.assigns.current_scope, dashboard_id)
     variables = DashboardVariables.list(dashboard)
 
@@ -1028,6 +1015,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
     |> assign(:dashboard, Map.put(dashboard, :panels, panels))
     |> assign(:panel_results, results)
     |> assign(:trend_results, trends)
+    |> PanelRefresh.start()
   end
 
   defp reload_dashboard_panels(socket), do: socket
@@ -1064,6 +1052,9 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.Show do
 
   defp format_error({:invalid_dashboard_slug, slug}),
     do: "Dashboard slug #{slug} must start with a letter and use only letters, numbers, and dashes"
+
+  defp format_error({:invalid_refresh_interval_seconds, _value, min, max}),
+    do: "Refresh interval must be 0 (off) or from #{min} to #{max} seconds"
 
   defp format_error(reason) when is_binary(reason), do: reason
   defp format_error(reason), do: inspect(reason)

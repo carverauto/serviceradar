@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNGWeb.CameraGridLiveTest do
   alias ServiceRadar.Identity.RBAC.Cache
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.TestSupport.CameraRelaySessionManagerStub
+  alias ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelRefresh
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData
 
   @moduletag :db_free
@@ -28,18 +29,28 @@ defmodule ServiceRadarWebNGWeb.CameraGridLiveTest do
     alias ServiceRadarWebNGWeb.AuthoredDashboardLive.Show
     alias ServiceRadarWebNGWeb.CameraGridLive
 
-    def mount(_params, %{"scope" => scope, "config" => config}, socket) do
-      panel = %{id: "wall", visual_type: :camera_grid, srql_query: "in:cameras", visual_config: config}
+    def mount(_params, %{"scope" => scope, "config" => config, "test" => test}, socket) do
+      wall = %{id: "wall", visual_type: :camera_grid, srql_query: "in:cameras", visual_config: config}
+      events = %{id: "events", visual_type: :table, srql_query: "in:events"}
+
+      load = fn _scope, _dashboard, panel, _values ->
+        send(test, {:reloaded, panel.id})
+        {:ok, {:ok, %{rows: [%{"message" => "Door opened"}]}}, nil}
+      end
 
       {:ok,
-       assign(socket,
+       socket
+       |> assign(
          current_scope: scope,
          config: config,
-         dashboard: %{panels: [panel]},
+         dashboard: %{panels: Enum.map([wall, events], &Map.put(&1, :refresh_interval_seconds, 5))},
+         editing_panel_id: nil,
          variable_values: %{},
          panel_results: %{},
          trend_results: %{}
-       )}
+       )
+       |> PanelRefresh.attach(load)
+       |> PanelRefresh.start()}
     end
 
     defdelegate handle_event(event, params, socket), to: Show
@@ -47,6 +58,7 @@ defmodule ServiceRadarWebNGWeb.CameraGridLiveTest do
     def render(assigns) do
       ~H"""
       <button phx-click="refresh_panel" phx-value-id="wall">Refresh</button>
+      <p>{inspect(@panel_results["events"])}</p>
       <CameraGridLive.grid
         socket={@socket}
         panel_id="wall"
@@ -280,6 +292,27 @@ defmodule ServiceRadarWebNGWeb.CameraGridLiveTest do
     refute_received {:opened, _id}
   end
 
+  test "the refresh interval of a dashboard leaves its playing cameras alone" do
+    install(cameras(2))
+    view = open_dashboard(%{"page_size" => 2})
+    grid = grid(view)
+    show(grid, [1, 2])
+    live = live_tiles(grid)
+    assert length(live) == 2
+    assert_received {:opened, _id}
+    assert_received {:opened, _id}
+
+    render_hook(view, "dashboard_tab_visibility", %{"visible" => true})
+    for id <- ["wall", "events"], do: send(view.pid, {PanelRefresh, {:due, id}})
+
+    assert render_async(view) =~ "Door opened"
+    assert_received {:reloaded, "events"}
+    refute_received {:reloaded, "wall"}
+    assert Enum.map(live_children(view), & &1.pid) == [grid.pid]
+    assert live_tiles(grid) == live
+    refute_received {:opened, _id}
+  end
+
   test "the name and the picture open the camera's live recordings page, or its own page without recordings" do
     install(cameras(1))
     id = camera_id(1)
@@ -315,7 +348,10 @@ defmodule ServiceRadarWebNGWeb.CameraGridLiveTest do
 
   defp open_dashboard(config) do
     scope = %Scope{user: %{id: @user_id, email: "wall@example.test", role: :viewer}, permissions: @permissions}
-    {:ok, view, _html} = live_isolated(build_conn(), Dashboard, session: %{"scope" => scope, "config" => config})
+
+    {:ok, view, _html} =
+      live_isolated(build_conn(), Dashboard, session: %{"scope" => scope, "config" => config, "test" => self()})
+
     view
   end
 
