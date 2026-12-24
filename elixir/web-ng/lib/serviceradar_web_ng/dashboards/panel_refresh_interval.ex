@@ -25,8 +25,7 @@ defmodule ServiceRadarWebNG.Dashboards.PanelRefreshInterval do
 
   @doc "A stored value as an interval that is allowed; 0 for one that is no interval."
   @spec effective(term()) :: non_neg_integer()
-  def effective(seconds) when is_integer(seconds) and seconds > 0,
-    do: seconds |> max(@min_seconds) |> min(@max_seconds)
+  def effective(seconds) when is_integer(seconds) and seconds > 0, do: seconds |> max(@min_seconds) |> min(@max_seconds)
 
   def effective(_seconds), do: 0
 

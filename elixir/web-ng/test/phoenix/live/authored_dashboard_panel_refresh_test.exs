@@ -20,8 +20,6 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardPanelRefreshTest do
 
     import ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComponents
 
-    alias ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelRefresh
-
     def mount(_params, %{"panels" => panels, "test" => test}, socket) do
       load = fn scope, _dashboard, panel, values ->
         send(test, {:load, self(), panel.id, {scope, values}})

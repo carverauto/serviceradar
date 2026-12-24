@@ -26,7 +26,6 @@ defmodule ServiceRadarWebNGWeb.CameraGridLiveTest do
     @moduledoc false
     use Phoenix.LiveView
 
-    alias ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelRefresh
     alias ServiceRadarWebNGWeb.AuthoredDashboardLive.Show
     alias ServiceRadarWebNGWeb.CameraGridLive
 
@@ -349,7 +348,10 @@ defmodule ServiceRadarWebNGWeb.CameraGridLiveTest do
 
   defp open_dashboard(config) do
     scope = %Scope{user: %{id: @user_id, email: "wall@example.test", role: :viewer}, permissions: @permissions}
-    {:ok, view, _html} = live_isolated(build_conn(), Dashboard, session: %{"scope" => scope, "config" => config, "test" => self()})
+
+    {:ok, view, _html} =
+      live_isolated(build_conn(), Dashboard, session: %{"scope" => scope, "config" => config, "test" => self()})
+
     view
   end
 

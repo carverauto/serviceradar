@@ -72,7 +72,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParams do
       "layout_y" => to_string(map_value(layout, "y", 0)),
       "layout_w" => to_string(map_value(layout, "w", 12)),
       "layout_h" => to_string(map_value(layout, "h", 8)),
-      "refresh_interval_seconds" => panel |> Map.get(:refresh_interval_seconds) |> PanelRefreshInterval.effective() |> to_string(),
+      "refresh_interval_seconds" =>
+        panel |> Map.get(:refresh_interval_seconds) |> PanelRefreshInterval.effective() |> to_string(),
       "position" => to_string(map_value(panel, :position, 0))
     })
   end

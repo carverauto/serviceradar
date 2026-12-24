@@ -236,6 +236,5 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelRefresh do
   defp state(socket), do: Map.fetch!(socket.private, __MODULE__)
   defp put_state(socket, changes), do: put_private(socket, __MODULE__, Map.merge(state(socket), Map.new(changes)))
 
-  defp put_entry(socket, panel_id, entry),
-    do: put_state(socket, panels: Map.put(state(socket).panels, panel_id, entry))
+  defp put_entry(socket, panel_id, entry), do: put_state(socket, panels: Map.put(state(socket).panels, panel_id, entry))
 end
