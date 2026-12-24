@@ -4993,10 +4993,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
 
       if rearm? or session_changed?, do: schedule_live_relay_refresh(refreshed)
 
-      socket
-      |> then(&if(session_changed?, do: reset_live_pause(&1), else: &1))
-      |> assign(:live_tile, refreshed)
-      |> subscribe_live_tile(refreshed)
+      replace_live_tile(socket, refreshed, session_changed?)
     else
       socket
     end
@@ -5006,8 +5003,16 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   defp live_tiles(_socket), do: []
 
   defp show_recovered_tile(socket, shown, tile) do
-    if CameraMultiview.session_id(tile) != CameraMultiview.session_id(shown), do: schedule_live_relay_refresh(tile)
-    socket |> assign(:live_tile, tile) |> subscribe_live_tile(tile)
+    session_changed? = CameraMultiview.session_id(tile) != CameraMultiview.session_id(shown)
+    if session_changed?, do: schedule_live_relay_refresh(tile)
+    replace_live_tile(socket, tile, session_changed?)
+  end
+
+  defp replace_live_tile(socket, tile, session_changed?) do
+    socket
+    |> then(&if(session_changed?, do: reset_live_pause(&1), else: &1))
+    |> assign(:live_tile, tile)
+    |> subscribe_live_tile(tile)
   end
 
   defp subscribe_live_tile(socket, tile) do
