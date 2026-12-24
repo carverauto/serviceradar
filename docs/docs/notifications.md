@@ -652,7 +652,9 @@ What the log shows that a chat channel cannot:
 
 ### Deliveries outlive their alerts
 
-Resolved and suppressed alerts are hard-deleted after a default of three days.
+Resolved and suppressed alerts are hard-deleted after a default of three days,
+counted from when an alert was resolved, or from when it was raised if it was
+suppressed.
 A delivery therefore outlives the alert it points at, which is why every delivery
 carries a required `alert_snapshot` - the log still renders after the alert row is
 gone. Deliveries have their **own** retention, defaulting to 30 days and
@@ -816,7 +818,8 @@ ways to do it.
 The alert detail page has Acknowledge, Snooze, and Resolve controls, and the
 alerts list supports bulk acknowledge and snooze. These require
 `observability.alerts.manage` - the existing permission whose description
-("Acknowledge and resolve alerts") is finally true. The alert page also renders
+("Acknowledge and resolve alerts") is finally true - together with
+`observability.alerts.view` to read the alert. The alert page also renders
 that alert's delivery history, suppressed rows included.
 
 ### From inside the notification: action links

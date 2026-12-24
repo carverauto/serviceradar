@@ -1,0 +1,36 @@
+{
+  "id": "00000000-0000-4000-8000-000000000005",
+  "title": "Closet template",
+  "description": "One closet at a time",
+  "favorite": false,
+  "template": true,
+  "web_path": "/dashboard/closet-template",
+  "folder": {
+    "id": "00000000-0000-4000-8000-000000000011",
+    "path": [
+      {
+        "id": "00000000-0000-4000-8000-000000000010",
+        "title": "SITE01"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000011",
+        "title": "Closet A"
+      }
+    ]
+  },
+  "variables": [],
+  "panels": [
+    {
+      "id": "devices-online",
+      "title": "Devices online",
+      "type": "stat",
+      "layout": {
+        "x": 0,
+        "y": 0,
+        "w": 3,
+        "h": 2
+      },
+      "refresh_seconds": 30
+    }
+  ]
+}

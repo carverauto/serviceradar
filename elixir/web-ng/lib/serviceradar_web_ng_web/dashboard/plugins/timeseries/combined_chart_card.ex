@@ -165,6 +165,15 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.CombinedChartCard do
             <% end %>
           </g>
 
+          <ChartCard.not_yet_svg
+            x={@data.not_yet_x}
+            chart_right_pad={@chart_right_pad}
+            chart_top_pad={@chart_top_pad}
+            chart_bottom_pad={@chart_bottom_pad}
+            chart_width={@chart_width}
+            chart_height={@chart_height}
+          />
+
           <ChartCard.annotation_markers_svg
             annotations={@data.annotations}
             chart_top_pad={@chart_top_pad}

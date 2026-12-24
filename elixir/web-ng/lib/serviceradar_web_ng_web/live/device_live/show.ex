@@ -2077,8 +2077,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.Show do
              socket.assigns.network_interfaces,
              socket.assigns.current_scope,
              time_range: time_range,
-             bucket: @detail_metric_bucket,
-             limit: 1_000
+             bucket: @detail_metric_bucket
            ) do
       [
         %{

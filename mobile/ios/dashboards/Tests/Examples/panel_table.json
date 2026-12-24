@@ -1,0 +1,5 @@
+{"panel_id": "b1000000-0000-4000-8000-000000000001", "type": "table", "generated_at": "2027-01-02T03:04:05Z",
+ "data": {"kind": "table", "truncated": false,
+  "columns": [{"key": "host", "label": "Host", "type": "string"}, {"key": "count", "label": "Count", "type": "added_later"}],
+  "rows": [["host01", 9007199254740993], ["host02", 0.5], ["{\"a\":1}", null], ["short"], [true, false, true], "text"]},
+ "error": null}

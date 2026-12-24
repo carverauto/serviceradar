@@ -23,14 +23,15 @@ defmodule ServiceRadarWebNGWeb.OIDCController do
   alias ServiceRadarWebNGWeb.Auth.OIDCStrategy
   alias ServiceRadarWebNGWeb.Auth.SSOProvisioning
   alias ServiceRadarWebNGWeb.ClientIP
+  alias ServiceRadarWebNGWeb.SignInLimits
   alias ServiceRadarWebNGWeb.UserAuth
 
   require Logger
 
   plug :fetch_session
 
-  # Rate limiting for the callback happens at the
-  # `:rate_limit_auth_oidc` pipeline (router.ex).
+  # The `:rate_limit_auth_oidc` pipeline (router.ex) counts each callback as a
+  # failure of its address. Only a sign-in that succeeds returns that place.
 
   defp get_client_ip(conn) do
     ClientIP.get(conn)
@@ -123,12 +124,8 @@ defmodule ServiceRadarWebNGWeb.OIDCController do
 
   # Private functions
 
-  defp valid_oidc_callback_session?(state, stored_state, stored_nonce)
-       when is_binary(state) and is_binary(stored_state) and is_binary(stored_nonce) do
-    Plug.Crypto.secure_compare(state, stored_state)
-  end
-
-  defp valid_oidc_callback_session?(_state, _stored_state, _stored_nonce), do: false
+  defp valid_oidc_callback_session?(state, stored_state, stored_nonce),
+    do: is_binary(stored_nonce) and SignInLimits.valid_state?(state, stored_state)
 
   defp valid_pkce_verifier?(verifier) when is_binary(verifier) and verifier != "", do: true
   defp valid_pkce_verifier?(_verifier), do: false
@@ -208,6 +205,7 @@ defmodule ServiceRadarWebNGWeb.OIDCController do
     with {:ok, user_info} <- OIDCClient.extract_user_info(claims),
          {:ok, user} <- find_or_create_user(user_info, claims),
          {:ok, user} <- SSOProvisioning.record_successful_authentication(user, :oidc, actor) do
+      SignInLimits.accept_oidc(conn)
       session_claims = Map.put(claims, "service_radar_auth_method", "oidc")
 
       # Trigger auth hooks

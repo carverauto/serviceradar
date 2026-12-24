@@ -58,6 +58,7 @@ SIGNING_WORKFLOWS = (
     "native-addons.yml",
     "external-wasm-plugin.yml",
     "publish-dockerfile-image.yml",
+    "publish-onvif-replayer.yml",
     *CUDA_SIGNING_WORKFLOWS,
 )
 LEDGER_ARTIFACT_PREFIX = "signing-ledger-"

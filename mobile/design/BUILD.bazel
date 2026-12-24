@@ -1,0 +1,88 @@
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_python//python:py_library.bzl", "py_library")
+load("@rules_python//python:py_test.bzl", "py_test")
+load("@rules_swift//swift:swift.bzl", "swift_library")
+
+exports_files(
+    ["tokens.json"],
+    visibility = ["//ios/core:__pkg__"],
+)
+
+py_library(
+    name = "generator",
+    srcs = [
+        "kotlin_source.py",
+        "source_text.py",
+        "swift_source.py",
+        "tokens.py",
+    ],
+    imports = ["."],
+)
+
+py_binary(
+    name = "generate",
+    srcs = ["generate.py"],
+    deps = [":generator"],
+)
+
+[
+    genrule(
+        name = "%s_source" % language,
+        srcs = ["tokens.json"],
+        outs = [out],
+        cmd = "$(execpath :generate) %s $(execpath tokens.json) $@" % language,
+        tools = [":generate"],
+    )
+    for language, out in [
+        ("swift", "DesignTokens.swift"),
+        ("kotlin", "DesignTokens.kt"),
+    ]
+]
+
+# Needs Xcode, so it is manual and built by the macOS workflow.
+swift_library(
+    name = "tokens_swift",
+    srcs = ["DesignTokens.swift"],
+    copts = [
+        "-swift-version",
+        "6",
+        "-warnings-as-errors",
+    ],
+    module_name = "ServiceRadarDesign",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:ios"],
+    visibility = ["//visibility:public"],
+)
+
+kt_android_library(
+    name = "tokens_kotlin",
+    srcs = ["DesignTokens.kt"],
+    custom_package = "com.serviceradar.mobile.design",
+    manifest = "android/AndroidManifest.xml",
+    resource_files = glob(["android/res/**"]),
+    visibility = ["//visibility:public"],
+    deps = [
+        "@mobile_maven//:androidx_compose_material3_material3",
+        "@mobile_maven//:androidx_compose_runtime_runtime",
+        "@mobile_maven//:androidx_compose_ui_ui_graphics",
+        "@mobile_maven//:androidx_compose_ui_ui_text",
+        "@mobile_maven//:androidx_compose_ui_ui_unit",
+    ],
+)
+
+[
+    py_test(
+        name = name,
+        size = "small",
+        srcs = [name + ".py"],
+        data = ["tokens.json"],
+        env = {"TOKENS": "$(rootpath tokens.json)"},
+        deps = [":generator"],
+    )
+    for name in [
+        "contrast_test",
+        "generator_test",
+        "tokens_test",
+    ]
+]

@@ -249,19 +249,19 @@ function MiniVisual({panel, timezone = DEFAULT_TIME_ZONE}) {
     return (
       <div className="flex h-full min-h-0 flex-col justify-center gap-1.5 overflow-hidden">
         <div className="flex min-w-0 items-baseline gap-2">
-          <div className="shrink-0 text-2xl font-semibold tracking-normal text-slate-100">
+          <div className="shrink-0 text-2xl font-semibold tracking-normal text-sr-ink">
             {displayValue}
-            <span className="text-sm text-slate-400">{unit}</span>
+            <span className="text-sm text-sr-muted">{unit}</span>
           </div>
-          <div className="min-w-0 truncate text-xs text-slate-400">{label}</div>
+          <div className="min-w-0 truncate text-xs text-sr-muted">{label}</div>
         </div>
         {denominator > 0 && ["gauge", "availability"].includes(visual) ? (
-          <div className="truncate text-[11px] text-slate-500">
+          <div className="truncate text-[11px] text-sr-muted">
             {visual === "availability" ? `${raw} of ${denominator} ${countLabel(denominator, entityLabel(panel))} available` : `${raw} of ${denominator}`}
           </div>
         ) : null}
         {["gauge", "availability"].includes(visual) ? (
-          <div className="h-2 overflow-hidden rounded-full bg-slate-800">
+          <div className="h-2 overflow-hidden rounded-full bg-sr-line">
             <div className="h-full rounded-full bg-cyan-400" style={{width: `${Math.max(0, Math.min(Number(displayValue), 100))}%`}} />
           </div>
         ) : null}
@@ -276,7 +276,7 @@ function MiniVisual({panel, timezone = DEFAULT_TIME_ZONE}) {
     const columnMetadata = fieldMetadata(fields, columnField)
 
     return (
-      <div className="overflow-hidden rounded border border-slate-800">
+      <div className="overflow-hidden rounded border border-sr-line">
         <table className="table table-xs">
           <thead>
             <tr>
@@ -320,7 +320,7 @@ function MiniVisual({panel, timezone = DEFAULT_TIME_ZONE}) {
   }
 
   return (
-    <div className="overflow-hidden rounded border border-slate-800">
+    <div className="overflow-hidden rounded border border-sr-line">
       <table className="table table-xs">
         <thead>
           <tr>{fields.slice(0, 4).map(field => <th key={field.name}>{field.name}</th>)}</tr>
@@ -444,65 +444,65 @@ export function Component({
   const selectedPanel = panels.find(panel => panel.id === selectedId)
 
   return (
-    <div className="grid min-h-[560px] grid-cols-1 gap-4 text-slate-100 xl:grid-cols-[240px_minmax(0,1fr)]">
-      <aside className="rounded-lg border border-slate-800/80 bg-[#0b1220]/95 p-4 shadow-xl shadow-cyan-950/10 backdrop-blur-md">
+    <div className="grid min-h-[560px] grid-cols-1 gap-4 text-sr-ink xl:grid-cols-[240px_minmax(0,1fr)]">
+      <aside className="rounded-lg border border-sr-line bg-sr-surface p-4 shadow-sm">
         <div className="mb-3">
-          <div className="text-xs font-semibold uppercase tracking-normal text-cyan-400">Workbench</div>
+          <div className="text-xs font-semibold uppercase tracking-normal text-sr-brand">Workbench</div>
           <div className="mt-1 text-lg font-semibold tracking-normal">Layout Canvas</div>
-          <p className="mt-2 text-xs leading-5 text-slate-400">
+          <p className="mt-2 text-xs leading-5 text-sr-muted">
             Run a source query above, add compatible outputs, then place or resize them here.
           </p>
         </div>
-        <div className="rounded-md border border-slate-800 bg-slate-950/60 p-3">
-          <div className="text-xs font-semibold uppercase tracking-normal text-slate-400">Advanced</div>
-          <p className="mt-1 text-xs leading-5 text-slate-500">
+        <div className="rounded-md border border-sr-line bg-sr-canvas p-3">
+          <div className="text-xs font-semibold uppercase tracking-normal text-sr-muted">Advanced</div>
+          <p className="mt-1 text-xs leading-5 text-sr-muted">
             Custom panels are still available for existing workflows, but new dashboards should start from a source query.
           </p>
           <button
             type="button"
-            className="btn btn-sm mt-3 w-full justify-start rounded-md border-slate-800 bg-slate-950/70 text-slate-200 hover:border-cyan-500/40 hover:bg-cyan-950/30"
+            className="btn btn-sm mt-3 w-full justify-start rounded-md border-sr-line bg-sr-canvas text-sr-ink hover:border-sr-brand/40 hover:bg-sr-brand/10"
             disabled={!canManage}
             onClick={() => pushEvent("canvas_add_panel", {visualType: "table"})}
           >
             Add custom panel
           </button>
         </div>
-        <div className="mt-4 rounded-md border border-slate-800 bg-slate-950/60 p-3">
+        <div className="mt-4 rounded-md border border-sr-line bg-sr-canvas p-3">
           <div className="flex items-center justify-between gap-2 text-xs">
-            <span className="text-slate-400">Panels</span>
+            <span className="text-sr-muted">Panels</span>
             <span className="font-mono font-semibold">{panels.length}</span>
           </div>
           <div className="mt-2 flex items-center justify-between gap-2 text-xs">
-            <span className="text-slate-400">Selected</span>
+            <span className="text-sr-muted">Selected</span>
             <span className="truncate font-mono font-semibold">
               {selectedPanel?.title || "None"}
             </span>
           </div>
           <div className="mt-2 flex items-center justify-between gap-2 text-xs">
-            <span className="text-slate-400">Layout</span>
+            <span className="text-sr-muted">Layout</span>
             <span className="font-mono font-semibold">{canManage ? "Editable" : "Read only"}</span>
           </div>
         </div>
       </aside>
 
-      <main className="rounded-lg border border-slate-800/80 bg-[#0b1220]/80 p-4 shadow-xl shadow-cyan-950/10 backdrop-blur-md">
+      <main className="rounded-lg border border-sr-line bg-sr-surface p-4 shadow-sm">
         <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
           <div>
-            <div className="text-lg font-semibold tracking-normal text-slate-100">Dashboard Canvas</div>
-            <p className="text-xs text-slate-400">
+            <div className="text-lg font-semibold tracking-normal text-sr-ink">Dashboard Canvas</div>
+            <p className="text-xs text-sr-muted">
               Drag panels by their header, resize from the edges, and click a panel to open its composer.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {selectedPanel ? (
-              <span className="badge badge-outline max-w-72 truncate border-cyan-500/30 text-cyan-300">
+              <span className="badge badge-outline max-w-72 truncate border-sr-brand/30 text-sr-brand">
                 Editing {selectedPanel.title}
               </span>
             ) : null}
-            <span className="badge badge-outline border-slate-700 text-slate-300">{panels.length} panels</span>
+            <span className="badge badge-outline border-sr-line text-sr-muted">{panels.length} panels</span>
           </div>
         </div>
-        <div className="relative min-h-[500px] rounded-lg border border-slate-800 bg-slate-950/60 p-2">
+        <div className="relative min-h-[500px] rounded-lg border border-sr-line bg-sr-canvas p-2">
           <div ref={gridRef} className="grid-stack min-h-[500px]">
             {panelEntries.map(({panel, layout}) => {
               const selected = panel.id === selectedId
@@ -519,20 +519,20 @@ export function Component({
                   gs-h={layout.h}
                 >
                   <div
-                    className={`grid-stack-item-content group overflow-hidden rounded-lg border bg-[#0f172a]/95 shadow-lg transition-shadow hover:shadow-cyan-950/20 ${selected ? "border-cyan-400 ring-1 ring-cyan-400/30" : "border-slate-800"}`}
+                    className={`grid-stack-item-content group overflow-hidden rounded-lg border bg-sr-surface shadow-lg transition-shadow hover:shadow-cyan-950/20 ${selected ? "border-cyan-400 ring-1 ring-cyan-400/30" : "border-sr-line"}`}
                     onClick={() => pushEvent("canvas_select_panel", {id: panel.id})}
                   >
-                    <div className="sr-dashboard-canvas-drag-handle flex cursor-move select-none items-center justify-between gap-2 border-b border-slate-800 px-3 py-2">
+                    <div className="sr-dashboard-canvas-drag-handle flex cursor-move select-none items-center justify-between gap-2 border-b border-sr-line px-3 py-2">
                       <div className="min-w-0">
                         <div className="flex min-w-0 items-center gap-2">
-                          <div className="truncate text-sm font-semibold text-slate-100">{panel.title}</div>
+                          <div className="truncate text-sm font-semibold text-sr-ink">{panel.title}</div>
                           {panel.refresh_interval_seconds > 0 ? (
                             <span className="badge badge-xs badge-outline shrink-0">
                               {panel.refresh_interval_seconds}s
                             </span>
                           ) : null}
                           {layout.autoFilled ? (
-                            <span className="badge badge-xs border-emerald-500/30 text-emerald-300">
+                            <span className="badge badge-xs border-emerald-500/30 text-emerald-700 dark:text-emerald-300">
                               full row
                             </span>
                           ) : null}
@@ -540,7 +540,7 @@ export function Component({
                         {!compact ? (
                           <button
                             type="button"
-                            className="mt-1 max-w-full truncate rounded border border-slate-800 bg-slate-950/70 px-1.5 py-0.5 text-left font-mono text-[11px] text-cyan-300"
+                            className="mt-1 max-w-full truncate rounded border border-sr-line bg-sr-canvas px-1.5 py-0.5 text-left font-mono text-[11px] text-sr-brand"
                             title="Open panel composer"
                             onClick={event => stopAndRun(event, () => pushEvent("canvas_select_panel", {id: panel.id}))}
                           >
@@ -549,7 +549,7 @@ export function Component({
                         ) : null}
                       </div>
                       <div className="flex shrink-0 items-center gap-1">
-                        <span className="badge badge-xs badge-outline border-cyan-500/30 text-cyan-300">{VISUAL_LABELS[panel.visual_type] || panel.visual_type}</span>
+                        <span className="badge badge-xs badge-outline border-sr-brand/30 text-sr-brand">{VISUAL_LABELS[panel.visual_type] || panel.visual_type}</span>
                         {canManage ? (
                           <div className="hidden items-center gap-1 group-hover:flex">
                             <button
@@ -585,7 +585,7 @@ export function Component({
             })}
           </div>
           {panels.length === 0 ? (
-            <div className="pointer-events-none absolute inset-3 flex items-center justify-center rounded-lg border border-dashed border-slate-800 text-center text-sm text-slate-500">
+            <div className="pointer-events-none absolute inset-3 flex items-center justify-center rounded-lg border border-dashed border-sr-line text-center text-sm text-sr-muted">
               <div>
                 <div className="font-semibold">No panels yet</div>
                 <div className="mt-1 text-xs">Add a visualization from the palette to start building the dashboard.</div>

@@ -43,7 +43,7 @@ DOCS_PATTERNS = (
     "openspec/**",
 )
 
-# Paths inside DOCS_PATTERNS that a build or test reads. Touching one runs everything.
+# Paths inside DOCS_PATTERNS that a build or test reads. Touching one is not docs-only.
 # Audited against the Markdown sources in the build graph:
 #   bazel query 'filter("^//.*\.md$", kind("source file", deps(//...)))'
 # and against code that reads Markdown (@external_resource, File.read!, include_str!,
@@ -131,15 +131,41 @@ def github_filter_matches(patterns: Iterable[str], path: str) -> bool:
     return included
 
 
+def _markdown_inputs_within(scope: Iterable[str]) -> list[str]:
+    """The Markdown build inputs that may be inside the scope, narrowed to it.
+
+    One that starts with a wildcard may be in any directory and stays as it is.
+    """
+    for entry in scope:
+        if entry.endswith(".md") or (entry.endswith("/**") and "*" in entry.removesuffix("/**")):
+            raise ValueError(f"unsupported scope entry {entry!r}: name a fixed directory/** or a non-Markdown file")
+    directories = [entry.removesuffix("**") for entry in scope if entry.endswith("/**")]
+    inputs: list[str] = []
+    for pattern in BUILD_INPUT_PATTERNS:
+        if pattern.startswith("**/"):
+            if pattern.endswith(".md"):
+                raise ValueError(f"unsupported build input {pattern!r}: a **/ input must be a directory/** or not Markdown")
+            inputs += [f"{pattern}/*.md"] if pattern.endswith("/**") else []
+        elif pattern.endswith("/**"):
+            root = pattern.removesuffix("**")
+            if any(root.startswith(directory) for directory in directories):
+                inputs.append(f"{pattern}/*.md")
+            else:
+                inputs += [f"{directory}**/*.md" for directory in directories if directory.startswith(root)]
+        elif pattern.endswith(".md") and github_filter_matches(scope, pattern):
+            inputs.append(pattern)
+    return inputs
+
+
 def github_paths_filter(scope: Iterable[str] | None = None) -> list[str]:
     """The `paths:` filter for a workflow that must not run on a docs-only change.
 
     With no scope the workflow covers every path: the docs patterns are negated after the
     catch-all and the build inputs re-included after them. With a scope (a workflow that
     already lists its paths) only Markdown can be docs inside it, so Markdown is negated
-    and the Markdown build inputs re-included. Those re-includes are not limited to the
-    scope, so the workflow may also run for a build-input Markdown file outside it, never
-    for a docs-only path.
+    and the Markdown build inputs re-included. A build input below another directory, such
+    as docs/docs, stays out. One that may be in any directory, such as testdata, may also
+    start the workflow from outside the scope.
     """
     if scope is None:
         return [
@@ -147,12 +173,8 @@ def github_paths_filter(scope: Iterable[str] | None = None) -> list[str]:
             *(f"!{pattern}" for pattern in DOCS_PATTERNS),
             *BUILD_INPUT_PATTERNS,
         ]
-    markdown_inputs = [
-        pattern if pattern.endswith(".md") else f"{pattern}/*.md"
-        for pattern in BUILD_INPUT_PATTERNS
-        if pattern.endswith(".md") or pattern.endswith("/**")
-    ]
-    return [*scope, "!**/*.md", *markdown_inputs]
+    scope = [*scope]
+    return [*scope, "!**/*.md", *_markdown_inputs_within(scope)]
 
 
 def _normalize(path: str) -> str:

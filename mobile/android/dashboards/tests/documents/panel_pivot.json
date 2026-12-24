@@ -1,0 +1,3 @@
+{"panel_id": "panel-1", "type": "pivot", "generated_at": "2026-05-04T10:20:30.123456Z", "error": null,
+ "data": {"kind": "pivot", "row_label": "Site", "columns": ["up", "down"], "truncated": false,
+          "rows": [{"label": "SITE01", "cells": [40, 2]}, {"label": "SITE02", "cells": [null, "n/a"]}]}}

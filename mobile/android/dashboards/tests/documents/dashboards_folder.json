@@ -1,0 +1,15 @@
+{"folder": {"id": "22222222-2222-4222-8222-222222222222", "title": "Building 1"},
+ "breadcrumbs": [{"id": "11111111-1111-4111-8111-111111111111", "title": "SITE01"}, {"id": "22222222-2222-4222-8222-222222222222", "title": "Building 1"}],
+ "folders": [{"id": "33333333-3333-4333-8333-333333333333", "title": "Floor 2",
+              "path": [{"id": "11111111-1111-4111-8111-111111111111", "title": "SITE01"}, {"id": "22222222-2222-4222-8222-222222222222", "title": "Building 1"}]}],
+ "dashboards": [
+   {"type": "authored", "id": "aaaaaaaa-0000-4000-8000-000000000001", "title": "Uplinks", "description": "Traffic of the uplinks", "favorite": true,
+    "template": false, "folder_id": null, "path": [{"id": "11111111-1111-4111-8111-111111111111", "title": "SITE01"}], "web_path": "/dashboard/aaaaaaaa-0000-4000-8000-000000000001"},
+   {"type": "package", "id": "site-map", "title": "Site map", "description": null, "favorite": false,
+    "template": false, "folder_id": null, "path": [], "web_path": "/dashboards/site-map"}],
+ "templates": [
+   {"type": "authored", "id": "aaaaaaaa-0000-4000-8000-000000000002", "title": "Folder overview", "description": null, "favorite": false,
+    "template": true, "folder_id": "22222222-2222-4222-8222-222222222222", "path": [{"id": "11111111-1111-4111-8111-111111111111", "title": "SITE01"}],
+    "web_path": "/dashboard/aaaaaaaa-0000-4000-8000-000000000002?folder=22222222-2222-4222-8222-222222222222"}],
+ "favorites": [],
+ "next_page": 1}

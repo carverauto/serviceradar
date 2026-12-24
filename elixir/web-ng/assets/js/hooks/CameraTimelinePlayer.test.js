@@ -230,7 +230,7 @@ describe("CameraTimelinePlayer hook", () => {
         {getResponseHeader: name => (name.toLowerCase() === "x-recording-copy" ? "local; provisional" : null)}
       )
 
-      expect(copyBadge.textContent).toBe("Serving: local; provisional")
+      expect(copyBadge.textContent).toBe("Serving: local")
       expect(copyBadge.dataset.servedCopy).toBe("local; provisional")
 
       // Not yet at window end (10s remaining): does not advance prematurely
@@ -1168,4 +1168,170 @@ it("renders escaped timed labels independently of boxes within a half-open inter
     tooltip: "Sale · 00:33",
   })
   expect(segments[0].startSec).toBeCloseTo(33, 3)
+})
+
+it("preserves custom_detection and camera_event labels, cluster occurrence counts, and high-severity styling on the scrubber", () => {
+  const windowEvents = parseScrubberEvents(
+    JSON.stringify([
+      {
+        category: "custom_detection",
+        source_kind: "vantage_sdk",
+        label: "PPE Missing: Hard Hat",
+        severity_id: 4,
+        occurrence_count: 3,
+        start_offset_seconds: 12.0,
+        end_offset_seconds: 16.0,
+        confidence: 0.95,
+      },
+      {
+        category: "camera_event",
+        source_kind: "mqtt",
+        label: "MotionAlarm (+5)",
+        severity_id: 2,
+        occurrence_count: 6,
+        start_offset_seconds: 40.0,
+        end_offset_seconds: 44.0,
+      },
+    ])
+  )
+
+  const segments = buildScrubberEventSegments([], windowEvents, 120)
+  expect(segments).toHaveLength(2)
+
+  const ppe = segments.find(s => s.category === "custom_detection")
+  expect(ppe).toBeDefined()
+  expect(ppe.label).toBe("PPE Missing: Hard Hat")
+  expect(ppe.severityId).toBe(4)
+  expect(ppe.occurrenceCount).toBe(3)
+  expect(ppe.tooltip).toContain("PPE Missing: Hard Hat (3x)")
+
+  const mqtt = segments.find(s => s.category === "camera_event")
+  expect(mqtt).toBeDefined()
+  expect(mqtt.label).toBe("MotionAlarm (+5)")
+  expect(mqtt.occurrenceCount).toBe(6)
+  expect(mqtt.tooltip).toContain("MotionAlarm (+5)")
+  expect(mqtt.tooltip).not.toContain("(6x)")
+})
+
+it("does not double-count overlay frames inside a coalesced window event or keep stale cluster suffixes when merging", () => {
+  const windowEvents = parseScrubberEvents(
+    JSON.stringify([
+      {
+        category: "person",
+        label: "Person",
+        occurrence_count: 3,
+        start_offset_seconds: 10.0,
+        end_offset_seconds: 12.0,
+        confidence: 0.9,
+      },
+    ])
+  )
+  const [overlapping] = buildScrubberEventSegments(
+    [
+      {offsetSeconds: 10, objectClass: "person", score: 0.8},
+      {offsetSeconds: 11, objectClass: "person", score: 0.85},
+      {offsetSeconds: 12, objectClass: "person", score: 0.9},
+    ],
+    windowEvents,
+    60
+  )
+  expect(overlapping.occurrenceCount).toBe(3)
+  expect(overlapping.tooltip).toContain("Person (3x)")
+
+  const bucketed = parseScrubberEvents(
+    JSON.stringify([
+      {category: "person", label: "Person (+2)", occurrence_count: 3, start_offset_seconds: 20, end_offset_seconds: 21},
+      {category: "person", label: "Person (+1)", occurrence_count: 2, start_offset_seconds: 22, end_offset_seconds: 23},
+    ])
+  )
+  const [merged] = buildScrubberEventSegments([], bucketed, 60)
+  expect(merged.occurrenceCount).toBe(5)
+  expect(merged.label).toBe("Person")
+  expect(merged.tooltip).toContain("Person (5x)")
+  expect(merged.tooltip).not.toContain("(+2)")
+})
+
+it("buckets dense timed labels and coalesces dense events on long (>2m) playback scrubbers without covering the bar", () => {
+  const winStartUs = 1_700_000_000_000_000
+  const durationSec = 3600
+  // 200 POS timed labels spaced 18s apart across a 1-hour window
+  const timedLabels = Array.from({length: 200}, (_, idx) => ({
+    timed_label: "Sale $12.50",
+    timeline_ts_us: winStartUs + idx * 18 * 1_000_000,
+  }))
+  // 120 MQTT camera events spaced 30s apart across the same 1-hour window
+  const windowEvents = parseScrubberEvents(
+    JSON.stringify(
+      Array.from({length: 120}, (_, idx) => ({
+        category: "camera_event",
+        source_kind: "mqtt",
+        label: "MotionAlarm",
+        severity_id: 2,
+        occurrence_count: 1,
+        start_offset_seconds: idx * 30,
+        end_offset_seconds: idx * 30 + 2,
+      }))
+    )
+  )
+
+  const segments = buildScrubberEventSegments([], windowEvents, durationSec, {
+    timedLabels,
+    windowStartUs: winStartUs,
+  })
+
+  const metaSegs = segments.filter(s => s.category === "metadata")
+  expect(metaSegs.length).toBeGreaterThan(0)
+  expect(metaSegs.length).toBeLessThanOrEqual(24)
+  expect(metaSegs.reduce((sum, s) => sum + s.occurrenceCount, 0)).toBe(200)
+  expect(metaSegs.every(s => s.widthPct <= 0.7)).toBe(true)
+  expect(metaSegs[0].tooltip).toContain("Sale $12.50 (")
+
+  const eventSegs = segments.filter(s => s.category === "camera_event")
+  expect(eventSegs.length).toBeGreaterThan(0)
+  expect(eventSegs.length).toBeLessThanOrEqual(40)
+  expect(eventSegs.reduce((sum, s) => sum + s.occurrenceCount, 0)).toBe(120)
+  expect(eventSegs.every(s => s.widthPct <= 3.5)).toBe(true)
+})
+
+it("keeps sparse motion bursts separate on long playback scrubbers instead of chaining them into one bar", () => {
+  const windowEvents = parseScrubberEvents(
+    JSON.stringify(
+      Array.from({length: 10}, (_, idx) => ({
+        category: "motion",
+        label: "Motion",
+        start_offset_seconds: idx * 50,
+        end_offset_seconds: idx * 50 + 2,
+      }))
+    )
+  )
+
+  const motionSegs = buildScrubberEventSegments([], windowEvents, 3600).filter(s => s.category === "motion")
+  expect(motionSegs).toHaveLength(10)
+})
+
+it("folds detections inside a wide server-bucketed event on a long window into that event without a duplicate bar", () => {
+  const windowEvents = parseScrubberEvents(
+    JSON.stringify([
+      {category: "person", label: "Person", occurrence_count: 4, start_offset_seconds: 0, end_offset_seconds: 145},
+    ])
+  )
+
+  const segments = buildScrubberEventSegments(
+    [{offsetSeconds: 50, objectClass: "person", score: 0.9}],
+    windowEvents,
+    3600
+  )
+  const personSegs = segments.filter(s => s.category === "person")
+  expect(personSegs).toHaveLength(1)
+  expect(personSegs[0].occurrenceCount).toBe(4)
+})
+
+it("leaves timed labels unmerged on short (<=2m) playback windows", () => {
+  const winStartUs = 1_700_000_000_000_000
+  const timedLabels = [10, 11, 12].map(sec => ({timed_label: "Sale", timeline_ts_us: winStartUs + sec * 1_000_000}))
+
+  const metaSegs = buildScrubberEventSegments([], [], 60, {timedLabels, windowStartUs: winStartUs}).filter(
+    s => s.category === "metadata"
+  )
+  expect(metaSegs).toHaveLength(3)
 })

@@ -91,6 +91,9 @@ byte budgets (`NVRStorageSettings`, `platform.camera_nvr_storage_settings`).
   endpoint does not respond within the RPC deadline, member readiness, recovery
   gate state, and live disk measurements render as **`unknown`**, never as an
   empty or absent recorder list.
+- **Recorder storage not yet qualified.** Shown while any listed recorder
+  storage has no `LocalStorageBinding` registration. It describes the disk, not
+  the footage: recordings on it play normally.
 - **Install defaults from PVC capacity.** By default (`install_default`), Helm
   derives each member's reserve floor as `max(64 MiB, 1% of PVC)`
   (`nvr.reserveBytes`) and its local spool ceiling/default as
@@ -247,9 +250,6 @@ requires `devices.cameras.view`, fleet-wide or by device group):
   presented as local NVR seal state.
 - **Local Copy (NVR):** Shows cataloged `local_state` (`present`, `quarantined`,
   `reclaiming`, `reclaimed`, `missing`), media byte size, and fragment count.
-  - **`provisional` badge:** Local copies carry a `provisional` indicator until
-    `LocalStorageBinding` registration and current storage qualification exist
-    for that `storage_id`.
   - **`unknown` vs `absent`:** When an uncataloged reservation's NVR lookup is
     unreachable or unavailable, the local copy is reported as **`unknown`**,
     never as missing or absent.
@@ -669,8 +669,6 @@ Above the video stage, badges and banners surface timing and durability provenan
   clock drift triggered a timeline re-anchor without a media gap; individual
   re-anchor timestamps and catalog blocks in the span are listed in the
   **Manage / Holds** slide-over drawer.
-- **`provisional` badge:** Indicates local copies on NVR storage lifetimes that
-  do not yet have `LocalStorageBinding` registration and current qualification.
 - **Live recorder status badge & empty states:** When a `continuous` policy is
   configured, the banner reports **`Recording`** (active non-expired recorder
   claim) or **`Continuous policy set: not recording yet`** (no active recorder
@@ -694,47 +692,72 @@ Above the video stage, badges and banners surface timing and durability provenan
   playback running and retry on the next tick, while fatal authorization or
   not-found errors tear down live refresh until the view recovers.
 
-### Detections & Clips strip and coverage event markers
+### Detections & Clips strip, unified camera events, and timeline noise control
 
 In **Timeline** mode, `/cameras/:camera_source_id/recordings` projects a
 server-side paginated slice of event clips for the active coverage window and
-stream profile via `RecordingEventClips.list_page/3`, listing non-quarantined
-playable `RecordingCatalogEntry` blocks as `Recording` segments. Smart and
-motion clips need a detection provider, which the ServiceRadar Vantage addon
-supplies; without it, only `Recording` segments appear:
+stream profile via `RecordingEventClips.list_page/3`. It combines three signal
+sources on one timeline:
 
-- **Coalescing & clip classification:** Adjacent observations of the same
-  category within a catalog entry (up to an `8 s` gap) coalesce into one clip:
-  - **Smart (`smart`):** `Person`, `Vehicle`, `Animal`, and `Package`
-    detections.
-  - **Basic (`basic`):** `Motion` (non-suppressed frames with empty detections)
-    and `Recording` fallback segments for playable blocks not covered by any
-    detection or motion clip. Quarantined entries and their frames are excluded.
-- **Vertical timeline event markers:** Coalesced smart and motion clips
-  (excluding `Recording` fallbacks) render as color-coded clickable markers
-  along the vertical timeline scrubber rail across the full coverage window,
-  including clips not currently on the active Detections & Clips page.
+1. **Visual AI detections** (when the commercial ServiceRadar Vantage addon is
+   enabled): `Person`, `Vehicle`, `Animal`, `Package`, and `Motion` clips.
+2. **Camera & custom SDK OCSF events** (loaded via
+   `ServiceRadar.Camera.TimelineEventLoader` from StarRocks `events` when
+   StarRocks is enabled, or CNPG `platform.ocsf_events` otherwise):
+   - **Custom SDK (`custom_detection`, Smart):** Vantage SDK detections
+     (`camera_analysis_result.v1`, `log_name: "camera.analysis.detection"`),
+     such as warehouse PPE compliance violations (`PPE Missing: Hard Hat`).
+   - **Camera Events (`camera_event`, Basic):** Camera MQTT (`mqtt_events`),
+     VAPIX (`vapix_events`), and other camera-attributed plugin OCSF events
+     (excluding internal `camera.relay.*` control events) matched by
+     `device_uid` or `camera_source_id`.
+3. **Recording fallback segments** (`recording`, Basic): Playable
+   non-quarantined `RecordingCatalogEntry` blocks not covered by another clip.
+
+To keep timelines legible on high-traffic cameras (for example, a mall or lobby
+camera that sees people continuously), three noise-control layers apply
+together:
+
+- **Server-side burst coalescing:** Rapid Visual AI observations within `8 s`
+  and repeated camera/SDK events with the same `{source_kind, label_key}` within
+  `15 s` coalesce into a single clip carrying an `occurrence_count` badge
+  (for example `4x`).
+- **Interactive & per-camera visibility filters:** The filter bar above the
+  clips grid provides source-layer toggles (`Visual AI`, `Custom SDK`, `MQTT`,
+  `VAPIX`, `Plugin`), a minimum severity threshold (`All`, `Low+`, `Med+`, `High+`), and
+  dynamic clickable label chips (`Person`, `PPE Missing: Hard Hat`, `Motion`,
+  and any custom label observed in the window). Filters can be shared via URL
+  query parameters (`sources`, `muted_sources`, `muted_labels`, `min_severity`),
+  and operators with recording/zone edit permissions can click **Save as camera
+  default** to persist per-camera `timeline_visibility` defaults in camera
+  source metadata (preserved across vendor inventory polls). Timeline muting
+  affects only timeline visibility -- it never suppresses event ingestion, SRQL
+  queries, or alert rules.
+- **Resolution-aware timeline clustering:** On both the vertical timeline rail
+  and the horizontal playback scrubber, dense adjacent markers merge into
+  deterministic clusters showing a count badge (capped at `99+` on the vertical
+  rail, with exact counts in tooltips) and highest-severity color instead of
+  silently dropping markers. On playback windows longer than `2` minutes, the
+  horizontal scrubber bounds non-motion cluster widths so dense events never
+  chain into a solid bar and buckets dense timed-label metadata markers into
+  compact ticks carrying occurrence counts in tooltips. Clicking a single marker
+  opens the clip modal (with a direct **Inspect event** link to
+  `/events/:event_id` and optional bounding-box overlay when `event_id`/`bbox`
+  is present); clicking a clustered rail badge zooms the timeline into that
+  cluster's time span.
 - **Server-side mode/category filters & pagination:** The **Detections & Clips**
   strip provides a `Smart` / `Basic` / `All` mode toggle and category filter
-  chips (`All`, `Person`, `Vehicle`, `Animal`, `Package`, `Motion`) displaying
-  full-window counts. Changing the mode, category, or page reloads a bounded
-  page of `12` cards (`2` rows x `6` cards on desktop; up to `48` via
-  `RecordingEventClips.list_page/3`) with `Prev` / `Page X / Y` / `Next`
-  controls, and a zero-match filter shows a **Reset filters** action. Each card
-  displays a lazy-loaded thumbnail when `thumbnail_url` is present (or a
-  category-icon placeholder otherwise), relative age, duration, category badge,
-  compact timestamp, and storage tier (`local+archive`, `archive`, `local`, or
-  `recorded`).
-- **Click-to-jump playback:** Selecting a smart or motion clip card (or its
-  vertical rail marker) focuses playback on `[start - 5 s, end + 10 s]`
-  (clamped to coverage bounds and the `60`-minute playlist limit), seeks to the
-  clip's peak timestamp, and highlights matching frame detection overlays when
-  available. Selecting a `Recording` fallback segment card focuses playback on
-  the segment's exact `[start, end]` window (clamped to coverage bounds and the
-  `60`-minute playlist limit) without lead-in/lead-out padding. The selected
-  card stays highlighted until playback moves elsewhere (clicking the vertical
-  timeline rail to seek, advancing to an adjacent window, jumping to a semantic
-  search hit, or changing span/profile outside the clip).
+  chips (`All`, `Person`, `Vehicle`, `Animal`, `Package`, `Custom SDK`,
+  `Events`, `Motion`) displaying full-window counts. Changing any filter or page
+  reloads a bounded page of `12` cards (`2` rows x `6` cards on desktop; up to
+  `48` via `RecordingEventClips.list_page/3`) with `Prev` / `Page X / Y` /
+  `Next` controls, and a zero-match filter shows a **Reset filters** action.
+- **Click-to-jump playback:** Selecting a smart, camera event, or motion clip
+  card focuses playback on `[start - 5 s, end + 10 s]` (clamped to coverage
+  bounds and the `60`-minute playlist limit), seeks to the clip's peak
+  timestamp, and renders frame or custom `bbox` overlays when available.
+  Selecting a `Recording` fallback segment card focuses playback on the
+  segment's exact `[start, end]` window without lead-in/lead-out padding.
 
 ### Timeline HTTP API, copy resolution, and read bounds
 
@@ -847,7 +870,8 @@ in time is tried again after the minute. Reasons a client may show include:
   recording_integrity_failed`).
 - **`X-Recording-Copy` response header:** Every `200` init/fragment response
   includes `X-Recording-Copy: local`, `X-Recording-Copy: local; provisional`, or
-  `X-Recording-Copy: archive`, updating the player's live `Serving:` indicator.
+  `X-Recording-Copy: archive`. The player's live `Serving:` indicator shows
+  only the serving copy (`local` or `archive`).
 - **Bounded in-flight read admission (`CameraTimelineAdmission`):** Enforces
   non-queuing ETS counters of at most **`4` concurrent init/fragment reads per
   playback session** (`{user_id, camera_source_id}`) and **`64` concurrent reads

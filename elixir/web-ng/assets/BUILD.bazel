@@ -262,6 +262,7 @@ filegroup(
         "js/lib/spatial_location.js",
         "js/utils/dashboard_user_time.js",
         "js/utils/user_time.js",
+        "js/utils/wheel_zoom_gate.js",
         "//js/topology-layout:radial_graph",
     ],
 )
@@ -364,6 +365,7 @@ vitest_bin.vitest_test(
         "js/lib/camera_relay/dashboard_camera.test.js",
         "js/lib/camera_relay/live_admission.test.js",
         "js/hooks/CameraGridViewport.test.js",
+        "js/hooks/CameraPtzPad.test.js",
         "js/hooks/CameraRelayStatusStream.test.js",
         "js/hooks/CameraStill.test.js",
         "js/hooks/FullscreenToggle.test.js",
@@ -375,6 +377,8 @@ vitest_bin.vitest_test(
     data = glob(["js/lib/camera_relay/*.js"]) + [
         "js/hooks/CameraGridViewport.js",
         "js/hooks/CameraGridViewport.test.js",
+        "js/hooks/CameraPtzPad.js",
+        "js/hooks/CameraPtzPad.test.js",
         "js/hooks/CameraRelayStatusStream.js",
         "js/hooks/CameraRelayStatusStream.test.js",
         "js/hooks/CameraStill.js",
@@ -426,6 +430,7 @@ vitest_bin.vitest_test(
         "js/hooks/DashboardWasmHost.test.js",
         "js/utils/dashboard_user_time.js",
         "js/utils/user_time.js",
+        "js/utils/wheel_zoom_gate.js",
         ":node_modules",
     ],
     tags = ["unit_test"],
@@ -493,6 +498,24 @@ vitest_bin.vitest_test(
     data = [
         "js/theme_init.js",
         "js/utils/theme_init.test.js",
+        ":node_modules",
+    ],
+    tags = ["unit_test"],
+)
+
+vitest_bin.vitest_test(
+    name = "wheel_zoom_test",
+    args = [
+        "run",
+        "js/hooks/OperationsTrafficMap.test.js",
+        "js/utils/wheel_zoom_gate.test.js",
+    ],
+    chdir = package_name(),
+    data = [
+        "js/hooks/OperationsTrafficMap.js",
+        "js/hooks/OperationsTrafficMap.test.js",
+        "js/utils/wheel_zoom_gate.js",
+        "js/utils/wheel_zoom_gate.test.js",
         ":node_modules",
     ],
     tags = ["unit_test"],

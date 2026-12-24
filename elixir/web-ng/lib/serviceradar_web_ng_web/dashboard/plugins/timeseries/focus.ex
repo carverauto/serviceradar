@@ -36,17 +36,24 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries.Focus do
         {series, Enum.filter(points, &focused_point?(&1, dt, focus.before_ms, focus.after_ms))}
       end)
 
-    filtered =
+    # The focus window is the time axis, so the marked moment keeps its place
+    # when samples are missing. When none are near it, the chart shows the
+    # samples there are, on the axis it has without a focus.
+    {filtered, time_window} =
       if Enum.any?(time_scoped, fn {_series, points} -> points != [] end) do
-        time_scoped
+        {time_scoped, window(focus)}
       else
-        series_scoped
+        {series_scoped, nil}
       end
 
-    {filtered, %{focus | series: matched_series || focus.series}}
+    {filtered, Map.merge(focus, %{series: matched_series || focus.series, time_window: time_window})}
   end
 
   def apply(series_points, _focus), do: {series_points, nil}
+
+  defp window(%{dt: dt, before_ms: before_ms, after_ms: after_ms}) do
+    {:ok, DateTime.add(dt, -before_ms, :millisecond), DateTime.add(dt, after_ms, :millisecond)}
+  end
 
   defp normalize_annotation(%{} = annotation) do
     dt_value =

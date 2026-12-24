@@ -100,12 +100,19 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries do
           series_points
       end
 
+    # The samples end when they were loaded, not when the chart is drawn again.
+    loaded_at =
+      if socket.assigns[:series_points] == series_points,
+        do: socket.assigns.loaded_at,
+        else: DateTime.utc_now()
+
     socket =
       socket
       |> assign(Map.delete(assigns, :panel_assigns))
       |> assign(panel_assigns)
       |> assign(:compact, compact)
       |> assign(:series_points, series_points)
+      |> assign(:loaded_at, loaded_at)
       |> assign(:spec, spec)
       |> assign(:max_speed_bytes_per_sec, max_speed)
       |> assign(:chart_mode, chart_mode)
@@ -128,7 +135,7 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries do
   @impl true
   def render(assigns) do
     compact = Map.get(assigns, :compact, false)
-    series_points = assigns.series_points || []
+    series_points = assigns.series_points
     max_speed = Map.get(assigns, :max_speed_bytes_per_sec)
     chart_mode = Map.get(assigns, :chart_mode, :single)
     combine_all_series = Map.get(assigns, :combine_all_series, false)
@@ -141,9 +148,9 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries do
     {series_points, focus_annotation} = Focus.apply(series_points, chart_focus)
     annotations = annotations_from_assigns(assigns, focus_annotation)
 
-    # A focused finding zooms to the samples around it; anchoring that view to
-    # the whole selected window would undo the zoom.
-    time_window = if focus_annotation, do: nil, else: Map.get(assigns, :time_window)
+    # A focused finding zooms to its own window; anchoring that view to the
+    # whole selected window would undo the zoom.
+    focus_window = focus_annotation && focus_annotation.time_window
 
     series_data =
       SeriesData.build_series_data(
@@ -156,7 +163,8 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries do
         reference_lines: reference_lines,
         y_scale: y_scale,
         chart_overlays: chart_overlays,
-        time_window: time_window
+        time_window: focus_window || Map.get(assigns, :time_window),
+        loaded_at: focus_window && Map.get(assigns, :loaded_at)
       )
 
     {combined_charts, individual_series} =
@@ -198,7 +206,7 @@ defmodule ServiceRadarWebNGWeb.Dashboard.Plugins.Timeseries do
         Spec.series_to_points(Spec.fetch_panel_value(panel_assigns, :series))
 
       true ->
-        Map.get(assigns, :series_points, [])
+        Map.get(assigns, :series_points) || []
     end
   end
 

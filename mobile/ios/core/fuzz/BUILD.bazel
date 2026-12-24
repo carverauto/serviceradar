@@ -1,0 +1,103 @@
+load("@rules_swift//swift:swift.bzl", "swift_library", "swift_test")
+
+# The core sources with coverage instrumentation. Without it libFuzzer cannot see
+# which inputs reach new code and only tries random bytes.
+swift_library(
+    name = "ServiceRadarCore",
+    testonly = True,
+    srcs = ["//ios/core:sources"],
+    copts = [
+        "-sanitize=fuzzer",
+        "-swift-version",
+        "6",
+    ],
+    module_name = "ServiceRadarCore",
+    visibility = ["//ios/dashboards/fuzz:__pkg__"],
+)
+
+FUZZ_COPTS = [
+    "-parse-as-library",
+    "-sanitize=fuzzer",
+    "-swift-version",
+    "6",
+]
+
+swift_test(
+    name = "installation_address_fuzz_test",
+    size = "small",
+    srcs = ["InstallationAddressFuzz.swift"],
+    args = [
+        "-runs=50000",
+        "-max_len=512",
+        "-seed=1",
+    ],
+    copts = FUZZ_COPTS,
+    discover_tests = False,
+    linkopts = ["-fsanitize=fuzzer"],
+    deps = [":ServiceRadarCore"],
+)
+
+# The seed input is a valid document, so mutations start past the JSON parser.
+swift_test(
+    name = "discovery_fuzz_test",
+    size = "small",
+    srcs = ["DiscoveryFuzz.swift"],
+    args = [
+        "-runs=20000",
+        "-max_len=1024",
+        "-seed=1",
+        "-seed_inputs=$(rootpath corpus/discovery.json)",
+    ],
+    copts = FUZZ_COPTS,
+    data = ["corpus/discovery.json"],
+    discover_tests = False,
+    linkopts = ["-fsanitize=fuzzer"],
+    deps = [":ServiceRadarCore"],
+)
+
+swift_test(
+    name = "sign_in_callback_fuzz_test",
+    size = "small",
+    srcs = ["SignInCallbackFuzz.swift"],
+    args = [
+        "-runs=50000",
+        "-max_len=512",
+        "-seed=1",
+        "-seed_inputs=$(rootpath corpus/callback.txt)",
+    ],
+    copts = FUZZ_COPTS,
+    data = ["corpus/callback.txt"],
+    discover_tests = False,
+    linkopts = ["-fsanitize=fuzzer"],
+    deps = [":ServiceRadarCore"],
+)
+
+# libFuzzer wants its seeds separated by commas.
+genrule(
+    name = "arrow_seeds",
+    testonly = True,
+    srcs = ["@mobile_contracts//arrow:files"],
+    outs = ["arrow_seeds.txt"],
+    cmd = "printf %s '$(rootpaths @mobile_contracts//arrow:files)' | tr ' ' ',' > $@",
+)
+
+# The largest seed is cut off by max_len. The others have every type of column.
+swift_test(
+    name = "arrow_fuzz_test",
+    size = "small",
+    srcs = ["ArrowFuzz.swift"],
+    args = [
+        "-runs=100000",
+        "-max_len=4096",
+        "-seed=1",
+        "-seed_inputs=@$(rootpath :arrow_seeds)",
+    ],
+    copts = FUZZ_COPTS,
+    data = [
+        ":arrow_seeds",
+        "@mobile_contracts//arrow:files",
+    ],
+    discover_tests = False,
+    linkopts = ["-fsanitize=fuzzer"],
+    deps = [":ServiceRadarCore"],
+)

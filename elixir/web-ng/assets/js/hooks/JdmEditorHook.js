@@ -4,6 +4,8 @@ import {DecisionGraph, JdmConfigProvider} from "@gorules/jdm-editor"
 import React from "react"
 import {createRoot} from "react-dom/client"
 
+import {REACT_FLOW_WHEEL_SURFACE, installWheelZoomGate} from "../utils/wheel_zoom_gate"
+
 // Helper: Get current theme from Phoenix (data-theme attribute on html)
 function getPhoenixTheme() {
   const dataTheme = document.documentElement.getAttribute("data-theme")
@@ -111,6 +113,7 @@ export default {
 
     // Clear container and render fresh (SSR may not work with complex React deps)
     container.innerHTML = ""
+    this.removeWheelZoomGate = installWheelZoomGate(container, REACT_FLOW_WHEEL_SURFACE)
     this.reactRoot = createRoot(container)
     this.reactRoot.render(React.createElement(EditorWithHandlers, {initialTheme: currentTheme}))
 
@@ -163,6 +166,7 @@ export default {
   },
 
   destroyed() {
+    this.removeWheelZoomGate?.()
     if (this.reactRoot) {
       this.reactRoot.unmount()
     }

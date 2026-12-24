@@ -17,16 +17,24 @@ defmodule ServiceRadar.Identity.PasswordHash do
   wrong password still fails.
   """
 
+  # bcrypt reads no more of a password.
+  @bcrypt_bytes 72
+
   @doc """
   Verifies `password` against `hashed_password`, normalising the bcrypt
   version prefix first. Returns `false` (without raising) for blank/`nil`
   inputs so it is safe to call directly in validation flows.
+
+  A longer password costs no more than one of 72 bytes, so neither memory nor time
+  shows that there was a hash to compare it with.
   """
   @spec verify(String.t() | nil, String.t() | nil) :: boolean()
   def verify(password, hashed_password)
       when is_binary(password) and password != "" and is_binary(hashed_password) and
              hashed_password != "" do
-    Bcrypt.verify_pass(password, normalize(hashed_password))
+    password
+    |> binary_part(0, min(byte_size(password), @bcrypt_bytes))
+    |> Bcrypt.verify_pass(normalize(hashed_password))
   end
 
   def verify(_password, _hashed_password), do: false

@@ -512,7 +512,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeclarativeCheckLive.Index do
                       phx-click="delete_check"
                       phx-value-slug={check["slug"]}
                       data-confirm={"Delete declarative check #{check["name"] || check["slug"]}?"}
-                      class="rounded-sr-control border border-rose-500/40 px-2.5 py-1 text-xs text-rose-400 hover:bg-rose-500/10"
+                      class="rounded-sr-control border border-rose-500/40 px-2.5 py-1 text-xs text-rose-600 dark:text-rose-400 hover:bg-rose-500/10"
                     >
                       Delete
                     </button>
@@ -543,7 +543,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeclarativeCheckLive.Index do
           <div
             :if={@import_errors != []}
             id="declarative-check-import-errors"
-            class="rounded-sr-control border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300 space-y-1"
+            class="rounded-sr-control border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-600 dark:text-rose-300 space-y-1"
           >
             <div class="font-semibold">Import Validation Failed</div>
             <ul class="list-disc pl-5 space-y-0.5">
@@ -558,14 +558,17 @@ defmodule ServiceRadarWebNGWeb.Settings.DeclarativeCheckLive.Index do
             id="declarative-check-import-preview"
             class="rounded-sr-control border border-emerald-500/40 bg-emerald-500/10 p-3 text-xs space-y-1"
           >
-            <div class="font-semibold text-emerald-300">
+            <div class="font-semibold text-emerald-700 dark:text-emerald-300">
               Dry-Run Validated ({@import_preview["action"]})
             </div>
             <div class="text-sr-ink">
               Slug: <code>{get_in(@import_preview, ["document", "slug"])}</code> | Fingerprint:{" "}
               <code>{String.slice(to_string(@import_preview["template_fingerprint"] || ""), 0, 16)}...</code>
             </div>
-            <div :if={(@import_preview["warnings"] || []) != []} class="text-amber-300">
+            <div
+              :if={(@import_preview["warnings"] || []) != []}
+              class="text-amber-700 dark:text-amber-300"
+            >
               Warnings: {Enum.join(@import_preview["warnings"], "; ")}
             </div>
           </div>
@@ -641,8 +644,8 @@ defmodule ServiceRadarWebNGWeb.Settings.DeclarativeCheckLive.Index do
     ~H"""
     <span class={[
       "inline-flex items-center rounded-sr-control px-2 py-0.5 text-xs font-medium",
-      @state_str == "enabled" && "bg-emerald-500/15 text-emerald-400",
-      @state_str == "draft" && "bg-amber-500/15 text-amber-400",
+      @state_str == "enabled" && "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
+      @state_str == "draft" && "bg-amber-500/15 text-amber-700 dark:text-amber-400",
       @state_str == "disabled" && "bg-sr-subtle text-sr-muted"
     ]}>
       {@state_str}
@@ -660,9 +663,9 @@ defmodule ServiceRadarWebNGWeb.Settings.DeclarativeCheckLive.Index do
     ~H"""
     <div data-role="instance-rollup" class="flex flex-wrap items-center gap-4 text-xs">
       <span class="font-medium text-sr-ink">Targets: {@total}</span>
-      <span class="text-emerald-400">Healthy: {Map.get(@r, "healthy", 0)}</span>
-      <span class="text-amber-400">Degraded: {Map.get(@r, "degraded", 0)}</span>
-      <span class="text-rose-400">Down: {Map.get(@r, "down", 0)}</span>
+      <span class="text-emerald-700 dark:text-emerald-400">Healthy: {Map.get(@r, "healthy", 0)}</span>
+      <span class="text-amber-700 dark:text-amber-400">Degraded: {Map.get(@r, "degraded", 0)}</span>
+      <span class="text-rose-600 dark:text-rose-400">Down: {Map.get(@r, "down", 0)}</span>
       <span class="text-sr-muted">Unknown: {Map.get(@r, "unknown", 0)}</span>
     </div>
     """

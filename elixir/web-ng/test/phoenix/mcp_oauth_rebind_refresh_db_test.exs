@@ -2,25 +2,21 @@ defmodule ServiceRadarWebNGWeb.McpOAuthRebindRefreshDbTest do
   use ServiceRadarWebNGWeb.ConnCase, async: false
   use ServiceRadarWebNG.AshTestHelpers
 
-  alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.OAuth
   alias ServiceRadarWebNG.OAuth.Pkce
   alias ServiceRadarWebNG.OAuth.Server
 
   @moduletag :web_ng_shared_fixture_db
 
-  @ip "127.0.0.1"
   @redirect "http://127.0.0.1:43721/callback"
   @client_id "serviceradar-mcp"
 
   setup do
-    clear_limits()
     previous_flag = Application.get_env(:serviceradar_web_ng, :mcp_enabled, false)
     Application.put_env(:serviceradar_web_ng, :mcp_enabled, true)
 
     on_exit(fn ->
       Application.put_env(:serviceradar_web_ng, :mcp_enabled, previous_flag)
-      clear_limits()
     end)
 
     %{user: admin_user_fixture()}
@@ -82,9 +78,5 @@ defmodule ServiceRadarWebNGWeb.McpOAuthRebindRefreshDbTest do
   defp pkce do
     verifier = OAuth.random_token()
     {Pkce.challenge_s256(verifier), verifier}
-  end
-
-  defp clear_limits do
-    for bucket <- [:oauth_authorize, :oauth_authorization_code], do: RateLimiter.clear(bucket, @ip)
   end
 end

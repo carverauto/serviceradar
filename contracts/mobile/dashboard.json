@@ -1,0 +1,85 @@
+{
+  "description": null,
+  "favorite": false,
+  "folder": {
+    "id": "00000000-0000-4000-8000-0000000000f2",
+    "path": [
+      {
+        "id": "00000000-0000-4000-8000-0000000000f1",
+        "title": "SITE01"
+      },
+      {
+        "id": "00000000-0000-4000-8000-0000000000f2",
+        "title": "Hall A"
+      }
+    ]
+  },
+  "id": "00000000-0000-4000-8000-000000000003",
+  "panels": [
+    {
+      "id": "00000000-0000-4000-8000-0000000000a0",
+      "layout": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 0
+      },
+      "refresh_seconds": 0,
+      "title": "Devices online",
+      "type": "stat"
+    },
+    {
+      "id": "00000000-0000-4000-8000-0000000000a1",
+      "layout": {
+        "h": 4,
+        "w": 8,
+        "x": 4,
+        "y": 0
+      },
+      "refresh_seconds": 60,
+      "title": "Traffic",
+      "type": "line"
+    },
+    {
+      "id": "00000000-0000-4000-8000-0000000000a2",
+      "layout": {
+        "h": 6,
+        "w": 12,
+        "x": 0,
+        "y": 4
+      },
+      "refresh_seconds": 0,
+      "title": "Busy hours",
+      "type": "heatmap"
+    }
+  ],
+  "template": true,
+  "title": "Hall wall",
+  "variables": [
+    {
+      "default": "3",
+      "label": "Minimum online",
+      "name": "minimum",
+      "options": [],
+      "type": "integer"
+    },
+    {
+      "default": "SITE01",
+      "label": "Site",
+      "name": "site",
+      "options": [
+        "SITE01",
+        "SITE02"
+      ],
+      "type": "string"
+    },
+    {
+      "default": "A",
+      "label": "Hall",
+      "name": "hall",
+      "options": [],
+      "type": "string"
+    }
+  ],
+  "web_path": "/dashboard/hall-wall?folder=00000000-0000-4000-8000-0000000000f2"
+}

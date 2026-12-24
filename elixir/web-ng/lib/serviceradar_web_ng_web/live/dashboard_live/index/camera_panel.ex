@@ -95,7 +95,9 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.CameraPanel do
               <span>
                 <i class={camera_preview_dot_class(tile)}></i>{tile.label}
               </span>
+              <%!-- An open stream needs no second line; only a problem is worth one. --%>
               <small
+                :if={is_nil(tile.session)}
                 class={camera_preview_detail_class(tile)}
                 title={camera_preview_title(tile)}
                 data-testid="camera-tile-state"
@@ -247,8 +249,6 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.CameraPanel do
     end
   end
 
-  defp camera_preview_detail(%{session: session, detail: detail}) when not is_nil(session), do: detail
-
   defp camera_preview_detail(tile) do
     reason = camera_preview_block_reason(tile)
 
@@ -267,13 +267,17 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.CameraPanel do
 
   defp camera_preview_dot_class(tile) do
     cond do
-      not is_nil(Map.get(tile, :session)) -> "is-online"
+      # A relay session only means that playback was requested. The player
+      # turns the dot green when pictures arrive (see .sr-ops-camera-tile in app.css).
+      not is_nil(Map.get(tile, :session)) -> camera_session_dot_class(tile.session)
       camera_inventory_available?(tile) -> "is-degraded"
       true -> camera_status_dot_class(Map.get(tile, :source_status))
     end
   end
 
-  defp camera_preview_title(%{session: session}) when not is_nil(session), do: "Source: live relay (stream open)"
+  defp camera_session_dot_class(session) do
+    if CameraRelayComponents.relay_playback_state(session) in ["failed", "closed"], do: "is-offline"
+  end
 
   defp camera_preview_title(tile) do
     relay_state = Map.get(tile, :error) || "no relay session"

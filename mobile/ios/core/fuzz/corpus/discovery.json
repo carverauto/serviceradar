@@ -1,0 +1,1 @@
+{"product":"serviceradar","api_level":1,"sign_in":{"available":true,"reason":null},"oauth":{"client_id":"serviceradar-mobile","scope":"mobile","redirect_uri":"com.serviceradar.mobile:/oauth/callback","authorization_path":"/oauth/authorize","token_path":"/oauth/token","revocation_path":"/oauth/revoke"}}

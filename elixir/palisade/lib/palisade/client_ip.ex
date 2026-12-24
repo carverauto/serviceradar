@@ -9,15 +9,18 @@ defmodule Palisade.ClientIP do
 
   When the peer is trusted, the chain is walked from the right (the hop the
   nearest proxy appended) and the first address outside the trusted CIDRs is
-  the client. The socket peer is used instead when:
+  the client. Only the end of the chain is read: the last `:max_headers` header
+  lines, of these the last `:max_header_bytes` bytes, and of these the last
+  `:max_addresses` entries. A client can put anything in front of what the proxy
+  appended, so a header that is too long must not hide the client's address.
 
-    * the header is absent, or sent more than `:max_headers` times,
-    * the combined header value is longer than `:max_header_bytes`,
-    * the chain has more than `:max_addresses` entries,
+  The socket peer is used instead when:
+
+    * the header is absent,
     * the walk reaches an entry that is not an IP address before finding an
       untrusted one, or
-    * every entry is a trusted proxy (usually a misconfiguration: the trusted
-      list includes the range real clients connect from).
+    * every entry that was read is a trusted proxy (usually a misconfiguration:
+      the trusted list includes the range real clients connect from).
 
   Entries may carry a port (`203.0.113.9:4711`, `[2001:db8::1]:443`); it is
   ignored. An IPv4-mapped IPv6 result (`::ffff:203.0.113.9`) is returned as
@@ -140,8 +143,8 @@ defmodule Palisade.ClientIP do
     peer = unmap(peer)
 
     with true <- NetworkAddressPolicy.ip_in_any_cidr?(peer, config.trusted_proxies),
-         {:ok, chain} <- bounded_chain(header_values, config),
-         {:ok, client} <- walk(Enum.reverse(chain), config.trusted_proxies) do
+         entries = nearest_entries(header_values, config),
+         {:ok, client} <- walk(Enum.reverse(entries), config.trusted_proxies) do
       client
     else
       _ -> peer
@@ -155,25 +158,26 @@ defmodule Palisade.ClientIP do
   @doc false
   def peer_private_key, do: @peer_private_key
 
-  defp bounded_chain([], _config), do: :error
+  # The nearest proxies wrote the end of the header, so a long one is cut at the
+  # start. Ignoring it would let a client count as its proxy whenever it likes.
+  defp nearest_entries(values, config) do
+    values
+    |> Enum.take(-config.max_headers)
+    |> Enum.join(",")
+    |> last_entries(config.max_header_bytes)
+    |> :binary.split(",", [:global])
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.take(-config.max_addresses)
+  end
 
-  defp bounded_chain(values, config) do
-    cond do
-      length(values) > config.max_headers ->
-        :error
+  defp last_entries(value, max_bytes) when byte_size(value) <= max_bytes, do: value
 
-      values |> Enum.map(&byte_size/1) |> Enum.sum() > config.max_header_bytes ->
-        :error
-
-      true ->
-        chain =
-          values
-          |> Enum.join(",")
-          |> :binary.split(",", [:global])
-          |> Enum.map(&String.trim/1)
-          |> Enum.reject(&(&1 == ""))
-
-        if length(chain) > config.max_addresses, do: :error, else: {:ok, chain}
+  # The first entry left may have lost its start and look like another address.
+  defp last_entries(value, max_bytes) do
+    case value |> binary_part(byte_size(value), -max_bytes) |> :binary.split(",") do
+      [_cut, entries] -> entries
+      [_cut] -> ""
     end
   end
 

@@ -28,7 +28,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingEvidenceComponents do
         name="hero-lock-closed"
         class={[
           "size-3.5 shrink-0",
-          if(test_profile?(@evidence), do: "text-amber-400", else: "text-sr-brand")
+          if(test_profile?(@evidence),
+            do: "text-amber-700 dark:text-amber-400",
+            else: "text-sr-brand"
+          )
         ]}
       />
       <span>{label(@evidence)}</span>
@@ -53,7 +56,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingEvidenceComponents do
         "inline-flex size-4 shrink-0 items-center justify-center rounded border",
         if(@profile == "production",
           do: "border-sr-brand/40 bg-sr-brand/15 text-sr-brand",
-          else: "border-amber-500/40 bg-amber-500/15 text-amber-400"
+          else: "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-400"
         )
       ]}
     >
@@ -101,7 +104,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingEvidenceComponents do
         name="hero-lock-closed"
         class={[
           "size-3 shrink-0",
-          if(@profile == "production", do: "text-sr-brand", else: "text-amber-400")
+          if(@profile == "production",
+            do: "text-sr-brand",
+            else: "text-amber-700 dark:text-amber-400"
+          )
         ]}
       />
       {receipt_label(@profile, @latest)}

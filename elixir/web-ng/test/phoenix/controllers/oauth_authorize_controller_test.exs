@@ -21,7 +21,7 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeControllerTest do
     ensure_started(ServiceRadar.PubSub, {Phoenix.PubSub, name: ServiceRadar.PubSub})
     ensure_started(ConfigCache, {ConfigCache, ttl_ms: 60_000})
     ensure_started(RateLimiter, RateLimiter)
-    RateLimiter.clear(:oauth_authorize, "127.0.0.1")
+    :ets.delete_all_objects(RateLimiter.__table__())
 
     put_settings(%{is_enabled: true, mode: :active_sso, provider_type: :oidc})
     on_exit(fn -> if :ets.whereis(ConfigCache) != :undefined, do: :ets.delete(ConfigCache, :auth_settings) end)
@@ -73,8 +73,28 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeControllerTest do
     assert %{} |> authorize(@sso) |> redirected_to() == "/oauth/consent"
   end
 
-  defp authorize(session, claims) do
-    user = %User{id: "3f0c2a44-7f0e-4e0b-8a53-0d1f5b6c7a81", email: "user@example.com", role: :viewer, status: :active}
+  test "a signed-in user gets 60 requests a minute without using up a colleague's" do
+    for _ <- 1..60, do: assert(redirected_to(authorize(%{}, %{})) == "/oauth/consent")
+
+    denied = authorize(%{}, %{})
+    assert json_response(denied, 429)["error"] == "slow_down"
+    assert [_seconds] = get_resp_header(denied, "retry-after")
+
+    colleague = "0b7d6c1e-3a52-4f0d-9d6b-6f2f3f9f7c10"
+    assert %{} |> authorize(%{}, colleague) |> redirected_to() == "/oauth/consent"
+  end
+
+  test "people who are not signed in yet share 600 requests a minute per address" do
+    anonymous = fn -> OAuthAuthorizeController.new(conn_with(%{}), MobileOAuthHelpers.installation().params) end
+
+    for _ <- 1..600, do: assert(anonymous.().status == 302)
+
+    assert json_response(anonymous.(), 429)["error"] == "slow_down"
+    assert %{} |> authorize(%{}) |> redirected_to() == "/oauth/consent"
+  end
+
+  defp authorize(session, claims, user_id \\ "3f0c2a44-7f0e-4e0b-8a53-0d1f5b6c7a81") do
+    user = %User{id: user_id, email: "user@example.com", role: :viewer, status: :active}
 
     session
     |> conn_with()

@@ -1057,11 +1057,380 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
     assert text_of(zero_match_doc, "#camera-switcher-empty") == "No matching cameras."
   end
 
+  test "clusters dense high-volume person detections on vertical and horizontal timelines instead of dropping them" do
+    dense_people =
+      for idx <- 1..120 do
+        ts = @base_us + idx * 25_000_000
+
+        %{
+          id: "evt-person-#{idx}",
+          camera_source_id: @source_id,
+          started_at: DateTime.from_unix!(ts, :microsecond),
+          ended_at: DateTime.from_unix!(ts + 4_000_000, :microsecond),
+          start_us: ts,
+          end_us: ts + 4_000_000,
+          peak_ts_us: ts + 1_000_000,
+          duration_seconds: 4,
+          category: :person,
+          smart_type: :smart,
+          source_kind: :visual_ai,
+          label: "Person",
+          label_key: "person",
+          severity_id: 1,
+          occurrence_count: 1,
+          confidence: 0.91,
+          visual_frame_id: nil,
+          thumbnail_url: nil
+        }
+      end
+
+    ppe_alert = %{
+      id: "evt-ppe-alert",
+      camera_source_id: @source_id,
+      started_at: DateTime.from_unix!(@base_us + 25_000_000, :microsecond),
+      ended_at: DateTime.from_unix!(@base_us + 30_000_000, :microsecond),
+      start_us: @base_us + 25_000_000,
+      end_us: @base_us + 30_000_000,
+      peak_ts_us: @base_us + 26_000_000,
+      duration_seconds: 5,
+      category: :custom_detection,
+      smart_type: :smart,
+      source_kind: :vantage_sdk,
+      label: "PPE Missing: Hard Hat",
+      label_key: "ppe_missing_hard_hat",
+      severity_id: 4,
+      occurrence_count: 1,
+      event_id: "00000000-0000-4000-8000-000000000111",
+      confidence: 0.95,
+      visual_frame_id: nil,
+      thumbnail_url: nil
+    }
+
+    doc =
+      [ppe_alert | dense_people]
+      |> page_assigns(%{
+        timeline_span: "1h",
+        timeline_play_from_us: @base_us,
+        timeline_play_to_us: @base_us + 3_600_000_000,
+        timeline_playlist_path: "/api/cameras/#{@source_id}/timeline/playlist.m3u8?from=1&to=2"
+      })
+      |> base_assigns()
+      |> render_recordings_doc()
+
+    # Vertical markers stay bounded (min 5.5% spacing) and preserve total event count across clusters
+    markers = LazyHTML.query(doc, "#camera-timeline-coverage-bar [data-role='event-clip-marker']")
+    marker_count = Enum.count(markers)
+    assert marker_count > 0
+    assert marker_count <= 20
+
+    total_represented =
+      markers
+      |> LazyHTML.attribute("data-cluster-count")
+      |> Enum.map(&String.to_integer/1)
+      |> Enum.sum()
+
+    assert total_represented == 121
+    assert has_selector?(doc, "#camera-timeline-coverage-bar [data-role='event-cluster-count']")
+
+    assert has_selector?(
+             doc,
+             "#camera-timeline-coverage-bar [data-role='event-clip-marker'][phx-click='select_event_cluster']"
+           )
+
+    assert has_selector?(doc, "#camera-timeline-coverage-bar [data-role='event-clip-marker'][data-severity-id='4']")
+
+    # Horizontal scrubber caps dense events at 24 spaced buckets while preserving total occurrence counts
+    [scrubber_json] = attr_of(doc, "#camera-timeline-player", "data-window-events")
+    scrubber_events = Jason.decode!(scrubber_json)
+    assert length(scrubber_events) <= 24
+    assert Enum.sum(Enum.map(scrubber_events, & &1["occurrence_count"])) == 121
+  end
+
+  test "caps vertical rail cluster badge text at 99+ when cluster occurrences exceed 99" do
+    clips = [
+      %{
+        id: "evt-burst-a",
+        camera_source_id: @source_id,
+        started_at: DateTime.from_unix!(@base_us + 3_000_000_000, :microsecond),
+        ended_at: DateTime.from_unix!(@base_us + 3_005_000_000, :microsecond),
+        start_us: @base_us + 3_000_000_000,
+        end_us: @base_us + 3_005_000_000,
+        peak_ts_us: @base_us + 3_002_000_000,
+        duration_seconds: 5,
+        category: :person,
+        smart_type: :smart,
+        source_kind: :visual_ai,
+        label: "Person",
+        label_key: "person",
+        severity_id: 1,
+        occurrence_count: 60,
+        confidence: 0.91,
+        visual_frame_id: nil,
+        thumbnail_url: nil
+      },
+      %{
+        id: "evt-burst-b",
+        camera_source_id: @source_id,
+        started_at: DateTime.from_unix!(@base_us + 3_010_000_000, :microsecond),
+        ended_at: DateTime.from_unix!(@base_us + 3_015_000_000, :microsecond),
+        start_us: @base_us + 3_010_000_000,
+        end_us: @base_us + 3_015_000_000,
+        peak_ts_us: @base_us + 3_012_000_000,
+        duration_seconds: 5,
+        category: :person,
+        smart_type: :smart,
+        source_kind: :visual_ai,
+        label: "Person",
+        label_key: "person",
+        severity_id: 2,
+        occurrence_count: 45,
+        confidence: 0.89,
+        visual_frame_id: nil,
+        thumbnail_url: nil
+      },
+      %{
+        id: "evt-boundary-a",
+        camera_source_id: @source_id,
+        started_at: DateTime.from_unix!(@base_us + 1_200_000_000, :microsecond),
+        ended_at: DateTime.from_unix!(@base_us + 1_205_000_000, :microsecond),
+        start_us: @base_us + 1_200_000_000,
+        end_us: @base_us + 1_205_000_000,
+        peak_ts_us: @base_us + 1_202_000_000,
+        duration_seconds: 5,
+        category: :vehicle,
+        smart_type: :smart,
+        source_kind: :visual_ai,
+        label: "Vehicle",
+        label_key: "vehicle",
+        severity_id: 1,
+        occurrence_count: 50,
+        confidence: 0.88,
+        visual_frame_id: nil,
+        thumbnail_url: nil
+      },
+      %{
+        id: "evt-boundary-b",
+        camera_source_id: @source_id,
+        started_at: DateTime.from_unix!(@base_us + 1_210_000_000, :microsecond),
+        ended_at: DateTime.from_unix!(@base_us + 1_215_000_000, :microsecond),
+        start_us: @base_us + 1_210_000_000,
+        end_us: @base_us + 1_215_000_000,
+        peak_ts_us: @base_us + 1_212_000_000,
+        duration_seconds: 5,
+        category: :vehicle,
+        smart_type: :smart,
+        source_kind: :visual_ai,
+        label: "Vehicle",
+        label_key: "vehicle",
+        severity_id: 1,
+        occurrence_count: 49,
+        confidence: 0.86,
+        visual_frame_id: nil,
+        thumbnail_url: nil
+      }
+    ]
+
+    doc =
+      clips
+      |> page_assigns(%{
+        timeline_span: "1h",
+        timeline_play_from_us: @base_us,
+        timeline_play_to_us: @base_us + 3_600_000_000,
+        timeline_playlist_path: "/api/cameras/#{@source_id}/timeline/playlist.m3u8?from=1&to=2"
+      })
+      |> base_assigns()
+      |> render_recordings_doc()
+
+    over_cap_marker =
+      LazyHTML.query(doc, "#camera-timeline-coverage-bar [data-role='event-clip-marker'][data-cluster-count='105']")
+
+    assert Enum.count(over_cap_marker) == 1
+
+    assert over_cap_marker |> LazyHTML.query("[data-role='event-cluster-count']") |> LazyHTML.text() |> String.trim() ==
+             "99+"
+
+    at_cap_marker =
+      LazyHTML.query(doc, "#camera-timeline-coverage-bar [data-role='event-clip-marker'][data-cluster-count='99']")
+
+    assert Enum.count(at_cap_marker) == 1
+
+    assert at_cap_marker |> LazyHTML.query("[data-role='event-cluster-count']") |> LazyHTML.text() |> String.trim() ==
+             "99"
+  end
+
+  test "renders custom Vantage SDK PPE detection card, MQTT burst count, /events link, and visibility filter bar" do
+    clips = [
+      %{
+        id: "evt-sdk-ppe-1",
+        camera_source_id: @source_id,
+        started_at: DateTime.from_unix!(@base_us + 120_000_000, :microsecond),
+        ended_at: DateTime.from_unix!(@base_us + 125_000_000, :microsecond),
+        start_us: @base_us + 120_000_000,
+        end_us: @base_us + 125_000_000,
+        peak_ts_us: @base_us + 122_000_000,
+        duration_seconds: 5,
+        category: :custom_detection,
+        smart_type: :smart,
+        source_kind: :vantage_sdk,
+        label: "PPE Missing: Hard Hat",
+        label_key: "ppe_missing_hard_hat",
+        severity_id: 4,
+        occurrence_count: 1,
+        event_id: "00000000-0000-4000-8000-000000000222",
+        confidence: 0.96,
+        visual_frame_id: nil,
+        thumbnail_url: nil
+      },
+      %{
+        id: "evt-mqtt-1",
+        camera_source_id: @source_id,
+        started_at: DateTime.from_unix!(@base_us + 600_000_000, :microsecond),
+        ended_at: DateTime.from_unix!(@base_us + 615_000_000, :microsecond),
+        start_us: @base_us + 600_000_000,
+        end_us: @base_us + 615_000_000,
+        peak_ts_us: @base_us + 605_000_000,
+        duration_seconds: 15,
+        category: :camera_event,
+        smart_type: :basic,
+        source_kind: :mqtt,
+        label: "Axis Object Analytics",
+        label_key: "axis_object_analytics",
+        severity_id: 2,
+        occurrence_count: 4,
+        event_id: "00000000-0000-4000-8000-000000000333",
+        confidence: nil,
+        visual_frame_id: nil,
+        thumbnail_url: nil
+      }
+    ]
+
+    doc =
+      clips
+      |> page_assigns(%{
+        timeline_muted_labels: ["person"],
+        timeline_min_severity: 3,
+        can_edit_detection_zones: true
+      })
+      |> base_assigns()
+      |> render_recordings_doc()
+
+    assert has_selector?(doc, "#camera-timeline-visibility-filters")
+    assert has_selector?(doc, "#camera-timeline-source-toggle-mqtt")
+    assert has_selector?(doc, "#camera-timeline-source-toggle-vantage_sdk")
+    assert attr_of(doc, "#camera-timeline-severity-3", "aria-pressed") == ["true"]
+    assert has_selector?(doc, "#camera-timeline-label-chip-ppe_missing_hard_hat")
+    assert has_selector?(doc, "#camera-timeline-visibility-save")
+
+    assert has_selector?(doc, "#camera-clip-card-evt-sdk-ppe-1[data-clip-category='custom_detection']")
+
+    assert attr_of(doc, "#camera-clip-event-link-evt-sdk-ppe-1", "href") == [
+             "/events/00000000-0000-4000-8000-000000000222"
+           ]
+
+    unfiltered_doc =
+      clips
+      |> page_assigns(%{})
+      |> base_assigns()
+      |> render_recordings_doc()
+
+    assert text_of(unfiltered_doc, "#camera-clip-card-evt-mqtt-1 [data-role='clip-occurrence-count']") =~ "4"
+
+    assert attr_of(unfiltered_doc, "#camera-clip-event-link-evt-mqtt-1", "href") == [
+             "/events/00000000-0000-4000-8000-000000000333"
+           ]
+
+    # Single coalesced MQTT burst (occurrence_count: 4, merged_count: 1) stays clickable via select_event_clip
+    assert has_selector?(
+             unfiltered_doc,
+             "#camera-timeline-coverage-bar [data-role='event-clip-marker'][data-clip-category='camera_event'][phx-click='select_event_clip'][data-merged-count='1'][data-cluster-count='4']"
+           )
+
+    # Plugin source toggle is rendered in visibility filter bar
+    assert has_selector?(doc, "#camera-timeline-source-toggle-plugin")
+
+    # Save as camera default remains enabled when clearing previously saved defaults (dirty vs source metadata)
+    saved_source = %{
+      id: @source_id,
+      device_uid: "sr:synthetic-cam-clips",
+      display_name: "Synthetic Entry Camera",
+      metadata: %{
+        "timeline_visibility" => %{"muted_labels" => ["person"], "muted_sources" => [], "min_severity" => 0}
+      }
+    }
+
+    cleared_dirty_doc =
+      clips
+      |> page_assigns(%{
+        source: saved_source,
+        timeline_muted_labels: [],
+        timeline_muted_sources: [],
+        timeline_min_severity: 0,
+        can_edit_detection_zones: true
+      })
+      |> base_assigns()
+      |> render_recordings_doc()
+
+    assert has_selector?(cleared_dirty_doc, "#camera-timeline-visibility-save")
+
+    # Clip playback modal renders source tag, occurrence count, high-severity badge, and /events link
+    sdk_modal = %{
+      kind: :clip,
+      clip_id: "evt-sdk-ppe-1",
+      camera_name: "Synthetic Warehouse Aisle",
+      category: :custom_detection,
+      source_kind: :vantage_sdk,
+      severity_id: 4,
+      occurrence_count: 3,
+      event_id: "00000000-0000-4000-8000-000000000222",
+      label: "PPE Missing: Hard Hat",
+      confidence: 0.96,
+      timestamp_us: @base_us + 120_000_000,
+      started_at: DateTime.from_unix!(@base_us + 120_000_000, :microsecond),
+      start_us: @base_us + 120_000_000,
+      end_us: @base_us + 125_000_000,
+      play_from_us: @base_us + 115_000_000,
+      play_to_us: @base_us + 135_000_000,
+      playlist_origin_us: @base_us + 115_000_000,
+      playlist_path: "/api/cameras/#{@source_id}/timeline/playlist.m3u8?from=1&to=2&source=auto",
+      seek_us: @base_us + 122_000_000,
+      seek_offset_seconds: 7.0,
+      highlight_frame_id: nil,
+      overlay_detections: [],
+      clip: nil
+    }
+
+    modal_doc =
+      %{clip_modal: sdk_modal}
+      |> base_assigns()
+      |> render_recordings_doc()
+
+    assert text_of(modal_doc, "#camera-clip-modal-source-tag") == "SDK"
+    assert text_of(modal_doc, "#camera-clip-modal-occurrence-count") =~ "3"
+    assert has_selector?(modal_doc, "#camera-clip-modal-class-badge.bg-rose-600\\/90")
+
+    assert attr_of(modal_doc, "#camera-clip-modal-event-link", "href") == [
+             "/events/00000000-0000-4000-8000-000000000222"
+           ]
+  end
+
   defp page_assigns(all_clips, overrides) do
     mode = Map.get(overrides, :timeline_clips_mode, "all")
     category = Map.get(overrides, :timeline_clips_category, "all")
     page = Map.get(overrides, :timeline_clips_page, 1)
-    paged = RecordingEventClips.paginate_clips(all_clips, %{mode: mode, category: category, page: page, per_page: 12})
+    muted_labels = Map.get(overrides, :timeline_muted_labels, [])
+    muted_sources = Map.get(overrides, :timeline_muted_sources, [])
+    min_severity = Map.get(overrides, :timeline_min_severity, 0)
+
+    paged =
+      RecordingEventClips.paginate_clips(all_clips, %{
+        mode: mode,
+        category: category,
+        muted_labels: muted_labels,
+        muted_sources: muted_sources,
+        min_severity: min_severity,
+        page: page,
+        per_page: 12
+      })
 
     markers =
       all_clips
@@ -1071,7 +1440,12 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
           id: clip.id,
           category: clip.category,
           smart_type: clip.smart_type,
+          source_kind: Map.get(clip, :source_kind, :visual_ai),
           label: clip.label,
+          label_key: Map.get(clip, :label_key),
+          severity_id: Map.get(clip, :severity_id, 1),
+          occurrence_count: Map.get(clip, :occurrence_count, 1),
+          event_id: Map.get(clip, :event_id),
           confidence: clip.confidence,
           start_us: clip.start_us,
           end_us: clip.end_us,
@@ -1086,6 +1460,8 @@ defmodule ServiceRadarWebNGWeb.CameraRecordingsEventClipsTest do
         timeline_event_clips: paged.clips,
         timeline_event_markers: markers,
         timeline_clips_counts: paged.counts,
+        timeline_label_counts: paged.label_counts,
+        timeline_source_counts: paged.source_counts,
         timeline_clips_total_count: paged.total_count,
         timeline_clips_page: paged.page,
         timeline_clips_total_pages: paged.total_pages

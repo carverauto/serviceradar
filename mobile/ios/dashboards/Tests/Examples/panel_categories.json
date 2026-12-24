@@ -1,0 +1,4 @@
+{"panel_id": "b1000000-0000-4000-8000-000000000001", "type": "bar", "generated_at": "2027-01-02T03:04:05Z",
+ "data": {"kind": "categories", "unit": "hosts", "truncated": false,
+  "items": [{"label": "up", "value": 3, "text": "3", "severity": "ok"}, {"label": "down", "value": null, "text": "-", "severity": null}]},
+ "error": null}

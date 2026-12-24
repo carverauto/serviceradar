@@ -388,7 +388,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeclarativeCheckLive.Edit do
             id="managed-detach-confirmation-banner"
             class="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 space-y-2"
           >
-            <div class="text-sm font-semibold text-amber-300">
+            <div class="text-sm font-semibold text-amber-700 dark:text-amber-300">
               Confirm Detach from Solution Pack Management
             </div>
             <p class="text-xs text-sr-ink">
@@ -421,7 +421,7 @@ defmodule ServiceRadarWebNGWeb.Settings.DeclarativeCheckLive.Edit do
           <div
             :if={@validation_errors != []}
             id="declarative-check-validation-banner"
-            class="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300 space-y-1"
+            class="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-600 dark:text-rose-300 space-y-1"
           >
             <div class="font-semibold">Validation Diagnostics</div>
             <ul class="list-disc pl-5 space-y-0.5">

@@ -21,7 +21,7 @@ defmodule ServiceRadarWebNGWeb.OAuthAuthorizeIdpTakenTest do
     ensure_started(ServiceRadar.PubSub, {Phoenix.PubSub, name: ServiceRadar.PubSub})
     ensure_started(ConfigCache, {ConfigCache, ttl_ms: 60_000})
     ensure_started(RateLimiter, RateLimiter)
-    RateLimiter.clear(:oauth_authorize, "127.0.0.1")
+    :ets.delete_all_objects(RateLimiter.__table__())
 
     expires_at = System.monotonic_time(:millisecond) + to_timeout(minute: 5)
     :ets.insert(ConfigCache, {:auth_settings, %{is_enabled: true, mode: :active_sso, provider_type: :oidc}, expires_at})

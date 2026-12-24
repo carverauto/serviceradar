@@ -620,9 +620,8 @@ line per event, written by `scripts/cosign_receipt.py`):
   entry UUID (the RFC 6962 leaf hash of the logged body).
 - `reused`: an existing verified signature was reused instead of signing.
 
-Every release-key signing workflow (`release.yml`, `publish-oci.yml`,
-`wasm-plugins.yml`, `native-addons.yml`, `external-wasm-plugin.yml`,
-and `publish-dockerfile-image.yml`) uploads its ledger with `if: always()` as the
+Every release-key signing workflow (see `SIGNING_WORKFLOWS` in
+`build/ci/rekor_signing_monitor.py`) uploads its ledger with `if: always()` as the
 artifact `signing-ledger-<workflow>-<job>-<run id>-<attempt>`, retained 90 days.
 Tag runs also attach it to the draft GitHub release
 (`scripts/ci/attach-signing-ledger.sh`).

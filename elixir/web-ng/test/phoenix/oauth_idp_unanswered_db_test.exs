@@ -39,7 +39,7 @@ defmodule ServiceRadarWebNGWeb.OAuthIdpUnansweredDbTest do
   test "a provider that could not be reached keeps the sign-in", %{user: user} do
     Application.put_env(:serviceradar_web_ng, :mcp_idp_session_checker, fn _ -> {:error, :discovery_failed} end)
 
-    {grant, tokens} = sign_in(user, installation(), sso("synthetic-unreached"))
+    {grant, tokens} = sign_in(user, installation(), idp_login("synthetic-unreached"))
 
     assert refresh(tokens.refresh_token) == {:error, :temporarily_unavailable}
     refute reload(grant).revoked_at
@@ -49,7 +49,7 @@ defmodule ServiceRadarWebNGWeb.OAuthIdpUnansweredDbTest do
   test "a refusal by the provider still ends the sign-in", %{user: user} do
     Application.put_env(:serviceradar_web_ng, :mcp_idp_session_checker, fn _ -> false end)
 
-    {grant, tokens} = sign_in(user, installation(), sso("synthetic-refused"))
+    {grant, tokens} = sign_in(user, installation(), idp_login("synthetic-refused"))
 
     assert refresh(tokens.refresh_token) == {:error, :invalid_grant}
     assert reload(grant).revoked_at
@@ -63,6 +63,6 @@ defmodule ServiceRadarWebNGWeb.OAuthIdpUnansweredDbTest do
     assert IdPSession.check(%McpOAuthGrant{auth_method: :oidc, idp_refresh_token: "synthetic-sent"}) == :error
   end
 
-  defp sso(token),
+  defp idp_login(token),
     do: %{auth_method: :oidc, idp_iss: "https://idp.example.com", idp_sid: "sid-#{token}", idp_refresh_token: token}
 end

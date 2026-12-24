@@ -1,0 +1,182 @@
+load("@rules_android//android:rules.bzl", "android_application", "android_binary")
+load("@rules_java//java:java_binary.bzl", "java_binary")
+load("@rules_java//java:java_library.bzl", "java_library")
+load("@rules_java//java:java_test.bzl", "java_test")
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+load("@rules_kotlin//kotlin:core.bzl", "kt_compiler_plugin")
+load("@rules_python//python:py_test.bzl", "py_test")
+
+kt_compiler_plugin(
+    name = "compose_compiler",
+    id = "androidx.compose.compiler.plugins.kotlin",
+    target_embedded_compiler = True,
+    visibility = ["//android:__subpackages__"],
+    deps = ["@mobile_maven//:org_jetbrains_kotlin_kotlin_compose_compiler_plugin_embeddable"],
+)
+
+kt_android_library(
+    name = "app_lib",
+    srcs = glob(["src/**/*.kt"]),
+    custom_package = "com.serviceradar.mobile",
+    manifest = "AndroidManifest.xml",
+    plugins = [":compose_compiler"],
+    resource_files = glob(["res/**"]),
+    deps = [
+        "//android/appmodel",
+        "//android/core",
+        "//android/dashboards",
+        "//android/map",
+        "//design:tokens_kotlin",
+        "@mobile_maven//:androidx_activity_activity",
+        "@mobile_maven//:androidx_activity_activity_compose",
+        "@mobile_maven//:androidx_annotation_annotation_jvm",
+        "@mobile_maven//:androidx_compose_foundation_foundation",
+        "@mobile_maven//:androidx_compose_foundation_foundation_layout",
+        "@mobile_maven//:androidx_compose_material3_material3",
+        "@mobile_maven//:androidx_compose_runtime_runtime",
+        "@mobile_maven//:androidx_compose_runtime_runtime_saveable",
+        "@mobile_maven//:androidx_compose_ui_ui",
+        "@mobile_maven//:androidx_compose_ui_ui_geometry",
+        "@mobile_maven//:androidx_compose_ui_ui_graphics",
+        "@mobile_maven//:androidx_compose_ui_ui_text",
+        "@mobile_maven//:androidx_compose_ui_ui_unit",
+        "@mobile_maven//:androidx_lifecycle_lifecycle_common_jvm",
+        "@mobile_maven//:androidx_lifecycle_lifecycle_runtime_android",
+        "@mobile_maven//:androidx_lifecycle_lifecycle_runtime_compose_android",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_android",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+    ],
+)
+
+# Unsigned: Play takes a bundle signed with the upload key, which only the release workflow has.
+android_application(
+    name = "ServiceRadar",
+    bundle_config_file = "bundle_config.pb.json",
+    manifest = "AndroidManifest.xml",
+    manifest_values = {
+        "applicationId": "com.serviceradar.mobile",
+        "versionCode": "1",
+        "versionName": "0.1.0",
+    },
+    deps = [":app_lib"],
+)
+
+# The check Play runs first on an upload.
+java_test(
+    name = "bundle_test",
+    size = "small",
+    args = [
+        "validate",
+        "--bundle=$(rootpath :ServiceRadar_unsigned.aab)",
+    ],
+    data = [":ServiceRadar_unsigned.aab"],
+    main_class = "com.android.tools.build.bundletool.BundleToolMain",
+    use_testrunner = False,
+    runtime_deps = ["@bundletool//jar"],
+)
+
+# The store takes only the bundle above, and an emulator only a signed app. This is the same one
+# with the public debug key.
+android_binary(
+    name = "EmulatorApp",
+    testonly = True,
+    manifest = "AndroidManifest.xml",
+    manifest_values = {
+        "applicationId": "com.serviceradar.mobile",
+        "versionCode": "1",
+        "versionName": "0.1.0",
+    },
+    deps = [":app_lib"],
+)
+
+# What the tests use of the app. They run in it, so a copy in their own package would hide what the app has. A
+# java_library passes on only the classes, and not the native libraries, resources and assets.
+java_library(
+    name = "ui_test_app_api",
+    testonly = True,
+    neverlink = True,
+    exports = [
+        "//android/core",
+        "//android/map",
+        "@mobile_maven//:androidx_activity_activity",
+        "@mobile_maven//:androidx_activity_activity_compose",
+        "@mobile_maven//:androidx_compose_foundation_foundation_layout",
+        "@mobile_maven//:androidx_compose_runtime_runtime",
+        "@mobile_maven//:androidx_compose_ui_ui",
+        "@mobile_maven//:androidx_compose_ui_ui_unit",
+        "@mobile_maven//:org_maplibre_gl_android_sdk_vulkan_opengl",
+    ],
+)
+
+kt_android_library(
+    name = "ui_test_lib",
+    testonly = True,
+    srcs = glob(["tests/ui/*.kt"]),
+    custom_package = "com.serviceradar.mobile.uitests",
+    manifest = "tests/AndroidManifest.xml",
+    plugins = [":compose_compiler"],
+    deps = [
+        ":ui_test_app_api",
+        "@mobile_maven//:junit_junit",
+    ],
+)
+
+android_binary(
+    name = "UiTests",
+    testonly = True,
+    instruments = ":EmulatorApp",
+    manifest = "tests/AndroidManifest.xml",
+    manifest_values = {"applicationId": "com.serviceradar.mobile.uitests"},
+    deps = [":ui_test_lib"],
+)
+
+# Needs an emulator, so it is manual and run by the Android workflow.
+py_test(
+    name = "ui_test",
+    size = "enormous",
+    srcs = ["tests/emulator/run_ui_tests.py"],
+    data = [
+        ":EmulatorApp.apk",
+        ":UiTests.apk",
+    ],
+    env = {
+        "APP": "$(rootpath :EmulatorApp.apk)",
+        "TESTS": "$(rootpath :UiTests.apk)",
+    },
+    main = "tests/emulator/run_ui_tests.py",
+    tags = [
+        "exclusive",
+        "local",
+        "manual",
+    ],
+    deps = ["//stubserver:installation"],
+)
+
+java_binary(
+    name = "bundletool",
+    main_class = "com.android.tools.build.bundletool.BundleToolMain",
+    runtime_deps = ["@bundletool//jar"],
+)
+
+# The merged manifest of the bundle as XML, as Play reads it.
+genrule(
+    name = "bundle_manifest",
+    srcs = [":ServiceRadar_unsigned.aab"],
+    outs = ["bundle_manifest.xml"],
+    cmd = "$(execpath :bundletool) dump manifest --bundle=$(execpath :ServiceRadar_unsigned.aab) > $@",
+    tools = [":bundletool"],
+)
+
+py_test(
+    name = "bundle_content_test",
+    size = "small",
+    srcs = ["tests/bundle_content_test.py"],
+    data = [
+        ":ServiceRadar_unsigned.aab",
+        ":bundle_manifest",
+    ],
+    env = {
+        "BUNDLE": "$(rootpath :ServiceRadar_unsigned.aab)",
+        "MANIFEST": "$(rootpath :bundle_manifest)",
+    },
+)

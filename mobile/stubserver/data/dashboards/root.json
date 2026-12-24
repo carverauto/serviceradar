@@ -1,0 +1,62 @@
+{
+  "folder": null,
+  "breadcrumbs": [],
+  "folders": [
+    {
+      "id": "00000000-0000-4000-8000-000000000010",
+      "title": "SITE01",
+      "path": []
+    }
+  ],
+  "dashboards": [
+    {
+      "type": "authored",
+      "id": "00000000-0000-4000-8000-000000000002",
+      "title": "SITE01 overview",
+      "description": "Availability and traffic at the example site",
+      "favorite": true,
+      "template": false,
+      "folder_id": null,
+      "path": [],
+      "web_path": "/dashboard/site01-overview"
+    },
+    {
+      "type": "package",
+      "id": "network-map",
+      "title": "Network map",
+      "description": "Every site and its links",
+      "favorite": false,
+      "template": false,
+      "folder_id": null,
+      "path": [],
+      "web_path": "/dashboard/network-map",
+      "native": false
+    },
+    {
+      "type": "package",
+      "id": "site-map",
+      "title": "Site map",
+      "description": "Every site, its links and its access points",
+      "favorite": false,
+      "template": false,
+      "native": true,
+      "folder_id": null,
+      "path": [],
+      "web_path": "/dashboards/site-map"
+    },
+    {
+      "type": "package",
+      "id": "terminal-map",
+      "title": "Terminal map",
+      "description": "Live map of the terminals",
+      "favorite": false,
+      "template": false,
+      "native": true,
+      "folder_id": null,
+      "path": [],
+      "web_path": "/dashboards/terminal-map"
+    }
+  ],
+  "templates": [],
+  "next_page": 1
+}

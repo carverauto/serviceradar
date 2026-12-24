@@ -1,0 +1,4 @@
+{"panel_id": "b1000000-0000-4000-8000-000000000001", "type": "pivot", "generated_at": "2027-01-02T03:04:05Z",
+ "data": {"kind": "pivot", "row_label": "Host", "columns": ["up", "down"], "truncated": false,
+  "rows": [{"label": "host01", "cells": [1, null]}, {"label": "short", "cells": [1]}]},
+ "error": null}

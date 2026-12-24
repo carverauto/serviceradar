@@ -1,0 +1,49 @@
+load("@rules_swift//swift:swift.bzl", "swift_library", "swift_test")
+
+filegroup(
+    name = "sources",
+    srcs = glob(["Sources/**/*.swift"]),
+    visibility = ["//ios/core/fuzz:__pkg__"],
+)
+
+filegroup(
+    name = "test_support",
+    testonly = True,
+    srcs = glob(["Tests/Support/*.swift"]),
+    visibility = ["//ios/dashboards:__pkg__"],
+)
+
+# Platform-free: no UIKit, SwiftUI or OS frameworks, so it builds and tests on Linux.
+swift_library(
+    name = "ServiceRadarCore",
+    srcs = [":sources"],
+    copts = [
+        "-swift-version",
+        "6",
+        "-warnings-as-errors",
+    ],
+    module_name = "ServiceRadarCore",
+    visibility = ["//visibility:public"],
+)
+
+swift_test(
+    name = "core_test",
+    size = "small",
+    srcs = glob(["Tests/**/*.swift"]) + ["//ios/testing:SwiftTestingMain.swift"],
+    copts = [
+        "-swift-version",
+        "6",
+        "-warnings-as-errors",
+    ],
+    data = [
+        "//design:tokens.json",
+        "//map:shared_cases",
+        "@mobile_contracts//arrow:files",
+    ],
+    discover_tests = False,
+    env = {"ARROW_FIXTURES": "$(rootpaths @mobile_contracts//arrow:files)"},
+    deps = [
+        ":ServiceRadarCore",
+        "@swift_property_based//:PropertyBased",
+    ],
+)
