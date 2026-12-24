@@ -717,6 +717,49 @@ on `/cameras`, **Events** on `/cameras/:camera_source_id`, or the **Camera Event
 **Axis VAPIX**, and **Axis MQTT** quick filters on `/observability/events` (see
 [SRQL Cookbook: Camera inventory and camera events](./srql-cookbook.md#camera-inventory-and-camera-events)).
 
+### AXIS radars
+
+The `axis-camera` plugin also polls AXIS radars. A device whose product type is
+`Security Radar` is inventoried as a radar: it has a Radar label, uses the live
+view, stills, walls and permissions of a camera, and matches
+`in:cameras sensor_kind:radar`.
+
+1. **Account.** Create a dedicated account on the radar and store it as an
+   [AXIS credential](./credentials.md#axis). Viewer is enough for live view.
+   Operator also reads the full device information. AXIS requires Administrator
+   for the MQTT client and event publication calls, so set up MQTT on the radar
+   yourself if you do not want to store that role.
+2. **Stream.** Live view needs an H.264 stream profile. ServiceRadar refuses to
+   relay a profile set to H.265.
+3. **Detection.** Choose the radar's profile and draw its scenarios on the radar.
+   ServiceRadar does not change them. Area monitoring suits people and slow
+   vehicles; road monitoring suits faster vehicles and lanes.
+4. **Events.** Choose an `event_mode`:
+   - `mqtt_push` delivers every alarm as it happens. The radar must be able to
+     reach the broker.
+   - `pull_websocket` with `collect_events: true` needs no outgoing connection
+     from the radar, but only takes a short sample on each poll. It can miss an
+     alarm that starts and ends between two polls.
+
+| Event | WebSocket topic | Value |
+| --- | --- | --- |
+| Scenario alarm | `tnsaxis:RadarSource/MotionAlarm/Channel<X>Profile<Y>` | `active` |
+| Any scenario | `tnsaxis:RadarSource/MotionAlarm/Channel<X>ProfileANY` and `.../ChannelANY` | `active` |
+| Radar fault | `tns1:Device/tnsaxis:HardwareFailure/RadarFailure` | `disruption`, `reason` |
+
+MQTT topics can use the prefixes `axis:` and `onvif:` in place of `tnsaxis:` and
+`tns1:`. One alarm can arrive on all three alarm topics, and ServiceRadar stores
+each of them. Select the scenario topic to count an alarm once.
+
+With `event_topic_filters` empty, WebSocket polling asks a radar only for
+`tnsaxis:RadarSource//.` and the fault topic. A filter you set replaces that
+default. The default does not apply to `mqtt_push`, which publishes every topic
+unless you set a filter.
+
+Over MQTT, an active alarm is stored as Low and an active radar fault as High.
+Both are Informational when they clear. Events polled over WebSocket are always
+Informational.
+
 ### Host-proxied unary gRPC (`grpc_request`)
 
 A plugin that declares the `grpc_request` capability can call the `grpc_unary`

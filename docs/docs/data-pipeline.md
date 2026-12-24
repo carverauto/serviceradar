@@ -104,8 +104,9 @@ Camera clients can publish only under their assigned vendor and site and
 cannot subscribe. NATS maps the MQTT topic to the JetStream subject
 `mqtt.events.axis.<site>.<camera_id>.<topic>`.
 
-Each JSON object needs a nonblank `topic` and objects for both
-`message.source` and `message.data`. If the payload lacks a usable `timestamp`,
+Each JSON object needs a nonblank `topic` and an object for `message.data`.
+`message.source` may be absent, as in radar alarms, but must be an object when
+present. If the payload lacks a usable `timestamp`,
 EventWriter uses the JetStream publication time. It drops malformed envelopes,
 subjects for other vendors, and events with neither timestamp.
 

@@ -166,6 +166,11 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
        when is_map(source) and is_map(data),
        do: {:ok, source, data}
 
+  # AXIS leaves `source` out of an event that declares none, as radar alarms do.
+  defp fetch_message(%{"message" => %{"data" => data} = message})
+       when is_map(data) and not is_map_key(message, "source"),
+       do: {:ok, %{}, data}
+
   defp fetch_message(_payload), do: {:error, :invalid_message_envelope}
 
   defp build_ocsf_row(normalized, payload, event_time, subject, raw_data) do
@@ -343,7 +348,16 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
   defp event_active?(data) when is_map(data) and map_size(data) > 0 do
     key =
       Enum.find(
-        ["active", "tampering", "state", "logical_state", "triggered", "alarm", "detected"],
+        [
+          "active",
+          "tampering",
+          "state",
+          "logical_state",
+          "triggered",
+          "alarm",
+          "detected",
+          "disruption"
+        ],
         &(not is_nil(Map.get(data, &1)))
       )
 
