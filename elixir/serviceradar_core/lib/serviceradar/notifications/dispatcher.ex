@@ -20,18 +20,20 @@ defmodule ServiceRadar.Notifications.Dispatcher do
 
   | Function | Called by | Emits |
   | --- | --- | --- |
-  | `route/3` | `AlertLifecycle` for a new incident notification; the scheduler for escalation/renotify continuation | `:pending` and `:suppressed` `NotificationDelivery` rows |
+  | `route/3` | `AlertLifecycle` for a new incident notification; `Alert`'s `:send_notifications` safety net for missed first notifications; `ContinuationWorker` for escalation/renotify continuation | `:pending` and `:suppressed` `NotificationDelivery` rows |
   | `deliver/2` | the delivery Oban worker | one transport attempt, and the row that records it |
   | `due/2` | the scheduler tick | the work owed right now |
   | `reconcile/2` | the receipt sweep | agent-routed rows settled from their command row, plus the ones a reconnected agent made due early |
 
-  Design D8 splits those deliberately and they are not interchangeable:
-  `AlertLifecycle` is the **only** path that may originate a first notification,
-  because it is where incident identity, dedup state, and the alert row are
-  already consistent. The scheduler drives **continuation only** - retry-due,
-  escalation-step-due, renotify - always against deliveries that already exist.
-  `due/2` reflects that: its `:escalation` list contains only alerts that
-  already have a delivery record.
+  Those paths are deliberately split and not interchangeable: `AlertLifecycle`
+  originates normal incident notifications where incident identity, dedup state,
+  and the alert row are consistent, with `ServiceRadar.Monitoring.Alert`'s
+  `:send_notifications` trigger acting as the missed-first-notification safety
+  net (starting the escalation ladder late when it rescues one). The
+  delivery-keyed scheduler (`ContinuationWorker` / `due/2`) drives
+  **continuation only** - retry-due, escalation-step-due, renotify - always
+  against deliveries that already exist. `due/2` reflects that: its
+  `:escalation` list contains only alerts that already have a delivery record.
 
   ## The Oban contract the workers must honour
 
@@ -482,9 +484,9 @@ defmodule ServiceRadar.Notifications.Dispatcher do
     * `:escalation` - **alert** ids for `route/3` with an escalation
       `lifecycle_reason`. Only alerts that already have a non-test delivery that
       was actually dispatched to a destination appear - a suppression record is
-      not one, so an unrouted alert never shows up here. Design D8 forbids the
-      scheduler from originating a first notification; that is `AlertLifecycle`'s
-      alone.
+      not one, so an unrouted alert never shows up here. The delivery-keyed
+      scheduler never originates a first notification; that belongs to
+      `AlertLifecycle` and `Alert`'s `:send_notifications` safety net.
     * `:renotify` - **alert** ids whose governing stateful rule cadence has
       elapsed. These already have a dispatched delivery and are handed back to
       `AlertLifecycle.send_renotify/4`, which owns cadence bookkeeping.

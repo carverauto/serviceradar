@@ -28,12 +28,10 @@ defmodule ServiceRadar.Notifications.NotificationEscalationStep do
   offsets an operator can reason about, and steps are strictly ordered by
   `step_number` with strictly non-decreasing delays.
 
-  There is exactly **one** exception, and this resource does not enforce it:
-  after a snooze expires, the remaining step delays are measured from the
-  **snooze expiry instant**, because snoozing is an explicit operator statement
-  that the clock should restart. That rebasing belongs to the dispatch
-  scheduler, which is the only component that knows about
-  `snooze_until`; nothing about a step row changes when it happens.
+  Exceptions to the fire-time origin (snooze expiry and a late-started ladder
+  after a missed first notification) are owned and applied by
+  `ServiceRadar.Notifications.Escalation`; nothing about a step row changes when
+  the origin is rebased.
 
   ## Ordering and uniqueness
 

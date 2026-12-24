@@ -104,7 +104,7 @@ defmodule ServiceRadar.Monitoring.AlertScheduledScansDbTest do
 
       # The stored stamp keeps whole seconds and can lie ahead of the routing
       # instant. The first page must not wait for it.
-      stamp_last_notification!(alert, DateTime.add(DateTime.utc_now(), 2))
+      stamp_last_notification!(alert, DateTime.shift(DateTime.utc_now(), second: 2))
 
       assert [%{args: %{"lifecycle_reason" => "fire"}} = routing_job] = routing_jobs(alert)
       assert :ok = run!(routing_job)
@@ -135,7 +135,7 @@ defmodule ServiceRadar.Monitoring.AlertScheduledScansDbTest do
       assert :ok = run!(job)
 
       stamped_at = reload!(alert, actor).last_notification_at
-      routed_at = DateTime.add(stamped_at, 6 * 60)
+      routed_at = DateTime.shift(stamped_at, minute: 6)
 
       assert {:ok, _plan} = Dispatcher.route(alert.id, :fire, actor: actor, now: routed_at)
       assert [%{step_number: 1} = page] = deliveries(alert, actor)
