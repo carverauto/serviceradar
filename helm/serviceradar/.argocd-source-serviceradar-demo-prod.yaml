@@ -19,7 +19,7 @@ helm:
     value: "20261223220000"
     forcestring: true
   - name: image.digests.agent
-    value: sha256:e810a56129fd638a81bcd267b29ca0898f30563e962d65e83f88e682a9b514a1
+    value: sha256:37838d6e6a62e71654b10a014ff2034f292d873cbee1c5e477fc7c5a56f0a790
     forcestring: true
   - name: agent.resources.limits.cpu
     value: "4"
