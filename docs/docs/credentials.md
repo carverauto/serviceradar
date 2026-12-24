@@ -436,6 +436,16 @@ other metadata on the rule. See
 [AXIS camera fleets](./wasm-plugins.md#axis-camera-fleets) for how the AXIS
 plugin uses this setting.
 
+### Event delivery
+
+Shown only when a provider's manifest reads `event_mode` from rule metadata and
+the approved plugin version supports live delivery (`axis` from plugin version
+0.8.0). **Sampled** (`pull_websocket`, the default) reads a few events at every
+poll. **Live** (`listen_websocket`) has the agent keep a connection to every
+matched device open. Both need **Collect events**. A rule already set to
+`mqtt_push` or `disabled` through its metadata keeps that value until you choose
+another. See [Live AXIS events](./wasm-plugins.md#live-axis-events).
+
 ## How a rule reaches a plugin
 
 1. **Materialisation.** A reconciliation worker resolves the rule's target query

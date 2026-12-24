@@ -1272,14 +1272,19 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLiveTest do
     {:ok, lv, _html} = live(conn, ~p"/settings/networks/credentials/#{rule.id}/edit")
 
     lv
-    |> form("#credential-rule-form", credential_rule: %{"collect_events" => "true"})
+    |> form("#credential-rule-form",
+      credential_rule: %{"collect_events" => "true", "event_mode" => "listen_websocket"}
+    )
     |> render_submit()
 
     assert_patch(lv, ~p"/settings/networks/credentials")
-    assert %{"collect_events" => true, "rtsp_port" => 8554} = get_rule_by_name!(scope, "Camera events rule").metadata
+
+    assert %{"collect_events" => true, "event_mode" => "listen_websocket", "rtsp_port" => 8554} =
+             get_rule_by_name!(scope, "Camera events rule").metadata
 
     {:ok, lv, _html} = live(conn, ~p"/settings/networks/credentials/#{rule.id}/edit")
     assert has_element?(lv, "input[type=checkbox][name='credential_rule[collect_events]'][checked]")
+    assert has_element?(lv, "select[name='credential_rule[event_mode]'] option[value=listen_websocket][selected]")
 
     other = credential_rule_fixture(scope, api_token_secret_fixture(scope), %{name: "Network rule"})
     {:ok, lv, _html} = live(conn, ~p"/settings/networks/credentials/#{other.id}/edit")
@@ -1468,7 +1473,13 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLiveTest do
       plugin_id,
       "Example Credential Plugin",
       target_policy_manifest(plugin_id),
-      %{"type" => "object", "additionalProperties" => false, "properties" => %{}}
+      %{
+        "type" => "object",
+        "additionalProperties" => false,
+        "properties" => %{
+          "event_mode" => %{"type" => "string", "enum" => ["pull_websocket", "listen_websocket"]}
+        }
+      }
     )
 
     :ok
@@ -1557,6 +1568,12 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLiveTest do
             "key" => "collect_events",
             "type" => "boolean",
             "default" => false
+          })
+          |> put_in(["params", "event_mode"], %{
+            "$source" => "metadata",
+            "key" => "event_mode",
+            "type" => "string",
+            "default" => "pull_websocket"
           })
         ]
       }

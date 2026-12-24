@@ -36,6 +36,7 @@ defmodule ServiceRadar.Camera.RecordingEventClips do
   alias ServiceRadar.Camera.RecordingTimeline
   alias ServiceRadar.Camera.Thumbnail
   alias ServiceRadar.Camera.TimelineVisibility
+  alias ServiceRadar.EventWriter.AxisEventRule
 
   require Ash.Query
 
@@ -940,13 +941,14 @@ defmodule ServiceRadar.Camera.RecordingEventClips do
 
   defp humanize_event_message(message) when is_binary(message) do
     trimmed = String.trim(message)
+    axis_topic = AxisEventRule.topic_from_message(trimmed)
 
     cond do
       trimmed == "" ->
         nil
 
-      String.starts_with?(trimmed, "AXIS event:") ->
-        trimmed |> String.replace_prefix("AXIS event:", "") |> humanize_axis_topic()
+      axis_topic ->
+        humanize_axis_topic(axis_topic)
 
       String.starts_with?(trimmed, "Camera analysis detection:") ->
         trimmed |> String.replace_prefix("Camera analysis detection:", "") |> String.trim()

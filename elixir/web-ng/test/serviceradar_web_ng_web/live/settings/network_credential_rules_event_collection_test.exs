@@ -281,6 +281,39 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.EventCollecti
     assert LazyHTML.attribute(checkbox, "checked") != []
   end
 
+  test "the rule modal offers live delivery only for a plugin version that has it" do
+    profiles = shipped_profiles()
+
+    live =
+      put_in(profiles, ["axis", "config_schema"], %{
+        "properties" => %{"event_mode" => %{"enum" => ["pull_websocket", "listen_websocket"]}}
+      })
+
+    values = fn profiles, params ->
+      {:noreply, socket} =
+        NetworkCredentialRulesLive.handle_event(
+          "change_rule",
+          %{"credential_rule" => Map.put(params, "provider", "axis")},
+          mounted_rule_socket(profiles)
+        )
+
+      html = render_rule_modal(socket)
+
+      for selector <- ["option", "option[selected]"] do
+        html
+        |> query_inputs("select[name='credential_rule[event_mode]'] #{selector}")
+        |> Enum.flat_map(&LazyHTML.attribute(&1, "value"))
+      end
+    end
+
+    assert values.(live, %{}) == [["pull_websocket", "listen_websocket"], ["pull_websocket"]]
+
+    assert values.(live, %{"event_mode" => "listen_websocket"}) ==
+             [["pull_websocket", "listen_websocket"], ["listen_websocket"]]
+
+    assert values.(profiles, %{}) == [[], []]
+  end
+
   defp shipped_profiles do
     packages =
       for {id, rel_path} <- [

@@ -14,6 +14,7 @@ defmodule ServiceRadar.EventWriter.Processors.Events do
 
   alias ServiceRadar.Analytics.StarRocks.Destination
   alias ServiceRadar.Events.PubSub, as: EventsPubSub
+  alias ServiceRadar.EventWriter.AxisEventRule
   alias ServiceRadar.EventWriter.BulkInsert
   alias ServiceRadar.EventWriter.FieldParser
   alias ServiceRadar.EventWriter.PluginDeviceAttribution
@@ -193,6 +194,8 @@ defmodule ServiceRadar.EventWriter.Processors.Events do
 
   # DB connection's search_path determines the schema
   defp parse_event(json, metadata, raw_data) when is_map(json) do
+    json = AxisEventRule.put_classification(json)
+
     case required_event_fields(json) do
       {:ok,
        %{

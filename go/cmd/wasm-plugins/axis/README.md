@@ -2,7 +2,7 @@
 
 ServiceRadar TinyGo/WASM plugin for AXIS cameras running AXIS OS 10, 11, 12 or legacy firmware.
 
-## Current Scope (v0.7.0)
+## Current Scope (v0.8.0)
 - [Fleet polling and streaming inventory](#config) with batched VAPIX requests
 - VAPIX prefers SHA-256 Digest over MD5 Digest (including batched 401 challenge/response retries per page). It accepts challenges that offer `qop="auth"` or omit `qop`, skips challenges that offer only `auth-int`, and falls back to Basic if no supported Digest challenge remains.
 - Basic device identity polling via JSON-RPC `POST /axis-cgi/basicdeviceinfo.cgi` (`getAllProperties` with `getAllUnrestrictedProperties` fallback), enriched with `param.cgi` (`MACAddress`, `Soc`, `Architecture`) and legacy `GET` fallback
@@ -12,7 +12,7 @@ ServiceRadar TinyGo/WASM plugin for AXIS cameras running AXIS OS 10, 11, 12 or l
 - Stream endpoint discovery via `POST /axis-cgi/streamprofile.cgi` (`list`) with `param.cgi` / legacy `streamprofile.cgi?list` fallbacks
 - A camera without stream profiles reports a `default` H.264 stream at full size. One additional `param.cgi` request reads its picture sizes and adds a smaller `medium-<width>x<height>` stream for camera grids: the largest size of the same shape that is at most 1280 pixels wide. Without a usable answer only `default` is reported.
 - Stream profile metadata includes `width` and `height` when the profile specifies a resolution or the camera reports its default picture size. The `bitrate` field gives the MBR maximum or ABR target in bits per second. VBR and camera defaults have no explicit limit to report.
-- [Event collection](../../../../docs/docs/wasm-plugins.md#axis-camera-fleets) via WebSocket or native MQTT. WebSocket requests to `/vapix/ws-data-stream` use Digest or Basic `Authorization` headers (never URL userinfo) and honor `insecure_skip_verify` and `event_topic_filters`.
+- [Event collection](../../../../docs/docs/wasm-plugins.md#axis-camera-fleets) via WebSocket or native MQTT. In `listen_websocket` mode the agent keeps one connection per camera open and calls `listen_camera_events` for the parts that are specific to AXIS: which cameras to connect to, the login and subscription, and which messages are news. WebSocket requests to `/vapix/ws-data-stream` use Digest or Basic `Authorization` headers (never URL userinfo) and honor `insecure_skip_verify` and `event_topic_filters`.
 - Emits compact `serviceradar.plugin_result.v1` summaries, streamed `serviceradar.camera_descriptor.v1` batches (`emit_inventory_batch` with non-secret `source_origin`), and canonical `serviceradar.metric.v1` telemetry for AXIS health metrics
 - The [streaming package](plugin.stream.yaml) runs `stream_camera`. It checks device identity over VAPIX before relaying a single H.264 track over RTSP/TCP with interleaved RTP. RTSP negotiates authentication separately from HTTP.
 - Includes a narrow `goxis`-derived parser helper (`internal/axisref`) for key=value payload parsing
@@ -31,6 +31,7 @@ Output:
 
 The same Wasm artifact exports both bundle variants and on-demand PTZ control:
 - `run_check` for discovery/status/event polling
+- `listen_camera_events` for [live events](../../../../docs/docs/wasm-plugins.md#live-axis-events)
 - `control_camera_ptz` for [camera movement](#camera-movement)
 - `stream_camera` for the reference live-media bridge path
 

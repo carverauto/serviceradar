@@ -117,7 +117,7 @@ func TestAxisPTZEventStepsStayWithinTheEventDeadline(t *testing.T) {
 			}, func() error {
 				wsPath := axisEventsWSPath("events")
 				header := client.BuildWebSocketAuthHeader(ctx, wsPath)
-				collectAxisEvents(ctx, "https", cfg.Host, header, "events", "", configured, false)
+				collectAxisEvents(ctx, axisEventsURL(cfg), header, "", configured, false)
 				return nil
 			})
 			if err != nil {

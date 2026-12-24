@@ -52,14 +52,14 @@
     },
     "collect_events": {
       "type": "boolean",
-      "description": "Collect camera events from VAPIX websocket stream (used when event_mode is pull_websocket)",
+      "description": "Collect camera events from the VAPIX websocket stream (used when event_mode is pull_websocket or listen_websocket)",
       "default": false
     },
     "event_mode": {
       "type": "string",
-      "description": "Event collection mode: pull_websocket (default), mqtt_push (native NATS MQTT ingestion), or disabled",
+      "description": "Event collection mode: pull_websocket (default) reads a few events at every poll, listen_websocket has the agent keep one connection to every camera open, mqtt_push has cameras publish to NATS over MQTT, disabled collects none",
       "default": "pull_websocket",
-      "enum": ["pull_websocket", "mqtt_push", "disabled"]
+      "enum": ["pull_websocket", "listen_websocket", "mqtt_push", "disabled"]
     },
     "event_topic_filters": {
       "type": "string",

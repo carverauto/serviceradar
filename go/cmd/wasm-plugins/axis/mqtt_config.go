@@ -11,9 +11,10 @@ import (
 )
 
 const (
-	axisEventModePullWebSocket = "pull_websocket"
-	axisEventModeMQTTPush      = "mqtt_push"
-	axisEventModeDisabled      = "disabled"
+	axisEventModePullWebSocket   = "pull_websocket"
+	axisEventModeListenWebSocket = "listen_websocket"
+	axisEventModeMQTTPush        = "mqtt_push"
+	axisEventModeDisabled        = "disabled"
 
 	axisMQTTClientPath = "/axis-cgi/mqtt/client.cgi"
 	axisMQTTEventPath  = "/axis-cgi/mqtt/event.cgi"
@@ -75,6 +76,8 @@ func effectiveEventMode(cfg Config) string {
 	switch strings.ToLower(strings.TrimSpace(cfg.EventMode)) {
 	case "", axisEventModePullWebSocket:
 		return axisEventModePullWebSocket
+	case axisEventModeListenWebSocket:
+		return axisEventModeListenWebSocket
 	case axisEventModeMQTTPush:
 		return axisEventModeMQTTPush
 	case axisEventModeDisabled:
@@ -651,7 +654,7 @@ func attachMQTTDescriptorMetadata(descriptors []CameraDescriptor, eventMode stri
 	if eventMode == "" {
 		return
 	}
-	if eventMode == axisEventModePullWebSocket && !collectEvents {
+	if (eventMode == axisEventModePullWebSocket || eventMode == axisEventModeListenWebSocket) && !collectEvents {
 		eventMode = axisEventModeDisabled
 	}
 	for i := range descriptors {
