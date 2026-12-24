@@ -28,13 +28,10 @@ defmodule ServiceRadar.Notifications.ContinuationWorker do
   They select over **different tables**, which is exactly the reason design.md
   sanctions a second scheduler on this queue ("Alert Lifecycle Changes").
 
-  The AshOban trigger on `ServiceRadar.Monitoring.Alert` (`alert.ex:128-137`)
-  scans `alerts` through `read :needs_notification`. It is alert-keyed and
-  first-notify-only, and that is not a limitation to be fixed - it is design D8:
-  originating a first notification belongs to the alert lifecycle alone, because
-  that is where incident identity, dedup state, and the alert row are already
-  consistent. A scheduler licensed to originate would race the lifecycle and
-  double-page.
+  The `:send_notifications` AshOban trigger on `ServiceRadar.Monitoring.Alert`
+  scans `alerts` through `read :needs_notification` as the alert-keyed
+  first-notification safety net. This worker never originates a first
+  notification; it is delivery-keyed and drives continuation only.
 
   Continuation work cannot be expressed as an `alerts` query at all. One alert
   has many deliveries, in different states, on different channels, with

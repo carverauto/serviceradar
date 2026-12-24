@@ -32,6 +32,7 @@ defmodule ServiceRadar.Monitoring.Alert do
     notifiers: [ServiceRadar.Monitoring.AlertNotifier],
     extensions: [AshStateMachine, AshOban, AshJsonApi.Resource]
 
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Events.InternalLogPublisher
   alias ServiceRadar.Inventory.DeviceLifecycle
   alias ServiceRadar.Monitoring.Alert.AutoEscalateScheduler
@@ -83,6 +84,11 @@ defmodule ServiceRadar.Monitoring.Alert do
   # has to be honoured here or the catalog entry is a lie.
   @alert_acknowledgement_actions [:acknowledge, :snooze, :unsnooze, :resolve]
   @alert_admin_actions [:escalate, :suppress, :reopen]
+
+  # Cron jobs carry no actor, and the read policy answers a nil actor with no
+  # rows and no error. The triggers below name this actor instead of opening
+  # the reads to nil: `:pending` is also a JSON:API route.
+  @scan_actor SystemActor.system(:alert_scans)
 
   postgres do
     table "alerts"
@@ -138,6 +144,7 @@ defmodule ServiceRadar.Monitoring.Alert do
       # Scheduled trigger for auto-escalation of pending alerts
       trigger :auto_escalate do
         queue :alerts
+        default_actor @scan_actor
         scheduler_priority 0
         worker_priority 0
         extra_args &AshObanQueueResolver.job_meta/1
@@ -148,10 +155,12 @@ defmodule ServiceRadar.Monitoring.Alert do
         scheduler_module_name AutoEscalateScheduler
         worker_module_name AutoEscalateWorker
 
-        # Only escalate alerts that have been pending for 30+ minutes
+        # Only escalate alerts that have been pending for 30+ minutes, and leave
+        # alerts older than a day alone.
         where expr(
                 status == :pending and
                   triggered_at < ago(30, :minute) and
+                  triggered_at > ago(24, :hour) and
                   severity in [:critical, :emergency]
               )
       end
@@ -166,8 +175,19 @@ defmodule ServiceRadar.Monitoring.Alert do
       # (`:notifications`, concurrency 5, `config.exs:36`, which also carries
       # the routing, dispatch, continuation, silence-expiry, and
       # delivery-retention workers under `ServiceRadar.Notifications`).
+      #
+      # The normal path does not raise `notification_count`, so `where` leaves
+      # out what it already handled: a page or a withheld page leaves a delivery,
+      # and an alert merged into a grouped delivery leaves only a member row.
+      # Without this, a route added later would page for an alert that was
+      # already decided.
+      #
+      # Not covered: a policy whose first step has a delay. Routing before that
+      # step is due records nothing. If this scan also comes before it is due, it
+      # still counts the alert as notified and does not come back to it.
       trigger :send_notifications do
         queue :notifications
+        default_actor @scan_actor
         scheduler_priority 0
         worker_priority 0
         extra_args &AshObanQueueResolver.job_meta/1
@@ -177,6 +197,19 @@ defmodule ServiceRadar.Monitoring.Alert do
 
         scheduler_module_name SendNotificationsScheduler
         worker_module_name SendNotificationsWorker
+
+        # Two minutes is longer than the three attempts of a routing job. A
+        # liveness probe is never routed, see `AlertLifecycle`.
+        where expr(
+                triggered_at < ago(2, :minute) and
+                  triggered_at > ago(24, :hour) and
+                  not exists(notification_deliveries, is_test == false) and
+                  not exists(notification_delivery_members, true) and
+                  fragment(
+                    "(? ->> 'synthetic_liveness_check') IS DISTINCT FROM 'true'",
+                    metadata
+                  )
+              )
       end
     end
   end
@@ -375,18 +408,24 @@ defmodule ServiceRadar.Monitoring.Alert do
 
     update :escalate do
       description "Escalate an alert"
-      # Non-atomic: increments escalation_level based on current value
-      require_atomic? false
       argument :reason, :string
 
       change transition_state(:escalated)
       change set_attribute(:escalated_at, &DateTime.utc_now/0)
       change set_attribute(:escalation_reason, arg(:reason))
 
-      change fn changeset, _context ->
-        current_level = changeset.data.escalation_level || 0
-        Ash.Changeset.change_attribute(changeset, :escalation_level, current_level + 1)
-      end
+      # Atomic, so that the trigger checks its `where` in the same statement. An
+      # acknowledgement or a recovery that commits just before is not overwritten.
+      change atomic_update(
+               :escalation_level,
+               expr(
+                 if is_nil(escalation_level) do
+                   1
+                 else
+                   escalation_level + 1
+                 end
+               )
+             )
     end
 
     update :suppress do
@@ -527,11 +566,11 @@ defmodule ServiceRadar.Monitoring.Alert do
       authorize_if {ActorHasPermission, permission: "observability.alerts.manage"}
     end
 
-    # Send notification: Operators/admins, or AshOban (no actor)
+    # Send notification: Operators/admins, or no actor
     policy action(:send_notification) do
       authorize_if is_operator()
 
-      # Allow AshOban scheduler (no actor) to send notifications
+      # The trigger itself runs as a system actor and does not rely on this.
       authorize_if ServiceRadar.Policies.Checks.ActorIsNil
     end
   end
@@ -736,6 +775,11 @@ defmodule ServiceRadar.Monitoring.Alert do
   relationships do
     has_many :notification_deliveries,
              ServiceRadar.Notifications.NotificationDelivery do
+      destination_attribute :alert_id
+    end
+
+    has_many :notification_delivery_members,
+             ServiceRadar.Notifications.NotificationDeliveryMember do
       destination_attribute :alert_id
     end
 
