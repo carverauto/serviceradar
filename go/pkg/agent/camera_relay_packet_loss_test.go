@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"testing"
 	"time"
@@ -122,14 +123,16 @@ func TestRTSPCameraRelaySkipsANumberWhereverVideoIsMissing(t *testing.T) {
 			t.Parallel()
 
 			// Invented NAL units; the receiver routes on NAL type, not content.
-			receiver, write := startSyntheticH264Relay(t,
-				[]byte{0x67, 0x42, 0xc0, 0x1e, 0xda, 0x02}, []byte{0x68, 0xce, 0x3c, 0x80})
+			sps, pps := []byte{0x67, 0x42, 0xc0, 0x1e, 0xda, 0x02}, []byte{0x68, 0xce, 0x3c, 0x80}
+			receiver, write := startSyntheticH264Relay(t, sps, pps)
 			encoder := &rtph264.Encoder{PayloadType: 96, PacketizationMode: 1}
 			if err := encoder.Init(); err != nil {
 				t.Fatal(err)
 			}
+			sent := make([][]byte, len(tc.frames))
 			for index, header := range tc.frames {
-				packets, err := encoder.Encode([][]byte{syntheticNumberedNALU(header, index, header == large)})
+				sent[index] = syntheticNumberedNALU(header, index, header == large)
+				packets, err := encoder.Encode([][]byte{sent[index]})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -151,8 +154,14 @@ func TestRTSPCameraRelaySkipsANumberWhereverVideoIsMissing(t *testing.T) {
 				if err != nil {
 					t.Fatalf("frame %d: %v", want, err)
 				}
-				if got := int(chunk.Payload[len(chunk.Payload)-1]) - 1; got != want {
-					t.Fatalf("chunk %d carries frame %d, want frame %d", i, got, want)
+				// Annex B start codes; a keyframe carries the SDP parameter sets.
+				units := [][]byte{nil, sent[want]}
+				if tc.frames[want] == keyframe {
+					units = [][]byte{nil, sps, pps, sent[want]}
+				}
+				wantPayload := bytes.Join(units, []byte{0x00, 0x00, 0x00, 0x01})
+				if !bytes.Equal(chunk.Payload, wantPayload) {
+					t.Fatalf("chunk %d is not exactly frame %d: %d bytes, want %d", i, want, len(chunk.Payload), len(wantPayload))
 				}
 				if previous == nil {
 					if chunk.Sequence != 1 {
