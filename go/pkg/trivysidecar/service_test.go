@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -20,7 +22,10 @@ type fakePublisher struct {
 
 	failFirst int
 	payloads  [][]byte
+	closed    bool
 }
+
+func (f *fakePublisher) IsClosed() bool { return f.closed }
 
 func (f *fakePublisher) Publish(_ context.Context, _ string, payload []byte) error {
 	f.calls++
@@ -195,5 +200,27 @@ func TestProcessReportAddsPodIdentityToCorrelation(t *testing.T) {
 
 	if envelope.Correlation.PodUID != "pod-uid-1" {
 		t.Fatalf("expected pod UID to be resolved, got %q", envelope.Correlation.PodUID)
+	}
+}
+
+func TestHealthzFailsWhenPublisherClosed(t *testing.T) {
+	t.Parallel()
+
+	pub := &fakePublisher{closed: false}
+	svc := NewService(Config{}, nil, nil, pub, NewMetrics())
+	srv := NewHTTPServer(":0", svc)
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/healthz", nil)
+	rec := httptest.NewRecorder()
+	srv.healthz(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK when publisher open, got %d", rec.Code)
+	}
+
+	pub.closed = true
+	rec = httptest.NewRecorder()
+	srv.healthz(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 ServiceUnavailable when publisher closed, got %d", rec.Code)
 	}
 }
