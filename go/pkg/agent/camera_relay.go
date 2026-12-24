@@ -57,6 +57,7 @@ const (
 
 	cameraRelayReasonUploadFailed    = "camera relay upload failed"
 	cameraRelayReasonSourceCompleted = "camera relay source completed"
+	cameraRelayReasonSourceFailed    = "camera relay source failed"
 	cameraRelayReasonSourceStartFail = "source_start_failed"
 )
 

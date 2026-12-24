@@ -139,7 +139,7 @@ func (m *cameraRelayManager) relayMedia(
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "camera relay cancelled", relaySourceFailure(ctx, err)
 	default:
-		return "camera relay source failed", relaySourceFailure(ctx, err)
+		return cameraRelayReasonSourceFailed, relaySourceFailure(ctx, err)
 	}
 }
 
