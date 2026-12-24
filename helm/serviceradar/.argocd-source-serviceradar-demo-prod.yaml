@@ -15,3 +15,6 @@ helm:
   - name: core.migrations.expectedVersion
     value: "20261223210000"
     forcestring: true
+  - name: image.digests.agent
+    value: sha256:4c87d63b7499e6dbbe0372652e7f792feebe12fe411d16d934a718e818ed2a28
+    forcestring: true
