@@ -32,11 +32,11 @@ address, name, position, build number or captured payload.
 
 ## 2. Radar events (PR 2)
 
-- [ ] 2.1 `AxisMqttEvents`: missing `source` accepted as empty; wrong type still refused.
-- [ ] 2.2 `disruption` sets active or cleared; radar fault High only while active.
-- [ ] 2.3 Default WebSocket topic filters for a radar; operator filters win.
-- [ ] 2.4 Docs: AXIS radar setup in `docs/docs/wasm-plugins.md` (account role, event modes, topics, profiles).
-- [ ] 2.5 Tests with invented payloads for alarm start and end, fault and clear, and a camera event that must not change.
+- [x] 2.1 `AxisMqttEvents`: missing `source` accepted as empty; wrong type still refused.
+- [x] 2.2 `disruption` sets active or cleared; radar fault High only while active.
+- [x] 2.3 Default WebSocket topic filters for a radar; operator filters win.
+- [x] 2.4 Docs: AXIS radar setup in `docs/docs/wasm-plugins.md` (account role, event modes, topics, profiles).
+- [x] 2.5 Tests with invented payloads for alarm start and end, fault and clear, and a camera event that must not change.
 
 ## 3. Live event listener (PR 3)
 

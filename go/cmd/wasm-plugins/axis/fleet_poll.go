@@ -509,7 +509,7 @@ func (b *batchHTTPExecutor) pollPage(
 				axisHTTPBaseHost(cam.cfg),
 				authHeader,
 				cam.cfg.EventSources,
-				cam.cfg.EventTopicFilters,
+				axisWebSocketTopicFilters(cam.cfg.EventTopicFilters, cam.details.DeviceInfo),
 				camCfg.ParsedTimeout(cam.client.Timeout()),
 				cam.cfg.InsecureSkipVerify,
 			)
