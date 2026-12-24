@@ -1261,6 +1261,7 @@ defmodule Monitoring.CameraPtzRequest do
   field :stop, 6, type: Monitoring.CameraPtzStop, oneof: 0
   field :preset, 7, type: Monitoring.CameraPtzGotoPreset, oneof: 0
   field :close, 8, type: Monitoring.CameraPtzClose, oneof: 0
+  field :prepare, 9, type: Monitoring.CameraPtzOpen, oneof: 0
 end
 
 defmodule Monitoring.CameraPtzOpen do
@@ -1345,6 +1346,7 @@ defmodule Monitoring.CameraPtzEvent do
   field :applied, 4, type: Monitoring.CameraPtzApplied, oneof: 0
   field :stopped, 5, type: Monitoring.CameraPtzStopped, oneof: 0
   field :failed, 6, type: Monitoring.CameraPtzFailed, oneof: 0
+  field :prepared, 7, type: Monitoring.CameraPtzOpened, oneof: 0
 end
 
 defmodule Monitoring.CameraPtzPreset do
