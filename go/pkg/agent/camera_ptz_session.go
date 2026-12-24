@@ -68,17 +68,23 @@ type cameraPTZRunner func(ctx context.Context, assignmentID string, request came
 // stops a camera by itself when nobody confirms its movement.
 type cameraPTZManager struct {
 	run cameraPTZRunner
-	// release tells the runner that no camera of an assignment is controlled any
-	// more.
+	// release tells the runner that no camera of an assignment is controlled or
+	// prepared any more.
 	release func(assignmentID string)
-	markers cameraPTZMarkers
-	logger  logger.Logger
+	// revision identifies what an assignment runs now; empty without one.
+	revision func(assignmentID string) string
+	markers  cameraPTZMarkers
+	logger   logger.Logger
 
 	mu sync.Mutex
 	// emit queues an event on the current control stream; nil without one. It
 	// must not block: a stalled stream may not delay a stop.
 	emit    func(*proto.CameraPtzEvent)
 	cameras map[cameraPTZKey]*ptzCamera
+	// prepared holds the cameras that open pages asked to prepare; reads counts
+	// the plugin runs in flight for them.
+	prepared map[cameraPTZKey]*ptzPrepared
+	reads    int
 	// drained is set once the agent shuts down, and closed when no camera is
 	// left to stop.
 	drained   chan struct{}
@@ -114,6 +120,13 @@ type ptzCamera struct {
 	session *ptzSession
 	locator string
 
+	// kept is what a session opened with instead of asking the camera. While
+	// unproven, the camera has not accepted a command sent with it yet. relocate:
+	// it was wrong, so the camera is looked up again before the next command.
+	kept     *ptzCameraState
+	unproven bool
+	relocate bool
+
 	running bool
 	stop    *ptzStop
 	open    *ptzCommand
@@ -134,13 +147,21 @@ type ptzCamera struct {
 	failingSince time.Time
 }
 
-func newCameraPTZManager(run cameraPTZRunner, release func(string), markerDir string, log logger.Logger) *cameraPTZManager {
+func newCameraPTZManager(
+	run cameraPTZRunner,
+	release func(string),
+	revision func(string) string,
+	markerDir string,
+	log logger.Logger,
+) *cameraPTZManager {
 	return &cameraPTZManager{
-		run:     run,
-		release: release,
-		markers: cameraPTZMarkers{dir: markerDir},
-		logger:  log,
-		cameras: make(map[cameraPTZKey]*ptzCamera),
+		run:      run,
+		release:  release,
+		revision: revision,
+		markers:  cameraPTZMarkers{dir: markerDir},
+		logger:   log,
+		cameras:  make(map[cameraPTZKey]*ptzCamera),
+		prepared: make(map[cameraPTZKey]*ptzPrepared),
 	}
 }
 
@@ -182,6 +203,10 @@ func (m *cameraPTZManager) Shutdown() {
 	m.mu.Lock()
 	drained := make(chan struct{})
 	m.drained = drained
+	for key, slot := range m.prepared {
+		slot.expiry.Stop()
+		delete(m.prepared, key)
+	}
 	for _, c := range m.cameras {
 		c.cancelRetry()
 	}
@@ -226,10 +251,11 @@ func (m *cameraPTZManager) Handle(frame *proto.CameraPtzRequest) {
 
 	session := &ptzSession{id: frame.GetSessionId(), seq: frame.GetSeq()}
 	if open := frame.GetOpen(); open != nil {
-		m.open(session, cameraPTZKey{
-			AssignmentID:   strings.TrimSpace(open.GetPluginAssignmentId()),
-			VendorCameraID: strings.TrimSpace(open.GetVendorCameraId()),
-		})
+		m.open(session, newCameraPTZKey(open))
+		return
+	}
+	if prepare := frame.GetPrepare(); prepare != nil {
+		m.prepare(session, newCameraPTZKey(prepare))
 		return
 	}
 
@@ -257,6 +283,13 @@ func (m *cameraPTZManager) Handle(frame *proto.CameraPtzRequest) {
 		c.end(cameraPTZStopClosed)
 	}
 	m.pump(c)
+}
+
+func newCameraPTZKey(open *proto.CameraPtzOpen) cameraPTZKey {
+	return cameraPTZKey{
+		AssignmentID:   strings.TrimSpace(open.GetPluginAssignmentId()),
+		VendorCameraID: strings.TrimSpace(open.GetVendorCameraId()),
+	}
 }
 
 func (m *cameraPTZManager) cameraOf(sessionID string) *ptzCamera {
