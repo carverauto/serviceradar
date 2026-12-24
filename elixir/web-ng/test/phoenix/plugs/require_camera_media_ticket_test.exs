@@ -53,7 +53,6 @@ defmodule ServiceRadarWebNGWeb.Plugs.RequireCameraMediaTicketTest do
       {"expired", sign(%{claims | "exp" => System.system_time(:second) - 120})},
       {"of another camera", sign(%{claims | "camera" => @other_camera_id})},
       {"without a sign-in", sign(Map.delete(claims, "grant_id"))},
-      {"of no user", sign(claims |> Map.delete("grant_id") |> Map.put("sub", "oauth_client:" <> @grant_id))},
       {"the app's own token", app_token}
     ]
 

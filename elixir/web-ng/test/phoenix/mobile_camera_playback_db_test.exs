@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.MobileCameraPlaybackDbTest do
   import ServiceRadarWebNGWeb.MobileOAuthHelpers
   import ServiceRadarWebNGWeb.SignInPolicyHelpers
 
+  alias Guardian.Token.Jwt
   alias ServiceRadar.Camera.RecordingAccessAudit
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadar.Identity.RoleProfile
@@ -98,6 +99,20 @@ defmodule ServiceRadarWebNGWeb.MobileCameraPlaybackDbTest do
     put_local_login(user, false)
     assert_refused(context, path)
     assert context |> player() |> get(sso_path) |> response(200)
+  end
+
+  test "a ticket of an active sign-in that names no user is refused", %{grant: grant} = context do
+    path = playlist_path(context)
+    %{"media_token" => ticket} = query = URI.decode_query(URI.parse(path).query)
+    claims = ticket |> Guardian.peek() |> Map.fetch!(:claims)
+    with_claims = fn claims ->
+      URI.parse(path).path <> "?" <> URI.encode_query(%{query | "media_token" => sign(claims)})
+    end
+
+    assert context |> player() |> get(with_claims.(claims)) |> response(200)
+
+    no_user = with_claims.(%{claims | "sub" => "oauth_client:" <> grant.id})
+    assert context |> player() |> get(no_user) |> response(403) == @refused
   end
 
   test "an issued address stops working when the user is disabled", %{user: user} = context do
@@ -243,6 +258,11 @@ defmodule ServiceRadarWebNGWeb.MobileCameraPlaybackDbTest do
     |> put_private(:camera_timeline_readers, %{
       local: fn plan, _deadline -> {:ok, if(plan.expected_sha256 == sha256(@init), do: @init, else: @fragment)} end
     })
+  end
+
+  defp sign(claims) do
+    {:ok, ticket} = Jwt.create_token(Guardian, claims)
+    ticket
   end
 
   defp bearer(conn, token), do: put_req_header(conn, "authorization", "Bearer #{token}")
