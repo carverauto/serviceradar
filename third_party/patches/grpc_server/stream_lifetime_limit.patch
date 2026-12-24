@@ -1,0 +1,59 @@
+Do not cap the lifetime of a gRPC stream with max_body_size.
+
+The Cowboy handler adds up every byte a client has sent on a request and ends the
+request with RESOURCE_EXHAUSTED "Request body too large" once the total passes
+max_body_size. That is right for a unary call, whose whole body is held in memory,
+but a client or bidirectional stream hands each message to the handler as it
+arrives. An agent holds its control stream open for days, so any finite limit ends
+it sooner or later, however small the messages are.
+
+There is no option for this: max_body_size is one value for the endpoint, and
+:infinity would also remove the bound on a unary body. grpc_server 1.1.0 is the
+newest release.
+
+With this patch a streamed gRPC body is bounded per message only, by
+:max_message_length, which the handler already checks on each length prefix.
+Unary bodies, and the access modes whose streams are not framed (gRPC-web), keep
+the max_body_size cap. Set :max_message_length for :grpc: its default is 2 GiB.
+
+Applied by //third_party/hex:extensions.bzl, and by
+docker/compose/Dockerfile.agent-gateway for the image built with Mix.
+
+--- a/lib/grpc/server/adapters/cowboy/handler.ex
++++ b/lib/grpc/server/adapters/cowboy/handler.ex
+@@ -783,27 +783,23 @@
+       :erlang.raise(kind, reason, stacktrace)
+   end
+ 
+-  # Streaming reads arrive in chunks, so the cap is applied to the running total
+-  # rather than to any single chunk. read_full_body/5 does the same for unary calls.
+-  # Each chunk is also walked for message length prefixes, so a message that claims
+-  # to be over `:max_message_length` is refused when its prefix arrives.
++  # A gRPC stream may stay open for days, so its body has no total cap. Each chunk is
++  # walked for message length prefixes instead, so a message that claims to be over
++  # `:max_message_length` is refused when its prefix arrives. read_full_body/5 caps the
++  # whole body of a unary call.
++  defp track_body_bytes(%{access_mode: :grpc} = state, body), do: do_scan_frames(state, body)
++
++  # The other access modes are not framed, so the running total is their only bound.
+   defp track_body_bytes(state, body) do
+     total = Map.get(state, :body_bytes_read, 0) + byte_size(body)
+ 
+     if total > state.max_body_size do
+       {:too_large, total}
+     else
+-      case scan_frames(state, body) do
+-        {:ok, state} -> {:ok, %{state | body_bytes_read: total}}
+-        {:message_too_large, _error} = too_large -> too_large
+-      end
++      {:ok, %{state | body_bytes_read: total}}
+     end
+   end
+ 
+-  # Only gRPC bodies are framed; transcoded JSON and gRPC-web text are not.
+-  defp scan_frames(%{access_mode: :grpc} = state, data), do: do_scan_frames(state, data)
+-  defp scan_frames(state, _data), do: {:ok, state}
+-
+   defp do_scan_frames(state, <<>>), do: {:ok, state}
+ 
+   defp do_scan_frames(%{frame_remaining: remaining} = state, data) when remaining > 0 do
