@@ -92,13 +92,20 @@ py_test(
 py_binary(
     name = "open_installation",
     testonly = True,
-    srcs = ["Tests/simulator/open_installation.py", "Tests/simulator/experiment.py"],
-    main = "Tests/simulator/open_installation.py",
-    imports = ["Tests/simulator"],
+    srcs = ["Tests/simulator/open_installation.py"],
     deps = [
         ":settled",
         "//stubserver:installation",
     ],
+)
+
+py_binary(
+    name = "open_start",
+    testonly = True,
+    srcs = ["Tests/simulator/open_start.py", "Tests/simulator/experiment.py"],
+    main = "Tests/simulator/open_start.py",
+    data = ["Tests/simulator/open_installation.py", "Tests/simulator/open_unchanged.py"],
+    deps = [":settled", "//stubserver:installation"],
 )
 
 py_binary(
@@ -125,7 +132,7 @@ py_binary(
         device_type = device_type,
         create_simulator_action = ":create_simulator",
         post_action = ":close_installation",
-        pre_action = ":open_installation",
+        pre_action = ":open_start",
         tags = ["manual"],
         # A simulator on GitHub sometimes does not answer the test in time.
     )

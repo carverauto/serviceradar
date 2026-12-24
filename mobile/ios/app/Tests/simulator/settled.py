@@ -1,23 +1,32 @@
-"""Tells when the Mac has done the work that a new simulator makes, so that the tests do not start in it."""
+"""Tells when the Mac is done with the work that a new simulator makes, so that no test starts in the middle of it."""
 
 from collections import deque
 from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
 import subprocess
 
 
-def seconds_until_settled(idle: Iterable[int], average: int, over: int) -> int | None:
-    """After how many readings the last ones, over in number, reach the average, or None if they never do."""
-    latest = deque(maxlen=over)
-    for count, reading in enumerate(idle, start=1):
+@dataclass(frozen=True)
+class Idle:
+    """The processor has to be idle for this share of the time, on average over so many seconds."""
+
+    percent: int
+    seconds: int
+
+
+def seconds_until(idle: Idle, readings: Iterable[int]) -> int | None:
+    """Takes one reading for each second. None if the last one comes too early."""
+    latest = deque(maxlen=idle.seconds)
+    for count, reading in enumerate(readings, start=1):
         latest.append(reading)
-        if len(latest) == over and sum(latest) >= average * over:
+        if len(latest) == idle.seconds and sum(latest) >= idle.percent * idle.seconds:
             return count
     return None
 
 
 def idle_readings(iostat: Iterable[str]) -> Iterator[int]:
-    """The idle time of the processor in percent, from what iostat prints without any disk."""
-    # Columns of three characters without a space between them: user, system, idle.
+    """The idle time in percent, from what iostat prints when it shows no disk."""
+    # Columns of three characters, and no space between them: user, system, idle.
     rows = (line for line in iostat if line[6:9].strip().isdigit())
     # The first row is the average since the Mac started.
     next(rows, None)
@@ -25,12 +34,12 @@ def idle_readings(iostat: Iterable[str]) -> Iterator[int]:
         yield int(row[6:9])
 
 
-def wait_until_settled(average: int, over: int, limit: int) -> int | None:
-    """Reads the idle time once a second, for limit seconds at most."""
+def wait_until_settled(idle: Idle, limit: int) -> int | None:
+    """Gives back how many seconds it took, or None if the limit was reached."""
     # A test of Bazel does not have /usr/sbin on its path.
     command = ["/usr/sbin/iostat", "-n", "0", "-w", "1", "-c", str(limit + 1)]
     with subprocess.Popen(command, stdout=subprocess.PIPE, text=True) as iostat:
         try:
-            return seconds_until_settled(idle_readings(iostat.stdout), average, over)
+            return seconds_until(idle, idle_readings(iostat.stdout))
         finally:
             iostat.terminate()

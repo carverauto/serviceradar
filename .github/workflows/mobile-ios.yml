@@ -45,8 +45,8 @@ jobs:
       # GitHub has few Macs.
       max-parallel: 3
       matrix:
-        try: [1, 2, 3]
-        start: [unchanged, off, off-wait]
+        try: [1, 2, 3, 4]
+        start: [unchanged, changed]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # actions/checkout@v7.0.1
