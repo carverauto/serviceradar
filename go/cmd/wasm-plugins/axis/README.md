@@ -2,7 +2,7 @@
 
 ServiceRadar TinyGo/WASM plugin for AXIS cameras running AXIS OS 10, 11, 12 or legacy firmware.
 
-## Current Scope (v0.4.0)
+## Current Scope (v0.5.0)
 - [Fleet polling and streaming inventory](#config) with batched VAPIX requests
 - VAPIX prefers SHA-256 Digest over MD5 Digest (including batched 401 challenge/response retries per page). It accepts challenges that offer `qop="auth"` or omit `qop`, skips challenges that offer only `auth-int`, and falls back to Basic if no supported Digest challenge remains.
 - Basic device identity polling via JSON-RPC `POST /axis-cgi/basicdeviceinfo.cgi` (`getAllProperties` with `getAllUnrestrictedProperties` fallback), enriched with `param.cgi` (`MACAddress`, `Soc`, `Architecture`) and legacy `GET` fallback
@@ -170,8 +170,10 @@ since inventory ran never supplies a still for the one it replaced.
 [agent PTZ request](../../../pkg/agent/camera_ptz_run.go) with a
 `serviceradar.camera_ptz.v1` document and never runs inventory. `open` finds the
 camera as snapshots do, reads its PTZ abilities and preset names, and returns a
-locator that later requests carry so that they skip those steps. A stop without
-a locator repeats them.
+locator that later requests carry so that they skip those steps. Every accepted
+request returns the locator again, with the camera's current Digest challenge,
+so that the next one needs no `401` first. A stop without a locator repeats the
+steps of `open`.
 
 All commands go to `/axis-cgi/com/ptz.cgi`:
 

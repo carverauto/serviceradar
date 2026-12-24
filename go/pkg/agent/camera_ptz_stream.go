@@ -29,16 +29,19 @@ import (
 const cameraPTZEventBuffer = 64
 
 func newServerCameraPTZManager(server *Server, log logger.Logger) *cameraPTZManager {
-	run := func(ctx context.Context, assignmentID string, request cameraPTZRequest) cameraPTZDocument {
+	plugins := func() *PluginManager {
 		if server == nil {
-			return cameraPTZDocument{FailureClass: cameraPTZFailureAssignmentNotFound}
+			return nil
 		}
 		server.mu.RLock()
-		pluginManager := server.pluginManager
-		server.mu.RUnlock()
-		return pluginManager.RunCameraPTZ(ctx, assignmentID, request)
+		defer server.mu.RUnlock()
+		return server.pluginManager
 	}
-	return newCameraPTZManager(run, filepath.Join(defaultStateDir(), "agent", "camera-ptz"), log)
+	run := func(ctx context.Context, assignmentID string, request cameraPTZRequest) cameraPTZDocument {
+		return plugins().RunCameraPTZ(ctx, assignmentID, request)
+	}
+	release := func(assignmentID string) { plugins().ReleaseCameraPTZ(assignmentID) }
+	return newCameraPTZManager(run, release, filepath.Join(defaultStateDir(), "agent", "camera-ptz"), log)
 }
 
 // serveCameraPTZ sends the PTZ events of one control stream until the returned

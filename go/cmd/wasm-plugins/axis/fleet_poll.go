@@ -1849,9 +1849,7 @@ func runMultiCameraCheckLegacy(
 		return sdk.Unknown("configuration error: " + err.Error()), nil
 	}
 
-	previousLimit := sdk.HTTP.MaxResponseBytes
-	sdk.HTTP.MaxResponseBytes = 512 * 1024
-	defer func() { sdk.HTTP.MaxResponseBytes = previousLimit }()
+	defer limitAxisResponseBuffers()()
 
 	settings := newFleetSettings()
 	fleetDetails := ResultDetails{

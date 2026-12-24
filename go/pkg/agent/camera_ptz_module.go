@@ -1,0 +1,91 @@
+/*
+ * Copyright 2025 Carver Automation Corporation.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package agent
+
+import (
+	"context"
+	"sync"
+
+	"github.com/tetratelabs/wazero"
+)
+
+// cameraPTZModules keeps the compiled plugin of each assignment that has a
+// camera control session. The shared compilation cache drops a module when its
+// last run ends, and the runs of a session rarely overlap, so without this every
+// move and stop would compile the whole plugin again. Each run still gets its
+// own instance. The zero value is ready to use.
+type cameraPTZModules struct {
+	mu   sync.Mutex
+	held map[string]cameraPTZModule // by assignment ID
+}
+
+type cameraPTZModule struct {
+	contentHash string
+	compiled    wazero.CompiledModule
+}
+
+func (h *cameraPTZModules) holds(assignmentID, contentHash string) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.held[assignmentID].contentHash == contentHash
+}
+
+// put takes over compiled and gives up what the assignment held before.
+func (h *cameraPTZModules) put(ctx context.Context, assignmentID string, module cameraPTZModule) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if old, ok := h.held[assignmentID]; ok {
+		_ = old.compiled.Close(ctx)
+	}
+	if h.held == nil {
+		h.held = make(map[string]cameraPTZModule)
+	}
+	h.held[assignmentID] = module
+}
+
+func (h *cameraPTZModules) release(assignmentID string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if old, ok := h.held[assignmentID]; ok {
+		_ = old.compiled.Close(context.Background())
+		delete(h.held, assignmentID)
+	}
+}
+
+// holdCameraPTZModule compiles module for the runs of a session, unless that is
+// already done. A module that does not compile is left for the run to report.
+func (m *PluginManager) holdCameraPTZModule(ctx context.Context, assignment *pluginAssignment, module pluginModule) {
+	if m.compilationCache == nil || m.cameraPTZModules.holds(assignment.AssignmentID, module.contentHash) {
+		return
+	}
+	// The compiled code belongs to the shared cache and outlives this runtime.
+	runtime := wazero.NewRuntimeWithConfig(ctx, m.newRuntimeConfig(assignment.Resources.RequestedMemoryMB))
+	defer func() { _ = runtime.Close(ctx) }()
+	compiled, err := runtime.CompileModule(ctx, module.wasm)
+	if err != nil {
+		return
+	}
+	m.cameraPTZModules.put(ctx, assignment.AssignmentID, cameraPTZModule{contentHash: module.contentHash, compiled: compiled})
+}
+
+// ReleaseCameraPTZ frees what the PTZ runs of an assignment share, once no
+// camera of it is controlled.
+func (m *PluginManager) ReleaseCameraPTZ(assignmentID string) {
+	if m != nil {
+		m.cameraPTZModules.release(assignmentID)
+	}
+}

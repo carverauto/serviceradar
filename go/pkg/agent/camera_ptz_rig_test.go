@@ -41,13 +41,14 @@ type ptzRig struct {
 	mu       sync.Mutex
 	requests []string // "<ms since start> <request>"
 	events   []string
+	released []string // assignments nobody controls a camera of any more
 	// answer decides a request's failure class and may block to be slow.
 	answer func(cameraPTZRequest) string
 }
 
 func newPTZRig(markerDir string) *ptzRig {
 	rig := &ptzRig{started: time.Now()}
-	rig.manager = newCameraPTZManager(rig.run, markerDir, logger.NewTestLogger())
+	rig.manager = newCameraPTZManager(rig.run, rig.release, markerDir, logger.NewTestLogger())
 	rig.manager.StreamOpened(rig.record)
 	return rig
 }
@@ -65,11 +66,18 @@ func (r *ptzRig) run(_ context.Context, _ string, request cameraPTZRequest) came
 	answer := r.answer
 	r.mu.Unlock()
 
-	document := cameraPTZDocument{Locator: "locator-1", Capabilities: []byte(`{"pan_tilt":true}`)}
 	if answer != nil {
-		document.FailureClass = answer(request)
+		if class := answer(request); class != "" {
+			return cameraPTZDocument{FailureClass: class}
+		}
 	}
-	return document
+	return cameraPTZDocument{Locator: "after " + name, Capabilities: []byte(`{"pan_tilt":true}`)}
+}
+
+func (r *ptzRig) release(assignmentID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.released = append(r.released, assignmentID)
 }
 
 func (r *ptzRig) record(event *proto.CameraPtzEvent) {
