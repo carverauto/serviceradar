@@ -181,8 +181,8 @@ seconds reload every 5 seconds.
 
 - The next interval starts when the last reload has finished, so a slow query is
   never run twice at once.
-- The first reload comes up to one interval later (at most 30 seconds), so that
-  panels do not all reload together.
+- The first reload comes a little early (by up to half the interval, at most 30
+  seconds), so that panels do not all reload together.
 - Nothing reloads while the browser tab is hidden. When you return, panels whose
   time has passed reload one after another.
 - If a reload fails, the panel keeps its last rows and shows the error.

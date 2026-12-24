@@ -102,7 +102,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardPanelRefreshTest do
 
     show_tab(view, true)
     assert %{"events" => remaining_ms} = timers(view)
-    assert remaining_ms <= 10_000
+    assert remaining_ms <= 5_000
 
     show_tab(view, false)
     assert timers(view) == %{}
@@ -191,12 +191,12 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardPanelRefreshTest do
     assert reload(view, "events", rows("second events")) =~ "second events"
   end
 
-  test "first reloads are spread, never early" do
+  test "first reloads are spread, never later than the interval" do
     delays = for _panel <- 1..200, do: PanelSchedule.first_delay_ms(5_000)
-    assert Enum.all?(delays, &(&1 in 5_001..10_000))
+    assert Enum.all?(delays, &(&1 in 2_500..4_999))
     assert length(Enum.uniq(delays)) > 100
 
-    assert Enum.all?(1..200, fn _panel -> PanelSchedule.first_delay_ms(3_600_000) in 3_600_001..3_630_000 end)
+    assert Enum.all?(1..200, fn _panel -> PanelSchedule.first_delay_ms(3_600_000) in 3_570_000..3_599_999 end)
   end
 
   test "after hours in a hidden tab the overdue panels follow one another, and the others keep their time" do
