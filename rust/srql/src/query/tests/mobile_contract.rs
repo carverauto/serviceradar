@@ -20,10 +20,8 @@ struct Scope {
 }
 
 fn mobile_queries() -> Vec<MobileQuery> {
-    serde_json::from_str(include_str!(
-        "../../../../../contracts/mobile/queries.json"
-    ))
-    .expect("queries.json")
+    serde_json::from_str(include_str!("../../../../../contracts/mobile/queries.json"))
+        .expect("queries.json")
 }
 
 /// The stores that serve the entity: `None` is PostgreSQL.

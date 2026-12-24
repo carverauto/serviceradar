@@ -414,14 +414,15 @@ RBAC permission.
 Behavior worth knowing about:
 
 - **Idempotent re-publish.** Pushing the same `manifest.id@version` whose
-  renderer SHA256 matches the persisted `content_hash` is safe to retry and
-  returns `result: "idempotent_noop"`. A complete prior publish is unchanged.
-  If the prior attempt persisted the package row but failed to store its
-  renderer, the retry stores the missing object and records its key before
+  renderer SHA256 matches the persisted `content_hash` and whose normalized
+  manifest (excluding `source`) matches the stored manifest is safe to retry
+  and returns `result: "idempotent_noop"`. A complete prior publish is
+  unchanged. If the prior attempt persisted the package row but failed to store
+  its renderer, the retry stores the missing object and records its key before
   returning success.
-- **Version overwrite is rejected.** Pushing the same `id@version` with
-  different bytes against an enabled or verified package returns 409
-  `version_already_published`. Bump `manifest.version`, or run
+- **Version overwrite is rejected.** Pushing the same `id@version` with a
+  different renderer or manifest against an enabled or verified package returns
+  409 `version_already_published`. Bump `manifest.version`, or run
   `dashboard disable` first.
 - **Slug ownership.** A `--route <slug>` belongs to one `dashboard_id` while
   enabled. Trying to bind a slug that's already enabled for a different

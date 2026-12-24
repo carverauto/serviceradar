@@ -208,8 +208,10 @@ OAuth2 API bearer grants are enforced at the shared API boundary before
 JSON:API dispatch and before every `:api_key_auth` controller. A `read` grant
 permits `GET`, `HEAD`, and `OPTIONS` plus the audited read-only `POST`
 exceptions (`/api/query`, `/api/admin/topology/route-analysis`,
-`/api/mobile/v1/dashboards/authored/{id}/panels/{panel_id}/data`, and
-`/api/v1/identity/resolve` batch resolution), except the FieldSurvey ingest
+`/api/mobile/v1/dashboards/authored/{id}/panels/{panel_id}/data`,
+`/api/mobile/v1/dashboards/package/{slug}/panels/{panel_id}/data`,
+`/api/mobile/v1/dashboards/package/{slug}/panels/{panel_id}/layers/{layer_id}/data`,
+and `/api/v1/identity/resolve` batch resolution), except the FieldSurvey ingest
 upgrades (`GET /v1/field-survey/:session/rf-observations`, `pose-samples`,
 and `spectrum-observations`), which require `write` or `admin` because the
 upgrade claims a session and opens a stream (the `auth-check` probe stays a
