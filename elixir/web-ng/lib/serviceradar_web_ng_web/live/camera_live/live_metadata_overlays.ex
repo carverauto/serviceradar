@@ -36,7 +36,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LiveMetadataOverlays do
   @spec merge([overlay()], [overlay()], pos_integer()) :: [overlay()]
   def merge(existing, incoming, max_items \\ @max_items)
       when is_list(existing) and is_list(incoming) and is_integer(max_items) and max_items > 0 do
-    Enum.reverse(incoming, existing)
+    incoming
+    |> Enum.reverse(existing)
     |> Enum.uniq_by(& &1.id)
     |> Enum.take(max_items)
   end
