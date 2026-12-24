@@ -2,6 +2,7 @@ import 'dart:async';
 
 import '../../core/models/json_helpers.dart';
 import '../../core/models/srql_result.dart';
+import '../../core/network/api_auth.dart';
 import '../../core/network/http_transport.dart';
 import '../../core/network/serviceradar_api.dart';
 import '../../core/queries/query_builder.dart';
@@ -195,23 +196,24 @@ class SrqlTrafficDataSource implements TrafficDataSource {
   SrqlTrafficDataSource({
     required this.api,
     required this.baseUri,
-    required this.accessToken,
+    required this.auth,
   });
 
   final ServiceRadarApi api;
   final Uri baseUri;
-  final String accessToken;
+  final ApiAuth auth;
+
+  Future<SrqlResult> _srql(String query) => auth.run(
+    (token) =>
+        api.runSrqlQuery(baseUri: baseUri, accessToken: token, query: query),
+  );
 
   Future<SrqlResult> _runTrafficQuery(
     String query, {
     String? fallbackQuery,
   }) async {
     try {
-      final result = await api.runSrqlQuery(
-        baseUri: baseUri,
-        accessToken: accessToken,
-        query: query,
-      );
+      final result = await _srql(query);
       if (_hasStarRocksText(result.error)) {
         throw const TrafficStarRocksRequiredException();
       }
@@ -497,10 +499,8 @@ class SrqlTrafficDataSource implements TrafficDataSource {
           range == TrafficTimeRange.last15m || range == TrafficTimeRange.last1h
           ? '1m'
           : '5m';
-      final res = await api.runSrqlQuery(
-        baseUri: baseUri,
-        accessToken: accessToken,
-        query: SrqlQueryBuilder.trafficOverTime(
+      final res = await _srql(
+        SrqlQueryBuilder.trafficOverTime(
           start: start,
           end: end,
           bucket: bucket,
@@ -584,12 +584,17 @@ class SrqlQuestionResultsDataSource implements QuestionResultsDataSource {
   SrqlQuestionResultsDataSource({
     required this.api,
     required this.baseUri,
-    required this.accessToken,
+    required this.auth,
   });
 
   final ServiceRadarApi api;
   final Uri baseUri;
-  final String accessToken;
+  final ApiAuth auth;
+
+  Future<SrqlResult> _srql(String query) => auth.run(
+    (token) =>
+        api.runSrqlQuery(baseUri: baseUri, accessToken: token, query: query),
+  );
 
   int _extractCount(Map<String, Object?> row) {
     for (final key in _countKeys) {
@@ -613,19 +618,11 @@ class SrqlQuestionResultsDataSource implements QuestionResultsDataSource {
     try {
       SrqlResult result;
       try {
-        result = await api.runSrqlQuery(
-          baseUri: baseUri,
-          accessToken: accessToken,
-          query: query,
-        );
+        result = await _srql(query);
       } on MobileHttpException catch (err) {
         final fallback = _srqlWithoutSort(query);
         if (err.statusCode != 400 || fallback == query) rethrow;
-        result = await api.runSrqlQuery(
-          baseUri: baseUri,
-          accessToken: accessToken,
-          query: fallback,
-        );
+        result = await _srql(fallback);
       }
       if (_hasStarRocksText(result.error)) {
         throw const QuestionQueryException(

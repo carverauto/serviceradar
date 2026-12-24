@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/core/models/panel_data.dart';
+import 'package:serviceradar_mobile/core/network/api_auth.dart';
 import 'package:serviceradar_mobile/core/network/http_transport.dart';
 import 'package:serviceradar_mobile/core/network/serviceradar_api.dart';
 import 'package:serviceradar_mobile/features/dashboards/dashboards.dart';
@@ -409,7 +410,7 @@ void main() {
             DashboardsScreen(
               api: ServiceRadarApi(httpClient: fake),
               baseUri: testBaseUri,
-              accessToken: testToken,
+              auth: const StaticApiAuth(testToken),
             ),
           ),
         );
@@ -532,7 +533,7 @@ void main() {
             DashboardDetailScreen(
               api: ServiceRadarApi(httpClient: fake),
               baseUri: testBaseUri,
-              accessToken: testToken,
+              auth: const StaticApiAuth(testToken),
               dashboardId: 'd-iso',
               dashboardType: 'authored',
               onPinHome: (_) {},
@@ -554,6 +555,149 @@ void main() {
         expect(find.textContaining('Duplicate Site'), findsNothing);
       },
     );
+
+    testWidgets('pinned dashboard panels render inline from the server', (
+      tester,
+    ) async {
+      final fake = _FakeHttpClient((req) async {
+        if (req.uri.path == '/api/mobile/v1/dashboards/authored/d-home') {
+          return _jsonResponse({
+            'id': 'd-home',
+            'title': 'Edge health',
+            'favorite': false,
+            'template': false,
+            'variables': [],
+            'panels': [
+              {
+                'id': 'p-ok',
+                'title': 'Online devices',
+                'type': 'stat',
+                'layout': {'x': 0, 'y': 0, 'w': 6, 'h': 4},
+                'refresh_seconds': 0,
+              },
+            ],
+          });
+        }
+        if (req.uri.path.endsWith('/panels/p-ok/data')) {
+          return _jsonResponse({
+            'panel_id': 'p-ok',
+            'type': 'stat',
+            'data': {
+              'kind': 'value',
+              'value': 64,
+              'text': '64',
+              'label': 'Reachable',
+            },
+            'error': null,
+          });
+        }
+        return _jsonResponse({}, statusCode: 404);
+      });
+
+      await tester.pumpWidget(
+        _wrap(
+          Scaffold(
+            body: ListView(
+              children: <Widget>[
+                DashboardPanelsInline(
+                  api: ServiceRadarApi(httpClient: fake),
+                  baseUri: testBaseUri,
+                  auth: const StaticApiAuth(testToken),
+                  dashboardId: 'd-home',
+                  dashboardType: 'authored',
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('64'), findsOneWidget);
+      final panelReq = fake.requests.lastWhere(
+        (r) => r.uri.path.endsWith('/panels/p-ok/data'),
+      );
+      expect(panelReq.headers['authorization'], 'Bearer $testToken');
+      final panelBody =
+          jsonDecode(utf8.decode(panelReq.body!)) as Map<String, Object?>;
+      expect(panelBody['time'], 'last_24h');
+    });
+
+    testWidgets('pinned dashboard shows a retryable error when it fails', (
+      tester,
+    ) async {
+      final fake = _FakeHttpClient(
+        (req) async => _jsonResponse({}, statusCode: 403),
+      );
+
+      await tester.pumpWidget(
+        _wrap(
+          Scaffold(
+            body: ListView(
+              children: <Widget>[
+                DashboardPanelsInline(
+                  api: ServiceRadarApi(httpClient: fake),
+                  baseUri: testBaseUri,
+                  auth: const StaticApiAuth(testToken),
+                  dashboardId: 'd-gone',
+                  dashboardType: 'authored',
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(
+        find.text('You do not have permission to view this dashboard.'),
+        findsOneWidget,
+      );
+      expect(find.text('Try again'), findsOneWidget);
+    });
+
+    testWidgets('pin button on the Home dashboard unpins back to Overview', (
+      tester,
+    ) async {
+      final fake = _FakeHttpClient((req) async {
+        if (req.uri.path == '/api/mobile/v1/dashboards/authored/d-home') {
+          return _jsonResponse({
+            'id': 'd-home',
+            'title': 'Edge health',
+            'favorite': false,
+            'template': false,
+            'variables': [],
+            'panels': [],
+          });
+        }
+        return _jsonResponse({}, statusCode: 404);
+      });
+      var pinned = 0;
+      var unpinned = 0;
+
+      await tester.pumpWidget(
+        _wrap(
+          DashboardDetailScreen(
+            api: ServiceRadarApi(httpClient: fake),
+            baseUri: testBaseUri,
+            auth: const StaticApiAuth(testToken),
+            dashboardId: 'd-home',
+            dashboardType: 'authored',
+            isPinnedHome: true,
+            onPinHome: (_) => pinned++,
+            onUnpinHome: () => unpinned++,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Pinned as Home'));
+      await tester.pump();
+
+      expect(unpinned, 1);
+      expect(pinned, 0);
+      expect(find.byTooltip('Pin as Home'), findsOneWidget);
+    });
   });
 
   group('MapLayerPlan & MapTileRetryPolicy', () {
@@ -825,7 +969,7 @@ void main() {
           FieldSurveyScreen(
             channel: client,
             serverUrl: testBaseUri,
-            bearerToken: testToken,
+            auth: const StaticApiAuth(testToken),
           ),
         ),
       );
@@ -861,7 +1005,7 @@ void main() {
           FieldSurveyScreen(
             channel: client,
             serverUrl: testBaseUri,
-            bearerToken: testToken,
+            auth: const StaticApiAuth(testToken),
           ),
         ),
       );

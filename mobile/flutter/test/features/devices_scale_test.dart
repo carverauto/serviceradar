@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/app/unack_alert_bar.dart';
 import 'package:serviceradar_mobile/core/models/alert.dart';
 import 'package:serviceradar_mobile/core/models/device.dart';
+import 'package:serviceradar_mobile/core/network/api_auth.dart';
 import 'package:serviceradar_mobile/core/network/http_transport.dart';
 import 'package:serviceradar_mobile/core/network/serviceradar_api.dart';
 import 'package:serviceradar_mobile/features/devices/devices.dart';
@@ -203,7 +204,7 @@ void main() {
       final source = SrqlDevicesDataSource(
         api: ServiceRadarApi(httpClient: client),
         baseUri: _baseUri,
-        accessToken: 'synthetic-token',
+        auth: const StaticApiAuth('synthetic-token'),
       );
 
       final snapshot = await source.loadFleet(now: _fixedNow);
@@ -269,7 +270,7 @@ void main() {
       final source = SrqlDevicesDataSource(
         api: ServiceRadarApi(httpClient: client),
         baseUri: _baseUri,
-        accessToken: 'expired-token',
+        auth: const StaticApiAuth('expired-token'),
       );
 
       await expectLater(
@@ -312,7 +313,7 @@ void main() {
         final source = SrqlDevicesDataSource(
           api: ServiceRadarApi(httpClient: client),
           baseUri: _baseUri,
-          accessToken: 'synthetic-token',
+          auth: const StaticApiAuth('synthetic-token'),
         );
 
         final detail = await source.loadDeviceDetail('dev-42');
@@ -331,7 +332,7 @@ void main() {
       final source = SrqlDevicesDataSource(
         api: ServiceRadarApi(httpClient: client),
         baseUri: _baseUri,
-        accessToken: 'synthetic-token',
+        auth: const StaticApiAuth('synthetic-token'),
       );
 
       await source.loadDeviceDetail('dev-42');
@@ -373,7 +374,7 @@ void main() {
         final source = SrqlDevicesDataSource(
           api: ServiceRadarApi(httpClient: client),
           baseUri: _baseUri,
-          accessToken: 'synthetic-token',
+          auth: const StaticApiAuth('synthetic-token'),
         );
 
         final points = await source.loadPortSeries(
@@ -412,7 +413,7 @@ void main() {
       final source = SrqlDevicesDataSource(
         api: ServiceRadarApi(httpClient: client),
         baseUri: _baseUri,
-        accessToken: 'synthetic-token',
+        auth: const StaticApiAuth('synthetic-token'),
       );
 
       final points = await source.loadPortSeries(
@@ -486,7 +487,7 @@ void main() {
         final source = SrqlDevicesDataSource(
           api: ServiceRadarApi(httpClient: client),
           baseUri: _baseUri,
-          accessToken: 'synthetic-token',
+          auth: const StaticApiAuth('synthetic-token'),
         );
 
         final snapshot = await source.loadFleet(now: _fixedNow);
@@ -542,7 +543,7 @@ void main() {
         final source = SrqlDevicesDataSource(
           api: ServiceRadarApi(httpClient: client),
           baseUri: _baseUri,
-          accessToken: 'synthetic-token',
+          auth: const StaticApiAuth('synthetic-token'),
         );
 
         final rows = await source.loadGroupDevices(
@@ -580,7 +581,7 @@ void main() {
         final source = SrqlDevicesDataSource(
           api: ServiceRadarApi(httpClient: client),
           baseUri: _baseUri,
-          accessToken: 'synthetic-token',
+          auth: const StaticApiAuth('synthetic-token'),
         );
 
         final snapshot = await source.loadFleet(now: _fixedNow);
@@ -772,7 +773,7 @@ void main() {
         final initialSource = SrqlDevicesDataSource(
           api: ServiceRadarApi(httpClient: loadClient),
           baseUri: _baseUri,
-          accessToken: 'synthetic-token',
+          auth: const StaticApiAuth('synthetic-token'),
         );
         final snapshot = await initialSource.loadFleet(now: _fixedNow);
         final types = snapshot.serverGroups[DeviceGroupBy.type]!;
@@ -811,7 +812,7 @@ void main() {
         final freshSource = SrqlDevicesDataSource(
           api: ServiceRadarApi(httpClient: freshClient),
           baseUri: _baseUri,
-          accessToken: 'synthetic-token',
+          auth: const StaticApiAuth('synthetic-token'),
         );
 
         final camRows = await freshSource.loadGroupDevices(
@@ -856,7 +857,7 @@ void main() {
         final freshSource = SrqlDevicesDataSource(
           api: ServiceRadarApi(httpClient: client),
           baseUri: _baseUri,
-          accessToken: 'synthetic-token',
+          auth: const StaticApiAuth('synthetic-token'),
         );
 
         final rows = await freshSource.loadGroupDevices(
@@ -1300,7 +1301,7 @@ void main() {
       final source = SrqlDevicesDataSource(
         api: ServiceRadarApi(httpClient: client),
         baseUri: _baseUri,
-        accessToken: 'synthetic-token',
+        auth: const StaticApiAuth('synthetic-token'),
       );
 
       final onlineRows = await source.loadGroupDevices(
@@ -1408,6 +1409,56 @@ void main() {
         expect(onlineCalls, 0);
         expect(offlineCalls, 1);
         expect(find.text('sw-core-01.example.invalid'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'DeviceGroupScreen fetches the active segment when the preloaded sample only holds the other segment',
+      (tester) async {
+        var offlineCalls = 0;
+        const onlineSwitch = DeviceRecord(
+          uid: 'sw-on-2',
+          hostname: 'sw-core-02.example.invalid',
+          ip: '192.0.2.20',
+          deviceType: 'switch',
+          availabilityState: 'available',
+        );
+        final offlineSwitch = DeviceRecord(
+          uid: 'sw-off-2',
+          hostname: 'sw-edge-98.example.invalid',
+          ip: '198.51.100.98',
+          deviceType: 'switch',
+          availabilityState: 'unavailable',
+          availabilityChangedAt: _fixedNow.subtract(
+            const Duration(minutes: 5),
+          ),
+        );
+
+        await tester.pumpWidget(
+          _wrap(
+            DeviceGroupScreen(
+              title: 'Switches',
+              devices: const <DeviceRecord>[onlineSwitch],
+              now: _fixedNow,
+              totalCount: 11,
+              offlineCount: 10,
+              onlineCount: 1,
+              groupBy: DeviceGroupBy.type,
+              initialShowOnline: false,
+              onLoadSegment: (online) async {
+                if (!online) offlineCalls++;
+                return online
+                    ? const <DeviceRecord>[onlineSwitch]
+                    : <DeviceRecord>[offlineSwitch];
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(offlineCalls, 1);
+        expect(find.text('sw-edge-98.example.invalid'), findsOneWidget);
+        expect(find.text('sw-core-02.example.invalid'), findsNothing);
       },
     );
 

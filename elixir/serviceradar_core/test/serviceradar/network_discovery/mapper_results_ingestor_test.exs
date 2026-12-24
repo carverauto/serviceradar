@@ -1970,6 +1970,8 @@ defmodule ServiceRadar.NetworkDiscovery.MapperResultsIngestorTest do
           refute field in action.upsert_fields
         end
 
+        refute :if_oper_status in action.upsert_fields
+
         assert Enum.any?(action.changes, fn
                  %{change: {ServiceRadar.Inventory.Changes.OperStatusTransition, _}} -> true
                  _ -> false

@@ -1,9 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:serviceradar_mobile/app/providers.dart';
 import 'package:serviceradar_mobile/core/models/alert.dart';
 import 'package:serviceradar_mobile/core/models/scale_models.dart';
 import 'package:serviceradar_mobile/features/scale/scale.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
+import 'package:serviceradar_mobile/widgets/shift_states.dart';
 
 Widget _wrap(Widget child) {
   return MaterialApp(
@@ -236,8 +238,10 @@ void main() {
           ScaleAlertsScreen(
             alerts: <AlertRecord>[pendingCritical],
             now: _syntheticNow,
-            onBatchAction: (action, selected) =>
-                calls.add((action, [for (final a in selected) a.id])),
+            onBatchAction: (action, selected) async {
+              calls.add((action, [for (final a in selected) a.id]));
+              return null;
+            },
           ),
         ),
       );
@@ -279,6 +283,113 @@ void main() {
       await tester.pumpWidget(_wrap(const SizedBox.shrink()));
       expect(calls, hasLength(1));
       expect(calls.single.$2, <String>['a-crit']);
+    });
+
+    Future<void> runBatch(
+      WidgetTester tester, {
+      required String button,
+      required AlertBatchOutcome Function(List<AlertRecord> selected) respond,
+    }) async {
+      await tester.pumpWidget(
+        _wrap(
+          ScaleAlertsScreen(
+            alerts: <AlertRecord>[pendingCritical],
+            now: _syntheticNow,
+            serverName: 'Lab server',
+            onBatchAction: (action, selected) async => respond(selected),
+          ),
+        ),
+      );
+      await tester.longPress(
+        find.byKey(const ValueKey<String>('scale_alert_row_a-crit')).first,
+      );
+      await tester.pump();
+      await tester.tap(find.text(button));
+      await tester.pump();
+      await tester.pump(scaleBatchUndoWindow);
+      await tester.pump();
+    }
+
+    testWidgets('a resolve the server did not apply becomes visible again', (
+      tester,
+    ) async {
+      await runBatch(
+        tester,
+        button: 'Resolve',
+        respond: (selected) => AlertBatchOutcome(
+          action: AlertActionType.resolve,
+          requested: selected.length,
+          applied: const <String, AlertRecord>{},
+          notApplied: {for (final a in selected) a.id},
+          removed: const <String>{},
+          routeMissing: false,
+          serverName: 'Lab server',
+        ),
+      );
+
+      expect(
+        find.byKey(const ValueKey<String>('scale_alert_row_a-crit')),
+        findsWidgets,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('scale_alerts_notice')),
+        findsOneWidget,
+      );
+    });
+
+    testWidgets('an acknowledged alert no longer renders as pending', (
+      tester,
+    ) async {
+      await runBatch(
+        tester,
+        button: 'Ack',
+        respond: (selected) => AlertBatchOutcome(
+          action: AlertActionType.acknowledge,
+          requested: selected.length,
+          applied: {
+            for (final a in selected)
+              a.id: AlertRecord(
+                id: a.id,
+                title: a.title,
+                severity: a.severity,
+                status: AlertStatus.acknowledged,
+                deviceUid: a.deviceUid,
+                metricName: a.metricName,
+                triggeredAt: a.triggeredAt,
+              ),
+          },
+          notApplied: const <String>{},
+          removed: const <String>{},
+          routeMissing: false,
+          serverName: 'Lab server',
+        ),
+      );
+
+      expect(find.textContaining('1 acknowledged'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey<String>('scale_alerts_notice')),
+        findsNothing,
+      );
+    });
+
+    testWidgets('a missing alert action route shows the upgrade banner', (
+      tester,
+    ) async {
+      await runBatch(
+        tester,
+        button: 'Snooze',
+        respond: (selected) => AlertBatchOutcome(
+          action: AlertActionType.snooze,
+          requested: selected.length,
+          applied: const <String, AlertRecord>{},
+          notApplied: {for (final a in selected) a.id},
+          removed: const <String>{},
+          routeMissing: true,
+          serverName: 'Lab server',
+        ),
+      );
+
+      expect(find.byType(ShiftAlert404Banner), findsOneWidget);
     });
   });
 

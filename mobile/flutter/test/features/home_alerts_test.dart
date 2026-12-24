@@ -426,6 +426,63 @@ void main() {
     );
 
     testWidgets(
+      'pinned dashboard replaces the Overview content below the state header',
+      (tester) async {
+        final built = <String>[];
+        await tester.pumpWidget(
+          _wrapApp(
+            HomeScreen(
+              pinnedDashboardBuilder: (choice) {
+                built.add('${choice.type}/${choice.id}');
+                return Text('Panels of ${choice.title}');
+              },
+            ),
+            size: const Size(390, 900),
+            overrides: [
+              clockProvider.overrideWithValue(_FixedClock(baseNow)),
+              homeDashboardChoiceProvider.overrideWithValue(
+                const HomeDashboardChoice(
+                  id: 'dash-9',
+                  type: 'authored',
+                  title: 'Edge health',
+                ),
+              ),
+              alertsControllerProvider.overrideWith(
+                () => _SeededAlertsController(const AlertsState(alerts: [])),
+              ),
+              homeDataControllerProvider.overrideWith(
+                () => _SeededHomeDataController(
+                  HomeDataState(
+                    counts: const HomeCounts(
+                      devicesTotal: 24,
+                      devicesOnline: 24,
+                      eventsLast12h: 3,
+                    ),
+                    lastUpdatedAt: baseNow.subtract(const Duration(minutes: 1)),
+                    laneSeries: const [
+                      OneDayLaneData(
+                        label: 'Alerts',
+                        summary: 'none',
+                        segments: [LaneSegmentStatus.ok],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+        await tester.pump();
+
+        expect(built, contains('authored/dash-9'));
+        expect(find.text('Panels of Edge health'), findsOneWidget);
+        expect(find.byType(OneDayLanes), findsNothing);
+        expect(find.text('Last 12 hours'), findsNothing);
+        expect(find.text('Home opens with Edge health'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
       'renders traffic area band and routes every Home tile and lane directly',
       (tester) async {
         tester.view.physicalSize = const Size(390, 900);
@@ -676,6 +733,59 @@ void main() {
       expect(flowQueries, isEmpty);
       expect(container.read(homeDataControllerProvider).traffic, isNull);
     });
+
+    test(
+      'HomeDataController excludes devices not seen for over 30 days from offline and total',
+      () async {
+        final store = await _seedStore(testInstallation);
+        final client = _FakeHttpClient((request) {
+          final query = _requestSrqlQuery(request);
+          if (query.startsWith('in:devices availability:unavailable') &&
+              query.contains('availability_changed_at:<')) {
+            return _jsonResponse(200, {
+              'results': [
+                {'devices': 40},
+              ],
+            });
+          }
+          if (query.startsWith('in:devices') &&
+              query.contains('by availability')) {
+            return _jsonResponse(200, {
+              'results': [
+                {'availability': 'available', 'devices': 50},
+                {'availability': 'unavailable', 'devices': 40},
+              ],
+            });
+          }
+          return _jsonResponse(200, {'results': []});
+        });
+
+        final container = ProviderContainer(
+          overrides: [
+            clockProvider.overrideWithValue(_FixedClock(baseNow)),
+            installationStoreProvider.overrideWithValue(store),
+            mobileHttpClientProvider.overrideWithValue(client),
+            installationsProvider.overrideWith(
+              () => _SeededInstallations(
+                const InstallationsState(
+                  installations: [testInstallation],
+                  activeId: 'inst-synthetic-1',
+                ),
+              ),
+            ),
+            bootstrapProvider.overrideWith(() => _SeededBootstrap(null)),
+          ],
+        );
+        addTearDown(container.dispose);
+        await container.read(installationsProvider.future);
+        await container.read(homeDataControllerProvider.notifier).refresh();
+
+        final counts = container.read(homeDataControllerProvider).counts;
+        expect(counts.devicesOnline, 50);
+        expect(counts.devicesOffline, 0);
+        expect(counts.devicesTotal, 50);
+      },
+    );
 
     testWidgets(
       'Guard view shown when user lacks devices & alerts permission',
@@ -1254,6 +1364,67 @@ void main() {
         expect(client.requests.length, 1);
         expect(after.routeMissingBannerVisible, isTrue);
         // Alerts remain unacknowledged.
+        expect(
+          after.alerts.every((a) => a.status == AlertStatus.pending),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'batch snooze stops after a route-missing 404 and applies nothing',
+      () async {
+        final store = await _seedStore(testInstallation);
+        final client = _FakeHttpClient((request) {
+          return MobileHttpResponse(
+            statusCode: 404,
+            headers: const {'content-type': 'text/html'},
+            bodyBytes: Uint8List.fromList(
+              utf8.encode('<html>No route found</html>'),
+            ),
+          );
+        });
+
+        final a1 = _syntheticAlert(id: 'a-1', triggeredAt: baseNow);
+        final a2 = _syntheticAlert(id: 'a-2', triggeredAt: baseNow);
+        final a3 = _syntheticAlert(id: 'a-3', triggeredAt: baseNow);
+
+        final container = ProviderContainer(
+          overrides: [
+            clockProvider.overrideWithValue(_FixedClock(baseNow)),
+            installationStoreProvider.overrideWithValue(store),
+            mobileHttpClientProvider.overrideWithValue(client),
+            installationsProvider.overrideWith(
+              () => _SeededInstallations(
+                const InstallationsState(
+                  installations: [testInstallation],
+                  activeId: 'inst-synthetic-1',
+                ),
+              ),
+            ),
+            alertsControllerProvider.overrideWith(
+              () => _SeededAlertsController(AlertsState(alerts: [a1, a2, a3])),
+            ),
+          ],
+        );
+        addTearDown(container.dispose);
+        await container.read(installationsProvider.future);
+
+        final outcome = await container
+            .read(alertsControllerProvider.notifier)
+            .performBatchAction(
+              alertIds: const ['a-1', 'a-2', 'a-3'],
+              action: AlertActionType.snooze,
+              snoozeDuration: const Duration(hours: 1),
+            );
+
+        expect(client.requests.length, 1);
+        expect(outcome, isNotNull);
+        expect(outcome!.routeMissing, isTrue);
+        expect(outcome.applied, isEmpty);
+        expect(outcome.notApplied, {'a-1', 'a-2', 'a-3'});
+        final after = container.read(alertsControllerProvider);
+        expect(after.routeMissingBannerVisible, isTrue);
         expect(
           after.alerts.every((a) => a.status == AlertStatus.pending),
           isTrue,

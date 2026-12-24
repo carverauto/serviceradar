@@ -2,6 +2,7 @@ import '../../core/models/alert.dart';
 import '../../core/models/device.dart';
 import '../../core/models/json_helpers.dart';
 import '../../core/models/srql_result.dart';
+import '../../core/network/api_auth.dart';
 import '../../core/network/http_transport.dart';
 import '../../core/network/serviceradar_api.dart';
 import '../../core/queries/query_builder.dart';
@@ -175,12 +176,17 @@ class SrqlDevicesDataSource implements DevicesDataSource {
   SrqlDevicesDataSource({
     required this.api,
     required this.baseUri,
-    required this.accessToken,
+    required this.auth,
   });
 
   final ServiceRadarApi api;
   final Uri baseUri;
-  final String accessToken;
+  final ApiAuth auth;
+
+  Future<SrqlResult> _srql(String query) => auth.run(
+    (token) =>
+        api.runSrqlQuery(baseUri: baseUri, accessToken: token, query: query),
+  );
 
   /// Raw server keys behind normalized group labels so [loadGroupDevices]
   /// sends exact SRQL filters for merged device types (e.g. `ap` + `access_point`).
@@ -195,11 +201,7 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     void Function(Object error)? onError,
   }) async {
     try {
-      return await api.runSrqlQuery(
-        baseUri: baseUri,
-        accessToken: accessToken,
-        query: query,
-      );
+      return await _srql(query);
     } catch (err) {
       onError?.call(err);
       return null;
@@ -208,22 +210,17 @@ class SrqlDevicesDataSource implements DevicesDataSource {
 
   Future<SrqlResult> _loadOfflineSegment(DateTime utcNow) async {
     try {
-      return await api.runSrqlQuery(
-        baseUri: baseUri,
-        accessToken: accessToken,
-        query: SrqlQueryBuilder.devicesOfflineScale(
+      return await _srql(
+        SrqlQueryBuilder.devicesOfflineScale(
           now: utcNow,
           limit: maxVisibleDeviceRows,
         ),
       );
     } catch (err) {
       if (!_isHttp400(err)) rethrow;
-      return api.runSrqlQuery(
-        baseUri: baseUri,
-        accessToken: accessToken,
-        query:
-            'in:devices availability:unavailable sort:last_seen:desc '
-            'limit:$maxVisibleDeviceRows',
+      return _srql(
+        'in:devices availability:unavailable sort:last_seen:desc '
+        'limit:$maxVisibleDeviceRows',
       );
     }
   }
@@ -235,12 +232,8 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     required DateTime now,
   }) async {
     final result = online
-        ? await api.runSrqlQuery(
-            baseUri: baseUri,
-            accessToken: accessToken,
-            query: SrqlQueryBuilder.devicesOnlineScale(
-              limit: maxVisibleDeviceRows,
-            ),
+        ? await _srql(
+            SrqlQueryBuilder.devicesOnlineScale(limit: maxVisibleDeviceRows),
           )
         : await _loadOfflineSegment(now.toUtc());
     return result.results
@@ -500,18 +493,12 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     final primaryQuery = '${clauses.join(' ')} $primarySort limit:$clamped';
     SrqlResult result;
     try {
-      result = await api.runSrqlQuery(
-        baseUri: baseUri,
-        accessToken: accessToken,
-        query: primaryQuery,
-      );
+      result = await _srql(primaryQuery);
     } catch (err) {
       if (!_isHttp400(err)) rethrow;
       final fallbackSort = isAvailable ? '' : ' sort:hostname:asc';
-      result = await api.runSrqlQuery(
-        baseUri: baseUri,
-        accessToken: accessToken,
-        query: '${clauses.join(' ')}$fallbackSort limit:$clamped',
+      result = await _srql(
+        '${clauses.join(' ')}$fallbackSort limit:$clamped',
       );
     }
 
@@ -547,10 +534,8 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     int limit = maxVisibleDeviceRows,
   }) async {
     final clamped = limit.clamp(1, maxVisibleDeviceRows);
-    final result = await api.runSrqlQuery(
-      baseUri: baseUri,
-      accessToken: accessToken,
-      query: SrqlQueryBuilder.devicesSearch(query, limit: clamped),
+    final result = await _srql(
+      SrqlQueryBuilder.devicesSearch(query, limit: clamped),
     );
     return result.results
         .map(DeviceRecord.fromJson)
@@ -646,10 +631,8 @@ class SrqlDevicesDataSource implements DevicesDataSource {
       PortTimeRange.last24h => 'last_24h',
       PortTimeRange.last7d => 'last_7d',
     };
-    final result = await api.runSrqlQuery(
-      baseUri: baseUri,
-      accessToken: accessToken,
-      query: SrqlQueryBuilder.interfaceTrafficSeries(
+    final result = await _srql(
+      SrqlQueryBuilder.interfaceTrafficSeries(
         deviceUid,
         ifIndex: ifIndex,
         time: timeToken,

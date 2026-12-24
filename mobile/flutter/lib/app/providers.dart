@@ -203,6 +203,29 @@ class AuthTokenResolver {
     }
   }
 
+  /// Runs [action] with [initialToken]; after an HTTP 401 it refreshes once,
+  /// passing the rejected token so concurrent 401s share one refresh.
+  Future<T> runWithRetry<T>({
+    required InstallationRecord installation,
+    required Uri baseUri,
+    required String initialToken,
+    required Future<T> Function(String accessToken) action,
+  }) async {
+    try {
+      return await action(initialToken);
+    } on MobileHttpException catch (err) {
+      if (err.statusCode != 401) rethrow;
+      final refreshed = await resolve(
+        installation: installation,
+        baseUri: baseUri,
+        forceRefresh: true,
+        rejectedToken: initialToken,
+      );
+      if (refreshed == null || refreshed == initialToken) rethrow;
+      return action(refreshed);
+    }
+  }
+
   /// Signs out of [installation], revoking its token on the server when the
   /// OAuth endpoints can be discovered, and always wiping local session data.
   Future<void> signOut(InstallationRecord installation) async {
@@ -256,20 +279,47 @@ Future<T> _runWithAuthRetry<T>(
   required Uri baseUri,
   required String initialToken,
   required Future<T> Function(String accessToken) action,
-}) async {
-  try {
-    return await action(initialToken);
-  } on MobileHttpException catch (err) {
-    if (err.statusCode != 401) rethrow;
-    final refreshed = await resolveValidAccessToken(
-      ref,
+}) => ref
+    .read(authTokenResolverProvider)
+    .runWithRetry(
       installation: installation,
       baseUri: baseUri,
-      forceRefresh: true,
-      rejectedToken: initialToken,
+      initialToken: initialToken,
+      action: action,
     );
-    if (refreshed == null || refreshed == initialToken) rethrow;
-    return action(refreshed);
+
+/// [ApiAuth] for one installation: resolves the stored token on every call and
+/// retries once with a refreshed token after an HTTP 401.
+class InstallationApiAuth implements ApiAuth {
+  InstallationApiAuth(
+    this._resolver, {
+    required this.installation,
+    required this.baseUri,
+  });
+
+  final AuthTokenResolver _resolver;
+  final InstallationRecord installation;
+  final Uri baseUri;
+
+  @override
+  Future<T> run<T>(Future<T> Function(String accessToken) action) async {
+    final token = await _resolver.resolve(
+      installation: installation,
+      baseUri: baseUri,
+    );
+    if (token == null || token.isEmpty) {
+      throw const MobileHttpException(
+        kind: MobileHttpErrorKind.httpStatus,
+        statusCode: 401,
+        message: 'Your session has ended. Sign in again.',
+      );
+    }
+    return _resolver.runWithRetry(
+      installation: installation,
+      baseUri: baseUri,
+      initialToken: token,
+      action: action,
+    );
   }
 }
 
@@ -565,6 +615,51 @@ final homeDashboardChoiceProvider = Provider<HomeDashboardChoice?>((ref) {
 // ---- Alerts state & controller ----
 
 enum AlertFilter { open, unacknowledged, acknowledged, snoozed }
+
+/// Result of sending one alert action to several alerts.
+class AlertBatchOutcome {
+  const AlertBatchOutcome({
+    required this.action,
+    required this.requested,
+    required this.applied,
+    required this.notApplied,
+    required this.removed,
+    required this.routeMissing,
+    required this.serverName,
+  });
+
+  final AlertActionType action;
+  final int requested;
+  final Map<String, AlertRecord> applied;
+  final Set<String> notApplied;
+  final Set<String> removed;
+  final bool routeMissing;
+  final String serverName;
+
+  String? get notice {
+    if (routeMissing) return null;
+    final verb = switch (action) {
+      AlertActionType.acknowledge => 'acknowledged',
+      AlertActionType.snooze => 'snoozed',
+      AlertActionType.unsnooze => 'unsnoozed',
+      AlertActionType.resolve => 'resolved',
+    };
+    final done = applied.length;
+    final failed = notApplied.length + removed.length;
+    if (removed.isNotEmpty && failed == 1 && requested == 1) {
+      return 'That alert was already removed on the server.';
+    }
+    if (removed.isNotEmpty) {
+      return done > 0
+          ? '$done of $requested $verb. Some alerts were already removed.'
+          : 'Those alerts were already removed on the server.';
+    }
+    if (failed > 0) {
+      return '$done of $requested $verb. $failed could not be updated.';
+    }
+    return null;
+  }
+}
 
 class PendingBatchAck {
   const PendingBatchAck({required this.alertIds, required this.previousAlerts});
@@ -1015,13 +1110,80 @@ class AlertsController extends Notifier<AlertsState> {
     }
     if (targetIds.isEmpty) return;
 
-    if (ref.read(appLockStateProvider).isLocked) {
+    final outcome = await _sendBatch(
+      alertIds: targetIds,
+      action: AlertActionType.acknowledge,
+    );
+    if (!ref.mounted) return;
+    if (outcome == null) {
       state = state.copyWith(
         alerts: _revert(state.alerts, previousAlerts, targetIds),
       );
       return;
     }
 
+    final merged = [
+      for (final alert in _revert(
+        state.alerts,
+        previousAlerts,
+        outcome.notApplied,
+      ))
+        if (!outcome.removed.contains(alert.id))
+          outcome.applied[alert.id] ?? alert,
+    ]..sort(_compareAlerts);
+    final notice = outcome.notice;
+    state = state.copyWith(
+      alerts: merged,
+      routeMissingBannerVisible: outcome.routeMissing,
+      notice: notice,
+      clearNotice: notice == null,
+      serverName: outcome.serverName,
+    );
+
+    if (outcome.removed.isNotEmpty) {
+      await refresh();
+    }
+  }
+
+  /// Sends one action for each alert, stopping after the server reports the
+  /// mobile alert action route is missing, and merges the result into state.
+  Future<AlertBatchOutcome?> performBatchAction({
+    required List<String> alertIds,
+    required AlertActionType action,
+    Duration? snoozeDuration,
+  }) async {
+    if (alertIds.isEmpty) return null;
+    final outcome = await _sendBatch(
+      alertIds: alertIds,
+      action: action,
+      snoozeDuration: snoozeDuration,
+    );
+    if (!ref.mounted || outcome == null) return outcome;
+
+    final notice = outcome.notice;
+    state = state.copyWith(
+      alerts: [
+        for (final alert in state.alerts)
+          if (!outcome.removed.contains(alert.id))
+            outcome.applied[alert.id] ?? alert,
+      ]..sort(_compareAlerts),
+      routeMissingBannerVisible: outcome.routeMissing,
+      notice: notice,
+      clearNotice: notice == null,
+      serverName: outcome.serverName,
+    );
+    if (outcome.removed.isNotEmpty) {
+      await refresh();
+    }
+    return outcome;
+  }
+
+  Future<AlertBatchOutcome?> _sendBatch({
+    required List<String> alertIds,
+    required AlertActionType action,
+    Duration? snoozeDuration,
+  }) async {
+    if (ref.read(appLockStateProvider).isLocked) return null;
     final installation = ref.read(activeInstallationProvider);
     final api = ref.read(serviceRadarApiProvider);
     final baseUri = installation == null
@@ -1034,26 +1196,20 @@ class AlertsController extends Notifier<AlertsState> {
             installation: installation,
             baseUri: baseUri,
           );
-    if (!ref.mounted) return;
-
-    if (installation == null || baseUri == null || accessToken == null) {
-      state = state.copyWith(
-        alerts: _revert(state.alerts, previousAlerts, targetIds),
-      );
-      return;
+    if (!ref.mounted ||
+        installation == null ||
+        baseUri == null ||
+        accessToken == null) {
+      return null;
     }
 
-    var acknowledged = 0;
-    var failed = 0;
     var routeMissing = false;
-    var anyDeleted = false;
     final applied = <String, AlertRecord>{};
-    final deleted = <String>{};
-    final notApplied = <String>[];
+    final removed = <String>{};
+    final notApplied = <String>{};
 
-    for (final id in targetIds) {
+    for (final id in alertIds) {
       if (routeMissing) {
-        failed++;
         notApplied.add(id);
         continue;
       }
@@ -1067,58 +1223,33 @@ class AlertsController extends Notifier<AlertsState> {
             baseUri: baseUri,
             accessToken: token,
             alertId: id,
-            action: AlertActionType.acknowledge,
+            action: action,
+            snoozeDuration: snoozeDuration,
           ),
         );
         switch (result) {
           case AlertActionApplied(:final alert):
             applied[alert.id] = alert;
-            acknowledged++;
           case AlertActionNotFound(kind: AlertNotFoundKind.routeMissing):
             routeMissing = true;
-            failed++;
             notApplied.add(id);
           case AlertActionNotFound(kind: AlertNotFoundKind.alertDeleted):
-            anyDeleted = true;
-            deleted.add(id);
-            failed++;
+            removed.add(id);
         }
       } on MobileHttpException {
-        failed++;
         notApplied.add(id);
       }
     }
-    if (!ref.mounted) return;
 
-    final merged = [
-      for (final alert in _revert(state.alerts, previousAlerts, notApplied))
-        if (!deleted.contains(alert.id)) applied[alert.id] ?? alert,
-    ]..sort(_compareAlerts);
-    String? notice;
-    if (routeMissing) {
-      notice = null;
-    } else if (anyDeleted && failed == 1 && targetIds.length == 1) {
-      notice = 'That alert was already removed on the server.';
-    } else if (anyDeleted) {
-      notice = acknowledged > 0
-          ? '$acknowledged of ${targetIds.length} acknowledged. Some alerts were already removed.'
-          : 'Those alerts were already removed on the server.';
-    } else if (failed > 0) {
-      notice =
-          '$acknowledged of ${targetIds.length} acknowledged. $failed could not be updated.';
-    }
-
-    state = state.copyWith(
-      alerts: merged,
-      routeMissingBannerVisible: routeMissing,
-      notice: notice,
-      clearNotice: notice == null,
+    return AlertBatchOutcome(
+      action: action,
+      requested: alertIds.length,
+      applied: applied,
+      notApplied: notApplied,
+      removed: removed,
+      routeMissing: routeMissing,
       serverName: installation.displayName,
     );
-
-    if (anyDeleted) {
-      await refresh();
-    }
   }
 
   Future<AlertActionResult?> performAction({
@@ -1637,6 +1768,9 @@ class HomeDataController extends Notifier<HomeDataState> {
         'stats:"sum(bytes_total) as total_bytes by src_endpoint_ip" '
         'sort:total_bytes:desc limit:1';
 
+    final staleDevicesFuture = safeOptional(
+      SrqlQueryBuilder.devicesNotSeenOver30DaysCount(now: nowUtc),
+    );
     final results = await Future.wait([
       safe(SrqlQueryBuilder.devicesByAvailability()), // 0
       safe(SrqlQueryBuilder.devicesByRisk()), // 1
@@ -1688,6 +1822,7 @@ class HomeDataController extends Notifier<HomeDataState> {
     final flowsDayRes = skipFlows ? null : results[10];
     final flowsTotalRes = skipFlows ? null : results[11];
     final flowsTopRes = skipFlows ? null : results[12];
+    final staleDevicesRes = await staleDevicesFuture;
 
     _SafeSrqlResult? logRollupRes;
     if (logErrorsRes.error?.statusCode == 400) {
@@ -1745,9 +1880,15 @@ class HomeDataController extends Notifier<HomeDataState> {
           unknown += count;
         }
       }
+      final staleRows = staleDevicesRes.ok
+          ? staleDevicesRes.result!.results
+          : const <Map<String, Object?>>[];
+      final stale = staleRows.isEmpty
+          ? 0
+          : (asInt(staleRows.first['devices']) ?? 0).clamp(0, offline);
       devicesOnline = online;
-      devicesOffline = offline;
-      devicesTotal = online + offline + unknown;
+      devicesOffline = offline - stale;
+      devicesTotal = online + offline + unknown - stale;
     }
 
     var riskHigh = prev.riskHighCount;

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/dashboard.dart';
+import '../../core/network/api_auth.dart';
 import '../../core/network/serviceradar_api.dart';
 import '../../theme/shift_theme.dart';
 import '../../widgets/shift_chrome.dart';
@@ -19,10 +20,11 @@ class DashboardsScreen extends StatefulWidget {
     super.key,
     required this.api,
     required this.baseUri,
-    required this.accessToken,
+    required this.auth,
     this.initialFolder,
     this.pinnedHomeDashboardId,
     this.onPinHome,
+    this.onUnpinHome,
     this.onOpenDashboard,
     this.onFeatureLink,
     this.headlessMap = false,
@@ -30,10 +32,11 @@ class DashboardsScreen extends StatefulWidget {
 
   final ServiceRadarApi api;
   final Uri baseUri;
-  final String accessToken;
+  final ApiAuth auth;
   final String? initialFolder;
   final String? pinnedHomeDashboardId;
   final ValueChanged<DashboardDetail>? onPinHome;
+  final VoidCallback? onUnpinHome;
   final ValueChanged<DashboardSummary>? onOpenDashboard;
   final MapFeatureLinkHandler? onFeatureLink;
   final bool headlessMap;
@@ -86,17 +89,21 @@ class _DashboardsScreenState extends State<DashboardsScreen> {
 
     try {
       final result = _query.trim().isNotEmpty
-          ? await widget.api.searchDashboards(
-              baseUri: widget.baseUri,
-              accessToken: widget.accessToken,
-              query: _query.trim(),
-              page: page,
+          ? await widget.auth.run(
+              (token) => widget.api.searchDashboards(
+                baseUri: widget.baseUri,
+                accessToken: token,
+                query: _query.trim(),
+                page: page,
+              ),
             )
-          : await widget.api.listDashboards(
-              baseUri: widget.baseUri,
-              accessToken: widget.accessToken,
-              folder: _currentFolder,
-              page: page,
+          : await widget.auth.run(
+              (token) => widget.api.listDashboards(
+                baseUri: widget.baseUri,
+                accessToken: token,
+                folder: _currentFolder,
+                page: page,
+              ),
             );
 
       if (!mounted) return;
@@ -187,12 +194,14 @@ class _DashboardsScreenState extends State<DashboardsScreen> {
     });
 
     try {
-      await widget.api.setDashboardFavorite(
-        baseUri: widget.baseUri,
-        accessToken: widget.accessToken,
-        type: item.type,
-        id: item.id,
-        favorite: nextFav,
+      await widget.auth.run(
+        (token) => widget.api.setDashboardFavorite(
+          baseUri: widget.baseUri,
+          accessToken: token,
+          type: item.type,
+          id: item.id,
+          favorite: nextFav,
+        ),
       );
     } catch (_) {
       if (mounted) {
@@ -214,13 +223,14 @@ class _DashboardsScreenState extends State<DashboardsScreen> {
           builder: (_) => DashboardDetailScreen(
             api: widget.api,
             baseUri: widget.baseUri,
-            accessToken: widget.accessToken,
+            auth: widget.auth,
             dashboardId: item.id,
             dashboardType: item.type,
             folder: item.folderId ?? _currentFolder,
             initialTitle: item.title,
             isPinnedHome: widget.pinnedHomeDashboardId == item.id,
             onPinHome: widget.onPinHome,
+            onUnpinHome: widget.onUnpinHome,
             onFeatureLink: widget.onFeatureLink,
             headlessMap: widget.headlessMap,
           ),

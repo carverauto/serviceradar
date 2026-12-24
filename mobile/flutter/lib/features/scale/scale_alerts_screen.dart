@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:serviceradar_mobile/app/providers.dart';
 
 import '../../core/models/alert.dart';
 import '../../theme/shift_theme.dart';
@@ -59,7 +60,10 @@ class ScaleAlertsScreen extends StatefulWidget {
   final DateTime? staleSince;
   final bool offline;
   final ValueChanged<AlertRecord>? onAlertTap;
-  final void Function(AlertActionType action, List<AlertRecord> selected)?
+  final Future<AlertBatchOutcome?> Function(
+    AlertActionType action,
+    List<AlertRecord> selected,
+  )?
   onBatchAction;
 
   @override
@@ -75,6 +79,10 @@ class _ScaleAlertsScreenState extends State<ScaleAlertsScreen> {
   Set<String> _pendingIds = <String>{};
   Timer? _commitTimer;
   final Set<String> _hiddenByPendingAction = <String>{};
+  final Map<String, AlertRecord> _updated = <String, AlertRecord>{};
+  bool _routeMissing = false;
+  String? _serverName;
+  String? _notice;
   bool _showUrgentOnly = false;
   String _query = '';
 
@@ -96,9 +104,15 @@ class _ScaleAlertsScreenState extends State<ScaleAlertsScreen> {
 
   DateTime get _now => (widget.now ?? DateTime.now()).toUtc();
 
+  bool get _actionsSupported => widget.serverSupportsActions && !_routeMissing;
+
+  List<AlertRecord> get _alerts => [
+    for (final alert in widget.alerts) _updated[alert.id] ?? alert,
+  ];
+
   List<AlertRecord> get _openAlerts {
     final q = _query.trim().toLowerCase();
-    final open = widget.alerts.where((a) {
+    final open = _alerts.where((a) {
       if (!a.isOpen || _hiddenByPendingAction.contains(a.id)) return false;
       if (_showUrgentOnly && !a.severity.isHighPriority) return false;
       if (q.isEmpty) return true;
@@ -220,9 +234,34 @@ class _ScaleAlertsScreenState extends State<ScaleAlertsScreen> {
       _selectedIds.clear();
       _undoMessage = '$actionLabel ${formatScaleCount(targets.length)} alerts';
       _pendingIds = ids;
-      _pendingCommit = () => widget.onBatchAction?.call(action, targets);
+      _pendingCommit = () => unawaited(_commit(action, targets));
     });
     _commitTimer = Timer(scaleBatchUndoWindow, _flushPendingCommit);
+  }
+
+  Future<void> _commit(
+    AlertActionType action,
+    List<AlertRecord> targets,
+  ) async {
+    final onBatchAction = widget.onBatchAction;
+    if (onBatchAction == null) return;
+    final outcome = await onBatchAction(action, targets);
+    if (!mounted) return;
+    setState(() {
+      if (outcome == null) {
+        _hiddenByPendingAction.removeAll(targets.map((a) => a.id));
+        return;
+      }
+      _updated.addAll(outcome.applied);
+      _hiddenByPendingAction
+        ..removeAll(outcome.notApplied)
+        ..addAll(outcome.removed);
+      if (outcome.routeMissing) {
+        _routeMissing = true;
+        _serverName = outcome.serverName;
+      }
+      _notice = outcome.notice;
+    });
   }
 
   void _flushPendingCommit() {
@@ -253,7 +292,7 @@ class _ScaleAlertsScreenState extends State<ScaleAlertsScreen> {
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
     final open = _openAlerts;
-    final allOpenUnfiltered = widget.alerts
+    final allOpenUnfiltered = _alerts
         .where((a) => a.isOpen && !_hiddenByPendingAction.contains(a.id))
         .toList();
 
@@ -344,7 +383,7 @@ class _ScaleAlertsScreenState extends State<ScaleAlertsScreen> {
                   since: widget.staleSince,
                   offline: widget.offline,
                 ),
-              if (!widget.serverSupportsActions)
+              if (!_actionsSupported)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
                     ShiftSpacing.side,
@@ -353,7 +392,45 @@ class _ScaleAlertsScreenState extends State<ScaleAlertsScreen> {
                     0,
                   ),
                   child: ShiftAlert404Banner(
-                    name: widget.serverName ?? 'This server',
+                    name: _serverName ?? widget.serverName ?? 'This server',
+                  ),
+                ),
+              if (_notice != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    ShiftSpacing.side,
+                    ShiftSpacing.small,
+                    ShiftSpacing.side,
+                    0,
+                  ),
+                  child: Container(
+                    key: const ValueKey<String>('scale_alerts_notice'),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: ShiftSpacing.medium,
+                      vertical: ShiftSpacing.small,
+                    ),
+                    decoration: BoxDecoration(
+                      color: palette.colors.subtle,
+                      borderRadius: BorderRadius.circular(ShiftRadii.control),
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Expanded(
+                          child: Text(
+                            _notice!,
+                            style: ShiftTypography.detail.toTextStyle(
+                              color: palette.colors.ink,
+                              platform: palette.platform,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Dismiss notice',
+                          icon: const Icon(Icons.close_rounded, size: 18),
+                          onPressed: () => setState(() => _notice = null),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               if (urgentUnackCount > 0 && !_showUrgentOnly)
@@ -512,7 +589,7 @@ class _ScaleAlertsScreenState extends State<ScaleAlertsScreen> {
               bottom: ShiftSpacing.medium,
               child: ScaleAlertBatchBar(
                 count: _selectedIds.length,
-                enabled: widget.serverSupportsActions,
+                enabled: _actionsSupported,
                 onAcknowledge: () =>
                     _triggerBatchAction(AlertActionType.acknowledge),
                 onSnooze: () => _triggerBatchAction(AlertActionType.snooze),

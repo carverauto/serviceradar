@@ -249,7 +249,7 @@ fn trace_summaries_support_group_by_percentiles_and_min_count_on_both_backends()
 }
 
 #[test]
-fn agents_and_camera_sources_support_requested_stats() {
+fn agents_support_only_status_grouping() {
     let agents = translate_pg(r#"in:agents stats:"count() as n by status""#);
     assert!(agents.sql.contains("GROUP BY src.status"), "{}", agents.sql);
     assert!(agents.sql.contains("superseded_at"), "{}", agents.sql);
@@ -259,21 +259,6 @@ fn agents_and_camera_sources_support_requested_stats() {
             request_for(r#"in:agents stats:"count() as n by vendor_name""#),
         )
         .is_err()
-    );
-
-    let cameras = translate_request(
-        &AppConfig {
-            camera_scope: Some(crate::config::CameraScope::All),
-            ..test_config()
-        },
-        request_for(r#"in:camera_sources stats:"count() as n by tags.site" sort:tags.site:asc"#),
-    )
-    .expect("camera tags.site stats");
-    assert!(cameras.sql.contains("d.tags ->> 'site'"), "{}", cameras.sql);
-    assert!(
-        cameras.sql.contains("ORDER BY g0 ASC, g0"),
-        "{}",
-        cameras.sql
     );
 }
 

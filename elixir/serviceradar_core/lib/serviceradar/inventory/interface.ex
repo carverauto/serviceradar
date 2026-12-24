@@ -75,7 +75,6 @@ defmodule ServiceRadar.Inventory.Interface do
     :if_phys_address,
     :ip_addresses,
     :if_admin_status,
-    :if_oper_status,
     :if_type,
     :if_type_name,
     :interface_kind,
@@ -151,7 +150,7 @@ defmodule ServiceRadar.Inventory.Interface do
 
       upsert? true
       upsert_identity :unique_interface
-      upsert_fields [:timestamp, :if_name, :if_index, :if_oper_status, :interface_kind]
+      upsert_fields [:timestamp, :if_name, :if_index, :interface_kind]
 
       change OperStatusTransition
 

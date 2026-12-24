@@ -721,6 +721,104 @@ void main() {
       },
     );
 
+    test(
+      'InstallationApiAuth resolves per call and shares one refresh on 401s',
+      () async {
+        final clock = FakeClock(DateTime.utc(2026, 6, 12, 12));
+        final store = InstallationStore(InMemoryKeyValueStore());
+        final inst = await store.upsertInstallation(
+          serverAddress: 'host01.example.com',
+        );
+        await store.saveTokens(
+          inst.id,
+          StoredTokens(
+            accessToken: 'revoked',
+            refreshToken: 'r1',
+            expiresAt: clock.now().add(const Duration(hours: 1)),
+          ),
+        );
+        var refreshCalls = 0;
+        final seenTokens = <String?>[];
+        final client = _TestHttpClient((req) async {
+          if (req.uri.path == '/.well-known/serviceradar/mobile') {
+            return _jsonResponse(200, {
+              'product': 'serviceradar',
+              'api_level': 1,
+              'oauth': {
+                'authorization_path': '/oauth/authorize',
+                'token_path': '/oauth/token',
+                'revocation_path': '/oauth/revoke',
+                'client_id': 'serviceradar-mobile',
+                'redirect_uri': 'com.serviceradar.mobile:/oauth/callback',
+                'scope': 'mobile',
+              },
+              'sign_in': {'available': true},
+            });
+          }
+          if (req.uri.path == '/oauth/token') {
+            refreshCalls++;
+            return _jsonResponse(200, {
+              'access_token': 'rotated',
+              'refresh_token': 'r2',
+              'token_type': 'Bearer',
+              'expires_in': 3600,
+            });
+          }
+          seenTokens.add(req.headers['authorization']);
+          if (req.headers['authorization'] != 'Bearer rotated') {
+            return _jsonResponse(401, {'error': 'invalid_token'});
+          }
+          return _jsonResponse(200, {
+            'results': <Object?>[],
+            'pagination': <String, Object?>{},
+          });
+        });
+
+        final container = ProviderContainer(
+          overrides: [
+            clockProvider.overrideWithValue(clock),
+            installationStoreProvider.overrideWithValue(store),
+            mobileHttpClientProvider.overrideWithValue(client),
+          ],
+        );
+        addTearDown(container.dispose);
+        await container.read(installationsProvider.future);
+        final api = container.read(serviceRadarApiProvider);
+        final auth = InstallationApiAuth(
+          container.read(authTokenResolverProvider),
+          installation: inst,
+          baseUri: baseUri,
+        );
+        Future<SrqlResult> query() => auth.run(
+          (token) => api.runSrqlQuery(
+            baseUri: baseUri,
+            accessToken: token,
+            query: 'in:devices limit:1',
+          ),
+        );
+
+        await Future.wait([query(), query()]);
+        expect(refreshCalls, 1);
+        expect(seenTokens.where((t) => t == 'Bearer revoked'), hasLength(2));
+
+        await query();
+        expect(refreshCalls, 1);
+        expect(seenTokens.last, 'Bearer rotated');
+
+        await store.wipeForSignOut(inst.id);
+        await expectLater(
+          query(),
+          throwsA(
+            isA<MobileHttpException>().having(
+              (e) => e.statusCode,
+              'statusCode',
+              401,
+            ),
+          ),
+        );
+      },
+    );
+
     test('HomeDataController handles partial failures, log fallback, and 401 refresh', () async {
       final clock = FakeClock(DateTime.utc(2026, 6, 12, 12));
       final store = InstallationStore(InMemoryKeyValueStore());

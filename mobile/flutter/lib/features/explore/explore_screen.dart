@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/bootstrap.dart';
 import '../../core/models/dashboard.dart';
+import '../../core/network/api_auth.dart';
 import '../../core/network/serviceradar_api.dart';
 import '../../core/queries/question_model.dart';
 import '../../theme/shift_theme.dart';
@@ -30,7 +31,7 @@ class ExploreScreen extends StatefulWidget {
     this.savedQuestions,
     this.api,
     this.baseUri,
-    this.accessToken,
+    this.auth,
     this.now,
     this.onOpenTraffic,
     this.onOpenDashboards,
@@ -50,7 +51,7 @@ class ExploreScreen extends StatefulWidget {
   final SavedQuestionsController? savedQuestions;
   final ServiceRadarApi? api;
   final Uri? baseUri;
-  final String? accessToken;
+  final ApiAuth? auth;
   final DateTime? now;
 
   final VoidCallback? onOpenTraffic;
@@ -102,7 +103,7 @@ class _ExploreScreenState extends State<ExploreScreen> {
     }
     if (oldWidget.api != widget.api ||
         oldWidget.baseUri != widget.baseUri ||
-        oldWidget.accessToken != widget.accessToken) {
+        oldWidget.auth != widget.auth) {
       _loadDashboards();
     }
   }
@@ -110,12 +111,11 @@ class _ExploreScreenState extends State<ExploreScreen> {
   Future<void> _loadDashboards() async {
     final api = widget.api;
     final baseUri = widget.baseUri;
-    final accessToken = widget.accessToken;
-    if (api == null || baseUri == null || accessToken == null) return;
+    final auth = widget.auth;
+    if (api == null || baseUri == null || auth == null) return;
     try {
-      final page = await api.listDashboards(
-        baseUri: baseUri,
-        accessToken: accessToken,
+      final page = await auth.run(
+        (token) => api.listDashboards(baseUri: baseUri, accessToken: token),
       );
       if (!mounted) return;
       final seen = <String>{};

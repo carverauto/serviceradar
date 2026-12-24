@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/dashboard.dart';
+import '../../core/network/api_auth.dart';
 import '../../core/models/panel_data.dart';
 import '../../core/network/http_transport.dart';
 import '../../core/network/serviceradar_api.dart';
@@ -41,6 +42,107 @@ class _PanelLoadState {
   final String? errorMessage;
 }
 
+Future<DashboardDetail> _fetchDashboardDetail({
+  required ServiceRadarApi api,
+  required Uri baseUri,
+  required ApiAuth auth,
+  required String type,
+  required String id,
+  String? folder,
+}) => type == 'package'
+    ? auth.run(
+        (token) => api.getPackageDashboard(
+          baseUri: baseUri,
+          accessToken: token,
+          slug: id,
+          folder: folder,
+        ),
+      )
+    : auth.run(
+        (token) => api.getAuthoredDashboard(
+          baseUri: baseUri,
+          accessToken: token,
+          id: id,
+          folder: folder,
+        ),
+      );
+
+String _detailErrorMessage(Object error) =>
+    error is MobileHttpException && error.statusCode == 403
+    ? 'You do not have permission to view this dashboard.'
+    : 'Could not load this dashboard right now.';
+
+Future<_PanelLoadState> _fetchPanelState({
+  required ServiceRadarApi api,
+  required Uri baseUri,
+  required ApiAuth auth,
+  required String type,
+  required DashboardDetail detail,
+  required DashboardPanelDef panel,
+  required Map<String, String> variables,
+  required DashboardTimeRange timeRange,
+  String? folder,
+}) async {
+  try {
+    final envelope = await auth.run(
+      (token) => api.getPanelData(
+        baseUri: baseUri,
+        accessToken: token,
+        type: type,
+        dashboardId: detail.id,
+        panelId: panel.id,
+        folder: folder,
+        variables: variables,
+        time: timeRange.wireValue,
+      ),
+    );
+
+    final mapPayloads = <String, RawMapLayerPayload>{};
+    final data = envelope.data;
+    if (data is MapPanelData && envelope.error == null) {
+      for (final layer in data.displayedLayers) {
+        final layerRes = await auth.run(
+          (token) => api.getLayerData(
+            baseUri: baseUri,
+            accessToken: token,
+            type: type,
+            dashboardId: detail.id,
+            panelId: panel.id,
+            layerId: layer.id,
+            folder: folder,
+            variables: variables,
+            time: timeRange.wireValue,
+          ),
+        );
+        mapPayloads[layer.id] = RawMapLayerPayload(
+          layerId: layer.id,
+          bytes: layerRes.bytes,
+          truncated: layerRes.truncated,
+          unplacedHeader: layerRes.unplaced,
+        );
+      }
+    }
+    return _PanelLoadState(envelope: envelope, mapPayloads: mapPayloads);
+  } on MobileHttpException catch (error) {
+    return _PanelLoadState(
+      errorMessage: error.statusCode == 403
+          ? 'You do not have permission to view this panel.'
+          : 'Could not load this panel right now.',
+    );
+  } catch (_) {
+    return const _PanelLoadState(
+      errorMessage: 'Could not load this panel right now.',
+    );
+  }
+}
+
+Map<String, String> _defaultVariables(DashboardDetail detail) => {
+  for (final v in _DashboardDetailScreenState.deduplicateVariables(
+    detail.variables,
+  ))
+    v.name: v.defaultValue,
+};
+
 /// Detail screen for a single authored or SDK package dashboard.
 ///
 /// Supports time range selection (`last_1h|last_6h|last_24h|last_7d|last_30d`),
@@ -51,26 +153,28 @@ class DashboardDetailScreen extends StatefulWidget {
     super.key,
     required this.api,
     required this.baseUri,
-    required this.accessToken,
+    required this.auth,
     required this.dashboardId,
     required this.dashboardType,
     this.folder,
     this.initialTitle,
     this.isPinnedHome = false,
     this.onPinHome,
+    this.onUnpinHome,
     this.onFeatureLink,
     this.headlessMap = false,
   });
 
   final ServiceRadarApi api;
   final Uri baseUri;
-  final String accessToken;
+  final ApiAuth auth;
   final String dashboardId;
   final String dashboardType;
   final String? folder;
   final String? initialTitle;
   final bool isPinnedHome;
   final ValueChanged<DashboardDetail>? onPinHome;
+  final VoidCallback? onUnpinHome;
   final MapFeatureLinkHandler? onFeatureLink;
   final bool headlessMap;
 
@@ -114,44 +218,27 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
       _detailError = null;
     });
     try {
-      final detail = widget.dashboardType == 'package'
-          ? await widget.api.getPackageDashboard(
-              baseUri: widget.baseUri,
-              accessToken: widget.accessToken,
-              slug: widget.dashboardId,
-              folder: widget.folder,
-            )
-          : await widget.api.getAuthoredDashboard(
-              baseUri: widget.baseUri,
-              accessToken: widget.accessToken,
-              id: widget.dashboardId,
-              folder: widget.folder,
-            );
+      final detail = await _fetchDashboardDetail(
+        api: widget.api,
+        baseUri: widget.baseUri,
+        auth: widget.auth,
+        type: widget.dashboardType,
+        id: widget.dashboardId,
+        folder: widget.folder,
+      );
       if (!mounted) return;
-      final uniqueVars = deduplicateVariables(detail.variables);
-      final defaults = <String, String>{
-        for (final v in uniqueVars) v.name: v.defaultValue,
-      };
       setState(() {
         _detail = detail;
         _isFavorite = detail.favorite;
-        _variables = defaults;
+        _variables = _defaultVariables(detail);
         _loadingDetail = false;
       });
       await _loadAllPanels(detail);
-    } on MobileHttpException catch (error) {
+    } catch (error) {
       if (!mounted) return;
       setState(() {
         _loadingDetail = false;
-        _detailError = error.statusCode == 403
-            ? 'You do not have permission to view this dashboard.'
-            : 'Could not load this dashboard right now.';
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _loadingDetail = false;
-        _detailError = 'Could not load this dashboard right now.';
+        _detailError = _detailErrorMessage(error);
       });
     }
   }
@@ -170,66 +257,19 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
     setState(() {
       _panelStates[panel.id] = const _PanelLoadState(loading: true);
     });
-    try {
-      final envelope = await widget.api.getPanelData(
-        baseUri: widget.baseUri,
-        accessToken: widget.accessToken,
-        type: widget.dashboardType,
-        dashboardId: detail.id,
-        panelId: panel.id,
-        folder: widget.folder,
-        variables: _variables,
-        time: _timeRange.wireValue,
-      );
-
-      final mapPayloads = <String, RawMapLayerPayload>{};
-      final data = envelope.data;
-      if (data is MapPanelData && envelope.error == null) {
-        for (final layer in data.displayedLayers) {
-          final layerRes = await widget.api.getLayerData(
-            baseUri: widget.baseUri,
-            accessToken: widget.accessToken,
-            type: widget.dashboardType,
-            dashboardId: detail.id,
-            panelId: panel.id,
-            layerId: layer.id,
-            folder: widget.folder,
-            variables: _variables,
-            time: _timeRange.wireValue,
-          );
-          mapPayloads[layer.id] = RawMapLayerPayload(
-            layerId: layer.id,
-            bytes: layerRes.bytes,
-            truncated: layerRes.truncated,
-            unplacedHeader: layerRes.unplaced,
-          );
-        }
-      }
-
-      if (!mounted) return;
-      setState(() {
-        _panelStates[panel.id] = _PanelLoadState(
-          envelope: envelope,
-          mapPayloads: mapPayloads,
-        );
-      });
-    } on MobileHttpException catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _panelStates[panel.id] = _PanelLoadState(
-          errorMessage: error.statusCode == 403
-              ? 'You do not have permission to view this panel.'
-              : 'Could not load this panel right now.',
-        );
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() {
-        _panelStates[panel.id] = const _PanelLoadState(
-          errorMessage: 'Could not load this panel right now.',
-        );
-      });
-    }
+    final next = await _fetchPanelState(
+      api: widget.api,
+      baseUri: widget.baseUri,
+      auth: widget.auth,
+      type: widget.dashboardType,
+      detail: detail,
+      panel: panel,
+      variables: _variables,
+      timeRange: _timeRange,
+      folder: widget.folder,
+    );
+    if (!mounted) return;
+    setState(() => _panelStates[panel.id] = next);
   }
 
   Future<void> _refresh() async {
@@ -268,12 +308,14 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
       _isFavorite = target;
     });
     try {
-      await widget.api.setDashboardFavorite(
-        baseUri: widget.baseUri,
-        accessToken: widget.accessToken,
-        type: widget.dashboardType,
-        id: detail.id,
-        favorite: target,
+      await widget.auth.run(
+        (token) => widget.api.setDashboardFavorite(
+          baseUri: widget.baseUri,
+          accessToken: token,
+          type: widget.dashboardType,
+          id: detail.id,
+          favorite: target,
+        ),
       );
     } catch (_) {
       if (mounted) setState(() => _isFavorite = !target);
@@ -391,11 +433,20 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
                             : 'Pin as Home',
                         active: _isPinnedHome,
                         onPressed: () {
-                          setState(() => _isPinnedHome = true);
-                          widget.onPinHome!(detail);
+                          final unpin = _isPinnedHome;
+                          setState(() => _isPinnedHome = !unpin);
+                          if (unpin) {
+                            widget.onUnpinHome?.call();
+                          } else {
+                            widget.onPinHome!(detail);
+                          }
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
-                              content: Text('Pinned "${detail.title}" as Home'),
+                              content: Text(
+                                unpin
+                                    ? 'Home opens with Overview'
+                                    : 'Pinned "${detail.title}" as Home',
+                              ),
                             ),
                           );
                         },
@@ -710,6 +761,143 @@ class _DashboardPanelSection extends StatelessWidget {
             ShiftSkeleton.block(height: 64),
         ],
       ),
+    );
+  }
+}
+
+/// Panels of one dashboard laid out inline (no scaffold or scroll view), used
+/// when the dashboard is pinned as Home. Uses default variables and 24h range.
+class DashboardPanelsInline extends StatefulWidget {
+  const DashboardPanelsInline({
+    super.key,
+    required this.api,
+    required this.baseUri,
+    required this.auth,
+    required this.dashboardId,
+    required this.dashboardType,
+    this.onFeatureLink,
+    this.headlessMap = false,
+  });
+
+  final ServiceRadarApi api;
+  final Uri baseUri;
+  final ApiAuth auth;
+  final String dashboardId;
+  final String dashboardType;
+  final MapFeatureLinkHandler? onFeatureLink;
+  final bool headlessMap;
+
+  @override
+  State<DashboardPanelsInline> createState() => _DashboardPanelsInlineState();
+}
+
+class _DashboardPanelsInlineState extends State<DashboardPanelsInline> {
+  DashboardDetail? _detail;
+  String? _error;
+  final Map<String, _PanelLoadState> _panelStates = {};
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    setState(() => _error = null);
+    try {
+      final detail = await _fetchDashboardDetail(
+        api: widget.api,
+        baseUri: widget.baseUri,
+        auth: widget.auth,
+        type: widget.dashboardType,
+        id: widget.dashboardId,
+      );
+      if (!mounted) return;
+      setState(() => _detail = detail);
+      await Future.wait(<Future<void>>[
+        for (final panel in detail.panels) _loadPanel(detail, panel),
+      ]);
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _error = _detailErrorMessage(error));
+    }
+  }
+
+  Future<void> _loadPanel(
+    DashboardDetail detail,
+    DashboardPanelDef panel,
+  ) async {
+    setState(() {
+      _panelStates[panel.id] = const _PanelLoadState(loading: true);
+    });
+    final next = await _fetchPanelState(
+      api: widget.api,
+      baseUri: widget.baseUri,
+      auth: widget.auth,
+      type: widget.dashboardType,
+      detail: detail,
+      panel: panel,
+      variables: _defaultVariables(detail),
+      timeRange: DashboardTimeRange.last24h,
+    );
+    if (!mounted) return;
+    setState(() => _panelStates[panel.id] = next);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final detail = _detail;
+    if (_error != null) {
+      return Padding(
+        key: const ValueKey<String>('home_pinned_dashboard_error'),
+        padding: const EdgeInsets.all(ShiftSpacing.side),
+        child: ShiftErrorView(
+          message: _error!,
+          onRetry: () => unawaited(_load()),
+        ),
+      );
+    }
+    if (detail == null) {
+      return Padding(
+        key: const ValueKey<String>('home_pinned_dashboard_loading'),
+        padding: const EdgeInsets.all(ShiftSpacing.side),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            ShiftSkeleton.block(height: 140),
+            const SizedBox(height: ShiftSpacing.medium),
+            ShiftSkeleton.block(height: 200),
+          ],
+        ),
+      );
+    }
+    if (detail.panels.isEmpty) {
+      return const Padding(
+        padding: EdgeInsets.all(ShiftSpacing.side),
+        child: ShiftEmptyView(
+          title: 'No panels yet',
+          message: 'Add panels to this dashboard on the web app.',
+        ),
+      );
+    }
+    return Column(
+      key: const ValueKey<String>('home_pinned_dashboard_panels'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        for (var i = 0; i < detail.panels.length; i++) ...<Widget>[
+          if (i > 0) const ShiftHairlineDivider(indent: 0),
+          _DashboardPanelSection(
+            panel: detail.panels[i],
+            state:
+                _panelStates[detail.panels[i].id] ??
+                const _PanelLoadState(),
+            adminBasemap: detail.basemap,
+            headlessMap: widget.headlessMap,
+            onFeatureLink: widget.onFeatureLink,
+            onRetry: () => unawaited(_loadPanel(detail, detail.panels[i])),
+          ),
+        ],
+      ],
     );
   }
 }

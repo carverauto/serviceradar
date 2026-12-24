@@ -40,6 +40,7 @@ class HomeScreen extends ConsumerStatefulWidget {
     this.onOpenEventDevice,
     this.canViewDevices = true,
     this.canViewAlerts = true,
+    this.pinnedDashboardBuilder,
   });
 
   final ValueChanged<AlertRecord>? onOpenAlert;
@@ -58,6 +59,10 @@ class HomeScreen extends ConsumerStatefulWidget {
   final bool canViewDevices;
   final bool canViewAlerts;
 
+  /// Builds the panels of a dashboard pinned as Home, shown in place of the
+  /// Overview metrics, lanes and timeline.
+  final Widget Function(HomeDashboardChoice choice)? pinnedDashboardBuilder;
+
   @override
   ConsumerState<HomeScreen> createState() => _HomeScreenState();
 }
@@ -66,6 +71,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   final ScrollController _scrollController = ScrollController();
   final GlobalKey _headerKey = GlobalKey();
   bool _compactHeaderVisible = false;
+  int _pinnedRevision = 0;
 
   @override
   void initState() {
@@ -287,6 +293,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   }
 
   Future<void> _refreshAll() async {
+    setState(() => _pinnedRevision++);
     await Future.wait([
       ref.read(homeDataControllerProvider.notifier).refresh(),
       ref.read(alertsControllerProvider.notifier).refresh(),
@@ -361,6 +368,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final dashboardTitle = pinnedHome?.title.isNotEmpty == true
         ? pinnedHome!.title
         : 'Overview';
+    final pinnedPanels = pinnedHome == null
+        ? null
+        : widget.pinnedDashboardBuilder?.call(pinnedHome);
     final fieldState = verdict.fieldState ?? ShiftFieldState.stale;
     final isSolid =
         fieldState == ShiftFieldState.critical ||
@@ -522,45 +532,55 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                     affectedFirst: affectedFirst,
                     onTap: openSwitcher,
                   ),
-                  if (affectedFirst) ...<Widget>[
-                    topMetrics,
-                    ?lanes,
-                    bottomMetrics,
-                  ] else ...<Widget>[?lanes, topMetrics, bottomMetrics],
-                  const ShiftSectionHeader(title: 'Last 12 hours'),
-                  if (homeData.recentEvents.isEmpty)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: ShiftSpacing.side,
-                        vertical: ShiftSpacing.small,
+                  if (pinnedPanels != null)
+                    KeyedSubtree(
+                      key: ValueKey<String>(
+                        'home_pinned_${pinnedHome?.type}_${pinnedHome?.id}'
+                        '_$_pinnedRevision',
                       ),
-                      child: Text(
-                        'No events recorded in the last 12 hours.',
-                        style: ShiftTypography.detail.toTextStyle(
-                          color: palette.colors.muted,
-                          platform: palette.platform,
-                        ),
-                      ),
+                      child: pinnedPanels,
                     )
-                  else
-                    Column(
-                      key: const ValueKey<String>('home_timeline_rail'),
-                      children: <Widget>[
-                        for (var i = 0; i < homeData.recentEvents.length; i++)
-                          _HomeTimelineEventRow(
-                            event: homeData.recentEvents[i],
-                            isFirst: i == 0,
-                            isLast: i == homeData.recentEvents.length - 1,
-                            onTap:
-                                homeData.recentEvents[i].deviceUid != null &&
-                                    widget.onOpenEventDevice != null
-                                ? () => widget.onOpenEventDevice!(
-                                    homeData.recentEvents[i].deviceUid!,
-                                  )
-                                : null,
+                  else ...<Widget>[
+                    if (affectedFirst) ...<Widget>[
+                      topMetrics,
+                      ?lanes,
+                      bottomMetrics,
+                    ] else ...<Widget>[?lanes, topMetrics, bottomMetrics],
+                    const ShiftSectionHeader(title: 'Last 12 hours'),
+                    if (homeData.recentEvents.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: ShiftSpacing.side,
+                          vertical: ShiftSpacing.small,
+                        ),
+                        child: Text(
+                          'No events recorded in the last 12 hours.',
+                          style: ShiftTypography.detail.toTextStyle(
+                            color: palette.colors.muted,
+                            platform: palette.platform,
                           ),
-                      ],
-                    ),
+                        ),
+                      )
+                    else
+                      Column(
+                        key: const ValueKey<String>('home_timeline_rail'),
+                        children: <Widget>[
+                          for (var i = 0; i < homeData.recentEvents.length; i++)
+                            _HomeTimelineEventRow(
+                              event: homeData.recentEvents[i],
+                              isFirst: i == 0,
+                              isLast: i == homeData.recentEvents.length - 1,
+                              onTap:
+                                  homeData.recentEvents[i].deviceUid != null &&
+                                      widget.onOpenEventDevice != null
+                                  ? () => widget.onOpenEventDevice!(
+                                      homeData.recentEvents[i].deviceUid!,
+                                    )
+                                  : null,
+                            ),
+                        ],
+                      ),
+                  ],
                   const SizedBox(height: ShiftSpacing.medium),
                   const ShiftHairlineDivider(indent: 0),
                   ShiftRow(

@@ -11,6 +11,8 @@ defmodule ServiceRadar.Inventory.Changes.OperStatusTransition do
       observation `timestamp`.
     * When the incoming `if_oper_status` is unchanged or `NULL`, preserve the
       existing `prev_if_oper_status` and `oper_status_changed_at`.
+    * A `NULL` incoming `if_oper_status` never overwrites the stored value, so a
+      poll that omits the status cannot fabricate a transition on the next poll.
   """
 
   use Ash.Resource.Change
@@ -20,6 +22,7 @@ defmodule ServiceRadar.Inventory.Changes.OperStatusTransition do
   @impl true
   def change(changeset, _opts, _context) do
     changeset
+    |> Ash.Changeset.atomic_update(:if_oper_status, if_oper_status_expr())
     |> Ash.Changeset.atomic_update(:prev_if_oper_status, prev_if_oper_status_expr())
     |> Ash.Changeset.atomic_update(:oper_status_changed_at, oper_status_changed_at_expr())
     |> Ash.Changeset.atomic_update(:last_up_at, last_up_at_expr())
@@ -29,10 +32,21 @@ defmodule ServiceRadar.Inventory.Changes.OperStatusTransition do
   def atomic(_changeset, _opts, _context) do
     {:atomic,
      %{
+       if_oper_status: if_oper_status_expr(),
        prev_if_oper_status: prev_if_oper_status_expr(),
        oper_status_changed_at: oper_status_changed_at_expr(),
        last_up_at: last_up_at_expr()
      }}
+  end
+
+  defp if_oper_status_expr do
+    expr(
+      if is_nil(upsert_conflict(:if_oper_status)) do
+        if_oper_status
+      else
+        upsert_conflict(:if_oper_status)
+      end
+    )
   end
 
   defp prev_if_oper_status_expr do

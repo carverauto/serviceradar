@@ -94,7 +94,7 @@ class _DeviceGroupScreenState extends State<DeviceGroupScreen> {
       final matching = _filterDevicesForSegment(widget.devices, _segment);
       if (matching.isNotEmpty) {
         _segmentCache[_segment] = matching;
-      } else if (widget.devices.isEmpty) {
+      } else {
         _fetchSegment(_segment);
       }
     }

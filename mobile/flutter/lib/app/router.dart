@@ -27,36 +27,25 @@ class ActiveApiSession {
   const ActiveApiSession({
     required this.installation,
     required this.baseUri,
-    required this.accessToken,
+    required this.auth,
   });
 
   final InstallationRecord installation;
   final Uri baseUri;
-  final String accessToken;
+  final ApiAuth auth;
 
   SrqlDevicesDataSource devicesSource(ServiceRadarApi api) =>
-      SrqlDevicesDataSource(
-        api: api,
-        baseUri: baseUri,
-        accessToken: accessToken,
-      );
+      SrqlDevicesDataSource(api: api, baseUri: baseUri, auth: auth);
 
   SrqlTrafficDataSource trafficSource(ServiceRadarApi api) =>
-      SrqlTrafficDataSource(
-        api: api,
-        baseUri: baseUri,
-        accessToken: accessToken,
-      );
+      SrqlTrafficDataSource(api: api, baseUri: baseUri, auth: auth);
 
   SrqlQuestionResultsDataSource questionSource(ServiceRadarApi api) =>
-      SrqlQuestionResultsDataSource(
-        api: api,
-        baseUri: baseUri,
-        accessToken: accessToken,
-      );
+      SrqlQuestionResultsDataSource(api: api, baseUri: baseUri, auth: auth);
 }
 
-/// Resolves the active server URI and bearer token (`null` when locked/signed out).
+/// Resolves the active server URI and its per-request token boundary (`null`
+/// when locked/signed out).
 final activeApiSessionProvider = FutureProvider<ActiveApiSession?>((ref) async {
   if (ref.watch(appLockStateProvider).isLocked) return null;
   final installation = ref.watch(activeInstallationProvider);
@@ -67,8 +56,8 @@ final activeApiSessionProvider = FutureProvider<ActiveApiSession?>((ref) async {
   if (baseUri == null) return null;
   // Watch the store so test overrides invalidate this session cleanly.
   ref.watch(installationStoreProvider);
-  final accessToken = await resolveValidAccessToken(
-    ref,
+  final resolver = ref.watch(authTokenResolverProvider);
+  final accessToken = await resolver.resolve(
     installation: installation,
     baseUri: baseUri,
   );
@@ -76,7 +65,11 @@ final activeApiSessionProvider = FutureProvider<ActiveApiSession?>((ref) async {
   return ActiveApiSession(
     installation: installation,
     baseUri: baseUri,
-    accessToken: accessToken,
+    auth: InstallationApiAuth(
+      resolver,
+      installation: installation,
+      baseUri: baseUri,
+    ),
   );
 });
 
@@ -229,6 +222,14 @@ void _pinDashboard(WidgetRef ref, DashboardDetail detail, String type) {
         .setHomeDashboard(
           HomeDashboardChoice(id: detail.id, type: type, title: detail.title),
         ),
+  );
+}
+
+void _unpinDashboard(WidgetRef ref) {
+  unawaited(
+    ref
+        .read(installationsProvider.notifier)
+        .setHomeDashboard(overviewHomeDashboard),
   );
 }
 
@@ -399,10 +400,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             return DashboardsScreen(
               api: api,
               baseUri: s.baseUri,
-              accessToken: s.accessToken,
+              auth: s.auth,
               initialFolder: state.uri.queryParameters['folder'],
               pinnedHomeDashboardId: pinned?.id,
               onPinHome: (detail) => _pinDashboard(r, detail, 'authored'),
+              onUnpinHome: () => _unpinDashboard(r),
               onOpenDashboard: (summary) {
                 final q = Uri(
                   queryParameters: {
@@ -431,13 +433,14 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               return DashboardDetailScreen(
                 api: api,
                 baseUri: s.baseUri,
-                accessToken: s.accessToken,
+                auth: s.auth,
                 dashboardId: id,
                 dashboardType: type,
                 folder: state.uri.queryParameters['folder'],
                 initialTitle: state.uri.queryParameters['title'],
                 isPinnedHome: pinned?.id == id && pinned?.type == type,
                 onPinHome: (detail) => _pinDashboard(r, detail, type),
+                onUnpinHome: () => _unpinDashboard(r),
               );
             },
           );
@@ -519,26 +522,15 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             now: now,
             onAlertTap: (a) =>
                 ctx.push('/alerts/${Uri.encodeComponent(a.id)}', extra: a),
-            onBatchAction: (action, selected) {
-              final notifier = ref.read(alertsControllerProvider.notifier);
-              if (action == AlertActionType.acknowledge) {
-                unawaited(
-                  notifier.commitBatchAck([for (final a in selected) a.id]),
-                );
-                return;
-              }
-              unawaited(() async {
-                for (final alert in selected) {
-                  await notifier.performAction(
-                    alertId: alert.id,
-                    action: action,
-                    snoozeDuration: action == AlertActionType.snooze
-                        ? const Duration(hours: 1)
-                        : null,
-                  );
-                }
-              }());
-            },
+            onBatchAction: (action, selected) => ref
+                .read(alertsControllerProvider.notifier)
+                .performBatchAction(
+                  alertIds: [for (final a in selected) a.id],
+                  action: action,
+                  snoozeDuration: action == AlertActionType.snooze
+                      ? const Duration(hours: 1)
+                      : null,
+                ),
           ),
         ),
       ),
@@ -628,7 +620,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           builder: (_, r, s, _) => FieldSurveyScreen(
             channel: r.watch(fieldSurveyChannelProvider),
             serverUrl: s.baseUri,
-            bearerToken: s.accessToken,
+            auth: s.auth,
           ),
         ),
       ),
@@ -754,6 +746,13 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
             onOpenSettings: () => context.push(AppRoutes.settings),
             onOpenEventDevice: (uid) =>
                 context.push('/devices/${Uri.encodeComponent(uid)}'),
+            pinnedDashboardBuilder: (choice) => DashboardPanelsInline(
+              api: api,
+              baseUri: session.baseUri,
+              auth: session.auth,
+              dashboardId: choice.id,
+              dashboardType: choice.type,
+            ),
           ),
           alertsBuilder: (_) => AlertsScreen(
             onOpenAlert: (a) =>
@@ -773,7 +772,7 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
             bootstrap: bootstrap,
             api: api,
             baseUri: session.baseUri,
-            accessToken: session.accessToken,
+            auth: session.auth,
             trafficDataSource:
                 ref.watch(trafficDataSourceProvider) ??
                 session.trafficSource(api),
@@ -961,30 +960,13 @@ Future<List<Map<String, Object?>>> _runScaleSrql(
   String? fallback,
 }) async {
   final api = ref.read(serviceRadarApiProvider);
-  Future<SrqlResult> runWithAuth(String q) async {
-    try {
-      return await api.runSrqlQuery(
-        baseUri: session.baseUri,
-        accessToken: session.accessToken,
-        query: q,
-      );
-    } on MobileHttpException catch (err) {
-      if (err.statusCode != 401) rethrow;
-      final refreshed = await ref
-          .read(authTokenResolverProvider)
-          .resolve(
-            installation: session.installation,
-            baseUri: session.baseUri,
-            forceRefresh: true,
-          );
-      if (refreshed == null || refreshed == session.accessToken) rethrow;
-      return api.runSrqlQuery(
-        baseUri: session.baseUri,
-        accessToken: refreshed,
-        query: q,
-      );
-    }
-  }
+  Future<SrqlResult> runWithAuth(String q) => session.auth.run(
+    (token) => api.runSrqlQuery(
+      baseUri: session.baseUri,
+      accessToken: token,
+      query: q,
+    ),
+  );
 
   try {
     return (await runWithAuth(query)).results;

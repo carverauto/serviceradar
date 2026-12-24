@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/core/models/bootstrap.dart';
 import 'package:serviceradar_mobile/core/models/device.dart';
+import 'package:serviceradar_mobile/core/network/api_auth.dart';
 import 'package:serviceradar_mobile/core/network/http_transport.dart';
 import 'package:serviceradar_mobile/core/network/serviceradar_api.dart';
 import 'package:serviceradar_mobile/core/queries/question_model.dart';
@@ -625,7 +626,7 @@ void main() {
           final source = SrqlTrafficDataSource(
             api: api,
             baseUri: Uri.parse('https://demo.example.invalid'),
-            accessToken: 'tok',
+            auth: const StaticApiAuth('tok'),
           );
           await expectLater(
             source.loadBreakdown(
@@ -647,7 +648,7 @@ void main() {
         final timeoutSource = SrqlTrafficDataSource(
           api: timeoutApi,
           baseUri: Uri.parse('https://demo.example.invalid'),
-          accessToken: 'tok',
+          auth: const StaticApiAuth('tok'),
         );
         await expectLater(
           timeoutSource.loadBreakdown(
@@ -700,7 +701,7 @@ void main() {
         final source = SrqlTrafficDataSource(
           api: api,
           baseUri: Uri.parse('https://demo.example.invalid'),
-          accessToken: 'tok',
+          auth: const StaticApiAuth('tok'),
         );
         final res = await source.loadDimensionBreakdown(
           dimension: TrafficBreakdownDimension.receiver,
@@ -727,7 +728,7 @@ void main() {
         final errSource = SrqlQuestionResultsDataSource(
           api: errApi,
           baseUri: Uri.parse('https://demo.example.invalid'),
-          accessToken: 'tok',
+          auth: const StaticApiAuth('tok'),
         );
         await expectLater(
           errSource.runQuestion(
@@ -751,7 +752,7 @@ void main() {
             await SrqlQuestionResultsDataSource(
               api: groupApi,
               baseUri: Uri.parse('https://demo.example.invalid'),
-              accessToken: 'tok',
+              auth: const StaticApiAuth('tok'),
             ).runQuestion(
               SentenceQuestion(
                 kind: QuestionKind.logs,
@@ -786,7 +787,7 @@ void main() {
             await SrqlQuestionResultsDataSource(
               api: api,
               baseUri: Uri.parse('https://demo.example.invalid'),
-              accessToken: 'tok',
+              auth: const StaticApiAuth('tok'),
             ).runQuestion(
               SentenceQuestion(
                 kind: QuestionKind.devices,
@@ -833,7 +834,7 @@ void main() {
         final source = SrqlTrafficDataSource(
           api: api,
           baseUri: Uri.parse('https://demo.example.invalid'),
-          accessToken: 'tok',
+          auth: const StaticApiAuth('tok'),
         );
 
         final conversation = await source.loadDimensionBreakdown(
@@ -872,7 +873,7 @@ void main() {
       final source = SrqlTrafficDataSource(
         api: api,
         baseUri: Uri.parse('https://demo.example.invalid'),
-        accessToken: 'tok',
+        auth: const StaticApiAuth('tok'),
       );
 
       final flows = await source.loadDetailedFlows(
@@ -931,7 +932,7 @@ void main() {
       final source = SrqlTrafficDataSource(
         api: api,
         baseUri: Uri.parse('https://demo.example.invalid'),
-        accessToken: 'tok',
+        auth: const StaticApiAuth('tok'),
       );
 
       final receiver = await source.loadDimensionBreakdown(
@@ -1018,7 +1019,7 @@ void main() {
             ExploreScreen(
               api: api,
               baseUri: Uri.parse('https://demo.example.invalid'),
-              accessToken: 'tok',
+              auth: const StaticApiAuth('tok'),
               now: _fixedNow,
               onOpenDashboard: (d) => openedId = d.id,
             ),
@@ -1096,7 +1097,7 @@ void main() {
               trafficDataSource: _FakeTrafficSource(breakdown),
               api: api,
               baseUri: Uri.parse('https://demo.example.invalid'),
-              accessToken: 'tok',
+              auth: const StaticApiAuth('tok'),
               now: _fixedNow,
             ),
           ),

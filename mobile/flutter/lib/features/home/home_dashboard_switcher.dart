@@ -107,9 +107,7 @@ class _HomeDashboardSwitcherSheetState
       }
 
       final trimmed = query?.trim() ?? '';
-      final page = await _withAuth(
-        installation,
-        baseUri,
+      final page = await _auth(installation, baseUri).run(
         (token) => trimmed.isEmpty
             ? api.listDashboards(baseUri: baseUri, accessToken: token)
             : api.searchDashboards(
@@ -118,14 +116,6 @@ class _HomeDashboardSwitcherSheetState
                 query: trimmed,
               ),
       );
-      if (page == null) {
-        if (!mounted) return;
-        setState(() {
-          _loading = false;
-          _dashboards = const [];
-        });
-        return;
-      }
 
       final combined = <String, DashboardSummary>{
         for (final item in page.favorites) item.id: item,
@@ -174,17 +164,15 @@ class _HomeDashboardSwitcherSheetState
         installation.serverAddress,
       );
       if (baseUri == null) return;
-      final done = await _withAuth(installation, baseUri, (token) async {
-        await api.setDashboardFavorite(
+      await _auth(installation, baseUri).run(
+        (token) => api.setDashboardFavorite(
           baseUri: baseUri,
           accessToken: token,
           type: summary.type,
           id: summary.id,
           favorite: nextFavorite,
-        );
-        return true;
-      });
-      if (done == null) throw StateError('not signed in');
+        ),
+      );
     } on Object {
       if (!mounted) return;
       setState(() {
@@ -197,30 +185,12 @@ class _HomeDashboardSwitcherSheetState
     }
   }
 
-  Future<T?> _withAuth<T>(
-    InstallationRecord installation,
-    Uri baseUri,
-    Future<T> Function(String accessToken) action,
-  ) async {
-    final resolver = ref.read(authTokenResolverProvider);
-    final token = await resolver.resolve(
-      installation: installation,
-      baseUri: baseUri,
-    );
-    if (token == null) return null;
-    try {
-      return await action(token);
-    } on MobileHttpException catch (err) {
-      if (err.statusCode != 401) rethrow;
-      final refreshed = await resolver.resolve(
+  ApiAuth _auth(InstallationRecord installation, Uri baseUri) =>
+      InstallationApiAuth(
+        ref.read(authTokenResolverProvider),
         installation: installation,
         baseUri: baseUri,
-        forceRefresh: true,
       );
-      if (refreshed == null || refreshed == token) rethrow;
-      return action(refreshed);
-    }
-  }
 
   Future<void> _pin(DashboardSummary summary) async {
     final choice = HomeDashboardChoice(

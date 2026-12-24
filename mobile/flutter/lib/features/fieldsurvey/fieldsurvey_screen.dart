@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/network/api_auth.dart';
 import '../../theme/shift_theme.dart';
 import '../../widgets/shift_chrome.dart';
 import '../../widgets/shift_rows.dart';
@@ -9,19 +10,19 @@ import '../../widgets/shift_states.dart';
 import 'fieldsurvey_channel.dart';
 
 /// Shift UI screen for FieldSurvey LiDAR readiness, local surveys, capture
-/// launcher, and upload status. Passes the active app bearer token directly to
-/// [FieldSurveyChannel] without storing credentials or hardcoded hosts.
+/// launcher, and upload status. Resolves the active app bearer token per action
+/// and passes it to [FieldSurveyChannel] without storing credentials.
 class FieldSurveyScreen extends StatefulWidget {
   const FieldSurveyScreen({
     super.key,
     required this.channel,
     required this.serverUrl,
-    required this.bearerToken,
+    required this.auth,
   });
 
   final FieldSurveyChannel channel;
   final Uri serverUrl;
-  final String bearerToken;
+  final ApiAuth auth;
 
   @override
   State<FieldSurveyScreen> createState() => _FieldSurveyScreenState();
@@ -55,15 +56,30 @@ class _FieldSurveyScreenState extends State<FieldSurveyScreen> {
     });
   }
 
+  Future<FieldSurveyActionResult> _withToken(
+    Future<FieldSurveyActionResult> Function(String token) action,
+  ) async {
+    try {
+      return await widget.auth.run(action);
+    } catch (_) {
+      return const FieldSurveyActionResult(
+        ok: false,
+        message: 'Your session has ended. Sign in again.',
+      );
+    }
+  }
+
   Future<void> _startCapture() async {
     if (_starting) return;
     setState(() {
       _starting = true;
       _statusMessage = null;
     });
-    final result = await widget.channel.startSurvey(
-      serverUrl: widget.serverUrl,
-      bearerToken: widget.bearerToken,
+    final result = await _withToken(
+      (token) => widget.channel.startSurvey(
+        serverUrl: widget.serverUrl,
+        bearerToken: token,
+      ),
     );
     if (!mounted) return;
     setState(() {
@@ -80,10 +96,12 @@ class _FieldSurveyScreenState extends State<FieldSurveyScreen> {
   Future<void> _uploadSurvey(LocalSurveySummary survey) async {
     if (!_uploadingIds.add(survey.id)) return;
     setState(() => _statusMessage = null);
-    final result = await widget.channel.uploadSurvey(
-      surveyId: survey.id,
-      serverUrl: widget.serverUrl,
-      bearerToken: widget.bearerToken,
+    final result = await _withToken(
+      (token) => widget.channel.uploadSurvey(
+        surveyId: survey.id,
+        serverUrl: widget.serverUrl,
+        bearerToken: token,
+      ),
     );
     if (!mounted) return;
     setState(() {
