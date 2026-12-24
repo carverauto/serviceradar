@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Validation do
   defmacro __using__(_opts) do
     quote do
       alias ServiceRadar.Dashboards.PanelConfig
+      alias ServiceRadarWebNG.Dashboards.PanelRefreshInterval
 
       require Ash.Query
 
@@ -15,7 +16,8 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Validation do
         visual_type = Map.get(attrs, :visual_type, :table)
 
         with :ok <- validate_visual_type(visual_type),
-             :ok <- validate_panel_refresh_interval(Map.get(attrs, :refresh_interval_seconds, 0)),
+             # Only a new value: a stored one below the minimum must not block another change.
+             :ok <- PanelRefreshInterval.validate(Map.get(changes, :refresh_interval_seconds, 0)),
              :ok <- validate_map_attr(attrs, :visual_config),
              :ok <- validate_map_attr(attrs, :builder_state),
              :ok <- validate_map_attr(attrs, :data_binding),
@@ -108,14 +110,6 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Validation do
       defp validate_visual_config(config, fields), do: PanelConfig.validate_visual_config(config, fields)
 
       defp validate_field_name(fields, field, reason), do: PanelConfig.validate_field_name(fields, field, reason)
-
-      defp validate_panel_refresh_interval(value) when is_integer(value) and value >= 0 and value <= 86_400 do
-        :ok
-      end
-
-      defp validate_panel_refresh_interval(value) do
-        {:error, {:invalid_refresh_interval_seconds, value, 0, 86_400}}
-      end
 
       defp validate_map_attr(attrs, key) do
         case Map.get(attrs, key, %{}) do

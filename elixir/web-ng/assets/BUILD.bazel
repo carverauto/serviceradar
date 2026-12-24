@@ -581,6 +581,25 @@ vitest_bin.vitest_test(
 )
 
 vitest_bin.vitest_test(
+    name = "dashboard_panels_test",
+    args = [
+        "run",
+        "js/hooks/DashboardPanels.test.js",
+        "component/test/DashboardBuilderCanvasRefresh.test.jsx",
+    ],
+    chdir = package_name(),
+    data = [
+        "component/src/DashboardBuilderCanvas.jsx",
+        "component/test/DashboardBuilderCanvasRefresh.test.jsx",
+        "js/hooks/DashboardPanels.js",
+        "js/hooks/DashboardPanels.test.js",
+        "js/utils/user_time.js",
+        ":node_modules",
+    ],
+    tags = ["unit_test"],
+)
+
+vitest_bin.vitest_test(
     name = "remote_access_ssh_console_hook_test",
     args = [
         "run",

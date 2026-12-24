@@ -3,6 +3,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelFormComponents do
   use ServiceRadarWebNGWeb, :html
 
   import ServiceRadarWebNGWeb.AuthoredDashboardLive.CameraGridFields
+  import ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelRefreshComponents
 
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries
 
@@ -79,10 +80,10 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelFormComponents do
           options={@visual_options}
           disabled={@visual_locked?}
         />
-        <.input
+        <%!-- A camera grid reads its own pages, so it has no interval. --%>
+        <.refresh_interval_field
+          :if={to_string(@form[:visual_type].value) != "camera_grid"}
           field={@form[:refresh_interval_seconds]}
-          type="number"
-          label="Refresh interval seconds"
         />
         <.input field={@form[:position]} type="number" label="Position" />
       </div>

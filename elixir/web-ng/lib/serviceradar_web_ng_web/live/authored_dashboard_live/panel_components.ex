@@ -3,6 +3,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComponents do
 
   use ServiceRadarWebNGWeb, :html
 
+  import ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelRefreshComponents
+
   alias ServiceRadarWebNG.Dashboards.PanelData.Chart
   alias ServiceRadarWebNG.Dashboards.PanelData.Forecast
   alias ServiceRadarWebNG.Dashboards.PanelData.Gauge
@@ -27,6 +29,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComponents do
       assigns
       |> assign(:rows, preview.rows)
       |> assign(:fields, preview.fields)
+      |> assign(:refresh_error, refresh_error_reason(assigns.result) || refresh_error_reason(assigns[:trend]))
 
     ~H"""
     <article
@@ -37,9 +40,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComponents do
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
             <h2 class="truncate text-sm font-semibold text-sr-ink">{@panel.title}</h2>
-            <.ui_badge :if={refresh_interval_label(@panel)} size="xs" variant="ghost">
-              {refresh_interval_label(@panel)}
-            </.ui_badge>
+            <.refresh_badge panel={@panel} />
           </div>
           <p class="mt-1 truncate font-mono text-xs text-sr-muted">{@panel.srql_query}</p>
         </div>
@@ -61,6 +62,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComponents do
       >
         <pre class="overflow-x-auto whitespace-pre-wrap font-mono text-xs"><%= @panel.srql_query %></pre>
       </div>
+      <.refresh_error :if={@refresh_error} reason={@refresh_error} />
       <div class="sr-authored-dashboard-panel-body p-4">
         <CameraGridLive.grid
           :if={@panel.visual_type in [:camera_grid, "camera_grid"]}
@@ -354,15 +356,9 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComponents do
     end
   end
 
-  defp refresh_interval_label(%{refresh_interval_seconds: seconds}) when is_integer(seconds) and seconds > 0 do
-    "Refresh #{format_duration(seconds)}"
-  end
-
-  defp refresh_interval_label(_panel), do: nil
-
-  defp format_duration(seconds) when seconds < 60, do: "#{seconds}s"
-  defp format_duration(seconds) when seconds < 3_600, do: "#{div(seconds, 60)}m"
-  defp format_duration(seconds), do: "#{div(seconds, 3_600)}h"
+  # `PanelRefresh` keeps the last rows of a panel whose reload failed, with the reason.
+  defp refresh_error_reason({:ok, preview}), do: Map.get(preview, :refresh_error)
+  defp refresh_error_reason(_result), do: nil
 
   defp empty_rows(assigns) do
     ~H"""

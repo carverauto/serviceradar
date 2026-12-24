@@ -11,6 +11,7 @@ import ValueBrowser from "./ValueBrowser"
 import DialogTopLayer from "./DialogTopLayer"
 import ToastTopLayer from "./ToastTopLayer"
 import TimezoneSelect from "./TimezoneSelect"
+import DashboardPanels from "./DashboardPanels"
 import DashboardMapViewSelect from "./DashboardMapViewSelect"
 import DashboardWindowSelect from "./DashboardWindowSelect"
 import DetailsState from "./DetailsState"
@@ -113,6 +114,7 @@ export default {
   TimezoneSelect,
   DashboardBuilderCanvas,
   DashboardPanelChart,
+  DashboardPanels,
   DashboardMapViewSelect,
   DashboardWindowSelect,
   DashboardWasmHost,

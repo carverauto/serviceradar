@@ -422,7 +422,7 @@ defmodule ServiceRadarWebNG.Dashboards.AuthoredTest do
     scope: scope,
     dashboard: dashboard
   } do
-    assert {:error, {:invalid_refresh_interval_seconds, 90_000, 0, 86_400}} =
+    assert {:error, {:invalid_refresh_interval_seconds, 90_000, 5, 86_400}} =
              Dashboards.create_authored_panel(scope, %{
                dashboard_id: dashboard.id,
                title: "Too chatty",
