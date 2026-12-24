@@ -1257,6 +1257,36 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLiveTest do
   end
 
   @tag :web_ng_shared_fixture_db
+  test "turns event collection on for a rule whose plugin reads the setting", %{conn: conn, scope: scope} do
+    secret = username_password_secret_fixture(scope, "example-camera")
+
+    rule =
+      credential_rule_fixture(scope, secret, %{
+        name: "Camera events rule",
+        provider: "example-camera",
+        auth_method: "username_password",
+        purpose: "camera_inventory",
+        metadata: %{"purposes" => ["camera_inventory"], "rtsp_port" => 8554}
+      })
+
+    {:ok, lv, _html} = live(conn, ~p"/settings/networks/credentials/#{rule.id}/edit")
+
+    lv
+    |> form("#credential-rule-form", credential_rule: %{"collect_events" => "true"})
+    |> render_submit()
+
+    assert_patch(lv, ~p"/settings/networks/credentials")
+    assert %{"collect_events" => true, "rtsp_port" => 8554} = get_rule_by_name!(scope, "Camera events rule").metadata
+
+    {:ok, lv, _html} = live(conn, ~p"/settings/networks/credentials/#{rule.id}/edit")
+    assert has_element?(lv, "input[type=checkbox][name='credential_rule[collect_events]'][checked]")
+
+    other = credential_rule_fixture(scope, api_token_secret_fixture(scope), %{name: "Network rule"})
+    {:ok, lv, _html} = live(conn, ~p"/settings/networks/credentials/#{other.id}/edit")
+    refute has_element?(lv, "[name='credential_rule[collect_events]']")
+  end
+
+  @tag :web_ng_shared_fixture_db
   test "previews SRQL scope without resolving credential material", %{conn: conn, scope: scope} do
     previous_resolver =
       Application.get_env(:serviceradar_web_ng, :network_credential_rule_preview_resolver)
@@ -1520,7 +1550,14 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLiveTest do
       "provisioning" => %{
         "mode" => "target_policy",
         "consumers" => [
-          consumer(plugin_id, "camera_inventory", ["username_password", "api_key"])
+          plugin_id
+          |> consumer("camera_inventory", ["username_password", "api_key"])
+          |> put_in(["params", "collect_events"], %{
+            "$source" => "metadata",
+            "key" => "collect_events",
+            "type" => "boolean",
+            "default" => false
+          })
         ]
       }
     }

@@ -679,9 +679,10 @@ paginated discovery, concurrent polling and streamed inventory.
 
 Choose `event_mode` for each inventory rule:
 
-- `pull_websocket` is the default mode. Set `collect_events: true` to enable
-  collection when cameras cannot connect to a broker. With the default
-  `collect_events: false`, the plugin skips WebSocket connections. When enabled,
+- `pull_websocket` is the default mode. Turn on **Collect events** in the
+  credential rule (`collect_events: true` in its metadata) to enable collection
+  when cameras cannot connect to a broker. With the default `collect_events: false`,
+  the plugin skips WebSocket connections. When enabled,
   authentication, connection setup, configuration and reads share each camera's
   event window. The plugin reserves part of the polling budget for PTZ discovery,
   so it may skip event collection if earlier requests use up that window.
