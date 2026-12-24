@@ -121,7 +121,7 @@ func (g *GatewayClient) StreamRemoteCapture(
 	stream, err := factory(conn).StreamCapture(ctx)
 	if err != nil {
 		g.logger.Error().Err(err).Msg("Failed to create remote capture stream")
-		g.markDisconnected()
+		g.markDisconnectedOnTransportFailure(err)
 		return nil, fmt.Errorf("failed to create remote capture stream: %w", err)
 	}
 
@@ -354,12 +354,11 @@ func (g *GatewayClient) PushStatus(ctx context.Context, req *proto.GatewayStatus
 }
 
 // markDisconnectedOnTransportFailure tears down the gateway connection only
-// when err means the connection itself failed. Hello, PushStatus, and the
-// camera relay RPCs also fail for reasons scoped to one call -- a slow status
-// push timed out, the gateway closed a relay, its core side drained, the caller
-// cancelled -- and dropping the shared connection for those would interrupt
-// every other stream on it and discard the security provider a concurrent
-// caller may be using.
+// when err means the connection itself failed. A call also fails for reasons of
+// its own -- a slow status push or config poll timed out, the gateway closed a
+// relay, its core side drained, the caller cancelled -- and dropping the shared
+// connection for those would interrupt every other stream on it and discard the
+// security provider a concurrent caller may be using.
 func (g *GatewayClient) markDisconnectedOnTransportFailure(err error) {
 	if isGatewayTransportFailure(err) {
 		g.markDisconnected()
@@ -665,7 +664,7 @@ func (g *GatewayClient) getConfigUnary(ctx context.Context, req *proto.AgentConf
 	resp, err := client.GetConfig(configCtx, req)
 	if err != nil {
 		g.logger.Error().Err(err).Msg("Failed to get config from gateway")
-		g.markDisconnected()
+		g.markDisconnectedOnTransportFailure(err)
 		return nil, fmt.Errorf("failed to get config: %w", err)
 	}
 
@@ -687,9 +686,7 @@ func (g *GatewayClient) getConfigStream(ctx context.Context, req *proto.AgentCon
 
 	stream, err := client.StreamConfig(configCtx, req)
 	if err != nil {
-		if status.Code(err) != codes.Unimplemented {
-			g.markDisconnected()
-		}
+		g.markDisconnectedOnTransportFailure(err)
 
 		return nil, err
 	}
@@ -702,9 +699,7 @@ func (g *GatewayClient) getConfigStream(ctx context.Context, req *proto.AgentCon
 			break
 		}
 		if err != nil {
-			if status.Code(err) != codes.Unimplemented {
-				g.markDisconnected()
-			}
+			g.markDisconnectedOnTransportFailure(err)
 
 			return nil, err
 		}
@@ -844,7 +839,7 @@ func (g *GatewayClient) ControlStream(ctx context.Context) (grpc.BidiStreamingCl
 	stream, err := client.ControlStream(ctx)
 	if err != nil {
 		g.logger.Error().Err(err).Msg("Failed to open control stream to gateway")
-		g.markDisconnected()
+		g.markDisconnectedOnTransportFailure(err)
 		return nil, fmt.Errorf("failed to open control stream: %w", err)
 	}
 
@@ -1036,7 +1031,7 @@ func (g *GatewayClient) OpenDesktopMediaSession(
 	resp, err := client.OpenDesktopMediaSession(ctx, req)
 	if err != nil {
 		g.logger.Error().Err(err).Msg("Failed to open desktop media session at gateway")
-		g.markDisconnected()
+		g.markDisconnectedOnTransportFailure(err)
 		return nil, fmt.Errorf("failed to open desktop media session: %w", err)
 	}
 
@@ -1060,7 +1055,7 @@ func (g *GatewayClient) StreamDesktopMedia(
 	stream, err := client.StreamDesktopMedia(ctx)
 	if err != nil {
 		g.logger.Error().Err(err).Msg("Failed to create desktop media stream")
-		g.markDisconnected()
+		g.markDisconnectedOnTransportFailure(err)
 		return nil, fmt.Errorf("failed to create desktop media stream: %w", err)
 	}
 
@@ -1085,7 +1080,7 @@ func (g *GatewayClient) HeartbeatDesktopMediaSession(
 	resp, err := client.Heartbeat(ctx, req)
 	if err != nil {
 		g.logger.Error().Err(err).Msg("Failed to heartbeat desktop media session")
-		g.markDisconnected()
+		g.markDisconnectedOnTransportFailure(err)
 		return nil, fmt.Errorf("failed to heartbeat desktop media session: %w", err)
 	}
 
@@ -1110,7 +1105,7 @@ func (g *GatewayClient) CloseDesktopMediaSession(
 	resp, err := client.CloseDesktopMediaSession(ctx, req)
 	if err != nil {
 		g.logger.Error().Err(err).Msg("Failed to close desktop media session")
-		g.markDisconnected()
+		g.markDisconnectedOnTransportFailure(err)
 		return nil, fmt.Errorf("failed to close desktop media session: %w", err)
 	}
 

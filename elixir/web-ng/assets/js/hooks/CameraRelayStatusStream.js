@@ -91,6 +91,7 @@ export default {
       onStateChange: (state) => this.handleViewerStateChange(state),
       onPlayingChange: (playing, failed) => announceVideoState(this.el, playing, failed),
       onPausedChange: (paused) => this.handlePausedChange(paused),
+      recoversRelay: this.el.dataset.recoversRelay === "true",
     })
 
     if (supportsLiveViewEvents) {
