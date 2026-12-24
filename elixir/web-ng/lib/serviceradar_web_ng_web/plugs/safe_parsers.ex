@@ -13,13 +13,23 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
   @impl true
   def init(opts) do
     configured_length = Keyword.get(opts, :length, @ordinary_multipart_length)
+    configured_file_length = Keyword.get(opts, :file_length, configured_length)
+
+    default_opts =
+      if Keyword.has_key?(opts, :length) do
+        Keyword.put_new(opts, :file_length, configured_file_length)
+      else
+        opts
+      end
 
     %{
-      default: Plug.Parsers.init(opts),
+      default: Plug.Parsers.init(default_opts),
       ordinary_multipart:
-        opts
-        |> Keyword.put(:length, min(configured_length, @ordinary_multipart_length))
-        |> Plug.Parsers.init(),
+        init_capped_parsers(
+          opts,
+          min(configured_length, @ordinary_multipart_length),
+          min(configured_file_length, @ordinary_multipart_length)
+        ),
       notification_callback:
         opts
         |> Keyword.put(:parsers, [:urlencoded, :json])
@@ -34,9 +44,9 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
         |> Keyword.put(:length, StreamMetadataWebhookBody.limit())
         |> Keyword.put(:read_length, 65_536)
         |> Plug.Parsers.init(),
-      automation_callback: Plug.Parsers.init(Keyword.put(opts, :length, 4_096)),
-      topology_filter: Plug.Parsers.init(Keyword.put(opts, :length, 65_536)),
-      sign_in: Plug.Parsers.init(Keyword.put(opts, :length, 65_536))
+      automation_callback: init_capped_parsers(opts, 4_096, 4_096),
+      topology_filter: init_capped_parsers(opts, 65_536, 65_536),
+      sign_in: init_capped_parsers(opts, 65_536, 65_536)
     }
   end
 
@@ -58,6 +68,13 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsers do
 
       parse(conn, parser_opts)
     end
+  end
+
+  defp init_capped_parsers(opts, length, file_length) do
+    opts
+    |> Keyword.put(:length, length)
+    |> Keyword.put(:file_length, file_length)
+    |> Plug.Parsers.init()
   end
 
   defp parse(conn, opts) do

@@ -1,13 +1,17 @@
 defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData do
   @moduledoc false
 
+  alias Ash.Error.Forbidden
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Dashboards.AuthoredDashboard
+  alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Dashboards.Catalog
   alias ServiceRadarWebNG.Dashboards.PanelData.Stat
   alias ServiceRadarWebNG.Dashboards.QueryTokens
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.AccessControls
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables
+  alias ServiceRadarWebNGWeb.UserAuth
 
   @preview_limit 250
   @aggregate_render_limit 10_000
@@ -53,6 +57,47 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData do
     Map.new(panels, fn panel ->
       {panel.id, panel_result(scope, panel, variable_values, variables)}
     end)
+  end
+
+  @doc """
+  Loads one panel of an open dashboard again, checked as when the page opened:
+  with the permissions the viewer has now, and only while they may open the
+  dashboard. `{:error, :access_lost}` when they may not.
+  """
+  def reload_panel(scope, dashboard, panel, variable_values) do
+    with {:ok, user} <- active_user(scope.user) do
+      scope = UserAuth.scope_for_user(user, identity_claims: scope.identity_claims)
+      reload_panel_for(scope, dashboard, panel, variable_values)
+    end
+  end
+
+  defp active_user(%User{id: id}) do
+    case Ash.get(User, id, actor: SystemActor.system(:dashboard_refresh), not_found_error?: false) do
+      {:ok, %User{status: :active} = user} -> {:ok, user}
+      {:ok, _missing_or_inactive} -> {:error, :access_lost}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp active_user(_user), do: {:error, :access_lost}
+
+  defp reload_panel_for(scope, dashboard, panel, variable_values) do
+    variables = DashboardVariables.list(dashboard)
+
+    case Dashboards.get_authored_dashboard(scope, dashboard.id, load: []) do
+      {:ok, _dashboard} ->
+        {:ok, panel_result(scope, panel, variable_values, variables),
+         preview_trend_query(scope, panel, variable_values, variables)}
+
+      {:error, :not_found} ->
+        {:error, :access_lost}
+
+      {:error, %Forbidden{}} ->
+        {:error, :access_lost}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
   end
 
   @doc """

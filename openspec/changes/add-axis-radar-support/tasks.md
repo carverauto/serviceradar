@@ -48,9 +48,9 @@ address, name, position, build number or captured payload.
 
 ## 4. Panel refresh on authored dashboards (PR 4)
 
-- [ ] 4.1 Reload a panel on its stored interval: 5 second minimum, paused when the tab is hidden, no overlapping loads, stopped on leave.
-- [ ] 4.2 Keep the last rows on a failed reload and show the error.
-- [ ] 4.3 Tests driven by timer messages, without waiting on the clock.
+- [x] 4.1 Reload a panel on its stored interval: 5 second minimum, paused when the tab is hidden, no overlapping loads, stopped on leave.
+- [x] 4.2 Keep the last rows on a failed reload and show the error.
+- [x] 4.3 Tests driven by timer messages, without waiting on the clock.
 
 ## 5. Demo dashboard
 
