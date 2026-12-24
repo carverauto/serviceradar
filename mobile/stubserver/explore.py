@@ -9,6 +9,7 @@ from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+import ipaddress
 
 from errors import BadRequest, NotFound, Rejected
 import explore_rows as rows
@@ -244,7 +245,16 @@ def _value(row: dict, name: str):
 
 
 # How the server orders the devices by whether they answer.
-_RANKS = {"is_available": bool, "availability": ["available", "unavailable", "unknown"].index}
+_RANKS = {
+    "is_available": bool,
+    "availability": ["available", "unavailable", "unknown"].index,
+    "ip": lambda ip: (ip is None, ip and (ipaddress.ip_address(ip).version, ipaddress.ip_address(ip))),
+}
+
+
+def _empty_last(value) -> tuple:
+    """The rank of the other columns. In the order of the server a row without a value is after all others."""
+    return value is None, value
 
 
 def _sorted(query: srql.Query, table: Table, found: list[dict]) -> list[dict]:
@@ -254,7 +264,7 @@ def _sorted(query: srql.Query, table: Table, found: list[dict]) -> list[dict]:
         columns = table.columns_of(key)
         if columns is None:
             raise srql.invalid(f"unsupported sort field for {query.entity}: '{key}'")
-        rank = _RANKS.get(key, lambda value: (value is not None, value))
+        rank = _RANKS.get(key, _empty_last)
         found = sorted(found, key=lambda row: rank(row[columns[0]]), reverse=is_descending)
     return found
 

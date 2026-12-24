@@ -28,13 +28,23 @@ internal class Rounds(
     /** Whether an answer is under way. */
     val isAsking: StateFlow<Boolean> = asking.asStateFlow()
 
+    /** The round began because it was time, and the user has not asked for it since. */
+    var isAutomatic = false
+        private set
+
     /** Asks now. A round that is under way goes on. */
     fun refresh() {
-        if (!asking.value) start()
+        isAutomatic = false
+        if (!asking.value) begin()
     }
 
     /** Asks for something else than the round that is under way. */
     fun start() {
+        isAutomatic = false
+        begin()
+    }
+
+    private fun begin() {
         round?.cancel()
         due = clock.instant() + REFRESH
         asking.value = true
@@ -49,7 +59,9 @@ internal class Rounds(
 
     /** Asks again a minute after the last round. */
     fun refreshIfDue() {
-        if (clock.instant() >= due) refresh()
+        if (clock.instant() < due || asking.value) return
+        isAutomatic = true
+        begin()
     }
 
     fun stop() {

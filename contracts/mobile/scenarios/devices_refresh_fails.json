@@ -41,15 +41,16 @@
       }
     },
     {"do": "open_tab", "tab": "devices"},
+    {"do": "open_segment", "segment": "Offline"},
     {
       "expect": {
         "sites": [{"name": "SITE01", "text": "1 of 3 offline"}],
-        "segments": ["Offline 1", "All 3"],
+        "segments": ["Online 2", "Offline 1", "All 3"],
         "segment": "Offline 1",
         "groups": [
           {
-            "title": "Offline at SITE01",
-            "rows": [{"name": "host371", "detail": "Switch", "value": "17 min", "below": "since 11:43"}]
+            "title": null,
+            "rows": [{"name": "host371", "detail": "Switch at SITE01", "value": "17 min", "below": "since 11:43"}]
           }
         ],
         "rows_failure": null
@@ -62,12 +63,12 @@
     {
       "expect": {
         "sites": [{"name": "SITE01", "text": "1 of 3 offline"}],
-        "segments": ["Offline 1", "All 3"],
+        "segments": ["Online 2", "Offline 1", "All 3"],
         "segment": "Offline 1",
         "groups": [
           {
-            "title": "Offline at SITE01",
-            "rows": [{"name": "host371", "detail": "Switch", "value": "18 min", "below": "since 11:43"}]
+            "title": null,
+            "rows": [{"name": "host371", "detail": "Switch at SITE01", "value": "18 min", "below": "since 11:43"}]
           }
         ],
         "rows_failure": "host01.example.com cannot be reached. Check your connection, then try again. This is from 12:00.",
@@ -119,8 +120,8 @@
         "segment": "Offline 1",
         "groups": [
           {
-            "title": "Offline at SITE01",
-            "rows": [{"name": "host371", "detail": "Switch", "value": "19 min", "below": "since 11:43"}]
+            "title": null,
+            "rows": [{"name": "host371", "detail": "Switch at SITE01", "value": "19 min", "below": "since 11:43"}]
           }
         ],
         "rows_failure": null,

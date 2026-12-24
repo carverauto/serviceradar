@@ -1,17 +1,43 @@
 {
-  "about": "An installation without devices says how to get the first one, in place of a list.",
+  "about": "An installation without devices says how to get the first one, in place of a list. As soon as the devices are counted there are no segments.",
   "after": "observe_menu.json",
   "steps": [
     {
       "answers": {
-        "POST /api/query": {
-          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}
+        "POST /api/query": {"json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}},
+        "POST /api/query in:devices sort:hostname:asc,ip:asc,uid:asc": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}},
+          "hold": true
         }
       }
     },
     {"do": "open_tab", "tab": "devices"},
     {
-      "expect": {"sites": [], "segments": [], "groups": [], "rows_failure": null, "message": "No devices yet. Open host01.example.com on a computer to add the first ones."}
+      "expect": {
+        "sites": [],
+        "segments": [],
+        "segment": null,
+        "groups": [],
+        "message": null,
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:devices stats:\"count() as devices by tags.site,availability\" sort:availability:desc,devices:desc limit:500"
+          },
+          {"request": "POST /api/query", "text": "in:devices sort:hostname:asc,ip:asc,uid:asc"}
+        ]
+      }
+    },
+    {"do": "answer", "request": "POST /api/query in:devices sort:hostname:asc,ip:asc,uid:asc"},
+    {
+      "expect": {
+        "sites": [],
+        "segments": [],
+        "segment": null,
+        "groups": [],
+        "rows_failure": null,
+        "message": "No devices yet. Open host01.example.com on a computer to add the first ones."
+      }
     }
   ]
 }

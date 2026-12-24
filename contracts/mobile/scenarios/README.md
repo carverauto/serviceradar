@@ -24,7 +24,8 @@ word fails the test, and so does a file that no feature names. The last step is 
     long in the browser. The user knows the passcode of the device. On the screen of the tab that is
     shown, which is `home` at first: `open_tab` (`tab`), `open_list` (`list`, as the menu of Observe or
     the bell of Home does), `search` (`text`), `choose` (`group`, `choice`), `edit_query` (`text`: open the
-    editor from the list, replace the text, run it), `pull` (to refresh), `open_row` (`index`),
+    editor from the list, replace the text, run it; without `text` the query of the list is run as it is),
+    `pull` (to refresh), `open_row` (`index`),
     `open_link` (`type`, `id`, `title`, as a row of a map does), `alert_action` (`action`,
     `duration`), `save_query` (`name`: save the query of the list), `open_saved_query` (`name`).
     `load_more` is for this screen when no folder is open. All sections of a device are seen as
@@ -167,7 +168,7 @@ What the scenarios fix:
 The words of the scenarios `device_*` and `devices_*`. Phone, texts and clock are those of Home and alerts.
 
 - `do`:
-  - `open_segment` (`segment`: `Offline`, `Unknown`, `All`) and `choose_site` (`site`, null for all) on the tab Devices.
+  - `open_segment` (`segment`: `Online`, `Offline`, `All`) and `choose_site` (`site`, null for all) on the tab Devices.
   - On the page of a device: `open_ports` (the list of its ports), `choose_measure` (`measure`), `choose_range`
     (`range`: `1 hour`, `6 hours`, `24 hours`, `7 days`, `30 days`), `choose_moment` (`time`: the finger is there on the
     time axis). `alert_action` is for the alert of the answer bar.
@@ -175,9 +176,9 @@ The words of the scenarios `device_*` and `devices_*`. Phone, texts and clock ar
     `choose_direction` (`direction`: `In`, `Out`), `choose_range`, `choose_moment`, `retry` (Try again) and `pull`.
 - `expect` on the tab Devices:
   - `sites`: `name` and `text` of each site, and `more_sites`, the line below them, or null.
-  - `segments` with their numbers, and `segment`, the chosen one. Empty and null when there is nothing to choose.
-  - `groups`: `title` and `rows`, each with `name`, `detail` (below the name), `value` (at the right) and `below` (below
-    the value).
+  - `segments` with their numbers, and `segment`, the one that is shown. Empty and null when there is nothing to choose.
+  - `groups`: `title`, or null when the segment says it all, and `rows`, each with `name`, `detail` (below the name),
+    `value` (at the right) and `below` (below the value).
   - `rows_failure`: why the last answer failed, when what was here before stays. Null otherwise. Cameras has it too.
 - `expect` on the page of a device:
   - `sentence`, `place`, `note`: the texts at its top.
@@ -202,7 +203,8 @@ What the scenarios fix:
 - **Requests.** The texts are the entries of `page_queries.json` with the names `devices_*`, `device_*` and `ports_*`,
   and the older ones in `queries.json`. The tab needs two: the devices counted by site and state, and one page of the
   list that is shown. Another segment or another site asks only for its list. A pull and a minute in front ask for
-  both again. No request loads all devices, and none is for a single row.
+  both again. When more than one page is there, the minute asks only for the counts, because the user would lose their
+  place. No request loads all devices, and none is for a single row.
 - **A later answer that fails** takes nothing away: the numbers, the sites, the segments and the rows stay. Above them
   stands why, and when the last good answers came: "host01.example.com cannot be reached. Check your connection, then
   try again. This is from 11:58." The same is true of Cameras.
@@ -210,24 +212,32 @@ What the scenarios fix:
   devices of Home. There is no search and no filter then.
 - **Numbers.** The segments, the sites and "of 1,940" are the sums of the counts. When 500 groups come, the last ones
   may be missing: the segments then have the numbers of `home_devices`, and a site has "312 offline" without a whole.
-  When the counts never came, or the answer has no counts in it, there are neither sites nor segments, but the list
-  of all devices.
-- **Sites.** Those with trouble first: by offline devices, then by unknown ones, then by all devices, the largest
-  first, then by name. The text is "12 of 31 offline", else "2 of 27 unknown", else the number of devices. A site with
-  more than 40 devices is one bar with shares instead of a tick for each device. At most 12 stand there. Below them is
-  "128 more sites, all online", or "5 more sites" when one of them has trouble, which opens all of them. The server
+  When the counts never came, or the answer has no counts in it, there are no sites, and the segments have no numbers.
+- **Sites.** Those with offline devices first, the most of them first, then by all devices, the largest first, then by
+  name. A site is not in trouble because nobody knows about some of its devices. The text is "12 of 31 offline", else
+  "2 of 27 unknown", else the number of devices. A site with more than 40 devices is one bar with shares instead of a
+  tick for each device. At most 12 stand there. Below them is
+  "128 more sites, all online", or "5 more sites" when not all of their devices are, which opens all of them. The server
   calls a missing site `Unknown`: that one is "Without a site", stands last and cannot be chosen, because no query
   finds its devices. When it is the only one there is no such part.
-- **Segments.** A segment without devices is missing, and without a choice there is no control. The tab begins with
-  Offline when a device is offline, and with All otherwise. So does each site.
-- **Order.** Of a list that is there as a whole, the offline ones that failed first stand first, then by name, and the
-  unknown ones that were seen last. A list that goes on keeps the order of the server, which has the newest first, and
-  so does All: offline, unknown, online, each by name.
-- **Groups.** Offline, Unknown and Online. The title names the site when one is chosen, or when all offline devices
-  are at one site: "Offline at Porto". Its rows do not name it again.
+- **Segments.** Online, Offline and All, in this order, also when one has no devices. There is no control while the
+  devices are not counted yet, when there are none, and when the user may not see them, also not while an answer is
+  awaited. The first counts say what the tab begins with: Online, without a device that is online Offline, and without
+  either All. That segment, or the one that the user chose, stays while the app runs, also for another site and when
+  devices come back online. Only a segment that has become empty makes way for the one that the tab would begin with.
+  One that was empty when the user chose it says "No device is offline." or "No device is online at Porto." Without a number nobody knows whether a segment is empty: a site of which the server may have more devices has
+  none for All, and none in place of 0.
+- **Order.** Online and All are in the order of the server: by hostname, then the devices without one by their address,
+  then by ID, so that no page repeats or misses a device. The collation of its database decides about capitals: with
+  `C` all names that begin with one stand before the others. Of the offline ones those that failed first stand first, then
+  by name, when all of them are there. A longer list keeps the order of the server, which has the newest first. A search
+  and a filter keep theirs: offline, unknown, online, each by name.
+- **Groups.** A segment is one list, also All. It has a title only for a site: "Offline at Porto" or "All devices at
+  Porto". Its rows do not name the site again. A search and a filter have the groups Offline, Unknown and Online.
 - **Row.** An offline device has "17 min" and "since 11:43", or "since 10 Jun" when it was not today. An unknown one has
-  "Unknown" and "for 14 h", and one that is online "Online" and "for 44 days". Without the time of the change only the
-  word stands there. A row has no measurement, because no single request has those of 50 devices.
+  "Unknown" and "for 14 h", and one that is online "Online" and "for 44 days". In All an offline one has "Offline" and
+  "for 17 min", and every row has the sign of its state, too. Without the time of the change only the word stands
+  there. A row has no measurement, because no single request has those of 50 devices.
 - **Name.** The name when the hostname is this name with a domain behind it: `core-sw-01`, and not
   `core-sw-01.example.com`. The hostname otherwise, then the name, the address and the ID. The title of the page is the
   whole hostname.

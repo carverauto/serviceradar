@@ -47,7 +47,7 @@ class PageTest(unittest.TestCase):
 
     def test_a_group_of_a_site_has_only_its_devices(self):
         for id, site, count in (
-            ("devices_unknown_newest_of_site", "Oslo", 2),
+            ("devices_online_of_site", "Palermo", 18),
             ("devices_offline_newest_of_site", "Porto", 12),
         ):
             with self.subTest(id=id):
@@ -93,7 +93,7 @@ class PageTest(unittest.TestCase):
                 self.assertLess(newer[1], "2026-06-05T12:00:00Z")
 
     def test_a_device_may_lack_every_kind_of_data(self):
-        [device] = self.rows("devices_unknown_newest_of_site", site="Krakow")
+        [device] = self.server.query({"query": "in:devices availability:unknown tags.site:Krakow", "limit": 1})["results"]
         self.assertEqual(("meter-01", None), (device["name"], device["availability_changed_at"]))
         about_a_device = [id for id, text in QUERIES.items() if DEVICE in text]
         for id in about_a_device:

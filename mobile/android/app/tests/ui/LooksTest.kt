@@ -112,9 +112,11 @@ class LooksTest {
 
     private fun devices(phone: Phone) {
         phone.openTab("Devices")
-        phone.see("host02.example.com")
+        phone.see("host01.example.com")
         phone.screenshot("devices")
         phone.scrollAndTap("All 45")
+        phone.see("host02.example.com")
+        phone.screenshot("devices-all")
         phone.scrollAndTap("host01.example.com")
         phone.seePart("Online")
         phone.screenshot("device")

@@ -112,6 +112,18 @@ class ExploreTest(unittest.TestCase):
         self.assertEqual(["unavailable"] * 5 + ["unknown"] * 5 + ["available"] * 35, states)
         self.assertEqual(["host02.example.com", "host12.example.com"], [row["hostname"] for row in found[:2]])
 
+    def test_devices_are_in_order_by_name_and_those_without_one_by_address(self):
+        table = self.server._tables["devices"].rows
+        for row, hostname, ip in ((table[4], None, "192.0.2.200"), (table[7], None, "192.0.2.9"), (table[8], None, None)):
+            row |= {"hostname": hostname, "ip": ip}
+        found = self.rows("in:devices sort:hostname:asc,ip:asc,uid:asc")
+        self.assertEqual(45, len({row["uid"] for row in found}))
+        named = [row["hostname"] for row in found[:-3]]
+        self.assertEqual(sorted(named), named)
+        self.assertEqual(["192.0.2.9", "192.0.2.200", None], [row["ip"] for row in found[-3:]])
+        # The other way round they come first.
+        self.assertIsNone(self.rows("in:devices sort:hostname:desc")[0]["hostname"])
+
     def test_filters(self):
         def hosts(*numbers):
             return [f"host{n:02}.example.com" for n in numbers]

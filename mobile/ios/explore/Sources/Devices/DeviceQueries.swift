@@ -13,13 +13,17 @@ extension PartQuery {
         #"in:devices stats:"count() as devices by tags.site,availability" "#
             + "sort:availability:desc,devices:desc limit:\(mostSiteGroups)", limit: mostSiteGroups)
 
+    /// By name. The server puts the devices without a hostname last, so they need an order of their own. No two devices
+    /// have the same place, so that no page repeats or misses one.
+    private static let byName = "sort:hostname:asc,ip:asc,uid:asc"
+
     /// One segment of all devices, or of those at a site.
     public static func devices(_ segment: DeviceSegment, at site: String?) -> String {
         let place = site.map { " tags.site:(\(SRQLText.quoted($0)))" } ?? ""
         return switch segment {
+        case .online: "in:devices availability:available\(place) \(byName)"
         case .offline: "in:devices availability:unavailable\(place) sort:last_seen:desc"
-        case .unknown: "in:devices availability:unknown\(place) sort:last_seen:desc"
-        case .all: "in:devices\(place) \(ExploreList.devices.sort)"
+        case .all: "in:devices\(place) \(byName)"
         }
     }
 

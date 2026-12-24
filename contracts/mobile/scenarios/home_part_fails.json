@@ -29,7 +29,7 @@
           }
         },
         "POST /api/query in:devices stats:\"count() as devices by tags.site,availability\" sort:availability:desc,devices:desc limit:500": {"status": 500, "json": {"error": "internal_server_error"}},
-        "POST /api/query in:devices sort:is_available:asc,availability:asc,hostname:asc": {"json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}},
+        "POST /api/query in:devices availability:available sort:hostname:asc,ip:asc,uid:asc": {"json": {"results": [], "schema": {"columns": ["id"]}, "pagination": {"next_cursor": null}}},
         "POST /api/query in:devices availability:unavailable stats:\"count() as devices by tags.site\" limit:100": {"json": {"results": [{"tags.site": "Porto", "devices": 2}], "schema": {"columns": ["payload"]}, "pagination": {"next_cursor": null}}},
         "POST /api/query in:devices uid:(\"sr:00000000-0000-4000-8000-900000000001\") limit:10": {
           "json": {

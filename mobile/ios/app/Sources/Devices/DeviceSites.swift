@@ -99,17 +99,14 @@ private struct SiteRow: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Text(site.text(formats))
                     .font(isSmall ? TypeScale.detail.monospacedDigit() : TypeScale.label)
-                    .foregroundStyle(
-                        counts.offline > 0
-                            ? Status.critical.foreground : counts.unknown > 0 ? Palette.ink : Palette.muted
-                    )
+                    .foregroundStyle(site.hasTrouble ? Status.critical.foreground : Palette.muted)
                     .layoutPriority(1)
             }
             if !isShort {
                 SiteTicks(
                     SiteBar(
-                        offline: counts.offline, unknown: counts.unknown,
-                        online: max(0, counts.all - counts.offline - counts.unknown)), most: most, isQuiet: isSmall)
+                        offline: counts.offline, unknown: counts.unknown, online: counts.online), most: most,
+                    isQuiet: isSmall)
             }
         }
         .foregroundStyle(Palette.ink)

@@ -18,6 +18,15 @@ import Testing
         #expect(try #require(DeviceTally(many.dropLast())).moreSites(context.formats) == "1 more site")
         let troubled = (1...13).map { group("Site \($0)", "unavailable", 1) } + [group("Site 14", "unknown", 1)]
         #expect(try #require(DeviceTally(troubled)).moreSites(context.formats) == "2 more sites")
+        let unknown = many + [group("Site 15", "unknown", 1)]
+        #expect(try #require(DeviceTally(unknown)).moreSites(context.formats) == "3 more sites")
+    }
+
+    /// Nobody has to look at a site only because a device there was never checked.
+    @Test func aSiteWithUnknownDevicesIsNotInTrouble() throws {
+        let tally = try #require(DeviceTally(many + [group("Porto", "unknown", 3), group("Oslo", "unavailable", 1)]))
+        #expect(tally.sites.filter(\.hasTrouble).map(\.name) == ["Oslo"])
+        #expect(tally.sites.last?.name == "Porto" && tally.sites.last?.text(context.formats) == "3 of 3 unknown")
     }
 
     /// The last groups are missing when there are too many of them.
@@ -25,23 +34,54 @@ import Testing
         let all = DeviceCounts([["availability": .string("available"), "devices": .integer(9000)]])
         let tally = try #require(DeviceTally(many + [group("Porto", "unavailable", 3)], all: all))
         #expect(tally.sites[0].text(context.formats) == "3 offline")
-        #expect(tally.title(of: .all, at: nil, context.formats) == "All 9,000")
-        #expect(tally.title(of: .all, at: "Porto", context.formats) == "All")
+        func titles(_ site: String?) -> [String] {
+            DeviceSegment.allCases.map { $0.title(tally.count($0, at: site), context.formats) }
+        }
+        #expect(titles(nil) == ["Online 9,000", "Offline 0", "All 9,000"])
+        // Nobody knows whether devices are online there, so the tab does not begin with another segment.
+        #expect(titles("Porto") == ["Online", "Offline 3", "All"])
+        #expect(DeviceChoice(site: "Porto").shown(tally) == .online)
     }
 
     @Test func devicesWithoutASiteStandLast() throws {
         let tally = try #require(DeviceTally([group("Unknown", "unavailable", 5), group("Porto", "available", 2)]))
         #expect(tally.sites.map(\.name) == ["Porto", "Without a site"])
-        // They are offline too, so that no title may name a site.
-        let row = try #require(
-            ExploreList.devices.pages.rows([["availability_state": .string("unavailable")]], context).first)
-        let groups = DeviceGroup.groups([row], isWhole: true, .offline, at: nil, tally, context)
-        #expect(groups.map(\.title) == ["Offline"])
     }
 
-    @Test func aSegmentThatHasBecomeEmptyIsNotShown() throws {
-        let tally = try #require(DeviceTally([group("Porto", "unknown", 1), group("Porto", "available", 1)]))
-        #expect(tally.segment(.offline, at: nil) == .all && tally.segment(.unknown, at: "Porto") == .unknown)
+    @Test func withoutAChoiceTheFirstSegmentWithDevicesIsShown() {
+        func shown(_ states: String...) -> DeviceSegment {
+            DeviceChoice().shown(DeviceTally(states.map { group("Porto", $0, 1) }))
+        }
+        #expect(shown("available", "unavailable", "unknown") == .online)
+        #expect(shown("unavailable", "unknown") == .offline)
+        #expect(shown("unknown") == .all)
+        #expect(shown() == .all)
+        #expect(DeviceChoice().shown(nil) == .online)
+    }
+
+    @Test func onlyASegmentThatHasBecomeEmptyIsLeft() throws {
+        let some = try #require(DeviceTally([group("Porto", "unavailable", 1), group("Porto", "available", 1)]))
+        let calm = try #require(DeviceTally([group("Porto", "available", 2)]))
+        let offline = DeviceChoice(site: "Porto", segment: .offline)
+        #expect(offline.after(some, some) == offline)
+        #expect(offline.after(some, calm) == DeviceChoice(site: "Porto", segment: .online))
+        // The user chose it when it was empty, or when nobody knew.
+        #expect(offline.after(calm, calm) == offline)
+        #expect(offline.after(nil, calm) == offline)
+        let elsewhere = try #require(DeviceTally([group("Oslo", "unavailable", 1)]))
+        #expect(offline.after(some, elsewhere) == DeviceChoice(segment: .offline))
+    }
+
+    @Test func theSegmentThatTheTabBeganWithStays() {
+        func counts(_ states: String...) -> DeviceTally? { DeviceTally(states.map { group("Porto", $0, 1) }) }
+        let offline = DeviceChoice().after(nil, counts("unavailable", "unknown"))
+        #expect(offline == DeviceChoice(segment: .offline))
+        #expect(offline.after(counts("unavailable"), counts("unavailable", "available")) == offline)
+        let all = DeviceChoice().after(nil, counts("unknown"))
+        #expect(all == DeviceChoice(segment: .all))
+        #expect(all.after(counts("unknown"), counts("unknown", "available")) == all)
+        // Nothing stays of it without any device.
+        #expect(offline.after(nil, counts()) == DeviceChoice())
     }
 
     @Test(

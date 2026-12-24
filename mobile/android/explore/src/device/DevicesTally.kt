@@ -8,27 +8,13 @@ import com.serviceradar.mobile.explore.state.numberOf
 import com.serviceradar.mobile.explore.text
 import com.serviceradar.mobile.explore.unpacked
 
-/** What the list of the tab Devices has. */
-enum class DevicesSegment(val title: String) {
-    OFFLINE("Offline"),
-    UNKNOWN("Unknown"),
-    ALL("All"),
-    ;
-
-    /** "Offline 12" */
-    fun withCount(count: Int): String = "$title ${numberOf(count)}"
-}
-
-/** Null is all sites, and the segment that the tab begins with. */
-data class DevicesChoice(val site: String? = null, val segment: DevicesSegment? = null)
-
 /** The devices of a site. */
 data class SiteCount(
     /** Null for the devices without a site. No query finds them. */
     val site: String?,
     val counts: DeviceCounts,
     /** The server may have more devices there than it counted. */
-    private val isWhole: Boolean,
+    internal val isWhole: Boolean,
 ) {
     val name: String = site ?: "Without a site"
 
@@ -39,8 +25,9 @@ data class SiteCount(
         else -> numberOf(counts.total)
     }
 
+    /** A device that nobody knows about is no trouble yet. */
     val hasTrouble: Boolean
-        get() = counts.offline + counts.unknown > 0
+        get() = counts.offline > 0
 
     private fun part(count: Int) = if (isWhole) "${numberOf(count)} of ${numberOf(counts.total)}" else numberOf(count)
 }
@@ -52,9 +39,6 @@ class DevicesTally private constructor(
     /** Those with trouble first. Empty when no device has a site. */
     val sites: List<SiteCount>,
 ) {
-    /** The site of all devices that are offline. */
-    internal val onlySiteOffline: String? = sites.filter { it.counts.offline > 0 }.singleOrNull()?.site
-
     /** The sites that have a place on the tab. */
     val firstSites: List<SiteCount> = sites.take(MOST_SITES)
 
@@ -65,30 +49,18 @@ class DevicesTally private constructor(
             val text = "${numberOf(others.size)} more ${if (others.size == 1) "site" else "sites"}"
             return when {
                 others.isEmpty() -> null
-                others.size == 1 || others.any { it.hasTrouble } -> text
-                else -> "$text, all online"
+                others.size > 1 && others.all { it.counts.online == it.counts.total } -> "$text, all online"
+                else -> text
             }
         }
 
-    /** What the user can choose from, with the number of devices. Empty without a choice. */
-    fun segments(site: String?): Map<DevicesSegment, Int> {
-        val counts = countsOf(site)
-        return mapOf(
-            DevicesSegment.OFFLINE to counts.offline,
-            DevicesSegment.UNKNOWN to counts.unknown,
-            DevicesSegment.ALL to counts.total,
-        ).filterValues { it > 0 }.takeIf { it.size > 1 }.orEmpty()
+    /** Null when the server may have more of them than it counted. */
+    fun count(segment: DevicesSegment, site: String?): Int? {
+        if (site == null) return segment.countIn(counts)
+        val found = sites.find { it.site == site } ?: return 0
+        val count = segment.countIn(found.counts)
+        return count.takeIf { found.isWhole || (segment != DevicesSegment.ALL && it > 0) }
     }
-
-    /** The one that is shown. A segment that has become empty is not. */
-    fun segment(choice: DevicesChoice): DevicesSegment {
-        val all = segments(choice.site)
-        return choice.segment?.takeIf { it in all }
-            ?: if (countsOf(choice.site).offline > 0) DevicesSegment.OFFLINE else DevicesSegment.ALL
-    }
-
-    private fun countsOf(site: String?): DeviceCounts =
-        if (site == null) counts else sites.find { it.site == site }?.counts ?: DeviceCounts(0, 0, 0)
 
     companion object {
         private const val MOST_SITES = 12
@@ -100,16 +72,16 @@ class DevicesTally private constructor(
         const val MOST_GROUPS = 500
 
         /**
-         * From the answer to [DevicesQueries.bySite]. Null when it has no counts in it. [all] are those of all devices
-         * when some groups may be missing.
+         * From the answer to [DevicesQueries.bySite]. Null when its [rows] have no counts in them. Without rows there is
+         * no device. [all] are the counts of all devices when some groups may be missing.
          */
         fun of(rows: List<SrqlRow>, all: DeviceCounts? = null): DevicesTally? {
             val groups = rows.map { it.unpacked() }.filter { it.number("devices") != null }
-            if (groups.isEmpty()) return null
+            if (groups.isEmpty() && rows.isNotEmpty()) return null
             val sites = groups.groupBy { it.text("tags.site")?.takeIf { site -> site != NO_SITE } }
                 .map { (site, rows) -> SiteCount(site, counts(rows), isWhole = all == null) }
             val order = compareBy<SiteCount> { it.site == null }.thenByDescending { it.counts.offline }
-                .thenByDescending { it.counts.unknown }.thenByDescending { it.counts.total }.thenBy { it.name }
+                .thenByDescending { it.counts.total }.thenBy { it.name }
             return DevicesTally(
                 all ?: counts(groups),
                 if (sites.any { it.site != null }) sites.sortedWith(order) else emptyList(),

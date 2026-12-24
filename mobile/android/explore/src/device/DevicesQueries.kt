@@ -1,8 +1,6 @@
 package com.serviceradar.mobile.explore.device
 
 import com.serviceradar.mobile.dashboards.SrqlApi
-import com.serviceradar.mobile.explore.ExploreList
-import com.serviceradar.mobile.explore.ExploreQuery
 import com.serviceradar.mobile.explore.PartQuery
 import com.serviceradar.mobile.explore.SrqlText
 import com.serviceradar.mobile.explore.state.DeviceCounts
@@ -25,19 +23,20 @@ object DevicesQueries {
         return DevicesTally.of(rows, DeviceCounts.of(all.rows))
     }
 
+    /**
+     * By name. The server puts the devices without a hostname last, so they need an order of their own. No two devices
+     * have the same place, so that no page repeats or misses one.
+     */
+    private const val BY_NAME = "sort:hostname:asc,ip:asc,uid:asc"
+
     /** One segment of all devices, or of those at a [site]. */
     fun list(segment: DevicesSegment, site: String?): String {
-        val filter = when (segment) {
-            DevicesSegment.OFFLINE -> "availability:unavailable"
-            DevicesSegment.UNKNOWN -> "availability:unknown"
-            DevicesSegment.ALL -> null
+        val (filter, sort) = when (segment) {
+            DevicesSegment.ONLINE -> "availability:available" to BY_NAME
+            DevicesSegment.OFFLINE -> "availability:unavailable" to "sort:last_seen:desc"
+            DevicesSegment.ALL -> null to BY_NAME
         }
-        if (filter == null && site == null) return ExploreQuery(ExploreList.DEVICES).text
-        return listOfNotNull(
-            "in:devices",
-            filter,
-            site?.let { "tags.site:(${SrqlText.quoted(it)})" },
-            if (filter == null) ExploreList.DEVICES.sort else "sort:last_seen:desc",
-        ).joinToString(" ")
+        val place = site?.let { "tags.site:(${SrqlText.quoted(it)})" }
+        return listOfNotNull("in:devices", filter, place, sort).joinToString(" ")
     }
 }

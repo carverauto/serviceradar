@@ -10,7 +10,9 @@ class DeviceTest {
         val phone = Phone().reset()
         phone.signInFromStart()
         phone.openTab("Devices")
-        phone.see("host02.example.com")
+        // The tab begins with the devices that are online.
+        phone.see("host01.example.com")
+        assertNull(phone.find("host02.example.com"))
         phone.tap("Search")
 
         // Home asks for the devices too, but only once in a minute, so this is not the request that fails.
@@ -35,12 +37,35 @@ class DeviceTest {
         phone.choose("Availability", "Unknown")
         phone.see("Availability: Unknown")
         phone.see("host03.example.com")
-        assertNull(phone.find("host02.example.com"))
+        assertNull(phone.find("host01.example.com"))
         phone.tap("End search")
         phone.seeNoLonger("Availability: Unknown")
         phone.tap("All 45")
+        // One list by name, whatever their state is.
+        phone.see("host02.example.com")
+        phone.see("host03.example.com")
         phone.scrollTo("host45.example.com")
         assertEquals(setOf(null, "20", "40"), StubServer.pagesOf("devices").toSet())
+    }
+
+    @Test
+    fun keepsTheChosenDevicesAfterOneWasOpen() {
+        val phone = Phone().reset()
+        phone.signInFromStart()
+        phone.openTab("Devices")
+        phone.see("Online 35")
+        phone.tap("Offline 5")
+        phone.tap("host02.example.com")
+        phone.seePart("Offline for ")
+        phone.goBack()
+        phone.see("host42.example.com")
+        assertNull(phone.find("host01.example.com"))
+
+        StubServer.tell("calm")
+        phone.pullUntil("Offline 0")
+        phone.see("Online 214")
+        phone.tap("Offline 0")
+        phone.see("No device is offline.")
     }
 
     @Test
@@ -107,6 +132,7 @@ class DeviceTest {
     @Test
     fun acknowledgesTheAlertOfADeviceOnItsPage() {
         val phone = signedInDuringAnOutage()
+        phone.tap("Offline 12")
         phone.tap("core-sw-01")
         phone.seePart("Offline for ")
         phone.scrollTo("Power supply 2 has no input")
@@ -121,10 +147,11 @@ class DeviceTest {
     fun keepsTheListNextToADeviceOnAWideTablet() {
         val phone = signedInDuringAnOutage(Look.WIDE_TABLET)
         // The first one opens by itself.
-        phone.seePart("Last reply at ")
+        phone.seePart("Online for ")
+        phone.tap("Offline 12")
         phone.tap("ups-02")
         phone.waitUntil("its page next to its row") { phone.screen.items().count { it.label == "ups-02" } == 2 }
-        phone.see("Offline at Porto")
+        phone.see("Offline 12")
     }
 
     private fun signedInDuringAnOutage(look: Look = Look.LIGHT): Phone {

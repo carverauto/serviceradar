@@ -62,9 +62,13 @@ import ServiceRadarExplore
             while list.search != text { try await Task.sleep(for: .milliseconds(10)) }
         case "choose": try list().choose(try text(parameters["choice"]), in: try text(parameters["group"]))
         case "edit_query":
-            screens.openEditor(try list().text, in: tab)
+            if case .devices(let screen)? = shown {
+                screens.openEditor(screen.text, in: tab)
+            } else {
+                screens.openEditor(try list().text, in: tab)
+            }
             guard case .editor(let editor)? = shown else { throw ScenarioError("no editor") }
-            editor.text = try text(parameters["text"])
+            if let written = parameters["text"] { editor.text = try text(written) }
             screens.run(editor, in: tab)
         case "pull" where board(shown) != nil:
             if let (board, part) = board(shown) { Task { await board.refresh(part) } }
@@ -174,7 +178,8 @@ import ServiceRadarExplore
         return switch shown {
         case .list(let screen): screen.rows.results.phase.isAtRest
         case .result(let screen): screen.rows.results.phase.isAtRest
-        case .devices(let screen): screen.list.rows.results.phase.isAtRest && !screen.isAsking
+        case .devices(let screen):
+            isHolding() || screen.list.rows.results.phase.isAtRest && !screen.isAsking
         case .device(let screen): !screen.isLoading
         case .interface(let screen): screen.traffic?.state != .loading
         case .alert(let screen):

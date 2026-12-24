@@ -1,0 +1,38 @@
+{
+  "about": "The user has chosen a segment before the devices could be counted. When there are none, the tab says how to get the first one all the same.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query": {"json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}},
+        "POST /api/query in:devices stats:\"count() as devices by tags.site,availability\" sort:availability:desc,devices:desc limit:500": {"status": 503, "json": {"error": "unavailable"}},
+        "POST /api/query in:devices sort:hostname:asc,ip:asc,uid:asc": {
+          "json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}},
+          "hold": true
+        }
+      }
+    },
+    {"do": "open_tab", "tab": "devices"},
+    {"do": "open_segment", "segment": "Offline"},
+    {
+      "expect": {"segments": ["Online", "Offline", "All"], "segment": "Offline", "message": "No device is offline."}
+    },
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by tags.site,availability\" sort:availability:desc,devices:desc limit:500": {"json": {"results": [], "schema": {"columns": ["uid"]}, "pagination": {"next_cursor": null}}}
+      }
+    },
+    {"do": "pull"},
+    {"expect": {"sites": [], "segments": [], "segment": null, "groups": [], "message": null}},
+    {"do": "answer", "request": "POST /api/query in:devices sort:hostname:asc,ip:asc,uid:asc"},
+    {
+      "expect": {
+        "sites": [],
+        "segments": [],
+        "segment": null,
+        "groups": [],
+        "message": "No devices yet. Open host01.example.com on a computer to add the first ones."
+      }
+    }
+  ]
+}

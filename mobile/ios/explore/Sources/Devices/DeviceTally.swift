@@ -17,13 +17,6 @@ public enum DeviceStanding: String, CaseIterable, Sendable {
     }
 }
 
-/// What the list of the tab Devices has.
-public enum DeviceSegment: String, CaseIterable, Sendable {
-    case offline = "Offline"
-    case unknown = "Unknown"
-    case all = "All"
-}
-
 /// The devices of a site.
 public struct SiteCount: Equatable, Identifiable, Sendable {
     /// Nil for the devices without a site. No query finds them.
@@ -34,7 +27,8 @@ public struct SiteCount: Equatable, Identifiable, Sendable {
 
     public var id: String { site ?? "" }
     public var name: String { site ?? "Without a site" }
-    public var hasTrouble: Bool { counts.offline + counts.unknown > 0 }
+    /// A device that nobody knows about is no trouble yet.
+    public var hasTrouble: Bool { counts.offline > 0 }
 
     /// "12 of 31 offline", "2 of 27 unknown" or "34".
     public func text(_ formats: Formats) -> String {
@@ -55,11 +49,11 @@ public struct DeviceTally: Equatable, Sendable {
     /// Those with trouble first. Empty when no device has a site.
     public let sites: [SiteCount]
 
-    /// From the answer to `devicesBySiteAndState`. Nil when it has no counts in it. `all` are those of all devices when
-    /// some groups may be missing.
+    /// From the answer to `devicesBySiteAndState`. Nil when its rows have no counts in them. Without rows there is no
+    /// device. `all` are the counts of all devices when some groups may be missing.
     public init?(_ rows: [SRQLRow], all: DeviceCounts? = nil) {
         let groups = rows.map(\.counted).filter { $0.integer("devices") != nil }
-        guard !groups.isEmpty else { return nil }
+        guard !groups.isEmpty || rows.isEmpty else { return nil }
         let bySite = Dictionary(grouping: groups) { row in row.text("tags.site").flatMap { $0 == "Unknown" ? nil : $0 }
         }
         let sites = bySite.map { SiteCount(site: $0, counts: DeviceCounts($1), isCut: all != nil) }
@@ -70,9 +64,7 @@ public struct DeviceTally: Equatable, Sendable {
             : sites.sorted { left, right in
                 guard left.site != nil, right.site != nil else { return left.site != nil }
                 let (first, second) = (left.counts, right.counts)
-                let order = [
-                    (second.offline, first.offline), (second.unknown, first.unknown), (second.all, first.all),
-                ]
+                let order = [(second.offline, first.offline), (second.all, first.all)]
                 return order.first { $0 != $1 }.map { $0 < $1 } ?? (left.name < right.name)
             }
     }
@@ -88,46 +80,15 @@ public struct DeviceTally: Equatable, Sendable {
         let others = sites.dropFirst(Self.mostSites)
         if others.isEmpty { return nil }
         let text = "\(formats.count(others.count)) more \(others.count == 1 ? "site" : "sites")"
-        return others.count == 1 || others.contains(where: \.hasTrouble) ? text : "\(text), all online"
+        let isOnline = others.allSatisfy { $0.counts.online == $0.counts.all }
+        return others.count > 1 && isOnline ? "\(text), all online" : text
     }
 
-    /// The site of all devices that are offline.
-    var onlySiteOffline: String? {
-        let sites = sites.filter { $0.counts.offline > 0 }
-        return sites.count == 1 ? sites[0].site : nil
-    }
-
-    /// What the user can choose from. Empty without a choice.
-    public func segments(at site: String?) -> [DeviceSegment] {
-        let counts = counts(at: site)
-        let segments = DeviceSegment.allCases.filter { count($0, counts) > 0 }
-        return segments.count > 1 ? segments : []
-    }
-
-    /// "Offline 12". The number of all devices of a site is missing when the server may have more.
-    public func title(of segment: DeviceSegment, at site: String?, _ formats: Formats) -> String {
-        if segment == .all, let site = sites.first(where: { $0.site == site }), site.site != nil, site.isCut {
-            return segment.rawValue
-        }
-        return "\(segment.rawValue) \(formats.count(count(segment, counts(at: site))))"
-    }
-
-    /// The one that is shown. A segment that has become empty is not.
-    public func segment(_ chosen: DeviceSegment?, at site: String?) -> DeviceSegment {
-        let segments = segments(at: site)
-        return chosen.flatMap { segments.contains($0) ? $0 : nil } ?? (counts(at: site).offline > 0 ? .offline : .all)
-    }
-
-    private func counts(at site: String?) -> DeviceCounts {
-        guard let site else { return counts }
-        return sites.first { $0.site == site }?.counts ?? DeviceCounts([])
-    }
-
-    private func count(_ segment: DeviceSegment, _ counts: DeviceCounts) -> Int {
-        switch segment {
-        case .offline: counts.offline
-        case .unknown: counts.unknown
-        case .all: counts.all
-        }
+    /// Nil when the server may have more of them than it counted.
+    public func count(_ segment: DeviceSegment, at site: String?) -> Int? {
+        guard let site else { return segment.count(in: counts) }
+        guard let found = sites.first(where: { $0.site == site }) else { return 0 }
+        let count = segment.count(in: found.counts)
+        return found.isCut && (segment == .all || count == 0) ? nil : count
     }
 }

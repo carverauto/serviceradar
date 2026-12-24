@@ -14,7 +14,10 @@ import kotlinx.coroutines.flow.StateFlow
 class RowList(private val api: SrqlApi, scope: CoroutineScope, private val clock: Clock) {
     private val list = PagedList<String, RowPage>(scope)
     private var pauseUntil = Instant.MIN
-    private var query: String? = null
+
+    /** What the rows are the answer to. */
+    var query: String? = null
+        private set
 
     /** A refresh that failed leaves the page as old as it was. */
     private var lastTry = Instant.EPOCH

@@ -15,71 +15,76 @@ data class DeviceRow(
     val name: String,
     /** "Switch at Porto" */
     val detail: String?,
-    /** "17 min" for a device that is offline. */
+    /** "17 min" for a device that is offline, among others that are. */
     val value: String,
     /** "since 11:43" */
     val below: String?,
+    /** The row stands among devices in other states, so that its own has to be seen. */
+    val namesState: Boolean,
 )
 
-/** The devices of a list in one state, such as "Offline at Porto". */
-data class DeviceGroup(val title: String, val state: DeviceState, val rows: List<DeviceRow>) {
+/** Devices of a list below one [title], such as "Offline at Porto". It is null when the control above says it all. */
+data class DeviceGroup(val title: String?, val rows: List<DeviceRow>) {
     companion object {
-        /**
-         * The [rows] of a list. [isWhole] when they are all of it, and can be put in order. [tally] is null when the
-         * devices could not be counted.
-         */
-        fun of(
-            rows: List<ExploreRow>,
-            isWhole: Boolean,
-            tally: DevicesTally?,
-            choice: DevicesChoice,
-            formats: Formats,
-            now: Instant,
-        ): List<DeviceGroup> {
-            val segment = tally?.segment(choice) ?: DevicesSegment.ALL
-            val site = choice.site ?: tally?.onlySiteOffline.takeIf { segment == DevicesSegment.OFFLINE }
-            val ordered = if (isWhole) ordered(rows, segment) else rows
-            val byState = ordered.groupBy { DeviceState.of(it.source) }
+        /** The [rows] of a search or a filter, by their state. The server has put them in order. */
+        fun byState(rows: List<ExploreRow>, formats: Formats, now: Instant): List<DeviceGroup> {
+            val byState = rows.groupBy { DeviceState.of(it.source) }
             return DeviceState.entries.mapNotNull { state ->
-                val devices = byState[state] ?: return@mapNotNull null
-                DeviceGroup(
-                    if (site == null) state.word else "${state.word} at $site",
-                    state,
-                    devices.map { row(it, state, hasSite = site == null, formats, now) },
-                )
+                byState[state]?.let { devices ->
+                    DeviceGroup(state.word, devices.map { row(it, hasSite = true, namesState = false, formats, now) })
+                }
             }
         }
 
-        /** First those that failed first, or those that were seen last. The server knows no order by the change. */
-        private fun ordered(rows: List<ExploreRow>, segment: DevicesSegment): List<ExploreRow> = when (segment) {
-            DevicesSegment.OFFLINE ->
-                rows.sortedWith(compareBy({ changedAt(it.source) ?: Instant.MAX }, { shortName(it.source) }))
-
-            DevicesSegment.UNKNOWN ->
-                rows.sortedByDescending { it.source.instant("last_seen_time") ?: Instant.MIN }
-
-            DevicesSegment.ALL -> rows
+        /** The [rows] of a [segment] as one list. [isWhole] when they are all of it. Without rows there is no group. */
+        fun of(
+            segment: DevicesSegment,
+            rows: List<ExploreRow>,
+            isWhole: Boolean,
+            site: String?,
+            formats: Formats,
+            now: Instant,
+        ): List<DeviceGroup> {
+            if (rows.isEmpty()) return emptyList()
+            val isAll = segment == DevicesSegment.ALL
+            val ordered = if (segment == DevicesSegment.OFFLINE && isWhole) firstToFailFirst(rows) else rows
+            val title = site?.let { "${if (isAll) "All devices" else segment.title} at $it" }
+            return listOf(
+                DeviceGroup(title, ordered.map { row(it, hasSite = site == null, namesState = isAll, formats, now) }),
+            )
         }
+
+        /** The server knows no order by the change. */
+        private fun firstToFailFirst(rows: List<ExploreRow>): List<ExploreRow> =
+            rows.sortedWith(compareBy({ changedAt(it.source) ?: Instant.MAX }, { shortName(it.source) }))
 
         private fun changedAt(row: SrqlRow): Instant? = row.instant("availability_changed_at")
 
         private fun row(
             row: ExploreRow,
-            state: DeviceState,
             hasSite: Boolean,
+            namesState: Boolean,
             formats: Formats,
             now: Instant,
         ): DeviceRow {
+            val state = DeviceState.of(row.source)
             val since = changedAt(row.source)
-            val isOffline = state == DeviceState.OFFLINE
+            val showsLength = state == DeviceState.OFFLINE && !namesState
             val length = since?.let { lengthText(it, now) }
             return DeviceRow(
                 row,
                 state,
                 shortName(row.source),
                 placeText(row.source, hasSite),
-                value = length?.takeIf { isOffline } ?: state.word,
-                below = if (isOffline) since?.let { "since ${formats.point(it, now)}" } else length?.let { "for $it" },
+                value = length?.takeIf { showsLength } ?: state.word,
+                below = if (showsLength) {
+                    since?.let {
+                        "since ${formats.point(it, now)}"
+                    }
+                } else {
+                    length?.let { "for $it" }
+                },
+                namesState,
             )
         }
     }

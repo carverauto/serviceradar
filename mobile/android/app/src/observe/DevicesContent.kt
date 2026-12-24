@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -56,10 +57,10 @@ import com.serviceradar.mobile.explore.ExploreRow
 import com.serviceradar.mobile.explore.RowPages
 import com.serviceradar.mobile.explore.RowsView
 import com.serviceradar.mobile.explore.Stale
-import com.serviceradar.mobile.explore.device.DeviceGroup
 import com.serviceradar.mobile.explore.device.DeviceRow
 import com.serviceradar.mobile.explore.device.DeviceState
 import com.serviceradar.mobile.explore.device.DevicesChoice
+import com.serviceradar.mobile.explore.device.DevicesSegment
 import com.serviceradar.mobile.explore.device.DevicesTally
 import com.serviceradar.mobile.explore.device.SiteCount
 import com.serviceradar.mobile.explore.row
@@ -86,7 +87,7 @@ import com.serviceradar.mobile.ui.isLargeText
 import com.serviceradar.mobile.ui.rememberFormats
 import com.serviceradar.mobile.ui.ticksAcross
 
-/** How many devices there are at each site, and those of one state. Offline ones come first. */
+/** How many devices there are at each site, and those that are online, offline or all of them. */
 @Composable
 fun DevicesContent(screen: DevicesScreen, place: Place, frame: Frame, opened: Screen?, modifier: Modifier = Modifier) {
     val pages by screen.rows.state.collectAsState()
@@ -110,10 +111,11 @@ fun DevicesContent(screen: DevicesScreen, place: Place, frame: Frame, opened: Sc
     }
     val tally = counted.takeIf { filter.isPlain }
     // There is nothing to look for.
-    val isEmpty = filter.isPlain && view.empty != null
+    val isEmpty = view.empty != null && screen.hasNoDevices
+    val segments = screen.segments.entries.toList()
     val failure = Stale.of(old.takeIf { tally != null }, pages)?.text(place.describe, formats, now) ?: view.failure
     val groups = remember(view, tally, choice, formats, now) {
-        DeviceGroup.of(view.rows, isWhole = !view.hasMore, tally, choice, formats, now)
+        screen.groups(view.rows, isWhole = !view.hasMore, formats, now)
     }
     val chosen = (opened as? DeviceScreen)?.uid
     val open = { row: ExploreRow ->
@@ -145,11 +147,14 @@ fun DevicesContent(screen: DevicesScreen, place: Place, frame: Frame, opened: Sc
                     }
                 }
                 tally?.let { sites(it, choice, screen, showsAllSites, siteColumns) }
+                segments(segments, screen)
                 if (view.isLoading) item(key = "loading") { CenteredProgress() }
                 view.empty?.let { item(key = "empty") { TabText(it) } }
                 if (isEmpty) item(key = "ways") { WaysToAddDevices() }
                 for (group in groups) {
-                    item(key = group.title) { SectionHeader(group.title) }
+                    item(key = group.title ?: "devices") {
+                        group.title?.let { SectionHeader(it) } ?: Spacer(Modifier.height(Spacing.small))
+                    }
                     items(group.rows, key = { it.row.key ?: it.name }) {
                         DeviceLine(it, isChosen = it.row.key == chosen) { open(it.row) }
                     }
@@ -203,8 +208,11 @@ private fun LazyListScope.sites(
             }
         }
     }
-    val segments = tally.segments(choice.site).entries.toList()
-    val chosen = tally.segment(choice)
+}
+
+/** Nothing when there is nothing to choose from. */
+private fun LazyListScope.segments(segments: List<Map.Entry<DevicesSegment, Int?>>, screen: DevicesScreen) {
+    val chosen = screen.segment
     if (segments.isEmpty()) return
     item(key = "segments") {
         SegmentRow(
@@ -228,7 +236,7 @@ private fun Modifier.siteChoice(site: SiteCount, onChoose: (() -> Unit)?): Modif
 @Composable
 private fun SiteLine(site: SiteCount, across: Int, onChoose: (() -> Unit)?) {
     val palette = LocalPalette.current
-    val color = if (site.counts.offline > 0) palette.status(Status.CRITICAL).foreground else palette.ink
+    val color = if (site.hasTrouble) palette.status(Status.CRITICAL).foreground else palette.ink
     val text = @Composable { Text(site.text, color = color, fontWeight = FontWeight.SemiBold, style = TypeScale.label) }
     val name = @Composable { inner: Modifier ->
         NameText(site.name, inner, TypeScale.heading, palette.ink, maxLines = 2)
@@ -251,7 +259,7 @@ private fun SiteLine(site: SiteCount, across: Int, onChoose: (() -> Unit)?) {
     }
 }
 
-/** Sites where everything answers: their name, their number, and a tick for each device. Many are one bar. */
+/** Sites where no device is offline: their name, their number, and a tick for each device. Many are one bar. */
 @Composable
 private fun CalmSites(sites: List<SiteCount>, columns: Int, across: Int, onChoose: (SiteCount) -> Unit) = Row(
     Modifier.padding(horizontal = LocalPageSide.current - Spacing.small),
@@ -268,7 +276,7 @@ private fun CalmSites(sites: List<SiteCount>, columns: Int, across: Int, onChoos
                 NameText(site.name, Modifier.weight(1f), TypeScale.label, palette.ink, maxLines = 2)
                 Text(site.text, color = palette.muted, style = TypeScale.label)
             }
-            if (columns > 1) DeviceTicks(offline = 0, unknown = 0, site.counts.total, across)
+            if (columns > 1) DeviceTicks(offline = 0, site.counts.unknown, site.counts.online, across)
         }
     }
     repeat(columns - sites.size) { Spacer(Modifier.weight(1f)) }
@@ -293,7 +301,10 @@ internal fun DeviceLine(device: DeviceRow, isChosen: Boolean, onOpen: () -> Unit
         if (isLarge) {
             Column(Modifier.padding(vertical = 10.dp), Arrangement.spacedBy(2.dp)) {
                 words(Modifier)
-                Text(device.value.withWholeUnits, color = palette.ink, style = TypeScale.label)
+                Row(Modifier, Arrangement.spacedBy(6.dp), Alignment.CenterVertically) {
+                    if (device.namesState) DeviceSign(device.state)
+                    Text(device.value.withWholeUnits, color = palette.ink, style = TypeScale.label)
+                }
                 device.below?.let { Text(it.withWholeUnits, color = palette.muted, style = TypeScale.caption) }
             }
         } else {
@@ -315,12 +326,12 @@ internal fun DeviceLine(device: DeviceRow, isChosen: Boolean, onOpen: () -> Unit
     }
 }
 
-/** The kind of the device. One that does not answer has a sign on it. */
+/** The kind of the device, with a sign for its state. A list of devices that are online needs none. */
 @Composable
 private fun DeviceMark(device: DeviceRow) = Box(Modifier.size(30.dp)) {
     val palette = LocalPalette.current
     Icon(painterResource(device.icon), contentDescription = null, Modifier.size(24.dp), palette.ink)
-    if (device.state == DeviceState.ONLINE) return@Box
+    if (device.state == DeviceState.ONLINE && !device.namesState) return@Box
     Box(Modifier.align(Alignment.BottomEnd).size(18.dp).background(palette.canvas, CircleShape), Alignment.Center) {
         DeviceSign(device.state, size = 16.dp)
     }

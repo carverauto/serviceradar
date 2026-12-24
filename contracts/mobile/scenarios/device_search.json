@@ -23,7 +23,7 @@
     },
     {
       "expect": {
-        "query": "in:devices sort:is_available:asc,availability:asc,hostname:asc",
+        "query": "in:devices availability:available sort:hostname:asc,ip:asc,uid:asc",
         "custom": false,
         "rows": [
           "host01.example.com",
@@ -36,7 +36,7 @@
           },
           {
             "request": "POST /api/query",
-            "text": "in:devices sort:is_available:asc,availability:asc,hostname:asc"
+            "text": "in:devices availability:available sort:hostname:asc,ip:asc,uid:asc"
           }
         ]
       }

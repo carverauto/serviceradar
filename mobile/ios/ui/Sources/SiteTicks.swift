@@ -33,18 +33,22 @@ public struct SiteTicks: View {
     private func draw(_ context: GraphicsContext, _ size: CGSize, _ parts: [(UptimeStrip.State, Int)]) {
         // A few devices are no reason for wide blocks.
         let pitch = min(size.width / Double(max(most, 1)), 13)
+        let high = boxHeight(size)
         let states = parts.flatMap { Array(repeating: $0.0, count: $0.1) }
         for (index, state) in states.enumerated() {
             let x = Double(index) * pitch
             switch state {
             case .offline: context.bar(x, 0, pitch - 1.6, size.height, tone.critical, radius: 1.5)
             case .unknown:
-                let box = CGRect(x: x + 0.75, y: size.height / 2 - 6, width: pitch - 3.1, height: 12)
+                let box = CGRect(x: x + 0.75, y: (size.height - high) / 2, width: pitch - 3.1, height: high)
                 context.stroke(Path(roundedRect: box, cornerRadius: 1.5), with: .color(tone.ink), lineWidth: 1.5)
             case .online: context.bar(x, size.height / 2 - 4, 2, 8, tone.outline)
             }
         }
     }
+
+    /// With its line it has room in a quiet row, too.
+    private func boxHeight(_ size: CGSize) -> Double { min(12, size.height - 1.5) }
 
     private func draw(_ context: GraphicsContext, _ size: CGSize, offline: Double, unknown: Double) {
         let red = offline > 0 ? max(3, offline * size.width) : 0
@@ -52,7 +56,8 @@ public struct SiteTicks: View {
         context.bar(0, 0, red, size.height, tone.critical, radius: 1.5)
         let start = red + (red > 0 ? 2 : 0)
         if open > 0 {
-            let box = CGRect(x: start + 0.75, y: size.height / 2 - 6, width: max(open - 1.5, 1), height: 12)
+            let high = boxHeight(size)
+            let box = CGRect(x: start + 0.75, y: (size.height - high) / 2, width: max(open - 1.5, 1), height: high)
             context.hatch(box, tone.outline)
             context.stroke(Path(roundedRect: box, cornerRadius: 1.5), with: .color(tone.ink), lineWidth: 1.5)
         }

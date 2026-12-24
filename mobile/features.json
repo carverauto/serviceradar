@@ -359,7 +359,12 @@
         "devices_no_sites.json",
         "devices_very_many.json",
         "devices_empty.json",
-        "devices_refresh_fails.json"
+        "devices_empty_later.json",
+        "devices_refresh_fails.json",
+        "devices_segments.json",
+        "devices_segment_stays.json",
+        "devices_none_online.json",
+        "devices_refused.json"
       ],
       "ios": {
         "state": "done",

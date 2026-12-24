@@ -2,10 +2,11 @@ import ServiceRadarDesign
 import ServiceRadarExplore
 import SwiftUI
 
-/// What kind of device it is. A sign on it says that it is offline or that nobody knows.
+/// What kind of device it is, with a sign for its state.
 struct DeviceGlyph: View {
     let type: String?
     let standing: DeviceStanding
+    let hasSign: Bool
 
     var body: some View {
         Image(systemName: symbol)
@@ -15,7 +16,7 @@ struct DeviceGlyph: View {
             .foregroundStyle(Palette.ink)
             .frame(width: 28, height: 28)
             .overlay(alignment: .bottomTrailing) {
-                if let sign {
+                if hasSign {
                     Image(systemName: sign.symbol)
                         .font(.system(size: 13, weight: .bold))
                         .foregroundStyle(Palette.canvas, sign.color)
@@ -26,11 +27,11 @@ struct DeviceGlyph: View {
             .accessibilityHidden(true)
     }
 
-    private var sign: (symbol: String, color: Color)? {
+    private var sign: (symbol: String, color: Color) {
         switch standing {
         case .offline: ("xmark.circle.fill", Status.critical.fill)
         case .unknown: ("questionmark.circle.fill", Palette.outline)
-        case .online: nil
+        case .online: ("checkmark.circle.fill", Palette.outline)
         }
     }
 

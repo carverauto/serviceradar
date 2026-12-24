@@ -5,10 +5,13 @@ final class DeviceTests: XCTestCase {
         let phone = try Phone(self)
         phone.signInFromStart()
         phone.openTab("Devices")
-        // The tab begins with the devices that are offline.
-        phone.see(text: "host02.example.com")
+        // The tab begins with the devices that are online.
+        phone.see(text: "host01.example.com")
+        XCTAssertFalse(phone.element("host02.example.com").exists)
         phone.tap("All 45")
-        phone.scroll(to: phone.element("host01.example.com"))
+        // One list by name, whatever their state is.
+        phone.scroll(to: phone.element("host02.example.com"))
+        phone.scroll(to: phone.element("host03.example.com"))
 
         phone.tap("Search")
         try StubServer.add(.init(path: StubServer.queries(of: "devices"), status: 503, times: 1))
@@ -37,6 +40,25 @@ final class DeviceTests: XCTestCase {
         phone.waitForRequest("the second page") { $0.body?.cursor == "20" }
         phone.scroll(to: phone.element("host45.example.com"))
         phone.waitForRequest("the third page") { $0.body?.cursor == "40" }
+    }
+
+    @MainActor func testKeepsTheChosenDevicesAfterOneWasOpen() throws {
+        let phone = try Phone(self)
+        phone.signInFromStart()
+        phone.openTab("Devices")
+        phone.see(phone.app.buttons["Online 35"])
+        phone.tap("Offline 5")
+        phone.scroll(to: phone.element("host02.example.com")).tap()
+        phone.see(phone.labelled("Offline for "))
+        phone.goBack()
+        phone.see(text: "host42.example.com")
+        XCTAssertFalse(phone.element("host01.example.com").exists)
+
+        try StubServer.tell("calm")
+        phone.pull(until: phone.app.buttons["Offline 0"])
+        phone.see(phone.app.buttons["Online 214"])
+        phone.tap("Offline 0")
+        phone.see(text: "No device is offline.")
     }
 
     @MainActor func testShowsWhenADeviceDidNotAnswer() throws {

@@ -78,16 +78,12 @@ extension DevicesScreen {
         guard isOverview else { return list.contents(installation: name, context) }
         return ListContents(
             [list.rows], ExploreList.devices.pages.rows(list.rows.results.pages, context),
-            empty: noDevicesText(name), refreshes: true, name: name, countsFailure: tally == nil ? nil : counts.failure,
-            goodAt: goodAt, context)
+            empty: segment.emptyText(at: site) ?? noDevicesText(name), refreshes: true, name: name,
+            countsFailure: tally == nil ? nil : counts.failure, goodAt: goodAt, context)
     }
 
-    /// The server answered that there is no device.
-    public var isEmpty: Bool {
-        let results = list.rows.results
-        return isOverview && !isAsking && results.phase == .idle && !results.pages.isEmpty
-            && results.pages.allSatisfy(\.rows.isEmpty) && !results.hasMore && (tally?.counts.all ?? 0) == 0
-    }
+    /// There is no device, and no question about it is under way.
+    public var isEmpty: Bool { hasNoDevices && !isAsking && list.rows.results.phase == .idle }
 }
 
 extension ResultScreen {

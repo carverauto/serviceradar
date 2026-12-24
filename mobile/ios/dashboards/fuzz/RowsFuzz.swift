@@ -35,7 +35,7 @@ func checkRows(of result: SRQLResult) {
 private func checkDevices(_ rows: [SRQLRow]) {
     if let tally = DeviceTally(rows) {
         for site in tally.sites { _ = site.text(context.formats) }
-        _ = tally.segments(at: nil).map { tally.title(of: $0, at: nil, context.formats) }
+        _ = DeviceSegment.allCases.map { $0.title(tally.count($0, at: nil), context.formats) }
     }
     _ = CameraTally(rows)?.sentence(context.formats)
     for row in rows.prefix(1) {

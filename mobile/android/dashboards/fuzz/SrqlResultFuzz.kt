@@ -17,6 +17,7 @@ import com.serviceradar.mobile.explore.TraceView
 import com.serviceradar.mobile.explore.device.DeviceGroup
 import com.serviceradar.mobile.explore.device.DevicePage
 import com.serviceradar.mobile.explore.device.DevicesChoice
+import com.serviceradar.mobile.explore.device.DevicesSegment
 import com.serviceradar.mobile.explore.device.DevicesTally
 import com.serviceradar.mobile.explore.device.Measure
 import com.serviceradar.mobile.explore.device.PortRates
@@ -104,10 +105,12 @@ object SrqlResultFuzz {
             check(!page.view(formats, now)?.sentence.isNullOrEmpty())
         }
         val tally = DevicesTally.of(result.rows)
-        for (segment in tally?.segments(null).orEmpty().values) check(segment > 0)
+        check(DevicesSegment.entries.all { (tally?.count(it, null) ?: 0) >= 0 })
         val devices = result.rows.map { ExploreList.DEVICES.row(it, formats, now) }
-        val groups = DeviceGroup.of(devices, isWhole = true, tally, DevicesChoice(), formats, now)
-        check(groups.sumOf { it.rows.size } == devices.size)
+        val list = DeviceGroup.of(DevicesChoice().shown(tally), devices, isWhole = true, site = null, formats, now)
+        for (groups in listOf(list, DeviceGroup.byState(devices, formats, now))) {
+            check(groups.sumOf { it.rows.size } == devices.size)
+        }
         CameraTally.listed(result.rows, hasMore = false).sentence
         result.rows.forEach { CameraState.text(it, now) }
     }

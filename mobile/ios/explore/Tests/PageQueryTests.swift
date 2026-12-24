@@ -15,8 +15,9 @@ import Testing
             "devices_by_site": PartQuery.devicesBySiteAndState.text,
             "devices_offline_newest": PartQuery.devices(.offline, at: nil),
             "devices_offline_newest_of_site": PartQuery.devices(.offline, at: "SITE01"),
-            "devices_unknown_newest": PartQuery.devices(.unknown, at: nil),
-            "devices_unknown_newest_of_site": PartQuery.devices(.unknown, at: "SITE01"),
+            "devices_online": PartQuery.devices(.online, at: nil),
+            "devices_online_of_site": PartQuery.devices(.online, at: "SITE01"),
+            "devices_all": PartQuery.devices(.all, at: nil),
             "devices_of_site": PartQuery.devices(.all, at: "SITE01"),
             "device_history": PartQuery.changes(of: device).text,
             "device_alerts": PartQuery.openAlerts(ofAny: [device]).text,
@@ -36,6 +37,5 @@ import Testing
         let examples = try JSONDecoder().decode([Example].self, from: contract("page_queries"))
             .filter { !["cameras_not_online_first", "cameras_online"].contains($0.id) }
         #expect(queries == Dictionary(uniqueKeysWithValues: examples.map { ($0.id, $0.text) }))
-        #expect(PartQuery.devices(.all, at: nil) == ExploreQuery(.devices).text)
     }
 }

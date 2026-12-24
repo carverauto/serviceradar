@@ -1,0 +1,138 @@
+{
+  "about": "When no device is online the tab begins with those that are offline, and when none is offline either, with all of them. A site is not in trouble because nobody knows about its devices.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by tags.site,availability\" sort:availability:desc,devices:desc limit:500": {
+          "json": {
+            "results": [
+              {"tags.site": "SITE02", "availability": "unknown", "devices": 3},
+              {"tags.site": "SITE01", "availability": "unavailable", "devices": 1}
+            ],
+            "schema": {"columns": ["tags.site", "availability", "devices"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices availability:unavailable sort:last_seen:desc": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000371", "name": "host371", "hostname": "host371.example.com", "ip": "192.0.2.121", "device_type": "Switch", "availability_state": "unavailable", "availability_changed_at": "2026-06-12T11:43:00Z", "last_seen_time": "2026-06-12T11:42:00Z", "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices availability:available sort:hostname:asc,ip:asc,uid:asc": {
+          "json": {
+            "results": [],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices sort:hostname:asc,ip:asc,uid:asc": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000375", "name": "host375", "hostname": "host375.example.com", "ip": "192.0.2.125", "device_type": "Switch", "availability_state": "unknown", "availability_changed_at": null, "last_seen_time": "2026-06-12T11:42:00Z", "is_active": true, "tags": {"site": "SITE02"}}
+            ],
+            "schema": {
+              "columns": [
+                "uid",
+                "name",
+                "hostname",
+                "ip",
+                "device_type",
+                "availability_state",
+                "availability_changed_at",
+                "last_seen_time",
+                "is_active",
+                "tags"
+              ]
+            },
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "open_tab", "tab": "devices"},
+    {
+      "expect": {
+        "sites": [{"name": "SITE01", "text": "1 of 1 offline"}, {"name": "SITE02", "text": "3 of 3 unknown"}],
+        "segments": ["Online 0", "Offline 1", "All 4"],
+        "segment": "Offline 1",
+        "groups": [
+          {
+            "title": null,
+            "rows": [{"name": "host371", "detail": "Switch at SITE01", "value": "17 min", "below": "since 11:43"}]
+          }
+        ],
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:devices stats:\"count() as devices by tags.site,availability\" sort:availability:desc,devices:desc limit:500"
+          },
+          {"request": "POST /api/query", "text": "in:devices availability:unavailable sort:last_seen:desc"}
+        ]
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:devices stats:\"count() as devices by tags.site,availability\" sort:availability:desc,devices:desc limit:500": {
+          "json": {
+            "results": [{"tags.site": "SITE02", "availability": "unknown", "devices": 3}],
+            "schema": {"columns": ["tags.site", "availability", "devices"]},
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "pull"},
+    {
+      "expect": {
+        "segments": ["Online 0", "Offline 0", "All 3"],
+        "segment": "All 3",
+        "groups": [
+          {
+            "title": null,
+            "rows": [{"name": "host375", "detail": "Switch at SITE02", "value": "Unknown", "below": null}]
+          }
+        ],
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:devices stats:\"count() as devices by tags.site,availability\" sort:availability:desc,devices:desc limit:500"
+          },
+          {"request": "POST /api/query", "text": "in:devices sort:hostname:asc,ip:asc,uid:asc"}
+        ]
+      }
+    },
+    {"do": "open_segment", "segment": "Online"},
+    {"expect": {"segment": "Online 0", "groups": [], "message": "No device is online."}}
+  ]
+}

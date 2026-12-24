@@ -57,9 +57,11 @@ extension LooksTests {
 
     @MainActor func devices(_ phone: Phone) {
         phone.openTab("Devices")
-        phone.see(text: "host02.example.com")
+        phone.see(text: "host01.example.com")
         phone.screenshot("devices")
         phone.scroll(to: phone.app.buttons["All 45"], inList: true).tap()
+        phone.see(text: "host02.example.com")
+        phone.screenshot("devices-all")
         phone.scroll(to: phone.element("host01.example.com"), inList: true).tap()
         phone.see(phone.labelled("Online for "))
         phone.screenshot("device")

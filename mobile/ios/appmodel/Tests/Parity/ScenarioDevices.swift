@@ -55,10 +55,7 @@ extension ScenarioScreens {
 
     private func listValue(of key: String, _ screen: DevicesScreen) throws -> JSONValue? {
         let (tally, formats) = (screen.tally, context.formats)
-        let segments = tally?.segments(at: screen.site) ?? []
-        func title(_ segment: DeviceSegment) -> String {
-            tally?.title(of: segment, at: screen.site, formats) ?? segment.rawValue
-        }
+        let segments = screen.segments(formats)
         switch key {
         case "sites":
             return .array(
@@ -66,13 +63,14 @@ extension ScenarioScreens {
         case "rows_failure": return word(screen.contents(installation: name, context).failure)
         case "message": return word(screen.contents(installation: name, context).message)
         case "more_sites": return word(tally?.moreSites(formats))
-        case "segments": return texts(segments.map(title))
-        case "segment": return segments.isEmpty ? .null : .string(title(screen.segment))
+        case "query": return .string(screen.text)
+        case "segments": return texts(segments.map(\.title))
+        case "segment": return word(segments.first { $0.value == screen.segment }?.title)
         case "groups":
             return .array(
                 (screen.groups(context) ?? []).map { group in
                     .object([
-                        "title": .string(group.title),
+                        "title": word(group.title),
                         "rows": .array(
                             group.rows.map { row in
                                 object([

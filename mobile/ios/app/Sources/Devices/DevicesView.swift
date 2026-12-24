@@ -1,10 +1,12 @@
 import ServiceRadarAppModel
+import ServiceRadarDashboards
 import ServiceRadarDesign
 import ServiceRadarExplore
 import ServiceRadarUI
 import SwiftUI
 
-/// The tab Devices: how each site is, and the devices of one state. With a search or a filter it is a list.
+/// The tab Devices: how each site is, and the devices that are online, offline or all of them. With a search or a filter
+/// it is a list.
 struct DevicesView: View {
     let screen: DevicesScreen
     let place: Place
@@ -48,7 +50,7 @@ struct DevicesView: View {
                 }
             }
             Button("Edit query", systemImage: "chevron.left.forwardslash.chevron.right") {
-                place.screens.openEditor(list.text, in: place.tab)
+                place.screens.openEditor(screen.text, in: place.tab)
             }
         } label: {
             Label("Filter", systemImage: "slider.horizontal.3")
@@ -80,17 +82,15 @@ private struct DevicesPage: View {
             LazyVStack(alignment: .leading, spacing: 0) {
                 PageTitle("Devices").padding(.horizontal, side)
                 if showsSearch { search }
-                if let tally = screen.tally {
-                    DeviceSites(screen: screen, tally: tally, formats: context.formats)
-                    segments(tally, context)
-                }
+                if let tally = screen.tally { DeviceSites(screen: screen, tally: tally, formats: context.formats) }
+                segments(context.formats)
                 if isEmpty {
                     noDevices
                 } else if let message = contents.message {
                     VStack(alignment: .leading, spacing: Spacing.small) {
                         Problem(text: message, retry: retry)
                         if contents.canEdit {
-                            LinkRow(title: "Edit query") { place.screens.openEditor(screen.list.text, in: place.tab) }
+                            LinkRow(title: "Edit query") { place.screens.openEditor(screen.text, in: place.tab) }
                         }
                     }
                     .padding(.horizontal, side)
@@ -144,10 +144,8 @@ private struct DevicesPage: View {
     }
 
     /// Nothing when there is nothing to choose from.
-    @ViewBuilder private func segments(_ tally: DeviceTally, _ context: RowContext) -> some View {
-        let segments = tally.segments(at: screen.site).map { segment in
-            (segment, tally.title(of: segment, at: screen.site, context.formats))
-        }
+    @ViewBuilder private func segments(_ formats: Formats) -> some View {
+        let segments = screen.segments(formats)
         if !segments.isEmpty {
             SegmentChoice(
                 "Devices", segments, chosen: Binding(get: { screen.segment }, set: { screen.open($0) })
@@ -159,7 +157,7 @@ private struct DevicesPage: View {
 
     @ViewBuilder private func groups(_ context: RowContext) -> some View {
         ForEach(screen.groups(context) ?? []) { group in
-            SectionHeader(group.title)
+            if let title = group.title { SectionHeader(title) } else { Color.clear.frame(height: Spacing.small) }
             ForEach(group.rows) { row in
                 DeviceRowView(row: row, isLast: row.id == group.rows.last?.id, isChosen: isOpen(row)) {
                     place.openFromList { place.screens.openDevice(row, in: place.tab) }
@@ -211,7 +209,7 @@ private struct DeviceRowView: View {
 
     private var line: some View {
         HStack(spacing: 12) {
-            DeviceGlyph(type: row.type, standing: row.standing)
+            DeviceGlyph(type: row.type, standing: row.standing, hasSign: row.namesState || row.standing != .online)
             VStack(alignment: .leading, spacing: 2) {
                 NameText(row.name).font(TypeScale.heading)
                 if let detail = row.detail {

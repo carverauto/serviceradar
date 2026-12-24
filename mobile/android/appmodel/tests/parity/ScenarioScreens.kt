@@ -140,7 +140,7 @@ class ScenarioScreens(
 
             "edit_query" -> {
                 screens.openEditor(tab, (shown as? DevicesScreen)?.text ?: shown<ListScreen>().filter.state.value.text)
-                parameter("text").let { shown<EditorScreen>().edit(it, it.length) }
+                parameters["text"]?.text?.let { shown<EditorScreen>().edit(it, it.length) }
                 screens.run(tab)
             }
 

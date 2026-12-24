@@ -10,24 +10,27 @@ public struct DeviceRow: Identifiable, Sendable {
     public let type: String?
     /// "Switch at Porto"
     public let detail: String?
-    /// "17 min" for a device that is offline.
+    /// "17 min" for a device that is offline, among others that are.
     public let value: String
     /// "since 11:43"
     public let below: String?
+    /// The row stands among devices in other states, so that its own has to be seen.
+    public let namesState: Bool
     public var id: String { source.id }
 
     /// `namesSite` when the title above the row does not have it.
-    public init(_ source: ExploreRow, namesSite: Bool = true, _ context: RowContext) {
+    public init(_ source: ExploreRow, namesSite: Bool = true, namesState: Bool = false, _ context: RowContext) {
         let row = source.source
         let standing = DeviceStanding(row.text("availability_state"))
         let since = row.time("availability_changed_at")
         let length = since.map { lengthText(from: $0, to: context.now) }
         self.source = source
         self.standing = standing
+        self.namesState = namesState
         name = deviceName(row) ?? noValue
         type = row.text("device_type")
         detail = devicePlace(row, namesSite: namesSite)
-        if standing == .offline {
+        if standing == .offline, !namesState {
             value = length ?? standing.rawValue
             below = since.map { "since \(context.point($0))" }
         } else {
@@ -37,44 +40,42 @@ public struct DeviceRow: Identifiable, Sendable {
     }
 }
 
-/// The devices of a list in one state, such as "Offline at Porto".
+/// Devices of a list below one title.
 public struct DeviceGroup: Identifiable, Sendable {
-    public let standing: DeviceStanding
-    public let title: String
+    /// "Offline at Porto". Nil when the control above the list says it all.
+    public let title: String?
     public let rows: [DeviceRow]
-    public var id: DeviceStanding { standing }
+    public var id: String { title ?? "" }
 
-    /// The rows of a segment. `isWhole` when they are all of it, and can be put in order. `tally` is nil when the devices
-    /// could not be counted.
-    public static func groups(
-        _ rows: [ExploreRow], isWhole: Bool, _ segment: DeviceSegment, at site: String?, _ tally: DeviceTally?,
-        _ context: RowContext
-    ) -> [DeviceGroup] {
-        let site = site ?? (segment == .offline ? tally?.onlySiteOffline : nil)
-        let ordered = isWhole ? ordered(rows, segment) : rows
-        let byStanding = Dictionary(grouping: ordered) { DeviceStanding($0.source.text("availability_state")) }
+    /// The rows of a search or a filter, by their state. The server has put them in order.
+    public static func byState(_ rows: [ExploreRow], _ context: RowContext) -> [Self] {
+        let byStanding = Dictionary(grouping: rows) { DeviceStanding($0.source.text("availability_state")) }
         return DeviceStanding.allCases.compactMap { standing in
             byStanding[standing].map { rows in
-                DeviceGroup(
-                    standing: standing, title: site.map { "\(standing.rawValue) at \($0)" } ?? standing.rawValue,
-                    rows: rows.map { DeviceRow($0, namesSite: site == nil, context) })
+                Self(title: standing.rawValue, rows: rows.map { DeviceRow($0, context) })
             }
         }
     }
 
-    /// First those that failed first, or those that were seen last. The server knows no order by the change.
-    private static func ordered(_ rows: [ExploreRow], _ segment: DeviceSegment) -> [ExploreRow] {
-        switch segment {
-        case .all: return rows
-        case .offline:
-            let keys = rows.map { row in
-                (row.source.time("availability_changed_at") ?? .distantFuture, deviceName(row.source) ?? "", row)
-            }
-            return keys.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2)
-        case .unknown:
-            let keys = rows.enumerated().map { ($1.source.time("last_seen_time") ?? .distantPast, $0, $1) }
-            return keys.sorted { ($1.0, $0.1) < ($0.0, $1.1) }.map(\.2)
+    /// The rows of a segment as one list. `isWhole` when they are all of it. Without rows there is no group.
+    public static func of(
+        _ segment: DeviceSegment, _ rows: [ExploreRow], isWhole: Bool, at site: String?, _ context: RowContext
+    ) -> [Self] {
+        guard !rows.isEmpty else { return [] }
+        let ordered = segment == .offline && isWhole ? firstToFailFirst(rows) : rows
+        return [
+            Self(
+                title: site.map { "\(segment == .all ? "All devices" : segment.rawValue) at \($0)" },
+                rows: ordered.map { DeviceRow($0, namesSite: site == nil, namesState: segment == .all, context) })
+        ]
+    }
+
+    /// The server knows no order by the change.
+    private static func firstToFailFirst(_ rows: [ExploreRow]) -> [ExploreRow] {
+        let keys = rows.map { row in
+            (row.source.time("availability_changed_at") ?? .distantFuture, deviceName(row.source) ?? "", row)
         }
+        return keys.sorted { ($0.0, $0.1) < ($1.0, $1.1) }.map(\.2)
     }
 }
 

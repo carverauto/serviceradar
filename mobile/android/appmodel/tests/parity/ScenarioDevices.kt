@@ -51,7 +51,7 @@ class ScenarioDevices(
     private fun performOnTab(tab: Tab, screen: DevicesScreen, action: String, parameters: JsonObject): Boolean {
         fun parameter(name: String) = parameters.getValue(name).text
         when (action) {
-            "open_segment" -> screen.choose(segments(screen).keys.single { it.title == parameter("segment") })
+            "open_segment" -> screen.choose(screen.segments.keys.single { it.title == parameter("segment") })
 
             "choose_site" -> {
                 val site = parameters.getValue("site").jsonPrimitive.contentOrNull
@@ -113,8 +113,6 @@ class ScenarioDevices(
     /** With a search or a filter the list is about all devices. */
     private fun tally(screen: DevicesScreen) = screen.tally.value?.takeIf { screen.filter.state.value.isPlain }
 
-    private fun segments(screen: DevicesScreen) = tally(screen)?.segments(screen.choice.value.site).orEmpty()
-
     private fun rows(screen: DevicesScreen): RowsView {
         val empty = screen.emptyText(ready().installation.displayName)
         return RowsView.of(screen.rows.state.value, empty, {
@@ -126,7 +124,7 @@ class ScenarioDevices(
 
     private fun groups(screen: DevicesScreen): List<DeviceGroup> {
         val view = rows(screen)
-        return DeviceGroup.of(view.rows, !view.hasMore, tally(screen), screen.choice.value, formats, now)
+        return screen.groups(view.rows, !view.hasMore, formats, now)
     }
 
     private fun valueOfTab(screen: DevicesScreen, key: String): JsonElement? = when (key) {
@@ -136,12 +134,9 @@ class ScenarioDevices(
 
         "more_sites" -> JsonPrimitive(tally(screen)?.moreSites)
 
-        "segments" -> texts(segments(screen).map(::segment))
+        "segments" -> texts(screen.segments.map(::segment))
 
-        "segment" -> {
-            val chosen = tally(screen)?.segment(screen.choice.value)
-            JsonPrimitive(segments(screen).entries.find { it.key == chosen }?.let(::segment))
-        }
+        "segment" -> JsonPrimitive(screen.segments.entries.find { it.key == screen.segment }?.let(::segment))
 
         "groups" -> JsonArray(
             groups(screen).map { group ->
@@ -168,7 +163,7 @@ class ScenarioDevices(
         else -> null
     }
 
-    private fun segment(entry: Map.Entry<DevicesSegment, Int>) = entry.key.withCount(entry.value)
+    private fun segment(entry: Map.Entry<DevicesSegment, Int?>) = entry.key.withCount(entry.value)
 
     private fun valueOfPage(screen: DeviceScreen, key: String): JsonElement? {
         val page = screen.page.value

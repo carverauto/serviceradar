@@ -155,6 +155,16 @@
             "pagination": {"next_cursor": null}
           }
         },
+        "POST /api/query in:devices availability:available sort:hostname:asc,ip:asc,uid:asc": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-900000000601", "name": "acc-sw-0001", "hostname": "acc-sw-0001.example.com", "ip": "2001:db8::259", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "last_seen_time": "2026-06-12T12:00:00Z", "is_active": true, "tags": {"site": "Dublin"}},
+              {"uid": "sr:00000000-0000-4000-8000-900000000602", "name": "acc-sw-0002", "hostname": "acc-sw-0002.example.com", "ip": "2001:db8::25a", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "last_seen_time": "2026-06-12T12:00:00Z", "is_active": true, "tags": {"site": "Site 006"}}
+            ],
+            "schema": {"columns": ["uid", "name", "hostname", "ip", "device_type"]},
+            "pagination": {"next_cursor": "cursor-2"}
+          }
+        },
         "POST /api/query in:devices availability:unavailable sort:last_seen:desc": {
           "json": {
             "results": [
@@ -200,11 +210,31 @@
           {"name": "Site 055", "text": "70"}
         ],
         "more_sites": "128 more sites, all online",
-        "segments": ["Offline 315", "All 12,480"],
+        "segments": ["Online 12,165", "Offline 315", "All 12,480"],
+        "segment": "Online 12,165",
+        "groups": [
+          {
+            "title": null,
+            "rows": [
+              {"name": "acc-sw-0001", "detail": "Switch at Dublin", "value": "Online", "below": "for 44 days"},
+              {"name": "acc-sw-0002", "detail": "Switch at Site 006", "value": "Online", "below": "for 44 days"}
+            ]
+          }
+        ],
+        "more": true,
+        "sent": [
+          {"request": "POST /api/query", "text": "in:devices stats:\"count() as devices by tags.site,availability\" sort:availability:desc,devices:desc limit:500"},
+          {"request": "POST /api/query", "text": "in:devices availability:available sort:hostname:asc,ip:asc,uid:asc"}
+        ]
+      }
+    },
+    {"do": "open_segment", "segment": "Offline"},
+    {
+      "expect": {
         "segment": "Offline 315",
         "groups": [
           {
-            "title": "Offline",
+            "title": null,
             "rows": [
               {"name": "ap-221", "detail": "Access Point at Lisbon", "value": "12 min", "below": "since 11:48"},
               {"name": "ap-222", "detail": "Access Point at Lisbon", "value": "12 min", "below": "since 11:48"},
@@ -214,10 +244,7 @@
           }
         ],
         "more": true,
-        "sent": [
-          {"request": "POST /api/query", "text": "in:devices stats:\"count() as devices by tags.site,availability\" sort:availability:desc,devices:desc limit:500"},
-          {"request": "POST /api/query", "text": "in:devices availability:unavailable sort:last_seen:desc"}
-        ]
+        "sent": [{"request": "POST /api/query", "text": "in:devices availability:unavailable sort:last_seen:desc"}]
       }
     }
   ]

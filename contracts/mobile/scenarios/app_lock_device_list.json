@@ -30,7 +30,7 @@
           },
           {
             "request": "POST /api/query",
-            "text": "in:devices sort:is_available:asc,availability:asc,hostname:asc"
+            "text": "in:devices availability:available sort:hostname:asc,ip:asc,uid:asc"
           }
         ]
       }
@@ -67,7 +67,7 @@
           },
           {
             "request": "POST /api/query",
-            "text": "in:devices sort:is_available:asc,availability:asc,hostname:asc"
+            "text": "in:devices availability:available sort:hostname:asc,ip:asc,uid:asc"
           },
           {
             "request": "POST /oauth/token",
@@ -116,7 +116,7 @@
           },
           {
             "request": "POST /api/query",
-            "text": "in:devices sort:is_available:asc,availability:asc,hostname:asc"
+            "text": "in:devices availability:available sort:hostname:asc,ip:asc,uid:asc"
           }
         ]
       }
