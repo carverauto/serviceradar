@@ -109,11 +109,11 @@ Select a camera's picture or name on `/cameras` to open its page with live
 video playing. While video plays there, use the full screen button in the
 corner of the picture, or click the video (or focus it and press Space or
 Enter) to pause and resume the live picture. A small paused badge appears in
-the bottom-left corner while frozen, and live metadata overlay pills stay on
-screen until you resume. If the relay is interrupted while paused, the pause
-ends (and cannot be re-engaged while reconnecting) so the recovered stream plays
-live without stale overlay pills. Picking another camera from the list beside
-the video keeps you on live video.
+the bottom-left corner while frozen (at the top in full screen), and live
+metadata overlay pills stay on screen until you resume. If the relay is
+interrupted while paused, the pause ends (and cannot be re-engaged while
+reconnecting) so the recovered stream plays live without stale overlay pills.
+Picking another camera from the list beside the video keeps you on live video.
 
 **Full screen** on `/cameras` hides everything except the cameras and their
 names, for a wall display. Press Esc to leave. Choose the number of cameras

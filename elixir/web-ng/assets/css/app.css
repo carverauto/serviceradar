@@ -5202,6 +5202,13 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   aspect-ratio: auto;
 }
 
+.sr-camera-live-stage:fullscreen .sr-camera-relay-player,
+.sr-camera-live-stage:fullscreen .sr-camera-relay-frame,
+.sr-camera-live-stage:fullscreen .sr-camera-relay-canvas,
+.sr-camera-live-stage:fullscreen .sr-camera-relay-video {
+  background: #000;
+}
+
 .sr-camera-live-stage:fullscreen .sr-camera-relay-canvas,
 .sr-camera-live-stage:fullscreen .sr-camera-relay-video {
   height: 100%;
