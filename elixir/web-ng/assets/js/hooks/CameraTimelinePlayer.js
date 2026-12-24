@@ -1986,7 +1986,8 @@ export default {
       this.copyBadge.dataset.servedCopy = ""
       return
     }
-    this.copyBadge.textContent = `Serving: ${copy}`
+    // The header can carry qualifiers after the copy ("local; provisional"); viewers see the copy.
+    this.copyBadge.textContent = `Serving: ${copy.split(";")[0].trim()}`
     this.copyBadge.dataset.servedCopy = copy
   },
 

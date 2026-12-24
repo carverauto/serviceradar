@@ -466,7 +466,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
     refute has_element?(cam_view, "#block-timeline-start-#{block_uncataloged.id}")
 
     assert cam_html =~ "Cataloged · Sealed"
-    assert cam_html =~ "present (provisional)"
+    refute cam_html =~ "provisional"
     assert cam_html =~ "verified"
     assert cam_html =~ "version synth-stageb-ver-01"
     assert cam_html =~ "pending"
@@ -781,6 +781,7 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveDBTest do
 
     assert has_element?(rec_view, "#recording-member-budgets-section")
     assert has_element?(rec_view, "#storage-settings-row-#{@storage_id}")
+    assert has_element?(rec_view, "#recorder-storage-not-qualified")
     assert rec_html =~ "85% of PVC minus max(64 MiB, 1%)"
     assert rec_html =~ "48 MiB"
 

@@ -90,7 +90,8 @@ product owner's decisions of 2026-11-15 are recorded in
   auto-clearing.
 - **D. Unified timeline playback.** One playback surface per camera by
   wall-clock range; each fragment comes from the local copy when present
-  (labelled provisional until local-copy registration exists) and otherwise
+  (provisional in fragment headers until local-copy registration exists; see
+  design PD2) and otherwise
   from the verified archive copy, verified against the same digest. Gaps, time
   basis and serving copy are visible. Reads are bounded, authorized and
   audited.
@@ -126,7 +127,7 @@ deployment change.
   plane's local publication contract (a rotated block is adopted only on proof
   that it continues a reserved block); PD2 plays local copies before
   [local-copy registration](../define-nvr-local-copy-registration/proposal.md)
-  exists, labelled provisional. Destructive operations wait for
+  exists (see design PD2). Destructive operations wait for
   [current-history reconciliation](../define-nvr-current-history-reconciliation/proposal.md)
   after a restore.
 - Composes with the pending `add-nvr-operator-settings` change: reuses its
