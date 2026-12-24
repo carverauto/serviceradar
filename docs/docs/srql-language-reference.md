@@ -727,7 +727,7 @@ an explicit `time:last_24h` or `time:last_7d` clause (or use the `1h` / `24h` /
 
 Camera events emitted by the AXIS Wasm plugin and the native NATS MQTT
 ingestion pipeline use `log_provider:axis-camera` with `log_name:vapix_events`
-(VAPIX WebSocket polling) or `log_name:mqtt_events` (NATS MQTT push):
+(VAPIX WebSocket, sampled or live) or `log_name:mqtt_events` (NATS MQTT push):
 
 ```srql
 in:events log_provider:axis-camera time:last_24h sort:time:desc
