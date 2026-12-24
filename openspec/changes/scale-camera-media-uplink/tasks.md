@@ -9,8 +9,10 @@ Phase 0 decides whether the rest is built. Each later phase ships alone and in o
       per-frame identity, loss and delay report; proof of its own capacity
 - [ ] 0.4 Prototype `StreamMedia` in proto, agent and gateway behind a build-time switch
       that no release enables
-- [ ] 0.5 Run G1 to G6 and the comparison run; try 32, 64 and 96 streams per connection
-- [ ] 0.6 Write the results into qualification.md with hardware and versions. Decide
+- [ ] 0.5 Start the bench's gateway and core nodes with a scheduler count equal to the test
+      pod's CPU limit, not the shipped `+S 2:2` and `+S 4:4`, and record it
+- [ ] 0.6 Run G1 to G6 and the comparison run; try 32, 64 and 96 streams per connection
+- [ ] 0.7 Write the results into qualification.md with hardware and versions. Decide
       pass, middle or stop with the owner. **Nothing below starts before this**
 
 ## 1. One stream per camera
@@ -18,18 +20,22 @@ Phase 0 decides whether the rest is built. Each later phase ships alone and in o
 - [ ] 1.2 Gateway handler: identity at open, one owner process per stream, bounded read,
       forward and wait, acknowledgement each second with lease, expiry and revocation check
 - [ ] 1.3 Refuse at the gateway before core is asked to open a relay
-- [ ] 1.4 Gateway-to-core hop as decided in 0.6
+- [ ] 1.4 Gateway-to-core hop as decided in 0.7
 - [ ] 1.5 Agent: `StreamMedia` when the gateway announces it, otherwise `UploadMedia`;
       transport setting "automatic" or "batched"
 - [ ] 1.6 Agent numbers every frame, including those discarded after packet loss from
       the camera
-- [ ] 1.7 Tests over a real listener: stream beyond 16 MB, slow core, wrong agent, revoked
+- [ ] 1.7 Owner decision 9; gateway and core-elx releases choose their scheduler count as
+      decided, never below today's value and never above the CPU quota
+- [ ] 1.8 Tests over a real listener: stream beyond 16 MB, slow core, wrong agent, revoked
       certificate, core restart, both directions of version skew
 
 ## 2. Connections and loss
 - [ ] 2.1 Media connection pool in the agent, separate from control; spread reopening
-- [ ] 2.2 Core accepts media through a gateway other than the control gateway and stores
-      it; the gateway announces the capability only with such a core
+- [ ] 2.2 The gateway forwards the lease token and core compares it with the relay's stored
+      token in constant time; in the same change or a later one, core accepts media
+      through a gateway other than the control gateway and stores it; the gateway
+      announces the capability only with such a core
 - [ ] 2.3 Per-camera queues, shared budget, keyframe-aligned drop, `dropped` message
 - [ ] 2.4 Recorded streams before viewer-only streams; core tells the agent which are recorded
 - [ ] 2.5 The recorder stores the reason and exact limits of a reported gap

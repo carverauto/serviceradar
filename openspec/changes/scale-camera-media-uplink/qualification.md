@@ -22,8 +22,12 @@ many cameras can be recorded.
   loss and delay for every camera.
 - First prove that the generator and the network carry 1.5 times the step without the
   product in between.
-- Record CPU model, limits, network and versions. Machines used below: gateway 16 CPU and
-  16 GiB, agent 8 CPU and 8 GiB, 10 GbE.
+- Record CPU model, limits, scheduler count of every BEAM node, network and versions.
+  Machines used below: gateway 16 CPU and 16 GiB, agent 8 CPU and 8 GiB, 10 GbE.
+- The bench starts its own gateway and core nodes with an explicit scheduler count equal
+  to the CPU limit of the test pod, so that G1 measures cost per stream and not the
+  shipped caps. A shipped gateway has 2 schedulers and would stop at about 2 CPUs
+  whatever the pod limit (design.md, section 1).
 
 ## Phase 0: stop gate
 
