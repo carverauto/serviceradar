@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/tetratelabs/wazero/api"
 )
@@ -30,6 +31,12 @@ const (
 	pluginHTTPBatchMaxItems           = 128
 	pluginHTTPBatchDefaultConcurrency = 32
 	pluginHTTPBatchMaxConcurrency     = 128
+	// Reserve headroom before the parent plugin execution deadline so a single
+	// unreachable target inside a batch returns a per-item timeout error to the
+	// WASI guest instead of letting the run context kill the module before
+	// submit_result can execute.
+	pluginHTTPBatchSubmitHeadroom = 3 * time.Second
+	pluginHTTPBatchMinItemTimeout = 250 * time.Millisecond
 )
 
 type httpBatchRequestPayload struct {
@@ -150,6 +157,8 @@ func (e *pluginExecution) executePluginHTTPBatchItem(ctx context.Context, rawReq
 		itemReq.ResponseMode = ""
 	}
 
+	itemReq.TimeoutMS = boundPluginHTTPBatchItemTimeoutMS(ctx, itemReq.TimeoutMS)
+
 	respPayload, rawBody, errCode := e.executePluginHTTPRequest(ctx, itemReq)
 	clear(rawBody)
 	if errCode != 0 {
@@ -177,6 +186,37 @@ func clampPluginHTTPBatchConcurrency(requested, itemCount int) int {
 		concurrency = 1
 	}
 	return concurrency
+}
+
+func boundPluginHTTPBatchItemTimeoutMS(ctx context.Context, requestedMS int) int {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return requestedMS
+	}
+
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		return requestedMS
+	}
+
+	maxItem := remaining - pluginHTTPBatchSubmitHeadroom
+	if maxItem < pluginHTTPBatchMinItemTimeout {
+		// Short test/run deadlines still reserve half the remaining window when
+		// enough budget exists for a real HTTP call.
+		maxItem = remaining / 2
+	}
+	if maxItem < pluginHTTPBatchMinItemTimeout {
+		return requestedMS
+	}
+
+	effective := pluginDefaultHTTPTimeout
+	if requestedMS > 0 {
+		effective = time.Duration(requestedMS) * time.Millisecond
+	}
+	if effective > maxItem {
+		return int(maxItem.Milliseconds())
+	}
+	return requestedMS
 }
 
 func pluginHTTPErrorString(code int32) string {
