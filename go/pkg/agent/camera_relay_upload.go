@@ -31,8 +31,16 @@ func (m *cameraRelayManager) receiveMedia(
 	go func() {
 		defer close(media.chunks)
 		for {
+			if err := ctx.Err(); err != nil {
+				media.err = err
+				return
+			}
 			chunk, err := stream.Recv(ctx)
 			if err != nil {
+				media.err = err
+				return
+			}
+			if err := ctx.Err(); err != nil {
 				media.err = err
 				return
 			}
