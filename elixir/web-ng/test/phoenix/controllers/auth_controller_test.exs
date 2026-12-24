@@ -97,7 +97,7 @@ defmodule ServiceRadarWebNGWeb.AuthControllerTest do
       # submission must end on this site (`form-action 'self'`).
       assert redirected_to(conn) == "/users/log-in"
       assert is_nil(get_session(conn, "user_token"))
-      assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "organization's SSO"
+      assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "sign in with SSO"
     end
 
     test "denies a regular account at the /auth/local backdoor too", %{conn: conn} do
@@ -112,7 +112,7 @@ defmodule ServiceRadarWebNGWeb.AuthControllerTest do
           "user" => %{"email" => to_string(user.email), "password" => @fixture_password}
         })
 
-      assert redirected_to(conn) == "/users/log-in"
+      assert redirected_to(conn) == "/auth/local"
       assert is_nil(get_session(conn, "user_token"))
     end
 
@@ -188,7 +188,7 @@ defmodule ServiceRadarWebNGWeb.AuthControllerTest do
       refute_email_sent()
     end
 
-    test "local-password recovery records the current password authentication before login", %{
+    test "local-password recovery leaves the person at the sign-in form", %{
       conn: conn
     } do
       set_auth_mode(:active_sso)
@@ -209,13 +209,11 @@ defmodule ServiceRadarWebNGWeb.AuthControllerTest do
           }
         })
 
+      assert redirected_to(conn) == ~p"/users/log-in"
+      assert is_nil(get_session(conn, "user_token"))
+
+      conn = conn |> recycle() |> post_login(user.email, "new_local_password_123!")
       assert redirected_to(conn) == ~p"/dashboard"
-      assert get_session(conn, "user_token")
-
-      assert {:ok, persisted} =
-               Ash.get(User, user.id, actor: SystemActor.system(:password_reset_test))
-
-      assert persisted.last_auth_method == :password
     end
 
     test "consumption rechecks local recovery policy after a reset token was issued", %{conn: conn} do

@@ -71,6 +71,20 @@ A new admin-only `:set_local_login` action (added to
 policy) toggles it; surfaced in the admin user detail page via a new `AdminApi`
 path (`:update` only accepts display fields).
 
+### Decision: The rule is asked on every use of a password session
+
+A session is a cookie. Clearing it ends no copy, so a rule that is asked only at renewal
+leaves up to an hour. The rule reads the cached settings and the account that the request
+loads anyway, so it is asked on each request, page and channel. Tokens of a password
+sign-in carry a claim that says so, because a bearer token has no session to ask about.
+
+### Decision: Open sockets are asked, not closed
+
+Taking local login from an account must not interrupt its SSO sessions. Pages and channels
+are disconnected and connect again, which asks the rule. A stream cannot be resumed, so it
+asks about its own sign-in and stops only if that is refused. The installation's mode takes
+effect on each node when its settings cache changes, so each node asks its own sockets then.
+
 ## Risks / Trade-offs
 
 - Risk: upgrade lockout. → Mitigation: UP-only backfill sets `local_login_enabled =
@@ -78,8 +92,8 @@ path (`:update` only accepts display fields).
   `allow_password_fallback` was true (or unset/defaulted true), preserving exactly
   today's effective behavior. SSO-only rows (null password) stay `false`.
 - Risk: operator confusion when SSO users can no longer use a password. → Mitigation:
-  generic, non-enumerating flash ("This account must sign in via your organization's
-  SSO"), plus the per-account toggle and break-glass env for recovery.
+  generic, non-enumerating flash that is the same for a wrong password ("If your
+  organization uses SSO, sign in with SSO."), plus the per-account toggle and break-glass env for recovery.
 - Trade-off: keeping the `allow_password_fallback` column avoids a risky multi-ref
   drop now; a follow-up migration removes it.
 

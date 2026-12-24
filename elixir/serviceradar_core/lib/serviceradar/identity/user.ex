@@ -34,6 +34,7 @@ defmodule ServiceRadar.Identity.User do
   alias ServiceRadar.Identity.Changes.RecordRoleChange
   alias ServiceRadar.Identity.Changes.RequirePrivilegeBoundary
   alias ServiceRadar.Identity.Changes.RevokeOAuthGrants
+  alias ServiceRadar.Identity.Changes.RevokeUserTokens
   alias ServiceRadar.Identity.Changes.SetHomepage
   alias ServiceRadar.Identity.Constants
   alias ServiceRadar.Identity.PasswordHash
@@ -319,6 +320,7 @@ defmodule ServiceRadar.Identity.User do
 
       change {HashPassword, force?: true}
       change RevokeOAuthGrants
+      change RevokeUserTokens
     end
 
     update :admin_set_password do
@@ -333,6 +335,7 @@ defmodule ServiceRadar.Identity.User do
 
       change {HashPassword, force?: true}
       change RevokeOAuthGrants
+      change RevokeUserTokens
     end
 
     update :set_local_login do

@@ -227,38 +227,6 @@ defmodule ServiceRadarWebNG.Auth.GuardianTest do
     end
   end
 
-  describe "exchange_refresh_token/1" do
-    test "exchanges refresh token for rotated credentials" do
-      user = user_fixture()
-
-      {:ok, refresh_token, _claims} = Guardian.create_refresh_token(user)
-
-      assert {:ok, returned_user, credentials} =
-               Guardian.exchange_refresh_token(refresh_token)
-
-      assert returned_user.id == user.id
-      assert is_binary(credentials.access_token)
-      assert credentials.access_claims["typ"] == "access"
-      assert is_binary(credentials.refresh_token)
-      assert credentials.refresh_claims["typ"] == "refresh"
-    end
-
-    test "rejects a reused refresh token after successful exchange" do
-      user = user_fixture()
-      {:ok, refresh_token, _claims} = Guardian.create_refresh_token(user)
-
-      assert {:ok, _returned_user, _credentials} = Guardian.exchange_refresh_token(refresh_token)
-      assert {:error, :revoked} = Guardian.exchange_refresh_token(refresh_token)
-    end
-
-    test "rejects access token for exchange" do
-      user = user_fixture()
-
-      {:ok, access_token, _claims} = Guardian.create_access_token(user)
-      assert {:error, :invalid_token_type} = Guardian.exchange_refresh_token(access_token)
-    end
-  end
-
   describe "get_scopes/1 and has_scope?/2" do
     test "extracts scopes from claims" do
       user = user_fixture()

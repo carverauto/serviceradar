@@ -22,7 +22,9 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   alias ServiceRadarWebNG.OAuth.Pkce
   alias ServiceRadarWebNG.OAuth.RedirectURI
   alias ServiceRadarWebNG.OAuth.RefreshRotation
+  alias ServiceRadarWebNG.OAuth.SessionApproval
   alias ServiceRadarWebNG.OAuth.SessionLimits
+  alias ServiceRadarWebNG.OAuth.SignInRule
 
   require Logger
 
@@ -50,7 +52,7 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   def complete_authorization(%User{} = user, request, idp, opts \\ []) when is_map(request) and is_map(idp) do
     with {:ok, client} <- fetch_client(request["client_id"]),
          :ok <- ensure_permitted(user, client),
-         {:ok, grant, code} <- open_with_code(user, client, request, idp, opts) do
+         {:ok, {grant, code}} <- open_with_code(user, client, request, idp, opts) do
       Audit.authorize_approved(
         actor_id: user.id,
         client_id: client.id,
@@ -67,18 +69,12 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   # The grant and its code commit together: a code that cannot be stored must not
   # leave the installation's earlier sign-in closed.
   defp open_with_code(user, client, request, idp, opts) do
-    fn ->
+    SessionApproval.run(user, idp, Grants.resources(), fn user ->
       with {:ok, grant} <- Grants.open(user, client, request, idp, opts),
            {:ok, code} <- issue_code(grant, request) do
-        {:opened, grant, code}
+        {grant, code}
       end
-    end
-    |> Grants.transact()
-    |> case do
-      {:ok, {:opened, grant, code}} -> {:ok, grant, code}
-      {:ok, {:refused, reason}} -> {:error, reason}
-      {:error, _} = error -> error
-    end
+    end)
   end
 
   @spec exchange_code(map()) :: {:ok, map()} | {:error, token_error()}
@@ -89,7 +85,9 @@ defmodule ServiceRadarWebNG.OAuth.Server do
          {:ok, _} <- require_binary(params["code_verifier"]),
          {:ok, code} <- fetch_code(plaintext),
          {:ok, client} <- current_limits(client) do
-      fn -> exchange_locked(client, code.grant_id, plaintext, params) end
+      settings = SignInRule.settings()
+
+      fn -> exchange_locked(client, settings, code.grant_id, plaintext, params) end
       |> Grants.transact()
       |> finish(&Audit.token_issued/1)
     end
@@ -104,7 +102,9 @@ defmodule ServiceRadarWebNG.OAuth.Server do
          {:ok, client} <- current_limits(client),
          :ok <- ensure_unexpired(client, grant, token),
          :ok <- ensure_idp_session(token, grant) do
-      fn -> refresh_locked(client, grant.id, plaintext) end
+      settings = SignInRule.settings()
+
+      fn -> refresh_locked(client, settings, grant.id, plaintext) end
       |> Grants.transact()
       |> finish(&Audit.refreshed/1)
     end
@@ -163,12 +163,12 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   # Inside these transactions a refusal is an ordinary value, so writes that go
   # with it (ending a reused family) commit. `{:error, _}` rolls back.
 
-  defp exchange_locked(client, grant_id, plaintext, params) do
+  defp exchange_locked(client, settings, grant_id, plaintext, params) do
     with {:ok, grant} <- Grants.lock(grant_id),
          {:ok, code} <- McpOAuthCode.get_by_code_hash(OAuth.sha256_hex(plaintext), actor: @actor) do
       if usable?(grant) and code_matches?(code, client, params) do
         with {:ok, _} <- McpOAuthCode.consume(code, actor: @actor) do
-          issue(client, grant, Ecto.UUID.generate())
+          issue(client, settings, grant, Ecto.UUID.generate())
         end
       else
         {:refused, :invalid_grant}
@@ -176,28 +176,28 @@ defmodule ServiceRadarWebNG.OAuth.Server do
     end
   end
 
-  defp refresh_locked(client, grant_id, plaintext) do
+  defp refresh_locked(client, settings, grant_id, plaintext) do
     with {:ok, grant} <- Grants.lock(grant_id),
          {:ok, token} <- McpOAuthRefreshToken.get_by_token_hash(OAuth.sha256_hex(plaintext), actor: @actor),
          {:ok, successor} <- fetch_successor(token) do
       if usable?(grant) do
         %{token | expires_at: SessionLimits.token_expires_at(client, grant, token)}
         |> RefreshRotation.decide(successor, DateTime.utc_now(), client.refresh_retry_seconds)
-        |> apply_decision(client, grant, token)
+        |> apply_decision(client, settings, grant, token)
       else
         {:refused, :invalid_grant}
       end
     end
   end
 
-  defp apply_decision(:rotate, client, grant, token) do
-    issue(client, grant, token.family_id, fn new ->
+  defp apply_decision(:rotate, client, settings, grant, token) do
+    issue(client, settings, grant, token.family_id, fn new ->
       revoke_refresh(token, %{replaced_by_id: new.id})
     end)
   end
 
-  defp apply_decision({:retry, successor}, client, grant, token) do
-    issue(client, grant, token.family_id, fn new ->
+  defp apply_decision({:retry, successor}, client, settings, grant, token) do
+    issue(client, settings, grant, token.family_id, fn new ->
       with :ok <- revoke_refresh(successor, %{}),
            {:ok, _} <- McpOAuthRefreshToken.replace_successor(token, %{replaced_by_id: new.id}, actor: @actor) do
         :ok
@@ -205,24 +205,39 @@ defmodule ServiceRadarWebNG.OAuth.Server do
     end)
   end
 
-  defp apply_decision(:expired, _client, _grant, _token), do: {:refused, :invalid_grant}
+  defp apply_decision(:expired, _client, _settings, _grant, _token), do: {:refused, :invalid_grant}
 
-  defp apply_decision(:reuse, client, grant, token) do
+  defp apply_decision(:reuse, client, _settings, grant, token) do
     with :ok <- end_family(client, grant, token), do: {:reused, grant}
   end
 
   # One grant is one sign-in for a per-installation client, so reuse ends the
   # grant and with it the unexpired access tokens. An MCP grant is shared by
   # several clients, so only the reused family ends.
-  defp end_family(%Client{per_installation?: true}, grant, _token) do
-    case Grants.revoke_locked(grant.id) do
-      {:error, _} = error -> error
-      _ -> :ok
-    end
-  end
+  defp end_family(%Client{per_installation?: true}, grant, _token), do: end_grant(grant)
 
   defp end_family(_client, _grant, token) do
     Grants.revoke_tokens(family_id: token.family_id)
+  end
+
+  defp end_grant(grant) do
+    case Grants.revoke_locked(grant.id) do
+      {:error, _} = error -> error
+      _revoked -> :ok
+    end
+  end
+
+  # A sign-in with a password goes on only while the account may still sign in
+  # with one. Settings that cannot be read leave the grant and its tokens as they
+  # are, and the client tries again.
+  defp issue(client, settings, grant, family_id, spend \\ nil) do
+    with {:ok, user} <- User.get_by_id(grant.user_id, actor: @actor) do
+      case SignInRule.grant(grant, user, settings) do
+        :allow -> issue_to(user, client, grant, family_id, spend)
+        :deny -> with :ok <- end_grant(grant), do: {:denied, grant}
+        :undecided -> {:error, :sign_in_settings_unavailable}
+      end
+    end
   end
 
   # `spend` retires the refresh token being exchanged. Only a code exchange has
@@ -232,25 +247,23 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   # Both lifetimes come from one clock reading taken after the user is loaded and
   # just before signing, so a sign-in with no whole second left is refused
   # before anything is written.
-  defp issue(client, grant, family_id, spend \\ nil) do
-    with {:ok, user} <- User.get_by_id(grant.user_id, actor: @actor) do
-      now = DateTime.utc_now()
-      access = client |> SessionLimits.absolute_deadline(grant) |> SessionLimits.access_expiry(now)
+  defp issue_to(user, client, grant, family_id, spend) do
+    now = DateTime.utc_now()
+    access = client |> SessionLimits.absolute_deadline(grant) |> SessionLimits.access_expiry(now)
 
-      case {SessionLimits.refresh_expires_at(client, grant, now), access} do
-        {{:ok, expires_at}, {:ok, expiry, expires_in}} ->
-          with {:ok, response} <- access_response(user, grant, expiry, expires_in),
-               {:ok, plaintext, new} <- insert_refresh(grant, family_id, expires_at),
-               :ok <- if(spend, do: spend.(new), else: :ok) do
-            {:issued, grant, Map.put(response, :refresh_token, plaintext)}
-          end
+    case {SessionLimits.refresh_expires_at(client, grant, now), access} do
+      {{:ok, expires_at}, {:ok, expiry, expires_in}} ->
+        with {:ok, response} <- access_response(user, grant, expiry, expires_in),
+             {:ok, plaintext, new} <- insert_refresh(grant, family_id, expires_at),
+             :ok <- if(spend, do: spend.(new), else: :ok) do
+          {:issued, grant, Map.put(response, :refresh_token, plaintext)}
+        end
 
-        {:not_refreshable, {:ok, expiry, expires_in}} when is_nil(spend) ->
-          with {:ok, response} <- access_response(user, grant, expiry, expires_in), do: {:issued, grant, response}
+      {:not_refreshable, {:ok, expiry, expires_in}} when is_nil(spend) ->
+        with {:ok, response} <- access_response(user, grant, expiry, expires_in), do: {:issued, grant, response}
 
-        _not_refreshable_or_expired ->
-          {:refused, :invalid_grant}
-      end
+      _not_refreshable_or_expired ->
+        {:refused, :invalid_grant}
     end
   end
 
@@ -281,6 +294,12 @@ defmodule ServiceRadarWebNG.OAuth.Server do
 
   defp finish({:ok, {:reused, grant}}, _audit) do
     Audit.refresh_reuse(actor_id: grant.user_id, client_id: grant.client_id, grant_id: grant.id)
+    {:error, :invalid_grant}
+  end
+
+  defp finish({:ok, {:denied, grant}}, _audit) do
+    audit = [actor_id: grant.user_id, client_id: grant.client_id, grant_id: grant.id]
+    Audit.grant_revoked([error: "local_login_denied"] ++ audit)
     {:error, :invalid_grant}
   end
 
@@ -349,7 +368,7 @@ defmodule ServiceRadarWebNG.OAuth.Server do
   # not hold a row lock. A spent token skips the question, because the answer is
   # already decided or belongs to a retry whose first attempt asked it.
   defp ensure_idp_session(%McpOAuthRefreshToken{revoked_at: revoked_at}, _grant) when not is_nil(revoked_at), do: :ok
-  defp ensure_idp_session(_token, %McpOAuthGrant{auth_method: :password}), do: :ok
+  defp ensure_idp_session(_token, %McpOAuthGrant{auth_method: method}) when method in [:password, :gateway], do: :ok
 
   defp ensure_idp_session(token, grant) do
     if SessionLimits.verifiable?(grant), do: lease_idp_session(token, grant.id, @idp_waits), else: :ok
@@ -423,6 +442,7 @@ defmodule ServiceRadarWebNG.OAuth.Server do
         case Guardian.decode_and_verify(plaintext, %{}, token_type: "api") do
           {:ok, %{"grant_id" => id}} -> fetch_grant(id)
           {:error, :grant_unavailable} -> {:error, :temporarily_unavailable}
+          {:error, :revocation_unavailable} -> {:error, :temporarily_unavailable}
           _unknown -> {:error, :invalid_grant}
         end
 

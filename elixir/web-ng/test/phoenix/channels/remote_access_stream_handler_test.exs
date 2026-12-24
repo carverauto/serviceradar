@@ -1760,6 +1760,7 @@ defmodule ServiceRadarWebNGWeb.Channels.RemoteAccessStreamHandlerTest do
           }),
         session_metadata: Keyword.get(opts, :session_metadata, %{})
       },
+      check_sign_in: fn -> :ok end,
       sessions_module: SessionsStub,
       broker_module: BrokerStub,
       credential_grant_resolver: CentralCredentialGrantResolverStub,

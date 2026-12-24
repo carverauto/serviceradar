@@ -154,7 +154,7 @@ defmodule ServiceRadarWebNGWeb.MobileOAuthTest do
   end
 
   describe "an account change" do
-    test "ends the user's app sign-ins, and nobody else's", %{user: user} do
+    test "ends the user's app sign-ins, and nobody else's" do
       other = viewer_user_fixture()
       {other_grant, _} = sign_in(other, installation())
 
@@ -168,6 +168,8 @@ defmodule ServiceRadarWebNGWeb.MobileOAuthTest do
             {:admin_set_password, %{password: "test_password_789!"}},
             {:deactivate, %{}}
           ] do
+        # A new password also refuses tokens issued in the rest of that second.
+        user = viewer_user_fixture()
         {grant, tokens} = sign_in(user, installation())
         refute rejected?(tokens.access_token)
 

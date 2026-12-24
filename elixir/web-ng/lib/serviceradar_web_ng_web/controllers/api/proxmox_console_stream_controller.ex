@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.Api.ProxmoxConsoleStreamController do
 
   alias ServiceRadarWebNG.RBAC
   alias ServiceRadarWebNGWeb.Channels.ProxmoxConsoleStreamHandler
+  alias ServiceRadarWebNGWeb.StreamSignIn
 
   @console_permissions ["devices.console.open", "devices.console.credentials.use"]
   @default_browser_stream_timeout_ms to_timeout(hour: 1)
@@ -19,7 +20,7 @@ defmodule ServiceRadarWebNGWeb.Api.ProxmoxConsoleStreamController do
       conn
       |> WebSockAdapter.upgrade(
         ProxmoxConsoleStreamHandler,
-        [session_id: normalized_id, scope: scope],
+        [session_id: normalized_id, scope: scope, check_sign_in: StreamSignIn.check(conn, scope.user.id)],
         timeout: browser_stream_timeout_ms()
       )
       |> halt()

@@ -15,12 +15,14 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
   alias ServiceRadar.Inventory.WebPropertyPubSub
   alias ServiceRadar.Monitoring.ServiceCheck
   alias ServiceRadar.Plugins.PluginAssignment
+  alias ServiceRadarWebNG.OAuth.IdP
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.BrowserApproval
 
   require Ash.Query
 
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(_params, session, socket) do
     scope = socket.assigns[:current_scope]
     can_view = RBAC.can?(scope, "devices.view")
     can_manage = RBAC.can?(scope, "settings.networks.manage")
@@ -32,6 +34,7 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
     {:ok,
      socket
      |> assign(:page_title, "Website Details")
+     |> assign(:idp, IdP.from_session(session, scope))
      |> assign(:can_view, can_view)
      |> assign(:can_manage, can_manage)
      |> assign(:web_property_id, nil)
@@ -203,11 +206,11 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
          |> assign(:rum_client_error, "Client name is required.")
          |> assign(:rum_client_form, to_form(params, as: :rum_client))}
       else
-        case OAuthCredentials.create_web_property_client(wp.id, user_id,
-               name: name,
-               description: description,
-               scope: scope
-             ) do
+        create = fn ->
+          OAuthCredentials.create_web_property_client(wp.id, user_id, name: name, description: description, scope: scope)
+        end
+
+        case BrowserApproval.client_credentials(scope.user, socket.assigns.idp, create) do
           {:ok, client, raw_secret} ->
             {:noreply,
              socket
@@ -239,7 +242,9 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
     with true <- RBAC.can?(scope, "settings.networks.manage"),
          %WebProperty{} = wp <- socket.assigns.web_property,
          {:ok, %OAuthClient{} = client} <- find_bound_rum_client(wp.id, client_id, scope) do
-      case OAuthCredentials.rotate_web_property_client(client, scope: scope) do
+      rotate = fn -> OAuthCredentials.rotate_web_property_client(client, scope: scope) end
+
+      case BrowserApproval.client_credentials(scope.user, socket.assigns.idp, rotate) do
         {:ok, updated, raw_secret} ->
           {:noreply,
            socket
@@ -636,6 +641,8 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
       trimmed -> trimmed
     end
   end
+
+  defp format_ash_error(message) when is_binary(message), do: message
 
   defp format_ash_error(error) do
     Exception.message(error)

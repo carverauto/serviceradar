@@ -1,7 +1,8 @@
 defmodule ServiceRadarWebNGWeb.KnownBrowser do
   @moduledoc """
   Recognises a browser in which somebody has signed in to an account with its
-  password, so that a lockout caused by others does not stop that person.
+  password, or set that password from a reset link, so that a lockout caused by
+  others does not stop that person.
 
   `remember/2` gives such a browser an encrypted cookie. As a plug, before the
   limits of the web sign-in forms, this module takes one of the browser's own
@@ -74,7 +75,10 @@ defmodule ServiceRadarWebNGWeb.KnownBrowser do
   @spec give_back(Plug.Conn.t()) :: :ok
   def give_back(conn), do: RateLimit.give_back(conn, @bucket)
 
-  @doc "Gives the browser its cookie for `user`, who has just signed in with the password on a web form."
+  @doc """
+  Gives the browser its cookie for `user`, who has just signed in with the password
+  on a web form or set it from a reset link.
+  """
   @spec remember(Plug.Conn.t(), User.t()) :: Plug.Conn.t()
   def remember(conn, %User{} = user) do
     account = Lockouts.account_digest(to_string(user.email))

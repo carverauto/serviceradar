@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNGWeb.UserSocket do
   alias ServiceRadar.Identity.RBAC
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Auth.Guardian
+  alias ServiceRadarWebNGWeb.UserAuth
 
   channel("dashboards:*", ServiceRadarWebNGWeb.DashboardFrameChannel)
   channel("notifications:*", ServiceRadarWebNGWeb.NotificationFirehoseChannel)
@@ -11,8 +12,9 @@ defmodule ServiceRadarWebNGWeb.UserSocket do
 
   @impl true
   def connect(_params, socket, connect_info) do
-    with %{session: %{"user_token" => token}} <- connect_info,
-         {:ok, user, _claims} <- Guardian.verify_token(token) do
+    with %{session: %{"user_token" => token} = session} <- connect_info,
+         {:ok, user, _claims} <- Guardian.verify_token(token),
+         true <- UserAuth.session_permitted?(session["identity_claims"], user) do
       scope = Scope.for_user(user, permissions: RBAC.permissions_for_user(user))
 
       {:ok,

@@ -2,6 +2,8 @@ defmodule ServiceRadarWebNGWeb.OAuthApprovalAuditScopeDbTest do
   use ServiceRadarWebNGWeb.ConnCase, async: false
   use ServiceRadarWebNG.AshTestHelpers
 
+  import ServiceRadarWebNGWeb.SignInPolicyHelpers
+
   alias ServiceRadar.Security.Events
   alias ServiceRadar.Security.SecurityEvent
   alias ServiceRadarWebNG.OAuth
@@ -15,7 +17,7 @@ defmodule ServiceRadarWebNGWeb.OAuthApprovalAuditScopeDbTest do
     Application.put_env(:serviceradar_web_ng, :mcp_enabled, true)
     on_exit(fn -> Application.put_env(:serviceradar_web_ng, :mcp_enabled, previous) end)
 
-    %{user: admin_user_fixture()}
+    %{user: record_password_sign_in(admin_user_fixture())}
   end
 
   test "an approval records the scope the user approved, not the grant's", %{user: user} do

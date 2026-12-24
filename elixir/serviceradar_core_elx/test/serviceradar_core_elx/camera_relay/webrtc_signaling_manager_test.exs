@@ -734,6 +734,40 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCSignalingManagerTest do
     refute log =~ "start failed"
   end
 
+  test "a viewer ends when the sign-ins of its user end, and only then" do
+    relay_session_id = Ecto.UUID.generate()
+    user_id = Ecto.UUID.generate()
+    server_name = unique_server_name()
+
+    start_supervised!(
+      {WebRTCSignalingManager,
+       name: server_name,
+       session_tracker: SessionTrackerStub,
+       pipeline_manager: PipelineManagerStub,
+       session_ttl_ms: 5_000}
+    )
+
+    assert {:ok, %{viewer_session_id: viewer_session_id}} =
+             WebRTCSignalingManager.create_session(relay_session_id,
+               server: server_name,
+               scope: %{user: %{id: user_id}}
+             )
+
+    RelayPubSub.end_user_viewers(Ecto.UUID.generate())
+
+    # The viewer has handled every message sent to it before it answers this.
+    assert {:ok, %{viewer_session_id: ^viewer_session_id}} =
+             WebRTCSignalingManager.get_session(relay_session_id, viewer_session_id, server: server_name)
+
+    RelayPubSub.end_user_viewers(user_id)
+
+    assert_receive {:camera_relay_viewer_leave, %{viewer_id: ^viewer_session_id, reason: "sign-in ended"}}
+    assert_received {:remove_webrtc_viewer, ^relay_session_id, ^viewer_session_id}
+
+    assert {:error, :viewer_session_not_found} =
+             WebRTCSignalingManager.get_session(relay_session_id, viewer_session_id, server: server_name)
+  end
+
   test "releases a viewer whose sink crashed inside the relay pipeline" do
     relay_session_id = Ecto.UUID.generate()
     :ok = RelayPubSub.subscribe(relay_session_id)

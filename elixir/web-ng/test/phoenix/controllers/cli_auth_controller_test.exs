@@ -22,6 +22,7 @@ defmodule ServiceRadarWebNGWeb.CliAuthControllerTest do
   alias ServiceRadar.Identity.DeviceAuthorization
   alias ServiceRadar.Security.RateLimiter
   alias ServiceRadarWebNG.AccountsFixtures
+  alias ServiceRadarWebNG.Auth.TokenRevocation
 
   @moduletag :web_ng_shared_fixture_db
 
@@ -276,6 +277,19 @@ defmodule ServiceRadarWebNGWeb.CliAuthControllerTest do
 
       assert json_response(exchange_code(conn, code, verifier), 400)["error"] == "invalid_grant"
     end
+  end
+
+  test "an approval given before the user's sign-ins were ended issues no token", %{conn: conn} do
+    user = AccountsFixtures.user_fixture()
+    {device_code, user_code} = mint_pending(conn)
+    approve_by_user_code!(user_code, user.id)
+    {verifier, code} = mint_pkce_code(user)
+
+    TokenRevocation.end_user_sessions(user.id, :password_reset)
+
+    assert json_response(poll_token(conn, device_code), 400)["error"] == "invalid_grant"
+    assert json_response(exchange_code(conn, code, verifier), 400)["error"] == "invalid_grant"
+    assert {:ok, []} = CliSession.list_active_by_user(user.id, actor: SystemActor.system(:test))
   end
 
   describe "AuthorizationSettings.cli_auth_enabled = false" do

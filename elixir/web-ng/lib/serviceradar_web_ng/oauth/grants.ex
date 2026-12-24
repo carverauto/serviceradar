@@ -3,8 +3,12 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   Opens, locks and revokes authorization grants.
 
   An MCP grant is shared by all of a user's MCP clients and re-bound on each
-  authorization. A per-installation client gets a new grant on each sign-in,
-  which replaces that installation's previous one, so one grant is one sign-in.
+  authorization. It belongs to one kind of sign-in: with a password, or through
+  single sign-on or a gateway. A sign-in of the other kind ends it and gets a
+  grant of its own.
+
+  A per-installation client gets a new grant on each sign-in, which replaces that
+  installation's previous one, so one grant is one sign-in.
   """
 
   alias ServiceRadar.Actors.SystemActor
@@ -19,6 +23,7 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   alias ServiceRadarWebNG.OAuth.Audit
   alias ServiceRadarWebNG.OAuth.Client
   alias ServiceRadarWebNG.OAuth.SessionLimits
+  alias ServiceRadarWebNG.OAuth.SignInRule
 
   @actor SystemActor.system(:oauth_token)
   # Longer than the identity provider request can take. It only matters when the
@@ -89,12 +94,22 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
   def open(user, %Client{} = client, request, idp, opts) do
     with {:ok, active} <- lock_active(user, client),
          :ok <- ensure_consented(active, user, client, request, opts),
+         {:ok, active} <- end_other_kind(active, user, idp),
          {:ok, idp} <- idp |> for_client(client) |> claim_idp_token() do
       case active do
         %McpOAuthGrant{} = grant -> with {:ok, rebound} <- rebind(grant, idp), do: end_refresh(client, rebound)
         nil -> user |> new_attrs(client, request, idp) |> McpOAuthGrant.create(actor: @actor)
       end
     end
+  end
+
+  # A grant belongs to one kind of sign-in. It ends when the other kind follows.
+  defp end_other_kind(nil, _user, _idp), do: {:ok, nil}
+
+  defp end_other_kind(%McpOAuthGrant{} = grant, user, idp) do
+    if SignInRule.from_password?(grant, user) == (idp[:auth_method] == :password),
+      do: {:ok, grant},
+      else: with(:ok <- close(grant), do: {:ok, nil})
   end
 
   defp ensure_consented(active, user, client, request, opts) do
@@ -303,10 +318,13 @@ defmodule ServiceRadarWebNG.OAuth.Grants do
 
   def revoke_by_idp_sid(_iss, _sid), do: :ok
 
+  @doc "The authorization tables."
+  @spec resources() :: [Ash.Resource.t()]
+  def resources, do: [McpOAuthGrant, McpOAuthRefreshToken, McpOAuthCode, OAuthIdpTokenClaim]
+
   @doc "Runs `fun` in one transaction over the authorization tables."
   @spec transact((-> term())) :: {:ok, term()} | {:error, term()}
-  def transact(fun),
-    do: NotificationQueue.transact([McpOAuthGrant, McpOAuthRefreshToken, McpOAuthCode, OAuthIdpTokenClaim], fun)
+  def transact(fun), do: NotificationQueue.transact(resources(), fun)
 
   @doc "Revokes a grant inside a transaction the caller already owns."
   @spec revoke_locked(Ash.UUID.t()) :: :revoked | :already_revoked | {:error, term()}

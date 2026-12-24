@@ -190,6 +190,8 @@ defmodule ServiceRadarWebNG.Topology.Scale.Replica do
       |> Plug.Session.call(options)
       |> Plug.Conn.fetch_session()
       |> Plug.Conn.put_session("user_token", token)
+      # The account has no password, so its session is one from single sign-on.
+      |> Plug.Conn.put_session("identity_claims", %{"service_radar_auth_method" => "oidc"})
       |> Plug.CSRFProtection.call(Plug.CSRFProtection.init([]))
 
     csrf = Plug.CSRFProtection.get_csrf_token()

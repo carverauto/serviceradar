@@ -16,6 +16,8 @@ defmodule ServiceRadarWebNGWeb.CliPkceAuthorizeLive do
   alias ServiceRadar.Identity.AuthorizationSettings
   alias ServiceRadar.Identity.CliAuthorizationCode
   alias ServiceRadar.Identity.RBAC
+  alias ServiceRadarWebNG.OAuth.IdP
+  alias ServiceRadarWebNGWeb.BrowserApproval
   alias ServiceRadarWebNGWeb.CliPkce
 
   require Logger
@@ -27,8 +29,11 @@ defmodule ServiceRadarWebNGWeb.CliPkceAuthorizeLive do
   @fallback_allowed_scopes ["dashboard.publish", "plugin.publish", "plugins.manage", "edge.manage"]
 
   @impl true
-  def mount(params, _session, socket) do
-    socket = assign(socket, :page_title, "Authorize CLI")
+  def mount(params, session, socket) do
+    socket =
+      socket
+      |> assign(:page_title, "Authorize CLI")
+      |> assign(:idp, IdP.from_session(session, socket.assigns[:current_scope]))
 
     case socket.assigns[:current_scope] do
       %{user: %{}} ->
@@ -211,11 +216,12 @@ defmodule ServiceRadarWebNGWeb.CliPkceAuthorizeLive do
   end
 
   defp mint_and_redirect(socket, request) do
+    %{current_scope: %{user: user}, idp: idp} = socket.assigns
     actor = SystemActor.system(:cli_auth)
     plaintext = 32 |> :crypto.strong_rand_bytes() |> Base.url_encode64(padding: false)
 
     attrs = %{
-      user_id: socket.assigns.current_scope.user.id,
+      user_id: user.id,
       client_id: request.client_id,
       code_hash: :sha256 |> :crypto.hash(plaintext) |> Base.encode16(case: :lower),
       redirect_uri: request.redirect_uri,
@@ -224,10 +230,15 @@ defmodule ServiceRadarWebNGWeb.CliPkceAuthorizeLive do
       expires_at: DateTime.shift(DateTime.utc_now(), second: @code_ttl_seconds)
     }
 
-    case CliAuthorizationCode.create(attrs, actor: actor) do
+    store = fn _user -> CliAuthorizationCode.create(attrs, actor: actor) end
+
+    case BrowserApproval.run(user, idp, CliAuthorizationCode, store) do
       {:ok, _row} ->
         query = URI.encode_query(%{code: plaintext, state: request.state})
         {:noreply, redirect(socket, external: request.redirect_uri <> "?" <> query)}
+
+      {:error, message} when is_binary(message) ->
+        {:noreply, put_flash(socket, :error, message)}
 
       {:error, reason} ->
         Logger.error("CLI PKCE authorization mint failed: #{inspect(reason)}")

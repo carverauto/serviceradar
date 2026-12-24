@@ -50,7 +50,7 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelaySessionAccessDBTest do
   defp path(id), do: ~p"/api/camera-relay-sessions/#{id}"
 
   defp open_stream(session, user) do
-    CameraRelayStreamHandler.init(relay_session_id: session.id, scope: Scope.for_user(user))
+    CameraRelayStreamHandler.init(relay_session_id: session.id, scope: Scope.for_user(user), check_sign_in: fn -> :ok end)
   end
 
   defp session!(camera) do

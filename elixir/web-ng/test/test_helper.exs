@@ -106,6 +106,12 @@ else
   # Unlinked for the same reason as the Task.Supervisor above.
   {:ok, endpoint} = ServiceRadarWebNGWeb.Endpoint.start_link([])
   Process.unlink(endpoint)
+
+  # Stream handlers subscribe through the endpoint's PubSub server as they open, and
+  # their tests run at the same time. Started once and unlinked, like the endpoint.
+  {:ok, _apps} = Application.ensure_all_started(:phoenix_pubsub)
+  {:ok, web_pubsub} = Phoenix.PubSub.Supervisor.start_link(name: ServiceRadarWebNG.PubSub)
+  Process.unlink(web_pubsub)
 end
 
 # Use ServiceRadar.Repo from serviceradar_core directly for SQL adapter operations
