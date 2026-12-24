@@ -41,11 +41,12 @@ therefore loop these encodes instead:
 
 | rendition | size | rate | keyframes |
 | --- | --- | --- | --- |
-| `main` | up to 1920x1080 | 4 Mb/s | every 60 frames (about 2 s) |
+| `main` | up to 1920x1080 | 2 Mb/s | every 60 frames (about 2 s) |
 | `sub` | up to 640x360 | 600 kb/s | every 60 frames (about 2 s) |
 
-Both are H.264 without B-frames, never larger than the source. The settings are
-in [prepare.go](prepare.go).
+Both are H.264 Constrained Baseline without B-frames (`-tune zerolatency` with
+tight VBV and `ipratio=1.1` to keep IDR keyframes compact), never larger than
+the source. The settings are in [prepare.go](prepare.go).
 
 A rendition is written under a temporary name and renamed once ffmpeg has
 succeeded, and its name includes a hash of the source digest and the encode
