@@ -870,6 +870,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
                  "event_type" => "block.archive_verified",
                  "replay_request_id" => request_id,
                  "receipt_sha256" => digest,
+                 "sealed_at" => cataloged[kept.id]["occurred_at"],
                  "occurred_at" => "2026-11-18T04:00:00.123000Z",
                  "verified_at" => "2026-11-18T04:00:00.123000Z"
                }),
@@ -2741,6 +2742,7 @@ defmodule ServiceRadar.Camera.RecordingBlocksIntegrationTest do
                assert event["receipt_sha256"] == receipt_0.receipt_sha256
                assert Map.fetch!(event, "run_id") == @clock["clock_epoch"]
                assert event["occurred_at"] != DateTime.to_iso8601(entry_0.sealed_at)
+               assert event["sealed_at"] == DateTime.to_iso8601(entry_0.sealed_at)
                assert wire_bytes <= 4096
                refute event["run_id_oversized"]
                assert event["clock_epoch_oversized"]
