@@ -145,7 +145,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzComponents do
         >
           <.home_button disabled={@disabled?} />
           <.ui_button
-            :if={@presets? and is_nil(@ptz.session)}
+            :if={@presets? and is_nil(@ptz.session) and is_nil(@ptz.presets)}
             id="camera-ptz-take"
             data-ptz-take
             type="button"
@@ -215,9 +215,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzComponents do
   end
 
   defp status(%{unavailable: reason}) when not is_nil(reason), do: reason(reason)
-  # Presets arrive when the camera has answered. What is held before that
-  # moves it only if it is still held by then.
-  defp status(%{session: session, presets: nil}) when not is_nil(session), do: "Connecting to the camera..."
+  # What is held before the session has opened moves the camera only if it is
+  # still held by then.
+  defp status(%{session: session, ready?: false}) when not is_nil(session), do: "Connecting to the camera..."
   defp status(%{session: session}) when not is_nil(session), do: "You are in control."
   defp status(%{controller: nil}), do: "Nobody is moving this camera."
   defp status(%{controller: %{user_id: id}, user_id: id}), do: "In use by you in another window."

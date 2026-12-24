@@ -73,6 +73,7 @@ go_test(
     gotags = ["axis_fleet_scale"],
     deps = [
         "//go/pkg/logger",
+        "//proto",
         "@com_github_stretchr_testify//assert",
         "@com_github_stretchr_testify//require",
         "@io_bazel_rules_go//go/runfiles",
@@ -153,6 +154,7 @@ go_library(
         "camera_ptz_dispatch.go",
         "camera_ptz_marker.go",
         "camera_ptz_module.go",
+        "camera_ptz_prepare.go",
         "camera_ptz_run.go",
         "camera_ptz_session.go",
         "camera_ptz_stream.go",
@@ -465,6 +467,7 @@ go_test(
         "banner_grab_handler_test.go",
         "bumblebee_config_test.go",
         "bumblebee_spool_service_test.go",
+        "camera_ptz_prepare_test.go",
         "camera_ptz_rig_test.go",
         "camera_ptz_run_test.go",
         "camera_ptz_session_test.go",

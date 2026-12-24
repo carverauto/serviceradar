@@ -45,6 +45,7 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
   @sweep_lease_send_timeout 30_000
   @sweep_lease_capability "sweep_lease_v1"
   @camera_ptz_capability "camera_ptz"
+  @camera_ptz_prepare_capability "camera_ptz_prepare"
   @sweep_dispatch_max_concurrency 8
   @sweep_cancel_command_type "sweep.cancel_group"
   @sweep_cancel_capability "sweep_cancel"
@@ -1340,6 +1341,26 @@ defmodule ServiceRadar.Edge.AgentCommandBus do
         if @camera_ptz_capability in capabilities_from_metadata(metadata),
           do: {:ok, pid},
           else: {:error, :agent_upgrade_required}
+
+      {:error, _reason} ->
+        {:error, :agent_offline}
+    end
+  end
+
+  @doc """
+  The control session of an agent that can prepare a camera for control.
+
+  Its gateway must know the frame too: one that does not would fail to encode it.
+  """
+  @spec camera_ptz_prepare_session(String.t()) ::
+          {:ok, pid()} | {:error, :agent_offline | :agent_upgrade_required}
+  def camera_ptz_prepare_session(agent_id) when is_binary(agent_id) do
+    case lookup_control_session(agent_id, nil, nil) do
+      {:ok, pid, metadata} ->
+        if Map.get(metadata, :forwards_camera_ptz_prepare) == true and
+             @camera_ptz_prepare_capability in capabilities_from_metadata(metadata),
+           do: {:ok, pid},
+           else: {:error, :agent_upgrade_required}
 
       {:error, _reason} ->
         {:error, :agent_offline}

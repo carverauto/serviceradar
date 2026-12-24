@@ -1880,7 +1880,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
     {:noreply, socket |> recheck_live_access() |> PtzControl.sync()}
   end
 
-  def handle_info(message, socket) when elem(message, 0) in [:camera_ptz, :camera_ptz_control],
+  def handle_info(message, socket) when elem(message, 0) in [:camera_ptz, :camera_ptz_control, :camera_ptz_prepared],
     do: {:noreply, PtzControl.handle_info(message, socket)}
 
   def handle_info({:camera_relay_webrtc_candidate, _payload}, socket), do: {:noreply, socket}

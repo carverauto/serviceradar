@@ -16,6 +16,8 @@ metadata, but only to disable detection zones.
   camera. Moves travel as small frames on the agent's existing control stream,
   not as persisted agent commands. Frames name the plugin assignment and the
   vendor camera id; they never carry an address or credential.
+- **No wait for control.** The agent reads what control needs when the live page
+  opens, without taking control, so the first press moves the camera at once.
 - **Dead-man stop in the agent.** Movement continues only while the browser keeps
   confirming the hold. If confirmations stop for one second, the agent stops the
   camera and retries until the camera accepts the stop.

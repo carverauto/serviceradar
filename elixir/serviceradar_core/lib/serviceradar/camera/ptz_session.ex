@@ -12,6 +12,7 @@ defmodule ServiceRadar.Camera.PtzSession do
 
       :ok = PtzSession.subscribe(camera_source_id)
       PtzSession.controller(camera_source_id)
+      PtzSession.prepare(socket.assigns.current_scope, camera_source_id)
 
       {:ok, session} = PtzSession.open(socket.assigns.current_scope, camera_source_id)
       :ok = PtzSession.move(session, %{hold_id: hold_id, pan: -40, tilt: 0, zoom: 0})
@@ -24,6 +25,13 @@ defmodule ServiceRadar.Camera.PtzSession do
   not when the page loads. A move may follow at once: it waits for the agent.
   Send `hold/2` every 250 ms while the control is pressed, from the browser's
   timer rather than the server's, so that a frozen tab also stops the camera.
+
+  `prepare/3` is for when the page loads. The agent reads what `open/3` needs from
+  the camera and keeps it for three minutes, so that a page that repeats the call
+  every 15 seconds has control at once. It takes no control and moves nothing. The
+  caller receives `{:camera_ptz_prepared, camera_source_id, %{presets: presets,
+  capabilities: capabilities}}`, or nothing when the camera did not answer or its
+  agent is too old; opening it then works as without the call.
 
   The process that called `open/3` owns the session and receives
   `{:camera_ptz, camera_source_id, event}`:
@@ -60,6 +68,7 @@ defmodule ServiceRadar.Camera.PtzSession do
   alias Ash.Scope.ToOpts
   alias ServiceRadar.Camera.PtzPubSub
   alias ServiceRadar.Camera.PtzSession.Audit
+  alias ServiceRadar.Camera.PtzSession.Preparation
   alias ServiceRadar.Camera.PtzSession.Server
   alias ServiceRadar.Camera.PtzTarget
   alias ServiceRadar.Edge.AgentCommandBus
@@ -99,6 +108,31 @@ defmodule ServiceRadar.Camera.PtzSession do
           {:error, visible_reason(actor, target, reason)}
       end
     else
+      {:error, _reason} = error -> error
+      _no_user -> {:error, :forbidden}
+    end
+  end
+
+  @doc """
+  Prepares a camera that the caller may move, so that control opens at once.
+
+  Refusals are those of `open/3`, but none is audited, and a page need not show
+  them. Tests may replace `:load_target` and `:find_prepare_session`.
+  """
+  @spec prepare(term(), String.t(), keyword()) :: :ok | {:error, term()}
+  def prepare(scope, camera_source_id, opts \\ []) when is_binary(camera_source_id) do
+    load_target = Keyword.get(opts, :load_target, &PtzTarget.load/1)
+    find = Keyword.get(opts, :find_prepare_session, &AgentCommandBus.camera_ptz_prepare_session/1)
+
+    with {:ok, %{id: _} = actor} <- ToOpts.get_actor(scope),
+         {:ok, target} <- load_target.(camera_source_id),
+         {:actor, _actor, _target, :ok} <-
+           {:actor, actor, target, PtzTarget.authorize(actor, target)},
+         :ok <- PtzTarget.controllable(target),
+         {:ok, control_pid} <- find.(target.agent_id) do
+      Preparation.start(self(), target, control_pid)
+    else
+      {:actor, actor, target, {:error, reason}} -> {:error, visible_reason(actor, target, reason)}
       {:error, _reason} = error -> error
       _no_user -> {:error, :forbidden}
     end

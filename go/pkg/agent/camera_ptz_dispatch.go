@@ -39,10 +39,17 @@ func (m *cameraPTZManager) pump(c *ptzCamera) {
 			m.finishStop(c, document.FailureClass)
 		})
 	case c.open != nil:
+		if m.openPrepared(c) {
+			return
+		}
 		command := c.open
 		c.open = nil
 		m.start(c, command.request, command.received, func(document cameraPTZDocument) {
 			m.finishOpen(c, command, document)
+		})
+	case c.next != nil && c.relocate:
+		m.start(c, cameraPTZRequest{Action: cameraPTZActionOpen}, c.next.received, func(document cameraPTZDocument) {
+			m.finishRelocate(c, document)
 		})
 	case c.next != nil:
 		command, wasMoving := c.next, c.moving
@@ -62,14 +69,23 @@ func (m *cameraPTZManager) pump(c *ptzCamera) {
 
 func (m *cameraPTZManager) forget(key cameraPTZKey) {
 	delete(m.cameras, key)
-	for other := range m.cameras {
-		if other.AssignmentID == key.AssignmentID {
+	m.releaseUnused(key.AssignmentID)
+}
+
+func (m *cameraPTZManager) releaseUnused(assignmentID string) {
+	for key := range m.cameras {
+		if key.AssignmentID == assignmentID {
+			return
+		}
+	}
+	for key := range m.prepared {
+		if key.AssignmentID == assignmentID {
 			return
 		}
 	}
 	// Not under the lock, which a stop needs. A run that this overtakes sets up
 	// again what it needs.
-	go m.release(key.AssignmentID)
+	go m.release(assignmentID)
 }
 
 // start runs one request and hands its answer to finish under the lock.
@@ -87,9 +103,8 @@ func (m *cameraPTZManager) start(c *ptzCamera, request cameraPTZRequest, receive
 		m.mu.Lock()
 		defer m.mu.Unlock()
 		c.running = false
-		// The plugin may return a newer locator with any answer.
-		if request.Action != cameraPTZActionOpen && document.Locator != "" {
-			c.locator = document.Locator
+		if request.Action != cameraPTZActionOpen && document.FailureClass == "" {
+			c.accepted(document.Locator)
 		}
 		finish(document)
 		m.pump(c)
@@ -151,13 +166,18 @@ func (m *cameraPTZManager) finishOpen(c *ptzCamera, command *ptzCommand, documen
 		return
 	}
 	c.locator = document.Locator
-	presets := make([]*proto.CameraPtzPreset, 0, len(document.Presets))
-	for _, preset := range document.Presets {
+	c.kept, c.unproven, c.relocate = nil, false, false
+	m.send(command.session, command.seq, &proto.CameraPtzEvent{Event: &proto.CameraPtzEvent_Opened{
+		Opened: document.opened(),
+	}})
+}
+
+func (d cameraPTZDocument) opened() *proto.CameraPtzOpened {
+	presets := make([]*proto.CameraPtzPreset, 0, len(d.Presets))
+	for _, preset := range d.Presets {
 		presets = append(presets, &proto.CameraPtzPreset{Id: preset.ID, Name: preset.Name})
 	}
-	m.send(command.session, command.seq, &proto.CameraPtzEvent{Event: &proto.CameraPtzEvent_Opened{
-		Opened: &proto.CameraPtzOpened{Presets: presets, CapabilitiesJson: string(document.Capabilities)},
-	}})
+	return &proto.CameraPtzOpened{Presets: presets, CapabilitiesJson: string(d.Capabilities)}
 }
 
 // failOpen ends a session that never opened.
@@ -168,6 +188,7 @@ func (m *cameraPTZManager) failOpen(c *ptzCamera, seq uint64, failureClass strin
 }
 
 func (m *cameraPTZManager) finishCommand(c *ptzCamera, command *ptzCommand, wasMoving bool, failureClass string) {
+	retry := m.keptWasWrong(c, command, failureClass)
 	if cameraPTZRefused(failureClass) {
 		c.travelling = false
 		if c.moving && !wasMoving {
@@ -179,7 +200,7 @@ func (m *cameraPTZManager) finishCommand(c *ptzCamera, command *ptzCommand, wasM
 		}
 	}
 	switch {
-	case c.session != command.session:
+	case c.session != command.session, retry:
 	case failureClass != "":
 		m.fail(command.session, command.seq, failureClass)
 	default:
@@ -220,6 +241,12 @@ func (m *cameraPTZManager) finishStop(c *ptzCamera, failureClass string) {
 	}
 	if c.open != nil {
 		m.failOpen(c, c.open.seq, failureClass)
+	}
+
+	if c.unproven || c.relocate || failureClass == cameraPTZFailureAssignmentNotFound {
+		// Whatever was known about the camera is wrong: look it up for the retry.
+		m.dropKept(c)
+		c.locator, c.unproven, c.relocate = "", false, true
 	}
 
 	// The plugin has no stop for this camera, so asking again changes nothing.
