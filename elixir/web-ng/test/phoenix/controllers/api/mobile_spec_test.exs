@@ -42,6 +42,8 @@ defmodule ServiceRadarWebNGWeb.Api.MobileSpecTest do
           {"dashboards_folder.json", "MobileDashboardLevel"},
           {"dashboards_search.json", "MobileDashboardSearch"},
           {"dashboard.json", "MobileDashboard"},
+          {"dashboard_package.json", "MobilePackageDashboard"},
+          {"panel_map.json", "MobileDashboardPanel"},
           {"panel_value.json", "MobileDashboardPanel"},
           {"panel_gauge.json", "MobileDashboardPanel"},
           {"panel_availability.json", "MobileDashboardPanel"},
@@ -50,7 +52,10 @@ defmodule ServiceRadarWebNGWeb.Api.MobileSpecTest do
           {"panel_status_list.json", "MobileDashboardPanel"},
           {"panel_table.json", "MobileDashboardPanel"},
           {"panel_pivot.json", "MobileDashboardPanel"},
-          {"panel_error.json", "MobileDashboardPanel"}
+          {"panel_error.json", "MobileDashboardPanel"},
+          {"alert_acknowledged.json", "MobileAlertChange"},
+          {"alert_already_acknowledged.json", "MobileAlertChange"},
+          {"alert_snoozed.json", "MobileAlertChange"}
         ] do
       document = name |> MobileContract.document() |> Jason.encode!() |> Jason.decode!()
       schema = Map.fetch!(MobileSpec.schemas(), schema)
@@ -61,7 +66,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileSpecTest do
   end
 
   # A cast rejects missing and mistyped fields but accepts extra ones.
-  defp undocumented(%{} = value, %{type: :object, properties: properties}) do
+  defp undocumented(%{} = value, %{type: :object, properties: %{} = properties}) do
     documented = Map.new(properties, fn {name, schema} -> {Atom.to_string(name), schema} end)
 
     Enum.flat_map(value, fn {name, field} ->

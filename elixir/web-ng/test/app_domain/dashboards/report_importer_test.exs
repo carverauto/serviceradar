@@ -4,7 +4,7 @@ defmodule ServiceRadarWebNG.Dashboards.ReportImporterTest do
   use ExUnit.Case, async: false
 
   alias ServiceRadar.Dashboards.AuthoredDashboard
-  alias ServiceRadarWebNG.Dashboards.Definition
+  alias ServiceRadar.Dashboards.Definition
   alias ServiceRadarWebNG.Dashboards.ReportImporter
   alias ServiceRadarWebNG.ReportSourceStub, as: Stub
 

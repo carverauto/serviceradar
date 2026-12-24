@@ -42,7 +42,7 @@ What exists and is reused:
 - Goals: press-and-hold that feels immediate; a camera that stops when anything
   in the path fails; clear ownership; a record of who moved what.
 - Non-Goals: creating or editing presets; starting, stopping or editing patrols
-  and autotracking; click-to-center; joystick hardware; focus, iris, wiper;
+  and autotracking; click-to-center; RS-485 keyboards; focus, iris, wiper;
   automated moves from alerts; Dashboard SDK control (D11); undocumented UniFi
   move calls.
 
@@ -275,6 +275,8 @@ account on the camera or the stored credential. No second credential is added.
   are known, before anyone takes control. Until the session has opened, the
   status says that it is connecting. A move that ended before that is not sent,
   because nobody holds it any more; a chosen preset is sent when it opens.
+- **Full screen:** the picture fills the screen and the controls lie on top of it,
+  in a see-through panel in the lower left corner, without the list of keys.
 - **Keyboard:** `W`, `A`, `S`, `D` to move and `Q`, `E` to zoom, by position on the
   keyboard, anywhere on the live page except in a field or while a dialog is
   open. Shift is full speed. Arrows, `+`, `-` and `H` for home need focus on the

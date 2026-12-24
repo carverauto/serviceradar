@@ -9,6 +9,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LivePauseAndOverlaysTest do
   import Phoenix.Component, only: [assign: 2]
   import Phoenix.LiveViewTest, only: [render_component: 2]
 
+  alias Phoenix.LiveView.Lifecycle
   alias Phoenix.LiveView.Socket
   alias ServiceRadar.Camera.RecordingEventClips
   alias ServiceRadar.Identity.RBAC.AuthorizationContext
@@ -17,6 +18,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LivePauseAndOverlaysTest do
   alias ServiceRadarWebNG.TestSupport.CameraPtzSessionStub
   alias ServiceRadarWebNGWeb.CameraLive.Recordings
   alias ServiceRadarWebNGWeb.CameraLive.RecordingsComponents
+  alias ServiceRadarWebNGWeb.CameraRelayRecovery
   alias ServiceRadarWebNGWeb.CameraStillComponents
 
   @moduletag :db_free
@@ -24,6 +26,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LivePauseAndOverlaysTest do
   @camera_id "00000000-0000-4000-8000-000000000c01"
   @other_camera_id "00000000-0000-4000-8000-000000000c02"
   @user_id "00000000-0000-4000-8000-000000000c99"
+
+  setup_all do
+    {:ok, _apps} = Application.ensure_all_started(:phoenix_pubsub)
+    if is_nil(Process.whereis(ServiceRadar.PubSub)), do: start_supervised!({Phoenix.PubSub, name: ServiceRadar.PubSub})
+    :ok
+  end
 
   setup do
     if !Process.whereis(Cache), do: start_supervised!(Cache)
@@ -90,6 +98,37 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LivePauseAndOverlaysTest do
       assert next_page.assigns.live_paused? == false
       assert next_page.assigns.live_overlay_labels == []
     end
+  end
+
+  test "a relay that recovery replaces plays live without the old overlay labels", %{scope: scope} do
+    page = open(scope, @camera_id, "live")
+    ended = live_tile("relay-session-ended")
+    page = assign(page, live_tile: ended)
+
+    row = pos_row("evt-before-recovery", @camera_id, "POS Sale", DateTime.to_iso8601(DateTime.utc_now()))
+    {:noreply, page} = Recordings.handle_info({:ocsf_event_rows, [row]}, page)
+    page = event(page, "camera_live_pause_changed", %{"paused" => true})
+    assert page.assigns.live_paused? == true
+    assert length(page.assigns.live_overlay_labels) == 1
+
+    answer = {ended, live_tile("relay-session-recovered")}
+
+    {:halt, page} =
+      Lifecycle.handle_async({CameraRelayRecovery, make_ref()}, {:ok, [answer]}, page)
+
+    assert page.assigns.live_tile.session.id == "relay-session-recovered"
+    assert page.assigns.live_paused? == false
+    assert page.assigns.live_overlay_labels == []
+  end
+
+  defp live_tile(session_id) do
+    %{
+      camera_source_id: @camera_id,
+      label: "Synthetic Checkout Camera",
+      detail: "Primary stream",
+      session: %{id: session_id, status: :active, media_ingest_id: "ingest-1", viewer_count: 1},
+      error: nil
+    }
   end
 
   test "renders pausable live player with sibling fullscreen button and bottom-left paused indicator", %{scope: scope} do
@@ -178,6 +217,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LivePauseAndOverlaysTest do
         %Socket{
           endpoint: ServiceRadarWebNGWeb.Endpoint,
           transport_pid: self(),
+          private: %{lifecycle: %Lifecycle{}, live_temp: %{}},
           assigns: %{__changed__: %{}, flash: %{}}
         },
         current_scope: scope,

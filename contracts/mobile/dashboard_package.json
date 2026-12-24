@@ -1,0 +1,56 @@
+{
+  "basemap": null,
+  "description": "Live map of the terminals",
+  "favorite": true,
+  "folder": {
+    "id": "00000000-0000-4000-8000-0000000000f1",
+    "path": [
+      {
+        "id": "00000000-0000-4000-8000-0000000000f1",
+        "title": "SITE01"
+      }
+    ]
+  },
+  "id": "terminal-map",
+  "panels": [
+    {
+      "id": "b43f703f-46f8-52a4-aba0-1ae359b294bd",
+      "layout": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "refresh_seconds": 60,
+      "title": "Sites",
+      "type": "map"
+    },
+    {
+      "id": "8fc64ee8-a628-59b6-95b6-12b973c67755",
+      "layout": {
+        "h": 6,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "refresh_seconds": 60,
+      "title": "Sites by status",
+      "type": "table"
+    }
+  ],
+  "template": false,
+  "title": "Terminal map",
+  "variables": [
+    {
+      "default": "",
+      "label": "Region",
+      "name": "region",
+      "options": [
+        "north",
+        "south"
+      ],
+      "type": "string"
+    }
+  ],
+  "web_path": "/dashboards/terminal-map"
+}

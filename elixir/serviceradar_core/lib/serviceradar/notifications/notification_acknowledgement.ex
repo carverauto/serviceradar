@@ -50,10 +50,9 @@ defmodule ServiceRadar.Notifications.NotificationAcknowledgement do
   deliberately not an alert state-machine state; "snoozed" is derived from
   `status in [:pending, :escalated] and snooze_until > now()`.
 
-  Per design D4, the one exception to measuring escalation delays from alert fire
-  time is a snooze: after a snooze expires the remaining step delays are measured
-  from the snooze expiry instant, because snoozing is an explicit operator
-  statement that the clock should restart.
+  After a snooze expires, `ServiceRadar.Notifications.Escalation` rebases
+  remaining step delays to the snooze expiry instant, because snoozing is an
+  explicit operator statement that the clock should restart.
   """
 
   use Ash.Resource,

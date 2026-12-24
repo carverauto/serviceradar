@@ -143,6 +143,19 @@ defmodule ServiceRadar.Plugins.PluginAssignment do
       validate AssignmentParams
     end
 
+    # Changes only the owner's update policy. It deliberately skips the package
+    # and parameter validations of `:update`, so an assignment whose package has
+    # since been revoked, or whose stored params no longer validate, can still
+    # be pinned or set to follow the latest approved version.
+    update :set_update_policy do
+      require_atomic? false
+      accept [:update_policy]
+
+      change RejectLegacyUnboundAssignmentMutation
+      change RejectPolicyOwnedAssignmentDestroy
+      change ApplyPluginUpdatePolicy
+    end
+
     # Moves a manual enabled assignment from a superseded agent identity to its
     # replacement. Keeps the existing partition_id and row id so references such
     # as camera_sources.discovery_assignment_id remain intact.
@@ -319,9 +332,9 @@ defmodule ServiceRadar.Plugins.PluginAssignment do
     attribute :update_policy_source, :atom do
       allow_nil? false
       public? true
-      default :operator
-      constraints one_of: [:migration_default, :operator]
-      description "Who chose update_policy; only migration_default rows are backfilled."
+      default :default
+      constraints one_of: [:migration_default, :default, :operator]
+      description "Who chose update_policy; see ServiceRadar.Plugins.PluginUpdatePolicy."
     end
 
     attribute :disabled_reason, :atom do

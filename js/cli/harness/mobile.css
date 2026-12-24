@@ -1,0 +1,85 @@
+/* The /mobile page of `dashboard dev`. Colours come from PALETTE in mobile-map.js. */
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  padding: 24px;
+  display: grid;
+  justify-items: center;
+  gap: 16px;
+  background: #808a86;
+  color: var(--ink);
+  font: 16px/1.5 system-ui, sans-serif;
+}
+
+nav { display: flex; gap: 8px; }
+nav :is(a, button, select) {
+  padding: 6px 12px;
+  border: 1px solid var(--muted);
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  font-size: 14px;
+  text-decoration: none;
+}
+
+[data-problems] {
+  max-width: 720px;
+  margin: 0;
+  padding: 12px 12px 12px 32px;
+  border-radius: 10px;
+  background: var(--surface);
+  color: var(--critical);
+  overflow-wrap: anywhere;
+}
+
+.phone {
+  position: relative;
+  width: 390px;
+  height: 844px;
+  overflow: hidden;
+  border-radius: 40px;
+  border: 8px solid #0a1114;
+  background: #f7f9f8;
+}
+[data-theme="dark"] .phone { background: #0a1114; border-color: #26363a; }
+
+[data-screen] { height: 100%; overflow-y: auto; padding: 24px 16px; display: grid; gap: 16px; align-content: start; }
+[data-screen] section { background: var(--surface); border-radius: 14px; padding: 16px; min-width: 0; }
+
+h1 { margin: 0; font-size: 22px; }
+h2 { margin: 0 0 8px; font-size: 16px; }
+.note { margin: 8px 0 0; font-size: 12px; color: var(--muted); }
+.value { margin: 0; font-size: 34px; font-weight: 600; line-height: 40px; }
+.map { position: relative; height: 340px; border-radius: 10px; overflow: hidden; background: #e4eaed; }
+[data-theme="dark"] .map { background: #17252a; }
+
+.scroll { overflow-x: auto; }
+table { border-collapse: collapse; font-size: 14px; white-space: nowrap; }
+th { text-align: left; color: var(--muted); font-weight: 500; }
+th, td { padding: 6px 16px 6px 0; }
+
+.list, .bars { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; font-size: 14px; }
+.list li, .bars li { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; }
+.bars i { grid-column: 1 / 3; height: 6px; border-radius: 3px; background: var(--brand); }
+.line svg { width: 100%; height: 120px; }
+.line polyline { fill: none; stroke: var(--brand); stroke-width: 2; vector-effect: non-scaling-stroke; }
+
+.variable { display: grid; gap: 4px; font-size: 14px; }
+.variable :is(input, select) { padding: 8px; border: 1px solid var(--muted); border-radius: 10px; background: var(--surface); color: var(--ink); font: inherit; }
+
+[data-sheet] {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 24px 16px 32px;
+  border-radius: 14px 14px 0 0;
+  background: var(--surface);
+  box-shadow: 0 -4px 24px rgb(0 0 0 / 25%);
+}
+dl { margin: 0; display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; font-size: 14px; }
+dt { color: var(--muted); }
+dd { margin: 0; }
+.link { margin: 12px 0 0; color: var(--brand); }

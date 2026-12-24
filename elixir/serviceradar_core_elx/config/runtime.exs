@@ -988,6 +988,12 @@ config :serviceradar_core,
          turn_urls_json: System.get_env("SERVICERADAR_WEBRTC_TURN_URLS_JSON")
        )
 
+# Status port of the TURN relays, as host:port. The host resolves to one address
+# per relay. Unset: no relay is monitored.
+config :serviceradar_core,
+       ServiceRadar.WebRTC.RelayMonitor,
+       ServiceRadar.WebRTC.RelayMonitor.Config.load!(System.get_env("SERVICERADAR_WEBRTC_RELAY_STATUS_ADDRESS"))
+
 # UDP ports and local networks camera and remote desktop WebRTC peers bind.
 # Unset: ephemeral ports on every address.
 config :serviceradar_core_elx,

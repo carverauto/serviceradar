@@ -40,7 +40,7 @@ Relayed media SHALL cross the TURN server once: the media-serving peer SHALL sen
 ### Requirement: Relay destinations are enforced twice
 The TURN server SHALL check every relayed datagram's destination address and port against the current media-serving pods and the media port range, and SHALL refresh that set at runtime as media pods come and go.
 The chart SHALL also render, whether or not chart-wide network policy is enabled, a NetworkPolicy that limits the TURN pods' egress to the media-serving pods' UDP media range and cluster DNS, and no other chart policy SHALL add egress to the TURN pods.
-When the set of media pods cannot be resolved, the server SHALL keep the last known set for a bounded time and then refuse new permissions.
+When the set of media pods cannot be resolved, the server SHALL keep the last known set for a bounded time, then refuse new permissions, and shortly afterwards stop relaying to that set.
 
 #### Scenario: Port outside the media range
 - **GIVEN** an authenticated client holds a permission for a media-serving pod
@@ -138,7 +138,8 @@ An ICE restart SHALL keep the camera session, the peer connection and the author
 ### Requirement: Relay loss and load are measured
 The system SHALL publish, per TURN pod and through JetStream under `metrics.timeseries.webrtc`, receive-buffer drops split by client port and relay ports, relayed packets and bytes in each direction, open allocations, relay ports in use, and CPU throttling.
 It SHALL alert when the drop share of received datagrams or the share of relay ports in use crosses an operator-set threshold.
-The TURN pod SHALL NOT hold NATS credentials; core SHALL collect the figures from the pods.
+The TURN pod SHALL NOT hold NATS credentials; core SHALL collect the figures from the pods, each pod once per interval however many core replicas run.
+Without a configured relay, core SHALL collect nothing and SHALL NOT create the relay's alert rules.
 
 #### Scenario: Receive buffer overflows
 - **GIVEN** a TURN pod whose client-port sockets drop datagrams above the threshold for the alert window
@@ -148,6 +149,16 @@ The TURN pod SHALL NOT hold NATS credentials; core SHALL collect the figures fro
 #### Scenario: Relay statistics are unavailable
 - **WHEN** core cannot collect figures from a TURN pod for three intervals
 - **THEN** the relay health SHALL be reported as unknown rather than healthy
+
+#### Scenario: Relay process restarts
+- **GIVEN** a TURN pod whose counters start at zero again after a restart
+- **WHEN** core collects its figures
+- **THEN** the published increase SHALL be what the relay counted since its restart, and never negative
+
+#### Scenario: Relay leaves service with an open alert
+- **GIVEN** an open alert for a TURN pod
+- **WHEN** the pod is replaced and its address no longer resolves
+- **THEN** the alert SHALL close without operator action
 
 ### Requirement: Relay parity outside Kubernetes
 The Docker Compose stack SHALL offer the TURN server as an optional profile with the same credential scheme, port bounds, receive settings and metrics as the chart.

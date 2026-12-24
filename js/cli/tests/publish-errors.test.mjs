@@ -174,7 +174,7 @@ test("version_already_published envelope surfaces the existing content_hash", as
     assert.equal(r.ok, false)
     const out = `${r.stdout}\n${r.stderr}`
     assert.match(out, /version_already_published/)
-    assert.match(out, /already published with different bytes/)
+    assert.match(out, /already published with a different renderer or manifest/)
     // CLI truncates the existing_content_hash to 12 chars before printing.
     assert.match(out, /content_hash=abcdef012345/)
     assert.match(out, /bump manifest\.version/)

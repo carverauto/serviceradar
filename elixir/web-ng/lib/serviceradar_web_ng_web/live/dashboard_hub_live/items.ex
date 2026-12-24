@@ -178,15 +178,8 @@ defmodule ServiceRadarWebNGWeb.DashboardHubLive.Items do
   defp target_item(scope, context, homepage) do
     case Homepage.load_target(homepage, scope: scope) do
       {:ok, {:authored, dashboard}} -> authored_item(dashboard, context)
-      {:ok, {:package, instance}} -> package_item(with_package(scope, instance), context)
+      {:ok, {:package, instance}} -> package_item(instance, context)
       :error -> nil
-    end
-  end
-
-  defp with_package(scope, instance) do
-    case Ash.load(instance, :dashboard_package, scope: scope) do
-      {:ok, loaded} -> loaded
-      {:error, _reason} -> instance
     end
   end
 

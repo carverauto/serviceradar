@@ -3187,6 +3187,9 @@ webrtc:
     # Add the cluster pod and service CIDRs when they fall outside it. Not with
     # singleHop, which refuses everything outside mediaPeerCIDRs.
     deniedPeerCIDRs: []
+    # Kubernetes affinity for the TURN pod. The relay forwards live video, so a
+    # node that stalls stalls every viewer.
+    affinity: {}
     # Per-username TURN permission cap (eturnal max_permissions).
     maxPermissions: 10
     logLevel: info

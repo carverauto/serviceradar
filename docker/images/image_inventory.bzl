@@ -6,6 +6,7 @@ PUBLISHABLE_IMAGES = [
     {"image": "agent_image_amd64", "chart_service": "agent", "push_image": "agent_image_multiarch", "repository": "registry.carverauto.dev/serviceradar/serviceradar-agent"},
     {"image": "trivy_sidecar_image_amd64", "chart_service": "trivySidecar", "push_image": "trivy_sidecar_image_multiarch", "repository": "registry.carverauto.dev/serviceradar/serviceradar-trivy-sidecar"},
     {"image": "k8s_inventory_image_amd64", "chart_service": "k8sInventory", "push_image": "k8s_inventory_image_multiarch", "repository": "registry.carverauto.dev/serviceradar/serviceradar-k8s-inventory"},
+    {"image": "turn_relay_image_amd64", "push_image": "turn_relay_image_multiarch", "repository": "registry.carverauto.dev/serviceradar/serviceradar-turn-relay"},
     {"image": "datasvc_image_amd64", "chart_service": "datasvc", "push_image": "datasvc_image_multiarch", "repository": "registry.carverauto.dev/serviceradar/serviceradar-datasvc"},
     {"image": "log_collector_image_amd64", "chart_service": "logCollector", "push_image": "log_collector_image_multiarch", "repository": "registry.carverauto.dev/serviceradar/serviceradar-log-collector"},
     {"image": "trapd_image_amd64", "chart_service": "trapd", "push_image": "trapd_image_multiarch", "repository": "registry.carverauto.dev/serviceradar/serviceradar-trapd"},

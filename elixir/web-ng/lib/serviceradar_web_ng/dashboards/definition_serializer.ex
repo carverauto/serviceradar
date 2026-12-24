@@ -41,7 +41,7 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionSerializer do
   installation.
   """
 
-  alias ServiceRadarWebNG.Dashboards.Definition
+  alias ServiceRadar.Dashboards.Definition
 
   @current_version 1
 

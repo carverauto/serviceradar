@@ -81,6 +81,24 @@ defmodule ServiceRadar.Dashboards.PackageImport do
     end
   end
 
+  @doc """
+  Whether a stored manifest says the same as one about to be published.
+
+  The stored one is normalized again, so a server update that changes the normalized form does
+  not make an unchanged package look different. `source` is left out: it says where a package
+  was built, not what it does.
+  """
+  @spec same_manifest?(map(), map()) :: boolean()
+  def same_manifest?(stored, published) do
+    case Manifest.from_map(stored) do
+      {:ok, manifest} ->
+        Map.delete(manifest_to_map(manifest), "source") == Map.delete(published, "source")
+
+      {:error, _errors} ->
+        false
+    end
+  end
+
   defp manifest_to_map(%Manifest{} = manifest) do
     %{
       "schema_version" => manifest.schema_version,
@@ -94,7 +112,8 @@ defmodule ServiceRadar.Dashboards.PackageImport do
       "capabilities" => manifest.capabilities,
       "settings_schema" => manifest.settings_schema,
       "source" => manifest.source,
-      "api_proxy" => manifest.api_proxy
+      "api_proxy" => manifest.api_proxy,
+      "mobile_view" => manifest.mobile_view
     }
     |> Enum.reject(fn {_key, value} -> is_nil(value) end)
     |> Map.new()

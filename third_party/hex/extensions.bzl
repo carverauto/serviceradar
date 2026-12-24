@@ -27,6 +27,12 @@ load(":hex_packages.bzl", "HEX_PACKAGES")
 def _stub(app):
     return Label("//third_party/hex:" + app + ".BUILD")
 
+# Source patches for packages in the generated hex_packages.bzl, by application name.
+_HEX_PATCHES = {
+    # Let a client or bidirectional stream outlive max_body_size. See the patch header.
+    "grpc_server": [Label("//third_party/patches/grpc_server:stream_lifetime_limit.patch")],
+}
+
 def _hex_package(app, hex_name, version, sha256):
     return hex_pkg(
         name = app,
@@ -34,6 +40,8 @@ def _hex_package(app, hex_name, version, sha256):
         version = version,
         sha256 = sha256,
         build_file = _stub(app),
+        patches = _HEX_PATCHES.get(app),
+        patch_args = ["-p1"],
     )
 
 hex = hex_packages_extension(

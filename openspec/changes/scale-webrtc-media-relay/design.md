@@ -139,6 +139,18 @@ each listener in its own loop and lets the caller supply every socket, which is 
 need. The benchmark used 4.1.4; the service starts on the current major version and is
 measured again.
 
+**How long a credential works.** Expiry stops new allocations at once. A running
+allocation may go on for at most 12 hours after the expiry of its credential, because a
+credential lives for minutes and a viewer plays for hours. From then on the relay
+refuses Refresh, CreatePermission and ChannelBind, and closes the allocation itself at
+its next periodic check, so media does not run on until the last granted lifetime ends.
+The 12 hours are fixed and not a setting. A viewer that plays longer needs an ICE
+restart with a new credential.
+
+**When DNS stops answering.** New permissions end when the last known media pods are
+older than the configured limit. Running viewers keep them for one minute more; then
+the relay stops relaying to them, because an address may belong to another pod by then.
+
 The eturnal patch is still worth sending upstream, but it is not our path: it helps
 the double hop three- to sixfold and gains little in single hop, which is where we go.
 
@@ -246,10 +258,37 @@ size on that socket and reads no option for it. A larger relay does not help her
 
 ### 6. Loss and load metrics
 Public-facing relay pods get no NATS credentials. core-elx collects their status from a
-cluster-only port and publishes `metrics.timeseries.webrtc.relay.*` through JetStream.
-Alerts: drop share of received datagrams, relay ports in use, replica health unknown.
-The status includes the receive buffer the kernel granted, because `net.core.rmem_max`
+cluster-only port and publishes it through JetStream, one metric batch per relay on
+`metrics.timeseries.webrtc.relay.status`. The metrics are named `webrtc.relay.*`. The
+status includes the receive buffer the kernel granted, because `net.core.rmem_max`
 silently limits the request.
+
+- **Who collects.** The core coordinator, every 30 seconds, so each relay is collected
+  once per interval however many core replicas run. The interval is fixed: the alert for
+  unknown health counts intervals, and a draining relay has 90 s.
+- **Where.** One setting, `SERVICERADAR_WEBRTC_RELAY_STATUS_ADDRESS`, as `host:port`.
+  Unset means no collection, no rules and no log lines. The name must resolve to one
+  address per relay. In Kubernetes that is a headless Service with
+  `publishNotReadyAddresses: true`, so a relay that is not ready stays visible.
+- **Identity.** The tag `relay_address` groups a relay's alerts and is known also when it
+  does not answer. The tag `pod` is the host name from the status document.
+- **Counters** are published as the increase since the last stored document. `started_at`
+  tells a restart, after which the relay's whole count is the increase. After a change
+  of coordinator the first document is a new starting point.
+- **Unknown health.** A relay that does not answer in 5 s with a complete document of at
+  most 64 KiB gives `webrtc.relay.health_unknown` 1 and no other figure. If the name does
+  not resolve, core asks the last known addresses; if there are none, the name itself is
+  reported as unknown.
+- **Relays that leave service** get closing samples for 330 s, because an open incident
+  closes only on a sample.
+
+Built-in rules, stored with the other alert rules, where operators change them:
+
+| Rule | Fires on 3 samples in 5 minutes with | Why |
+| --- | --- | --- |
+| `webrtc_relay_receive_drops` | more than 1% of received datagrams dropped, per relay and socket class | a relay within its rating drops at most 0.1%; video suffers visibly from about 1% |
+| `webrtc_relay_ports_in_use` | more than 80% of the port range in use | an ICE restart needs new ports before the old ones expire |
+| `webrtc_relay_health_unknown` | no readable status | three intervals |
 
 ### 7. Future work: direct path and media pool
 Not part of this change. Each needs its own change and its own approval.

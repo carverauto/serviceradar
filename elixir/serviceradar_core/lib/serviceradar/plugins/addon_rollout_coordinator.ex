@@ -887,12 +887,14 @@ defmodule ServiceRadar.Plugins.AddonRolloutCoordinator do
   end
 
   # A candidate refused for its approved scope was never deployed, so its ID is
-  # not blocked: every reconcile re-checks its current requirements.
+  # not blocked: every reconcile re-checks its current requirements. The
+  # implementation decides whether any other failure was the candidate's.
   defp blocked_candidate_ids(source_rollouts) do
     source_rollouts
     |> Enum.filter(fn rollout ->
       (rollout.state in @failed_rollout_states and
-         rollout.blocked_reason not in @scope_blocked_reasons) or
+         rollout.blocked_reason not in @scope_blocked_reasons and
+         RolloutArtifact.implementation(rollout).failure_blocks_candidate?(rollout)) or
         (rollout.state == :superseded and rollout.blocked_reason == "newer_candidate_approved")
     end)
     |> Enum.map(&candidate_package_id/1)

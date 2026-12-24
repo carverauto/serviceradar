@@ -1,0 +1,66 @@
+{
+  "name": "too-many-aggregates",
+  "error_path": "mobile_view.panels[0].layers[0].cluster.aggregate_fields",
+  "manifest": {
+    "schema_version": 1,
+    "id": "com.example.site-overview",
+    "name": "Site Overview",
+    "version": "1.0.0",
+    "vendor": "Example Corp",
+    "renderer": {
+      "kind": "browser_module",
+      "interface_version": "dashboard-browser-module-v1",
+      "artifact": "renderer.js",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "trust": "trusted"
+    },
+    "data_frames": [
+      {
+        "id": "big",
+        "query": "in:wifi_sites",
+        "encoding": "arrow_ipc",
+        "limit": 100
+      }
+    ],
+    "capabilities": [
+      "srql.execute",
+      "map.deck.render"
+    ],
+    "settings_schema": {},
+    "mobile_view": {
+      "version": 1,
+      "panels": [
+        {
+          "title": "Sites",
+          "visual_type": "map",
+          "layers": [
+            {
+              "id": "sites",
+              "type": "scatterplot",
+              "frame": "big",
+              "position": [
+                "longitude",
+                "latitude"
+              ],
+              "fill_color": "ok",
+              "radius": 8,
+              "cluster": {
+                "aggregate_fields": [
+                  "sum_0",
+                  "sum_1",
+                  "sum_2",
+                  "sum_3",
+                  "sum_4",
+                  "sum_5",
+                  "sum_6",
+                  "sum_7",
+                  "sum_8"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

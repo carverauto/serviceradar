@@ -6,6 +6,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
   alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.CameraAccessRecheck
   alias ServiceRadarWebNGWeb.CameraMultiview
+  alias ServiceRadarWebNGWeb.CameraRelayRecovery
   alias ServiceRadarWebNGWeb.DashboardLive.Data
   alias ServiceRadarWebNGWeb.DashboardLive.Data.RumSummary
   alias ServiceRadarWebNGWeb.DashboardLive.EventRange
@@ -53,7 +54,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
         assign(socket, :camera_view_scope, nil)
       end
 
-    {:ok, socket}
+    {:ok, CameraRelayRecovery.attach(socket, & &1.assigns.camera_preview_tiles, &show_recovered_preview/3)}
   end
 
   @impl true
@@ -434,7 +435,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
     tiles =
       Enum.flat_map(socket.assigns.camera_preview_tiles, fn tile ->
         if CameraMultiview.session_id(tile) == relay_session_id do
-          refreshed = CameraMultiview.refresh_tile_session(socket.assigns.current_scope, tile)
+          refreshed = CameraRelayRecovery.refresh_tile(socket, tile)
 
           if rearm? or CameraMultiview.session_id(refreshed) != relay_session_id,
             do: schedule_camera_preview_refresh(refreshed)
@@ -504,6 +505,12 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index do
     preview_ids = for %{camera_source_id: id} <- assigns.camera_preview_tiles, is_binary(id), do: id
     summary_ids = for %{id: id} <- Map.get(assigns.camera_summary || %{}, :tiles, []), is_binary(id), do: id
     Enum.uniq(preview_ids ++ summary_ids)
+  end
+
+  defp show_recovered_preview(socket, shown, tile) do
+    if CameraMultiview.session_id(tile) != CameraMultiview.session_id(shown), do: schedule_camera_preview_refresh(tile)
+    tiles = Enum.map(socket.assigns.camera_preview_tiles, &if(&1 == shown, do: tile, else: &1))
+    socket |> assign(:camera_preview_tiles, tiles) |> subscribe_camera_previews(tiles)
   end
 
   defp subscribe_camera_previews(socket, tiles) do

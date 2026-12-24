@@ -16,6 +16,7 @@ defmodule ServiceRadar.EventWriter.PublishedSubjectsTest do
   alias ServiceRadar.Inventory.Availability.History
   alias ServiceRadar.Observability.MtrResultPublisher
   alias ServiceRadar.TestSupport.InlineEventWriterPublisher
+  alias ServiceRadar.WebRTC.RelayMonitor
 
   @moduletag :db_free
 
@@ -48,6 +49,7 @@ defmodule ServiceRadar.EventWriter.PublishedSubjectsTest do
           {History.subject(), Processors.AvailabilityTransitions},
           {MtrResultPublisher.subject(), Processors.Mtr},
           {PassMetrics.subject(), Processors.Metrics},
+          {RelayMonitor.subject(), Processors.Metrics},
           {Observations.subject(), Processors.FlowAttributionObservations}
         ] do
       assert {subject, InlineEventWriterPublisher.processor_for(subject)} ==

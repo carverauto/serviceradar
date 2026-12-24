@@ -143,3 +143,64 @@ js_test(
     ],
     entry_point = "tests/harness-camera-views.test.mjs",
 )
+
+# What an installed CLI needs to run dashboard commands; tests/support/installed-cli.mjs
+# puts the pieces together.
+js_library(
+    name = "installed_cli",
+    testonly = True,
+    srcs = [
+        "bin/serviceradar-cli.js",
+        "package.json",
+        "tests/support/installed-cli.mjs",
+        ":edge_cli_dist",
+    ] + glob([
+        "harness/**",
+        "schemas/**",
+        "templates/react-map/**",
+    ]),
+    data = ["//elixir/web-ng/assets:node_modules/@carverauto/serviceradar-dashboard-sdk"],
+)
+
+js_test(
+    name = "mobile_view_test",
+    size = "medium",
+    data = [
+        ":installed_cli",
+        "//contracts/dashboard/mobile-view:examples_bin",
+    ],
+    entry_point = "tests/mobile-view.test.mjs",
+)
+
+js_test(
+    name = "mobile_map_test",
+    size = "small",
+    data = [
+        "harness/mobile-data.js",
+        "harness/mobile-map.js",
+        "harness/mobile-panels.js",
+        "package.json",
+    ],
+    entry_point = "tests/mobile-map.test.mjs",
+)
+
+# `dashboard dev` with Vite and WebGL in the pinned Chromium image.
+js_test(
+    name = "mobile_preview_browser_test",
+    size = "medium",
+    data = [
+        ":installed_cli",
+        "//elixir/web-ng/assets:node_modules/@playwright/test",
+        "//elixir/web-ng/assets:node_modules/react",
+        "//elixir/web-ng/assets:node_modules/react-dom",
+    ],
+    entry_point = "tests/mobile-preview.browser.mjs",
+    env = {"PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright"},
+    exec_properties = {
+        "container-image": "docker://registry.carverauto.dev/serviceradar/playwright-rbe@sha256:bdfda2a8fdf48707c5e50a49bd3e06d8d0c759153dc8ee057d8a81c3450bb3e9",
+    },
+    tags = [
+        "no-local",
+        "unit_test",
+    ],
+)

@@ -14,7 +14,15 @@ defmodule ServiceRadarWebNGWeb.Plugs.MobileScopeTest do
     {"POST", "/api/mobile/v1/dashboards/favorite"},
     {"GET", "/api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000001"},
     {"POST", "/api/mobile/v1/dashboards/authored/site01/panels/00000000-0000-4000-8000-000000000002/data"},
-    {"POST", "/api/query"}
+    {"GET", "/api/mobile/v1/dashboards/package/terminal-map"},
+    {"POST", "/api/mobile/v1/dashboards/package/terminal-map/panels/00000000-0000-4000-8000-000000000002/data"},
+    {"POST", "/api/mobile/v1/dashboards/package/terminal-map/panels/site01/layers/sites/data"},
+    {"POST", "/api/mobile/v1/alerts/00000000-0000-4000-8000-0000000000e1/acknowledge"},
+    {"POST", "/api/mobile/v1/alerts/00000000-0000-4000-8000-0000000000e1/snooze"},
+    {"POST", "/api/mobile/v1/alerts/00000000-0000-4000-8000-0000000000e1/unsnooze"},
+    {"POST", "/api/mobile/v1/alerts/00000000-0000-4000-8000-0000000000e1/resolve"},
+    {"POST", "/api/query"},
+    {"GET", "/api/srql/catalog"}
   ]
 
   test "every allowlisted route is requested here and exists in the router" do
@@ -31,8 +39,10 @@ defmodule ServiceRadarWebNGWeb.Plugs.MobileScopeTest do
 
       refute route =~ "*", "#{path} only matches a catch-all"
 
-      if String.starts_with?(path, "/api/mobile/v1/") do
-        assert pipe_through == [:api_auth, :rate_limit_api_user]
+      cond do
+        path =~ ~r{/layers/[^/]+/data$} -> assert pipe_through == [:api_auth_any_format, :rate_limit_api_user]
+        String.starts_with?(path, "/api/mobile/v1/") -> assert pipe_through == [:api_auth, :rate_limit_api_user]
+        true -> :ok
       end
     end
   end
@@ -50,6 +60,13 @@ defmodule ServiceRadarWebNGWeb.Plugs.MobileScopeTest do
           {"PATCH", "/api/mobile/v1/dashboards/authored/site01"},
           {"GET", "/api/mobile/v1/dashboards/authored/site01/export"},
           {"POST", "/api/mobile/v1/dashboards/authored/site01/panels"},
+          {"GET", "/api/mobile/v1/dashboards/package/terminal-map/renderer"},
+          {"POST", "/api/mobile/v1/dashboards/package/terminal-map/panels/1/layers/data"},
+          {"POST", "/api/mobile/v1/alerts/site01/suppress"},
+          {"POST", "/api/mobile/v1/alerts/site01/resolve/extra"},
+          {"PATCH", "/api/v2/alerts/site01/acknowledge"},
+          {"POST", "/api/srql/catalog"},
+          {"GET", "/api/srql/catalog/devices"},
           {"POST", "/api/v1/dashboard-packages"},
           {"POST", "/api/v2/rules"}
         ] do

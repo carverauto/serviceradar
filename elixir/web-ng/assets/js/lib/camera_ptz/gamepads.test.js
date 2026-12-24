@@ -65,6 +65,28 @@ describe("Gamepads", () => {
     expect(read(joystick([0, 0, -1])).zoom).toBe(0)
   })
 
+  it("lets an idle second device leave the first one's movement alone", () => {
+    const idle = (axes) => ({...joystick(axes), id: "Second Joystick", index: 1})
+    read(xbox(), idle([0.004, -0.004, -0.004]))
+    expect(read(xbox([0.5, -1, 0, -0.5]), idle([0.004, -0.004, -0.004]))).toMatchObject({x: 0.5, y: 1, zoom: 0.5})
+  })
+
+  it("ignores a stick held slightly diagonally until it has been in its middle", () => {
+    expect(read(joystick([0.1, -0.1, 0]))).toMatchObject({x: 0, y: 0})
+    read(joystick())
+    expect(read(joystick([0.1, -0.1, 0]))).toMatchObject({x: 0.1, y: 0.1})
+  })
+
+  it("starts over with a device that takes the place of another", () => {
+    const other = (axes, held) => ({...joystick(axes, held), id: "Other Joystick"})
+    read(joystick())
+    expect(read(other([0, 0, -1], {2: 1}))).toMatchObject({zoom: 0, pressed: []})
+
+    read(joystick())
+    read()
+    expect(read(joystick([0.5, 0, -1], {2: 1}))).toMatchObject({x: 0, zoom: 0, pressed: []})
+  })
+
   it("reports a button once for each press", () => {
     // The press that makes the browser show the device.
     expect(read(joystick(undefined, {2: 1})).pressed).toEqual([])
