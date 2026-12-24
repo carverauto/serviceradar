@@ -182,7 +182,7 @@ protoc-gen-tonic = "0.5"
 quick-xml = "0.42"
 quickcheck = "1"
 rand = "0.10"
-rcgen = "0.12"
+rcgen = "0.14"
 redis = { version = "1.4", default-features = false }
 regex = { version = "1.13", default-features = false, features = ["std", "perf", "unicode"] }
 regex-automata = { version = "0.4", default-features = false, features = ["std"] }
