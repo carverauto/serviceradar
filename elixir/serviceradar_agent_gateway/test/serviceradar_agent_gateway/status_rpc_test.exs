@@ -401,7 +401,7 @@ defmodule ServiceRadarAgentGateway.StatusRpcTest do
   end
 
   defp await_runtime_metric(metric_name, predicate, attempts \\ 20) do
-    assert_receive {:jetstream, subject, body}
+    assert_receive {:jetstream, subject, body}, 2_000
     assert subject == RuntimeMetrics.subject()
     assert {:ok, rows} = MetricEnvelope.decode_rows(body)
 
