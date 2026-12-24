@@ -71,6 +71,7 @@ declare_service_container_amd64(
         "@platforms//cpu:x86_64",
         "@platforms//os:linux",
     ],
+    visibility = ["//docker/images:__pkg__"],
     workdir = "/",
 )
 

@@ -13,6 +13,7 @@ PUBLISHABLE_IMAGES = [
     {"image": "flow_collector_image_amd64", "chart_service": "flowCollector", "push_image": "flow_collector_image_multiarch", "repository": "registry.carverauto.dev/serviceradar/serviceradar-flow-collector"},
     {"image": "bmp_collector_image_amd64", "chart_service": "bmpCollector", "push_image": "bmp_collector_image_multiarch", "repository": "registry.carverauto.dev/serviceradar/arancini"},
     {"image": "agent_gateway_image_amd64", "chart_service": "agentGateway", "push_image": "agent_gateway_image_multiarch", "repository": "registry.carverauto.dev/serviceradar/serviceradar-agent-gateway"},
+    {"image": "camera_uplink_bench_image_amd64", "repository": "registry.carverauto.dev/serviceradar/serviceradar-camera-uplink-bench"},
     {"image": "faker_image_amd64", "chart_service": "faker", "push_image": "faker_image_multiarch", "repository": "registry.carverauto.dev/serviceradar/serviceradar-faker"},
     {"image": "config_updater_image_amd64", "push_image": "config_updater_image_multiarch", "repository": "registry.carverauto.dev/serviceradar/serviceradar-config-updater"},
     {"image": "web_ng_image_amd64", "chart_service": "webNg", "repository": "registry.carverauto.dev/serviceradar/serviceradar-web-ng"},

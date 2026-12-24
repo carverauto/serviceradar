@@ -294,7 +294,7 @@ jobs:
       - name: Publish web stack commit images
         if: ${{ github.event.inputs.publish_scope == 'web-stack-commit-only' }}
         env:
-          SERVICERADAR_OCI_REPOSITORIES: serviceradar-core-elx serviceradar-web-ng
+          SERVICERADAR_OCI_REPOSITORIES: serviceradar-core-elx serviceradar-agent-gateway serviceradar-camera-uplink-bench
           OPENBAO_ADDR: https://openbao-active.openbao-system.svc.cluster.local:8200
           OPENBAO_K8S_ROLE: github-signing-runner
           OPENBAO_SIGNING_ALLOWED_REFS_REGEX: '^refs/heads/(staging|test/demo-test-[0-9]+)$'
@@ -317,7 +317,7 @@ jobs:
           set -euo pipefail
           tag="sha-${GITHUB_SHA}"
           core_ref="${OCI_REGISTRY}/${OCI_PROJECT}/serviceradar-core-elx:${tag}"
-          web_ref="${OCI_REGISTRY}/${OCI_PROJECT}/serviceradar-web-ng:${tag}"
+          web_ref="${OCI_REGISTRY}/${OCI_PROJECT}/serviceradar-camera-uplink-bench:${tag}"
 
           resolve_digest() {
             local ref="$1"

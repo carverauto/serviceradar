@@ -864,6 +864,16 @@ filegroup(
 )
 
 # --- OCI publishing ----------------------------------------------------------
+alias(
+    name = "camera_uplink_bench_image_amd64",
+    actual = "//go/tools/camera-uplink-bench:image_amd64",
+)
+
+alias(
+    name = "camera_uplink_bench_image_amd64.digest",
+    actual = "//go/tools/camera-uplink-bench:image_amd64.digest",
+)
+
 declare_oci_push_targets()
 
 py_test(
