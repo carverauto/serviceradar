@@ -75,7 +75,10 @@ defmodule ServiceRadarWebNG.Plugins.PluginUpdatePolicies do
   defp update_owner("assignment", id, update_policy, scope) do
     with {:ok, assignment} <- Assignments.get(id, scope: scope),
          :ok <- ensure_manual(assignment),
-         {:ok, _updated} <- Assignments.update(id, %{update_policy: update_policy}, scope: scope) do
+         {:ok, _updated} <-
+           assignment
+           |> Ash.Changeset.for_update(:set_update_policy, %{update_policy: update_policy}, scope: scope)
+           |> Ash.update() do
       {:ok, :assignment}
     end
   end

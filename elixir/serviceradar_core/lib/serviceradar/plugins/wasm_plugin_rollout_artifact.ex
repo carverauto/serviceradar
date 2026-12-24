@@ -65,8 +65,9 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
       soak with the reason code `unhealthy_before_update`, which never counts as
       verified. What the previous package had is decided from the results
       stamped with it and received in the day before the override, by the same
-      provenance and settle rules. A previous package that was healthy, or left
-      no such result, had no problem.
+      provenance rules. While its newest such result is not settled yet, a
+      candidate problem waits for it to settle instead of failing. A previous
+      package that was healthy, or left no such result, had no problem.
     * **No version evidence.** The agent pushed no stamped result for the
       assignment since the override: it predates provenance, or the plugin only
       runs actions and ingests no result for them. The rollout's snapshotted
@@ -642,6 +643,7 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
       :healthy -> true
       :unchanged -> true
       :failed -> false
+      :pending -> false
       nil -> passes_without_evidence?(evidence, applied_at)
     end
   end
@@ -699,7 +701,9 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
   # The newest observation stamped with `package` and received since `since`
   # that says something about it decides: :healthy, :failed, or :unchanged when
   # it has only the problems the previous package already had. A pending one,
-  # whose downstream ingest may still fail, says nothing yet. Otherwise nil.
+  # whose downstream ingest may still fail, says nothing yet. A problem judged
+  # against a previous-package result that is not settled yet is :pending until
+  # that result settles. Otherwise nil.
   defp verdict(nil, _package, _since), do: nil
 
   defp verdict(evidence, package, since) do
@@ -710,13 +714,14 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
     |> Enum.find_value(&classify(&1, package, known_problems))
   end
 
-  # The problems of the newest settled result the previous package left before
-  # the override. Only a result of its own module counts.
+  # The problems of the newest result the previous package left before the
+  # override, or :pending while that result is not settled. Only a result of
+  # its own module counts.
   defp known_problems(%{baseline: %{package: package, results: results}}) do
     Enum.find_value(results, [], fn result ->
       if same_id?(result.package_id, package.id) and same_module?(result, package) and
-           result.settled? and result.outcome != :indeterminate,
-         do: problems(result)
+           result.outcome != :indeterminate,
+         do: if(result.settled?, do: problems(result), else: :pending)
     end)
   end
 
@@ -744,11 +749,12 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutArtifact do
 
       cond do
         not own_module? and normalize_hash(result.content_hash) != nil -> :failed
+        problems == [] and own_module? and result.settled? and result.outcome == :ran -> :healthy
+        problems == [] -> nil
+        known_problems == :pending -> :pending
         problems -- known_problems != [] -> :failed
         not own_module? or not result.settled? -> nil
-        problems != [] -> :unchanged
-        result.outcome == :ran -> :healthy
-        true -> nil
+        true -> :unchanged
       end
     end
   end

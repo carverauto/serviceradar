@@ -40,17 +40,36 @@ defmodule ServiceRadar.Plugins.WasmPluginRolloutHealthTest do
     end
   end
 
-  test "only the previous package's own settled results excuse the candidate" do
+  test "only the previous package's own results excuse the candidate" do
     for {label, before} <- [
           {"stamped for another package", result(@candidate, outcome: :unknown)},
           {"another module's hash", result(@previous, outcome: :unknown, content_hash: "cc")},
-          {"no hash", result(@previous, outcome: :unknown, content_hash: nil)},
-          {"not settled", result(@previous, outcome: :unknown, settled?: false)}
+          {"no hash", result(@previous, outcome: :unknown, content_hash: nil)}
         ] do
       evidence = evidence([result(@candidate, outcome: :unknown)], [before])
 
       assert judge(evidence) == {:failed, "candidate_reported_unhealthy"}, label
     end
+  end
+
+  test "a problem waits while the previous package's newest result is not settled" do
+    candidate = [result(@candidate, outcome: :unknown)]
+    older_healthy = result(@previous, received_at: DateTime.shift(@applied_at, minute: -10))
+    unsettled = result(@previous, outcome: :unknown, settled?: false)
+
+    assert judge(evidence(candidate, [unsettled, older_healthy])) == :waiting
+
+    settled = %{unsettled | settled?: true}
+
+    assert judge(evidence(candidate, [settled, older_healthy])) ==
+             {:ready, "unhealthy_before_update"}
+  end
+
+  test "a candidate result without problems needs no settled previous result" do
+    unsettled = result(@previous, outcome: :unknown, settled?: false)
+
+    assert judge(evidence([result(@candidate)], [unsettled])) ==
+             {:ready, "candidate_health_verified"}
   end
 
   test "another module's hash fails even when the previous package was failing" do

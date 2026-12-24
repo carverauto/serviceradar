@@ -323,8 +323,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
            ) do
       {:noreply,
        socket
-       |> assign(:selected_package, package)
-       |> assign(:review_form, build_review_form(package))
+       |> assign_reviewed_package(package)
        |> put_flash(:info, "Package approved")}
     else
       {:error, {:invalid_json, message}} ->
@@ -367,8 +366,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
       {:ok, package} ->
         {:noreply,
          socket
-         |> assign(:selected_package, package)
-         |> assign(:review_form, build_review_form(package))
+         |> assign_reviewed_package(package)
          |> put_flash(:info, "Package denied")}
 
       {:error, error} ->
@@ -388,8 +386,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
       {:ok, package} ->
         {:noreply,
          socket
-         |> assign(:selected_package, package)
-         |> assign(:review_form, build_review_form(package))
+         |> assign_reviewed_package(package)
          |> put_flash(:info, "Package revoked")}
 
       {:error, error} ->
@@ -560,8 +557,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
       {:ok, package} ->
         {:noreply,
          socket
-         |> assign(:selected_package, package)
-         |> assign(:review_form, build_review_form(package))
+         |> assign_reviewed_package(package)
          |> put_flash(:info, "Package moved back to staged")}
 
       {:error, error} ->
@@ -710,8 +706,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
       {:ok, _assignment} ->
         {:noreply,
          socket
-         |> assign(:versions, list_versions(socket.assigns.selected_package.plugin_id, scope))
-         |> load_assignments()
+         |> reload_versions_and_assignments()
          |> put_flash(:info, "Assignment upgraded")}
 
       {:error, error} ->
@@ -1820,6 +1815,21 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLive do
     plugin_id
     |> then(&Assignments.list(%{"plugin_id" => &1}, scope: scope))
     |> Enum.reject(&legacy_unbound_assignment?/1)
+  end
+
+  defp assign_reviewed_package(socket, package) do
+    socket
+    |> assign(:selected_package, package)
+    |> assign(:review_form, build_review_form(package))
+    |> reload_versions_and_assignments()
+  end
+
+  defp reload_versions_and_assignments(socket) do
+    plugin_id = socket.assigns.selected_package.plugin_id
+
+    socket
+    |> assign(:versions, list_versions(plugin_id, socket.assigns.current_scope))
+    |> load_assignments()
   end
 
   defp load_assignments(socket) do

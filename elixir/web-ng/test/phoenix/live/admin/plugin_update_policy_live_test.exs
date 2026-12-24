@@ -90,6 +90,23 @@ defmodule ServiceRadarWebNGWeb.Admin.PluginUpdatePolicyLiveTest do
     assert has_element?(lv, "#assignment-update-policy-#{assignment.id}", "automatic updates")
   end
 
+  test "reviewing a version updates why an assignment is not updating", %{conn: conn} = ctx do
+    assignment = assignment!(ctx.current, "manual", nil)
+
+    Repo.query!(
+      "UPDATE platform.plugin_assignments SET update_policy = 'pinned' WHERE id = $1::text::uuid",
+      [assignment.id]
+    )
+
+    {:ok, lv, _html} = live(conn, ~p"/settings/agents/plugins/#{ctx.candidate.id}")
+    assert has_element?(lv, "#assignment-update-policy-#{assignment.id}", "Not updating to 1.1.0")
+
+    lv |> element("button[phx-click='revoke_package']") |> render_click()
+
+    assert has_element?(lv, "#assignment-update-policy-#{assignment.id}", "version pinned")
+    refute has_element?(lv, "#assignment-update-policy-#{assignment.id}", "Not updating to 1.1.0")
+  end
+
   test "the row of a policy-owned assignment cannot be given a policy of its own", ctx do
     rule_owned = assignment!(ctx.current, "policy", "network-credential-rule:example-rule:inventory")
 
