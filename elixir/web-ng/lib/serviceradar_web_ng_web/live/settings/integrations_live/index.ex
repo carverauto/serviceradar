@@ -657,17 +657,23 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.Index do
   defp normalize_settings_tab(_), do: "crm_ipam"
 
   defp save_mapbox_settings(socket, params) do
-    actor = get_actor(socket)
-    record = socket.assigns.mapbox_settings || load_mapbox_settings(actor)
+    scope = socket.assigns.current_scope
     update_params = build_mapbox_update_params(params)
+
+    record =
+      case socket.assigns.mapbox_settings || MapboxSettings.get_settings(scope: scope) do
+        %MapboxSettings{} = settings -> settings
+        {:ok, %MapboxSettings{} = settings} -> settings
+        _ -> nil
+      end
 
     result =
       case record do
         %MapboxSettings{} ->
-          MapboxSettings.update_settings(record, update_params, actor: actor)
+          MapboxSettings.update_settings(record, update_params, scope: scope)
 
         _ ->
-          MapboxSettings.create(update_params, actor: actor)
+          MapboxSettings.create(update_params, scope: scope)
       end
 
     case result do
