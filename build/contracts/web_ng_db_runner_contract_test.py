@@ -168,6 +168,7 @@ SHARED_FIXTURE_SOURCES = {
     "test/phoenix/live/ansible_operations_live_test.exs",
     "test/phoenix/live/auth_live/sign_in_test.exs",
     "test/phoenix/live/authored_dashboard_live_test.exs",
+    "test/phoenix/live/authored_dashboard_panel_refresh_live_test.exs",
     "test/phoenix/live/authored_dashboard_visibility_live_test.exs",
     "test/phoenix/live/bmp_live/index_test.exs",
     "test/phoenix/live/camera_access_live_test.exs",

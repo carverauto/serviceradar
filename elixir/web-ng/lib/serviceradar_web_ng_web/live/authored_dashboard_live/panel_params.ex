@@ -1,6 +1,7 @@
 defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParams do
   @moduledoc false
 
+  alias ServiceRadarWebNG.Dashboards.PanelRefreshInterval
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.CameraGridParams
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.LayoutHelpers
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries
@@ -71,7 +72,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParams do
       "layout_y" => to_string(map_value(layout, "y", 0)),
       "layout_w" => to_string(map_value(layout, "w", 12)),
       "layout_h" => to_string(map_value(layout, "h", 8)),
-      "refresh_interval_seconds" => to_string(map_value(panel, :refresh_interval_seconds, 0)),
+      "refresh_interval_seconds" => panel |> Map.get(:refresh_interval_seconds) |> PanelRefreshInterval.effective() |> to_string(),
       "position" => to_string(map_value(panel, :position, 0))
     })
   end
@@ -88,7 +89,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParams do
       display_config: display_config(params),
       visual_config: visual_config(params),
       layout: layout(params),
-      refresh_interval_seconds: integer_value(params["refresh_interval_seconds"], 0),
+      refresh_interval_seconds: PanelRefreshInterval.parse(params["refresh_interval_seconds"] || 0),
       position: integer_value(params["position"], 0)
     }
   end
@@ -109,7 +110,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParams do
       visual_config: panel.visual_config || %{},
       field_metadata: panel.field_metadata || %{},
       layout: next_panel_layout(panel.layout || %{}, position),
-      refresh_interval_seconds: panel.refresh_interval_seconds || 0,
+      refresh_interval_seconds: PanelRefreshInterval.effective(panel.refresh_interval_seconds),
       position: position,
       metadata: panel.metadata || %{}
     }

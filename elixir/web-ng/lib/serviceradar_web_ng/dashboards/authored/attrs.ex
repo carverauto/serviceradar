@@ -4,6 +4,7 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Attrs do
   defmacro __using__(_opts) do
     quote do
       alias Oban.Cron.Expression
+      alias ServiceRadarWebNG.Dashboards.PanelRefreshInterval
 
       require Ash.Query
 
@@ -56,7 +57,7 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.Attrs do
         |> put_if_present(:layout, fetch_map(attrs, [:layout, "layout"]))
         |> put_if_present(
           :refresh_interval_seconds,
-          fetch_integer(attrs, [:refresh_interval_seconds, "refresh_interval_seconds"])
+          PanelRefreshInterval.parse(fetch_value(attrs, [:refresh_interval_seconds, "refresh_interval_seconds"]))
         )
         |> put_if_present(:position, fetch_integer(attrs, [:position, "position"]))
         |> put_if_present(:metadata, fetch_map(attrs, [:metadata, "metadata"]))

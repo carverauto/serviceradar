@@ -35,6 +35,25 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelParamsTest do
     assert PanelParams.from_panel(panel)["capacity_forecast_mode"] == "capacity_forecast"
   end
 
+  test "the refresh interval is saved as given, and a stored one below the minimum is shown as the minimum" do
+    saved = fn value -> PanelParams.attrs(%{"refresh_interval_seconds" => value}).refresh_interval_seconds end
+    assert Enum.map(["30", " 5 ", "", "3", "2.5", "soon"], saved) == [30, 5, 0, 3, "2.5", "soon"]
+
+    panel = %{
+      dataset_key: "events",
+      title: "Events",
+      srql_query: "in:events",
+      visual_type: :table,
+      data_binding: %{},
+      display_config: %{},
+      visual_config: %{},
+      layout: %{},
+      refresh_interval_seconds: 3
+    }
+
+    assert PanelParams.from_panel(panel)["refresh_interval_seconds"] == "5"
+  end
+
   describe "a camera grid" do
     @pins ["00000000-0000-4000-8000-00000000000b", "00000000-0000-4000-8000-00000000000a"]
 
