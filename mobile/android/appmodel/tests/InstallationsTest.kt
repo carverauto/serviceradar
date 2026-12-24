@@ -6,9 +6,11 @@ import com.serviceradar.mobile.core.HttpTransport
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -302,13 +304,35 @@ class InstallationsTest {
     }
 
     @Test
+    fun aLateEndOfTheSessionKeepsTheTokensOfANewSignIn() = runTest {
+        val phone = phone()
+        val (_, second) = phone.ids()
+        val tiles = CompletableDeferred<Unit>()
+        phone.whileTilesAreDeleted = { withContext(NonCancellable) { tiles.await() } }
+        other.endSessions()
+        phone.app.refresh()
+        phone.settle()
+        phone.whileTilesAreDeleted = {}
+        phone.app.signOut()
+        assertTrue(phone.settle() is AppState.SignIn)
+        phone.app.signIn()
+        phone.settle()
+        phone.app.browserAnswered(other.approve(phone.openBrowser()))
+        assertTrue(phone.settle() is AppState.Ready)
+
+        tiles.complete(Unit)
+        assertTrue(phone.settle() is AppState.Ready)
+        assertTrue(phone.hasTokens(second))
+    }
+
+    @Test
     fun aRefreshShowsNewPermissionsAndSurvivesABadNetwork() = runTest {
         val phone = phone()
         other.features = """{"id":"dashboards","available":false,"reason":"permission_required"}"""
         phone.app.refresh()
         assertTrue(phone.state is AppState.Ready)
         val ready = phone.settle() as AppState.Ready
-        assertTrue(ready.bootstrap.features.none { it.available })
+        assertTrue(Tab.DASHBOARDS !in ready.areas.tabs)
 
         other.isReachable = false
         phone.app.refresh()

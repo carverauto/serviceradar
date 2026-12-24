@@ -1,0 +1,4 @@
+{"panel_id": "panel-1", "type": "bar", "generated_at": "2026-05-04T10:20:30.123456Z", "error": null,
+ "data": {"kind": "categories", "unit": null, "truncated": false,
+          "items": [{"label": "host01.example.com", "value": 12, "text": "12", "severity": null},
+                    {"label": "host02.example.com", "value": null, "text": "No data", "severity": "unknown"}]}}

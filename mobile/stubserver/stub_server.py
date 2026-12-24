@@ -16,11 +16,9 @@ Three endpoints are for the test itself:
        "drop": true,             do the work, then close the connection without an answer
        "times": 1}               how many requests; without it, every one until a reset
   GET  /_stub/requests  the requests since the reset, from the first one, also those that failed:
-      {"requests": [{"method": "GET", "path": "/api/mobile/v1/bootstrap", "query": {}, "body": null}]}
+      {"requests": [{"method": "GET", "path": "/api/mobile/v1/dashboards", "query": {"page": "0"}, "body": null}]}
       Those that are not to /api/ hold secrets, and have only a method and a path.
-  POST /_stub/reset     forgets the faults, sessions and requests
-
-discovery.json and bootstrap.json in the data directory are the answers to the requests with these names.
+  POST /_stub/reset     forgets the faults, sessions, favourites and requests
 """
 
 import argparse
@@ -36,15 +34,23 @@ import threading
 import time
 from urllib.parse import parse_qsl, urlsplit
 
+from catalog import Catalog
 from errors import BadRequest, NotFound
 from sign_in import Refused, SignIn
+from tiles import tile
+
+DASHBOARDS = "/api/mobile/v1/dashboards"
+# The tiles of the background, at an address of their own like those of a tile server.
+TILES = "/tiles/"
+# What the apps open in the browser.
+WEB_PAGES = ("/dashboard/", "/dashboards/")
 
 
 @dataclass
 class Reply:
     status: int
-    # JSON, or the HTML of a page.
-    body: dict | str | None = None
+    # JSON, the HTML of a page, or a file with the type that is in the headers.
+    body: dict | str | bytes | None = None
     headers: dict[str, str] = field(default_factory=dict)
 
 
@@ -75,6 +81,7 @@ class Installation:
     def reset(self):
         with self._lock:
             self._sign_in = SignIn()
+            self._catalog = Catalog(self._data)
             self._faults: list[Fault] = []
             self._requests: list[dict] = []
 
@@ -114,9 +121,10 @@ class Installation:
                 return Reply(400, {"error": str(problem)})
 
     def _route(self, method, path, query, body) -> Reply:
+        catalog = self._catalog
         match method, path:
             case "GET", "/.well-known/serviceradar/mobile":
-                return Reply(200, self._read("discovery"))
+                return Reply(200, catalog.discovery())
             case "GET", "/oauth/authorize":
                 callback = self._sign_in.authorize(query)
                 if self._asks:
@@ -130,11 +138,33 @@ class Installation:
                 self._sign_in.revoke(parse_form(body))
                 return Reply(200)
             case "GET", "/api/mobile/v1/bootstrap":
-                return Reply(200, self._read("bootstrap"))
+                return Reply(200, catalog.bootstrap())
+            case "GET", "/api/mobile/v1/dashboards":
+                return Reply(200, catalog.folder(query.get("folder"), query.get("page", "0")))
+            case "GET", "/api/mobile/v1/dashboards/search":
+                return Reply(200, catalog.search(query.get("q", "")))
+            case "POST", "/api/mobile/v1/dashboards/favorite":
+                return Reply(200, catalog.set_favorite(parse_json(body)))
+        if method == "GET" and path.startswith(WEB_PAGES):
+            # The path is the title, because Android sometimes gets no more than that of a page.
+            return Reply(200, page(escape(path), "ServiceRadar in the browser"))
+        if path.startswith(TILES):
+            match method, path.removeprefix(TILES).split("/"):
+                case "GET", [("light" | "dark") as theme, _, _, _]:
+                    return Reply(200, tile(theme), {"Content-Type": "image/png"})
+            raise NotFound
+        if not path.startswith(DASHBOARDS + "/"):
+            raise NotFound
+        match method, path.removeprefix(DASHBOARDS + "/").split("/"):
+            case "GET", [("authored" | "package") as kind, dashboard]:
+                return Reply(200, catalog.definition(kind, dashboard))
+            case "POST", [("authored" | "package") as kind, dashboard, "panels", panel, "data"]:
+                return Reply(200, catalog.panel(kind, dashboard, panel, parse_json(body)))
+            case "POST", ["package", dashboard, "panels", panel, "layers", layer, "data"]:
+                content, unplaced = catalog.layer(dashboard, panel, layer, parse_json(body))
+                headers = {"x-serviceradar-truncated": "false", "x-serviceradar-unplaced": str(unplaced)}
+                return Reply(200, content, headers | {"Content-Type": "application/vnd.apache.arrow.file"})
         raise NotFound
-
-    def _read(self, name: str) -> dict:
-        return json.loads((self._data / f"{name}.json").read_text("utf-8"))
 
 
 def page(title: str, content: str) -> str:
@@ -189,7 +219,9 @@ class Handler(BaseHTTPRequestHandler):
         if fault.status:
             reply = fault.reply()
         else:
-            bearer = self.headers.get("Authorization", "").removeprefix("Bearer ")
+            scheme, _, bearer = self.headers.get("Authorization", "").partition(" ")
+            if scheme != "Bearer":
+                bearer = ""
             reply = installation.answer(self.command, url.path, dict(parse_qsl(url.query)), body, bearer)
         if fault.drop:
             self.connection.shutdown(socket.SHUT_RDWR)
@@ -215,6 +247,8 @@ class Handler(BaseHTTPRequestHandler):
         match reply.body:
             case None:
                 body, content_type = b"", "application/json"
+            case bytes():
+                body, content_type = reply.body, "application/octet-stream"
             case str():
                 body, content_type = reply.body.encode(), "text/html; charset=utf-8"
             case _:

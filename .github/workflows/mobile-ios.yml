@@ -46,12 +46,13 @@ jobs:
           persist-credentials: false
 
       # Device builds need a provisioning profile, which only the release workflow has.
-      - name: Build the app for the simulator
+      # MapProof is not part of the app, so it is built on its own.
+      - name: Build the apps for the simulator
         working-directory: mobile
         run: |
           set -euo pipefail
           xcodebuild -version
-          bazelisk build --config=ios_simulator //ios/app:ServiceRadar
+          bazelisk build --config=ios_simulator //ios/app:ServiceRadar //ios/mapproof:MapProof
 
   # Each target drives its own simulator for up to half an hour, so each has its own runner.
   ui_tests:

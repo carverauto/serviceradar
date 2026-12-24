@@ -10,6 +10,7 @@ kt_jvm_library(
     ],
     deps = [
         "//android/core",
+        "//android/dashboards",
         "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
         "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json_jvm",
     ],
@@ -39,6 +40,7 @@ kt_jvm_library(
             ":appmodel",
             ":test_support",
             "//android/core",
+            "//android/dashboards",
             "@mobile_maven//:io_kotest_kotest_property_jvm",
             "@mobile_maven//:junit_junit",
             "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",

@@ -1,0 +1,85 @@
+{
+  "b43f703f-46f8-52a4-aba0-1ae359b294bd": {
+    "data": {
+      "fit": false,
+      "kind": "map",
+      "layers": [
+        {
+          "cluster": {
+            "aggregate_fields": [
+              "down_count"
+            ],
+            "disable_at_zoom": 7,
+            "fill_color": "brand",
+            "radius_pixels": 50
+          },
+          "default_fill_color": "unknown",
+          "fill_color_field": "status",
+          "fill_color_map": {
+            "down": {
+              "dark": "#ff8a80",
+              "light": "#b00020"
+            },
+            "up": "ok"
+          },
+          "id": "sites",
+          "position": [
+            "longitude",
+            "latitude"
+          ],
+          "radius_field": "ap_count",
+          "radius_max": 24,
+          "radius_min": 5,
+          "radius_scale": 1,
+          "radius_sqrt": true,
+          "sheet": {
+            "fields": [
+              "site_code",
+              "ap_count",
+              "down_count"
+            ],
+            "link": {
+              "field": "device_uid",
+              "type": "device"
+            },
+            "title_field": "name"
+          },
+          "type": "scatterplot"
+        },
+        {
+          "color": "ink",
+          "id": "names",
+          "min_zoom": 8,
+          "position": [
+            "longitude",
+            "latitude"
+          ],
+          "size": 12,
+          "text_field": "name",
+          "type": "text"
+        },
+        {
+          "color": "brand",
+          "id": "links",
+          "source_position": [
+            "a_longitude",
+            "a_latitude"
+          ],
+          "target_position": [
+            "b_longitude",
+            "b_latitude"
+          ],
+          "type": "line",
+          "width": 2
+        }
+      ],
+      "view": {
+        "latitude": 41.98,
+        "longitude": -87.9,
+        "zoom": 4.5
+      }
+    },
+    "error": null,
+    "type": "map"
+  }
+}

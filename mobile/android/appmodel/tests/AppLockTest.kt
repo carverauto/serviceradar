@@ -1,6 +1,7 @@
 package com.serviceradar.mobile.appmodel
 
 import com.serviceradar.mobile.appmodel.DeviceAuthentication.Answer
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -100,6 +101,26 @@ class AppLockTest {
         phone.app.lock.returned()
         phone.settle()
         assertEquals(AppLock.State.OPEN, phone.app.lock.state.value)
+    }
+
+    /** Android tells a screen that it is shown again before the locked screen has replaced it. */
+    @Test
+    fun aScreenSendsNothingWhileTheAppIsLocked() = runTest {
+        val phone = phone(null)
+        phone.signInTo(host)
+        phone.app.lock.change(LockDelay.AT_ONCE)
+        phone.settle()
+        phone.leaveFor(1)
+        val sent = host.paths.size
+        val screen = (phone.state as AppState.Ready).screens.paths.value.getValue(Tab.DASHBOARDS).single()
+        val shown = launch { screen.whileShown() }
+        assertTrue(phone.isLocked)
+        assertEquals(sent, host.paths.size)
+
+        phone.app.lock.unlock()
+        phone.settle()
+        assertTrue(host.paths.drop(sent).any { "/dashboards" in it })
+        shown.cancel()
     }
 
     @Test

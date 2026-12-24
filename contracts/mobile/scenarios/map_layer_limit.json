@@ -1,0 +1,222 @@
+{
+  "about": "A map has more layers than a map may have. The app asks for the first six in their order, and says that the others are not shown.",
+  "after": "sign_in.json",
+  "steps": [
+    {
+      "answers": {
+        "GET /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000006": {
+          "json": {
+            "description": null,
+            "favorite": false,
+            "folder": {
+              "id": "00000000-0000-4000-8000-0000000000f2",
+              "path": [
+                {
+                  "id": "00000000-0000-4000-8000-0000000000f2",
+                  "title": "Hall A"
+                }
+              ]
+            },
+            "id": "00000000-0000-4000-8000-000000000006",
+            "panels": [
+              {
+                "id": "00000000-0000-4000-8000-0000000000b0",
+                "layout": {
+                  "h": 6,
+                  "w": 12,
+                  "x": 0,
+                  "y": 0
+                },
+                "refresh_seconds": 0,
+                "title": "Sites",
+                "type": "map"
+              }
+            ],
+            "template": false,
+            "title": "Site map",
+            "variables": [],
+            "web_path": "/dashboard/site-map"
+          }
+        },
+        "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000006/panels/00000000-0000-4000-8000-0000000000b0/data": {
+          "json": {
+            "panel_id": "00000000-0000-4000-8000-0000000000b0",
+            "type": "map",
+            "generated_at": "2026-06-12T12:00:05Z",
+            "error": null,
+            "data": {
+              "kind": "map",
+              "fit": true,
+              "view": null,
+              "layers": [
+                {
+                  "id": "layer-1",
+                  "type": "scatterplot",
+                  "position": [
+                    "longitude",
+                    "latitude"
+                  ]
+                },
+                {
+                  "id": "layer-2",
+                  "type": "scatterplot",
+                  "position": [
+                    "longitude",
+                    "latitude"
+                  ]
+                },
+                {
+                  "id": "layer-3",
+                  "type": "scatterplot",
+                  "position": [
+                    "longitude",
+                    "latitude"
+                  ]
+                },
+                {
+                  "id": "layer-4",
+                  "type": "scatterplot",
+                  "position": [
+                    "longitude",
+                    "latitude"
+                  ]
+                },
+                {
+                  "id": "layer-5",
+                  "type": "scatterplot",
+                  "position": [
+                    "longitude",
+                    "latitude"
+                  ]
+                },
+                {
+                  "id": "layer-6",
+                  "type": "scatterplot",
+                  "position": [
+                    "longitude",
+                    "latitude"
+                  ]
+                },
+                {
+                  "id": "layer-7",
+                  "type": "scatterplot",
+                  "position": [
+                    "longitude",
+                    "latitude"
+                  ]
+                }
+              ]
+            }
+          }
+        },
+        "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000006/panels/00000000-0000-4000-8000-0000000000b0/layers/layer-1/data": {
+          "file": "arrow/zero_rows.arrow"
+        },
+        "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000006/panels/00000000-0000-4000-8000-0000000000b0/layers/layer-2/data": {
+          "file": "arrow/zero_rows.arrow"
+        },
+        "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000006/panels/00000000-0000-4000-8000-0000000000b0/layers/layer-3/data": {
+          "file": "arrow/zero_rows.arrow"
+        },
+        "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000006/panels/00000000-0000-4000-8000-0000000000b0/layers/layer-4/data": {
+          "file": "arrow/zero_rows.arrow"
+        },
+        "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000006/panels/00000000-0000-4000-8000-0000000000b0/layers/layer-5/data": {
+          "file": "arrow/zero_rows.arrow"
+        },
+        "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000006/panels/00000000-0000-4000-8000-0000000000b0/layers/layer-6/data": {
+          "file": "arrow/zero_rows.arrow"
+        }
+      }
+    },
+    {
+      "do": "open_dashboard",
+      "dashboard": "00000000-0000-4000-8000-000000000006",
+      "folder": "00000000-0000-4000-8000-0000000000f2"
+    },
+    {
+      "expect": {
+        "panels": {
+          "00000000-0000-4000-8000-0000000000b0": {
+            "layers": [
+              "layer-1",
+              "layer-2",
+              "layer-3",
+              "layer-4",
+              "layer-5",
+              "layer-6"
+            ],
+            "notes": [
+              "Not all layers are shown, because a map can have at most 6.",
+              "There is nothing to show on this map."
+            ]
+          }
+        },
+        "sent": [
+          {
+            "request": "GET /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000006",
+            "query": {
+              "folder": "00000000-0000-4000-8000-0000000000f2"
+            }
+          },
+          {
+            "request": "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000006/panels/00000000-0000-4000-8000-0000000000b0/data",
+            "json": {
+              "folder": "00000000-0000-4000-8000-0000000000f2",
+              "variables": {},
+              "time": null
+            }
+          },
+          {
+            "request": "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000006/panels/00000000-0000-4000-8000-0000000000b0/layers/layer-1/data",
+            "json": {
+              "folder": "00000000-0000-4000-8000-0000000000f2",
+              "variables": {},
+              "time": null
+            }
+          },
+          {
+            "request": "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000006/panels/00000000-0000-4000-8000-0000000000b0/layers/layer-2/data",
+            "json": {
+              "folder": "00000000-0000-4000-8000-0000000000f2",
+              "variables": {},
+              "time": null
+            }
+          },
+          {
+            "request": "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000006/panels/00000000-0000-4000-8000-0000000000b0/layers/layer-3/data",
+            "json": {
+              "folder": "00000000-0000-4000-8000-0000000000f2",
+              "variables": {},
+              "time": null
+            }
+          },
+          {
+            "request": "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000006/panels/00000000-0000-4000-8000-0000000000b0/layers/layer-4/data",
+            "json": {
+              "folder": "00000000-0000-4000-8000-0000000000f2",
+              "variables": {},
+              "time": null
+            }
+          },
+          {
+            "request": "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000006/panels/00000000-0000-4000-8000-0000000000b0/layers/layer-5/data",
+            "json": {
+              "folder": "00000000-0000-4000-8000-0000000000f2",
+              "variables": {},
+              "time": null
+            }
+          },
+          {
+            "request": "POST /api/mobile/v1/dashboards/authored/00000000-0000-4000-8000-000000000006/panels/00000000-0000-4000-8000-0000000000b0/layers/layer-6/data",
+            "json": {
+              "folder": "00000000-0000-4000-8000-0000000000f2",
+              "variables": {},
+              "time": null
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

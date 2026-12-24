@@ -18,12 +18,12 @@ class InstallationsTest {
         phone.see("Current")
         phone.screenshot("installations")
         phone.tap(StubServer.ADDRESS)
-        phone.see(SIGNED_IN)
+        phone.see("SITE01 overview")
 
         phone.openAccountMenu("Switch installation")
         phone.removeInstallation(StubServer.OTHER_ADDRESS)
         phone.see(StubServer.ADDRESS)
         phone.tap("Back")
-        phone.see(SIGNED_IN)
+        phone.see("SITE01 overview")
     }
 }

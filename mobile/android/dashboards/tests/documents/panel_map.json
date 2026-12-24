@@ -1,0 +1,21 @@
+{
+  "panel_id": "map-1",
+  "type": "map",
+  "generated_at": "2027-01-02T10:20:30Z",
+  "error": null,
+  "data": {
+    "kind": "map",
+    "fit": false,
+    "view": {"longitude": 10.5, "latitude": 50, "zoom": 4},
+    "layers": [
+      {"id": "links", "type": "line", "source_position": ["a_lng", "a_lat"], "target_position": ["b_lng", "b_lat"], "width": 3, "color": "warning"},
+      {"id": "heat", "type": "added_later", "position": ["longitude", "latitude"]},
+      {
+        "id": "sites", "type": "scatterplot", "position": ["longitude", "latitude"],
+        "fill_color_field": "link_state", "fill_color_map": {"up_link": "ok", "downLink": "critical"}, "default_fill_color": "muted",
+        "radius_field": "ap_count", "cluster": {"radius_pixels": 40, "disable_at_zoom": 7, "aggregate_fields": ["ap_count"]},
+        "sheet": {"title_field": "site_name", "fields": ["ap_count"], "link": {"type": "device", "field": "device_uid"}}
+      }
+    ]
+  }
+}

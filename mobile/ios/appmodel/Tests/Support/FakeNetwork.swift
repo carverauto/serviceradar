@@ -32,7 +32,12 @@ import ServiceRadarCore
     }
     private(set) var requestedHosts: [String] = []
 
+    /// Listed as `id` when it is available, and as `id: reason` when it is not.
+    var features = ["dashboards"]
     var displayName: String? = "Example Operator"
+    /// JSON for the user's home dashboard.
+    var homeDashboard = "null"
+    let dashboards = FakeDashboards()
 
     var heldPaths: [String] { held.map(\.path) }
 
@@ -110,15 +115,21 @@ import ServiceRadarCore
             let token = String(request.headers["Authorization", default: ""].dropFirst("Bearer ".count))
             guard isOpen(token, at: host) else { return HTTPResponse(status: 401) }
             if condition == .accessDenied { return HTTPResponse(status: 403) }
+            if request.url.path.hasPrefix(FakeDashboards.root) { return dashboards.answer(request) }
             return Self.json(bootstrap(level: level, host: host))
         }
     }
 
     private func bootstrap(level: Int, host: String) -> String {
+        let entries = features.map { feature in
+            let parts = feature.components(separatedBy: ": ")
+            let reason = parts.count == 2 ? "\"\(parts[1])\"" : "null"
+            return #"{"id":"\#(parts[0])","available":\#(parts.count == 1),"reason":\#(reason)}"#
+        }
         let name = displayName.map { "\"\($0)\"" } ?? "null"
         return """
             {"api_level":\(level),"user":{"display_name":\(name),"email":"operator@\(host)"},"permissions":[],
-             "features":[],"home_dashboard":null}
+             "features":[\(entries.joined(separator: ","))],"home_dashboard":\(homeDashboard)}
             """
     }
 

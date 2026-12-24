@@ -1,5 +1,6 @@
 package com.serviceradar.mobile.appmodel
 
+import com.serviceradar.mobile.core.ApiException
 import com.serviceradar.mobile.core.InstallationAddress
 
 // The iOS app says the same.
@@ -49,6 +50,30 @@ fun Failure.message(name: String): String = when (problem) {
         "Try again, or start over. Starting over removes all installations from this device and signs you out of them."
 
     Problem.UNEXPECTED_ANSWER -> "$name sent an answer this app does not understand. Try again later."
+}
+
+/** Why a screen of the installation with this [name] could not load or change something. */
+fun ApiException.message(name: String): String = when (this) {
+    is ApiException.Rejected -> when (reason) {
+        "starrocks_required" -> "This needs StarRocks on this installation."
+        null -> "$name did not accept the request."
+        else -> reason.orEmpty()
+    }
+
+    is ApiException.Forbidden -> "Your account may not see this. Ask an administrator of $name for access."
+
+    is ApiException.NotFound -> "This is no longer on $name. It may have been moved or deleted."
+
+    is ApiException.SessionEnded -> SignInNotice.SESSION_ENDED.message
+
+    else -> checkNotNull(Failure.of(this)).message(name)
+}
+
+/** Why the installation does not offer the [area], such as "Flows". Null when it does. */
+fun Availability.message(area: String): String? = when (this) {
+    Availability.AVAILABLE -> null
+    Availability.STARROCKS_REQUIRED -> "$area need StarRocks on this installation."
+    Availability.UNAVAILABLE -> "$area are not available on this installation."
 }
 
 val SignInNotice.message: String

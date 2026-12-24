@@ -1,0 +1,24 @@
+{
+  "id": "00000000-0000-4000-8000-000000000003",
+  "title": "WAN links",
+  "description": null,
+  "favorite": false,
+  "template": false,
+  "web_path": "/dashboard/wan-links",
+  "folder": null,
+  "variables": [],
+  "panels": [
+    {
+      "id": "devices-online",
+      "title": "Devices online",
+      "type": "stat",
+      "layout": {
+        "x": 0,
+        "y": 0,
+        "w": 3,
+        "h": 2
+      },
+      "refresh_seconds": 30
+    }
+  ]
+}

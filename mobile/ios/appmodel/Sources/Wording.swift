@@ -48,6 +48,21 @@ extension AppFailure {
     }
 }
 
+extension APIError {
+    /// Why a screen of the installation with this name could not load or change something.
+    public func message(for name: String) -> String {
+        switch self {
+        case .rejected("starrocks_required"): "This needs StarRocks on this installation."
+        case .rejected(let reason?): reason
+        case .rejected(nil): "\(name) did not accept the request."
+        case .forbidden: "Your account may not see this. Ask an administrator of \(name) for access."
+        case .notFound: "This is no longer on \(name). It may have been moved or deleted."
+        case .sessionEnded: SignInNotice.sessionEnded.message
+        default: AppFailure(self).message(for: name)
+        }
+    }
+}
+
 extension SignInNotice {
     public var message: String {
         switch self {

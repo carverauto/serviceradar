@@ -9,7 +9,7 @@ class SessionTest {
         phone.connect(StubServer.ADDRESS)
         phone.see("Sign in to localhost:8443")
         phone.signIn()
-        phone.see(SIGNED_IN)
+        phone.see("SITE01 overview")
 
         phone.tap("Account")
         phone.see("operator@example.com")
@@ -18,7 +18,7 @@ class SessionTest {
 
         // The next sign-in must not depend on anything the first one left.
         phone.signIn()
-        phone.see(SIGNED_IN)
+        phone.see("SITE01 overview")
     }
 
     @Test
@@ -33,6 +33,6 @@ class SessionTest {
         phone.screenshot("session-ended")
 
         phone.signIn()
-        phone.see(SIGNED_IN)
+        phone.see("SITE01 overview")
     }
 }

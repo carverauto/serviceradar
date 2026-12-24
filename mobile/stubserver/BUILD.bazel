@@ -19,7 +19,12 @@ py_library(
 
 py_library(
     name = "server",
-    srcs = ["stub_server.py"],
+    srcs = [
+        "arrow_file.py",
+        "catalog.py",
+        "stub_server.py",
+        "tiles.py",
+    ],
     data = glob(["data/**"]),
     imports = ["."],
     deps = [

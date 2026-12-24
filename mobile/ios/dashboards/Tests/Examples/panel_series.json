@@ -1,0 +1,4 @@
+{"panel_id": "b1000000-0000-4000-8000-000000000001", "type": "area", "generated_at": "2027-01-02T03:04:05Z",
+ "data": {"kind": "series", "style": "area", "unit": null, "truncated": true,
+  "series": [{"name": "host01", "points": [["2027-01-02T03:00:00Z", 1.5]]}, {"name": "host02", "points": []}, {"points": []}]},
+ "error": null}

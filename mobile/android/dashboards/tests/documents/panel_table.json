@@ -1,0 +1,5 @@
+{"panel_id": "panel-1", "type": "table", "generated_at": "2026-05-04T10:20:30.123456Z", "error": null,
+ "data": {"kind": "table", "truncated": true,
+          "columns": [{"key": "name", "label": "Name", "type": "string"}, {"key": "octets", "label": "Octets", "type": "number"},
+                      {"key": "up", "label": "Up", "type": "boolean"}, {"key": "tags", "label": "Tags", "type": "object"}],
+          "rows": [["host01.example.com", 9007199254740993, true, "{\"role\":\"edge\"}"], ["host02.example.com", null, false, null]]}}

@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import ServiceRadarCore
+import ServiceRadarDashboards
 
 /// Decides what the app shows. Views read the properties and call the methods.
 ///
@@ -13,7 +14,14 @@ public final class AppModel {
         let client: APIClient
     }
 
-    public private(set) var state = AppState.starting
+    public private(set) var state = AppState.starting {
+        didSet {
+            isRefreshing = false
+            updateScreens()
+        }
+    }
+    /// The screens of the installation that is `ready`.
+    public private(set) var screens: Screens?
     public private(set) var list = InstallationList()
     /// Installations that are being signed out and deleted.
     public var removing: Set<UUID> { Set(removals.keys) }
@@ -42,6 +50,8 @@ public final class AppModel {
 
     /// The work that decides the next screen. Cancelled when the user goes elsewhere.
     @ObservationIgnored private var work: Task<Void, Never>?
+    /// The work asks the server again what the user may do. Ends with the next state.
+    @ObservationIgnored private var isRefreshing = false
     /// Kept until the app stops: two sessions of one installation would use the same refresh token.
     @ObservationIgnored private var connections: [UUID: Connection] = [:]
     /// The last sign-in of each installation, whose tokens may still be on the way.
@@ -84,13 +94,18 @@ public final class AppModel {
     /// Gives up a saved list that cannot be read, with the tokens and data of its installations.
     public func startOver() {
         guard case .failed(.savedListUnreadable, _) = state else { return }
-        do {
-            try storage.deleteAll()
-            lock.switchOff()
-            list = InstallationList()
-            showConnect()
-        } catch {
-            show(.failed(.storageUnavailable, during: .start))
+        run(.starting) {
+            do {
+                try await self.storage.deleteMapTiles()
+                guard !Task.isCancelled else { return self.state }
+                try self.storage.deleteAll()
+            } catch {
+                return .failed(.storageUnavailable, during: .start)
+            }
+            self.lock.switchOff()
+            self.list = InstallationList()
+            self.addressInput = ""
+            return .connect
         }
     }
 
@@ -102,7 +117,10 @@ public final class AppModel {
 
     // MARK: Installations
 
-    public func addInstallation() { showConnect() }
+    public func addInstallation() {
+        if case .starting = state { return }
+        showConnect()
+    }
 
     /// Stops the check of an address, so the user can correct it. Without one, leaves the
     /// connect screen for the active installation.
@@ -174,23 +192,30 @@ public final class AppModel {
         }
     }
 
-    /// Asks again what the user may do. Called when the app comes back to the front.
+    /// Asks again what the user may do. Called when the app comes back to the front, and when
+    /// a request of any screen ends with `APIError.sessionEnded`.
     public func refresh() {
-        guard case .ready(let installation, let known) = state, let connection = connections[installation.id] else {
-            return
-        }
+        guard case .ready(let installation, let known) = state, let connection = connections[installation.id],
+            !isRefreshing
+        else { return }
         run(state) {
             do throws(APIError) {
                 return .ready(installation, try await connection.client.bootstrap())
             } catch {
                 switch error {
-                case .sessionEnded: return self.sessionEnded(installation)
+                case .sessionEnded: return await self.sessionEnded(installation)
                 case .incompatible, .forbidden: return .failed(AppFailure(error), during: .open(installation))
                 // The user goes on with what is known.
                 default: return .ready(installation, known)
                 }
             }
         }
+        isRefreshing = true
+    }
+
+    /// Does nothing when the installation is no longer shown.
+    private func refresh(_ id: UUID) {
+        if state.installation?.id == id { refresh() }
     }
 
     // MARK: Steps
@@ -209,6 +234,24 @@ public final class AppModel {
     private func show(_ next: AppState) {
         work?.cancel()
         state = next
+    }
+
+    /// Nothing of one installation's screens stays when the user leaves it.
+    private func updateScreens() {
+        guard case .ready(let installation, let bootstrap) = state, let connection = connections[installation.id]
+        else {
+            screens?.close()
+            screens = nil
+            return
+        }
+        let home = Home(bootstrap)
+        if let screens { return screens.show(home) }
+        let id = installation.id
+        let onSessionEnded: @Sendable () -> Void = { [weak self] in
+            Task { @MainActor in self?.refresh(id) }
+        }
+        screens = Screens(
+            api: DashboardsAPI(client: connection.client, onSessionEnded: onSessionEnded), home: home)
     }
 
     private func showConnect() {
@@ -264,17 +307,19 @@ public final class AppModel {
     }
 
     private func load(_ installation: Installation) async -> AppState {
+        // Its removal ends this work only when the screen is about it.
+        state = .loading(installation)
         do {
             let connection = try await connection(to: installation)
             // The user may have left during the sign-in and come back before it was done.
             _ = await exchanges[installation.id]?.result
             guard try await connection.session.isSignedIn() else {
-                try deleteLeftovers(of: installation)
+                try await deleteLeftovers(of: installation)
                 return .signIn(installation, nil)
             }
             return .ready(installation, try await connection.client.bootstrap())
         } catch APIError.sessionEnded {
-            return sessionEnded(installation)
+            return await sessionEnded(installation)
         } catch {
             return .failed(AppFailure(error), during: .open(installation))
         }
@@ -303,7 +348,6 @@ public final class AppModel {
             exchanges[installation.id] = exchange
             try await exchange.value
             guard !Task.isCancelled else { return state }
-            state = .loading(installation)
             return await load(installation)
         } catch SignInError.refused(error: "access_denied", description: _) {
             // The user said no on the page, which is one more way to cancel.
@@ -317,9 +361,9 @@ public final class AppModel {
         }
     }
 
-    private func sessionEnded(_ installation: Installation) -> AppState {
+    private func sessionEnded(_ installation: Installation) async -> AppState {
         do {
-            try deleteLeftovers(of: installation)
+            try await deleteLeftovers(of: installation)
             return .signIn(installation, .sessionEnded)
         } catch {
             return .failed(.storageUnavailable, during: .signOut(installation))
@@ -327,17 +371,21 @@ public final class AppModel {
     }
 
     /// Without a session nothing of it may stay. The device may have refused to delete it before.
-    private func deleteLeftovers(of installation: Installation) throws {
+    private func deleteLeftovers(of installation: Installation) async throws {
         // Work the user left may learn this late, when the user has signed in again.
         guard !Task.isCancelled else { return }
-        try storage.tokens(for: installation.id).clear()
-        try storage.deleteData(for: installation.id)
+        let tokens = Result { try storage.tokens(for: installation.id).clear() }
+        let data = Result { try storage.deleteData(for: installation.id) }
+        try await storage.deleteMapTiles()
+        try tokens.get()
+        try data.get()
     }
 
     /// Ends the session on the server when that can be reached, and deletes the tokens and
     /// data either way. Returns whether they are gone.
     private func endSession(of installation: Installation) async -> Bool {
         let isDataDeleted = (try? storage.deleteData(for: installation.id)) != nil
+        let areTilesDeleted = (try? await storage.deleteMapTiles()) != nil
         let tokens = storage.tokens(for: installation.id)
         do {
             // Without tokens there is no session to end, and no need to wait for an answer. Tokens
@@ -350,7 +398,7 @@ public final class AppModel {
             } else {
                 try tokens.clear()
             }
-            return isDataDeleted
+            return isDataDeleted && areTilesDeleted
         } catch {
             return false
         }
