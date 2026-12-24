@@ -273,9 +273,10 @@ func (r *eventsRig) say(messages ...string) {
 	r.sleep(time.Second)
 }
 
-func (r *eventsRig) drop(host string) {
+// drop closes the latest connection of eventsCamA.
+func (r *eventsRig) drop() {
 	r.mu.Lock()
-	sockets := r.devices[host].sockets
+	sockets := r.devices[eventsCamA].sockets
 	r.mu.Unlock()
 	_ = sockets[len(sockets)-1].UnderlyingConn().Close()
 	synctest.Wait()

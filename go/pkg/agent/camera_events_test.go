@@ -55,7 +55,7 @@ func TestCameraEventsResumeAfterTheConnectionIsLost(t *testing.T) {
 
 		// Two dials an attempt once it answers: one for the challenge.
 		rig.edit(func() { rig.devices[eventsCamA].unreachable = eventsRigRefuses })
-		rig.drop(eventsCamA)
+		rig.drop()
 		lost := int(time.Since(rig.started).Seconds())
 		rig.sleep(200 * time.Second)
 		require.Equal(t, map[string]string{eventsCamA: cameraEventsFailureUnreachable}, rig.disconnected())
@@ -78,7 +78,7 @@ func TestCameraEventsResumeAfterTheConnectionIsLost(t *testing.T) {
 		// It was connected for a while, so the next loss starts from the shortest delay.
 		rig.sleep(2 * time.Minute)
 		rig.tookAttempts(eventsCamA)
-		rig.drop(eventsCamA)
+		rig.drop()
 		lost = int(time.Since(rig.started).Seconds())
 		rig.sleep(2 * time.Second)
 		require.Equal(t, []int{lost + 1, lost + 1}, rig.tookAttempts(eventsCamA))
@@ -125,7 +125,7 @@ func TestCameraEventsDeviceThatStopsAnsweringIsNoticed(t *testing.T) {
 		require.Len(t, rig.tookAttempts(eventsCamA), 2, "a quiet device that answers pings stays connected")
 
 		rig.edit(func() { rig.devices[eventsCamA].noPong = true })
-		rig.drop(eventsCamA)
+		rig.drop()
 		rig.sleep(5 * time.Second)
 		require.Empty(t, rig.disconnected())
 		rig.tookAttempts(eventsCamA)
@@ -340,7 +340,7 @@ func TestCameraEventsLostConnectionShowsWhileTheyCannotBeStored(t *testing.T) {
 		rig.tookAttempts(eventsCamA)
 		rig.tookAttempts(eventsCamB)
 
-		rig.drop(eventsCamA)
+		rig.drop()
 		rig.sleep(5 * time.Minute)
 		require.Equal(t, map[string]string{
 			eventsCamA: cameraEventsFailureConnectionLost,

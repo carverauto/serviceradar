@@ -431,7 +431,8 @@ func cameraEventsEchoAndActionTestModule(actionEntrypoint string, actionPayload 
 		0x60, 0x00, 0x00, // type 1: () -> ()
 	}
 
-	imports := []byte{0x02}
+	imports := make([]byte, 0, 38)
+	imports = append(imports, 0x02)
 	imports = append(imports, name("env")...)
 	imports = append(imports, name("get_config")...)
 	imports = append(imports, 0x00, 0x00)
@@ -457,14 +458,16 @@ func cameraEventsEchoAndActionTestModule(actionEntrypoint string, actionPayload 
 		exports = append(exports, 0x00, 0x03)
 	}
 
-	echoBody := []byte{0x01, 0x01, 0x7f, 0x41, 0x00, 0x41}
+	echoBody := make([]byte, 0, 24)
+	echoBody = append(echoBody, 0x01, 0x01, 0x7f, 0x41, 0x00, 0x41)
 	echoBody = append(echoBody, wasmSLEB128(payloadOffset)...)
 	echoBody = append(echoBody, 0x10, 0x00, 0x21, 0x00, 0x41, 0x00, 0x20, 0x00, 0x10, 0x01, 0x1a, 0x0b)
 
 	code := append([]byte{0x01}, wasmULEB128(uint32(len(echoBody)))...)
 	code = append(code, echoBody...)
 	if hasAction {
-		actionBody := []byte{0x00, 0x41}
+		actionBody := make([]byte, 0, 20)
+		actionBody = append(actionBody, 0x00, 0x41)
 		actionBody = append(actionBody, wasmSLEB128(payloadOffset)...)
 		actionBody = append(actionBody, 0x41)
 		actionBody = append(actionBody, wasmSLEB128(int32(len(actionPayload)))...)
@@ -483,7 +486,8 @@ func cameraEventsEchoAndActionTestModule(actionEntrypoint string, actionPayload 
 		section(10, code),
 	}
 	if len(actionPayload) > 0 {
-		data := []byte{0x01, 0x00, 0x41}
+		data := make([]byte, 0, 16+len(actionPayload))
+		data = append(data, 0x01, 0x00, 0x41)
 		data = append(data, wasmSLEB128(payloadOffset)...)
 		data = append(data, 0x0b)
 		data = append(data, wasmULEB128(uint32(len(actionPayload)))...)
