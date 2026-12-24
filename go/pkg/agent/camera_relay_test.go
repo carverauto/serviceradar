@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -20,6 +21,7 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
+	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph264"
 	"github.com/bluenviron/gortsplib/v5/pkg/liberrors"
 	"github.com/carverauto/serviceradar/go/pkg/agentgateway"
 	"github.com/carverauto/serviceradar/go/pkg/logger"
@@ -867,6 +869,308 @@ func TestCameraRelayManagerStartUploadsMediaAndCloses(t *testing.T) {
 	}
 	if got := gateway.closeRequests[0].GetReason(); got != cameraRelayReasonSourceCompleted {
 		t.Fatalf("expected close reason %q, got %q", cameraRelayReasonSourceCompleted, got)
+	}
+}
+
+type recordingCameraMediaServer struct {
+	proto.UnimplementedCameraMediaServiceServer
+	mu                 sync.Mutex
+	uploadBatches      [][]*proto.MediaChunk
+	heartbeats         []*proto.RelayHeartbeat
+	batchCh            chan []*proto.MediaChunk
+	closedCh           chan *proto.CloseRelaySessionRequest
+	firstUploadStarted chan struct{}
+	releaseFirstUpload chan struct{}
+	firstUploadOnce    sync.Once
+}
+
+func (s *recordingCameraMediaServer) OpenRelaySession(_ context.Context, _ *proto.OpenRelaySessionRequest) (*proto.OpenRelaySessionResponse, error) {
+	return &proto.OpenRelaySessionResponse{Accepted: true, MediaIngestId: "media-synthetic-live"}, nil
+}
+
+func (s *recordingCameraMediaServer) UploadMedia(stream grpc.ClientStreamingServer[proto.MediaChunk, proto.UploadMediaResponse]) error {
+	if s.firstUploadStarted != nil {
+		s.firstUploadOnce.Do(func() {
+			close(s.firstUploadStarted)
+			if s.releaseFirstUpload != nil {
+				select {
+				case <-s.releaseFirstUpload:
+				case <-stream.Context().Done():
+				}
+			}
+		})
+	}
+
+	var batch []*proto.MediaChunk
+	var lastSeq uint64
+	for {
+		chunk, err := stream.Recv()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		copied, ok := gproto.Clone(chunk).(*proto.MediaChunk)
+		if !ok {
+			return status.Error(codes.Internal, "failed to clone media chunk")
+		}
+		batch = append(batch, copied)
+		lastSeq = chunk.GetSequence()
+	}
+
+	s.mu.Lock()
+	s.uploadBatches = append(s.uploadBatches, batch)
+	s.mu.Unlock()
+
+	if s.batchCh != nil {
+		s.batchCh <- batch
+	}
+	return stream.SendAndClose(&proto.UploadMediaResponse{Received: true, LastSequence: lastSeq, Message: "ok"})
+}
+
+func (s *recordingCameraMediaServer) Heartbeat(_ context.Context, req *proto.RelayHeartbeat) (*proto.RelayHeartbeatAck, error) {
+	s.mu.Lock()
+	s.heartbeats = append(s.heartbeats, req)
+	s.mu.Unlock()
+	return &proto.RelayHeartbeatAck{Accepted: true, Message: "ok"}, nil
+}
+
+func (s *recordingCameraMediaServer) CloseRelaySession(_ context.Context, req *proto.CloseRelaySessionRequest) (*proto.CloseRelaySessionResponse, error) {
+	if s.closedCh != nil {
+		s.closedCh <- req
+	}
+	return &proto.CloseRelaySessionResponse{Closed: true, Message: "closed"}, nil
+}
+
+func TestCameraRelayManagerDefaultRTSPUploadsEachFrameOverGRPC(t *testing.T) {
+	t.Setenv("SR_ALLOW_INSECURE", "true")
+
+	sps := []byte{0x67, 0x42, 0xc0, 0x1e, 0xda, 0x02}
+	pps := []byte{0x68, 0xce, 0x3c, 0x80}
+	units := [][][]byte{
+		{sps, pps, {0x65, 0x88, 0x84, 0x21, 0xa0}},
+		{{0x41, 0x9a, 0x02, 0x01}},
+		{{0x41, 0x9a, 0x02, 0x02}},
+		{{0x41, 0x9a, 0x02, 0x03}},
+	}
+
+	server, handler, sourceURL := startSyntheticCameraRTSP(t)
+	media := &description.Media{
+		Type:    description.MediaTypeVideo,
+		Formats: []format.Format{&format.H264{PayloadTyp: 96, PacketizationMode: 1, SPS: sps, PPS: pps}},
+	}
+	stream := &gortsplib.ServerStream{Server: server, Desc: &description.Session{Medias: []*description.Media{media}}}
+	if err := stream.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	defer stream.Close()
+	handler.mu.Lock()
+	handler.stream = stream
+	handler.mu.Unlock()
+
+	service := &recordingCameraMediaServer{
+		batchCh:  make(chan []*proto.MediaChunk, 16),
+		closedCh: make(chan *proto.CloseRelaySessionRequest, 2),
+	}
+	gateway, _, _ := newCameraRelayRPCClient(t, service)
+	manager := newCameraRelayManager(gateway, createTestLogger())
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	if _, err := manager.Start(ctx, cameraRelaySessionSpec{
+		RelaySessionID:  "relay-live-rtsp-per-frame",
+		AgentID:         "agent-synthetic-1",
+		CameraSourceID:  "camera-synthetic-1",
+		StreamProfileID: "main",
+		LeaseToken:      "lease-synthetic-1",
+		SourceURL:       sourceURL,
+		RTSPTransport:   "tcp",
+	}); err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+	t.Cleanup(func() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer stopCancel()
+		_ = manager.Stop(stopCtx, cameraRelayStopPayload{RelaySessionID: "relay-live-rtsp-per-frame", Reason: "test cleanup"})
+	})
+
+	encoder := &rtph264.Encoder{PayloadType: 96, PacketizationMode: 1}
+	if err := encoder.Init(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Send one access unit at a time and require its single-frame UploadMedia
+	// gRPC call to complete before sending the next frame. Any multi-frame
+	// default batching stalls waiting for later frames instead of uploading.
+	for i, unit := range units {
+		packets, err := encoder.Encode(unit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, packet := range packets {
+			packet.Timestamp = 90_000 + uint32(i)*syntheticFrameTicks
+			if err := stream.WritePacketRTP(media, packet); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		select {
+		case batch := <-service.batchCh:
+			if len(batch) != 1 {
+				t.Fatalf("frame %d uploaded batch size %d, want 1", i+1, len(batch))
+			}
+			if gotSeq, wantSeq := batch[0].GetSequence(), uint64(i+1); gotSeq != wantSeq {
+				t.Fatalf("frame %d sequence = %d, want %d", i+1, gotSeq, wantSeq)
+			}
+			if !bytes.Contains(batch[0].GetPayload(), []byte{0, 0, 0, 1}) {
+				t.Fatalf("frame %d payload missing Annex B start code: %x", i+1, batch[0].GetPayload())
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for immediate UploadMedia RPC for frame %d (non-keyframe=%t)", i+1, i > 0)
+		}
+	}
+
+	if err := manager.Stop(ctx, cameraRelayStopPayload{RelaySessionID: "relay-live-rtsp-per-frame", Reason: "done"}); err != nil {
+		t.Fatalf("Stop returned error: %v", err)
+	}
+	select {
+	case <-service.closedCh:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for CloseRelaySession RPC")
+	}
+
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	if len(service.uploadBatches) != len(units) {
+		t.Fatalf("total UploadMedia RPCs = %d, want %d", len(service.uploadBatches), len(units))
+	}
+	if len(service.heartbeats) != 1 {
+		t.Fatalf("total Heartbeat RPCs = %d across %d immediate frame uploads, want 1", len(service.heartbeats), len(units))
+	}
+}
+
+func TestPluginCameraMediaBridgeBuffersBeyondUploadBatchDuringRPCStall(t *testing.T) {
+	t.Setenv("SR_ALLOW_INSECURE", "true")
+
+	service := &recordingCameraMediaServer{
+		closedCh:           make(chan *proto.CloseRelaySessionRequest, 2),
+		firstUploadStarted: make(chan struct{}),
+		releaseFirstUpload: make(chan struct{}),
+	}
+	var releaseOnce sync.Once
+	releaseFirstUpload := func() {
+		releaseOnce.Do(func() {
+			close(service.releaseFirstUpload)
+		})
+	}
+	defer releaseFirstUpload()
+
+	gateway, _, _ := newCameraRelayRPCClient(t, service)
+	manager := newCameraRelayManager(gateway, createTestLogger())
+
+	streamCtx, streamCancel := context.WithCancel(t.Context())
+	pluginStream := newPluginCameraRelayStream(streamCancel)
+	var closeDoneOnce sync.Once
+	closePluginDone := func() {
+		closeDoneOnce.Do(func() {
+			close(pluginStream.done)
+		})
+	}
+	defer func() {
+		streamCancel()
+		closePluginDone()
+	}()
+	bridge := newPluginCameraMediaBridge(pluginStream)
+
+	manager.pluginSourceFactory = func(context.Context, cameraRelaySessionSpec) (cameraRelayChunkStream, error) {
+		return pluginStream, nil
+	}
+
+	handle, err := bridge.Open(streamCtx, pluginCameraMediaOpenRequest{
+		TrackID:       "video",
+		Codec:         "h264",
+		PayloadFormat: "annexb",
+	})
+	if err != nil {
+		t.Fatalf("bridge.Open returned error: %v", err)
+	}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	if _, err := manager.Start(ctx, cameraRelaySessionSpec{
+		RelaySessionID:     "relay-plugin-buffer-stall",
+		AgentID:            "agent-synthetic-1",
+		CameraSourceID:     "camera-synthetic-1",
+		StreamProfileID:    "main",
+		LeaseToken:         "lease-synthetic-1",
+		PluginAssignmentID: "plugin-synthetic-1",
+	}); err != nil {
+		t.Fatalf("Start returned error: %v", err)
+	}
+
+	if _, err := bridge.Write(ctx, handle, []byte{0, 0, 0, 1, 0x65, 0x88}, pluginCameraMediaChunkMetadata{
+		Sequence: 1,
+		Keyframe: true,
+	}); err != nil {
+		t.Fatalf("initial bridge.Write returned error: %v", err)
+	}
+
+	select {
+	case <-service.firstUploadStarted:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for first UploadMedia RPC to start")
+	}
+
+	// While UploadMedia is stalled, the plugin reader must still be able to
+	// enqueue >1 s of 30 fps frames (32 frames) without blocking. Coupling the
+	// stream buffer to cameraRelayMaxUploadChunks*2 (= 16) plus the 8-chunk
+	// upload channel and 1 in-hand read stalls the writer before frame 32.
+	const bufferedFrames = 32
+	for seq := uint64(2); seq <= bufferedFrames+1; seq++ {
+		writeCtx, writeCancel := context.WithTimeout(ctx, 500*time.Millisecond)
+		_, err := bridge.Write(writeCtx, handle, []byte{0, 0, 0, 1, 0x41, byte(seq)}, pluginCameraMediaChunkMetadata{
+			Sequence: seq,
+			IsFinal:  seq == bufferedFrames+1,
+		})
+		writeCancel()
+		if err != nil {
+			t.Fatalf("bridge.Write blocked at sequence %d while UploadMedia was stalled: %v", seq, err)
+		}
+	}
+
+	releaseFirstUpload()
+	closePluginDone()
+
+	select {
+	case <-service.closedCh:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for relay session to close after plugin stream drained")
+	}
+
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	const totalFrames = bufferedFrames + 1
+	uploaded := make([]uint64, 0, totalFrames)
+	for i, batch := range service.uploadBatches {
+		if len(batch) == 0 || len(batch) > cameraRelayMaxUploadChunks {
+			t.Fatalf("batch %d size = %d, want in [1, %d]", i, len(batch), cameraRelayMaxUploadChunks)
+		}
+		for _, chunk := range batch {
+			uploaded = append(uploaded, chunk.GetSequence())
+		}
+	}
+	want := make([]uint64, totalFrames)
+	for i := range want {
+		want[i] = uint64(i + 1)
+	}
+	if !slices.Equal(uploaded, want) {
+		t.Fatalf("uploaded sequences = %v, want %v", uploaded, want)
+	}
+	if len(service.heartbeats) != 1 {
+		t.Fatalf("total Heartbeat RPCs = %d across %d uploads, want 1", len(service.heartbeats), len(service.uploadBatches))
 	}
 }
 
