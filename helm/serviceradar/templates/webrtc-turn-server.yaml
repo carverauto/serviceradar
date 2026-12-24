@@ -170,7 +170,8 @@ spec:
           type: RuntimeDefault
       {{- include "serviceradar.imagePullSecrets" . | nindent 6 }}
       {{- with $turn.affinity }}
-      affinity: {{ toYaml . | nindent 8 }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
       {{- end }}
       initContainers:
       {{- if $ice.singleHop }}
