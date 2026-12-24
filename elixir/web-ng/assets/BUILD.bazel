@@ -262,6 +262,7 @@ filegroup(
         "js/lib/spatial_location.js",
         "js/utils/dashboard_user_time.js",
         "js/utils/user_time.js",
+        "js/utils/wheel_zoom_gate.js",
         "//js/topology-layout:radial_graph",
     ],
 )
@@ -432,6 +433,7 @@ vitest_bin.vitest_test(
         "js/hooks/DashboardWasmHost.test.js",
         "js/utils/dashboard_user_time.js",
         "js/utils/user_time.js",
+        "js/utils/wheel_zoom_gate.js",
         ":node_modules",
     ],
     tags = ["unit_test"],
@@ -499,6 +501,24 @@ vitest_bin.vitest_test(
     data = [
         "js/theme_init.js",
         "js/utils/theme_init.test.js",
+        ":node_modules",
+    ],
+    tags = ["unit_test"],
+)
+
+vitest_bin.vitest_test(
+    name = "wheel_zoom_test",
+    args = [
+        "run",
+        "js/hooks/OperationsTrafficMap.test.js",
+        "js/utils/wheel_zoom_gate.test.js",
+    ],
+    chdir = package_name(),
+    data = [
+        "js/hooks/OperationsTrafficMap.js",
+        "js/hooks/OperationsTrafficMap.test.js",
+        "js/utils/wheel_zoom_gate.js",
+        "js/utils/wheel_zoom_gate.test.js",
         ":node_modules",
     ],
     tags = ["unit_test"],

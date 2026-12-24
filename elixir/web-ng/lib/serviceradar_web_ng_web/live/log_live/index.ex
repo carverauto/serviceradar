@@ -1666,10 +1666,10 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     """
   end
 
-  defp tone_class("warning"), do: "text-amber-400"
-  defp tone_class("info"), do: "text-sky-400"
-  defp tone_class("success"), do: "text-emerald-400"
-  defp tone_class("error"), do: "text-rose-400"
+  defp tone_class("warning"), do: "text-amber-700 dark:text-amber-400"
+  defp tone_class("info"), do: "text-sky-700 dark:text-sky-400"
+  defp tone_class("success"), do: "text-emerald-700 dark:text-emerald-400"
+  defp tone_class("error"), do: "text-rose-600 dark:text-rose-400"
   defp tone_class(_), do: "text-sr-ink"
 
   attr(:srql, :map, required: true)
@@ -2056,11 +2056,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  def color_class("error"), do: "text-rose-400"
-  def color_class("warning"), do: "text-amber-400"
-  def color_class("info"), do: "text-sky-400"
+  def color_class("error"), do: "text-rose-600 dark:text-rose-400"
+  def color_class("warning"), do: "text-amber-700 dark:text-amber-400"
+  def color_class("info"), do: "text-sky-700 dark:text-sky-400"
   def color_class("primary"), do: "text-sr-brand"
-  def color_class("success"), do: "text-emerald-400"
+  def color_class("success"), do: "text-emerald-700 dark:text-emerald-400"
   def color_class(_), do: "text-sr-ink"
 
   def color_bg("error"), do: "bg-rose-500"
@@ -2162,10 +2162,10 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   def obs_stat(assigns) do
     {bg, fg} =
       case assigns.tone do
-        "success" -> {"bg-emerald-400/10", "text-emerald-400"}
-        "warning" -> {"bg-amber-400/10", "text-amber-400"}
-        "error" -> {"bg-rose-500/10", "text-rose-400"}
-        "info" -> {"bg-sky-400/10", "text-sky-400"}
+        "success" -> {"bg-emerald-400/10", "text-emerald-700 dark:text-emerald-400"}
+        "warning" -> {"bg-amber-400/10", "text-amber-700 dark:text-amber-400"}
+        "error" -> {"bg-rose-500/10", "text-rose-600 dark:text-rose-400"}
+        "info" -> {"bg-sky-400/10", "text-sky-700 dark:text-sky-400"}
         _ -> {"bg-sr-subtle/50", "text-sr-muted"}
       end
 
@@ -3550,7 +3550,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
           >
           </div>
         </div>
-        <span :if={@is_slow} class="text-[10px] font-semibold text-amber-400">SLOW</span>
+        <span :if={@is_slow} class="text-[10px] font-semibold text-amber-700 dark:text-amber-400">SLOW</span>
       </div>
       """
     end
@@ -6084,12 +6084,12 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
   def duration_ms_class(ms) when is_number(ms) do
     cond do
       ms < 50 -> "text-sr-muted"
-      ms < 100 -> "text-emerald-400/90"
-      ms < 250 -> "text-emerald-300"
-      ms < 500 -> "bg-amber-400/10 text-amber-300"
-      ms < 1000 -> "bg-amber-400/15 text-amber-400 font-medium"
-      ms < 3000 -> "bg-orange-500/15 text-orange-400 font-semibold"
-      true -> "bg-rose-500/15 text-rose-400 font-semibold"
+      ms < 100 -> "text-emerald-700 dark:text-emerald-400/90"
+      ms < 250 -> "text-emerald-700 dark:text-emerald-300"
+      ms < 500 -> "bg-amber-400/10 text-amber-700 dark:text-amber-300"
+      ms < 1000 -> "bg-amber-400/15 text-amber-700 dark:text-amber-400 font-medium"
+      ms < 3000 -> "bg-orange-500/15 text-orange-700 dark:text-orange-400 font-semibold"
+      true -> "bg-rose-500/15 text-rose-600 dark:text-rose-400 font-semibold"
     end
   end
 

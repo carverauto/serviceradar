@@ -79,7 +79,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Components do
               phx-click="delete_check"
               phx-value-id={entry.check.id}
               data-confirm={"Remove #{entry.check.name}? Saved verdicts for this check will be deleted."}
-              class="rounded-sr-control border border-rose-500/40 px-3 py-1.5 text-xs text-rose-400 hover:bg-rose-500/5"
+              class="rounded-sr-control border border-rose-500/40 px-3 py-1.5 text-xs text-rose-600 dark:text-rose-400 hover:bg-rose-500/5"
             >
               Remove
             </button>
@@ -98,8 +98,8 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Components do
     ~H"""
     <span class={[
       "shrink-0 rounded-sr-control px-2 py-0.5 text-xs font-medium",
-      @state == :enabled && "bg-emerald-500/10 text-emerald-400",
-      @state == :draft && "bg-amber-500/10 text-amber-400",
+      @state == :enabled && "bg-emerald-500/10 text-emerald-700 dark:text-emerald-400",
+      @state == :draft && "bg-amber-500/10 text-amber-700 dark:text-amber-400",
       @state == :disabled && "bg-sr-surface-muted text-sr-ink-muted"
     ]}>
       {@state}
@@ -200,7 +200,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Components do
             phx-click="delete_check"
             phx-value-id={@check_id}
             data-confirm="Remove this composite check? Saved verdicts will be deleted."
-            class="rounded-sr-control border border-rose-500/40 px-3 py-1.5 text-sm text-rose-400 hover:bg-rose-500/5"
+            class="rounded-sr-control border border-rose-500/40 px-3 py-1.5 text-sm text-rose-600 dark:text-rose-400 hover:bg-rose-500/5"
           >
             Remove
           </button>
@@ -209,7 +209,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Components do
       </div>
 
       <div :if={@save_error} class="rounded-sr-control border border-rose-500/40 bg-rose-500/5 p-3">
-        <p class="text-sm text-rose-400">{@save_error}</p>
+        <p class="text-sm text-rose-600 dark:text-rose-400">{@save_error}</p>
       </div>
 
       <section class="space-y-3 rounded-sr-control border border-sr-border bg-sr-surface p-4">
@@ -295,7 +295,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Components do
         :if={!@builder_in_sync}
         class="rounded-sr-control border border-amber-500/40 bg-amber-500/5 p-3"
       >
-        <p class="text-xs text-amber-400">
+        <p class="text-xs text-amber-700 dark:text-amber-400">
           This query uses syntax the visual builder cannot represent, so the filter rows below are
           not editing it. The SRQL above is what will be saved.
         </p>
@@ -508,7 +508,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Components do
 
         <p
           :if={stale_window?(row, @coverage_intervals)}
-          class="basis-full rounded-sr-control border border-amber-500/40 bg-amber-500/5 p-3 text-xs text-amber-400"
+          class="basis-full rounded-sr-control border border-amber-500/40 bg-amber-500/5 p-3 text-xs text-amber-700 dark:text-amber-400"
           data-vantage-stale-window={row["agent_id"]}
         >
           <span class="font-medium">
@@ -546,7 +546,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Components do
         :if={!has_witness?(@rows) and length(@rows) > 1}
         class="rounded-sr-control border border-amber-500/40 bg-amber-500/5 p-3"
       >
-        <p class="text-xs text-amber-400">
+        <p class="text-xs text-amber-700 dark:text-amber-400">
           <span class="font-medium">At least one agent must be a liveness witness.</span>
           Without one, a powered-off device is indistinguishable from a perfectly isolated one, so
           this check cannot be enabled.
@@ -591,7 +591,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Components do
     ~H"""
     <span
       :if={@expected == "available"}
-      class="rounded-sr-control bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wide text-emerald-400"
+      class="rounded-sr-control bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wide text-emerald-700 dark:text-emerald-400"
     >
       liveness witness
     </span>
@@ -624,7 +624,9 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Components do
   def field_errors(assigns) do
     ~H"""
     <ul :if={@errors != []} class="space-y-1">
-      <li :for={{_field, message} <- @errors} class="text-xs text-rose-400">{message}</li>
+      <li :for={{_field, message} <- @errors} class="text-xs text-rose-600 dark:text-rose-400">
+        {message}
+      </li>
     </ul>
     """
   end
@@ -671,7 +673,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Components do
         :if={@confirm_regenerate}
         class="space-y-2 rounded-sr-control border border-amber-500/40 bg-amber-500/5 p-3"
       >
-        <p class="text-xs text-amber-400">
+        <p class="text-xs text-amber-700 dark:text-amber-400">
           Generating replaces every rule below with a fresh table. Any edits to verdicts,
           descriptions, statuses, or matching will be lost.
         </p>
@@ -679,7 +681,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Components do
           <button
             type="button"
             phx-click="confirm_regenerate"
-            class="rounded-sr-control border border-amber-500/40 px-3 py-1 text-xs text-amber-400"
+            class="rounded-sr-control border border-amber-500/40 px-3 py-1 text-xs text-amber-700 dark:text-amber-400"
           >
             Replace the table
           </button>
@@ -693,7 +695,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Components do
         </div>
       </div>
 
-      <p :if={@error} class="text-xs text-rose-400">{@error}</p>
+      <p :if={@error} class="text-xs text-rose-600 dark:text-rose-400">{@error}</p>
 
       <p :if={@mode == :edit and @rules == []} class="text-xs text-sr-ink-muted">
         No rules yet. Generate a table from the vantage point expectations, or add rules once the
@@ -898,7 +900,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Components do
 
         <p
           :if={entry.groups == []}
-          class="rounded-sr-control border border-amber-500/40 bg-amber-500/5 p-3 text-xs text-amber-400"
+          class="rounded-sr-control border border-amber-500/40 bg-amber-500/5 p-3 text-xs text-amber-700 dark:text-amber-400"
           data-sweep-uncovered={entry.agent_id}
         >
           No sweep group covers this agent, so this vantage point will resolve unknown for every
@@ -1003,12 +1005,12 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Components do
         </button>
       </div>
 
-      <p :if={@error} class="text-xs text-rose-400">{@error}</p>
+      <p :if={@error} class="text-xs text-rose-600 dark:text-rose-400">{@error}</p>
 
       <div :if={@readiness} class="space-y-2">
         <p
           :if={@readiness.blocking == [] and @readiness.warnings == []}
-          class="text-xs text-emerald-400"
+          class="text-xs text-emerald-700 dark:text-emerald-400"
         >
           Every vantage point has coverage and a liveness witness is declared.
         </p>
@@ -1016,7 +1018,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Components do
         <ul :if={@readiness.blocking != []} class="space-y-1">
           <li
             :for={problem <- @readiness.blocking}
-            class="rounded-sr-control border border-rose-500/40 bg-rose-500/5 p-3 text-xs text-rose-400"
+            class="rounded-sr-control border border-rose-500/40 bg-rose-500/5 p-3 text-xs text-rose-600 dark:text-rose-400"
             data-readiness-blocking={problem.code}
           >
             {problem.message}
@@ -1026,7 +1028,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Components do
         <ul :if={@readiness.warnings != []} class="space-y-1">
           <li
             :for={problem <- @readiness.warnings}
-            class="rounded-sr-control border border-amber-500/40 bg-amber-500/5 p-3 text-xs text-amber-400"
+            class="rounded-sr-control border border-amber-500/40 bg-amber-500/5 p-3 text-xs text-amber-700 dark:text-amber-400"
             data-readiness-warning={problem.code}
           >
             {problem.message}
@@ -1123,7 +1125,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Components do
         Previewing a check requires the evaluate permission.
       </p>
 
-      <p :if={@error} class="text-xs text-rose-400">{@error}</p>
+      <p :if={@error} class="text-xs text-rose-600 dark:text-rose-400">{@error}</p>
 
       <div :if={@preview} class="space-y-3">
         <.preview_rollup preview={@preview} state={@state} />
@@ -1167,7 +1169,7 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Components do
         </li>
       </ul>
 
-      <p :if={@preview.unreachable > 0} class="text-xs text-amber-400">
+      <p :if={@preview.unreachable > 0} class="text-xs text-amber-700 dark:text-amber-400">
         <span class="font-medium">{@preview.unreachable}</span>
         of these devices are visible from no vantage point. They cannot be counted as compliant:
         a powered-off device is unreachable from everywhere, exactly like a perfectly isolated one.
@@ -1222,14 +1224,18 @@ defmodule ServiceRadarWebNGWeb.Settings.CompositeChecksLive.Components do
           data-preview-reason={input.reason}
         >
           <span class="text-sr-ink-muted">{input.label}</span>
-          <span class={["font-mono", input.stale && "text-amber-400", !input.stale && "text-sr-ink"]}>
+          <span class={[
+            "font-mono",
+            input.stale && "text-amber-700 dark:text-amber-400",
+            !input.stale && "text-sr-ink"
+          ]}>
             {input.value}
           </span>
           <span :if={input.expected} class="text-sr-ink-muted">
             {"expected #{input.expected}"}
           </span>
           <span class="text-sr-ink-muted">{input.age}</span>
-          <span :if={input.stale} class="text-amber-400">stale</span>
+          <span :if={input.stale} class="text-amber-700 dark:text-amber-400">stale</span>
           <span :if={input.reason} class="font-mono text-sr-ink-muted">{input.reason}</span>
         </li>
       </ul>

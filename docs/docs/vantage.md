@@ -102,7 +102,10 @@ Changing video quality on `/cameras` fetches the stills again.
 
 Select a camera's picture or name on `/cameras` to open its page with live
 video playing. While video plays there, use the full screen button in the
-corner of the picture. Picking another camera from the list beside the video
+corner of the picture, or click the video (or focus it and press Space or
+Enter) to pause and resume the live picture. A small paused badge appears in
+the bottom-left corner while frozen, and live metadata overlay pills stay on
+screen until you resume. Picking another camera from the list beside the video
 keeps you on live video.
 
 **Full screen** on `/cameras` hides everything except the cameras and their

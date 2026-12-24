@@ -71,4 +71,98 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LiveMetadataOverlaysTest do
     assert Enum.map(merged, & &1.id) == ["e5", "e4", "e2", "e1"]
     assert Enum.map(LiveMetadataOverlays.expire(merged, "e4"), & &1.id) == ["e5", "e2", "e1"]
   end
+
+  test "drops stale backfilled rows, trims older events in a flush batch, and suppresses seen IDs" do
+    cam = "00000000-0000-4000-8000-000000000010"
+    now_dt = ~U[2026-01-15 12:01:00.000Z]
+    now_ms = DateTime.to_unix(now_dt, :millisecond)
+
+    rows = [
+      %{
+        "id" => "stale-linked-1",
+        "time" => "2026-01-15T12:00:25.000Z",
+        "log_provider" => "vantage_pos",
+        "activity_name" => "POS Sale",
+        "device" => %{"uid" => cam},
+        "metadata" => %{"camera_source_id" => cam}
+      },
+      %{
+        "id" => "older-in-batch-2",
+        "time" => "2026-01-15T12:00:50.000Z",
+        "log_provider" => "vantage_pos",
+        "activity_name" => "POS Refund",
+        "device" => %{"uid" => cam},
+        "metadata" => %{"camera_source_id" => cam}
+      },
+      %{
+        "id" => "live-now-3",
+        "time" => "2026-01-15T12:00:58.000Z",
+        "log_provider" => "vantage_pos",
+        "activity_name" => "POS Sale",
+        "device" => %{"uid" => cam},
+        "metadata" => %{"camera_source_id" => cam}
+      }
+    ]
+
+    extracted = LiveMetadataOverlays.extract_for_camera(rows, cam, now_ms: now_ms)
+    assert extracted == [%{id: "live-now-3", label: "POS Sale"}]
+
+    # Re-emitting the same ID (e.g. segment linkage) within the seen window is suppressed.
+    seen = LiveMetadataOverlays.record_seen(%{}, extracted, now_ms)
+
+    assert LiveMetadataOverlays.extract_for_camera(rows, cam,
+             now_ms: now_ms + 3_000,
+             seen_ids: seen
+           ) == []
+  end
+
+  test "collapses duplicate labels and caps default visible pills to 2" do
+    merged =
+      LiveMetadataOverlays.merge(
+        [%{id: "e1", label: "POS Sale"}, %{id: "e2", label: "POS Void"}],
+        [%{id: "e3", label: " pos sale "}]
+      )
+
+    assert Enum.map(merged, & &1.id) == ["e3", "e2"]
+
+    assert []
+           |> LiveMetadataOverlays.merge([
+             %{id: "e5", label: "POS Sale"},
+             %{id: "e6", label: "POS Void"},
+             %{id: "e7", label: "POS Refund"}
+           ])
+           |> Enum.map(& &1.id) == ["e7", "e6"]
+  end
+
+  test "uses a 5s TTL, drops far-future timestamps, and bounds the seen-ID window by TTL and count" do
+    assert LiveMetadataOverlays.ttl_ms() == 5_000
+
+    cam = "00000000-0000-4000-8000-000000000011"
+    now_dt = ~U[2026-01-15 12:01:00.000Z]
+    now_ms = DateTime.to_unix(now_dt, :millisecond)
+
+    future_row = %{
+      "id" => "future-skew-1",
+      "time" => "2026-01-15T12:01:30.000Z",
+      "log_provider" => "vantage_pos",
+      "activity_name" => "POS Sale",
+      "device" => %{"uid" => cam},
+      "metadata" => %{"camera_source_id" => cam}
+    }
+
+    assert LiveMetadataOverlays.extract_for_camera([future_row], cam, now_ms: now_ms) == []
+
+    # Seen entries older than 120s are pruned and allow re-extraction; seen map is capped at 128 newest entries.
+    expired_seen = %{"old-evt" => now_ms - 125_000}
+
+    seeded =
+      Enum.reduce(1..140, expired_seen, fn idx, acc ->
+        LiveMetadataOverlays.record_seen(acc, [%{id: "seen-#{idx}", label: "Item #{idx}"}], now_ms + idx)
+      end)
+
+    refute Map.has_key?(seeded, "old-evt")
+    assert map_size(seeded) == 128
+    refute Map.has_key?(seeded, "seen-1")
+    assert Map.has_key?(seeded, "seen-140")
+  end
 end

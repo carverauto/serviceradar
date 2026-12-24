@@ -96,6 +96,18 @@ describe("a viewer whose relay ended", () => {
     expect(seen.states.at(-1)).toMatchObject({state: "failed", retryable: true, message: "relay lease expired"})
   })
 
+  test("ends a pause, and takes no new one while another relay is asked for", () => {
+    const paused = []
+    const {socket} = startPlaying({recoversRelay: true, onPausedChange: (value) => paused.push(value)})
+    viewer.togglePause()
+
+    socket.emit("message", endedRelay({close_reason: "relay lease expired", retryable: true}))
+    viewer.togglePause()
+
+    expect(paused).toEqual([true, false])
+    expect(viewer.isPaused()).toBe(false)
+  })
+
   test("gives the failure as the reason when the relay failed without a summary", () => {
     const {socket, seen} = startPlaying()
 
