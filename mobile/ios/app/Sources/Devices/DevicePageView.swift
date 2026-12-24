@@ -29,7 +29,10 @@ struct DevicePageView: View {
         content(title, answersInPage: !hasBar)
             .background(Palette.canvas)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if let alert = page?.answered, hasBar { answers(to: alert, page) }
+                if let alert = page?.answered, hasBar {
+                    answers(to: alert, page).accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("Answers")
+                }
             }
             .fullWidth()
             .fadesAboveTabs(page?.answered == nil)

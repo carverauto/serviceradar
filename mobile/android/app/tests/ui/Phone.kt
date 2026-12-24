@@ -169,8 +169,9 @@ class Phone(private val look: Look = Look.LIGHT) {
         screen.run("input keyevent KEYCODE_BACK")
     }
 
-    /** A page that stands next to its list has no way back. */
+    /** A page that stands next to its list has no way back. A dialog that closes takes keys when it shows no more. */
     fun backToList() {
+        waitUntil("the page in front") { screen.hasPageInFront() }
         if (find("Back") != null) goBack()
     }
 

@@ -249,7 +249,7 @@ import XCTest
     @discardableResult
     func scroll(to element: XCUIElement, inList: Bool = false) -> XCUIElement {
         for _ in 0..<40 {
-            if element.exists, element.isHittable, !isBelowRedBar(element) { return element }
+            if element.exists, element.isHittable, !isBelowBar(element) { return element }
             swipe(from: 0.7, to: 0.4, x: inList ? listX : 0.5)
         }
         XCTFail("not found by scrolling: \(element)")
@@ -262,12 +262,14 @@ import XCTest
         return searchField
     }
 
-    /// The bar lies over the page. A tap in the middle of something below it would open its alert.
-    private func isBelowRedBar(_ element: XCUIElement) -> Bool {
-        let bar = app.buttons["Red bar"]
-        guard bar.exists else { return false }
-        let (frame, bars) = (element.frame, bar.frame)
-        return frame.midY > bars.minY - 8 && frame.maxX > bars.minX && frame.minX < bars.maxX
+    /// The red bar and the answers on the page of a device lie over what scrolls. A tap in the middle of something
+    /// below them would be for their alert, but `isHittable` is true for it.
+    private func isBelowBar(_ element: XCUIElement) -> Bool {
+        [app.buttons["Red bar"], app.otherElements["Answers"]].contains { bar in
+            guard bar.exists else { return false }
+            let (frame, bars) = (element.frame, bar.frame)
+            return frame.midY > bars.minY - 8 && frame.maxX > bars.minX && frame.minX < bars.maxX
+        }
     }
 
     /// Without the speed at the end that would carry the list on.
@@ -296,8 +298,8 @@ import XCTest
         }
     }
 
-    /// The page of a device that is online, with all of its parts. What arrives later moves the page, and can put a
-    /// button of an alert below the finger.
+    /// The page of a device that is online, with all of its parts. One that arrives later can be above the screen when
+    /// a test looks for it.
     func seeWholeDevice() {
         see(labelled("Online for "))
         seeNoLonger(element("Loading"))
