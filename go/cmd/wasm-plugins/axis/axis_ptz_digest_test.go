@@ -72,3 +72,30 @@ func TestAxisPTZCommandsReuseTheDigestChallenge(t *testing.T) {
 	run(map[string]any{"action": "stop"}, "challenge", wantAxisPTZStop)
 	run(map[string]any{"action": "move", "pan": -40}, wantAxisPTZLeft)
 }
+
+// Another camera took the address after the locator was made. It accepts the same
+// account, so only its realm tells it apart.
+func TestAxisPTZCommandsDoNotReachAnotherCameraAtTheAddress(t *testing.T) {
+	for _, challenge := range []string{
+		`Digest realm="AXIS_INVENTED0099", nonce="n1", algorithm=SHA-256, qop="auth"`,
+		`Basic realm="AXIS_INVENTED0022"`,
+	} {
+		for _, action := range []string{"move", "stop"} {
+			t.Run(action+" "+challenge, func(t *testing.T) {
+				requests := 0
+				got := runAxisPTZRequest(t, map[string]any{
+					"host": "192.0.2.20", "scheme": "https", "username": fakeDigestUser, "password": fakeDigestPassword,
+				}, map[string]any{
+					"action": action, "pan": -40, "vendor_camera_id": "192.0.2.20",
+					"locator": `{"host":"192.0.2.20","ptz":{"pan_tilt":true},"digest":{"realm":"AXIS_INVENTED0022","nonce":"n0","qop":"auth"}}`,
+				}, func(context.Context, sdk.HTTPRequest) (*sdk.HTTPResponse, error) {
+					requests++
+					return &sdk.HTTPResponse{Status: http.StatusUnauthorized, Headers: map[string]string{"Www-Authenticate": challenge}}, nil
+				})
+				if got.FailureClass != "assignment_not_found" || requests != 1 {
+					t.Fatalf("class %q after %d requests", got.FailureClass, requests)
+				}
+			})
+		}
+	}
+}

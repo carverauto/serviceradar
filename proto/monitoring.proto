@@ -868,6 +868,10 @@ message CameraPtzRequest {
     CameraPtzStop stop = 6;
     CameraPtzGotoPreset preset = 7;
     CameraPtzClose close = 8;
+    // Reads what open would, for a later open of the same camera. It is no
+    // session: it takes no control, and session_id names only this request.
+    // Sent only to agents advertising camera_ptz_prepare.
+    CameraPtzOpen prepare = 9;
   }
 }
 
@@ -907,6 +911,7 @@ message CameraPtzEvent {
     CameraPtzApplied applied = 4;
     CameraPtzStopped stopped = 5;
     CameraPtzFailed failed = 6;
+    CameraPtzOpened prepared = 7;     // Answers prepare
   }
 }
 

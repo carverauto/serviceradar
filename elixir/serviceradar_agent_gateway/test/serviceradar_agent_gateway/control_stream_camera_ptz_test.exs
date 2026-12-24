@@ -23,6 +23,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamCameraPtzTest do
   alias ServiceRadar.Camera.PtzPubSub
   alias ServiceRadar.Camera.PtzSession
   alias ServiceRadar.Camera.PtzTarget
+  alias ServiceRadar.Edge.AgentCommandBus
   alias ServiceRadar.Identity.RBAC.AuthorizationContext
   alias ServiceRadar.Identity.RBAC.Cache, as: RBACCache
   alias ServiceRadar.ProcessRegistry
@@ -83,6 +84,18 @@ defmodule ServiceRadarAgentGateway.ControlStreamCameraPtzTest do
              GenServer.call(pid, {:send_camera_ptz_request, request})
 
     refute_received {:stream_reply, %ControlStreamResponse{payload: {:camera_ptz_request, _}}}
+  end
+
+  test "a prepare frame finds an agent that knows it, and reaches it", %{pid: pid, request: request} do
+    identity = register!(pid, ["camera_ptz", "camera_ptz_prepare"])
+    assert {:ok, ^pid} = AgentCommandBus.camera_ptz_prepare_session(identity.component_id)
+
+    open = %CameraPtzOpen{plugin_assignment_id: "assignment-example", vendor_camera_id: "camera-example"}
+    request = %{request | action: {:prepare, open}}
+    assert :ok = AgentCommandBus.send_camera_ptz_request(pid, request)
+
+    assert_receive {:stream_reply, %ControlStreamResponse{payload: {:camera_ptz_request, ^request}} = response}
+    assert response |> ControlStreamResponse.encode() |> ControlStreamResponse.decode() == response
   end
 
   test "an event names the authenticated stream it came from", %{pid: pid, event: event} do

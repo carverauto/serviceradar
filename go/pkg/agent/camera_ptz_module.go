@@ -24,7 +24,7 @@ import (
 )
 
 // cameraPTZModules keeps the compiled plugin of each assignment that has a
-// camera control session. The shared compilation cache drops a module when its
+// controlled or prepared camera. The shared compilation cache drops a module when its
 // last run ends, and the runs of a session rarely overlap, so without this every
 // move and stop would compile the whole plugin again. Each run still gets its
 // own instance. The zero value is ready to use.
@@ -82,8 +82,19 @@ func (m *PluginManager) holdCameraPTZModule(ctx context.Context, assignment *plu
 	m.cameraPTZModules.put(ctx, assignment.AssignmentID, cameraPTZModule{contentHash: module.contentHash, compiled: compiled})
 }
 
+// CameraPTZRevision changes with anything that what a PTZ run learned about an
+// assignment's camera depends on: its plugin, parameters, credential and
+// permissions. It is empty when the assignment does not run here.
+func (m *PluginManager) CameraPTZRevision(assignmentID string) string {
+	assignment, ok := m.lookupRunnerAssignment(assignmentID)
+	if !ok {
+		return ""
+	}
+	return assignment.generation
+}
+
 // ReleaseCameraPTZ frees what the PTZ runs of an assignment share, once no
-// camera of it is controlled.
+// camera of it is controlled or prepared.
 func (m *PluginManager) ReleaseCameraPTZ(assignmentID string) {
 	if m != nil {
 		m.cameraPTZModules.release(assignmentID)

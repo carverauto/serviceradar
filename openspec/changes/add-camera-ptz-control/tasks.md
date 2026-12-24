@@ -42,6 +42,9 @@ If phase 4 exceeds the size limit, split 4.1 and 4.4 into their own PR.
 - [ ] 5.6 Verify an AXIS TU9002 and TU9001: axis and button numbering, both toggle states.
 - [ ] 5.4 Verify in `demo` on the AXIS camera: hold, release, close the tab mid-hold, stop the agent mid-hold. Confirm on video that the camera stops, and read the audit rows.
 
+- [x] 5.7 Prepare the camera when its page opens (design D12): frame, agent state with its limits, permission check, presets listed before control, fallback when what was kept is wrong, older agents and gateways.
+- [ ] 5.8 Measure on the AXIS camera from 5.4: press to first movement with a prepared camera, also after the page was idle for several minutes.
+
 ## 6. UniFi Protect presets
 - [ ] 6.1 Plugin: home and numbered slots through the public API; names from the private preset list only when it answers.
 - [ ] 6.2 Show the running patrol when the controller reports one.

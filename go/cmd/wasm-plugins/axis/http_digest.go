@@ -37,6 +37,10 @@ type axisHTTPClient struct {
 	useBasic           bool
 	digest             *digestChallenge
 	cnonceSeq          uint64
+	// expectedRealm, when set, is the only one that gets an answer. otherRealm
+	// reports that the camera asked for another.
+	expectedRealm string
+	otherRealm    bool
 }
 
 var digestCNonce = func(seq uint64) string {
@@ -178,7 +182,12 @@ func (c *axisHTTPClient) cachedAuthHeader(method, rawURL string) string {
 }
 
 func (c *axisHTTPClient) answerChallenge(method, rawURL, wwwAuthenticate string) string {
-	if challenge, ok := parseDigestChallenge(wwwAuthenticate); ok {
+	challenge, ok := parseDigestChallenge(wwwAuthenticate)
+	if c.expectedRealm != "" && (!ok || challenge.realm != c.expectedRealm) {
+		c.otherRealm = true
+		return ""
+	}
+	if ok {
 		c.digest = challenge
 		c.useBasic = false
 		if header, built := c.buildDigestHeader(method, rawURL); built {

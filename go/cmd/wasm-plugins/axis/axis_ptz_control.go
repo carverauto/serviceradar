@@ -169,6 +169,9 @@ func runAxisPTZ(ctx context.Context, raw []byte, request cameraPTZRequest) camer
 		document = describeAxisPTZ(ctx, client, locator.PTZ)
 	} else {
 		document.FailureClass = commandAxisPTZ(ctx, client, request, locator.PTZ)
+		if client.otherRealm {
+			document.FailureClass = cameraPTZFailureAssignmentNotFound
+		}
 	}
 	if document.FailureClass != "" {
 		return document
@@ -224,7 +227,12 @@ func openAxisPTZCamera(
 	}
 	client.base.Timeout = min(client.Timeout(), timeout)
 	if request.Locator != "" {
-		client.digest = locator.Digest.challenge()
+		if locator.Digest != nil {
+			client.digest = locator.Digest.challenge()
+			// An AXIS camera's realm carries its serial number. Another realm is
+			// another camera at this address, which must not be moved.
+			client.expectedRealm = locator.Digest.Realm
+		}
 		return client, locator, ""
 	}
 
