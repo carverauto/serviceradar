@@ -1,6 +1,7 @@
 defmodule ServiceRadar.Plugins.PluginUpdatePolicyDbTest do
   use ServiceRadar.DataCase, async: false
 
+  alias Ash.Error.Invalid
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Plugins.Plugin
   alias ServiceRadar.Plugins.PluginAssignment
@@ -35,18 +36,18 @@ defmodule ServiceRadar.Plugins.PluginUpdatePolicyDbTest do
     third_party = approved_package!(ctx, "third-party", :third_party)
     upload = approved_package!(ctx, "upload", :upload)
 
-    assert %{update_policy: :track_latest_approved, update_policy_source: :operator} =
+    assert %{update_policy: :track_latest_approved, update_policy_source: :default} =
              manual_assignment!(ctx, trusted)
 
-    assert %{update_policy: :pinned, update_policy_source: :operator} =
+    assert %{update_policy: :pinned, update_policy_source: :default} =
              manual_assignment!(ctx, upload)
 
-    assert %{update_policy: :track_latest_approved, update_policy_source: :operator} =
+    assert %{update_policy: :track_latest_approved, update_policy_source: :default} =
              target_policy!(trusted)
 
     # Every catalog repository imports as source_type :first_party; only the
     # built-in repository is the first-party trust anchor.
-    assert %{update_policy: :pinned, update_policy_source: :operator} =
+    assert %{update_policy: :pinned, update_policy_source: :default} =
              target_policy!(third_party)
 
     assert %{update_policy: :pinned, update_policy_source: :operator} =
@@ -56,6 +57,7 @@ defmodule ServiceRadar.Plugins.PluginUpdatePolicyDbTest do
   test "an operator choosing a version or a policy is recorded as the operator's", ctx do
     current = approved_package!(ctx, "versions", :trusted, version: "1.0.0")
     newer = approved_package!(ctx, "versions", :trusted, version: "1.1.0", plugin?: false)
+    _latest = approved_package!(ctx, "versions", :trusted, version: "1.2.0", plugin?: false)
 
     assignment = manual_assignment!(ctx, current)
     policy = target_policy!(current)
@@ -97,6 +99,29 @@ defmodule ServiceRadar.Plugins.PluginUpdatePolicyDbTest do
     assert policy_of(PluginAssignment, stale) == {:pinned, :operator}
   end
 
+  test "moving an owner to the latest approved version keeps its update policy", ctx do
+    current = approved_package!(ctx, "upgrade", :trusted, version: "1.0.0")
+    latest = approved_package!(ctx, "upgrade", :trusted, version: "1.1.0", plugin?: false)
+
+    _prerelease =
+      approved_package!(ctx, "upgrade", :trusted, version: "1.2.0-rc.1", plugin?: false)
+
+    latest_id = latest.id
+
+    for owner <- [manual_assignment!(ctx, current), target_policy!(current)] do
+      assert %{
+               plugin_package_id: ^latest_id,
+               update_policy: :track_latest_approved,
+               update_policy_source: :default
+             } = update!(owner, %{plugin_package_id: latest_id})
+    end
+
+    pinned = target_policy!(current, update_policy: :pinned)
+
+    assert %{update_policy: :pinned, update_policy_source: :operator} =
+             update!(pinned, %{plugin_package_id: latest_id})
+  end
+
   test "a reconciler moving a policy-owned assignment records no operator choice", ctx do
     current = approved_package!(ctx, "policy-owned", :trusted, version: "1.0.0")
     newer = approved_package!(ctx, "policy-owned", :trusted, version: "1.1.0", plugin?: false)
@@ -121,6 +146,137 @@ defmodule ServiceRadar.Plugins.PluginUpdatePolicyDbTest do
                %{source: :policy, plugin_package_id: newer.id},
                reconciler
              )
+  end
+
+  test "a bulk upgrade of target policies to the latest approved version keeps their policy",
+       ctx do
+    current = approved_package!(ctx, "bulk-upgrade", :trusted, version: "1.0.0")
+    latest = approved_package!(ctx, "bulk-upgrade", :trusted, version: "1.1.0", plugin?: false)
+    policy = target_policy!(current)
+    policy_id = policy.id
+    latest_id = latest.id
+
+    query = Ash.Query.filter(PluginTargetPolicy, id == ^policy_id)
+
+    assert %Ash.BulkResult{status: :success, records: [upgraded]} =
+             Ash.bulk_update(query, :update, %{plugin_package_id: latest_id},
+               strategy: [:atomic, :stream],
+               actor: admin(),
+               return_records?: true,
+               return_errors?: true
+             )
+
+    assert %{
+             plugin_package_id: ^latest_id,
+             update_policy: :track_latest_approved,
+             update_policy_source: :default
+           } = upgraded
+
+    assert %Ash.BulkResult{status: :success} =
+             Ash.bulk_update(query, :update, %{update_policy: :pinned},
+               strategy: :atomic,
+               actor: admin(),
+               return_errors?: true
+             )
+
+    assert policy_of(PluginTargetPolicy, policy) == {:pinned, :operator}
+  end
+
+  test "an operator cannot set the update policy of a policy-owned assignment", ctx do
+    package = approved_package!(ctx, "set-policy-owned", :trusted)
+
+    assignment =
+      manual_assignment!(ctx, package,
+        actor: SystemActor.system(:plugin_update_policy_db_test),
+        source: :policy,
+        policy_id: "plugin-target-policy:#{ctx.unique}",
+        source_key: "set-policy-owned-#{ctx.unique}"
+      )
+
+    assert {:error, %Invalid{}} =
+             assignment
+             |> Ash.Changeset.for_update(
+               :set_update_policy,
+               %{update_policy: :track_latest_approved},
+               actor: admin()
+             )
+             |> Ash.update()
+
+    assert policy_of(PluginAssignment, assignment) == {:pinned, :default}
+  end
+
+  test "an operator can set the update policy of an assignment :update would reject", ctx do
+    revoked = approved_package!(ctx, "set-policy-revoked", :trusted)
+    stale_params = approved_package!(ctx, "set-policy-params", :trusted)
+
+    on_revoked = manual_assignment!(ctx, revoked)
+    on_stale_params = manual_assignment!(ctx, stale_params, agent_suffix: "params")
+
+    revoked
+    |> Ash.Changeset.for_update(:revoke, %{denied_reason: "test"}, actor: admin())
+    |> Ash.update!()
+
+    require_param!(stale_params, "endpoint")
+
+    for assignment <- [on_revoked, on_stale_params] do
+      assert {:error, %Invalid{}} =
+               assignment
+               |> Ash.Changeset.for_update(:update, %{update_policy: :pinned}, actor: admin())
+               |> Ash.update()
+
+      assert %{update_policy: :pinned, update_policy_source: :operator} =
+               set_update_policy!(assignment, :pinned)
+
+      assert %{update_policy: :track_latest_approved, update_policy_source: :operator} =
+               set_update_policy!(reload(PluginAssignment, assignment.id), :track_latest_approved)
+    end
+  end
+
+  test "setting the update policy needs settings.plugins.manage and changes nothing else", ctx do
+    package = approved_package!(ctx, "set-policy-guard", :trusted)
+    other = approved_package!(ctx, "set-policy-guard", :trusted, version: "1.1.0", plugin?: false)
+    assignment = manual_assignment!(ctx, package)
+
+    viewer = %{
+      id: "00000000-0000-0000-0000-000000000002",
+      role: :viewer,
+      permissions: MapSet.new()
+    }
+
+    assert {:error, %Ash.Error.Forbidden{}} =
+             assignment
+             |> Ash.Changeset.for_update(:set_update_policy, %{update_policy: :pinned},
+               actor: viewer
+             )
+             |> Ash.update()
+
+    for {field, value} <- [
+          plugin_package_id: other.id,
+          params: %{"endpoint" => "http://192.0.2.10"},
+          enabled: false,
+          agent_uid: "#{ctx.agent_uid}-elsewhere"
+        ] do
+      assert {:error, %Invalid{}} =
+               assignment
+               |> Ash.Changeset.for_update(
+                 :set_update_policy,
+                 %{:update_policy => :pinned, field => value},
+                 actor: admin()
+               )
+               |> Ash.update(),
+             "#{field}"
+    end
+
+    unchanged = reload(PluginAssignment, assignment.id)
+
+    assert %{
+             plugin_package_id: package_id,
+             enabled: true,
+             agent_uid: agent_uid,
+             update_policy: :track_latest_approved
+           } = unchanged
+
+    assert {package_id, agent_uid} == {package.id, ctx.agent_uid}
   end
 
   test "the backfill converts only first-party owners still on the migration default", ctx do
@@ -271,6 +427,33 @@ defmodule ServiceRadar.Plugins.PluginUpdatePolicyDbTest do
     record
     |> Ash.Changeset.for_update(:update, attrs, actor: actor)
     |> Ash.update!()
+  end
+
+  defp set_update_policy!(assignment, update_policy) do
+    assignment
+    |> Ash.Changeset.for_update(:set_update_policy, %{update_policy: update_policy},
+      actor: admin()
+    )
+    |> Ash.update!()
+  end
+
+  # The package's schema now requires a parameter its assignments never set.
+  defp require_param!(package, name) do
+    Repo.query!(
+      """
+      UPDATE platform.plugin_packages
+      SET config_schema = $2
+      WHERE id = ($1::text)::uuid
+      """,
+      [
+        package.id,
+        %{
+          "type" => "object",
+          "properties" => %{name => %{"type" => "string"}},
+          "required" => [name]
+        }
+      ]
+    )
   end
 
   defp reload(resource, id) do

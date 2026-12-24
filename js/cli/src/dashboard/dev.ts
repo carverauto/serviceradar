@@ -15,10 +15,12 @@ import {extname, isAbsolute, join, relative, resolve} from "node:path"
 import {loadConfig} from "../config.js"
 import {DEFAULT_RENDERER_ENTRY, normalizeManifest, outputDir, rendererArtifact, sampleTarget} from "../manifest.js"
 import {HARNESS_DIR} from "../paths.js"
-import {errorStack, openBrowser, relativePath, relativeUrl} from "../utils.js"
+import {errorStack, escapeJsonForHtml, htmlEscape, openBrowser, relativePath, relativeUrl} from "../utils.js"
 import {formatValidationFailures, validateProject} from "../validation.js"
 import {buildCommand} from "./build.js"
 import {DASHBOARD_DEV_ENTRY_URL, dashboardCssDevPlugins} from "./css-plugin.js"
+import {answerMobileCheck, mobilePageHtml, mobileViewModule} from "./dev-mobile.js"
+import {mobileViewPath} from "./mobile-view.js"
 import {assertReactResolvable, devViteAliases, projectReactAliases} from "./resolve.js"
 
 const DEFAULT_HOST = "127.0.0.1"
@@ -70,7 +72,7 @@ async function devCommandHmr({projectDir, config, options}: DevContext): Promise
     appType: "custom",
     server: {middlewareMode: true},
     plugins: [
-      dashboardHarnessPlugin(),
+      dashboardHarnessPlugin(() => mobileViewModule(projectDir, config)),
       ...dashboardCssDevPlugins({projectDir, entryPath, getViteServer: () => vite}),
       react(),
     ],
@@ -96,9 +98,11 @@ async function devCommandHmr({projectDir, config, options}: DevContext): Promise
   const fixtures = computeFixtureUrls(projectDir, config, "/@fixtures/")
   const fixtureResolver = resolveFixtureResolverUrl(projectDir, config)
 
+  const manifest = synthesizeManifestForDev(config)
+  const mobileHtml = mobilePageHtml({manifest, samples, fixtures})
   const harnessHtml = renderDevHarnessHtml({
     entry: DASHBOARD_DEV_ENTRY_URL,
-    manifest: synthesizeManifestForDev(config),
+    manifest,
     samples,
     fixtures,
     fixtureResolver,
@@ -124,8 +128,18 @@ async function devCommandHmr({projectDir, config, options}: DevContext): Promise
         response.end(transformed)
         return
       }
-      if (url.pathname === "/@harness/dev.css") {
-        await serveFile(response, join(harnessAssets, "dev.css"))
+      if (url.pathname === "/mobile") {
+        const transformed = await vite.transformIndexHtml("/mobile", mobileHtml)
+        response.writeHead(200, {"content-type": "text/html; charset=utf-8"})
+        response.end(transformed)
+        return
+      }
+      if (url.pathname === "/@harness/mobile-check") {
+        await answerMobileCheck(request, response, manifest)
+        return
+      }
+      if (url.pathname === "/@harness/dev.css" || url.pathname === "/@harness/mobile.css") {
+        await serveFile(response, join(harnessAssets, url.pathname.slice("/@harness/".length)))
         return
       }
       if (url.pathname === "/harness.js") {
@@ -161,6 +175,7 @@ async function devCommandHmr({projectDir, config, options}: DevContext): Promise
 
   const baseUrl = `http://${httpHost}:${port}/`
   console.log(`ServiceRadar dashboard dev server: ${baseUrl}`)
+  if (config.mobile !== undefined) console.log(`Mobile view at phone size: ${baseUrl}mobile`)
   console.log("HMR is on. Edits to the renderer entry remount in place.")
   console.log(`Legacy form-field harness: ${baseUrl}?advanced`)
   console.log("Press Ctrl+C to stop.")
@@ -170,8 +185,12 @@ async function devCommandHmr({projectDir, config, options}: DevContext): Promise
   if (options.open) await openBrowser(baseUrl)
 }
 
-export function dashboardHarnessPlugin() {
-  const modules = new Set(["dev.js", "dev.css", "runtime.js", "camera.js", "camera-draw.js", "camera-estate.js", "camera-views.js"])
+export function dashboardHarnessPlugin(mobileView: () => string = () => "export default null") {
+  const modules = new Set([
+    "dev.js", "dev.css", "runtime.js",
+    "camera.js", "camera-draw.js", "camera-estate.js", "camera-views.js",
+    "mobile.js", "mobile-data.js", "mobile-map.js", "mobile-panels.js", "mobile-view.js",
+  ])
   const harnessId = (id: string): string | null => {
     if (id.startsWith("/@harness/")) return id.slice("/@harness/".length)
     return null
@@ -192,6 +211,7 @@ export function dashboardHarnessPlugin() {
     async load(id: string) {
       const name = harnessId(id)
       if (!name || !modules.has(name)) return null
+      if (name === "mobile-view.js") return mobileView()
       return await readFile(join(HARNESS_DIR, name), "utf8")
     },
   }
@@ -321,10 +341,7 @@ function renderDevHarnessHtml({entry, manifest, samples, fixtures, fixtureResolv
     settings: {},
   }
   const escapedEntry = entry.replace(/"/g, "\\\"")
-  const stateJson = JSON.stringify(initialState)
-    .replace(/</g, "\\u003c")
-    .replace(/>/g, "\\u003e")
-    .replace(/&/g, "\\u0026")
+  const stateJson = escapeJsonForHtml(initialState)
 
   return `<!doctype html>
 <html lang="en">
@@ -383,21 +400,15 @@ function renderDevHarnessHtml({entry, manifest, samples, fixtures, fixtureResolv
 </html>`
 }
 
-function htmlEscape(value: unknown): string {
-  return String(value || "")
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&#039;")
-}
-
 function watchProjectForValidation(projectDir: string, config: Record<string, any>): void {
   const watchTargets: string[] = []
   for (const candidate of ["dashboard.config.mjs", "dashboard.config.js", "dashboard.config.json", "package.json"]) {
     const candidatePath = resolve(projectDir, candidate)
     if (existsSync(candidatePath)) watchTargets.push(candidatePath)
   }
+
+  const mobileView = mobileViewPath(projectDir, config.mobile)
+  if (mobileView) watchTargets.push(mobileView)
 
   const sampleSpecs = [config.samples?.frames, config.samples?.settings]
   for (const spec of sampleSpecs) {

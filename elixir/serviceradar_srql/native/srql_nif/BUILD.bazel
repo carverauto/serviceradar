@@ -1,6 +1,8 @@
 load("@crates//:defs.bzl", "all_crate_deps")
 load("@rules_rs//rs:cargo_build_script.bzl", "cargo_build_script")
+load("@rules_rs//rs:rust_binary.bzl", "rust_binary")
 load("@rules_rs//rs:rust_shared_library.bzl", "rust_shared_library")
+load("@rules_rs//rs:rust_test.bzl", "rust_test")
 
 package(default_visibility = ["//visibility:public"])
 
@@ -71,4 +73,37 @@ rust_shared_library(
         ":build_script",
         "//rust/srql:srql_lib",
     ],
+)
+
+_ARROW_DEPS = [
+    "@crates//:arrow-array",
+    "@crates//:arrow-ipc",
+    "@crates//:arrow-schema",
+    "@crates//:serde_json",
+]
+
+# The encoder is compiled into the test and the generator from its own file: this crate
+# is a cdylib with undefined enif_* symbols, so neither can link against it.
+rust_test(
+    name = "arrow_rows_test",
+    srcs = [
+        "fixtures/arrow_cases.rs",
+        "src/arrow_rows.rs",
+        "tests/arrow_rows_test.rs",
+    ],
+    crate_root = "tests/arrow_rows_test.rs",
+    edition = "2021",
+    deps = _ARROW_DEPS,
+)
+
+rust_binary(
+    name = "write_arrow_files",
+    srcs = [
+        "fixtures/arrow_cases.rs",
+        "fixtures/write_arrow_files.rs",
+        "src/arrow_rows.rs",
+    ],
+    crate_root = "fixtures/write_arrow_files.rs",
+    edition = "2021",
+    deps = _ARROW_DEPS,
 )

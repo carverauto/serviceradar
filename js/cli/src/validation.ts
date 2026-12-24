@@ -17,13 +17,14 @@ import {join, resolve} from "node:path"
 
 import type {ErrorObject} from "ajv"
 
+import {addMobileView} from "./dashboard/mobile-view.js"
 import type {NormalizedManifest} from "./manifest.js"
 import {DEFAULT_RENDERER_ENTRY, normalizeManifest, rendererArtifact} from "./manifest.js"
 import {SCHEMAS_DIR} from "./paths.js"
 import {errorMessage, relativePath} from "./utils.js"
 
 export interface ValidationFailure {
-  category: "config" | "manifest" | "renderer" | "samples"
+  category: "config" | "manifest" | "mobile" | "renderer" | "samples"
   message: string
   where?: string
   suggest?: string
@@ -37,7 +38,7 @@ export interface ValidationResult {
 export async function validateProject(
   projectDir: string,
   config: Record<string, any>,
-  options: {skipDigestCheck?: boolean} = {},
+  options: {skipDigestCheck?: boolean; mobileView?: boolean} = {},
 ): Promise<ValidationResult> {
   const failures: ValidationFailure[] = []
   const notes: string[] = []
@@ -67,6 +68,13 @@ export async function validateProject(
   notes.push(`manifest id ${manifest.id}@${manifest.version}`)
   if (Array.isArray(manifest.data_frames)) {
     notes.push(`${manifest.data_frames.length} declared data frames`)
+  }
+
+  if (options.mobileView !== false) {
+    for (const message of await addMobileView(projectDir, config, manifest)) {
+      failures.push({category: "mobile", message})
+    }
+    if (manifest.mobile_view) notes.push("mobile view")
   }
 
   validateRendererEntry(projectDir, config, failures)

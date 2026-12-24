@@ -1,4 +1,4 @@
-defmodule ServiceRadarWebNG.Dashboards.Definition do
+defmodule ServiceRadar.Dashboards.Definition do
   @moduledoc """
   Validates a declarative dashboard definition.
 
@@ -44,11 +44,11 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
       `*_field` entry is a field name, null or empty; a variable's options,
       default and label are scalars, which is what the dashboard renders; and
       `data_binding`, `display_config` and `visual_config` follow the builder's
-      shape rules (`Authored.PanelConfig`).
+      shape rules (`PanelConfig`).
   """
 
   alias ServiceRadar.Dashboards.DashboardPanel
-  alias ServiceRadarWebNG.Dashboards.Authored.PanelConfig
+  alias ServiceRadar.Dashboards.PanelConfig
 
   @supported_versions [1]
   @grid_columns 12
@@ -94,7 +94,8 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
   @spec stored_source?(term()) :: boolean()
   def stored_source?(source) when is_map(source) do
     is_binary(source["id"]) and is_binary(source["name"]) and is_binary(source["srql_query"]) and
-      is_list(source["fields"]) and is_list(source["compatible_visuals"]) and is_list(source["outputs"])
+      is_list(source["fields"]) and is_list(source["compatible_visuals"]) and
+      is_list(source["outputs"])
   end
 
   def stored_source?(_source), do: false
@@ -165,14 +166,18 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
     end
   end
 
-  defp validate_version(_raw, source), do: {:error, "#{source}: missing required integer \"version\""}
+  defp validate_version(_raw, source),
+    do: {:error, "#{source}: missing required integer \"version\""}
 
   defp optional_type(raw, key, type, source) do
     value = Map.get(raw, key)
 
-    if is_nil(value) or (type == :string and is_binary(value)) or (type == :object and is_map(value)),
-      do: :ok,
-      else: {:error, "#{source}: #{inspect(key)} must be #{if type == :string, do: "a string", else: "a JSON object"}"}
+    if is_nil(value) or (type == :string and is_binary(value)) or
+         (type == :object and is_map(value)),
+       do: :ok,
+       else:
+         {:error,
+          "#{source}: #{inspect(key)} must be #{if type == :string, do: "a string", else: "a JSON object"}"}
   end
 
   defp validate_slug(slug, source) do
@@ -192,13 +197,15 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
     end
   end
 
-  defp validate_panels(%{"panels" => panels} = raw, source, opts) when is_list(panels) and panels != [] do
+  defp validate_panels(%{"panels" => panels} = raw, source, opts)
+       when is_list(panels) and panels != [] do
     with {:ok, source_ids} <- linkable_source_ids(raw, source, opts) do
       validate_panel_list(panels, source, opts, source_ids)
     end
   end
 
-  defp validate_panels(_raw, source, _opts), do: {:error, "#{source}: \"panels\" must be a non-empty array"}
+  defp validate_panels(_raw, source, _opts),
+    do: {:error, "#{source}: \"panels\" must be a non-empty array"}
 
   defp validate_panel_list(panels, source, opts, source_ids) do
     panels
@@ -243,14 +250,20 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
 
   defp source_link(panel, source_ids, where) do
     case Map.get(panel, "source_query_id") do
-      nil -> {:ok, %{}}
-      id when is_binary(id) -> if id in source_ids, do: {:ok, %{"source_query_id" => id}}, else: unlinked(id, where)
-      id -> unlinked(id, where)
+      nil ->
+        {:ok, %{}}
+
+      id when is_binary(id) ->
+        if id in source_ids, do: {:ok, %{"source_query_id" => id}}, else: unlinked(id, where)
+
+      id ->
+        unlinked(id, where)
     end
   end
 
   defp unlinked(id, where),
-    do: {:error, "#{where}: source_query_id #{inspect(id)} names no source query of this dashboard"}
+    do:
+      {:error, "#{where}: source_query_id #{inspect(id)} names no source query of this dashboard"}
 
   defp validate_panel(panel, index, source, opts, source_ids) when is_map(panel) do
     where = "#{source} panel #{index}"
@@ -262,8 +275,20 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
          {:ok, metadata} <- source_link(panel, source_ids, where),
          :ok <- optional_type(panel, "display_config", :object, where),
          :ok <- optional_type(panel, "visual_config", :object, where),
-         :ok <- panel_config(&PanelConfig.validate_display_config/2, panel["display_config"], "display_config", where),
-         :ok <- panel_config(&PanelConfig.validate_visual_config/2, panel["visual_config"], "visual_config", where),
+         :ok <-
+           panel_config(
+             &PanelConfig.validate_display_config/2,
+             panel["display_config"],
+             "display_config",
+             where
+           ),
+         :ok <-
+           panel_config(
+             &PanelConfig.validate_visual_config/2,
+             panel["visual_config"],
+             "visual_config",
+             where
+           ),
          :ok <- visual_options(visual, query, panel["visual_config"], where),
          :ok <- validate_position(Map.get(panel, "position"), where),
          binding = if(is_nil(panel["data_binding"]), do: %{}, else: panel["data_binding"]),
@@ -355,15 +380,19 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
     end
   end
 
-  defp validate_position(position, _where) when is_nil(position) or (is_integer(position) and position >= 0), do: :ok
-  defp validate_position(_position, where), do: {:error, "#{where}: position must be a non-negative integer"}
+  defp validate_position(position, _where)
+       when is_nil(position) or (is_integer(position) and position >= 0), do: :ok
+
+  defp validate_position(_position, where),
+    do: {:error, "#{where}: position must be a non-negative integer"}
 
   defp validate_binding(_binding, _query, _where, true), do: :ok
 
   defp validate_binding(binding, query, where, false) when is_map(binding) do
     binding
     |> Enum.filter(fn {key, field} ->
-      String.ends_with?(to_string(key), "_field") and projects_fields?(query) and is_binary(field) and field != ""
+      String.ends_with?(to_string(key), "_field") and projects_fields?(query) and is_binary(field) and
+        field != ""
     end)
     |> Enum.reject(fn {_key, field} -> selects_field?(query, field) end)
     |> case do
@@ -379,19 +408,26 @@ defmodule ServiceRadarWebNG.Dashboards.Definition do
 
   defp validate_variables(variables, source) do
     case Enum.find(variables, fn {_name, config} -> not valid_variable?(config) end) do
-      nil -> :ok
-      {name, _config} -> {:error, "#{source}: variable #{inspect(name)} needs scalar options, default and label"}
+      nil ->
+        :ok
+
+      {name, _config} ->
+        {:error, "#{source}: variable #{inspect(name)} needs scalar options, default and label"}
     end
   end
 
-  defp valid_variable?(config) when is_map(config) do
-    Enum.all?(List.wrap(Map.get(config, "options")), &scalar?/1) and scalar?(Map.get(config, "default")) and
+  @doc "Whether a variable's options, default and label are scalars, which is what a dashboard renders."
+  @spec valid_variable?(term()) :: boolean()
+  def valid_variable?(config) when is_map(config) do
+    Enum.all?(List.wrap(Map.get(config, "options")), &scalar?/1) and
+      scalar?(Map.get(config, "default")) and
       scalar?(Map.get(config, "label"))
   end
 
-  defp valid_variable?(_config), do: true
+  def valid_variable?(_config), do: true
 
-  defp scalar?(value), do: is_nil(value) or is_binary(value) or is_number(value) or is_boolean(value)
+  defp scalar?(value),
+    do: is_nil(value) or is_binary(value) or is_number(value) or is_boolean(value)
 
   defp projects_fields?(query), do: Regex.match?(~r/(?:^|\s)stats:/, query)
 

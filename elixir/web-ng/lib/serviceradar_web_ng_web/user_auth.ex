@@ -43,7 +43,9 @@ defmodule ServiceRadarWebNGWeb.UserAuth do
   @read_only_api_post_paths [
     ["api", "query"],
     ["api", "admin", "topology", "route-analysis"],
-    ["api", "mobile", "v1", "dashboards", "authored", :any, "panels", :any, "data"]
+    ["api", "mobile", "v1", "dashboards", "authored", :any, "panels", :any, "data"],
+    ["api", "mobile", "v1", "dashboards", "package", :any, "panels", :any, "data"],
+    ["api", "mobile", "v1", "dashboards", "package", :any, "panels", :any, "layers", :any, "data"]
   ]
   @sudo_at_key "sudo_authenticated_at"
   @sensitive_identity_claim_keys ~w[

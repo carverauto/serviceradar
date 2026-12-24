@@ -7,8 +7,11 @@ defmodule ServiceRadarWebNGWeb.MobileContract do
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNGWeb.Api.MobileJSON
+  alias ServiceRadarWebNGWeb.MobileAlertContract
   alias ServiceRadarWebNGWeb.MobileDashboardContract
   alias ServiceRadarWebNGWeb.MobileFeatures
+  alias ServiceRadarWebNGWeb.MobilePackageContract
+  alias ServiceRadarWebNGWeb.MobileQueryContract
 
   @permissions ~w(
     analytics.view
@@ -35,6 +38,12 @@ defmodule ServiceRadarWebNGWeb.MobileContract do
 
   # The user's homepage is a page such as the overview, not a dashboard.
   def document("bootstrap_no_home_dashboard.json"), do: bootstrap(nil)
+
+  def document(name) when name in ["dashboard_package.json", "panel_map.json"], do: MobilePackageContract.document(name)
+
+  def document("alert_" <> _action = name), do: MobileAlertContract.document(name)
+  def document("query_" <> query), do: query |> Path.rootname() |> MobileQueryContract.document()
+
   def document(name), do: MobileDashboardContract.document(name)
 
   defp bootstrap(home_dashboard) do

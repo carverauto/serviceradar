@@ -26,6 +26,12 @@ defmodule ServiceRadarSRQL.NativeTest do
     assert <<"ARROW1", _::binary>> = payload
   end
 
+  test "writes a stated Float64 column as numbers when the rows hold decimals as text" do
+    assert {:ok, payload} = Native.encode_arrow_json(["load"], ~s([{"load": "12.50"}]), ["load"])
+
+    assert {:ok, ^payload} = Native.encode_arrow_json(["load"], ~s([{"load": 12.5}]))
+  end
+
   describe "translate with a permitted-signal set" do
     test "translate/5 supplies no set, so otel_services fails closed" do
       assert {:error, "forbidden: " <> _} =

@@ -1,6 +1,6 @@
 defmodule ServiceRadarWebNG.Dashboards.QueryTokens do
   @moduledoc """
-  Splits an SRQL query into its tokens and sets its time range.
+  Splits an SRQL query into its tokens, and sets its time range or adds filters.
 
   Follows the SRQL parser: whitespace inside quotes, parentheses or brackets
   does not end a token. Like the parser it reads code points, since a quote and
@@ -69,6 +69,31 @@ defmodule ServiceRadarWebNG.Dashboards.QueryTokens do
     |> Enum.map(&elem(&1, 0))
     |> Kernel.++(["time:" <> range])
     |> Enum.join(" ")
+  end
+
+  @doc "Whether the query limits the time of its rows by itself."
+  @spec timed?(String.t()) :: boolean()
+  def timed?(query) do
+    tokens = split(query)
+
+    tokens
+    |> Enum.zip(["" | tokens])
+    |> Enum.any?(fn {token, previous} ->
+      time_range?(token, previous) or key(token) in ["first_seen", "first_seen_time"]
+    end)
+  end
+
+  @doc """
+  Adds `field:value` tokens. They follow the `in:` token, because what stands
+  after a `stats:` clause can belong to it.
+  """
+  @spec put_filters(String.t(), [String.t()]) :: String.t()
+  def put_filters(query, []), do: query
+
+  def put_filters(query, filters) do
+    {before, rest} = query |> split() |> Enum.split_while(&(key(&1) != "in"))
+    {entity, rest} = Enum.split(rest, 1)
+    Enum.join(before ++ entity ++ filters ++ rest, " ")
   end
 
   # In `stats:count() as n by time:5m` the time is a bucket size, not a range.

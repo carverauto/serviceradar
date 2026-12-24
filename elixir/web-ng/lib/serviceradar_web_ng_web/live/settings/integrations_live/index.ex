@@ -206,7 +206,8 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.Index do
   end
 
   @impl true
-  def handle_info({:horizon_flash, level, message}, socket) when level in [:info, :error] do
+  def handle_info({flash, level, message}, socket)
+      when flash in [:horizon_flash, :map_tiles_flash] and level in [:info, :error] do
     {:noreply, put_flash(socket, level, message)}
   end
 
@@ -1176,6 +1177,14 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.Index do
             <div class="text-sm text-sr-muted">Mapbox settings are unavailable.</div>
           <% end %>
         </.ui_panel>
+
+        <.live_component
+          :if={@settings_tab == "mapbox" && @mapbox_settings}
+          module={ServiceRadarWebNGWeb.Settings.IntegrationsLive.MapTiles}
+          id="map-tiles"
+          scope={@current_scope}
+          settings={@mapbox_settings}
+        />
 
         <.live_component
           :if={@settings_tab == "horizon"}

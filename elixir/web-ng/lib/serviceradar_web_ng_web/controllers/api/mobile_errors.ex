@@ -6,6 +6,8 @@ defmodule ServiceRadarWebNGWeb.Api.MobileErrors do
 
   def invalid(conn, message), do: send_error(conn, 400, "invalid_request", message)
 
+  def forbidden(conn, message), do: send_error(conn, 403, "forbidden", message)
+
   @doc "Also for what the user may not see, so the answer never says that it exists."
   def not_found(conn), do: send_error(conn, 404, "not_found", "Not found")
 

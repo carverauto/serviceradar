@@ -5,12 +5,13 @@ defmodule ServiceRadar.Plugins.Changes.ApplyPluginUpdatePolicy do
   `ServiceRadar.Plugins.PluginUpdatePolicy`.
 
   * Creating an owner without an explicit `update_policy` takes the provenance
-    default of its package.
+    default of its package, and `update_policy_source` stays `:default`.
   * Supplying `update_policy` is an operator choice: `update_policy_source`
     becomes `:operator`.
-  * Moving an owner to a different package without supplying `update_policy`
-    is choosing a concrete version: the owner becomes `:pinned`, chosen by the
-    operator.
+  * Moving an owner to the package its plugin's automatic updates would move it
+    to is upgrading, not choosing a version: the update policy stays as it is.
+  * Moving it to any other package without supplying `update_policy` is choosing
+    a concrete version: the owner becomes `:pinned`, chosen by the operator.
 
   Policy-materialized assignment rows (`source: :policy`) are written by
   reconcilers on their owner's behalf, so a package change there records
@@ -19,7 +20,9 @@ defmodule ServiceRadar.Plugins.Changes.ApplyPluginUpdatePolicy do
 
   use Ash.Resource.Change
 
+  alias Ash.Changeset.OriginalDataNotAvailable
   alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Plugins.AddonRolloutEligibility
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadar.Plugins.PluginPackage
   alias ServiceRadar.Plugins.PluginUpdatePolicy
@@ -49,7 +52,18 @@ defmodule ServiceRadar.Plugins.Changes.ApplyPluginUpdatePolicy do
   end
 
   @impl true
-  def atomic(changeset, _opts, _context) do
+  def atomic(%{data: %OriginalDataNotAvailable{}} = changeset, _opts, _context) do
+    if param_provided?(changeset, :plugin_package_id) and
+         not param_provided?(changeset, :update_policy) do
+      {:not_atomic, "telling a version choice from an upgrade needs the stored package"}
+    else
+      atomic_changes(changeset)
+    end
+  end
+
+  def atomic(changeset, _opts, _context), do: atomic_changes(changeset)
+
+  defp atomic_changes(changeset) do
     case update_changes(changeset) do
       changes when map_size(changes) == 0 -> :ok
       changes -> {:atomic, changes}
@@ -64,7 +78,7 @@ defmodule ServiceRadar.Plugins.Changes.ApplyPluginUpdatePolicy do
           policy -> %{update_policy: policy, update_policy_source: :operator}
         end
 
-      owner?(changeset) and package_changed?(changeset) ->
+      owner?(changeset) and package_changed?(changeset) and not upgrade_to_latest?(changeset) ->
         %{update_policy: :pinned, update_policy_source: :operator}
 
       true ->
@@ -93,6 +107,25 @@ defmodule ServiceRadar.Plugins.Changes.ApplyPluginUpdatePolicy do
     else
       _ -> false
     end
+  end
+
+  defp upgrade_to_latest?(changeset) do
+    with {:ok, proposed_id} <- cast_uuid(param(changeset, :plugin_package_id)),
+         %PluginPackage{} = current <- load_package(changeset.data.plugin_package_id),
+         {:ok, approved} <- approved_packages(current.plugin_id),
+         {:ok, latest} <-
+           AddonRolloutEligibility.latest_candidate(current, approved, changeset.data) do
+      latest.id == proposed_id
+    else
+      _ -> false
+    end
+  end
+
+  defp approved_packages(plugin_id) do
+    PluginPackage
+    |> Ash.Query.for_read(:approved)
+    |> Ash.Query.filter(plugin_id == ^plugin_id)
+    |> Ash.read(actor: SystemActor.system(:plugin_update_policy))
   end
 
   defp cast_uuid(value) when is_binary(value), do: Ecto.UUID.cast(value)

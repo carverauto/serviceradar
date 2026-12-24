@@ -74,19 +74,21 @@ documented as `track_latest_approved`, which is their existing behaviour, and
 the UI shows them that way.
 
 Alongside it, add a durable `update_policy_source`
-(`migration_default | operator`), as add-on Decision 1 does, so the migration
+(`migration_default | default | operator`), as add-on Decision 1 does, so the migration
 can tell a default it assigned from an operator's choice:
 - the schema migration marks only rows that exist at migration time as
   `migration_default`;
-- any operator action on an owner (pin, track, version change) sets
-  `operator`;
+- any operator action on an owner (pin, track, choosing a version other than
+  the latest approved) sets `operator`. Upgrading to the latest approved version
+  is not such a choice and changes neither the policy nor its source;
+- a new owner that took the provenance default records `default`;
 - the backfill (Migration Plan step 2) changes only rows that are still
   `migration_default`.
 
 - **Defaults:**
   - signed, verified `first_party` packages default to `track_latest_approved`;
   - `upload`, `github` and third-party repository packages default to `pinned`;
-  - selecting a specific version in the UI sets `pinned`.
+  - selecting a version other than the latest approved sets `pinned`.
 - **Resolution:** the config generator and reconcilers resolve the package of a
   tracking owner as the latest approved package with the same `plugin_id`. This
   is the rule `PluginAssignmentMaterializer.approved_plugin_package/3` already
@@ -228,11 +230,28 @@ collaborators, so the generalization is an engine/adapter split (a
   them. Add-on targets still pause.
 - Health classification of a provenance-stamped result: `OK`, `WARNING` and
   `CRITICAL` mean the plugin ran (a critical target is not a failed plugin);
-  `UNKNOWN`, failed downstream ingest or another module's hash is a failure.
+  `UNKNOWN` and failed downstream ingest are problems, and another module's
+  hash is a failure.
   Results are classified per observation: a downstream-ingest row carries its
   observation's timestamp and payload digest, and the latest one decides that
   observation regardless of row order (a failure fails it, a later recovery
   restores it). Freshness and order use the reported row's server receipt time.
+- A problem fails the candidate only when the previous package did not have it.
+  Originally every problem did, so a plugin nobody configured, which reports
+  `UNKNOWN` on every version, could never update: each new version was rolled
+  back and stayed blocked. The previous package's problems are those of its
+  newest result received in the day before the override, stamped with its id
+  and hash; while that newest result is not settled yet, a candidate problem
+  waits for it to settle instead of failing. They are read only for a target
+  whose results show a problem, in the same evidence read, so a failed read
+  makes the evidence unavailable. The target passes the soak as
+  `unhealthy_before_update`, never as verified. Problems are compared by kind,
+  not by message.
+- Rollouts record the comparison in their policy snapshot (`health_baseline`).
+  A `candidate_reported_unhealthy` rollback without it no longer blocks its
+  candidate, so the owner gets exactly one more rollout, which records it. This
+  needs no migration, and nodes of both releases can run side by side. It also
+  retries versions that were blamed rightly, once.
 - The ingestor writes a downstream-ingest row only on failure or recovery; an
   ordinary success writes none. It runs the handlers synchronously right after
   the reported row commits, so a failure row lands within seconds. An
@@ -306,9 +325,9 @@ collaborators, so the generalization is an engine/adapter split (a
   "Tracking owner after a new approval" scenario. Owners that were already
   behind need no catch-up job: the level-triggered reconcile starts their
   rollouts on its first pass after the upgrade. The fleet summary (task 1.1)
-  already shows how many owners are behind latest. Until the per-owner control
-  (task 2.5) ships, pinning an owner means writing `update_policy: pinned`
-  (task 2.2), and the setting above holds back every owner at once.
+  already shows how many owners are behind latest. The plugin page pins one
+  owner (task 2.5), which also cancels its unfinished automatic rollout, and
+  the setting above holds back every owner at once.
 - Every rollout audit event carries `trigger` and `automatic` (true for
   `:track_latest`), for add-ons too.
 - A source deleted during its rollout cancels the rollout on the next advance,
@@ -387,17 +406,16 @@ They share function components. Rules:
 
 1. Schema: add `update_policy` (default `pinned`) and `update_policy_source`
    to assignments and target policies, plus the rollout artifact kind. Rows
-   that exist at migration time are marked `migration_default`; new rows and
-   every later operator action record `operator`. Migrations are catalog-only
+   that exist at migration time are marked `migration_default`; new rows record
+   `default` and every later operator choice `operator`. Migrations are catalog-only
    (constant defaults), per startup-safety rules.
 2. One-shot Oban backfill: manual and target-policy owners whose package is
    signed, verified `first_party` and whose `update_policy_source` is still
    `migration_default` become `track_latest_approved`. Everything else stays
    as it is. It runs in bounded, skip-locked batches and re-checks
    `migration_default` inside each batch, so an operator pin made before or
-   during the backfill is never overwritten. The one-click Pin (task 2.5) is
-   still unshipped. Automatic rollouts already ship on; until that control
-   exists, see "Step E as built" for how an operator holds owners back.
+   during the backfill is never overwritten. Automatic rollouts already ship
+   on; see "Step E as built" for how an operator holds owners back.
 3. Ship the new UI behind the Settings catalog with the old route redirecting.
    Remove the old LiveView once the new tabs cover every action.
 4. Auto-approval and automatic rollouts ship enabled. The Installed tab

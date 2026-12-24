@@ -1,0 +1,140 @@
+{
+  "error": null,
+  "pagination": {
+    "limit": 2,
+    "next_cursor": "eyJ2IjoyLCJvZmZzZXQiOjIsInNpZyI6InRMNnZVcS1IRHcwd2F5aWQ1S3VjRlpZOTBQZlMtYlZZUVVJeTZkRWhHdTAifQ",
+    "prev_cursor": null
+  },
+  "results": [
+    {
+      "attributes": "{\"http.method\":\"POST\",\"retry\":2}",
+      "body": "connection refused\nwhile calling 192.0.2.20:8443",
+      "created_at": "2026-06-12T11:59:59.000000Z",
+      "event_name": "http.client.error",
+      "id": "00000000-0000-4000-8000-000000000101",
+      "ingest_agent_id": "",
+      "ingest_identity": "",
+      "ingest_partition": "",
+      "observed_timestamp": "2026-06-12T11:59:58.200000Z",
+      "resource_attributes": "{\"host.name\":\"host01.example.com\"}",
+      "scope_attributes": null,
+      "scope_name": "http.client",
+      "scope_version": "1.0.0",
+      "service_instance": "checkout-api-1",
+      "service_name": "checkout-api",
+      "service_version": "1.4.0",
+      "severity_number": 17,
+      "severity_text": "ERROR",
+      "source": "otel",
+      "source_ip": "192.0.2.10",
+      "span_id": "0123456789abcdef",
+      "timestamp": "2026-06-12T11:59:58.123456Z",
+      "trace_flags": 1,
+      "trace_id": "0123456789abcdef0123456789abcdef"
+    },
+    {
+      "attributes": null,
+      "body": null,
+      "created_at": "2026-06-12T11:59:58.000000Z",
+      "event_name": null,
+      "id": "00000000-0000-4000-8000-000000000102",
+      "ingest_agent_id": "",
+      "ingest_identity": "",
+      "ingest_partition": "",
+      "observed_timestamp": null,
+      "resource_attributes": null,
+      "scope_attributes": null,
+      "scope_name": null,
+      "scope_version": null,
+      "service_instance": null,
+      "service_name": null,
+      "service_version": null,
+      "severity_number": null,
+      "severity_text": null,
+      "source": null,
+      "source_ip": null,
+      "span_id": null,
+      "timestamp": "2026-06-12T11:59:57.000000Z",
+      "trace_flags": null,
+      "trace_id": null
+    }
+  ],
+  "schema": {
+    "columns": [
+      "timestamp",
+      "observed_timestamp",
+      "id",
+      "trace_id",
+      "span_id",
+      "trace_flags",
+      "severity_text",
+      "severity_number",
+      "body",
+      "event_name",
+      "source",
+      "service_name",
+      "service_version",
+      "service_instance",
+      "scope_name",
+      "scope_version",
+      "scope_attributes",
+      "attributes",
+      "resource_attributes",
+      "created_at",
+      "ingest_identity",
+      "ingest_agent_id",
+      "ingest_partition",
+      "source_ip"
+    ]
+  },
+  "viz": {
+    "columns": [
+      {
+        "name": "id",
+        "semantic": "id",
+        "type": "text"
+      },
+      {
+        "name": "timestamp",
+        "semantic": "time",
+        "type": "timestamptz"
+      },
+      {
+        "name": "trace_id",
+        "semantic": "id",
+        "type": "text"
+      },
+      {
+        "name": "span_id",
+        "semantic": "id",
+        "type": "text"
+      },
+      {
+        "name": "severity_text",
+        "type": "text"
+      },
+      {
+        "name": "severity_number",
+        "type": "int"
+      },
+      {
+        "name": "body",
+        "type": "text"
+      },
+      {
+        "name": "service_name",
+        "type": "text"
+      },
+      {
+        "name": "created_at",
+        "semantic": "time",
+        "type": "timestamptz"
+      }
+    ],
+    "suggestions": [
+      {
+        "kind": "table"
+      }
+    ]
+  }
+}

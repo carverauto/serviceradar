@@ -68,26 +68,7 @@ const syntheticFrameTicks = 3_000
 func relaySyntheticH264(t *testing.T, sps, pps []byte, units [][][]byte, n int) []*cameraRelayChunk {
 	t.Helper()
 
-	server, handler, url := startSyntheticCameraRTSP(t, false)
-	media := &description.Media{
-		Type:    description.MediaTypeVideo,
-		Formats: []format.Format{&format.H264{PayloadTyp: 96, PacketizationMode: 1, SPS: sps, PPS: pps}},
-	}
-	stream := &gortsplib.ServerStream{Server: server, Desc: &description.Session{Medias: []*description.Media{media}}}
-	if err := stream.Initialize(); err != nil {
-		t.Fatal(err)
-	}
-	defer stream.Close()
-	handler.mu.Lock()
-	handler.stream = stream
-	handler.mu.Unlock()
-
-	receiver, err := newRTSPCameraRelayStream(cameraRelaySessionSpec{SourceURL: url, RTSPTransport: "tcp"}, createTestLogger())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = receiver.Close() }()
-
+	receiver, write := startSyntheticH264Relay(t, sps, pps)
 	encoder := &rtph264.Encoder{PayloadType: 96, PacketizationMode: 1}
 	if err := encoder.Init(); err != nil {
 		t.Fatal(err)
@@ -99,10 +80,8 @@ func relaySyntheticH264(t *testing.T, sps, pps []byte, units [][][]byte, n int) 
 		}
 		for _, packet := range packets {
 			packet.Timestamp = 90_000 + uint32(i)*syntheticFrameTicks
-			if err := stream.WritePacketRTP(media, packet); err != nil {
-				t.Fatal(err)
-			}
 		}
+		write(packets)
 	}
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -116,6 +95,41 @@ func relaySyntheticH264(t *testing.T, sps, pps []byte, units [][][]byte, n int) 
 		chunks = append(chunks, chunk)
 	}
 	return chunks
+}
+
+// startSyntheticH264Relay runs the production receiver against a loopback RTSP
+// camera that announces sps/pps in its SDP and sends the packets given to write.
+func startSyntheticH264Relay(t *testing.T, sps, pps []byte) (cameraRelayChunkStream, func([]*rtp.Packet)) {
+	t.Helper()
+
+	server, handler, url := startSyntheticCameraRTSP(t)
+	media := &description.Media{
+		Type:    description.MediaTypeVideo,
+		Formats: []format.Format{&format.H264{PayloadTyp: 96, PacketizationMode: 1, SPS: sps, PPS: pps}},
+	}
+	stream := &gortsplib.ServerStream{Server: server, Desc: &description.Session{Medias: []*description.Media{media}}}
+	if err := stream.Initialize(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stream.Close)
+	handler.mu.Lock()
+	handler.stream = stream
+	handler.mu.Unlock()
+
+	receiver, err := newRTSPCameraRelayStream(cameraRelaySessionSpec{SourceURL: url, RTSPTransport: "tcp"}, createTestLogger())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = receiver.Close() })
+
+	return receiver, func(packets []*rtp.Packet) {
+		t.Helper()
+		for _, packet := range packets {
+			if err := stream.WritePacketRTP(media, packet); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 }
 
 // Cameras such as AXIS GStreamer RTSP servers announce SPS/PPS only in SDP and
@@ -218,7 +232,7 @@ func TestRTSPCameraRelayRecoversFromDroppedFUAFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	server, handler, url := startSyntheticCameraRTSP(t, false)
+	server, handler, url := startSyntheticCameraRTSP(t)
 	media := &description.Media{
 		Type:    description.MediaTypeVideo,
 		Formats: []format.Format{&format.H264{PayloadTyp: 96, PacketizationMode: 1, SPS: sps, PPS: pps}},
@@ -306,7 +320,7 @@ func TestRTSPCameraRelayDecodeFailureUnregistersSourceWithoutDeadlock(t *testing
 	pps := []byte{0x68, 0xce, 0x3c, 0x80}
 	idr := []byte{0x65, 0x88, 0x84, 0x21, 0xa0}
 
-	server, handler, url := startSyntheticCameraRTSP(t, false)
+	server, handler, url := startSyntheticCameraRTSP(t)
 	media := &description.Media{
 		Type:    description.MediaTypeVideo,
 		Formats: []format.Format{&format.H264{PayloadTyp: 96, PacketizationMode: 1, SPS: sps, PPS: pps}},

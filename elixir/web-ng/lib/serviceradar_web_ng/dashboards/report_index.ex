@@ -22,7 +22,7 @@ defmodule ServiceRadarWebNG.Dashboards.ReportIndex do
   installation is a decision the index states, not one a missing key makes.
   """
 
-  alias ServiceRadarWebNG.Dashboards.Definition
+  alias ServiceRadar.Dashboards.Definition
   alias ServiceRadarWebNG.Packages.RepoClient
 
   @file_name "index.json"

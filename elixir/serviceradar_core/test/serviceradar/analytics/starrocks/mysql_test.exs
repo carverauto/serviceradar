@@ -6,7 +6,8 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQLTest do
   @moduletag :db_free
 
   # A Frontend connection that reports every text statement MyXQL hands it and
-  # answers with an empty result.
+  # answers with an empty result. A statement on the table `closed_after_<ms>`
+  # finds its connection closed after that time instead.
   defmodule RecordingFrontend do
     @moduledoc false
     @behaviour DBConnection
@@ -28,8 +29,16 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQLTest do
 
     @impl true
     def handle_execute(%MyXQL.TextQuery{statement: statement} = query, _params, _opts, recorder) do
-      send(recorder, {:statement, IO.iodata_to_binary(statement)})
-      {:ok, query, %MyXQL.Result{columns: [], rows: [], num_rows: 0}, recorder}
+      statement = IO.iodata_to_binary(statement)
+      send(recorder, {:statement, statement})
+
+      if statement =~ "closed_after" do
+        [ms] = Regex.run(~r/closed_after_(\d+)/, statement, capture: :all_but_first)
+        ms |> String.to_integer() |> Process.sleep()
+        {:disconnect, DBConnection.ConnectionError.exception("closed"), recorder}
+      else
+        {:ok, query, %MyXQL.Result{columns: [], rows: [], num_rows: 0}, recorder}
+      end
     end
 
     @impl true
@@ -137,5 +146,40 @@ defmodule ServiceRadar.Analytics.StarRocks.MySQLTest do
 
     assert sent(conn, "ALTER TABLE t ADD COLUMN c INT", 120_000) ==
              "ALTER TABLE t ADD COLUMN c INT"
+  end
+
+  # The pool closes the connection of a statement at its timeout, and the driver reports
+  # that with the same error as a Frontend that went away.
+  test "a statement that ran out of time is not reported as a lost connection", %{conn: conn} do
+    assert MySQL.query("SELECT 1 FROM closed_after_60", conn: conn, timeout: 30) ==
+             {:error, :deadline}
+  end
+
+  test "waiting for a free connection is a failed connection, not a slow statement" do
+    name = :"starrocks_busy_frontend_#{System.unique_integer([:positive])}"
+    pool = [name: name, pool_size: 1, recorder: self(), queue_target: 1, queue_interval: 1]
+    start_supervised!(%{id: name, start: {DBConnection, :start_link, [RecordingFrontend, pool]}})
+
+    test = self()
+
+    holder =
+      spawn_link(fn ->
+        DBConnection.run(name, fn _conn ->
+          send(test, :held)
+
+          receive do
+            :release -> :ok
+          end
+        end)
+      end)
+
+    assert_receive :held
+    assert MySQL.query("SELECT 1", conn: name, timeout: 1) == {:error, :connect_failed}
+    send(holder, :release)
+  end
+
+  test "a connection lost before the timeout is a failed connection", %{conn: conn} do
+    assert MySQL.query("SELECT 1 FROM closed_after_0", conn: conn, timeout: 15_000) ==
+             {:error, :connect_failed}
   end
 end

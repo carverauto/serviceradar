@@ -174,6 +174,11 @@ If the query is invalid, the API responds with `400 Bad Request` and an
 { "error": "missing required field: query" }
 ```
 
+A query that runs longer than the server allows is also a `400`; its message asks
+for a shorter time range. If the database cannot be reached or fails, the API
+responds with `503 Service Unavailable`, a `Retry-After` header and the `error`
+code `temporarily_unavailable`. The cause is in the server's log.
+
 For pagination across large result sets, pass the `next_cursor` value from a
 response back as the `cursor` field (with `direction: "next"`) on the
 following request.
@@ -257,8 +262,10 @@ OAuth2 API bearer grants are enforced at the shared API boundary before
 JSON:API dispatch and before every `:api_key_auth` controller. A `read` grant
 permits `GET`, `HEAD`, and `OPTIONS` plus the audited read-only `POST`
 exceptions (`/api/query`, `/api/admin/topology/route-analysis`,
-`/api/mobile/v1/dashboards/authored/{id}/panels/{panel_id}/data`, and
-`/api/v1/identity/resolve` batch resolution), except the FieldSurvey ingest
+`/api/mobile/v1/dashboards/authored/{id}/panels/{panel_id}/data`,
+`/api/mobile/v1/dashboards/package/{slug}/panels/{panel_id}/data`,
+`/api/mobile/v1/dashboards/package/{slug}/panels/{panel_id}/layers/{layer_id}/data`,
+and `/api/v1/identity/resolve` batch resolution), except the FieldSurvey ingest
 upgrades (`GET /v1/field-survey/:session/rf-observations`, `pose-samples`,
 and `spectrum-observations`), which require `write` or `admin` because the
 upgrade claims a session and opens a stream (the `auth-check` probe stays a

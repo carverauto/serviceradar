@@ -76,6 +76,8 @@ defmodule ServiceRadar.Jobs.SettingsBackup.Collector do
   ]
 
   @url_pattern ~r/[a-zA-Z][a-zA-Z0-9+.\-]*:\/\/[^\s"'<>]*/
+  # A value that is one address may contain an apostrophe, which ends an address in text.
+  @whole_url_pattern ~r/\A[a-zA-Z][a-zA-Z0-9+.\-]*:\/\/[^\s"<>]*\z/
   @url_parts_pattern ~r/\A([a-zA-Z][a-zA-Z0-9+.\-]*:\/\/)([^\/?#]*)(.*)\z/s
 
   @type snapshot :: %{
@@ -580,6 +582,9 @@ defmodule ServiceRadar.Jobs.SettingsBackup.Collector do
       "enabled" => get_field(record, :enabled),
       "style_light" => get_field(record, :style_light),
       "style_dark" => get_field(record, :style_dark),
+      "tile_url_light" => get_field(record, :tile_url_light),
+      "tile_url_dark" => get_field(record, :tile_url_dark),
+      "tile_attribution" => get_field(record, :tile_attribution),
       "access_token_present" =>
         ciphertext_present?(record, :encrypted_access_token, :access_token_present)
     }
@@ -674,7 +679,9 @@ defmodule ServiceRadar.Jobs.SettingsBackup.Collector do
 
   defp sensitive_query_key?(key) do
     normalized = normalize_key(key)
-    Enum.any?(@sensitive_substrings, &String.contains?(normalized, &1))
+
+    normalized == "key" or String.ends_with?(normalized, "_key") or
+      Enum.any?(@sensitive_substrings, &String.contains?(normalized, &1))
   end
 
   defp normalize_key(key) do
@@ -690,10 +697,10 @@ defmodule ServiceRadar.Jobs.SettingsBackup.Collector do
   defp sanitize_url_values(other), do: other
 
   defp sanitize_url_string(str) when is_binary(str) do
-    if String.contains?(str, "://") do
-      String.replace(str, @url_pattern, &sanitize_url/1)
-    else
-      str
+    cond do
+      not String.contains?(str, "://") -> str
+      str =~ @whole_url_pattern -> sanitize_url(str)
+      true -> String.replace(str, @url_pattern, &sanitize_url/1)
     end
   end
 
