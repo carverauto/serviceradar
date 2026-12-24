@@ -237,7 +237,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.EventSummary do
 
     case kind do
       :all_camera ->
-        "in:events log_provider:axis-camera time:#{formatted_time} sort:time:desc"
+        "in:events event_type:ip_camera time:#{formatted_time} sort:time:desc"
 
       :axis_vapix ->
         "in:events log_provider:axis-camera log_name:vapix_events time:#{formatted_time} sort:time:desc"
@@ -277,12 +277,13 @@ defmodule ServiceRadarWebNGWeb.LogLive.EventSummary do
       |> tokenize()
       |> Enum.map(fn token -> {token_key(token), token |> token_value() |> String.downcase()} end)
 
+    ip_camera_type? = {"event_type", "ip_camera"} in values
     axis_provider? = {"log_provider", "axis-camera"} in values
 
     cond do
       axis_provider? and {"log_name", "mqtt_events"} in values -> :axis_mqtt
       axis_provider? and {"log_name", "vapix_events"} in values -> :axis_vapix
-      axis_provider? -> :all_camera
+      ip_camera_type? or axis_provider? -> :all_camera
       true -> nil
     end
   end

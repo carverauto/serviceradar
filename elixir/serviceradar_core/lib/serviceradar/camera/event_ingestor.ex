@@ -222,6 +222,7 @@ defmodule ServiceRadar.Camera.EventIngestor do
 
   defp enrich_metadata(metadata, nil, status, observed_at) do
     metadata
+    |> Map.put_new("event_type", "ip_camera")
     |> Map.put_new("gateway_id", status[:gateway_id])
     |> Map.put_new("agent_id", status[:agent_id])
     |> Map.put_new("observed_at", DateTime.to_iso8601(observed_at))
@@ -229,6 +230,7 @@ defmodule ServiceRadar.Camera.EventIngestor do
 
   defp enrich_metadata(metadata, correlation, status, observed_at) do
     metadata
+    |> Map.put_new("event_type", "ip_camera")
     |> Map.put("camera_source_id", correlation.source_id)
     |> Map.put("camera_device_uid", correlation.device_uid)
     |> Map.put("camera_vendor", correlation.vendor)
@@ -240,7 +242,7 @@ defmodule ServiceRadar.Camera.EventIngestor do
     |> Map.put("observed_at", DateTime.to_iso8601(observed_at))
   end
 
-  defp enrich_device(device, nil), do: device
+  defp enrich_device(device, nil), do: Map.put_new(device, "type", "camera")
 
   defp enrich_device(device, correlation) do
     device

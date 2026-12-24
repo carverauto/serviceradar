@@ -155,9 +155,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.EventSummaryTest do
 
     test "camera_events_query/2 defaults to last_24h and preserves explicit time windows from an existing query" do
       assert EventSummary.camera_events_query(:all_camera) ==
-               "in:events log_provider:axis-camera time:last_24h sort:time:desc"
+               "in:events event_type:ip_camera time:last_24h sort:time:desc"
 
-      assert EventSummary.camera_events_query(:axis_vapix, "in:events log_provider:axis-camera") ==
+      assert EventSummary.camera_events_query(:axis_vapix, "in:events event_type:ip_camera") ==
                "in:events log_provider:axis-camera log_name:vapix_events time:last_24h sort:time:desc"
 
       assert EventSummary.camera_events_query(:axis_mqtt, "in:events time:last_7d") ==
@@ -169,10 +169,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.EventSummaryTest do
                "in:events device_uid:sr:cam-01 time:last_24h sort:time:desc"
 
       assert EventSummary.device_events_query(nil, "last_24h") ==
-               "in:events log_provider:axis-camera time:last_24h sort:time:desc"
+               "in:events event_type:ip_camera time:last_24h sort:time:desc"
     end
 
     test "active_camera_preset/1 distinguishes all camera, VAPIX, MQTT, and unrelated queries" do
+      assert EventSummary.active_camera_preset("in:events event_type:ip_camera") == :all_camera
       assert EventSummary.active_camera_preset("in:events log_provider:axis-camera") == :all_camera
 
       assert EventSummary.active_camera_preset("in:events log_provider:axis-camera log_name:vapix_events") ==
@@ -213,7 +214,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.EventSummaryTest do
     end
 
     test "active_camera_preset/1 ignores negated filters and reads quoted values" do
+      assert EventSummary.active_camera_preset("in:events !event_type:ip_camera") == nil
       assert EventSummary.active_camera_preset("in:events !log_provider:axis-camera") == nil
+      assert EventSummary.active_camera_preset(~s(in:events event_type:"ip_camera")) == :all_camera
 
       assert EventSummary.active_camera_preset(~s(in:events log_provider:"axis-camera" log_name:"mqtt_events")) ==
                :axis_mqtt

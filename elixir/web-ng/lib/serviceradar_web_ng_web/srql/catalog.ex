@@ -749,6 +749,7 @@ defmodule ServiceRadarWebNGWeb.SRQL.Catalog do
       default_sort_dir: "desc",
       default_filter_field: "message",
       filter_fields: [
+        "event_type",
         "log_name",
         "log_provider",
         "severity",
