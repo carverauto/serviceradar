@@ -47,8 +47,8 @@ defmodule ServiceRadar.Security.Lockouts do
 
   @doc """
   Returns the name an account counts under: without surrounding space and in
-  lower case, because sign-in ignores both. A name too long for a lockout row
-  counts under its digest.
+  lower case, because sign-in ignores both. A name too long for a lockout row,
+  or containing a NUL byte, counts under its digest.
 
   The database may read "\u0130" as a plain "i", but Elixir lowers it to an "i"
   with a combining dot. Both count as the plain letter.
