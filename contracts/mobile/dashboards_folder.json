@@ -1,0 +1,76 @@
+{
+  "breadcrumbs": [
+    {
+      "id": "00000000-0000-4000-8000-0000000000f1",
+      "title": "SITE01"
+    },
+    {
+      "id": "00000000-0000-4000-8000-0000000000f2",
+      "title": "Hall A"
+    }
+  ],
+  "dashboards": [
+    {
+      "description": "Devices and traffic of SITE01",
+      "favorite": true,
+      "folder_id": null,
+      "id": "00000000-0000-4000-8000-000000000002",
+      "native": false,
+      "path": [
+        {
+          "id": "00000000-0000-4000-8000-0000000000f1",
+          "title": "SITE01"
+        },
+        {
+          "id": "00000000-0000-4000-8000-0000000000f2",
+          "title": "Hall A"
+        }
+      ],
+      "template": false,
+      "title": "SITE01 overview",
+      "type": "authored",
+      "web_path": "/dashboard/site01-overview"
+    }
+  ],
+  "favorites": [],
+  "folder": {
+    "id": "00000000-0000-4000-8000-0000000000f2",
+    "title": "Hall A"
+  },
+  "folders": [
+    {
+      "id": "00000000-0000-4000-8000-0000000000f3",
+      "path": [
+        {
+          "id": "00000000-0000-4000-8000-0000000000f1",
+          "title": "SITE01"
+        },
+        {
+          "id": "00000000-0000-4000-8000-0000000000f2",
+          "title": "Hall A"
+        }
+      ],
+      "title": "Gates"
+    }
+  ],
+  "next_page": 1,
+  "templates": [
+    {
+      "description": null,
+      "favorite": false,
+      "folder_id": "00000000-0000-4000-8000-0000000000f2",
+      "id": "00000000-0000-4000-8000-000000000003",
+      "native": false,
+      "path": [
+        {
+          "id": "00000000-0000-4000-8000-0000000000f1",
+          "title": "SITE01"
+        }
+      ],
+      "template": true,
+      "title": "Hall wall",
+      "type": "authored",
+      "web_path": "/dashboard/hall-wall?folder=00000000-0000-4000-8000-0000000000f2"
+    }
+  ]
+}

@@ -3955,8 +3955,8 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);
   min-height: calc(100vh - 4rem);
-  background: #0a1114;
-  color: #e2e8f0;
+  background: var(--sr-color-canvas);
+  color: var(--sr-color-ink);
 }
 
 .sr-netflow-map-topbar {
@@ -3964,8 +3964,8 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   grid-template-columns: auto minmax(12rem, 1fr) minmax(24rem, 3fr);
   gap: 1rem;
   align-items: center;
-  border-bottom: 1px solid rgba(38, 54, 58, 0.82);
-  background: rgba(10, 17, 20, 0.96);
+  border-bottom: 1px solid var(--sr-color-line);
+  background: var(--sr-color-surface);
   padding: 0.75rem 1rem;
 }
 
@@ -3974,14 +3974,14 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   width: 2.4rem;
   height: 2.4rem;
   place-items: center;
-  border: 1px solid rgba(59, 76, 80, 0.78);
+  border: 1px solid var(--sr-color-line);
   border-radius: 0.4rem;
-  color: #cbd5e1;
+  color: var(--sr-color-muted);
 }
 
 .sr-netflow-map-back:hover {
-  border-color: rgba(62, 207, 135, 0.74);
-  color: #d8ebe3;
+  border-color: var(--sr-color-brand);
+  color: var(--sr-color-ink);
 }
 
 .sr-netflow-map-heading {
@@ -3991,14 +3991,14 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
 }
 
 .sr-netflow-map-heading strong {
-  color: #f8fafc;
+  color: var(--sr-color-ink);
   font-size: 1.05rem;
   font-weight: 700;
 }
 
 .sr-netflow-map-heading span,
 .sr-netflow-map-stat span {
-  color: #8fa39a;
+  color: var(--sr-color-muted);
   font-size: 0.74rem;
   font-weight: 700;
   letter-spacing: 0.02em;
@@ -4013,14 +4013,14 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
 
 .sr-netflow-map-stat {
   min-width: 0;
-  border-left: 1px solid rgba(38, 54, 58, 0.74);
+  border-left: 1px solid var(--sr-color-line);
   padding-left: 0.75rem;
 }
 
 .sr-netflow-map-stat strong {
   display: block;
   overflow: hidden;
-  color: #f8fafc;
+  color: var(--sr-color-ink);
   font-size: 0.94rem;
   font-weight: 700;
   text-overflow: ellipsis;
@@ -4837,15 +4837,6 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   transition: border-color 150ms ease, transform 150ms ease;
 }
 
-.sr-ops-camera-tile::after {
-  content: "";
-  position: absolute;
-  inset: auto 0 0 0;
-  height: 58%;
-  background: linear-gradient(180deg, transparent, rgba(8, 14, 16, 0.92));
-  pointer-events: none;
-}
-
 .sr-ops-camera-tile:hover {
   border-color: rgba(62, 207, 135, 0.62);
   transform: translateY(-1px);
@@ -4959,13 +4950,16 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   filter: drop-shadow(0 0.35rem 0.8rem rgba(8, 14, 16, 0.8));
 }
 
+/* The fade lives on the caption, so it covers the label and no more of the
+   picture. */
 .sr-ops-camera-tile-caption {
   position: relative;
   z-index: 1;
   min-width: 0;
   display: grid;
   gap: 0.12rem;
-  padding: 0.48rem 0.55rem;
+  padding: 0.55rem 0.55rem 0.3rem;
+  background: linear-gradient(180deg, transparent, rgba(8, 14, 16, 0.82) 60%);
 }
 
 .sr-ops-camera-tile-caption span {
@@ -4973,6 +4967,9 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   display: flex;
   align-items: center;
   gap: 0.33rem;
+  /* Room for the status dot's ring, which the ellipsis clip would cut. */
+  margin: -2px 0 -2px -2px;
+  padding: 2px 0 2px 2px;
   color: #f8fafc;
   font-size: 0.72rem;
   overflow: hidden;
@@ -5007,6 +5004,19 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
 
 .sr-ops-camera-tile-caption i.is-degraded {
   background: #f59e0b;
+}
+
+/* The dot of a tile with a player says whether pictures arrive: green while
+   the player shows live media, red once playback failed or closed, and the
+   neutral colour while it is still connecting. */
+.sr-ops-camera-tile:has(.sr-camera-relay-player.is-playing) .sr-ops-camera-tile-caption i {
+  background: #22c55e;
+}
+
+.sr-ops-camera-tile:has(.sr-camera-relay-player.is-failed) .sr-ops-camera-tile-caption i,
+.sr-ops-camera-tile:has(.sr-camera-relay-player[data-playback-state="failed"]) .sr-ops-camera-tile-caption i,
+.sr-ops-camera-tile:has(.sr-camera-relay-player[data-playback-state="closed"]) .sr-ops-camera-tile-caption i {
+  background: #ef4444;
 }
 
 .sr-ops-camera-tile-caption small.sr-ops-camera-tile-degraded {
@@ -5091,6 +5101,38 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   background: #081012;
 }
 
+.sr-camera-relay-pause-surface {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+}
+
+.is-playing .sr-camera-relay-pause-surface {
+  cursor: pointer;
+}
+
+.sr-camera-relay-paused-badge {
+  position: absolute;
+  left: 0.5rem;
+  bottom: 0.5rem;
+  z-index: 11;
+  display: none;
+  align-items: center;
+  gap: 0.35rem;
+  border-radius: 0.375rem;
+  background: rgba(8, 14, 16, 0.84);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+  padding: 0.25rem 0.55rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.is-paused .sr-camera-relay-paused-badge {
+  display: inline-flex;
+}
+
 .sr-camera-relay-poster {
   position: absolute;
   inset: 0;
@@ -5130,7 +5172,8 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
 }
 
 .is-playing .sr-camera-relay-fullscreen,
-.sr-camera-relay-frame:fullscreen .sr-camera-relay-fullscreen {
+.sr-camera-relay-frame:fullscreen .sr-camera-relay-fullscreen,
+.sr-camera-live-stage:fullscreen .sr-camera-relay-fullscreen {
   display: grid;
 }
 
@@ -5141,6 +5184,31 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
 
 .sr-camera-relay-frame:fullscreen .sr-camera-relay-canvas,
 .sr-camera-relay-frame:fullscreen .sr-camera-relay-video {
+  height: 100%;
+  aspect-ratio: auto;
+}
+
+/* The live page full screen: the picture takes what the stream status and the
+   camera controls below it leave, so neither covers the other. */
+.sr-camera-live-stage:fullscreen {
+  display: flex;
+  flex-direction: column;
+  border: 0;
+  border-radius: 0;
+}
+
+.sr-camera-live-stage:fullscreen > :first-child {
+  flex: 1 1 0;
+  min-height: 0;
+  aspect-ratio: auto;
+}
+
+.sr-camera-live-stage:fullscreen .sr-camera-relay-player {
+  grid-template-rows: minmax(0, 1fr) auto;
+}
+
+.sr-camera-live-stage:fullscreen .sr-camera-relay-canvas,
+.sr-camera-live-stage:fullscreen .sr-camera-relay-video {
   height: 100%;
   aspect-ratio: auto;
 }
@@ -5265,6 +5333,11 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.sr-camera-cell-name,
+.sr-camera-multiview:fullscreen .sr-camera-cell-name {
+  color: #f8fafc;
 }
 
 .sr-camera-cell header small {
@@ -6914,8 +6987,8 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   color: #64748b;
 }
 
-[data-theme="light"] .sr-ops-camera-tile::after {
-  background: linear-gradient(180deg, transparent, rgba(248, 250, 252, 0.92));
+[data-theme="light"] .sr-ops-camera-tile-caption {
+  background: linear-gradient(180deg, transparent, rgba(248, 250, 252, 0.88) 60%);
 }
 
 [data-theme="light"] .sr-ops-camera-thumbnail,
@@ -6958,7 +7031,8 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
 }
 
 [data-theme="light"] .sr-camera-toolbar h2,
-[data-theme="light"] .sr-camera-cell header span {
+[data-theme="light"] .sr-camera-cell header span,
+[data-theme="light"] .sr-camera-cell-name {
   color: #0f172a;
 }
 

@@ -11,18 +11,18 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueryComponents do
 
   def source_query_workbench(assigns) do
     ~H"""
-    <section class="rounded-lg border border-slate-800/80 bg-slate-950/40">
-      <div class="flex flex-col gap-2 border-b border-slate-800/80 px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
+    <section class="rounded-lg border border-sr-line bg-sr-canvas">
+      <div class="flex flex-col gap-2 border-b border-sr-line px-4 py-3 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <p class="text-xs font-semibold uppercase tracking-normal text-cyan-400">
+          <p class="text-xs font-semibold uppercase tracking-normal text-sr-brand">
             Query-first builder
           </p>
-          <h3 class="mt-1 text-sm font-semibold text-slate-100">Source query to outputs</h3>
-          <p class="text-xs text-slate-400">
+          <h3 class="mt-1 text-sm font-semibold text-sr-ink">Source query to outputs</h3>
+          <p class="text-xs text-sr-muted">
             Run SRQL once, inspect returned fields, then add one or more compatible outputs to the dashboard canvas.
           </p>
         </div>
-        <.ui_badge size="sm" variant="outline" class="border-slate-700 text-slate-300">
+        <.ui_badge size="sm" variant="outline" class="border-sr-line text-sr-muted">
           {length(@source_queries)} sources
         </.ui_badge>
       </div>
@@ -75,26 +75,26 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueryComponents do
         </.form>
 
         <div class="space-y-3">
-          <div class="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-            <h4 class="text-xs font-semibold uppercase tracking-normal text-slate-400">
+          <div class="rounded-lg border border-sr-line bg-sr-canvas p-3">
+            <h4 class="text-xs font-semibold uppercase tracking-normal text-sr-muted">
               Source schema
             </h4>
 
-            <div :if={!@preview} class="mt-3 text-sm text-slate-500">
+            <div :if={!@preview} class="mt-3 text-sm text-sr-muted">
               Run a source query to see sample rows, field types, and compatible output intents.
             </div>
 
             <div :if={@preview} class="mt-3 space-y-3">
               <div class="flex flex-wrap gap-2">
-                <.ui_badge size="sm" variant="outline" class="border-slate-700 text-slate-300">
+                <.ui_badge size="sm" variant="outline" class="border-sr-line text-sr-muted">
                   {@preview.row_count} rows
                 </.ui_badge>
-                <.ui_badge size="sm" variant="outline" class="border-slate-700 text-slate-300">
+                <.ui_badge size="sm" variant="outline" class="border-sr-line text-sr-muted">
                   {length(@preview.fields)} fields
                 </.ui_badge>
               </div>
 
-              <div class="max-h-44 overflow-auto rounded border border-slate-800">
+              <div class="max-h-44 overflow-auto rounded border border-sr-line">
                 <table class={ui_table_class(size: "xs")}>
                   <thead>
                     <tr>
@@ -125,8 +125,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueryComponents do
             </div>
           </div>
 
-          <div :if={@preview} class="rounded-lg border border-slate-800 bg-slate-950/60 p-3">
-            <h4 class="text-xs font-semibold uppercase tracking-normal text-slate-400">
+          <div :if={@preview} class="rounded-lg border border-sr-line bg-sr-canvas p-3">
+            <h4 class="text-xs font-semibold uppercase tracking-normal text-sr-muted">
               Add output
             </h4>
             <div class="mt-3 grid grid-cols-1 gap-2">
@@ -157,17 +157,17 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueryComponents do
 
           <div
             :if={@source_queries != []}
-            class="rounded-lg border border-slate-800 bg-slate-950/60 p-3"
+            class="rounded-lg border border-sr-line bg-sr-canvas p-3"
           >
-            <h4 class="text-xs font-semibold uppercase tracking-normal text-slate-400">
+            <h4 class="text-xs font-semibold uppercase tracking-normal text-sr-muted">
               Reusable sources
             </h4>
             <div class="mt-3 space-y-2">
-              <div :for={source <- @source_queries} class="rounded border border-slate-800 p-2">
+              <div :for={source <- @source_queries} class="rounded border border-sr-line p-2">
                 <div class="flex items-start justify-between gap-2">
                   <div class="min-w-0">
-                    <div class="truncate text-sm font-semibold text-slate-100">{source.name}</div>
-                    <div class="mt-1 text-[11px] text-slate-500">
+                    <div class="truncate text-sm font-semibold text-sr-ink">{source.name}</div>
+                    <div class="mt-1 text-[11px] text-sr-muted">
                       {source.panel_count} linked {if source.panel_count == 1,
                         do: "panel",
                         else: "panels"}
@@ -201,7 +201,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueryComponents do
                     </.ui_button>
                   </div>
                 </div>
-                <div class="mt-1 truncate font-mono text-[11px] text-cyan-300">
+                <div class="mt-1 truncate font-mono text-[11px] text-sr-brand">
                   {source.srql_query}
                 </div>
               </div>

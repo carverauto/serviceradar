@@ -36,7 +36,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.AlertsPanel do
           <span :for={_ <- 1..5} class="sr-ops-empty-feed-row"></span>
         </div>
         <div class="sr-ops-empty-feed-message">
-          <.icon name="hero-bell-alert" class="size-7 text-rose-400" />
+          <.icon name="hero-bell-alert" class="size-7 text-rose-600 dark:text-rose-400" />
           <p>No alerts in the last 24 hours</p>
           <span>Older retained alerts are still available in the alert stream.</span>
         </div>
@@ -57,7 +57,7 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.AlertsPanel do
           <span :for={_ <- 1..5} class="sr-ops-empty-feed-row"></span>
         </div>
         <div class="sr-ops-empty-feed-message">
-          <.icon name="hero-exclamation-triangle" class="size-7 text-amber-400" />
+          <.icon name="hero-exclamation-triangle" class="size-7 text-amber-700 dark:text-amber-400" />
           <p>Alert evaluation is not activated ({@alert_evaluation_mode})</p>
           <span>
             Set <code>core.alertEvaluation.mode=active</code> to evaluate alert rules.

@@ -18,6 +18,10 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
   @event_frame_entities ~w(events security_findings scan_activity dns_activity)
   @synthetic_frame_fields ~w(resolved_device_uid)
 
+  @doc "The rows of a frame that does not declare its own limit."
+  @spec default_limit() :: pos_integer()
+  def default_limit, do: @default_frame_limit
+
   @spec run([map()], term(), keyword()) :: [map()]
   def run(data_frames, scope, opts \\ [])
 
@@ -67,7 +71,7 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
 
     cond do
       is_nil(query) ->
-        Map.merge(base, %{"status" => "error", "error" => "missing query", "results" => []})
+        error_frame(base, "missing query")
 
       requested_encoding == "arrow_ipc" ->
         run_arrow_or_json_frame(base, query, srql_opts, srql_module, device_resolver, fields)
@@ -87,6 +91,7 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
       "required" => true,
       "status" => "error",
       "error" => "data frame must be an object",
+      "error_code" => "query_failed",
       "results" => []
     }
   end
@@ -206,7 +211,13 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
             {schema, viz}
           )
         else
-          finish_json_pages(base, combined, pagination, schema, viz, device_resolver, fields, query)
+          frame = finish_json_pages(base, combined, pagination, schema, viz, device_resolver, fields, query)
+
+          if still_remaining > 0 and length(results) >= opts.limit do
+            Map.put(frame, "truncated", true)
+          else
+            frame
+          end
         end
 
       {:ok, response} ->
@@ -511,6 +522,7 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
     Map.merge(base, %{
       "status" => "error",
       "error" => format_error(reason),
+      "error_code" => error_code(reason),
       "results" => []
     })
   end
@@ -532,6 +544,7 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
       "required" => required?(frame),
       "status" => "error",
       "error" => format_error(reason),
+      "error_code" => error_code(reason),
       "results" => []
     }
   end
@@ -546,6 +559,7 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
       "required" => true,
       "status" => "error",
       "error" => format_error(reason),
+      "error_code" => error_code(reason),
       "results" => []
     }
   end
@@ -709,6 +723,10 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunner do
 
   defp format_error(reason) when is_binary(reason), do: reason
   defp format_error(reason), do: inspect(reason)
+
+  # For callers that show their own message: the text can hold the query.
+  defp error_code(reason) when reason in [:forbidden, :starrocks_required], do: Atom.to_string(reason)
+  defp error_code(_reason), do: "query_failed"
 
   defp srql_module do
     Application.get_env(:serviceradar_web_ng, :srql_module, ServiceRadarWebNG.SRQL)

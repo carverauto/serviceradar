@@ -21,8 +21,11 @@ defmodule ServiceRadarWebNG.AlertActions do
   the LiveView calls it again per event.
 
   `observability.alerts.manage` is catalogued as "Acknowledge and resolve
-  alerts" and is the sole gate. Notifications do not mint a second key for the
-  same authority.
+  alerts" and is the only key that grants these actions. Notifications do not
+  mint a second key for the same authority. Each action first loads the alert
+  through the caller's own read policy, so the caller also needs
+  `observability.alerts.view`; without it the action returns
+  `{:error, :not_found}`.
 
   ## Snooze is not a state
 
@@ -35,6 +38,11 @@ defmodule ServiceRadarWebNG.AlertActions do
   Durations and action names arrive as strings from the browser. They are
   mapped through the explicit whitelists below. Nothing here calls
   `String.to_atom/1` or `String.to_existing_atom/1`.
+
+  ## Where an action came from
+
+  The audit row says `:ui` unless the caller passes `source: :api`, as the mobile
+  apps' endpoints do.
   """
 
   use Boundary,
@@ -42,6 +50,8 @@ defmodule ServiceRadarWebNG.AlertActions do
     deps: [ServiceRadarWebNG.RBAC],
     exports: :all
 
+  alias Ash.Error.Forbidden
+  alias Ash.Error.Invalid
   alias ServiceRadar.Monitoring.Alert
   alias ServiceRadar.Notifications.NotificationAcknowledgement
   alias ServiceRadar.Notifications.NotificationDelivery
@@ -76,7 +86,7 @@ defmodule ServiceRadarWebNG.AlertActions do
 
   @actionable_statuses [:pending, :escalated]
 
-  @doc "The single RBAC key gating every control in this module."
+  @doc "RBAC key that grants every mutating action in this module."
   def permission, do: @permission
 
   @doc "RBAC key required to read the delivery history of an alert."
@@ -220,22 +230,33 @@ defmodule ServiceRadarWebNG.AlertActions do
 
   Reads through Ash so the caller's own read policy applies. Returns
   `{:error, :not_found}` for an alert the caller may not see, which is the same
-  answer it gets for an alert that does not exist.
+  answer it gets for an alert that does not exist. `{:error, :unavailable}`
+  means the alert could not be read at all; the cause goes to the log.
   """
-  @spec load(map(), String.t()) :: {:ok, Alert.t()} | {:error, :not_found}
+  @spec load(map(), String.t()) :: {:ok, Alert.t()} | {:error, :not_found | :unavailable}
   def load(scope, alert_id) when is_binary(alert_id) do
     Alert
     |> Ash.Query.for_read(:by_id, %{id: alert_id}, scope: scope)
     |> Ash.read_one(scope: scope)
     |> case do
       {:ok, %{} = alert} -> {:ok, alert}
-      _other -> {:error, :not_found}
+      {:ok, nil} -> {:error, :not_found}
+      {:error, error} -> read_failure(error)
     end
   rescue
-    _error -> {:error, :not_found}
+    error -> read_failure(error)
   end
 
   def load(_scope, _alert_id), do: {:error, :not_found}
+
+  # A refused read and an id that is not one say the same as a missing alert.
+  defp read_failure(%Forbidden{}), do: {:error, :not_found}
+  defp read_failure(%Invalid{}), do: {:error, :not_found}
+
+  defp read_failure(error) do
+    Logger.warning("Alert could not be read: #{Exception.format_banner(:error, error)}")
+    {:error, :unavailable}
+  end
 
   @doc """
   Acknowledges one alert and records who did it.
@@ -383,7 +404,7 @@ defmodule ServiceRadarWebNG.AlertActions do
                |> Ash.Changeset.for_update(action, alert_params(action, scope, note, snooze_until), scope: scope)
                |> Ash.update(scope: scope),
              {:ok, _acknowledgement} <-
-               record_acknowledgement(scope, action, updated, note, snooze_until, now),
+               record_acknowledgement(scope, action, updated, note, snooze_until, now, Keyword.get(opts, :source, :ui)),
              :ok <- ensure_resolution_routed(action, updated, opts) do
           updated
         end
@@ -439,9 +460,9 @@ defmodule ServiceRadarWebNG.AlertActions do
   # `:unsnooze` is a correction of an operator's own deferral rather than an
   # inbound action on the incident, and the acknowledgement enum has no member
   # for it, so it is not audited as one.
-  defp record_acknowledgement(_scope, :unsnooze, _alert, _note, _snooze_until, _now), do: {:ok, nil}
+  defp record_acknowledgement(_scope, :unsnooze, _alert, _note, _snooze_until, _now, _source), do: {:ok, nil}
 
-  defp record_acknowledgement(scope, action, alert, note, snooze_until, now) do
+  defp record_acknowledgement(scope, action, alert, note, snooze_until, now, source) do
     NotificationAcknowledgement
     |> Ash.Changeset.for_create(
       :record,
@@ -452,7 +473,7 @@ defmodule ServiceRadarWebNG.AlertActions do
         actor_user_id: actor_id(scope),
         note: note,
         snooze_until: snooze_until,
-        source: :ui,
+        source: source,
         received_at: now
       },
       scope: scope
@@ -627,6 +648,7 @@ defmodule ServiceRadarWebNG.AlertActions do
   """
   def describe_error(:not_authorized), do: "You are not authorized to manage alerts"
   def describe_error(:not_found), do: "Alert is not available"
+  def describe_error(:unavailable), do: "Alerts cannot be read right now. Try again shortly."
   def describe_error(:not_in_current_results), do: "Not in the current result set"
   def describe_error(:empty_selection), do: "Select at least one alert"
 
@@ -637,9 +659,9 @@ defmodule ServiceRadarWebNG.AlertActions do
   def describe_error({:engine, reason}), do: engine_message(reason)
   def describe_error(_reason), do: "The action could not be completed"
 
-  defp engine_message(%Ash.Error.Forbidden{}), do: "You are not authorized to manage alerts"
+  defp engine_message(%Forbidden{}), do: "You are not authorized to manage alerts"
 
-  defp engine_message(%Ash.Error.Invalid{errors: errors}) when is_list(errors) do
+  defp engine_message(%Invalid{errors: errors}) when is_list(errors) do
     errors
     |> Enum.map(&error_message/1)
     |> Enum.reject(&is_nil/1)

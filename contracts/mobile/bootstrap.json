@@ -1,0 +1,56 @@
+{
+  "api_level": 1,
+  "features": [
+    {
+      "available": true,
+      "id": "dashboards",
+      "reason": null
+    },
+    {
+      "available": true,
+      "id": "devices",
+      "reason": null
+    },
+    {
+      "available": true,
+      "id": "observability",
+      "reason": null
+    },
+    {
+      "available": false,
+      "id": "flows",
+      "reason": "starrocks_required"
+    },
+    {
+      "available": true,
+      "id": "cameras",
+      "reason": null
+    },
+    {
+      "available": false,
+      "id": "camera_live_view",
+      "reason": "permission_required"
+    }
+  ],
+  "home_dashboard": {
+    "id": "00000000-0000-4000-8000-000000000002",
+    "native": false,
+    "path": "/dashboard/site01-overview",
+    "title": "SITE01 overview",
+    "type": "authored"
+  },
+  "permissions": [
+    "analytics.view",
+    "devices.cameras.recordings.view",
+    "devices.view",
+    "observability.logs.view",
+    "observability.netflow.view"
+  ],
+  "user": {
+    "display_name": "Example Operator",
+    "email": "operator@example.com",
+    "id": "00000000-0000-4000-8000-000000000001",
+    "role": "operator",
+    "timezone": "America/Chicago"
+  }
+}

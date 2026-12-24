@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.CameraStillComponents do
   attr(:tile, :map, required: true, doc: "`:session`, `:error` and, when a camera is assigned, `:camera_source_id`")
   attr(:timezone, :string, required: true)
   attr(:fullscreen, :boolean, default: false)
+  attr(:pausable, :boolean, default: false)
 
   attr(:show_fallback, :boolean, default: true, doc: "whether a tile without a session or an error says so")
 
@@ -49,6 +50,7 @@ defmodule ServiceRadarWebNGWeb.CameraStillComponents do
         session={@tile.session}
         id_prefix={"#{@id_prefix}-relay"}
         fullscreen={@fullscreen}
+        pausable={@pausable}
       />
       <div :if={!@tile.session && @caption} class="sr-camera-cell-empty">
         <.icon name="hero-video-camera-slash" class="size-8" />

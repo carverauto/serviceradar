@@ -4,7 +4,8 @@ defmodule ServiceRadarCoreElx.Test.TurnServerFixture do
   # A TURN server (RFC 5766, UDP) small enough to see into: `allocations/1`
   # returns the client address of every allocation it granted. Credentials follow
   # the shared-secret scheme of `IceCredentials.StaticSecret`. Like the relay it
-  # stands for, it relays only to peers `:peer_allowed?` accepts.
+  # stands for, it relays only to peers `:peer_allowed?` accepts. A `:notify` pid
+  # gets `{:turn_allocated, server, client}` for every allocation.
   use GenServer
 
   alias ExSTUN.Message
@@ -40,6 +41,7 @@ defmodule ServiceRadarCoreElx.Test.TurnServerFixture do
        socket: socket,
        secret: Keyword.fetch!(opts, :secret),
        peer_allowed?: Keyword.fetch!(opts, :peer_allowed?),
+       notify: opts[:notify],
        # client address => %{relay: socket, permissions: ips, channels: %{number => peer}}
        allocations: %{}
      }}
@@ -107,6 +109,7 @@ defmodule ServiceRadarCoreElx.Test.TurnServerFixture do
     {:ok, relay} = :gen_udp.open(0, [:binary, ip: state.ip, active: true])
     {:ok, relay_port} = :inet.port(relay)
     allocation = %{relay: relay, permissions: [], channels: %{}}
+    if state.notify, do: send(state.notify, {:turn_allocated, self(), client})
 
     attributes = [
       %XORRelayedAddress{address: state.ip, port: relay_port},

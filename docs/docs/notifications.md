@@ -395,9 +395,16 @@ time-to-page depend on transport latency and retry behaviour, so a policy stops
 meaning what its author read: a step-1 channel that retried for four minutes
 would silently push every later rung four minutes out.
 
-There is exactly **one** exception. After a snooze expires, the remaining step
-delays are measured from the **snooze expiry instant**. Snoozing is an explicit
-operator statement that the clock should restart.
+There are two exceptions.
+
+After a snooze expires, the remaining step delays are measured from the **snooze
+expiry instant**. Snoozing is an explicit operator statement that the clock
+should restart.
+
+A check runs every minute for open alerts of the last 24 hours that nothing has
+notified yet. When it finds one, the policy starts **at that moment**: the first
+step is sent, and later steps and repeats follow at their configured distance
+from it. Otherwise an alert found hours late would send every step at once.
 
 ### The cadence floor
 
@@ -652,7 +659,9 @@ What the log shows that a chat channel cannot:
 
 ### Deliveries outlive their alerts
 
-Resolved and suppressed alerts are hard-deleted after a default of three days.
+Resolved and suppressed alerts are hard-deleted after a default of three days,
+counted from when an alert was resolved, or from when it was raised if it was
+suppressed.
 A delivery therefore outlives the alert it points at, which is why every delivery
 carries a required `alert_snapshot` - the log still renders after the alert row is
 gone. Deliveries have their **own** retention, defaulting to 30 days and
@@ -816,7 +825,8 @@ ways to do it.
 The alert detail page has Acknowledge, Snooze, and Resolve controls, and the
 alerts list supports bulk acknowledge and snooze. These require
 `observability.alerts.manage` - the existing permission whose description
-("Acknowledge and resolve alerts") is finally true. The alert page also renders
+("Acknowledge and resolve alerts") is finally true - together with
+`observability.alerts.view` to read the alert. The alert page also renders
 that alert's delivery history, suppressed rows included.
 
 ### From inside the notification: action links
@@ -1222,7 +1232,8 @@ rejected at save time, so it is not the cause.
 **"Escalation fired too early / too late."** Step delays are measured from alert
 fire time, not from the previous dispatch. If a step fired at an unexpected
 moment, check for a snooze: after a snooze expires, remaining delays are measured
-from the snooze expiry instant.
+from the snooze expiry instant. An alert whose first notification was missed
+starts its policy when the missed-notification check finds it.
 
 **"The email channel says it is healthy but nothing arrives."** Check the mailer
 diagnosis. A `non_delivering_adapter` result means the deployment resolved to the

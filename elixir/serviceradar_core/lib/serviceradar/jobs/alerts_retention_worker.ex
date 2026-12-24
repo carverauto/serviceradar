@@ -1,6 +1,10 @@
 defmodule ServiceRadar.Jobs.AlertsRetentionWorker do
   @moduledoc """
-  Oban worker that prunes alerts older than the configured retention window.
+  Oban worker that prunes resolved and suppressed alerts after the configured
+  retention window.
+
+  The window starts when an alert was resolved, or when it was raised if it has
+  no resolved time. Open alerts are never pruned.
 
   Alerts are currently stored in a regular table, so retention is enforced
   through batched deletes rather than a Timescale policy.
@@ -19,11 +23,14 @@ defmodule ServiceRadar.Jobs.AlertsRetentionWorker do
   @default_batch_size 10_000
   @default_max_batches 100
 
+  # An alert is never resolved before it was raised, so the first condition adds
+  # nothing to the result. It lets Postgres use the index on triggered_at.
   @delete_batch_sql """
   WITH doomed AS (
     SELECT id
     FROM alerts
     WHERE triggered_at < $1
+      AND COALESCE(resolved_at, triggered_at) < $1
       AND status IN ('resolved', 'suppressed')
     ORDER BY triggered_at ASC
     LIMIT $2
@@ -32,8 +39,6 @@ defmodule ServiceRadar.Jobs.AlertsRetentionWorker do
   USING doomed
   WHERE alerts.id = doomed.id
   """
-
-  def delete_batch_sql, do: @delete_batch_sql
 
   def config do
     app_config = Application.get_env(:serviceradar_core, __MODULE__, [])

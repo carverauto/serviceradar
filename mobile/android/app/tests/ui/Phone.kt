@@ -1,0 +1,289 @@
+package com.serviceradar.mobile.uitests
+
+import android.content.res.Configuration
+import android.graphics.Point
+import android.graphics.Rect
+import android.os.Bundle
+import android.os.SystemClock
+import android.view.accessibility.AccessibilityNodeInfo
+
+private const val PATIENCE_MS = 20_000L
+private const val PAUSE_MS = 150L
+
+enum class Look(val nightMode: String = "no", val fontScale: String = "1.0", val isTablet: Boolean = false) {
+    LIGHT,
+    DARK(nightMode = "yes"),
+    LARGEST_TEXT(fontScale = "2.0"),
+    TABLET(isTablet = true),
+}
+
+/** What a point on a map is drawn in, as in `design/tokens.json`. */
+enum class MapColor(val light: Int, val dark: Int) {
+    OK(0x0a7043, 0x74dfa6),
+    CRITICAL(0xc23b42, 0xf2666b),
+}
+
+/** The emulator, used the way a person does: by what is on the screen. */
+class Phone(private val look: Look = Look.LIGHT) {
+    val screen = Screen(UiTests.running.uiAutomation)
+
+    /** Starts the app without any installation, and the server without any session. */
+    fun reset(): Phone {
+        // Android gives the network only to an app on the screen, and the tests run in the app.
+        startAnew()
+        StubServer.reset()
+        startAnew()
+        changeLook()
+        leaveInstallations()
+        return this
+    }
+
+    /**
+     * The app must be on the screen already. The home screen of Android builds itself anew after a change, and an app
+     * that starts meanwhile can stay hidden, as can all apps after it.
+     */
+    fun changeLook() {
+        screen.run("cmd uimode night ${look.nightMode}")
+        screen.run("settings put system font_scale ${look.fontScale}")
+        // 800 x 1280 dp.
+        screen.run("wm size ${if (look.isTablet) "1600x2560" else "reset"}")
+        screen.run("wm density ${if (look.isTablet) "320" else "reset"}")
+        waitUntil("the look") { UiTests.running.startedLooks().singleOrNull()?.let(::isInLook) == true }
+    }
+
+    private fun isInLook(now: Configuration): Boolean {
+        val isDark = now.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+        return isDark == (look == Look.DARK) &&
+            now.fontScale == look.fontScale.toFloat() &&
+            (now.smallestScreenWidthDp >= TABLET_DP) == look.isTablet
+    }
+
+    /** Closes a browser that a test left open over the app. */
+    private fun startAnew() {
+        screen.run("am start -W -f 0x10008000 -n com.serviceradar.mobile/.MainActivity")
+    }
+
+    /** The sessions of the test before are over, so the app shows the sign-in of an installation or has none. */
+    private fun leaveInstallations() {
+        val first = waitFor("a first screen") { items -> items.find { it.label in setOf("Connect", "Installations") } }
+        if (first.label == "Connect") {
+            if (find("Cancel") == null) return
+            tap("Cancel")
+        }
+        tap("Installations")
+        while (true) {
+            val next = waitFor("the installations or none") { items ->
+                items.find { it.label.startsWith("Remove ") || it.label == "Connect" }
+            }
+            if (next.label == "Connect") return
+            removeInstallation(next.label.removePrefix("Remove "))
+        }
+    }
+
+    // Steps that many tests share
+
+    fun connect(address: String) {
+        write(address)
+        tap("Connect")
+    }
+
+    /** Goes through the browser. [inBrowser] runs while its page is open. */
+    fun signIn(inBrowser: () -> Unit = {}) {
+        tap("Sign in")
+        // The page as a whole. Its link is as large.
+        see("Sign in to the example")
+        inBrowser()
+        tap("Sign in to the example")
+    }
+
+    fun signInFromStart() {
+        connect(StubServer.ADDRESS)
+        signIn()
+        see("SITE01 overview")
+    }
+
+    /** The tabs are at the bottom. Other things can have the same name. */
+    fun openTab(name: String) = tap(
+        waitFor(name) { items ->
+            items.filter { it.label == name }.maxByOrNull { it.bounds.bottom }
+        },
+    )
+
+    fun openAccountMenu(item: String) {
+        tap("Account")
+        tap(item)
+    }
+
+    /** In the list of installations. */
+    fun removeInstallation(name: String) {
+        tap("Remove $name")
+        see("Remove this installation?")
+        tap("Remove")
+        seeNoLonger("Remove $name")
+    }
+
+    /** A sheet or dialog takes keys only a moment after it is on the screen, and a key before that is lost. */
+    fun goBack() {
+        waitUntil("keys for the front window") { screen.hasFocusInFront() }
+        screen.run("input keyevent KEYCODE_BACK")
+    }
+
+    /** Closes the sheet that has the [label]. Android can lose a key that comes just as a sheet opens. */
+    fun closeSheet(label: String) {
+        repeat(MAX_KEYS) {
+            goBack()
+            val end = SystemClock.uptimeMillis() + KEY_MS
+            while (SystemClock.uptimeMillis() < end) {
+                if (find(label) == null) return
+                SystemClock.sleep(PAUSE_MS)
+            }
+        }
+        seeNoLonger(label)
+    }
+
+    fun leaveApp() {
+        screen.run("input keyevent KEYCODE_HOME")
+    }
+
+    fun returnToApp() {
+        screen.run("am start -W -n com.serviceradar.mobile/.MainActivity")
+    }
+
+    // Looking and touching
+
+    fun find(label: String): Item? = screen.items().find { it.label == label }
+
+    /** Waits until the label is on the screen and stays at its place. */
+    fun see(label: String): Item = waitFor(label) { items -> items.find { it.label == label } }
+
+    /** Waits until something that closes is gone. Until then it takes what is meant for the thing below it. */
+    fun seeNoLonger(label: String) = waitUntil("anything but $label") { find(label) == null }
+
+    fun seePart(part: String): Item = waitFor(part) { items -> items.find { part in it.label } }
+
+    fun tap(label: String) = tap(see(label))
+
+    /** Takes a [choice] from the menu of a button. [first] is only in the menu, and says that it is open. */
+    fun choose(button: String, choice: String, first: String) {
+        tap(button)
+        see(first)
+        tap(choice)
+    }
+
+    private fun tap(item: Item) {
+        screen.run("input tap ${item.bounds.centerX()} ${item.bounds.centerY()}")
+    }
+
+    /** Replaces what the text field on the screen holds. */
+    fun write(text: String) {
+        val field = waitFor("a text field") { items -> items.find { it.node.isEditable && it.node.isEnabled } }
+        val arguments = Bundle()
+        arguments.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        check(field.node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) { "$text was not written" }
+    }
+
+    /** Opens a dashboard from the catalog. Its map has a point of this colour in the middle. */
+    fun openMap(dashboard: String, point: MapColor): Item {
+        openTab("Dashboards")
+        scrollTo(dashboard)
+        tap(dashboard)
+        return seeMap(point)
+    }
+
+    /** A map is one picture for a screen reader, so the tests look at its colours. */
+    fun seeMap(point: MapColor): Item = waitFor("the map with its points") { items ->
+        findMap(items)?.takeIf { shows(point, it) }
+    }
+
+    fun findMap(items: List<Item> = screen.items()): Item? = items.find { it.label.startsWith("Map. ") }
+
+    /** Whether there is something of this colour in the middle of the item. */
+    fun shows(color: MapColor, item: Item): Boolean =
+        screen.shows(if (look == Look.DARK) color.dark else color.light, item.bounds)
+
+    fun tapMiddle(item: Item) = tap(item)
+
+    /** Both fingers go to the right. */
+    fun moveMap(map: Item) {
+        val bounds = map.bounds
+        val (left, step) = bounds.left to bounds.width() / 6
+        val (above, below) = bounds.centerY() - step to bounds.centerY() + step
+        screen.drag(
+            Point(left + step, above) to Point(left + 4 * step, above),
+            Point(left + step, below) to Point(left + 4 * step, below),
+        )
+    }
+
+    /** The fingers move apart. */
+    fun enlargeMap(map: Item) {
+        val (middle, y) = map.bounds.centerX() to map.bounds.centerY()
+        val (near, far) = map.bounds.width() / 14 to map.bounds.width() * 6 / 14
+        screen.drag(
+            Point(middle - near, y) to Point(middle - far, y),
+            Point(middle + near, y) to Point(middle + far, y),
+        )
+    }
+
+    /** Moves down until something with this text is on the screen. */
+    fun scrollTo(part: String): Item = scrollUntil(part) { part in it.label }
+
+    fun scrollAndTap(label: String) {
+        scrollUntil(label) { it.label == label }
+        tap(label)
+    }
+
+    private fun scrollUntil(what: String, isIt: (Item) -> Boolean): Item {
+        repeat(MAX_SWIPES) {
+            // Rows that arrive after a swipe would be above the screen.
+            waitUntil("the end of loading") { find("Loading") == null }
+            screen.items().find(isIt)?.let { return it }
+            swipe(from = 0.7, to = 0.4)
+        }
+        throw AssertionError("not found by scrolling: $what")
+    }
+
+    /** Slow, so that the list stops where the finger does. Both are parts of the height. */
+    fun swipe(from: Double, to: Double) {
+        val (width, height) = SCREEN_SIZE.findAll(screen.run("wm size")).last().destructured
+        val middle = width.toInt() / 2
+        screen.run(
+            "input swipe $middle ${(height.toInt() * from).toInt()} $middle ${(height.toInt() * to).toInt()} 900",
+        )
+        SystemClock.sleep(PAUSE_MS)
+    }
+
+    fun waitUntil(what: String, isTrue: () -> Boolean) {
+        waitFor(what) { isTrue().takeIf { it } }
+    }
+
+    private fun <T : Any> waitFor(what: String, search: (List<Item>) -> T?): T {
+        val end = SystemClock.uptimeMillis() + PATIENCE_MS
+        var before: Rect? = null
+        while (SystemClock.uptimeMillis() < end) {
+            val found = search(screen.items())
+            val place = (found as? Item)?.bounds
+            if (found != null && place == before) return found
+            before = place
+            SystemClock.sleep(PAUSE_MS)
+        }
+        throw AssertionError("not in time: $what")
+    }
+
+    /** Saves what is on the screen. The names are the same on iOS. */
+    fun screenshot(name: String) = screen.save("${look.name.lowercase().replace('_', '-')}-$name")
+
+    private companion object {
+        const val MAX_SWIPES = 40
+
+        /** The width of the tablet above. */
+        const val TABLET_DP = 800
+
+        const val MAX_KEYS = 3
+
+        /** Longer than a sheet takes to close. */
+        const val KEY_MS = 3_000L
+
+        /** The last line is the size in use. */
+        val SCREEN_SIZE = Regex("""(\d+)x(\d+)""")
+    }
+}

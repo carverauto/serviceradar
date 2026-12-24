@@ -149,6 +149,11 @@ availability before registration is read as "must not advertise qualified
 availability"; this change never does. Rationale: the timeline must be usable
 now, and the honest label carries the difference.
 
+*Revised 2026-12-23:* the state belongs to the recorder's storage, not to a
+recording, and labelling every recording read as doubt about the footage. The
+UI says "Recorder storage not yet qualified" once, in the recorder storage
+settings. The fragment response header keeps `local; provisional`.
+
 **PD3. Object retention: 30 days, enforced by ServiceRadar.** Default 30 days.
 ServiceRadar deletes expired archive copies itself with a delete-only retention
 credential role (DELETE, HEAD); with no retention credential selected, object
@@ -1171,9 +1176,10 @@ A block is never reclaimed while it is unreconciled:
   authority. Adoption of a rotated block is the narrow amendment to the plane's
   local publication contract recorded in PD1; when its proof fails the block is
   unattributable and quarantined.
-- **Decided (PD2).** Unregistered local copies play labelled "provisional",
-  with fallback to the verified archive copy; the label is removed once
-  local-copy registration exists for the copy's storage lifetime.
+- **Decided (PD2).** Unregistered local copies play with fallback to the
+  verified archive copy; fragment headers carry `local; provisional` and the
+  recorder storage settings state that recorder storage is not yet qualified
+  until local-copy registration exists (see PD2).
 
 ### R8. Stranding paths in the older upload path
 
@@ -2194,9 +2200,9 @@ marked `missing` with class `local_integrity`, and the archive copy serves only
 if verified. Each response carries `X-Recording-Copy: local` or `archive`.
 
 Local copies whose storage lifetime has no local-copy registration and current
-qualification are labelled "provisional" (PD2): the timeline marks them, and the
-header reads `local; provisional`. The label is removed per copy once
-registration exists for its storage lifetime.
+qualification are provisional (PD2): the recorder storage settings say so, and
+the header reads `local; provisional`. The header qualifier is removed per copy
+once registration exists for its storage lifetime.
 
 ### D4. Bounded reads and read-ahead
 

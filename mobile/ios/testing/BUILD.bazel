@@ -1,0 +1,3 @@
+# rules_swift can generate this file, but its generator links libcurl and libxml2,
+# whose development packages are not in the executor image.
+exports_files(["SwiftTestingMain.swift"])

@@ -6,8 +6,8 @@ defmodule ServiceRadarWebNG.Dashboards.DashboardExportRoundTripDbTest do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Dashboards.AuthoredDashboard
   alias ServiceRadar.Dashboards.DashboardPanel
+  alias ServiceRadar.Dashboards.Definition
   alias ServiceRadar.Repo
-  alias ServiceRadarWebNG.Dashboards.Definition
   alias ServiceRadarWebNG.Dashboards.DefinitionSerializer
   alias ServiceRadarWebNG.Dashboards.SystemReports
 

@@ -47,6 +47,16 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
     end
   end
 
+  test "sign-in and token requests take only a small body" do
+    for path <- ["/auth/sign-in", "/auth/local/sign-in", "/oauth/token", "/oauth/backchannel-logout"] do
+      conn = post_form(path, String.duplicate("a", 8_000))
+      refute conn.halted
+      assert byte_size(conn.body_params["value"]) == 8_000
+
+      assert post_form(path, String.duplicate("a", 70_000)).status == 400
+    end
+  end
+
   test "json bodies keep the endpoint envelope" do
     parent = self()
 
@@ -72,7 +82,12 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
     {:ok, "", conn}
   end
 
-  defp post_multipart(path, payload) do
+  defp post_multipart(path, payload),
+    do: post_body(path, multipart_body(payload), "multipart/form-data; boundary=#{@boundary}")
+
+  defp post_form(path, value), do: post_body(path, "value=" <> value, "application/x-www-form-urlencoded")
+
+  defp post_body(path, body, content_type) do
     opts =
       SafeParsers.init(
         parsers: [:urlencoded, :multipart, :json],
@@ -82,8 +97,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.SafeParsersMultipartCapTest do
       )
 
     "POST"
-    |> conn(path, multipart_body(payload))
-    |> put_req_header("content-type", "multipart/form-data; boundary=#{@boundary}")
+    |> conn(path, body)
+    |> put_req_header("content-type", content_type)
     |> SafeParsers.call(opts)
   end
 

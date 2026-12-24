@@ -1,0 +1,127 @@
+load("@rules_apple//apple:ios.bzl", "ios_application", "ios_ui_test")
+load("@rules_apple//apple/testing/default_runner:ios_xctestrun_runner.bzl", "ios_xctestrun_runner")
+load("@rules_python//python:py_binary.bzl", "py_binary")
+load("@rules_swift//swift:swift.bzl", "swift_library")
+
+swift_library(
+    name = "app_lib",
+    srcs = glob(["Sources/**/*.swift"]),
+    copts = [
+        "-swift-version",
+        "6",
+        "-warnings-as-errors",
+    ],
+    module_name = "ServiceRadarApp",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:ios"],
+    deps = [
+        "//design:tokens_swift",
+        "//ios/appmodel:ServiceRadarAppModel",
+        "//ios/core:ServiceRadarCore",
+        "//ios/dashboards:ServiceRadarDashboards",
+        "//ios/map:ServiceRadarMap",
+    ],
+)
+
+# Needs Xcode, so it is manual and built by the macOS workflow.
+ios_application(
+    name = "ServiceRadar",
+    bundle_id = "com.serviceradar.mobile",
+    families = [
+        "iphone",
+        "ipad",
+    ],
+    infoplists = ["Resources/Info.plist"],
+    minimum_os_version = "18.0",
+    tags = ["manual"],
+    deps = [":app_lib"],
+)
+
+# The app for the UI tests. The Keychain refuses an app without an application identifier. On a
+# phone it comes from the provisioning profile, which a simulator does not have.
+ios_application(
+    name = "SimulatorApp",
+    testonly = True,
+    bundle_id = "com.serviceradar.mobile",
+    bundle_name = "ServiceRadar",
+    entitlements = "Tests/simulator/Simulator.entitlements",
+    families = [
+        "iphone",
+        "ipad",
+    ],
+    infoplists = ["Resources/Info.plist"],
+    minimum_os_version = "18.0",
+    tags = ["manual"],
+    deps = [":app_lib"],
+)
+
+swift_library(
+    name = "ui_test_lib",
+    testonly = True,
+    srcs = glob(["Tests/UI/**/*.swift"]),
+    module_name = "ServiceRadarUITests",
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:ios"],
+)
+
+py_binary(
+    name = "open_installation",
+    testonly = True,
+    srcs = ["Tests/simulator/open_installation.py"],
+    deps = ["//stubserver:installation"],
+)
+
+py_binary(
+    name = "close_installation",
+    testonly = True,
+    srcs = ["Tests/simulator/close_installation.py"],
+)
+
+[
+    ios_xctestrun_runner(
+        name = device + "_simulator",
+        testonly = True,
+        device_type = device_type,
+        post_action = ":close_installation",
+        pre_action = ":open_installation",
+        tags = ["manual"],
+        # A simulator on GitHub sometimes does not answer the test in time.
+        xcodebuild_args = [
+            "-retry-tests-on-failure",
+            "-test-iterations",
+            "2",
+        ],
+    )
+    for device, device_type in [
+        ("phone", "iPhone 17"),
+        ("tablet", "iPad (A16)"),
+    ]
+]
+
+# These need Xcode, and port 8443 for the stub server, so locally they run one after the other.
+# The macOS workflow runs each target on its own runner. The screenshots are in the outputs of
+# the test.
+[
+    ios_ui_test(
+        name = name,
+        size = "enormous",
+        minimum_os_version = "18.0",
+        runner = runner,
+        tags = [
+            "exclusive",
+            "manual",
+            "no-sandbox",
+        ],
+        test_filter = test_filter,
+        test_host = ":SimulatorApp",
+        deps = [":ui_test_lib"],
+    )
+    for name, runner, test_filter in [
+        # Every class that no other target has.
+        ("phone_ui_tests", ":phone_simulator", "-LooksTests"),
+        ("looks_ui_tests", ":phone_simulator", "LooksTests/testLight,LooksTests/testLargestText"),
+        # open_installation.py makes the simulator dark for the target with this name.
+        ("dark_ui_tests", ":phone_simulator", "LooksTests/testDark"),
+        ("tablet_ui_tests", ":tablet_simulator", "LooksTests/testLight"),
+    ]
+]

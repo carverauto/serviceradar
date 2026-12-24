@@ -16,6 +16,11 @@ policies and credential rules.
   `pinned`.
 - Tracking owners SHALL move without an operator by default. A deployment
   setting SHALL be able to turn these automatic rollouts off.
+- Moving an owner to the latest approved package SHALL leave its update policy
+  unchanged. Moving it to any other package SHALL pin it.
+- The recorded source of an owner's update policy SHALL be `operator` only when
+  a person or a caller chose the policy or a version other than the latest
+  approved one. A policy the system defaulted SHALL be recorded as `default`.
 
 #### Scenario: Tracking owner after a new approval
 - **WHEN** a newer version of a first-party plugin is approved
@@ -24,6 +29,15 @@ policies and credential rules.
 #### Scenario: Pinned owner after a new approval
 - **WHEN** a newer version is approved and an assignment's owner is pinned
 - **THEN** the assignment keeps its package and is reported as behind latest
+
+#### Scenario: Upgrading a tracking owner by hand
+- **GIVEN** an owner that tracks the latest approved version
+- **WHEN** an operator upgrades it to the latest approved version
+- **THEN** it still tracks the latest approved version
+
+#### Scenario: Choosing another version
+- **WHEN** an operator moves an owner to an approved version that is not the latest
+- **THEN** the owner is pinned to that version and the pin is recorded as the operator's
 
 ### Requirement: First-party plugin auto-approval within the approved grant
 
@@ -55,9 +69,34 @@ Moving assignments to a new plugin version SHALL run as a rollout with:
 - pause, resume and cancel;
 - automatic rollback to the previous stable package when the health gate fails.
 
+The health gate SHALL blame a new version only for a health problem the previous
+version did not already have.
+
+- What the previous version had SHALL be decided from results stamped for it and
+  received before the update started.
+- A previous version that was healthy, or that left no such result, SHALL count
+  as having no problem.
+- A target whose only problems are ones the previous version had SHALL pass the
+  soak under a reason code of its own, and SHALL NOT be recorded as verified.
+- A result carrying another module's hash SHALL always fail the gate.
+- A failed evidence read SHALL NOT pass a target.
+- A version rolled back by a health gate that did not make this comparison SHALL
+  become eligible again without an operator, for one more rollout that does.
+
 #### Scenario: Health gate failure
 - **WHEN** a rollout batch's targets report failing results for the new version within the soak period
 - **THEN** the rollout stops, those targets return to the previous package, and the owners show `health_gate_failed`
+
+#### Scenario: Plugin that was already failing
+- **GIVEN** an assignment whose plugin reports `UNKNOWN` because nobody configured it
+- **WHEN** a rollout moves it to a new version that also reports `UNKNOWN`
+- **THEN** the target passes the soak with `unhealthy_before_update` and the owner moves to the new version
+
+#### Scenario: Version blamed without a comparison
+- **GIVEN** a version rolled back as unhealthy before the comparison existed
+- **WHEN** the rollout reconcile runs
+- **THEN** one more rollout to that version starts
+- **AND** if that rollout fails too, the version stays blocked for the owner
 
 ### Requirement: Assignments are never disabled silently
 

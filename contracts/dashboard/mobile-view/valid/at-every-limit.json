@@ -1,0 +1,758 @@
+{
+  "name": "at-every-limit",
+  "manifest": {
+    "schema_version": 1,
+    "id": "com.example.site-overview",
+    "name": "Site Overview",
+    "version": "1.0.0",
+    "vendor": "Example Corp",
+    "renderer": {
+      "kind": "browser_module",
+      "interface_version": "dashboard-browser-module-v1",
+      "artifact": "renderer.js",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "trust": "trusted"
+    },
+    "data_frames": [
+      {
+        "id": "big",
+        "query": "in:wifi_sites",
+        "encoding": "arrow_ipc",
+        "limit": 20000
+      },
+      {
+        "id": "site_totals",
+        "query": "in:wifi_sites",
+        "encoding": "json_rows"
+      }
+    ],
+    "capabilities": [
+      "srql.execute",
+      "map.deck.render"
+    ],
+    "settings_schema": {},
+    "mobile_view": {
+      "version": 1,
+      "panels": [
+        {
+          "title": "Total 1",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 2",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 3",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 4",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 5",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 6",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 7",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 8",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 9",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 10",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 11",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 12",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 13",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 14",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 15",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 16",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 17",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 18",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 19",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 20",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 21",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 22",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Total 23",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          }
+        },
+        {
+          "title": "Sites",
+          "visual_type": "map",
+          "layers": [
+            {
+              "id": "layer-0",
+              "type": "scatterplot",
+              "frame": "big",
+              "position": [
+                "longitude",
+                "latitude"
+              ],
+              "radius": 64,
+              "where": {
+                "field_0": 0,
+                "field_1": 1,
+                "field_2": 2,
+                "field_3": 3,
+                "field_4": 4,
+                "field_5": 5,
+                "field_6": 6,
+                "field_7": 7
+              },
+              "min_zoom": 22,
+              "max_zoom": 22,
+              "fill_color_field": "status",
+              "fill_color_map": {
+                "0": "ok",
+                "1": "ok",
+                "2": "ok",
+                "3": "ok",
+                "4": "ok",
+                "5": "ok",
+                "6": "ok",
+                "7": "ok",
+                "8": "ok",
+                "9": "ok",
+                "10": "ok",
+                "11": "ok",
+                "12": "ok",
+                "13": "ok",
+                "14": "ok",
+                "15": "ok",
+                "16": "ok",
+                "17": "ok",
+                "18": "ok",
+                "19": "ok",
+                "20": "ok",
+                "21": "ok",
+                "22": "ok",
+                "23": "ok",
+                "24": "ok",
+                "25": "ok",
+                "26": "ok",
+                "27": "ok",
+                "28": "ok",
+                "29": "ok",
+                "30": "ok",
+                "31": "ok"
+              },
+              "cluster": {
+                "radius_pixels": 200,
+                "disable_at_zoom": 22,
+                "aggregate_fields": [
+                  "sum_0",
+                  "sum_1",
+                  "sum_2",
+                  "sum_3",
+                  "sum_4",
+                  "sum_5",
+                  "sum_6",
+                  "sum_7"
+                ]
+              },
+              "sheet": {
+                "title_field": "name",
+                "fields": [
+                  "detail_0",
+                  "detail_1",
+                  "detail_2",
+                  "detail_3",
+                  "detail_4",
+                  "detail_5",
+                  "detail_6",
+                  "detail_7",
+                  "detail_8",
+                  "detail_9",
+                  "detail_10",
+                  "detail_11"
+                ]
+              }
+            },
+            {
+              "id": "layer-1",
+              "type": "scatterplot",
+              "frame": "big",
+              "position": [
+                "longitude",
+                "latitude"
+              ],
+              "radius": 64,
+              "where": {
+                "field_0": 0,
+                "field_1": 1,
+                "field_2": 2,
+                "field_3": 3,
+                "field_4": 4,
+                "field_5": 5,
+                "field_6": 6,
+                "field_7": 7
+              },
+              "min_zoom": 22,
+              "max_zoom": 22,
+              "fill_color_field": "status",
+              "fill_color_map": {
+                "0": "ok",
+                "1": "ok",
+                "2": "ok",
+                "3": "ok",
+                "4": "ok",
+                "5": "ok",
+                "6": "ok",
+                "7": "ok",
+                "8": "ok",
+                "9": "ok",
+                "10": "ok",
+                "11": "ok",
+                "12": "ok",
+                "13": "ok",
+                "14": "ok",
+                "15": "ok",
+                "16": "ok",
+                "17": "ok",
+                "18": "ok",
+                "19": "ok",
+                "20": "ok",
+                "21": "ok",
+                "22": "ok",
+                "23": "ok",
+                "24": "ok",
+                "25": "ok",
+                "26": "ok",
+                "27": "ok",
+                "28": "ok",
+                "29": "ok",
+                "30": "ok",
+                "31": "ok"
+              },
+              "cluster": {
+                "radius_pixels": 200,
+                "disable_at_zoom": 22,
+                "aggregate_fields": [
+                  "sum_0",
+                  "sum_1",
+                  "sum_2",
+                  "sum_3",
+                  "sum_4",
+                  "sum_5",
+                  "sum_6",
+                  "sum_7"
+                ]
+              },
+              "sheet": {
+                "title_field": "name",
+                "fields": [
+                  "detail_0",
+                  "detail_1",
+                  "detail_2",
+                  "detail_3",
+                  "detail_4",
+                  "detail_5",
+                  "detail_6",
+                  "detail_7",
+                  "detail_8",
+                  "detail_9",
+                  "detail_10",
+                  "detail_11"
+                ]
+              }
+            },
+            {
+              "id": "layer-2",
+              "type": "scatterplot",
+              "frame": "big",
+              "position": [
+                "longitude",
+                "latitude"
+              ],
+              "radius": 64,
+              "where": {
+                "field_0": 0,
+                "field_1": 1,
+                "field_2": 2,
+                "field_3": 3,
+                "field_4": 4,
+                "field_5": 5,
+                "field_6": 6,
+                "field_7": 7
+              },
+              "min_zoom": 22,
+              "max_zoom": 22,
+              "fill_color_field": "status",
+              "fill_color_map": {
+                "0": "ok",
+                "1": "ok",
+                "2": "ok",
+                "3": "ok",
+                "4": "ok",
+                "5": "ok",
+                "6": "ok",
+                "7": "ok",
+                "8": "ok",
+                "9": "ok",
+                "10": "ok",
+                "11": "ok",
+                "12": "ok",
+                "13": "ok",
+                "14": "ok",
+                "15": "ok",
+                "16": "ok",
+                "17": "ok",
+                "18": "ok",
+                "19": "ok",
+                "20": "ok",
+                "21": "ok",
+                "22": "ok",
+                "23": "ok",
+                "24": "ok",
+                "25": "ok",
+                "26": "ok",
+                "27": "ok",
+                "28": "ok",
+                "29": "ok",
+                "30": "ok",
+                "31": "ok"
+              },
+              "cluster": {
+                "radius_pixels": 200,
+                "disable_at_zoom": 22,
+                "aggregate_fields": [
+                  "sum_0",
+                  "sum_1",
+                  "sum_2",
+                  "sum_3",
+                  "sum_4",
+                  "sum_5",
+                  "sum_6",
+                  "sum_7"
+                ]
+              },
+              "sheet": {
+                "title_field": "name",
+                "fields": [
+                  "detail_0",
+                  "detail_1",
+                  "detail_2",
+                  "detail_3",
+                  "detail_4",
+                  "detail_5",
+                  "detail_6",
+                  "detail_7",
+                  "detail_8",
+                  "detail_9",
+                  "detail_10",
+                  "detail_11"
+                ]
+              }
+            },
+            {
+              "id": "layer-3",
+              "type": "scatterplot",
+              "frame": "big",
+              "position": [
+                "longitude",
+                "latitude"
+              ],
+              "radius": 64,
+              "where": {
+                "field_0": 0,
+                "field_1": 1,
+                "field_2": 2,
+                "field_3": 3,
+                "field_4": 4,
+                "field_5": 5,
+                "field_6": 6,
+                "field_7": 7
+              },
+              "min_zoom": 22,
+              "max_zoom": 22,
+              "fill_color_field": "status",
+              "fill_color_map": {
+                "0": "ok",
+                "1": "ok",
+                "2": "ok",
+                "3": "ok",
+                "4": "ok",
+                "5": "ok",
+                "6": "ok",
+                "7": "ok",
+                "8": "ok",
+                "9": "ok",
+                "10": "ok",
+                "11": "ok",
+                "12": "ok",
+                "13": "ok",
+                "14": "ok",
+                "15": "ok",
+                "16": "ok",
+                "17": "ok",
+                "18": "ok",
+                "19": "ok",
+                "20": "ok",
+                "21": "ok",
+                "22": "ok",
+                "23": "ok",
+                "24": "ok",
+                "25": "ok",
+                "26": "ok",
+                "27": "ok",
+                "28": "ok",
+                "29": "ok",
+                "30": "ok",
+                "31": "ok"
+              },
+              "cluster": {
+                "radius_pixels": 200,
+                "disable_at_zoom": 22,
+                "aggregate_fields": [
+                  "sum_0",
+                  "sum_1",
+                  "sum_2",
+                  "sum_3",
+                  "sum_4",
+                  "sum_5",
+                  "sum_6",
+                  "sum_7"
+                ]
+              },
+              "sheet": {
+                "title_field": "name",
+                "fields": [
+                  "detail_0",
+                  "detail_1",
+                  "detail_2",
+                  "detail_3",
+                  "detail_4",
+                  "detail_5",
+                  "detail_6",
+                  "detail_7",
+                  "detail_8",
+                  "detail_9",
+                  "detail_10",
+                  "detail_11"
+                ]
+              }
+            },
+            {
+              "id": "layer-4",
+              "type": "scatterplot",
+              "frame": "big",
+              "position": [
+                "longitude",
+                "latitude"
+              ],
+              "radius": 64,
+              "where": {
+                "field_0": 0,
+                "field_1": 1,
+                "field_2": 2,
+                "field_3": 3,
+                "field_4": 4,
+                "field_5": 5,
+                "field_6": 6,
+                "field_7": 7
+              },
+              "min_zoom": 22,
+              "max_zoom": 22,
+              "fill_color_field": "status",
+              "fill_color_map": {
+                "0": "ok",
+                "1": "ok",
+                "2": "ok",
+                "3": "ok",
+                "4": "ok",
+                "5": "ok",
+                "6": "ok",
+                "7": "ok",
+                "8": "ok",
+                "9": "ok",
+                "10": "ok",
+                "11": "ok",
+                "12": "ok",
+                "13": "ok",
+                "14": "ok",
+                "15": "ok",
+                "16": "ok",
+                "17": "ok",
+                "18": "ok",
+                "19": "ok",
+                "20": "ok",
+                "21": "ok",
+                "22": "ok",
+                "23": "ok",
+                "24": "ok",
+                "25": "ok",
+                "26": "ok",
+                "27": "ok",
+                "28": "ok",
+                "29": "ok",
+                "30": "ok",
+                "31": "ok"
+              },
+              "cluster": {
+                "radius_pixels": 200,
+                "disable_at_zoom": 22,
+                "aggregate_fields": [
+                  "sum_0",
+                  "sum_1",
+                  "sum_2",
+                  "sum_3",
+                  "sum_4",
+                  "sum_5",
+                  "sum_6",
+                  "sum_7"
+                ]
+              },
+              "sheet": {
+                "title_field": "name",
+                "fields": [
+                  "detail_0",
+                  "detail_1",
+                  "detail_2",
+                  "detail_3",
+                  "detail_4",
+                  "detail_5",
+                  "detail_6",
+                  "detail_7",
+                  "detail_8",
+                  "detail_9",
+                  "detail_10",
+                  "detail_11"
+                ]
+              }
+            },
+            {
+              "id": "layer-5",
+              "type": "scatterplot",
+              "frame": "big",
+              "position": [
+                "longitude",
+                "latitude"
+              ],
+              "radius": 64,
+              "where": {
+                "field_0": 0,
+                "field_1": 1,
+                "field_2": 2,
+                "field_3": 3,
+                "field_4": 4,
+                "field_5": 5,
+                "field_6": 6,
+                "field_7": 7
+              },
+              "min_zoom": 22,
+              "max_zoom": 22,
+              "fill_color_field": "status",
+              "fill_color_map": {
+                "0": "ok",
+                "1": "ok",
+                "2": "ok",
+                "3": "ok",
+                "4": "ok",
+                "5": "ok",
+                "6": "ok",
+                "7": "ok",
+                "8": "ok",
+                "9": "ok",
+                "10": "ok",
+                "11": "ok",
+                "12": "ok",
+                "13": "ok",
+                "14": "ok",
+                "15": "ok",
+                "16": "ok",
+                "17": "ok",
+                "18": "ok",
+                "19": "ok",
+                "20": "ok",
+                "21": "ok",
+                "22": "ok",
+                "23": "ok",
+                "24": "ok",
+                "25": "ok",
+                "26": "ok",
+                "27": "ok",
+                "28": "ok",
+                "29": "ok",
+                "30": "ok",
+                "31": "ok"
+              },
+              "cluster": {
+                "radius_pixels": 200,
+                "disable_at_zoom": 22,
+                "aggregate_fields": [
+                  "sum_0",
+                  "sum_1",
+                  "sum_2",
+                  "sum_3",
+                  "sum_4",
+                  "sum_5",
+                  "sum_6",
+                  "sum_7"
+                ]
+              },
+              "sheet": {
+                "title_field": "name",
+                "fields": [
+                  "detail_0",
+                  "detail_1",
+                  "detail_2",
+                  "detail_3",
+                  "detail_4",
+                  "detail_5",
+                  "detail_6",
+                  "detail_7",
+                  "detail_8",
+                  "detail_9",
+                  "detail_10",
+                  "detail_11"
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

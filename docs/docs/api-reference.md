@@ -37,16 +37,16 @@ Signed-in API requests count per user. Each user has a budget of 600 requests a
 minute (`api_user`), kept for each combination of client IP and authenticated
 user, so people behind one office address do not use up each other's budget.
 The budget covers queries, the SRQL catalog, devices, camera and Proxmox console
-sessions, recordings and their playlists, spatial endpoints, `/api/horizon/*`
-and dashboard proxy requests, `/api/v2` declarative checks and catalog requests,
-session keepalive, and `/api/remote-access/*` session, WebRTC signaling,
-file-transfer, host-key, recording, and desktop-target requests. Changing
-endpoints or tokens does not create a separate allowance: an API token counts
-for the user it acts as.
+sessions, recordings and their playlists, spatial endpoints, `/api/mobile/v1/*`
+mobile app endpoints, `/api/horizon/*` and dashboard proxy requests, `/api/v2`
+declarative checks and catalog requests, session keepalive, and
+`/api/remote-access/*` session, WebRTC signaling, file-transfer, host-key,
+recording, and desktop-target requests. Changing endpoints or tokens does not
+create a separate allowance: an API token counts for the user it acts as.
 
 Content security policy reports and northbound action callbacks carry no
 signed-in user. Together they share 120 requests a minute per client IP
-(`api_default`). Sign-in and token requests have limits of their own.
+(`api_default`). Sign-in and token requests have the limits below.
 
 Separately declared scopes such as `/api/admin` are not covered by these
 budgets. [Camera snapshots](./camera-recording.md#camera-snapshots) use a
@@ -66,6 +66,54 @@ For bucket configuration and defaults, see
 [`ServiceRadar.Security.RateLimiter`](https://github.com/carverauto/serviceradar/blob/staging/elixir/serviceradar_core/lib/serviceradar/security/rate_limiter.ex).
 This is a request budget, not a concurrent-session cap or a limit on traffic
 inside an established stream.
+
+### Sign-in and token requests
+
+These limits count failures, single devices or single login attempts, so people
+behind one office address do not block each other. All windows are one minute
+unless the table says otherwise.
+An IPv6 address counts as its /64 network.
+
+| Request | Limit | Bucket |
+| --- | --- | --- |
+| Password sign-in, on the web or with the OAuth password grant | 5 failures for one account from one address | `auth_password_account` |
+| | 30 failures from one address over all accounts | `auth_password_address` |
+| | 10 failures an hour for one known browser and account, in place of the two above | `auth_known_browser` |
+| Single sign-on callback | 5 for one login attempt | `auth_oidc_attempt` |
+| | 100 from one address that sign nobody in | `auth_oidc_failure` |
+| `/oauth/authorize` | 60 for one user at one address | `oauth_authorize` |
+| | 600 from one address when not signed in | `oauth_authorize_anonymous` |
+| Token refresh, and revocation apart from it | 30 for one grant, which is one signed-in app installation | `oauth_grant` |
+| Authorization code exchange | 10 for one code | `oauth_code` |
+| Unknown refresh tokens, codes and revocations, and invalid back-channel logout tokens | 600 from one address, together | `oauth_bad_request` |
+
+A password or single sign-on that succeeds uses up nothing, and a right password
+clears the failures of that account at that address. Valid back-channel logout
+tokens are never limited. An attempt counts while it is being checked, so
+attempts sent at the same moment cannot pass a limit together on one web-ng
+replica. A burst spread over several replicas can fill the limit once on each.
+More than 30 password sign-ins at one moment from one address can therefore
+receive `429`, even with right passwords. A known browser (below) does not.
+
+Separately, 20 failed sign-ins for one account within an hour, over all
+addresses, lock the account for an hour. An account that does not exist is
+limited, locked and answered like one that does.
+
+A browser that has signed in to an account with its password on a web form is
+known for 90 days, by an encrypted cookie. Neither a lockout nor a full limit of
+its address stops it, and its wrong passwords count towards neither. After 10
+wrong passwords in an hour it is treated like any other browser. Setting a new
+password ends all this. The OAuth password grant knows no browsers, so a lockout
+and the limit of the address always apply to it: while others at the address have
+used up the 30 failures, a grant with the right password receives `429` too.
+
+A request over its limit receives `429` with `error: "slow_down"` and a
+`retry-after` header from the OAuth endpoints. The web forms and the single
+sign-on callback return to the sign-in page with a message.
+
+The OAuth password grant refuses a request that carries the `Origin` of another
+site with `400`, so that a web page cannot use up the limits of its visitors.
+Bodies of sign-in and `/oauth` requests are limited to 64 KiB.
 
 ## Run an SRQL query — `POST /api/query`
 
@@ -119,6 +167,11 @@ If the query is invalid, the API responds with `400 Bad Request` and an
 ```json
 { "error": "missing required field: query" }
 ```
+
+A query that runs longer than the server allows is also a `400`; its message asks
+for a shorter time range. If the database cannot be reached or fails, the API
+responds with `503 Service Unavailable`, a `Retry-After` header and the `error`
+code `temporarily_unavailable`. The cause is in the server's log.
 
 For pagination across large result sets, pass the `next_cursor` value from a
 response back as the `cursor` field (with `direction: "next"`) on the
@@ -202,8 +255,11 @@ require an operator or administrator, with the internal system bypass.
 OAuth2 API bearer grants are enforced at the shared API boundary before
 JSON:API dispatch and before every `:api_key_auth` controller. A `read` grant
 permits `GET`, `HEAD`, and `OPTIONS` plus the audited read-only `POST`
-exceptions (`/api/query`, `/api/admin/topology/route-analysis`, and
-`/api/v1/identity/resolve` batch resolution), except the FieldSurvey ingest
+exceptions (`/api/query`, `/api/admin/topology/route-analysis`,
+`/api/mobile/v1/dashboards/authored/{id}/panels/{panel_id}/data`,
+`/api/mobile/v1/dashboards/package/{slug}/panels/{panel_id}/data`,
+`/api/mobile/v1/dashboards/package/{slug}/panels/{panel_id}/layers/{layer_id}/data`,
+and `/api/v1/identity/resolve` batch resolution), except the FieldSurvey ingest
 upgrades (`GET /v1/field-survey/:session/rf-observations`, `pose-samples`,
 and `spectrum-observations`), which require `write` or `admin` because the
 upgrade claims a session and opens a stream (the `auth-check` probe stays a

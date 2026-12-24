@@ -1,0 +1,54 @@
+load("@rules_kotlin//kotlin:jvm.bzl", "kt_jvm_library", "kt_jvm_test")
+
+# What the app does, without its views. No Android imports, so it tests on a plain JVM.
+kt_jvm_library(
+    name = "appmodel",
+    srcs = glob(["src/**/*.kt"]),
+    visibility = [
+        "//android/app:__pkg__",
+        "//android/appmodel/tests/parity:__pkg__",
+    ],
+    deps = [
+        "//android/core",
+        "//android/dashboards",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json_jvm",
+    ],
+)
+
+kt_jvm_library(
+    name = "test_support",
+    testonly = True,
+    srcs = glob(["tests/support/*.kt"]),
+    visibility = ["//android/appmodel/tests/parity:__pkg__"],
+    deps = [
+        ":appmodel",
+        "//android/core",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test_jvm",
+    ],
+)
+
+# One target for each test class, named after its file.
+[
+    kt_jvm_test(
+        name = name,
+        size = "small",
+        srcs = ["tests/%s.kt" % name],
+        test_class = "com.serviceradar.mobile.appmodel." + name,
+        deps = [
+            ":appmodel",
+            ":test_support",
+            "//android/core",
+            "//android/dashboards",
+            "@mobile_maven//:io_kotest_kotest_property_jvm",
+            "@mobile_maven//:junit_junit",
+            "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm",
+            "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_coroutines_test_jvm",
+        ],
+    )
+    for name in [
+        path.removeprefix("tests/").removesuffix(".kt")
+        for path in glob(["tests/*Test.kt"])
+    ]
+]

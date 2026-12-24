@@ -4,6 +4,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData do
   alias ServiceRadar.Dashboards.AuthoredDashboard
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Dashboards.Catalog
+  alias ServiceRadarWebNG.Dashboards.PanelData.Stat
+  alias ServiceRadarWebNG.Dashboards.QueryTokens
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.AccessControls
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables
 
@@ -11,11 +13,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData do
   @aggregate_render_limit 10_000
 
   def load_dashboard(scope, dashboard_id, current_variable_values, access_assigns, folder_id \\ nil) do
-    with {:ok, %AuthoredDashboard{} = dashboard} <-
-           Dashboards.get_authored_dashboard(scope, dashboard_id, load: [:panels, :report_schedules]),
-         {:ok, {dashboard, folder_context}} <- Catalog.with_folder_variables(scope, dashboard, folder_id) do
-      panels = panels(dashboard)
-      variables = DashboardVariables.list(dashboard)
+    with {:ok, %{dashboard: dashboard, panels: panels, variables: variables, folder_context: folder_context}} <-
+           open(scope, dashboard_id, folder_id, [:panels, :report_schedules]) do
       variable_values = DashboardVariables.values(variables, current_variable_values)
       results = panel_results(scope, panels, variable_values, variables)
       trends = trend_results(scope, panels, variable_values, variables)
@@ -25,6 +24,24 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData do
       clone_targets = clone_targets(scope, dashboard)
 
       {:ok, dashboard, panels, results, trends, variable_values, access, clone_targets, folder_context}
+    end
+  end
+
+  @doc """
+  Reads a dashboard with its panels and variables, without running a query.
+  `folder_id` is the folder a template is opened at; see
+  `Catalog.with_folder_variables/3`.
+  """
+  def open(scope, dashboard_id, folder_id, load \\ [:panels]) do
+    with {:ok, %AuthoredDashboard{} = dashboard} <- Dashboards.get_authored_dashboard(scope, dashboard_id, load: load),
+         {:ok, {dashboard, folder_context}} <- Catalog.with_folder_variables(scope, dashboard, folder_id) do
+      {:ok,
+       %{
+         dashboard: dashboard,
+         panels: panels(dashboard),
+         variables: DashboardVariables.list(dashboard),
+         folder_context: folder_context
+       }}
     end
   end
 
@@ -57,10 +74,18 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData do
     end)
   end
 
-  def preview_panel_query(scope, panel, variable_values, variables \\ []) do
-    query = DashboardVariables.substitute(panel.srql_query, variable_values, variables)
+  @doc """
+  Runs a panel's query. `:time` replaces the query's own time range, such as
+  `last_24h`; the caller must have checked it.
+  """
+  def preview_panel_query(scope, panel, variable_values, variables \\ [], opts \\ []) do
+    query =
+      panel.srql_query
+      |> DashboardVariables.substitute(variable_values, variables)
+      |> put_time(opts[:time])
+
     query = aggregate_panel_query(panel, query)
-    limit = panel_render_limit(panel)
+    limit = row_limit(panel)
 
     # A camera grid has no default time range: it shows every camera its query selects.
     Dashboards.preview_authored_query(scope, query,
@@ -98,19 +123,22 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData do
   def default_clone_target_id([target | _]), do: target.id
   def default_clone_target_id(_targets), do: ""
 
-  defp panel_render_limit(%{visual_type: visual_type})
-       when visual_type in [:stat, "stat", :count, "count", :pivot, "pivot"], do: @aggregate_render_limit
+  @doc "The most rows a panel's query may return."
+  def row_limit(%{visual_type: visual_type}) when visual_type in [:stat, "stat", :count, "count", :pivot, "pivot"],
+    do: @aggregate_render_limit
 
-  defp panel_render_limit(_panel), do: @preview_limit
+  def row_limit(_panel), do: @preview_limit
+
+  defp put_time(query, nil), do: query
+  defp put_time(query, range), do: QueryTokens.put_time(query, range)
 
   defp aggregate_panel_query(%{visual_type: visual_type} = panel, query)
        when visual_type in [:stat, "stat", :count, "count"] and is_binary(query) do
     binding = Map.get(panel, :data_binding, %{}) || %{}
-    aggregate = Map.get(binding, "aggregate") || default_stat_aggregate(panel)
     value_field = Map.get(binding, "value_field")
 
     with false <- stats_query?(query),
-         {:ok, expression, alias_name} <- aggregate_expression(aggregate, value_field) do
+         {:ok, expression, alias_name} <- aggregate_expression(Stat.aggregate(panel), value_field) do
       query <> " stats:" <> srql_string_literal("#{expression} as #{alias_name}")
     else
       _ -> query
@@ -134,10 +162,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData do
 
   defp aggregate_expression(_aggregate, _value_field), do: :skip
 
-  defp default_stat_aggregate(%{visual_type: type}) when type in [:count, "count"], do: "count"
-  defp default_stat_aggregate(_panel), do: "sum"
-
-  defp stats_query?(query), do: Regex.match?(~r/(^|\s)stats:/i, query)
+  @doc "Whether the query aggregates its rows itself."
+  def stats_query?(query), do: Regex.match?(~r/(^|\s)stats:/i, query)
 
   defp srql_identifier?(value), do: Regex.match?(~r/^[A-Za-z_][A-Za-z0-9_.]*$/, value)
 

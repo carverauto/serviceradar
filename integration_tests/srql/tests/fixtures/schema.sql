@@ -706,6 +706,7 @@ CREATE TABLE alerts (
     notification_count   BIGINT      DEFAULT 0,
     last_notification_at TIMESTAMPTZ,
     suppressed_until     TIMESTAMPTZ,
+    snooze_until         TIMESTAMPTZ,
     metadata             JSONB       DEFAULT '{}',
     tags                 TEXT[]      DEFAULT '{}',
     created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),

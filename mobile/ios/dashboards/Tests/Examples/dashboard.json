@@ -1,0 +1,20 @@
+{
+  "id": "d1000000-0000-4000-8000-000000000002",
+  "title": "Closet template",
+  "description": null,
+  "favorite": false,
+  "template": true,
+  "web_path": "/dashboard/d1000000-0000-4000-8000-000000000002?folder=a1000000-0000-4000-8000-000000000002",
+  "folder": {"id": "a1000000-0000-4000-8000-000000000002", "path": [{"id": "a1000000-0000-4000-8000-000000000001", "title": "SITE01"}, {"id": "a1000000-0000-4000-8000-000000000002", "title": "Closet 1"}]},
+  "variables": [
+    {"name": "host", "label": "Host", "type": "string", "options": ["host01", "host02"], "default": "host01"},
+    {"name": "limit", "label": "Limit", "type": "integer", "options": [], "default": "10"},
+    {"name": "later", "label": "Later", "type": "added_later", "options": [], "default": ""}
+  ],
+  "panels": [
+    {"id": "b1000000-0000-4000-8000-000000000001", "title": "Hosts", "type": "stat", "layout": {"x": 0, "y": 0, "w": 3, "h": 2}, "refresh_seconds": 30},
+    {"id": "b1000000-0000-4000-8000-000000000002", "title": "States", "type": "status_list", "layout": {"x": 3, "y": 0, "w": 9, "h": 6}, "refresh_seconds": 0},
+    {"id": "b1000000-0000-4000-8000-000000000003", "title": "Newer panel", "type": "added_later", "layout": {"x": 0, "y": 6, "w": 12, "h": 4}, "refresh_seconds": 0},
+    {"id": "b1000000-0000-4000-8000-000000000004", "title": "No layout", "type": "stat", "refresh_seconds": 0}
+  ]
+}

@@ -319,6 +319,7 @@ pub struct AlertRow {
     pub notification_count: Option<i64>,
     pub last_notification_at: Option<DateTime<Utc>>,
     pub suppressed_until: Option<DateTime<Utc>>,
+    pub snooze_until: Option<DateTime<Utc>>,
     pub metadata: Option<DbJson>,
     pub tags: Option<Vec<String>>,
     pub created_at: DateTime<Utc>,
@@ -357,6 +358,7 @@ impl AlertRow {
             "notification_count": self.notification_count.unwrap_or(0),
             "last_notification_at": self.last_notification_at,
             "suppressed_until": self.suppressed_until,
+            "snooze_until": self.snooze_until,
             "metadata": self
                 .metadata
                 .map_or(serde_json::json!({}), serde_json::Value::from),

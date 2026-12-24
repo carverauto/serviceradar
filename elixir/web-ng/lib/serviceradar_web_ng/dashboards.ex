@@ -5,7 +5,12 @@ defmodule ServiceRadarWebNG.Dashboards do
 
   use Boundary,
     top_level?: true,
-    deps: [ServiceRadarWebNG, ServiceRadarWebNG.Plugins],
+    deps: [
+      ServiceRadarWebNG,
+      ServiceRadarWebNG.Plugins,
+      ServiceRadarWebNG.SRQL,
+      ServiceRadarWebNG.SRQL.EntityAccess
+    ],
     exports: :all
 
   alias ServiceRadarWebNG.Dashboards.Authored
@@ -39,7 +44,9 @@ defmodule ServiceRadarWebNG.Dashboards do
   defdelegate set_default_instance(id, opts \\ []), to: Packages
   defdelegate enabled_instances(opts \\ []), to: Packages
   defdelegate get_enabled_instance_by_slug(slug, opts \\ []), to: Packages
+  defdelegate mobile_view(package), to: Packages
   defdelegate package_has_viewable_instance?(package_id, opts \\ []), to: Packages
+  defdelegate any_viewable_instance?(opts \\ []), to: Packages
   defdelegate list_instance_access_grants(scope, instance_id), to: Packages
   defdelegate grant_instance_to_user(scope, attrs), to: Packages
   defdelegate grant_instance_to_group(scope, attrs), to: Packages

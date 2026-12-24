@@ -80,8 +80,6 @@ defmodule ServiceRadarWebNGWeb.Api.OAuthScopeAuthorizationDbTest do
     previous = Application.get_env(:serviceradar_web_ng, :mcp_enabled, false)
     Application.put_env(:serviceradar_web_ng, :mcp_enabled, true)
     on_exit(fn -> Application.put_env(:serviceradar_web_ng, :mcp_enabled, previous) end)
-    RateLimiter.clear(:oauth_authorize, "127.0.0.1")
-    on_exit(fn -> RateLimiter.clear(:oauth_authorize, "127.0.0.1") end)
 
     user = admin_user_fixture()
     {:ok, client} = Client.fetch("serviceradar-mcp")

@@ -1,0 +1,62 @@
+load("@aspect_bazel_lib//lib:write_source_files.bzl", "write_source_files")
+
+# Example API responses that the server and both mobile apps share. The server's own
+# view code renders them from invented inputs, and both apps decode these files in
+# their tests. The diff tests of :update_fixtures fail when a copy is stale. After an
+# intended API change, refresh them with:
+#
+#     bazel run --config=remote //contracts/mobile:update_fixtures
+_FIXTURES = [
+    "alert_acknowledged.json",
+    "alert_already_acknowledged.json",
+    "alert_snoozed.json",
+    "bootstrap.json",
+    "bootstrap_no_home_dashboard.json",
+    "dashboard.json",
+    "dashboard_package.json",
+    "dashboards_folder.json",
+    "dashboards_root.json",
+    "dashboards_search.json",
+    "discovery.json",
+    "discovery_unavailable.json",
+    "layer_sites.arrow",
+    "panel_availability.json",
+    "panel_categories.json",
+    "panel_error.json",
+    "panel_gauge.json",
+    "panel_map.json",
+    "panel_pivot.json",
+    "panel_series.json",
+    "panel_status_list.json",
+    "panel_table.json",
+    "panel_value.json",
+    "query_alerts.json",
+    "query_cameras.json",
+    "query_devices.json",
+    "query_events.json",
+    "query_flows.json",
+    "query_interfaces.json",
+    "query_logs.json",
+    "query_metrics.json",
+    "query_series.json",
+    "query_spans.json",
+    "query_traces.json",
+]
+
+write_source_files(
+    name = "update_fixtures",
+    files = {
+        name: "//elixir/web-ng:generated_mobile_contract/" + name
+        for name in _FIXTURES
+    },
+)
+
+# queries.json is written by hand: every query the apps send, and every filter choice
+# once. `choices` maps the title of a group to the title of its choice, `search` is
+# what the user typed, and `scope` is what a link set. The entries without a `list`
+# are the queries of the detail screens. //rust/srql:srql_lib_test proves that the
+# server accepts each text, and the apps prove that they write it.
+exports_files(
+    _FIXTURES + ["queries.json"],
+    visibility = ["//visibility:public"],
+)

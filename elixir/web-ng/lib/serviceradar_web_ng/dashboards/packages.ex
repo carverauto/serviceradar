@@ -290,6 +290,18 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
 
   def get_enabled_instance_by_slug(_slug, _opts), do: {:error, :not_found}
 
+  @doc """
+  The mobile view of a package whose dashboards may run, or nil.
+
+  The web page of a package that is not enabled and verified has no renderer to
+  load. The apps load none, so this is where they are held to the same rule.
+  """
+  @spec mobile_view(DashboardPackage.t()) :: map() | nil
+  def mobile_view(%DashboardPackage{status: :enabled, verification_status: "verified", manifest: manifest}),
+    do: manifest["mobile_view"]
+
+  def mobile_view(%DashboardPackage{}), do: nil
+
   @spec package_has_viewable_instance?(String.t(), keyword()) :: boolean()
   def package_has_viewable_instance?(package_id, opts \\ [])
 
@@ -309,6 +321,21 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
   end
 
   def package_has_viewable_instance?(_package_id, _opts), do: false
+
+  @doc """
+  Whether the caller can read at least one enabled package dashboard.
+
+  Raises when the read fails, so an outage is not reported as missing access.
+  """
+  @spec any_viewable_instance?(keyword()) :: boolean()
+  def any_viewable_instance?(opts \\ []) do
+    DashboardInstance
+    |> Ash.Query.for_read(:enabled)
+    |> Ash.Query.select([:id])
+    |> Ash.Query.limit(1)
+    |> read(Keyword.get(opts, :scope))
+    |> Enum.any?()
+  end
 
   @spec list_instance_access_grants(term(), String.t()) :: [DashboardInstanceAccessGrant.t()]
   def list_instance_access_grants(scope, instance_id) when is_binary(instance_id) do
@@ -486,38 +513,44 @@ defmodule ServiceRadarWebNG.Dashboards.Packages do
   # Version-overwrite enforcement: same (dashboard_id, version) re-push.
   # Returns {:ok, decision} where decision is one of:
   #   {:fresh}                      — no existing row; proceed normally.
-  #   {:idempotent, package}        — existing row, same content_hash. Skip the package
-  #                                   upsert; repair the blob when its key is missing.
-  #   {:reset, package, attrs}      — existing row is :disabled with different bytes;
+  #   {:idempotent, package}        — existing row, same content_hash and manifest. Skip the
+  #                                   package upsert; repair the blob when its key is missing.
+  #   {:reset, package, attrs}      — existing row is :disabled with different content;
   #                                   allow but force verification_status: "pending".
   # Returns {:error, {:version_already_published, ...}} when an enabled or verified
-  # row's content would silently change under operator browsers.
+  # row's content would silently change under operator browsers. A manifest change counts:
+  # the renderer hash does not cover it, so a new mobile view would otherwise be ignored
+  # while the publish reports success.
   defp check_version_overwrite(manifest, attrs, ash_opts) do
     case fetch_existing_version(manifest.id, manifest.version, ash_opts) do
       {:ok, nil} ->
         {:ok, {:fresh}}
 
-      {:ok, %DashboardPackage{content_hash: hash} = existing} when hash == attrs.content_hash ->
-        {:ok, {:idempotent, existing}}
-
-      {:ok, %DashboardPackage{status: status, verification_status: vs} = existing}
-      when status in [:enabled, :revoked] or vs == "verified" ->
-        {:error,
-         {:version_already_published,
-          %{
-            dashboard_id: existing.dashboard_id,
-            version: existing.version,
-            existing_content_hash: existing.content_hash
-          }}}
-
-      {:ok, %DashboardPackage{} = _existing} ->
-        # Disabled (and not verified) — allow overwrite but reset verification.
-        {:ok, {:reset, Map.merge(attrs, %{verification_status: "pending", verification_error: nil})}}
+      {:ok, %DashboardPackage{} = existing} ->
+        if existing.content_hash == attrs.content_hash and
+             PackageImport.same_manifest?(existing.manifest, attrs.manifest),
+           do: {:ok, {:idempotent, existing}},
+           else: overwrite_version(existing, attrs)
 
       {:error, error} ->
         {:error, error}
     end
   end
+
+  defp overwrite_version(%DashboardPackage{status: status, verification_status: verification} = existing, _attrs)
+       when status in [:enabled, :revoked] or verification == "verified" do
+    {:error,
+     {:version_already_published,
+      %{
+        dashboard_id: existing.dashboard_id,
+        version: existing.version,
+        existing_content_hash: existing.content_hash
+      }}}
+  end
+
+  # Disabled (and not verified) — allow overwrite but reset verification.
+  defp overwrite_version(_existing, attrs),
+    do: {:ok, {:reset, Map.merge(attrs, %{verification_status: "pending", verification_error: nil})}}
 
   defp fetch_existing_version(dashboard_id, version, ash_opts) do
     query =

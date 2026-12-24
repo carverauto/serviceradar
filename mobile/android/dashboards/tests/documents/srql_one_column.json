@@ -1,0 +1,3 @@
+{"results": [12, null, {"role": "edge"}, {"count": 7}],
+ "pagination": {"next_cursor": null, "prev_cursor": null, "limit": 100},
+ "schema": {"columns": ["count"]}, "viz": null, "error": null}

@@ -126,7 +126,7 @@ defmodule ServiceRadar.Security.RateLimiterTest do
 
   describe "resolve_bucket/2" do
     test "resolves from config when present" do
-      assert {5, 60} = RateLimiter.resolve_bucket(:auth_local)
+      assert {5, 60} = RateLimiter.resolve_bucket(:auth_password_account)
     end
 
     test "retains security-sensitive defaults when parent release config is absent" do
@@ -139,7 +139,8 @@ defmodule ServiceRadar.Security.RateLimiterTest do
           else: Application.put_env(:serviceradar_core, RateLimiter, previous)
       end)
 
-      assert {5, 60} = RateLimiter.resolve_bucket(:auth_local)
+      assert {5, 60} = RateLimiter.resolve_bucket(:auth_password_account)
+      assert {30, 60} = RateLimiter.resolve_bucket(:auth_password_address)
       assert {5, 300} = RateLimiter.resolve_bucket(:auth_password_reset)
       assert {60, 60} = RateLimiter.resolve_bucket(:totally_unknown_bucket)
     end
@@ -149,7 +150,8 @@ defmodule ServiceRadar.Security.RateLimiterTest do
     end
 
     test "opts override config" do
-      assert {99, 7} = RateLimiter.resolve_bucket(:auth_local, limit: 99, window_seconds: 7)
+      assert {99, 7} =
+               RateLimiter.resolve_bucket(:auth_password_account, limit: 99, window_seconds: 7)
     end
   end
 

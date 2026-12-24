@@ -22,8 +22,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.ApiRateLimitRoutesTest do
   ]
 
   # Pipelines that sign in the user for /api, /api/v2, recordings and playlists,
-  # the Horizon proxy and the session keepalive.
-  @signed_in [:api_auth, :archive_media_api, :archive_playlist_api, :horizon_proxy_api, :session_keepalive]
+  # routes answering other formats and the session keepalive.
+  @signed_in [:api_auth, :archive_media_api, :archive_playlist_api, :api_auth_any_format, :session_keepalive]
 
   # Signed-in API routes that have no request limit.
   @unlimited ["/api/admin/", "/v1/stream/"]

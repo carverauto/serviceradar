@@ -468,6 +468,7 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
     renderer.poll = vi.fn()
     renderer.scheduleLocationUpdate = vi.fn()
     renderer.scheduleWatch = vi.fn()
+    vi.stubGlobal("MutationObserver", class {observe() {} disconnect() {}})
     vi.stubGlobal("ResizeObserver", class {
       observe() {}
       disconnect() {}
@@ -796,6 +797,8 @@ describe("horizon_egress_shared & rendering_horizon_egress_methods", () => {
     expect(autoData.nodes).toHaveLength(1)
     expect(autoData.nodes[0].isCluster).toBe(true)
     expect(autoData.nodes[0].labelText).toContain("Internet (AS64512 · +1)")
+
+    vi.stubGlobal("MutationObserver", class {observe() {} disconnect() {}})
 
     vi.stubGlobal("ResizeObserver", class {
       observe() {}

@@ -1,0 +1,22 @@
+{
+  "folder": null,
+  "breadcrumbs": [],
+  "folders": [
+    {"id": "a1000000-0000-4000-8000-000000000001", "title": "SITE01", "path": [], "added_later": 1},
+    {"title": "No ID"}
+  ],
+  "dashboards": [
+    {"type": "package", "id": "example-package", "title": "Example package", "description": null, "favorite": false,
+     "template": false, "folder_id": null, "path": [], "web_path": "/dashboards/example-package"},
+    {"type": "added_later", "id": "x", "title": "Newer type", "description": null, "favorite": false,
+     "template": false, "folder_id": null, "path": [], "web_path": "/dashboards/x"},
+    null
+  ],
+  "templates": [],
+  "favorites": [
+    {"type": "authored", "id": "d1000000-0000-4000-8000-000000000001", "title": "Site overview", "description": "Links and hosts", "favorite": true,
+     "template": false, "folder_id": null, "path": [{"id": "a1000000-0000-4000-8000-000000000001", "title": "SITE01"}, 7],
+     "web_path": "/dashboard/d1000000-0000-4000-8000-000000000001"}
+  ],
+  "next_page": 1
+}

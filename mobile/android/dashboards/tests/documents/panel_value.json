@@ -1,0 +1,3 @@
+{"panel_id": "panel-1", "type": "stat", "generated_at": "2026-05-04T10:20:30.123456Z", "error": null,
+ "data": {"kind": "value", "value": 1532.5, "text": "1.5 k", "unit": "bps", "label": "Uplink", "severity": "warning",
+          "trend": [["2026-05-04T10:00:00Z", 1500], ["2026-05-04T10:10:00Z", null], ["2026-05-04T10:20:00Z", 1532.5]]}}

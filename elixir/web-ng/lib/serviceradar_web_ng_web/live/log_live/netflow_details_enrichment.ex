@@ -216,7 +216,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsEnrichment do
               Click any AS number above to load ARIN details.
             </div>
             <%= if is_binary(Map.get(@arin_lookup || %{}, :error)) and Map.get(@arin_lookup || %{}, :error) != "" do %>
-              <div class="mt-1 text-rose-400">{Map.get(@arin_lookup, :error)}</div>
+              <div class="mt-1 text-rose-600 dark:text-rose-400">{Map.get(@arin_lookup, :error)}</div>
             <% end %>
             <%= if data = Map.get(@arin_lookup || %{}, :data) do %>
               <div class="mt-2 rounded-lg border border-sr-line bg-sr-subtle/30 p-2 text-[11px] font-mono space-y-1">

@@ -1430,20 +1430,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
   defp apply_drift_focus(%{timestamp: timestamp} = focus, drift) do
     observed = parse_timestamp(timestamp)
 
-    before_seconds =
-      case {observed, drift.started_at} do
-        {%DateTime{} = observed, %DateTime{} = started_at} ->
-          max(
-            @detail_chart_focus_side_seconds,
-            DateTime.diff(observed, started_at, :second) + 30 * 60
-          )
-
-        _ ->
-          @detail_chart_focus_side_seconds
-      end
-
     focus
-    |> Map.put(:before_seconds, before_seconds)
     |> Map.put(:reference_lines, drift_reference_lines(drift))
     |> Map.put(:chart_overlays, drift_overlays(drift, focus, observed))
   end
@@ -1594,17 +1581,26 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
     end
   end
 
+  # The samples begin two hours before the finding. An episode that opened
+  # earlier shades the chart from its left edge.
   defp drift_overlays(%{started_at: %DateTime{} = started_at} = drift, focus, %DateTime{} = observed) do
+    chart_start = DateTime.shift(observed, second: -@detail_chart_focus_side_seconds)
+
+    {shaded_from, reason} =
+      if DateTime.before?(started_at, chart_start),
+        do: {chart_start, "the episode opened before this chart begins"},
+        else: {started_at, "band spans the episode from its open to this finding"}
+
     [
       %{
         kind: "anomaly",
         time: observed,
-        window_started_at: started_at,
+        window_started_at: shaded_from,
         window_ended_at: observed,
         value: drift.target,
         label: "Drift episode",
         severity: Map.get(focus, :severity),
-        reason: "band spans the episode from its open to this finding"
+        reason: reason
       }
     ]
   end
@@ -2508,7 +2504,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponents do
 
   defp detail_marker_description(%{kind: "anomaly", row: row}) when is_map(row) do
     if drift_context(row) do
-      "Shading marks the time the change lasted. Horizontal lines compare the expected level with the level over several readings."
+      "Shading marks the time the change lasted. If it starts at the left edge, the change began earlier. Horizontal lines compare the expected level with the level over several readings."
     else
       generic_marker_description()
     end

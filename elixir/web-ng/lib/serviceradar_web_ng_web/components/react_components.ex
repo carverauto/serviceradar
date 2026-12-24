@@ -76,10 +76,12 @@ defmodule ServiceRadarWebNGWeb.ReactComponents do
     """
   end
 
+  @doc """
+  Draws a gauge, forecast or axis chart. `chart` is the result of a
+  `ServiceRadarWebNG.Dashboards.PanelData` module with its `:type`.
+  """
   attr :id, :string, required: true
-  attr :panel, :map, required: true
-  attr :rows, :list, default: []
-  attr :fields, :list, default: []
+  attr :chart, :map, required: true
   attr :trend, :map, default: nil
   attr :timezone, :string, default: "Etc/UTC"
   attr :class, :string, default: ""
@@ -87,9 +89,7 @@ defmodule ServiceRadarWebNGWeb.ReactComponents do
   def dashboard_panel_chart(assigns) do
     assigns =
       assign(assigns, :props, %{
-        panel: dashboard_panel_chart_props(assigns.panel),
-        rows: assigns.rows,
-        fields: assigns.fields,
+        chart: assigns.chart,
         trend: assigns.trend,
         timezone: assigns.timezone || "Etc/UTC"
       })
@@ -108,18 +108,6 @@ defmodule ServiceRadarWebNGWeb.ReactComponents do
       </div>
     </div>
     """
-  end
-
-  defp dashboard_panel_chart_props(panel) do
-    %{
-      id: panel.id,
-      title: panel.title,
-      srql_query: Map.get(panel, :srql_query) || Map.get(panel, "srql_query"),
-      visual_type: panel.visual_type,
-      data_binding: panel.data_binding || %{},
-      display_config: panel.display_config || %{},
-      visual_config: panel.visual_config || %{}
-    }
   end
 
   attr :id, :string, required: true

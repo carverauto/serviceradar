@@ -115,7 +115,18 @@ defmodule ServiceRadarWebNGWeb.Auth.NarrowScopes do
     # Lists each route an app calls, so a stolen phone token never reaches
     # administration however privileged its user is.
     "mobile" => [
-      {"POST", ~r{^/api/query$}}
+      {"GET", ~r{^/api/mobile/v1/bootstrap$}},
+      {"GET", ~r{^/api/mobile/v1/dashboards$}},
+      {"GET", ~r{^/api/mobile/v1/dashboards/search$}},
+      {"POST", ~r{^/api/mobile/v1/dashboards/favorite$}},
+      {"GET", ~r{^/api/mobile/v1/dashboards/authored/[^/]+$}},
+      {"POST", ~r{^/api/mobile/v1/dashboards/authored/[^/]+/panels/[^/]+/data$}},
+      {"GET", ~r{^/api/mobile/v1/dashboards/package/[^/]+$}},
+      {"POST", ~r{^/api/mobile/v1/dashboards/package/[^/]+/panels/[^/]+/data$}},
+      {"POST", ~r{^/api/mobile/v1/dashboards/package/[^/]+/panels/[^/]+/layers/[^/]+/data$}},
+      {"POST", ~r{^/api/mobile/v1/alerts/[^/]+/(acknowledge|snooze|unsnooze|resolve)$}},
+      {"POST", ~r{^/api/query$}},
+      {"GET", ~r{^/api/srql/catalog$}}
     ],
     # Short-lived bearer tokens minted over the private control-plane runtime
     # listener for declarative Terraform settings restore after cluster rebuild.

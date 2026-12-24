@@ -666,7 +666,7 @@ Start with 500-2,000 cameras per discovery-only agent or 100-250 per recording
 agent and adjust for site capacity. The edge agent handles continuous
 RTSP/H.264/H.265 recording through `camera_relay_rtsp`.
 
-`axis-camera` 0.3.0 and `axis-camera-stream` 0.2.0 support
+`axis-camera` 0.3.0 or later and `axis-camera-stream` 0.2.0 or later support
 [consolidated credential rules](#consolidated-credential-rules). Expect
 separate inventory and streaming assignments on each agent. A missing
 binding fails only the affected camera. Streaming stops if the relay
@@ -944,7 +944,7 @@ A new version of a first-party plugin is approved automatically, and audited as 
 
 The automatic approval grants exactly what the new version requests. Any other package stays staged, and the reason (including which fields widened) is recorded on the package. Set the Helm value `webNg.firstPartyPluginImport.autoApproveWithinGrant` to `false` to require a manual decision for every import.
 
-Approval itself never rewrites an assignment. A manual assignment or target policy whose update policy is `track_latest_approved` (the default for first-party packages) targets the newest approved stable version of its plugin through a health-gated rollout subject to [host compatibility](#host-compatibility-in-mixed-fleets). A pinned owner stays on its version. The rollout reconcile runs every 30 seconds, so an owner that is already behind can start a rollout on the next pass. Set the Helm value `core.wasmPluginAutomaticRollouts` to `false` to keep tracking owners on their current version until an operator starts a rollout.
+Approval itself never rewrites an assignment. A manual assignment or target policy whose update policy is `track_latest_approved` (the default for first-party packages) targets the newest approved stable version of its plugin through a health-gated rollout subject to [host compatibility](#host-compatibility-in-mixed-fleets). A pinned owner stays on its version. The plugin's page shows the update policy of every assignment and why one is not updating; **Pin** and **Enable auto-update** change it for a manual assignment, or for the whole target policy that owns the assignment. Assignments of a credential rule always follow the latest approved version. Upgrading an owner to the newest approved version keeps its update policy; moving it to any other version pins it. A new version is rolled back only for a health problem the previous version did not already have, so a plugin that was failing before the update (for example one nobody configured) still updates. The rollout reconcile runs every 30 seconds, so an owner that is already behind can start a rollout on the next pass. Set the Helm value `core.wasmPluginAutomaticRollouts` to `false` to keep tracking owners on their current version until an operator starts a rollout.
 
 ### Third-party plugin repositories
 

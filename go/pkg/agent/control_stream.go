@@ -456,6 +456,7 @@ func (p *PushLoop) handleControlStream(
 	heartbeatCtx, stopHeartbeat := context.WithCancel(ctx)
 	defer stopHeartbeat()
 	go p.controlStreamHeartbeatLoop(heartbeatCtx, sender)
+	defer p.serveCameraPTZ(sender)()
 
 	var pushedConfig configPushAssembler
 	var pushedLease sweepLeaseAssembler
@@ -502,6 +503,10 @@ func (p *PushLoop) handleControlStream(
 
 		if frame := resp.GetConsoleFrame(); frame != nil {
 			p.handleConsoleFrame(ctx, frame, sender)
+		}
+
+		if frame := resp.GetCameraPtzRequest(); frame != nil {
+			p.cameraPTZ.Handle(frame)
 		}
 	}
 }

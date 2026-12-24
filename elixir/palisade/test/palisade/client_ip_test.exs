@@ -78,28 +78,38 @@ defmodule Palisade.ClientIPTest do
   end
 
   describe "bounds" do
-    test "an oversized header is ignored" do
-      padding = String.duplicate("1.1.1.1, ", 200)
-      assert ClientIP.resolve(@proxy, [padding <> "203.0.113.9"], @trusted) == @proxy
+    test "a client cannot hide its address behind a header that is too long" do
+      many = Enum.map_join(1..17, ", ", fn n -> "198.51.100.#{n}" end)
+      assert ClientIP.resolve(@proxy, [many <> ", 203.0.113.9"], @trusted) == {203, 0, 113, 9}
+
+      long = String.duplicate("x", 2_000)
+      assert ClientIP.resolve(@proxy, [long <> ", 203.0.113.9"], @trusted) == {203, 0, 113, 9}
+
+      lines = List.duplicate("198.51.100.1", 9) ++ ["203.0.113.9"]
+      assert ClientIP.resolve(@proxy, lines, @trusted) == {203, 0, 113, 9}
     end
 
-    test "too many addresses are ignored" do
-      chain = Enum.map_join(1..17, ",", fn n -> "203.0.113.#{n}" end)
-      assert ClientIP.resolve(@proxy, [chain], @trusted) == @proxy
+    test "the walk stops at each bound" do
+      hops = List.duplicate("10.0.0.9", 3)
+      chain = Enum.join(["203.0.113.9" | hops], ",")
 
-      chain = Enum.map_join(1..16, ",", fn n -> "203.0.113.#{n}" end)
-      assert ClientIP.resolve(@proxy, [chain], @trusted) == {203, 0, 113, 16}
+      assert ClientIP.resolve(@proxy, [chain], @trusted ++ [max_addresses: 4]) ==
+               {203, 0, 113, 9}
+
+      assert ClientIP.resolve(@proxy, [chain], @trusted ++ [max_addresses: 3]) == @proxy
+
+      lines = ["203.0.113.9" | hops]
+      assert ClientIP.resolve(@proxy, lines, @trusted ++ [max_headers: 4]) == {203, 0, 113, 9}
+      assert ClientIP.resolve(@proxy, lines, @trusted ++ [max_headers: 3]) == @proxy
     end
 
-    test "too many header lines are ignored" do
-      values = List.duplicate("203.0.113.9", 5)
-      assert ClientIP.resolve(@proxy, values, @trusted) == @proxy
-      assert ClientIP.resolve(@proxy, Enum.take(values, 4), @trusted) == {203, 0, 113, 9}
-    end
+    test "an address cut by the byte limit is not taken for another one" do
+      # The last 20 bytes are "8.51.100.17,10.0.0.9".
+      opts = @trusted ++ [max_header_bytes: 20]
+      assert ClientIP.resolve(@proxy, ["198.51.100.17,10.0.0.9"], opts) == @proxy
 
-    test "bounds are configurable" do
-      opts = @trusted ++ [max_header_bytes: 8]
-      assert ClientIP.resolve(@proxy, ["203.0.113.9"], opts) == @proxy
+      assert ClientIP.resolve(@proxy, ["203.0.113.9"], @trusted ++ [max_header_bytes: 8]) ==
+               @proxy
     end
   end
 

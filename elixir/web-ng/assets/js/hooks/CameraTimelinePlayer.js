@@ -519,14 +519,45 @@ export function createSerialFragmentLoader(BaseLoader = Hls.DefaultConfig.loader
 
 const ADJACENT_PREFETCH_THRESHOLD_SECONDS = 1.0
 
-const SMART_SCRUBBER_CATEGORIES = new Set(["person", "animal", "vehicle", "package", "object", "metadata"])
-const SCRUBBER_EVENT_CATEGORIES = new Set(["person", "animal", "vehicle", "package", "object", "metadata", "motion"])
+const SMART_SCRUBBER_CATEGORIES = new Set([
+  "person",
+  "animal",
+  "vehicle",
+  "package",
+  "object",
+  "custom_detection",
+  "camera_event",
+  "metadata",
+])
+const SCRUBBER_EVENT_CATEGORIES = new Set([
+  "person",
+  "animal",
+  "vehicle",
+  "package",
+  "object",
+  "custom_detection",
+  "camera_event",
+  "metadata",
+  "motion",
+])
 
 const SCRUBBER_CATEGORY_STYLES = {
   person: {label: "Person", tier: "smart", bg: "bg-sky-400/90 hover:bg-sky-300", ring: "ring-sky-300/60"},
   animal: {label: "Animal", tier: "smart", bg: "bg-amber-400/90 hover:bg-amber-300", ring: "ring-amber-300/60"},
   vehicle: {label: "Vehicle", tier: "smart", bg: "bg-cyan-400/90 hover:bg-cyan-300", ring: "ring-cyan-300/60"},
   package: {label: "Package", tier: "smart", bg: "bg-violet-400/90 hover:bg-violet-300", ring: "ring-violet-300/60"},
+  custom_detection: {
+    label: "Custom SDK",
+    tier: "smart",
+    bg: "bg-fuchsia-400/90 hover:bg-fuchsia-300",
+    ring: "ring-fuchsia-300/60",
+  },
+  camera_event: {
+    label: "Camera Event",
+    tier: "smart",
+    bg: "bg-teal-400/90 hover:bg-teal-300",
+    ring: "ring-teal-300/60",
+  },
   object: {label: "Detection", tier: "smart", bg: "bg-emerald-400/90 hover:bg-emerald-300", ring: "ring-emerald-300/60"},
   metadata: {label: "Event", tier: "metadata", bg: "bg-amber-400 hover:bg-amber-300", ring: "ring-amber-200/80"},
   motion: {label: "Motion", tier: "motion", bg: "bg-slate-200/55 hover:bg-white/90", ring: ""},
@@ -550,6 +581,8 @@ export function isSafeThumbnailUrl(url) {
 export function normalizeEventCategory(rawClass) {
   const normalized = String(rawClass ?? "").trim().toLowerCase()
   if (!normalized) return "object"
+  if (normalized === "custom_detection") return "custom_detection"
+  if (normalized === "camera_event") return "camera_event"
   if (normalized.includes("person") || normalized.includes("human") || normalized.includes("pedestrian")) {
     return "person"
   }
@@ -666,6 +699,11 @@ export function parseScrubberEvents(rawJson, {windowStartUs = null} = {}) {
 
     const rawThumb = item.thumbnail_url ?? item.thumbnailUrl
     const thumbnailUrl = isSafeThumbnailUrl(rawThumb) ? rawThumb.trim() : null
+    const rawSeverityId = Number(item.severity_id ?? item.severityId)
+    const severityId = Number.isFinite(rawSeverityId) && rawSeverityId >= 0 ? Math.floor(rawSeverityId) : 1
+    const rawOccurrenceCount = Number(item.occurrence_count ?? item.occurrenceCount)
+    const occurrenceCount =
+      Number.isFinite(rawOccurrenceCount) && rawOccurrenceCount >= 1 ? Math.floor(rawOccurrenceCount) : 1
 
     out.push({
       startSec: Math.max(0, startSec),
@@ -673,7 +711,10 @@ export function parseScrubberEvents(rawJson, {windowStartUs = null} = {}) {
       startUs,
       endUs,
       category,
+      sourceKind: String(item.source_kind ?? item.sourceKind ?? ""),
       label: String(item.label ?? item.object_class ?? item.category ?? "Event"),
+      severityId,
+      occurrenceCount,
       score,
       thumbnailUrl,
     })
@@ -879,6 +920,8 @@ export function buildScrubberEventSegments(
         category,
         label: SCRUBBER_CATEGORY_STYLES[category]?.label || det.objectClass || "Detection",
         score: Number.isFinite(det.score) ? det.score : null,
+        fromWindowEvent: false,
+        explicitOccurrence: false,
         thumbnailUrl: isSafeThumbnailUrl(det.thumbnailUrl) ? det.thumbnailUrl.trim() : null,
       })
     }
@@ -902,11 +945,17 @@ export function buildScrubberEventSegments(
       if (endSec < 0 || startSec > duration) continue
       const category = normalizeEventCategory(evt.category)
       if (!isScrubberEventCategory(category)) continue
+      const customLabel = typeof evt.label === "string" && evt.label.trim() !== "" ? evt.label.trim() : null
+      const parsedOcc = Number.isFinite(evt.occurrenceCount) && evt.occurrenceCount >= 1 ? evt.occurrenceCount : 1
       rawPoints.push({
         startSec: clampedStart,
         endSec: clampedEnd,
         category,
-        label: SCRUBBER_CATEGORY_STYLES[category]?.label || evt.label || "Event",
+        label: customLabel || SCRUBBER_CATEGORY_STYLES[category]?.label || "Event",
+        severityId: Number.isFinite(evt.severityId) ? evt.severityId : 1,
+        occurrenceCount: parsedOcc,
+        fromWindowEvent: true,
+        explicitOccurrence: parsedOcc > 1,
         score: Number.isFinite(evt.score) ? evt.score : null,
         thumbnailUrl: isSafeThumbnailUrl(evt.thumbnailUrl) ? evt.thumbnailUrl.trim() : null,
       })
@@ -930,61 +979,116 @@ export function buildScrubberEventSegments(
         maxScore: null,
         thumbnailUrl: null,
         count: 1,
+        showOccurrenceCount: false,
       })
     }
   }
 
   if (rawPoints.length === 0 && metadataSegments.length === 0) return []
 
-  // Group by category and merge adjacent points within mergeGapSeconds
+  // Scale merge gap with duration on long playback windows (>2m) so dense
+  // markers coalesce cleanly without chaining into a solid wall across the bar.
+  const longWindow = duration > 120
+  const effectiveMergeGap = longWindow ? Math.max(mergeGapSeconds, duration * 0.015) : mergeGapSeconds
+  const maxSmartClusterSpan = longWindow ? duration * 0.03 : Number.POSITIVE_INFINITY
+
+  // Group by category and merge adjacent points within the category merge gap
   const byCategory = new Map()
   for (const pt of rawPoints) {
     if (!byCategory.has(pt.category)) byCategory.set(pt.category, [])
     byCategory.get(pt.category).push(pt)
   }
 
+  const pointOccurrence = pt =>
+    Number.isFinite(pt.occurrenceCount) && pt.occurrenceCount >= 1 ? pt.occurrenceCount : 1
+  const newScrubberSegment = (category, pt) => ({
+    category,
+    label: pt.label || SCRUBBER_CATEGORY_STYLES[category]?.label || "Event",
+    startSec: pt.startSec,
+    endSec: pt.endSec,
+    maxScore: pt.score,
+    severityId: Number.isFinite(pt.severityId) ? pt.severityId : 1,
+    windowOccurrence: pt.fromWindowEvent ? pointOccurrence(pt) : 0,
+    windowEventCount: pt.fromWindowEvent ? 1 : 0,
+    detectionCount: pt.fromWindowEvent ? 0 : 1,
+    fromWindowEvent: Boolean(pt.fromWindowEvent),
+    showOccurrenceCount: Boolean(pt.explicitOccurrence),
+    thumbnailUrl: pt.thumbnailUrl || null,
+    count: 1,
+  })
+
   const segments = []
   for (const [category, pts] of byCategory.entries()) {
     pts.sort((a, b) => a.startSec - b.startSec)
+    const isMotion = SCRUBBER_CATEGORY_STYLES[category]?.tier === "motion"
+    const mergeGap = isMotion ? mergeGapSeconds : effectiveMergeGap
+    const maxSpan = isMotion ? Number.POSITIVE_INFINITY : maxSmartClusterSpan
     let current = null
 
     for (const pt of pts) {
+      const canMerge =
+        current &&
+        pt.startSec <= current.endSec + mergeGap &&
+        (pt.endSec <= current.endSec || pt.endSec - current.startSec <= maxSpan)
       if (!current) {
-        current = {
-          category,
-          label: SCRUBBER_CATEGORY_STYLES[category]?.label || pt.label,
-          startSec: pt.startSec,
-          endSec: pt.endSec,
-          maxScore: pt.score,
-          thumbnailUrl: pt.thumbnailUrl || null,
-          count: 1,
-        }
-      } else if (pt.startSec <= current.endSec + mergeGapSeconds) {
+        current = newScrubberSegment(category, pt)
+      } else if (canMerge) {
         current.endSec = Math.max(current.endSec, pt.endSec)
+        const ptSev = Number.isFinite(pt.severityId) ? pt.severityId : 1
+        if (ptSev > current.severityId) {
+          current.severityId = ptSev
+          if (pt.label) current.label = pt.label
+        }
         if (pt.score !== null && (current.maxScore === null || pt.score > current.maxScore)) {
           current.maxScore = pt.score
           if (pt.thumbnailUrl) current.thumbnailUrl = pt.thumbnailUrl
         } else if (!current.thumbnailUrl && pt.thumbnailUrl) {
           current.thumbnailUrl = pt.thumbnailUrl
         }
+        if (pt.fromWindowEvent) {
+          current.windowOccurrence += pointOccurrence(pt)
+          current.windowEventCount += 1
+        } else {
+          current.detectionCount += 1
+        }
+        if (pt.explicitOccurrence || (current.fromWindowEvent && pt.fromWindowEvent)) {
+          current.showOccurrenceCount = true
+        }
+        current.fromWindowEvent = current.fromWindowEvent || Boolean(pt.fromWindowEvent)
         current.count += 1
       } else {
         segments.push(current)
-        current = {
-          category,
-          label: SCRUBBER_CATEGORY_STYLES[category]?.label || pt.label,
-          startSec: pt.startSec,
-          endSec: pt.endSec,
-          maxScore: pt.score,
-          thumbnailUrl: pt.thumbnailUrl || null,
-          count: 1,
-        }
+        current = newScrubberSegment(category, pt)
       }
     }
     if (current) segments.push(current)
   }
 
-  segments.push(...metadataSegments)
+  // Bucket dense timed-label metadata markers on long windows (>2m) into at
+  // most 24 spaced point ticks so high-frequency POS/metadata feeds stay crisp
+  // and never cover the filmstrip with overlapping pills or a solid bar.
+  if (metadataSegments.length > 0) {
+    metadataSegments.sort((a, b) => a.startSec - b.startSec)
+    if (longWindow) {
+      const maxMetaBuckets = 24
+      const buckets = new Map()
+      for (const pt of metadataSegments) {
+        const idx = Math.min(maxMetaBuckets - 1, Math.max(0, Math.floor((pt.startSec / duration) * maxMetaBuckets)))
+        const existing = buckets.get(idx)
+        if (!existing) {
+          buckets.set(idx, {...pt, endSec: pt.startSec})
+        } else {
+          existing.count += 1
+          existing.showOccurrenceCount = true
+        }
+      }
+      for (const idx of Array.from(buckets.keys()).sort((a, b) => a - b)) {
+        segments.push(buckets.get(idx))
+      }
+    } else {
+      segments.push(...metadataSegments)
+    }
+  }
 
   const tierRank = seg => {
     const tier = SCRUBBER_CATEGORY_STYLES[seg.category]?.tier
@@ -1002,16 +1106,26 @@ export function buildScrubberEventSegments(
     const style = SCRUBBER_CATEGORY_STYLES[seg.category] || SCRUBBER_CATEGORY_STYLES.object
     const rawLeft = (seg.startSec / duration) * 100
     const rawWidth = ((seg.endSec - seg.startSec) / duration) * 100
-    const widthPct = Math.min(100, Math.max(minWidthPct, rawWidth))
+    const effectiveMinWidth = style.tier === "metadata" ? Math.min(minWidthPct, 0.7) : minWidthPct
+    const widthPct = Math.min(100, Math.max(effectiveMinWidth, rawWidth))
     const leftPct = Math.min(Math.max(0, rawLeft), Math.max(0, 100 - widthPct))
     const scorePart = seg.maxScore !== null ? ` · ${Math.round(seg.maxScore * 100)}%` : ""
     const timePart = formatScrubberTime(seg.startSec)
+    const {windowOccurrence, windowEventCount, detectionCount, ...rest} = seg
+    const occ = windowOccurrence > 0 ? windowOccurrence : detectionCount || seg.count || 1
+    const label =
+      windowEventCount > 1 ? (seg.label || "").replace(/\s*\((?:\+\d+|\d+x)\)\s*$/, "") : seg.label
+    const hasCountSuffix = /\(\+\d+\)|\(\d+x\)/.test(label || "")
+    const countPart = seg.showOccurrenceCount && occ > 1 && !hasCountSuffix ? ` (${occ}x)` : ""
     return {
-      ...seg,
+      ...rest,
+      label,
+      severityId: Number.isFinite(seg.severityId) ? seg.severityId : 1,
+      occurrenceCount: occ,
       tier: style.tier || "smart",
       leftPct: Number(leftPct.toFixed(3)),
       widthPct: Number(widthPct.toFixed(3)),
-      tooltip: `${seg.label} · ${timePart}${scorePart}`,
+      tooltip: `${label}${countPart} · ${timePart}${scorePart}`,
     }
   })
 }
@@ -1473,18 +1587,24 @@ export default {
         .map(seg => {
           const style = SCRUBBER_CATEGORY_STYLES[seg.category] || SCRUBBER_CATEGORY_STYLES.object
           const tier = style.tier || "smart"
+          const highSeverity = (seg.severityId || 1) >= 4
+          const bgClass = highSeverity ? "bg-rose-400/95 hover:bg-rose-300" : style.bg
+          const ringClass = highSeverity ? "ring-rose-300/70" : style.ring
           const title = escapeOverlayText(seg.tooltip)
           const cat = escapeOverlayText(seg.category)
           const seekSec = seg.startSec.toFixed(3)
+          const occ = seg.occurrenceCount || 1
+          const sev = seg.severityId || 1
           const barClass =
             tier === "motion"
-              ? `absolute bottom-0 h-[2px] z-[3] cursor-pointer rounded-full ${style.bg} transition-colors`
+              ? `absolute bottom-0 h-[2px] z-[3] cursor-pointer rounded-full ${bgClass} transition-colors`
               : tier === "metadata"
-                ? `absolute bottom-0.5 h-3 z-[5] cursor-pointer rounded-full ${style.bg} shadow-sm ring-1 ${style.ring} transition-transform hover:scale-y-125`
-                : `absolute bottom-0.5 h-1.5 z-[4] cursor-pointer rounded-full ${style.bg} shadow-sm ring-1 ${style.ring} transition-transform hover:scale-y-125`
+                ? `absolute bottom-0.5 h-1.5 z-[5] cursor-pointer rounded-full ${bgClass} shadow-xs ring-1 ${ringClass} transition-transform hover:scale-y-125`
+                : `absolute bottom-0.5 h-1.5 z-[4] cursor-pointer rounded-full ${bgClass} shadow-sm ring-1 ${ringClass} transition-transform hover:scale-y-125`
           return (
             `<button type="button" data-role="scrubber-event-segment" ` +
             `data-event-tier="${tier}" data-event-category="${cat}" data-seek-seconds="${seekSec}" ` +
+            `data-occurrence-count="${occ}" data-severity-id="${sev}" ` +
             `title="${title}" aria-label="${title}" ` +
             `style="left: ${seg.leftPct}%; width: ${seg.widthPct}%;" ` +
             `class="${barClass}">` +
@@ -1866,7 +1986,8 @@ export default {
       this.copyBadge.dataset.servedCopy = ""
       return
     }
-    this.copyBadge.textContent = `Serving: ${copy}`
+    // The header can carry qualifiers after the copy ("local; provisional"); viewers see the copy.
+    this.copyBadge.textContent = `Serving: ${copy.split(";")[0].trim()}`
     this.copyBadge.dataset.servedCopy = copy
   },
 

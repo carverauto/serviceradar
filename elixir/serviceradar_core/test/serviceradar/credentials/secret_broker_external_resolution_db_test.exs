@@ -19,6 +19,7 @@ defmodule ServiceRadar.Credentials.SecretBrokerExternalResolutionDbTest do
   alias ServiceRadar.Credentials.NetworkCredentialSecret
   alias ServiceRadar.Credentials.SecretBroker
   alias ServiceRadar.Credentials.SecretBrokerExternalResolutionDbTest.LeasedAdapter
+  alias ServiceRadar.NATS.MqttClientAuthenticator
 
   @moduletag :integration
 
@@ -110,6 +111,39 @@ defmodule ServiceRadar.Credentials.SecretBrokerExternalResolutionDbTest do
                now: now,
                lease_expires_at: ~U[2026-05-21 11:59:00Z]
              )
+  end
+
+  test "MqttClientAuthenticator.authorize/1 loads and decrypts CNPG nats-mqtt credentials" do
+    unique = System.unique_integer([:positive])
+    username = "mqtt-cam-#{unique}"
+    password = "synthetic-mqtt-pass-#{unique}"
+
+    {:ok, _secret} =
+      NetworkCredentialSecret.create_secret(
+        %{
+          name: "mqtt-auth-secret-#{unique}",
+          provider: "nats-mqtt",
+          credential_kind: :username_password,
+          username: username,
+          secret_payload: Jason.encode!(%{"password" => password}),
+          metadata: %{"vendor" => "axis", "site" => "site-test"}
+        },
+        actor: @actor
+      )
+
+    request = %{
+      auth_method: :mqtt_credentials,
+      mqtt_client_id: "cam-test-#{unique}",
+      username: username,
+      password: password,
+      tls_version: "1.3"
+    }
+
+    assert {:allow, %{publish: ["mqtt.events.axis.site-test.>"], subscribe_deny: [">"]}} =
+             MqttClientAuthenticator.authorize(request)
+
+    assert {:deny, "mqtt credentials rejected"} =
+             MqttClientAuthenticator.authorize(%{request | password: "wrong-password-#{unique}"})
   end
 
   defp enabled_provider!(provider_type, locations, unique) do

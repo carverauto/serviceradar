@@ -1,0 +1,8 @@
+{"columns":[
+{"name":"longitude","type":"Float64"},
+{"name":"latitude","type":"Float64"},
+{"name":"name","type":"Utf8"}
+],
+"rows":[
+
+]}

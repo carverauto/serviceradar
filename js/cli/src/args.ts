@@ -8,6 +8,7 @@ export const BOOLEAN_FLAGS: Set<string> = new Set([
   "no-hmr",
   "no-install",
   "no-browser",
+  "no-mobile-view",
   "open",
   "force",
   "yes",
@@ -56,6 +57,7 @@ export function parseArgs(args: string[]): ParsedArgs {
       else if (key === "no-hmr") options.hmr = false
       else if (key === "no-install") options.install = false
       else if (key === "no-browser") options.browser = false
+      else if (key === "no-mobile-view") options.mobileView = false
       else options[toCamel(key)] = true
       continue
     }

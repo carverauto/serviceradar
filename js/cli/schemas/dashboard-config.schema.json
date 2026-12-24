@@ -34,6 +34,9 @@
         }
       }
     },
+    "mobile": {
+      "description": "What the phone apps draw for this package: the view itself, or the project-relative path of a .json file or of a .mjs module with a default export. Checked against mobile-view.schema.json and written to the manifest as mobile_view."
+    },
     "vite": {
       "type": "object",
       "description": "Optional Vite UserConfig overrides merged into the SDK's default Vite config."
