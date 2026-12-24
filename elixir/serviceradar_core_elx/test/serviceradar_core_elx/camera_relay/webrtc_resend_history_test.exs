@@ -35,7 +35,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCResendHistoryTest do
       |> RTPSender.update("1", [@vp8, @rtx], @rtp_hdr_exts)
 
     lost = Enum.to_list(1000..2499)
-    packet = ExRTP.Packet.new(<<>>, ssrc: @ssrc)
+    packet = ExRTP.Packet.new(<<1, 2, 3, 4>>, ssrc: @ssrc)
 
     sender =
       Enum.reduce(lost, sender, fn sequence_number, sender ->
@@ -43,11 +43,12 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCResendHistoryTest do
         sender
       end)
 
-    # The retransmissions answering one NACK are sent before the next NACK arrives.
+    [first | _] = chunks = Enum.chunk_every(lost, 500)
+
+    # The retransmissions answering one NACK are sent before the next NACK arrives. By the
+    # last NACK they would have overwritten the first chunk from any starting sequence number.
     {resent, _sender} =
-      lost
-      |> Enum.chunk_every(500)
-      |> Enum.flat_map_reduce(sender, fn sequence_numbers, sender ->
+      Enum.flat_map_reduce(chunks ++ [first], sender, fn sequence_numbers, sender ->
         {packets, sender} = RTPSender.receive_nack(sender, NACK.from_sequence_numbers(2, @ssrc, sequence_numbers))
 
         sender =
@@ -59,7 +60,7 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCResendHistoryTest do
         {packets, sender}
       end)
 
-    # RFC 4588: a retransmission carries the original sequence number first.
-    assert Enum.map(resent, fn %{payload: <<sequence_number::16, _rest::binary>>} -> sequence_number end) == lost
+    # RFC 4588: a retransmission carries the original sequence number, then the original payload.
+    assert Enum.map(resent, & &1.payload) == Enum.map(lost ++ first, &<<&1::16, 1, 2, 3, 4>>)
   end
 end
