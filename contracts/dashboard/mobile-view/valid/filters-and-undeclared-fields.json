@@ -1,0 +1,149 @@
+{
+  "name": "filters-and-undeclared-fields",
+  "manifest": {
+    "schema_version": 1,
+    "id": "com.example.site-overview",
+    "name": "Site Overview",
+    "version": "1.0.0",
+    "vendor": "Example Corp",
+    "renderer": {
+      "kind": "browser_module",
+      "interface_version": "dashboard-browser-module-v1",
+      "artifact": "renderer.js",
+      "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "trust": "trusted"
+    },
+    "data_frames": [
+      {
+        "id": "sites",
+        "query": "in:wifi_sites",
+        "encoding": "arrow_ipc",
+        "limit": 2000,
+        "fields": [
+          "site_code",
+          "name",
+          "longitude",
+          "latitude",
+          "status",
+          "ap_count",
+          "down_count",
+          "device_uid"
+        ]
+      },
+      {
+        "id": "all_sites",
+        "query": "in:wifi_sites",
+        "encoding": "json_rows",
+        "limit": 1
+      },
+      {
+        "id": "site_totals",
+        "query": "in:wifi_sites",
+        "encoding": "json_rows"
+      }
+    ],
+    "capabilities": [
+      "srql.execute",
+      "map.deck.render"
+    ],
+    "settings_schema": {
+      "type": "object",
+      "properties": {
+        "theme": {
+          "type": "string",
+          "enum": [
+            "day",
+            "night"
+          ]
+        },
+        "api_key_secret_id": {
+          "type": "string",
+          "secretRef": true
+        }
+      }
+    },
+    "mobile_view": {
+      "version": 1,
+      "panels": [
+        {
+          "title": "Sites down",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          },
+          "where": {
+            "region": "$region",
+            "ap_count": 3,
+            "wifi.enabled": true,
+            "status": "up"
+          }
+        },
+        {
+          "title": "Sites up",
+          "visual_type": "stat",
+          "frame": "site_totals",
+          "data_binding": {
+            "value_field": "down_count"
+          },
+          "where": {}
+        },
+        {
+          "title": "Sites",
+          "visual_type": "map",
+          "layers": [
+            {
+              "id": "sites",
+              "type": "scatterplot",
+              "frame": "all_sites",
+              "position": [
+                "lng",
+                "lat"
+              ],
+              "fill_color": "ok",
+              "radius": 8,
+              "where": {
+                "country": "XX"
+              }
+            }
+          ]
+        },
+        {
+          "title": "One vendor",
+          "visual_type": "map",
+          "layers": [
+            {
+              "id": "sites",
+              "type": "scatterplot",
+              "frame": "sites",
+              "position": [
+                "longitude",
+                "latitude"
+              ],
+              "fill_color": "ok",
+              "radius": 8,
+              "where": {
+                "vendor": "Example"
+              }
+            }
+          ]
+        }
+      ],
+      "variables": {
+        "region": {
+          "label": "Region",
+          "type": "string",
+          "options": [
+            "east",
+            "west"
+          ]
+        },
+        "theme": {
+          "label": "Theme",
+          "type": "string",
+          "default": "day"
+        }
+      }
+    }
+  }
+}

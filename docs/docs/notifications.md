@@ -395,9 +395,16 @@ time-to-page depend on transport latency and retry behaviour, so a policy stops
 meaning what its author read: a step-1 channel that retried for four minutes
 would silently push every later rung four minutes out.
 
-There is exactly **one** exception. After a snooze expires, the remaining step
-delays are measured from the **snooze expiry instant**. Snoozing is an explicit
-operator statement that the clock should restart.
+There are two exceptions.
+
+After a snooze expires, the remaining step delays are measured from the **snooze
+expiry instant**. Snoozing is an explicit operator statement that the clock
+should restart.
+
+A check runs every minute for open alerts of the last 24 hours that nothing has
+notified yet. When it finds one, the policy starts **at that moment**: the first
+step is sent, and later steps and repeats follow at their configured distance
+from it. Otherwise an alert found hours late would send every step at once.
 
 ### The cadence floor
 
@@ -1225,7 +1232,8 @@ rejected at save time, so it is not the cause.
 **"Escalation fired too early / too late."** Step delays are measured from alert
 fire time, not from the previous dispatch. If a step fired at an unexpected
 moment, check for a snooze: after a snooze expires, remaining delays are measured
-from the snooze expiry instant.
+from the snooze expiry instant. An alert whose first notification was missed
+starts its policy when the missed-notification check finds it.
 
 **"The email channel says it is healthy but nothing arrives."** Check the mailer
 diagnosis. A `non_delivering_adapter` result means the deployment resolved to the

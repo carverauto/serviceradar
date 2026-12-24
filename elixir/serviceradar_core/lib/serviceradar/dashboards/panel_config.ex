@@ -1,4 +1,4 @@
-defmodule ServiceRadarWebNG.Dashboards.Authored.PanelConfig do
+defmodule ServiceRadar.Dashboards.PanelConfig do
   @moduledoc """
   Shape rules for a panel's `display_config`, `visual_config`, `data_binding`
   and `layout`: table columns (null or absent means none) are objects naming
@@ -44,7 +44,9 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.PanelConfig do
   def validate_layout(layout) when is_map(layout) do
     Enum.find_value(@layout_keys, :ok, fn key ->
       value = column_value(layout, key)
-      if not (is_nil(value) or is_integer(value)), do: {:error, {:non_integer_layout, "layout.#{key}", value}}
+
+      if not (is_nil(value) or is_integer(value)),
+        do: {:error, {:non_integer_layout, "layout.#{key}", value}}
     end)
   end
 
@@ -91,7 +93,8 @@ defmodule ServiceRadarWebNG.Dashboards.Authored.PanelConfig do
     if Enum.any?(fields, &(&1.name == field)), do: :ok, else: {:error, reason}
   end
 
-  def validate_field_name(_fields, field, _reason), do: {:error, {:invalid_field_reference, field}}
+  def validate_field_name(_fields, field, _reason),
+    do: {:error, {:invalid_field_reference, field}}
 
   defp visual_config_field_refs(config) do
     top_level =

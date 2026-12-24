@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileSpec do
   alias OpenApiSpex.PathItem
   alias OpenApiSpex.Schema
   alias OpenApiSpex.Tag
+  alias ServiceRadarWebNGWeb.OpenAPI.MobileAlertSpec
   alias ServiceRadarWebNGWeb.OpenAPI.MobileDashboardSpec
 
   @tag_name "mobile"
@@ -28,7 +29,10 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileSpec do
 
   @spec paths() :: map()
   def paths do
-    Map.merge(MobileDashboardSpec.paths(@tag_name), %{
+    @tag_name
+    |> MobileDashboardSpec.paths()
+    |> Map.merge(MobileAlertSpec.paths(@tag_name))
+    |> Map.merge(%{
       "/.well-known/serviceradar/mobile" => %PathItem{get: discovery_operation()},
       "/api/mobile/v1/bootstrap" => %PathItem{get: bootstrap_operation()}
     })
@@ -36,7 +40,9 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileSpec do
 
   @spec schemas() :: %{String.t() => Schema.t()}
   def schemas do
-    Map.merge(MobileDashboardSpec.schemas(), %{
+    MobileDashboardSpec.schemas()
+    |> Map.merge(MobileAlertSpec.schemas())
+    |> Map.merge(%{
       "MobileDiscovery" => discovery_schema(),
       "MobileBootstrap" => bootstrap_schema(),
       "MobileError" => %{object(%{error: string(), message: string()}) | required: [:error]}
@@ -114,6 +120,10 @@ defmodule ServiceRadarWebNGWeb.OpenAPI.MobileSpec do
           type: %Schema{type: :string, enum: ["authored", "package"]},
           id: string(),
           title: string(),
+          native: %Schema{
+            type: :boolean,
+            description: "Whether the apps can draw this package. False for authored dashboards, which they always draw."
+          },
           path: path("The dashboard's page in the web UI.")
         })
         | nullable: true,

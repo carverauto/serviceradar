@@ -52,7 +52,7 @@ defmodule ServiceRadarWebNGWeb.MobileBootstrapDbTest do
     {:ok, viewer} = User.update_homepage_preference(viewer, homepage, actor: viewer)
 
     home = token |> bootstrap() |> json_response(200) |> Map.fetch!("home_dashboard")
-    assert %{"type" => "authored", "id" => id, "title" => ^title, "path" => path} = home
+    assert %{"type" => "authored", "native" => false, "id" => id, "title" => ^title, "path" => path} = home
     assert id == dashboard.id
     assert build_conn() |> log_in_user(viewer) |> get(~p"/") |> redirected_to() == path
 
@@ -86,6 +86,7 @@ defmodule ServiceRadarWebNGWeb.MobileBootstrapDbTest do
              "type" => "package",
              "id" => instance.route_slug,
              "title" => instance.name,
+             "native" => false,
              "path" => "/dashboards/#{instance.route_slug}"
            }
   end

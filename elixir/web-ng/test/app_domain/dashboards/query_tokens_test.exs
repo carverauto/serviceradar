@@ -18,6 +18,27 @@ defmodule ServiceRadarWebNG.Dashboards.QueryTokensTest do
     end
   end
 
+  test "filters are read as filters of the rows, not as part of an aggregate" do
+    filters = [~s(site:"SITE 01"), "online:true"]
+
+    for {query, filtered} <- [
+          {"in:devices", ~s(in:devices site:"SITE 01" online:true)},
+          {~s(limit:5 in:devices stats:count(\) as n by site),
+           ~s(limit:5 in:devices site:"SITE 01" online:true stats:count(\) as n by site)}
+        ] do
+      assert QueryTokens.put_filters(query, filters) == filtered
+    end
+  end
+
+  test "a query with a time range of its own is told from one with a bucket size" do
+    for query <- ["in:logs time:last_7d", "in:logs timeframe:last_7d", "in:devices first_seen:last_7d"] do
+      assert QueryTokens.timed?(query)
+    end
+
+    refute QueryTokens.timed?("in:logs stats:count(\) as n by time:5m")
+    refute QueryTokens.timed?(~s(in:logs message:"at time:last_7d"))
+  end
+
   test "put_time leaves values and bucket sizes that look like a range alone" do
     for query <- [
           ~s(in:logs message:"at time:last_7d ok"),

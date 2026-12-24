@@ -176,7 +176,7 @@ per-plugin detail view:
   - LiveView, domain and integration tests for the above.
 - **Data:**
   - new `update_policy` and `update_policy_source`
-    (`migration_default | operator`) columns on assignments and target
+    (`migration_default | default | operator`) columns on assignments and target
     policies;
   - an artifact kind on `AddonRollout` / `AddonRolloutTarget` so they also
     carry Wasm plugin rollouts;

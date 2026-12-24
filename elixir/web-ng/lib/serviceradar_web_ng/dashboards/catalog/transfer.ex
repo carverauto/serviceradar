@@ -42,13 +42,13 @@ defmodule ServiceRadarWebNG.Dashboards.Catalog.Transfer do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Dashboards.AuthoredDashboard
+  alias ServiceRadar.Dashboards.Definition
   alias ServiceRadar.Dashboards.Folder
   alias ServiceRadar.Dashboards.FolderTree
   alias ServiceRadar.Dashboards.FolderVariables
   alias ServiceRadar.Repo
   alias ServiceRadarWebNG.Dashboards.Catalog
   alias ServiceRadarWebNG.Dashboards.Catalog.Folders
-  alias ServiceRadarWebNG.Dashboards.Definition
   alias ServiceRadarWebNG.Dashboards.DefinitionSerializer
   alias ServiceRadarWebNG.Dashboards.SystemReports
 

@@ -4,6 +4,15 @@
 
 - Preview camera sets, walls, playback and snapshots offline
   in `dashboard dev`. See the [camera mock guide](README.md#harness-camera-mock).
+- `mobile` in `dashboard.config` describes what the phone apps draw for a package:
+  the view itself, or the path of a `.json` file or `.mjs` module. `dashboard
+  validate` and `dashboard build` check it, and `dashboard build` writes it to the
+  manifest as `mobile_view`. `--no-mobile-view` leaves it out, for servers that do
+  not know the key.
+- `dashboard dev` shows the mobile view at `/mobile` at phone size, drawn from the
+  sample frames, and redraws it when its file changes.
+- The `react-map` template has a mobile view, and lists its frame's `fields` as names,
+  the only form servers accept.
 
 ## 0.3.0
 

@@ -1,0 +1,303 @@
+{
+  "error": null,
+  "pagination": {
+    "limit": 100,
+    "next_cursor": null,
+    "prev_cursor": null
+  },
+  "results": [
+    {
+      "agent_id": "agent-site01",
+      "agent_list": [],
+      "availability_agents": null,
+      "availability_changed_at": "2026-06-10T09:15:00.000000Z",
+      "availability_conflict": false,
+      "availability_decided_by": null,
+      "availability_source_agent_id": null,
+      "availability_state": "available",
+      "created_time": "2026-05-01T08:00:00.000000Z",
+      "deleted_at": null,
+      "deleted_by": null,
+      "deleted_reason": null,
+      "device_type": "Switch",
+      "discovery_sources": [
+        "mapper",
+        "sweep"
+      ],
+      "domain": null,
+      "first_seen": "2026-05-01T08:00:00.000000Z",
+      "first_seen_time": "2026-05-01T08:00:00.000000Z",
+      "gateway_id": "gateway-site01",
+      "groups": null,
+      "hostname": "host01.example.com",
+      "hw_info": {
+        "serial_number": "EXAMPLE-0001"
+      },
+      "ip": "192.0.2.10",
+      "is_active": true,
+      "is_available": true,
+      "is_compliant": null,
+      "is_managed": true,
+      "is_trusted": null,
+      "last_seen": "2026-06-12T11:58:30.123456Z",
+      "last_seen_time": "2026-06-12T11:58:30.123456Z",
+      "mac": "00:00:5E:00:53:01",
+      "metadata": {
+        "snmp_location": "SITE01 Hall A"
+      },
+      "model": "EX-48",
+      "modified_time": "2026-06-12T11:58:30.123456Z",
+      "name": "Access switch 1",
+      "network_interfaces": [
+        {
+          "ip": "192.0.2.10",
+          "name": "eth0"
+        }
+      ],
+      "org": null,
+      "os": {
+        "name": "Example OS",
+        "version": "2.1"
+      },
+      "owner": null,
+      "partition": "default",
+      "region": null,
+      "risk_level": null,
+      "risk_level_id": null,
+      "risk_score": null,
+      "source_retired_at": null,
+      "subnet_uid": null,
+      "switch_port_attachment": null,
+      "tags": {
+        "site": "SITE01"
+      },
+      "type": "Switch",
+      "type_id": 12,
+      "uid": "sr:00000000-0000-4000-8000-0000000000d1",
+      "uid_alt": null,
+      "vendor_name": "Example Corp",
+      "vlan_uid": null,
+      "zone": null
+    },
+    {
+      "agent_id": null,
+      "agent_list": null,
+      "availability_agents": null,
+      "availability_changed_at": null,
+      "availability_conflict": false,
+      "availability_decided_by": null,
+      "availability_source_agent_id": null,
+      "availability_state": "unknown",
+      "created_time": "2026-06-11T10:00:00.000000Z",
+      "deleted_at": null,
+      "deleted_by": null,
+      "deleted_reason": null,
+      "device_type": null,
+      "discovery_sources": null,
+      "domain": null,
+      "first_seen": null,
+      "first_seen_time": null,
+      "gateway_id": null,
+      "groups": null,
+      "hostname": null,
+      "hw_info": null,
+      "ip": "192.0.2.11",
+      "is_active": null,
+      "is_available": null,
+      "is_compliant": null,
+      "is_managed": null,
+      "is_trusted": null,
+      "last_seen": null,
+      "last_seen_time": null,
+      "mac": null,
+      "metadata": null,
+      "model": null,
+      "modified_time": "2026-06-11T10:00:00.000000Z",
+      "name": null,
+      "network_interfaces": null,
+      "org": null,
+      "os": null,
+      "owner": null,
+      "partition": "default",
+      "region": null,
+      "risk_level": null,
+      "risk_level_id": null,
+      "risk_score": null,
+      "source_retired_at": null,
+      "subnet_uid": null,
+      "switch_port_attachment": null,
+      "tags": null,
+      "type": null,
+      "type_id": 0,
+      "uid": "sr:00000000-0000-4000-8000-0000000000d2",
+      "uid_alt": null,
+      "vendor_name": null,
+      "vlan_uid": null,
+      "zone": null
+    }
+  ],
+  "schema": {
+    "columns": [
+      "uid",
+      "type_id",
+      "type",
+      "name",
+      "hostname",
+      "ip",
+      "mac",
+      "uid_alt",
+      "vendor_name",
+      "model",
+      "domain",
+      "zone",
+      "subnet_uid",
+      "vlan_uid",
+      "region",
+      "first_seen_time",
+      "last_seen_time",
+      "created_time",
+      "modified_time",
+      "risk_level_id",
+      "risk_level",
+      "risk_score",
+      "is_managed",
+      "is_compliant",
+      "is_trusted",
+      "os",
+      "hw_info",
+      "network_interfaces",
+      "owner",
+      "org",
+      "groups",
+      "agent_list",
+      "gateway_id",
+      "agent_id",
+      "availability_source_agent_id",
+      "discovery_sources",
+      "is_available",
+      "availability_state",
+      "availability_decided_by",
+      "availability_changed_at",
+      "availability_conflict",
+      "availability_agents",
+      "is_active",
+      "tags",
+      "metadata",
+      "deleted_at",
+      "deleted_by",
+      "deleted_reason",
+      "source_retired_at",
+      "partition",
+      "switch_port_attachment"
+    ]
+  },
+  "viz": {
+    "columns": [
+      {
+        "name": "uid",
+        "semantic": "id",
+        "type": "text"
+      },
+      {
+        "name": "hostname",
+        "semantic": "label",
+        "type": "text"
+      },
+      {
+        "name": "ip",
+        "type": "text"
+      },
+      {
+        "name": "mac",
+        "type": "text"
+      },
+      {
+        "name": "gateway_id",
+        "semantic": "id",
+        "type": "text"
+      },
+      {
+        "name": "agent_id",
+        "semantic": "id",
+        "type": "text"
+      },
+      {
+        "name": "discovery_sources",
+        "type": "text_array"
+      },
+      {
+        "name": "is_available",
+        "type": "bool"
+      },
+      {
+        "name": "availability",
+        "semantic": "label",
+        "type": "text"
+      },
+      {
+        "name": "availability_source",
+        "type": "text"
+      },
+      {
+        "name": "availability_class",
+        "type": "text"
+      },
+      {
+        "name": "availability_conflict",
+        "type": "bool"
+      },
+      {
+        "name": "agents_up",
+        "type": "int"
+      },
+      {
+        "name": "agents_total",
+        "type": "int"
+      },
+      {
+        "name": "first_seen",
+        "semantic": "time",
+        "type": "timestamptz"
+      },
+      {
+        "name": "last_seen",
+        "semantic": "time",
+        "type": "timestamptz"
+      },
+      {
+        "name": "last_heartbeat",
+        "semantic": "time",
+        "type": "timestamptz"
+      },
+      {
+        "name": "vlan_uid",
+        "type": "text"
+      },
+      {
+        "name": "switch_port_attachment",
+        "type": "jsonb"
+      },
+      {
+        "name": "device_type",
+        "type": "text"
+      },
+      {
+        "name": "service_type",
+        "type": "text"
+      },
+      {
+        "name": "service_status",
+        "type": "text"
+      },
+      {
+        "name": "metadata",
+        "type": "jsonb"
+      }
+    ],
+    "suggestions": [
+      {
+        "kind": "table"
+      }
+    ]
+  }
+}

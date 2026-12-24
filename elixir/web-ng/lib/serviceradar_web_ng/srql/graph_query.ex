@@ -16,17 +16,15 @@ defmodule ServiceRadarWebNG.SRQL.GraphQuery do
   @spec entity?(String.t() | nil) :: boolean()
   def entity?(entity), do: entity in @entities
 
-  @spec execute(String.t()) :: {:ok, [map()]} | {:error, String.t()}
+  @doc """
+  Runs `query`. A refused query is a message for the caller; a Dgraph read that
+  timed out or failed transiently stays a `ServiceRadar.Dgraph.TransientError`.
+  """
+  @spec execute(String.t()) :: {:ok, [map()]} | {:error, String.t() | Exception.t()}
   def execute(query) when is_binary(query) do
     with {:ok, ast_json} <- Native.parse_ast(query),
-         {:ok, ast} <- Jason.decode(ast_json),
-         {:ok, _rows} = ok <- run(ast) do
-      ok
-    else
-      # A JSON decode failure, or a Dgraph read that timed out or failed transiently
-      # (`ServiceRadar.Dgraph.TransientError`), is reported by its message.
-      {:error, error} when is_exception(error) -> {:error, Exception.message(error)}
-      {:error, reason} -> {:error, reason}
+         {:ok, ast} <- Jason.decode(ast_json) do
+      run(ast)
     end
   end
 

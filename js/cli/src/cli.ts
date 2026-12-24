@@ -135,8 +135,8 @@ Top-level commands:
 
 Common dashboard subcommands:
   serviceradar-cli dashboard init <name> [--template react-map|react-table|react-blank|blueprint] [--package-id com.example.foo] [--no-install]
-  serviceradar-cli dashboard build [--config dashboard.config.mjs] [--out-dir dist]
-  serviceradar-cli dashboard manifest [--config dashboard.config.mjs] [--out-dir dist]
+  serviceradar-cli dashboard build [--config dashboard.config.mjs] [--out-dir dist] [--no-mobile-view]
+  serviceradar-cli dashboard manifest [--config dashboard.config.mjs] [--out-dir dist] [--no-mobile-view]
   serviceradar-cli dashboard validate [--config dashboard.config.mjs]
   serviceradar-cli dashboard dev [--config dashboard.config.mjs] [--port 4177] [--no-hmr] [--no-build] [--open] [--mapbox-token pk.…]
   serviceradar-cli dashboard publish --instance <url> [--route <slug>] [--token <bearer>] [--enable] [--yes]
@@ -194,15 +194,20 @@ Commands:
             scoped styles).
   build     Build renderer.js with SDK Vite defaults, write manifest, and copy samples.
             Runs validate first; refuses to write dist/ on validation failure.
+            A \`mobile\` view in dashboard.config goes into the manifest as
+            mobile_view. Servers that do not know that key refuse the package;
+            build for them with --no-mobile-view.
   manifest  Compute renderer SHA256 and write dist/manifest.json.
   validate  Static check: dashboard.config.mjs shape, manifest required fields,
             samples.frames against declared data_frames, samples.settings against
-            settings_schema. No build, no network.
+            settings_schema, and the frames, fields and variables that the
+            mobile view names. No build, no network.
   dev       Serve the dashboard against the SDK harness with HMR. Vite middleware
             mode imports the renderer entry directly so source edits remount the
             renderer without a page reload. Pass --no-hmr for the legacy build-once
             harness, --open to open the browser, --mapbox-token to override the
-            sample-settings token.
+            sample-settings token. /mobile shows the mobile view at phone size,
+            drawn from the sample frames.
   import    Verify manifest/artifact and optionally run a local import command.
   list      List dashboard packages installed on an instance. Prints manifest id,
             version, enabled state, and route per package. Requires

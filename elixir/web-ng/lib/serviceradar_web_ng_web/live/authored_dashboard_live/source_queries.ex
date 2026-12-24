@@ -6,8 +6,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries do
   through the source query id recorded in panel metadata.
   """
 
+  alias ServiceRadar.Dashboards.Definition
   alias ServiceRadarWebNG.Dashboards
-  alias ServiceRadarWebNG.Dashboards.Definition
   alias ServiceRadarWebNG.Dashboards.QueryTokens
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.LayoutHelpers
 

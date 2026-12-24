@@ -322,6 +322,11 @@ defmodule ServiceRadar.Jobs.SettingsBackupCollectorAndDestinationTest do
               style_light:
                 "https://api.mapbox.com/styles/v1/mapbox/light-v11?access_token=inline-mapbox-token&fresh=true",
               style_dark: "mapbox://styles/mapbox/dark-v11",
+              tile_url_light:
+                "https://tiles.example.com/{z}/{x}/{y}.png?key=inline-tile-key&api_key=inline-tile-api-key&apikey=inline-tile-apikey&style=day",
+              tile_url_dark:
+                "https://tiles.example.com/night's/{z}/{x}/{y}.png?token=inline-tile-token&access_token=inline-tile-access&subscription-key=inline-tile-subscription",
+              tile_attribution: "Example Maps",
               encrypted_access_token: @synthetic_ciphertext
             }
           ]
@@ -378,6 +383,7 @@ defmodule ServiceRadar.Jobs.SettingsBackupCollectorAndDestinationTest do
             "inline-ipinfo-token",
             "inline-otx-key",
             "inline-mapbox-token",
+            "inline-tile-",
             "inline-mail-pass",
             "inline-mail-secret"
           ] do
@@ -423,6 +429,10 @@ defmodule ServiceRadar.Jobs.SettingsBackupCollectorAndDestinationTest do
                "https://api.mapbox.com/styles/v1/mapbox/light-v11?fresh=true"
 
       assert mapbox["style_dark"] == "mapbox://styles/mapbox/dark-v11"
+
+      assert mapbox["tile_url_light"] == "https://tiles.example.com/{z}/{x}/{y}.png?style=day"
+      assert mapbox["tile_url_dark"] == "https://tiles.example.com/night's/{z}/{x}/{y}.png"
+      assert mapbox["tile_attribution"] == "Example Maps"
 
       assert [mail] = decoded["settings"]["outbound_mail_settings"]
       assert mail["from_email"] == "noreply@example.com"

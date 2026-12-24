@@ -28,9 +28,8 @@ defmodule ServiceRadarWebNGWeb.Api.ApiEndpointIntegrationTest do
   @ip "127.0.0.1"
 
   # Stub SRQL handler that returns a *non-string* error reason (a tagged
-  # tuple, like the `%Postgrex.Error{}` the DB-execution path can surface).
-  # Guards the QueryController fix that coerces such reasons instead of
-  # crashing `to_string/1` into a 500.
+  # tuple, like the `%Postgrex.Error{}` the DB-execution path can surface),
+  # which `to_string/1` would crash on.
   defmodule NonStringErrorStub do
     @moduledoc false
     def query_request(_params), do: {:error, {:db_failure, "boom", %{code: 42}}}
@@ -513,7 +512,7 @@ defmodule ServiceRadarWebNGWeb.Api.ApiEndpointIntegrationTest do
     end
 
     @tag :web_ng_shared_fixture_db
-    test "a non-string SRQL error reason is coerced to 400, never a 500", ctx do
+    test "a failure behind the query is a 503 to try again that does not show its cause", ctx do
       previous = Application.get_env(:serviceradar_web_ng, :srql_module)
       Application.put_env(:serviceradar_web_ng, :srql_module, NonStringErrorStub)
 
@@ -526,8 +525,7 @@ defmodule ServiceRadarWebNGWeb.Api.ApiEndpointIntegrationTest do
       end)
 
       conn = post(authed(ctx), ~p"/api/query", %{"query" => "in:devices"})
-      body = json_response(conn, 400)
-      assert is_binary(body["error"])
+      refute conn |> json_response(503) |> inspect() =~ "boom"
     end
 
     @tag :web_ng_shared_fixture_db

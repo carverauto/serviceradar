@@ -1,0 +1,222 @@
+{
+  "error": null,
+  "pagination": {
+    "limit": 50,
+    "next_cursor": null,
+    "prev_cursor": null
+  },
+  "results": [
+    {
+      "acknowledged_at": null,
+      "acknowledged_by": null,
+      "agent_uid": "agent-site01",
+      "comparison": "greater_than",
+      "created_at": "2026-06-12T11:40:00.250000Z",
+      "description": "CPU usage was above 90 % for 5 minutes",
+      "device_uid": "sr:00000000-0000-4000-8000-0000000000d1",
+      "escalated_at": "2026-06-12T11:50:00Z",
+      "escalation_level": 1,
+      "escalation_reason": "Not acknowledged for 10 minutes",
+      "event_id": null,
+      "event_time": null,
+      "id": "00000000-0000-4000-8000-0000000000e1",
+      "last_notification_at": "2026-06-12T11:50:01Z",
+      "metadata": {
+        "site": "SITE01"
+      },
+      "metric_name": "cpu.usage_percent",
+      "metric_value": 97.5,
+      "notification_count": 2,
+      "resolution_note": null,
+      "resolved_at": null,
+      "resolved_by": null,
+      "service_check_id": null,
+      "severity": "critical",
+      "snooze_until": "2026-06-12T13:00:00.000000Z",
+      "source_id": "sr:00000000-0000-4000-8000-0000000000d1",
+      "source_type": "device",
+      "status": "escalated",
+      "suppressed_until": null,
+      "tags": [
+        "cpu"
+      ],
+      "threshold_value": 90.0,
+      "title": "CPU usage is high on host01.example.com",
+      "triggered_at": "2026-06-12T11:40:00Z",
+      "updated_at": "2026-06-12T11:50:01.000000Z"
+    },
+    {
+      "acknowledged_at": null,
+      "acknowledged_by": null,
+      "agent_uid": null,
+      "comparison": null,
+      "created_at": "2026-06-12T10:05:00.000000Z",
+      "description": null,
+      "device_uid": null,
+      "escalated_at": null,
+      "escalation_level": null,
+      "escalation_reason": null,
+      "event_id": null,
+      "event_time": null,
+      "id": "00000000-0000-4000-8000-0000000000e2",
+      "last_notification_at": null,
+      "metadata": null,
+      "metric_name": null,
+      "metric_value": null,
+      "notification_count": null,
+      "resolution_note": null,
+      "resolved_at": null,
+      "resolved_by": null,
+      "service_check_id": null,
+      "severity": "warning",
+      "snooze_until": null,
+      "source_id": null,
+      "source_type": null,
+      "status": "pending",
+      "suppressed_until": null,
+      "tags": null,
+      "threshold_value": null,
+      "title": "Service check failed",
+      "triggered_at": "2026-06-12T10:05:00Z",
+      "updated_at": "2026-06-12T10:05:00.000000Z"
+    }
+  ],
+  "schema": {
+    "columns": [
+      "id",
+      "title",
+      "description",
+      "severity",
+      "status",
+      "source_type",
+      "source_id",
+      "service_check_id",
+      "device_uid",
+      "agent_uid",
+      "event_id",
+      "event_time",
+      "metric_name",
+      "metric_value",
+      "threshold_value",
+      "comparison",
+      "triggered_at",
+      "acknowledged_at",
+      "acknowledged_by",
+      "resolved_at",
+      "resolved_by",
+      "resolution_note",
+      "escalated_at",
+      "escalation_level",
+      "escalation_reason",
+      "notification_count",
+      "last_notification_at",
+      "suppressed_until",
+      "snooze_until",
+      "metadata",
+      "tags",
+      "created_at",
+      "updated_at"
+    ]
+  },
+  "viz": {
+    "columns": [
+      {
+        "name": "id",
+        "semantic": "id",
+        "type": "text"
+      },
+      {
+        "name": "title",
+        "type": "text"
+      },
+      {
+        "name": "description",
+        "type": "text"
+      },
+      {
+        "name": "severity",
+        "semantic": "label",
+        "type": "text"
+      },
+      {
+        "name": "status",
+        "semantic": "label",
+        "type": "text"
+      },
+      {
+        "name": "source_type",
+        "type": "text"
+      },
+      {
+        "name": "source_id",
+        "type": "text"
+      },
+      {
+        "name": "device_uid",
+        "type": "text"
+      },
+      {
+        "name": "agent_uid",
+        "type": "text"
+      },
+      {
+        "name": "metric_name",
+        "type": "text"
+      },
+      {
+        "name": "metric_value",
+        "type": "float"
+      },
+      {
+        "name": "threshold_value",
+        "type": "float"
+      },
+      {
+        "name": "comparison",
+        "type": "text"
+      },
+      {
+        "name": "triggered_at",
+        "semantic": "time",
+        "type": "timestamptz"
+      },
+      {
+        "name": "acknowledged_at",
+        "type": "timestamptz"
+      },
+      {
+        "name": "acknowledged_by",
+        "type": "text"
+      },
+      {
+        "name": "resolved_at",
+        "type": "timestamptz"
+      },
+      {
+        "name": "resolved_by",
+        "type": "text"
+      },
+      {
+        "name": "escalated_at",
+        "type": "timestamptz"
+      },
+      {
+        "name": "escalation_level",
+        "type": "int"
+      },
+      {
+        "name": "notification_count",
+        "type": "int"
+      },
+      {
+        "name": "tags",
+        "type": "text_array"
+      }
+    ],
+    "suggestions": [
+      {
+        "kind": "table"
+      }
+    ]
+  }
+}

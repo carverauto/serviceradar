@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"testing"
 	"time"
 
@@ -173,6 +174,11 @@ func TestStatusDocument(t *testing.T) {
 	} {
 		require.Contains(t, document, name)
 	}
+
+	hostname, err := os.Hostname()
+	require.NoError(t, err)
+	require.NotEmpty(t, hostname)
+	require.Equal(t, hostname, document["instance"])
 
 	for _, name := range []string{"client_udp", "relay_udp"} {
 		class, ok := document[name].(map[string]any)
