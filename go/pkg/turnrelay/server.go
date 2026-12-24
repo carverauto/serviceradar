@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"os"
 	"runtime"
 	"sync/atomic"
 	"time"
@@ -41,6 +42,7 @@ var errRelayAddress = errors.New("set " + envRelayAddress + ": the host does not
 type Server struct {
 	config    Config
 	log       *slog.Logger
+	instance  string
 	startedAt time.Time
 
 	credentials  *credentials
@@ -77,6 +79,11 @@ func newServer(ctx context.Context, config Config, log *slog.Logger, env environ
 		return nil, err
 	}
 
+	instance, err := os.Hostname()
+	if err != nil {
+		return nil, fmt.Errorf("host name: %w", err)
+	}
+
 	if !config.RelayAddress.IsValid() {
 		if config.RelayAddress, err = soleAddress(net.InterfaceAddrs); err != nil {
 			return nil, err
@@ -91,6 +98,7 @@ func newServer(ctx context.Context, config Config, log *slog.Logger, env environ
 	s := &Server{
 		config:      config,
 		log:         log,
+		instance:    instance,
 		startedAt:   env.now().UTC(),
 		credentials: &credentials{secret: secret, realm: config.Realm, now: env.now},
 		destinations: &destinations{

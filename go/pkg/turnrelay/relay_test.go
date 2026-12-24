@@ -168,7 +168,9 @@ func TestStatusDocument(t *testing.T) {
 	require.NoError(t, json.Unmarshal(response.Body.Bytes(), &document))
 
 	// These names are the contract with core's collector.
-	for _, name := range []string{"started_at", "ready", "draining", "allocations", "auth_rejected", "permissions_refused", "cpu"} {
+	for _, name := range []string{
+		"instance", "started_at", "ready", "draining", "allocations", "auth_rejected", "permissions_refused", "cpu",
+	} {
 		require.Contains(t, document, name)
 	}
 
@@ -183,15 +185,28 @@ func TestStatusDocument(t *testing.T) {
 			require.Contains(t, class, field)
 		}
 
-		require.Contains(t, class["receive_buffer"], "granted_bytes")
-		require.Contains(t, class["receive_buffer"], "requested_bytes")
+		for _, buffer := range []string{"receive_buffer", "send_buffer"} {
+			require.Contains(t, class[buffer], "granted_bytes")
+			require.Contains(t, class[buffer], "requested_bytes")
+		}
 	}
 
-	require.Contains(t, document["relay_ports"], "in_use")
-	require.Contains(t, document["relay_ports"], "capacity")
-	require.Contains(t, document["relay_ports"], "refused_allocations")
-	require.Contains(t, document["client_tcp"], "connections")
-	require.Contains(t, document["media"], "stale")
+	ports, ok := document["relay_ports"].(map[string]any)
+	require.True(t, ok)
+	require.Contains(t, ports, "in_use")
+	require.Contains(t, ports, "capacity")
+
+	for _, reason := range []string{"quota", "ports", "draining"} {
+		require.Contains(t, ports["refused_allocations"], reason)
+	}
+
+	for _, name := range []string{"connections", "max_connections", "refused_connections", "bytes_in", "bytes_out"} {
+		require.Contains(t, document["client_tcp"], name)
+	}
+
+	for _, name := range []string{"addresses", "stale", "lookup_failures"} {
+		require.Contains(t, document["media"], name)
+	}
 }
 
 func TestReadyAfterTheFirstResolution(t *testing.T) {

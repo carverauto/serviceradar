@@ -21,6 +21,7 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
   alias ServiceRadar.Observability.CapacityForecasting.Worker
   alias ServiceRadar.Observability.StatefulAlertEngine.RecoveryWorker
   alias ServiceRadar.Security.AuditVersionRetentionWorker
+  alias ServiceRadar.WebRTC.RelayMonitor
   alias ServiceRadarCoreElx.CameraRelay.MediaPorts
   alias ServiceRadarRecording.Storage
 
@@ -561,6 +562,16 @@ defmodule ServiceRadarCoreElx.ProductionRuntimeConfigTest do
 
     with_env("SERVICERADAR_WEBRTC_SINGLE_HOP_TURN_HOST", "turn.example.com")
     assert read_prod_config()[:serviceradar_core_elx][:webrtc_single_hop_turn_host] == "turn.example.com"
+  end
+
+  test "prod config monitors a TURN relay only when its status address is set" do
+    with_env("SERVICERADAR_WEBRTC_RELAY_STATUS_ADDRESS", nil)
+    assert read_prod_config()[:serviceradar_core][RelayMonitor] == [target: nil]
+
+    with_env("SERVICERADAR_WEBRTC_RELAY_STATUS_ADDRESS", "relays.example.com:9478")
+
+    assert read_prod_config()[:serviceradar_core][RelayMonitor] ==
+             [target: %{host: "relays.example.com", port: 9478}]
   end
 
   # Module-scoped blocks are the drift this file was written to catch, but the
