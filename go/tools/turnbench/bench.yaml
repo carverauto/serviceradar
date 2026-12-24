@@ -12,7 +12,7 @@
 #     '/out/turnbench -media "$POD_IP" -server '"$relay"':3478 -status http://'"$relay"':9478/status'
 #
 # Set the relay image before you apply. Run it three times, each time with new
-# pods, and also with -pace and with -front set to the proxy in use.
+# pods, and also with -pace and with -server set to the proxy in use.
 apiVersion: v1
 kind: Service
 metadata:

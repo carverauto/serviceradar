@@ -34,7 +34,7 @@ var (
 )
 
 type options struct {
-	server, front    string
+	server           string
 	statusURL        string
 	secret, label    string
 	steps            []int
@@ -95,8 +95,7 @@ func parse(args []string) (options, error) {
 	)
 
 	flags := flag.NewFlagSet("turnbench", flag.ContinueOnError)
-	flags.StringVar(&opts.server, "server", "", "relay ip:port")
-	flags.StringVar(&opts.front, "front", "", "address the browsers dial if it is not -server, such as a proxy")
+	flags.StringVar(&opts.server, "server", "", "relay ip:port, or a proxy in front of it")
 	flags.StringVar(&opts.statusURL, "status", "", "relay status URL, http://ip:9478/status")
 	flags.StringVar(&secretEnv, "secret-env", "TURN_SECRET", "environment variable with the TURN REST secret")
 	flags.StringVar(&opts.label, "label", "", "label copied to the output")
@@ -115,10 +114,6 @@ func parse(args []string) (options, error) {
 
 	if err := flags.Parse(args); err != nil {
 		return options{}, err
-	}
-
-	if opts.front == "" {
-		opts.front = opts.server
 	}
 
 	if opts.keyframe < 1 || opts.frame < 1 || opts.fps < 1 || opts.group < 1 || opts.size < headerBytes {

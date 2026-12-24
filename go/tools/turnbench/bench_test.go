@@ -60,7 +60,7 @@ func TestParse(t *testing.T) {
 
 	opts, err := parse([]string{"-server", "192.0.2.7:3478", "-media", "192.0.2.8", "-media-ports", "50000-50010", "-steps", "1,5"})
 	require.NoError(t, err)
-	require.Equal(t, "192.0.2.7:3478", opts.front)
+	require.Equal(t, "192.0.2.7:3478", opts.server)
 	require.Equal(t, netip.MustParseAddr("192.0.2.8"), opts.media)
 	require.Equal(t, []int{1, 5}, opts.steps)
 	require.EqualValues(t, 50010, opts.portMax)

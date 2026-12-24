@@ -69,7 +69,7 @@ func (b *bench) newViewer(ctx context.Context, number int) (*viewer, error) {
 		return nil, err
 	}
 
-	server, err := net.ResolveUDPAddr("udp", b.opts.front)
+	server, err := net.ResolveUDPAddr("udp", b.opts.server)
 	if err != nil {
 		return nil, errors.Join(err, media.Close())
 	}
