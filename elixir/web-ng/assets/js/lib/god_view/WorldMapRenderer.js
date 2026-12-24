@@ -11,6 +11,7 @@ import {WorldSceneTraffic} from "./world_scene_traffic"
 import {WorldMembership} from "./world_membership"
 import {WorldFilterPanel} from "./world_filter_panel"
 import {capabilityIdentity} from "./bitmap_capability"
+import {detectThemeMode} from "./lifecycle_bootstrap_state_defaults_methods"
 import WorldTileLayer from "./world_tile_layer"
 import {buildWorldEdgeSummary, buildWorldEdgeTooltip} from "./world_edge_tooltip"
 import {WORLD_EXTENT, WORLD_TILE_SIZE, MAX_TILE_BYTES} from "./world_tile_decode"
@@ -183,6 +184,15 @@ export default class WorldMapRenderer {
       if (this.detailRenderer && event.target.tagName === "CANVAS") this.dismissPanel()
     }, {signal: this.lifetime.signal})
     this.setOverview()
+    // The page sets data-theme for an explicit choice and for the system one.
+    this.theme = detectThemeMode()
+    this.themeObserver = new MutationObserver(() => {
+      const theme = detectThemeMode()
+      if (theme === this.theme) return
+      this.theme = theme
+      this.render()
+    })
+    this.themeObserver.observe(document.documentElement, {attributes: true, attributeFilter: ["data-theme"]})
     this.deck = new TopologyDeck({
       canvas: this.canvas, width: this.el.clientWidth, height: this.el.clientHeight,
       views: new OrthographicView({id: "god-view-world"}),
@@ -1023,7 +1033,7 @@ export default class WorldMapRenderer {
       membershipEnabled: membershipApplied || membershipBlocked,
       membershipPending: (membershipApplied && this.membership.pending && this.membership.entries.size === 0) || membershipBlocked,
       links: this.links, inferred: this.inferred, lastKnown: this.lastKnown,
-      filters: this.filters, visibleTileCount: this.visibleTileCount ?? 64,
+      filters: this.filters, visibleTileCount: this.visibleTileCount ?? 64, theme: this.theme,
       horizonSeverityById: this.horizonEgressEnabled ? this.horizonSeverityById : null,
       onViewportLoad: this.onViewportLoad, onTileSelection: this.onTileSelection, onTileError: this.onTileError, measureText: this.measureText,
     })], _animate: !this.detailRenderer && this.packetFlow})
@@ -1333,6 +1343,7 @@ export default class WorldMapRenderer {
     this.cache.destroy()
     this.sceneCache.clear()
     this.resize?.disconnect()
+    this.themeObserver?.disconnect()
     this.deck?.finalize()
     this.deck = null
   }

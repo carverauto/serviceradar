@@ -95,6 +95,7 @@ describe("world tile rendering contract", () => {
     vi.stubGlobal("document", {createElement: domNode, addEventListener() {}})
     vi.stubGlobal("window", {location: {pathname: "/topology"}, addEventListener() {}, removeEventListener() {}})
     vi.stubGlobal("ResizeObserver", class {observe() {} disconnect() {}})
+    vi.stubGlobal("MutationObserver", class {observe() {} disconnect() {}})
     vi.spyOn(luma, "createDevice").mockReturnValue(new Promise(() => {}))
     vi.spyOn(Deck.prototype, "_createAnimationLoop").mockReturnValue({start() {}, stop() {}, destroy() {}, setProps() {}})
     const {page, traffic, fetcher} = groveTraffic()
@@ -291,6 +292,7 @@ describe("world tile rendering contract", () => {
     vi.stubGlobal("document", {createElement: domNode, addEventListener() {}})
     vi.stubGlobal("window", {location: {pathname: "/topology"}, addEventListener() {}, removeEventListener() {}})
     vi.stubGlobal("ResizeObserver", class {observe() {} disconnect() {}})
+    vi.stubGlobal("MutationObserver", class {observe() {} disconnect() {}})
     vi.spyOn(luma, "createDevice").mockReturnValue(new Promise(() => {}))
     vi.spyOn(Deck.prototype, "_createAnimationLoop").mockReturnValue({start() {}, stop() {}, destroy() {}, setProps() {}})
     const renderer = new WorldMapRenderer({...domNode(), clientWidth: 800, clientHeight: 600}, vi.fn(), vi.fn())
@@ -365,6 +367,7 @@ describe("world tile rendering contract", () => {
     vi.stubGlobal("window", {location: {pathname: "/topology", href: "https://atlas.example.com/topology"},
       history: {state: null, replaceState}, addEventListener() {}, removeEventListener() {}})
     vi.stubGlobal("ResizeObserver", class {observe() {} disconnect() {}})
+    vi.stubGlobal("MutationObserver", class {observe() {} disconnect() {}})
     // Keep Deck's real camera lifecycle; only GPU startup and drawing are absent.
     vi.spyOn(luma, "createDevice").mockReturnValue(new Promise(() => {}))
     vi.spyOn(Deck.prototype, "_createAnimationLoop").mockReturnValue({start() {}, stop() {}, destroy() {}, setProps() {}})
@@ -657,6 +660,24 @@ describe("world tile rendering contract", () => {
     expect(layers(geometry, {...firstOverlay, generation: 2}).some(layer => layer.id.endsWith("-packets"))).toBe(false)
   })
 
+  it("draws dark ink and opaque packets on the light canvas", () => {
+    const geometry = tile()
+    const drawn = layers(geometry, overlay(geometry), {theme: "light"})
+    const brightness = color => color[0] + color[1] + color[2]
+    const nodes = drawn.find(layer => layer.id.endsWith("-nodes"))
+    const edge = drawn.find(layer => layer.id.endsWith("-edges"))
+    const packets = drawn.find(layer => layer.id.endsWith("-packets"))
+    const dark = layers(geometry, overlay(geometry))
+    // A light canvas needs darker, denser strokes than the glowing dark set.
+    expect(brightness(nodes.props.getLineColor(null, {index: 0})))
+      .toBeLessThan(brightness(dark.find(layer => layer.id.endsWith("-nodes")).props.getLineColor(null, {index: 0})))
+    expect(edge.props.getColor(null, {index: 0})[3])
+      .toBeGreaterThan(dark.find(layer => layer.id.endsWith("-edges")).props.getColor(null, {index: 0})[3])
+    // Additive blending adds light, so packets would vanish on a light canvas.
+    expect(packets.props.parameters).not.toEqual(dark.find(layer => layer.id.endsWith("-packets")).props.parameters)
+    expect(brightness(packets.props.cyan)).toBeLessThan(brightness(dark.find(layer => layer.id.endsWith("-packets")).props.cyan))
+  })
+
   it("requires Last known for retained links and never animates them", () => {
     const geometry = tile()
     geometry.edges[0].stale = true
@@ -701,6 +722,7 @@ describe("world tile rendering contract", () => {
     const domNode = () => document.createElement("div")
     vi.stubGlobal("window", {location: {pathname: "/topology"}, addEventListener() {}, removeEventListener() {}})
     vi.stubGlobal("ResizeObserver", class {observe() {} disconnect() {}})
+    vi.stubGlobal("MutationObserver", class {observe() {} disconnect() {}})
     vi.spyOn(luma, "createDevice").mockReturnValue(new Promise(() => {}))
     vi.spyOn(Deck.prototype, "_createAnimationLoop").mockReturnValue({start() {}, stop() {}, destroy() {}, setProps() {}})
     const handlers = new Map()

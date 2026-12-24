@@ -21,8 +21,8 @@ import {
 import {canonicalUtcInstant, formatUserTime} from "../../js/utils/user_time"
 
 const CHART_COLORS = ["#38bdf8", "#22c55e", "#f59e0b", "#ef4444", "#a78bfa"]
-const GRID_STROKE = "#1e293b"
-const TICK_STROKE = "#94a3b8"
+const GRID_STROKE = "var(--sr-color-line)"
+const TICK_STROKE = "var(--sr-color-muted)"
 const DEFAULT_TIME_ZONE = "Etc/UTC"
 const STATUS_COLORS = {
   success: "#22c55e",
@@ -136,7 +136,7 @@ function timeAxisMetadata(values, timeZone) {
 
 function EmptyChart({message = "No chartable data"}) {
   return (
-    <div className="flex h-full min-h-0 items-center justify-center rounded-lg border border-dashed border-slate-800 text-sm text-slate-500">
+    <div className="flex h-full min-h-0 items-center justify-center rounded-lg border border-dashed border-sr-line text-sm text-sr-muted">
       {message}
     </div>
   )
@@ -186,8 +186,8 @@ function ChartTooltip({active, payload, label, timezone, categoryFieldType}) {
   const canonical = categoryCanonicalInstant(label, categoryFieldType)
 
   return (
-    <div className="rounded-md border border-slate-700 bg-slate-950/95 px-3 py-2 text-xs shadow-xl shadow-cyan-950/30">
-      <div className="font-medium text-slate-100">
+    <div className="rounded-md border border-sr-line bg-sr-surface px-3 py-2 text-xs shadow-lg">
+      <div className="font-medium text-sr-ink">
         {canonical ? (
           <DashboardPanelUserTime value={canonical} timezone={timezone} />
         ) : (
@@ -198,7 +198,7 @@ function ChartTooltip({active, payload, label, timezone, categoryFieldType}) {
           })
         )}
       </div>
-      <div className="mt-1 font-mono text-slate-300">{item.payload.value_text}</div>
+      <div className="mt-1 font-mono text-sr-muted">{item.payload.value_text}</div>
     </div>
   )
 }
@@ -209,28 +209,28 @@ function CapacityForecastTooltip({active, payload, label, timezone}) {
   const data = payload.find(item => item?.payload)?.payload || {}
 
   return (
-    <div className="max-w-72 rounded-md border border-slate-700 bg-slate-950/95 px-3 py-2 text-xs shadow-xl shadow-cyan-950/30">
-      <div className="font-medium text-slate-100">{data.label || label}</div>
-      <div className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 font-mono text-slate-300">
+    <div className="max-w-72 rounded-md border border-sr-line bg-sr-surface px-3 py-2 text-xs shadow-lg">
+      <div className="font-medium text-sr-ink">{data.label || label}</div>
+      <div className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 font-mono text-sr-muted">
         {data.forecasted_at ? (
           <>
-            <span className="text-slate-500">Forecasted</span>
+            <span className="text-sr-muted">Forecasted</span>
             <span><DashboardPanelUserTime value={data.forecasted_at} timezone={timezone} /></span>
           </>
         ) : null}
-        <span className="text-slate-500">Current</span>
+        <span className="text-sr-muted">Current</span>
         <span>{data.current_text}</span>
-        <span className="text-slate-500">Projected</span>
+        <span className="text-sr-muted">Projected</span>
         <span>{data.projected_text}</span>
         {data.threshold !== null && data.threshold !== undefined ? (
           <>
-            <span className="text-slate-500">Threshold</span>
+            <span className="text-sr-muted">Threshold</span>
             <span>{data.threshold_text}</span>
           </>
         ) : null}
         {data.exhaustion_at ? (
           <>
-            <span className="text-slate-500">ETA</span>
+            <span className="text-sr-muted">ETA</span>
             <span><DashboardPanelUserTime value={data.exhaustion_at} timezone={timezone} /></span>
           </>
         ) : null}
@@ -339,8 +339,8 @@ function firstForecastThreshold(rows) {
 
 function forecastStatusTone(status, exhaustionAt) {
   const normalized = String(status || "").toLowerCase()
-  if (["skipped", "unknown"].includes(normalized)) return "text-slate-400"
-  return exhaustionAt ? "text-amber-300" : "text-emerald-300"
+  if (["skipped", "unknown"].includes(normalized)) return "text-sr-muted"
+  return exhaustionAt ? "text-amber-700 dark:text-amber-300" : "text-emerald-700 dark:text-emerald-300"
 }
 
 function CapacityForecastChart({chart, timezone}) {
@@ -354,26 +354,26 @@ function CapacityForecastChart({chart, timezone}) {
 
   return (
     <div
-      className="flex h-full min-h-0 flex-col gap-3 overflow-hidden text-slate-400"
+      className="flex h-full min-h-0 flex-col gap-3 overflow-hidden text-sr-muted"
       {...axisMetadata}
     >
       <div className="grid shrink-0 grid-cols-1 gap-2 text-xs sm:grid-cols-3">
-        <div className="rounded-md border border-slate-800 bg-slate-950/50 px-3 py-2">
-          <div className="text-slate-500">Current</div>
-          <div className="mt-1 font-mono text-sm text-slate-100">
+        <div className="rounded-md border border-sr-line bg-sr-canvas px-3 py-2">
+          <div className="text-sr-muted">Current</div>
+          <div className="mt-1 font-mono text-sm text-sr-ink">
             {latest.current_text}
             {unit}
           </div>
         </div>
-        <div className="rounded-md border border-slate-800 bg-slate-950/50 px-3 py-2">
-          <div className="text-slate-500">Projected</div>
-          <div className="mt-1 font-mono text-sm text-cyan-200">
+        <div className="rounded-md border border-sr-line bg-sr-canvas px-3 py-2">
+          <div className="text-sr-muted">Projected</div>
+          <div className="mt-1 font-mono text-sm text-sr-brand">
             {latest.projected_text}
             {unit}
           </div>
         </div>
-        <div className="rounded-md border border-slate-800 bg-slate-950/50 px-3 py-2">
-          <div className="text-slate-500">Exhaustion ETA</div>
+        <div className="rounded-md border border-sr-line bg-sr-canvas px-3 py-2">
+          <div className="text-sr-muted">Exhaustion ETA</div>
           <div
             className={`mt-1 truncate font-mono text-sm ${forecastStatusTone(latest.status, latest.exhaustion_at)}`}
           >
@@ -460,9 +460,9 @@ function CapacityForecastChart({chart, timezone}) {
 }
 
 function trendTone(trend) {
-  if (trend?.direction === "up") return "text-emerald-300"
-  if (trend?.direction === "down") return "text-rose-300"
-  return "text-slate-400"
+  if (trend?.direction === "up") return "text-emerald-700 dark:text-emerald-300"
+  if (trend?.direction === "down") return "text-rose-700 dark:text-rose-300"
+  return "text-sr-muted"
 }
 
 function trendArrow(trend) {
@@ -483,7 +483,7 @@ function TrendBadge({trend}) {
       <span className={`font-semibold ${trendTone(trend)}`}>
         {`${trendArrow(trend)} ${trendChange(trend)}`}
       </span>
-      {trend.label ? <span className="text-slate-500">{trend.label}</span> : null}
+      {trend.label ? <span className="text-sr-muted">{trend.label}</span> : null}
     </div>
   )
 }
@@ -506,18 +506,18 @@ function GaugeChart({gauge, trend}) {
         </ResponsiveChart>
       </div>
       <div className="min-w-0 overflow-hidden">
-        <div className="line-clamp-2 text-sm font-medium leading-5 text-slate-300">{gauge.label}</div>
-        <div className="mt-1 text-3xl font-semibold tracking-normal text-slate-100 sm:text-4xl">
+        <div className="line-clamp-2 text-sm font-medium leading-5 text-sr-muted">{gauge.label}</div>
+        <div className="mt-1 text-3xl font-semibold tracking-normal text-sr-ink sm:text-4xl">
           {gauge.text}
-          {gauge.percent === null ? null : <span className="text-xl text-slate-400">{gauge.unit}</span>}
+          {gauge.percent === null ? null : <span className="text-xl text-sr-muted">{gauge.unit}</span>}
         </div>
-        <div className="mt-2 line-clamp-2 text-xs leading-5 text-slate-400">{gauge.context}</div>
+        <div className="mt-2 line-clamp-2 text-xs leading-5 text-sr-muted">{gauge.context}</div>
         <TrendBadge trend={trend} />
-        <div className="mt-3 flex flex-wrap gap-2 text-xs leading-5 text-slate-400">
-          <span className="max-w-full rounded border border-slate-700 px-2 py-0.5">
+        <div className="mt-3 flex flex-wrap gap-2 text-xs leading-5 text-sr-muted">
+          <span className="max-w-full rounded border border-sr-line px-2 py-0.5">
             {gauge.numerator_text}
           </span>
-          <span className="max-w-full rounded border border-slate-700 px-2 py-0.5">
+          <span className="max-w-full rounded border border-sr-line px-2 py-0.5">
             {gauge.denominator_text}
           </span>
         </div>
@@ -538,7 +538,7 @@ export function Component({chart = {}, trend = null, timezone = DEFAULT_TIME_ZON
   )
 
   return (
-    <div className="h-full min-h-0 overflow-hidden text-slate-400" {...axisMetadata}>
+    <div className="h-full min-h-0 overflow-hidden text-sr-muted" {...axisMetadata}>
       <AxisChart
         visual={chart.style}
         rows={rows}

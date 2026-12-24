@@ -19,7 +19,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LifecycleComponents do
       id={@id}
       data-role="camera-removed-badge"
       title={"Removed: #{CameraLifecycleView.reason_label(@source.retired_reason)}"}
-      class="inline-flex items-center gap-1 rounded-md border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-amber-200"
+      class="inline-flex items-center gap-1 rounded-md border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-amber-700 dark:text-amber-200"
     >
       <.icon name="hero-archive-box-x-mark" class="size-3" /> Removed
     </span>
@@ -37,7 +37,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LifecycleComponents do
       id={@id}
       data-role="camera-missing-badge"
       title="Its vendor no longer reports this camera"
-      class="inline-flex items-center gap-1 rounded-md border border-zinc-500/50 bg-zinc-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-zinc-200"
+      class="inline-flex items-center gap-1 rounded-md border border-zinc-500/50 bg-zinc-500/15 px-1.5 py-0.5 text-[11px] font-semibold text-sr-muted"
     >
       <.icon name="hero-question-mark-circle" class="size-3" /> Missing
     </span>
@@ -56,7 +56,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LifecycleComponents do
       :if={CameraLifecycleView.retired?(@source)}
       id={@id}
       data-role="camera-removed-detail"
-      class={["text-[11px] text-amber-200", @class]}
+      class={["text-[11px] text-amber-700 dark:text-amber-200", @class]}
     >
       Removed
       <.user_time
@@ -93,7 +93,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LifecycleComponents do
       ]}
     >
       <div class="flex items-center gap-2 font-semibold">
-        <.icon name="hero-archive-box-x-mark" class="size-5 text-amber-400" />
+        <.icon name="hero-archive-box-x-mark" class="size-5 text-amber-700 dark:text-amber-400" />
         <span>This camera was removed</span>
       </div>
       <p class="text-xs text-sr-muted">

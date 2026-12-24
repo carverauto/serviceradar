@@ -95,7 +95,9 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.CameraPanel do
               <span>
                 <i class={camera_preview_dot_class(tile)}></i>{tile.label}
               </span>
+              <%!-- An open stream needs no second line; only a problem is worth one. --%>
               <small
+                :if={is_nil(tile.session)}
                 class={camera_preview_detail_class(tile)}
                 title={camera_preview_title(tile)}
                 data-testid="camera-tile-state"
@@ -247,8 +249,6 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.CameraPanel do
     end
   end
 
-  defp camera_preview_detail(%{session: session, detail: detail}) when not is_nil(session), do: detail
-
   defp camera_preview_detail(tile) do
     reason = camera_preview_block_reason(tile)
 
@@ -272,8 +272,6 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.Index.CameraPanel do
       true -> camera_status_dot_class(Map.get(tile, :source_status))
     end
   end
-
-  defp camera_preview_title(%{session: session}) when not is_nil(session), do: "Source: live relay (stream open)"
 
   defp camera_preview_title(tile) do
     relay_state = Map.get(tile, :error) || "no relay session"

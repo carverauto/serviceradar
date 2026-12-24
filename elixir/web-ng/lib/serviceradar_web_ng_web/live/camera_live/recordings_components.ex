@@ -939,11 +939,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
             </div>
           </div>
 
-          <%!-- Sleek Dark Pill Zoom Slider (- ━━●━━ +) --%>
+          <%!-- Pill Zoom Slider (- ━━●━━ +) --%>
           <form
             id="camera-timeline-zoom-form"
             phx-change="set_timeline_zoom"
-            class="mt-1.5 flex items-center gap-1 rounded-full border border-zinc-700/60 bg-zinc-900/90 px-1.5 py-0.5 text-zinc-100 shadow-xs"
+            class="mt-1.5 flex items-center gap-1 rounded-full border border-sr-line bg-sr-canvas px-1.5 py-0.5 text-sr-ink shadow-xs"
           >
             <button
               id="camera-timeline-zoom-out"
@@ -952,7 +952,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
               phx-value-direction="out"
               disabled={@timeline_span == "7d"}
               title="Zoom out"
-              class="flex size-4 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-zinc-300 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-35"
+              class="flex size-4 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-sr-muted transition-colors hover:bg-sr-subtle hover:text-sr-ink disabled:opacity-35"
             >
               -
             </button>
@@ -975,11 +975,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
               phx-value-direction="in"
               disabled={@timeline_span == "15m"}
               title="Zoom in"
-              class="flex size-4 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-zinc-300 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-35"
+              class="flex size-4 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-sr-muted transition-colors hover:bg-sr-subtle hover:text-sr-ink disabled:opacity-35"
             >
               +
             </button>
-            <span class="shrink-0 pl-0.5 font-mono text-[9px] font-medium text-zinc-400">
+            <span class="shrink-0 pl-0.5 font-mono text-[9px] font-medium text-sr-muted">
               {@timeline_span}
             </span>
           </form>
@@ -1010,7 +1010,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                   class={[
                     "rounded py-0.5 text-[10px] font-medium transition-colors",
                     if(@timeline_span == span,
-                      do: "bg-sr-ink text-sr-surface",
+                      do: "bg-sr-brand/15 text-sr-brand",
                       else: "text-sr-muted hover:text-sr-ink"
                     )
                   ]}
@@ -1505,7 +1505,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                   class={[
                     "rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
                     if(@timeline_source == val,
-                      do: "bg-sr-ink text-sr-surface",
+                      do: "bg-sr-brand/15 text-sr-brand",
                       else: "text-sr-muted hover:text-sr-ink"
                     )
                   ]}
@@ -1746,7 +1746,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 aria-valuenow="0"
                 aria-valuemax="0"
                 tabindex="0"
-                class="mt-2 select-none rounded-lg border border-sr-line bg-zinc-950/90 px-2.5 pt-2 pb-1.5"
+                class="mt-2 select-none rounded-lg border border-sr-line bg-sr-canvas px-2.5 pt-2 pb-1.5"
               >
                 <div
                   data-role="scrubber-track"
@@ -1821,7 +1821,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 <%!-- Subtle Scrubber Time Ticks --%>
                 <div
                   data-role="scrubber-ticks"
-                  class="mt-1 flex items-center justify-between font-mono text-[9px] text-zinc-400"
+                  class="mt-1 flex items-center justify-between font-mono text-[9px] text-sr-muted"
                 >
                 </div>
               </div>
@@ -2188,7 +2188,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 class={[
                   "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
                   if(@timeline_clips_mode == mode_val,
-                    do: "bg-sr-ink text-sr-surface",
+                    do: "bg-sr-brand/15 text-sr-brand",
                     else: "text-sr-muted hover:text-sr-ink"
                   )
                 ]}
@@ -2355,7 +2355,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 class={[
                   "rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors",
                   if((@timeline_min_severity || 0) == sev_val,
-                    do: "bg-sr-ink text-sr-surface",
+                    do: "bg-sr-brand/15 text-sr-brand",
                     else: "text-sr-muted hover:text-sr-ink"
                   )
                 ]}
@@ -3289,7 +3289,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
               aria-valuenow="0"
               aria-valuemax="0"
               tabindex="0"
-              class="mt-2 select-none rounded-lg border border-sr-line bg-zinc-950/90 px-2.5 pt-2 pb-1.5"
+              class="mt-2 select-none rounded-lg border border-sr-line bg-sr-canvas px-2.5 pt-2 pb-1.5"
             >
               <div
                 data-role="scrubber-track"
@@ -3350,7 +3350,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
 
               <div
                 data-role="scrubber-ticks"
-                class="mt-1 flex items-center justify-between font-mono text-[9px] text-zinc-400"
+                class="mt-1 flex items-center justify-between font-mono text-[9px] text-sr-muted"
               >
               </div>
             </div>

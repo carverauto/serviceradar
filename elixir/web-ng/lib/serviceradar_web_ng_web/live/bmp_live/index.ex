@@ -584,11 +584,11 @@ defmodule ServiceRadarWebNGWeb.BmpLive.Index do
   defp summary_tone_ring("critical"), do: "hover:border-rose-500/45"
   defp summary_tone_ring(_), do: "hover:border-sr-brand/30"
 
-  defp summary_icon_class("info"), do: "border-sky-500/25 bg-sky-500/10 text-sky-400"
-  defp summary_icon_class("warning"), do: "border-amber-400/30 bg-amber-400/10 text-amber-400"
-  defp summary_icon_class("success"), do: "border-emerald-500/25 bg-emerald-500/10 text-emerald-400"
-  defp summary_icon_class("error"), do: "border-rose-500/30 bg-rose-500/10 text-rose-400"
-  defp summary_icon_class("critical"), do: "border-rose-500/35 bg-rose-500/12 text-rose-300"
+  defp summary_icon_class("info"), do: "border-sky-500/25 bg-sky-500/10 text-sky-700 dark:text-sky-400"
+  defp summary_icon_class("warning"), do: "border-amber-400/30 bg-amber-400/10 text-amber-700 dark:text-amber-400"
+  defp summary_icon_class("success"), do: "border-emerald-500/25 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400"
+  defp summary_icon_class("error"), do: "border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400"
+  defp summary_icon_class("critical"), do: "border-rose-500/35 bg-rose-500/12 text-rose-600 dark:text-rose-300"
   defp summary_icon_class(_), do: "border-sr-line bg-sr-subtle text-sr-muted"
 
   defp summary_bar_class("info"), do: "bg-sky-400"

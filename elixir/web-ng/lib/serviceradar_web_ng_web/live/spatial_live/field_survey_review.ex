@@ -456,7 +456,7 @@ defmodule ServiceRadarWebNGWeb.SpatialLive.FieldSurveyReview do
                       title={ap_marker_title(ap)}
                       style={ap_marker_style(ap)}
                     >
-                      <.icon name="hero-wifi" class="size-3 text-sky-300" />
+                      <.icon name="hero-wifi" class="size-3 text-sky-700 dark:text-sky-300" />
                       {confidence_percent(ap.confidence)}
                     </span>
                   </div>
