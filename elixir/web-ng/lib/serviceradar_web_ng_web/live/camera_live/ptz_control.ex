@@ -10,7 +10,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
   session's messages.
 
   Opening a session takes control of the camera, so it happens on the first press
-  and not when the page loads.
+  and not when the page loads. Every `sync/1` instead has the camera prepared, so
+  that its presets are listed and the first press need not wait for the camera.
   """
 
   import Phoenix.Component, only: [assign: 3]
@@ -35,7 +36,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
     :agent_upgrade_required
   ]
 
-  # `presets` is `nil` until the camera has answered, also while a session opens.
+  # `presets` is `nil` until the camera has named them. `ready?` says that the
+  # session has opened, and `waiting_preset` is sent when it does.
   @type t :: %{
           camera_source_id: String.t(),
           user_id: String.t(),
@@ -43,10 +45,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
           unavailable: atom() | nil,
           controller: map() | nil,
           session: pid() | nil,
+          ready?: boolean(),
           presets: [map()] | nil,
           hold_id: String.t() | nil,
           moving?: boolean(),
-          home_waiting?: boolean(),
+          waiting_preset: String.t() | nil,
           may_be_moving?: boolean(),
           notice: atom() | nil
         }
@@ -110,7 +113,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
       when is_pid(session), do: request(socket, &deps(socket).session.hold(&1, hold_id))
 
   def handle_event("ptz_stop", _params, socket),
-    do: socket |> update_ptz(%{moving?: false}) |> request(&deps(socket).session.stop(&1))
+    do: socket |> update_ptz(%{moving?: false, waiting_preset: nil}) |> request(&deps(socket).session.stop(&1))
 
   def handle_event("ptz_take", _params, socket), do: take_control(socket)
 
@@ -132,6 +135,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
 
   def handle_info({:camera_ptz, id, event}, %{assigns: %{ptz: %{camera_source_id: id, session: session}}} = socket)
       when is_pid(session), do: session_event(event, socket)
+
+  def handle_info(
+        {:camera_ptz_prepared, id, prepared},
+        %{assigns: %{ptz: %{camera_source_id: id, unavailable: nil}}} = socket
+      ), do: answered(socket, prepared)
 
   # A session or camera this page already left.
   def handle_info(_message, socket), do: socket
@@ -157,7 +165,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
     socket = subscribe(socket, source.id)
 
     controller = deps(socket).session.controller(source.id)
-    assign(socket, :ptz, controls(socket, source, unavailable(socket, source), controller))
+    socket |> assign(:ptz, controls(socket, source, unavailable(socket, source), controller)) |> prepare()
   end
 
   defp controls(socket, source, unavailable, controller) do
@@ -167,13 +175,14 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
       capabilities: source.ptz_capabilities,
       unavailable: unavailable,
       controller: controller,
+      presets: nil,
       hold_id: nil,
       may_be_moving?: false,
       notice: nil
     })
   end
 
-  defp refresh(%{assigns: %{ptz: %{session: session}}} = socket, _source) when is_pid(session), do: socket
+  defp refresh(%{assigns: %{ptz: %{session: session}}} = socket, _source) when is_pid(session), do: prepare(socket)
 
   defp refresh(socket, source) do
     socket
@@ -183,7 +192,16 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
       unavailable: unavailable(socket, source),
       controller: deps(socket).session.controller(source.id)
     })
+    |> prepare()
   end
+
+  # A refusal is not shown: control then opens as it would without this.
+  defp prepare(%{assigns: %{ptz: %{unavailable: nil, camera_source_id: id}}} = socket) do
+    deps(socket).session.prepare(socket.assigns.current_scope, id)
+    socket
+  end
+
+  defp prepare(socket), do: socket
 
   defp subscribe(socket, id) do
     if MapSet.member?(socket.assigns.ptz_subscriptions, id) do
@@ -218,14 +236,14 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
   defp move(socket, move) do
     socket
     |> take_control()
-    |> update_ptz(%{hold_id: move.hold_id, home_waiting?: false})
+    |> update_ptz(%{hold_id: move.hold_id, waiting_preset: nil})
     |> request(&deps(socket).session.move(&1, move), %{moving?: true, may_be_moving?: false, notice: nil})
   end
 
   defp preset(%{assigns: %{ptz: %{session: nil}}} = socket, _id), do: socket
 
-  # Presets can be sent only once the camera has answered, but Home needs no list.
-  defp preset(%{assigns: %{ptz: %{presets: nil}}} = socket, "home"), do: update_ptz(socket, %{home_waiting?: true})
+  # Presets can be sent only once the session has opened.
+  defp preset(%{assigns: %{ptz: %{ready?: false}}} = socket, id), do: update_ptz(socket, %{waiting_preset: id})
 
   defp preset(socket, id), do: request(socket, &deps(socket).session.preset(&1, id), %{notice: nil})
 
@@ -275,16 +293,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
   defp refused(socket, reason), do: update_ptz(socket, %{notice: reason})
 
   defp session_event({:opened, opened}, socket) do
-    waiting? = socket.assigns.ptz.home_waiting?
+    waiting = socket.assigns.ptz.waiting_preset
+    socket = socket |> answered(opened) |> update_ptz(%{ready?: true, waiting_preset: nil})
 
-    socket =
-      update_ptz(socket, %{
-        presets: opened.presets,
-        capabilities: opened.capabilities || socket.assigns.ptz.capabilities,
-        home_waiting?: false
-      })
-
-    if waiting?, do: preset(socket, "home"), else: socket
+    if waiting, do: preset(socket, waiting), else: socket
   end
 
   # This can answer an earlier press, so it does not end the current one.
@@ -296,7 +308,14 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControl do
   defp session_event({:failed, failure_class}, socket), do: update_ptz(socket, %{notice: failure_class})
   defp session_event({:closed, reason}, socket), do: socket |> update_ptz(ended()) |> refused(reason)
 
-  defp ended, do: %{session: nil, presets: nil, moving?: false, home_waiting?: false}
+  defp answered(socket, answer) do
+    update_ptz(socket, %{
+      presets: answer.presets,
+      capabilities: answer.capabilities || socket.assigns.ptz.capabilities
+    })
+  end
+
+  defp ended, do: %{session: nil, ready?: false, moving?: false, waiting_preset: nil}
 
   defp parse_move(%{"hold_id" => hold_id, "pan" => pan, "tilt" => tilt, "zoom" => zoom}, capabilities)
        when is_binary(hold_id) and byte_size(hold_id) in 1..64 and pan in -100..100 and tilt in -100..100 and

@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNG.TestSupport.CameraPtzSessionStub do
 
   def subscribe(id), do: record({:subscribe, id}, :ok)
   def controller(id), do: record({:controller, id}, nil)
+  def prepare(_scope, id), do: record({:prepare, id}, :ok)
   def open(_scope, id), do: record({:open, id}, {:ok, self()})
   def move(_session, move), do: record({:move, move}, :ok)
   def hold(_session, hold_id), do: record({:hold, hold_id}, :ok)

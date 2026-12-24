@@ -155,8 +155,13 @@ and Menu on a game controller goes home. The camera follows the joystick only
 while the page is in front.
 
 Your first move takes control. Others then see your name and wait until you
-choose **Release**, leave the page, or do nothing for 15 seconds. To see the
-camera's presets, choose **Take control to see presets**.
+choose **Release**, leave the page, or do nothing for 15 seconds.
+
+The camera's presets are listed a moment after the page opens. Choose one to take
+control and go there. A preset renamed on the camera shows its new name after
+about ten minutes, or when you open the page again later. If you see **Take
+control to see presets** instead, choose it; the agent is an older version or
+the camera has not answered yet.
 
 The camera also stops when the browser window loses focus, or about a second
 after your connection drops. **The camera may still be moving** means it has not
