@@ -5,6 +5,8 @@ import (
 	"errors"
 	"io"
 	"time"
+
+	"github.com/carverauto/serviceradar/proto"
 )
 
 const (
@@ -89,12 +91,13 @@ func (p *PushLoop) runControlStream(ctx context.Context) {
 		p.setControlStreamSender(nil)
 	}()
 
-	if err := p.openControlStream(sender); err != nil {
+	if err = p.openControlStream(sender); err != nil {
 		p.logger.Warn().Err(err).Msg("Failed to send control stream hello")
-		return
+		err = helloRefusal(stream, err)
+	} else {
+		err = p.handleControlStream(ctx, stream, sender)
 	}
 
-	err = p.handleControlStream(ctx, stream, sender)
 	if !errors.Is(err, io.EOF) {
 		p.logger.Warn().Err(err).Msg("Control stream ended with error")
 	}
@@ -102,4 +105,19 @@ func (p *PushLoop) runControlStream(ctx context.Context) {
 	if !p.gateway.ControlStreamEnded(err) && ctx.Err() == nil {
 		p.logger.Info().Msg("Control stream ended; keeping the gateway connection and opening a new stream")
 	}
+}
+
+type controlStreamReceiver interface {
+	Recv() (*proto.ControlStreamResponse, error)
+}
+
+// helloRefusal is the error that ended a stream whose hello could not be sent. A
+// send that found the stream ended returns io.EOF, and the stream's status, as a
+// refused client certificate, is read from it.
+func helloRefusal(stream controlStreamReceiver, err error) error {
+	if errors.Is(err, io.EOF) {
+		_, err = stream.Recv()
+	}
+
+	return err
 }

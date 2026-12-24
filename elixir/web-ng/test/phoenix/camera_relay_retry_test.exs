@@ -56,6 +56,11 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRetryTest do
 
       assert {:open, %{attempts: 1}} = CameraRelayRetry.next(retry, ended("relay-3", 600), 11)
     end
+
+    test "a tile that used up its attempts stays stopped until its agent comes back" do
+      assert CameraRelayRetry.next(CameraRelayRetry.stopped(), nil, 0) == :give_up
+      assert CameraRelayRetry.next(CameraRelayRetry.stopped(), nil, 1_000_000) == :give_up
+    end
   end
 
   describe "a live tile" do

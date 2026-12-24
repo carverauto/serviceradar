@@ -181,6 +181,8 @@ export class CameraRelayViewer {
   //   onStateChange(state, detail) one of CAMERA_VIEWER_STATES
   //   onPlayingChange(playing, failed) whether a playback surface shows live
   //                                 media; failed when playback failed or ended
+  //   recoversRelay                 the page asks for another relay once one
+  //                                 ended for a passing reason
   constructor(options = {}) {
     this.relaySessionId = options.relaySessionId || extractRelaySessionId(options.webrtcSignalingPath)
     this.streamPath = options.streamPath
@@ -196,6 +198,7 @@ export class CameraRelayViewer {
     this.setSurfaceVisibility = options.setSurfaceVisibility || noop
     this.onStateChange = options.onStateChange || noop
     this.onPlayingChange = options.onPlayingChange || noop
+    this.recoversRelay = Boolean(options.recoversRelay)
 
     this.socket = null
     this.statusSocket = null
@@ -1159,7 +1162,7 @@ export class CameraRelayViewer {
       this.wakeRelayActivation()
     }
 
-    if (payload.retryable) {
+    if (payload.retryable && this.recoversRelay) {
       this.interrupt(payload.failure_summary || payload.close_reason)
     } else if (payload.termination_kind === "failure") {
       this.setState(CAMERA_VIEWER_STATES.FAILED, {

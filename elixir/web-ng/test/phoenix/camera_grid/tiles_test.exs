@@ -2,6 +2,8 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.TilesTest do
   use ExUnit.Case, async: true
 
   alias ServiceRadarWebNGWeb.CameraGrid.Tiles
+  alias ServiceRadarWebNGWeb.CameraMultiview
+  alias ServiceRadarWebNGWeb.CameraRelayRetry
 
   @moduletag :db_free
 
@@ -44,6 +46,33 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.TilesTest do
 
     # Bringing it back into view is somebody asking.
     assert {[_tile], _tiles, _batch} = read_again |> Tiles.release_hidden(MapSet.new()) |> open()
+  end
+
+  test "a tile retrying a passing failure keeps its attempts when its page is read again, and gives them up out of view" do
+    {_needed, tiles, batch} = open([tile("away"), tile("ended")])
+    retry = CameraRelayRetry.refused(0)
+    ended = %{id: "session-ended", status: :closed, close_reason: "relay lease expired"}
+
+    tiles =
+      tiles
+      |> Tiles.opened(batch, Map.put(refusal("away", "Assigned agent is offline"), :relay_retry, retry))
+      |> Tiles.opened(batch, %{tile("ended") | session: ended})
+
+    read_again = Tiles.show(tiles, [tile("away"), tile("ended")])
+
+    assert %{relay_retry: ^retry, error: "Assigned agent is offline"} = find(read_again, "away")
+    assert %{session: ^ended} = find(read_again, "ended")
+    # Their next attempt is CameraRelayRecovery's, not a fresh open of the grid.
+    assert {[], _tiles, _batch} = open(read_again)
+    assert CameraMultiview.waiting_for_relay?(find(read_again, "away"))
+
+    hidden = Tiles.release_hidden(read_again, MapSet.new())
+    refute Enum.any?(hidden, &(CameraMultiview.waiting_for_relay?(&1) or Map.has_key?(&1, :relay_retry)))
+    assert Tiles.session_ids(hidden) == MapSet.new()
+
+    # Refresh on the panel is somebody asking.
+    {needed, _tiles, _batch} = read_again |> Tiles.retry_now() |> open()
+    assert Tiles.camera_ids(needed) == ~w(away ended)
   end
 
   test "only an open says the relay is opening; a failed tile keeps its reason out of view until its retry starts" do

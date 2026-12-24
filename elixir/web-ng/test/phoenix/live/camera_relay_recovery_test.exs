@@ -107,6 +107,46 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecoveryTest do
     refute_received {:asked, "front"}
   end
 
+  test "a tile whose relay is still being asked for is not asked for again, and shows the answer once it comes" do
+    test = self()
+    asks = :counters.new(1, [])
+
+    Application.put_env(:serviceradar_web_ng, :camera_relay_session_manager_open_result, fn camera, _profile, _opts ->
+      :counters.add(asks, 1, 1)
+      send(test, {:asked, camera, self()})
+
+      # The layout's open is refused; the retry's waits for the test, longer than any retry delay.
+      if :counters.get(asks, 1) == 1 do
+        @offline
+      else
+        receive do
+          {:answer, answer} -> answer
+        end
+      end
+    end)
+
+    refused = CameraRelayRetry.refused(System.monotonic_time(:second) - 10)
+    waiting = Map.put(candidate("front", "agent-1"), :relay_retry, refused)
+    Application.put_env(:serviceradar_web_ng, :camera_relay_candidate_loader, fn _scope, _limit -> [waiting] end)
+    # Not awaited: the retry's open stays running.
+    {:ok, view, _html} = live_isolated(build_conn(), Page, session: %{"scope" => scope()})
+
+    assert_receive {:asked, "front", _layout}, 10_000
+    assert_receive {:asked, "front", retry}, 10_000
+
+    # The next attempt falls due, and the agent comes back, while that open still runs.
+    send(view.pid, {ServiceRadarWebNGWeb.CameraRelayRecovery, :due})
+    send(view.pid, {ServiceRadarWebNGWeb.CameraRelayRecovery, {:agent_back, "agent-1"}})
+    agent_registered("agent-1")
+    render(view)
+    refute_received {:asked, _camera, _opener}
+
+    send(retry, {:answer, {:ok, %RelaySession{id: "relay-front", status: :opening}}})
+    render_async(view)
+    assert has_element?(view, "#front", "relay-front")
+    refute_received {:asked, _camera, _opener}
+  end
+
   test "the agent's return revives a tile that used up its attempts, and no tile whose camera refused its credentials" do
     stopped = Map.merge(candidate("front", "agent-1"), %{session: nil, relay_retry: CameraRelayRetry.stopped()})
     refute CameraMultiview.waiting_for_relay?(stopped)

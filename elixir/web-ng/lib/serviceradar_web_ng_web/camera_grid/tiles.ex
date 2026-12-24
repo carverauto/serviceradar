@@ -13,6 +13,10 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Tiles do
   reason. The reason stays until the next open starts. It is tried again when
   it comes back into view or when its page is read again; a camera that refused
   its credentials, or whose setup cannot work, only when it comes back into view.
+  A tile whose relay ended or was refused for a passing reason keeps its ended
+  session and its count of attempts (`:relay_retry`) when its page is read
+  again: `CameraRelayRecovery` asks again, spaced and limited. A tile out of view
+  gives up its attempts.
   """
 
   alias ServiceRadarWebNGWeb.CameraMultiview
@@ -45,6 +49,10 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Tiles do
       end
     end)
   end
+
+  @doc "Gives up the wait of every tile retrying its relay, so that it is opened again now."
+  @spec retry_now([tile()]) :: [tile()]
+  def retry_now(tiles), do: Enum.map(tiles, &if(retrying?(&1), do: idle(&1), else: &1))
 
   @doc "Releases every tile whose camera is not in `visible`."
   @spec release_hidden([tile()], MapSet.t(String.t())) :: [tile()]
@@ -111,13 +119,18 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Tiles do
   def session_ids(tiles), do: for(tile <- tiles, id = CameraMultiview.session_id(tile), into: MapSet.new(), do: id)
 
   defp keep?(%{session: session} = tile),
-    do: tile[:opening] || CameraMultiview.live_session?(session) || CameraRelayRetry.final_failure?(session)
+    do:
+      tile[:opening] || CameraMultiview.live_session?(session) || CameraRelayRetry.final_failure?(session) ||
+        retrying?(tile)
+
+  defp retrying?(tile),
+    do: is_struct(tile[:relay_retry], CameraRelayRetry) or CameraRelayRetry.retryable?(Map.get(tile, :session))
 
   defp idle(tile) do
     if streamable?(tile) do
       # Only a tile without a session or an open under way has a failure to explain.
       error = if tile[:opening] || tile.session, do: nil, else: tile.error
-      Map.merge(tile, %{session: nil, opening: nil, failed: false, error: error})
+      tile |> Map.merge(%{session: nil, opening: nil, failed: false, error: error}) |> Map.delete(:relay_retry)
     else
       tile
     end

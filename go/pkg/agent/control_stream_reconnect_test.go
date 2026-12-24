@@ -142,3 +142,21 @@ func TestControlStreamBackoff(t *testing.T) {
 	assert.Equal(t, 5*time.Second, backoff.after(3*time.Hour), "a stream that was accepted starts over")
 	assert.Equal(t, 10*time.Second, backoff.after(refused))
 }
+
+type endedControlStream struct {
+	err error
+}
+
+func (s endedControlStream) Recv() (*proto.ControlStreamResponse, error) { return nil, s.err }
+
+// A gateway that refuses the client certificate can end the stream before its
+// hello is sent; the refusal must still reach ControlStreamEnded.
+func TestHelloRefusalReadsTheStatusOfAnEndedStream(t *testing.T) {
+	refused := status.Error(codes.Unauthenticated, "client certificate revoked")
+	stream := endedControlStream{err: refused}
+
+	assert.Equal(t, codes.Unauthenticated, status.Code(helloRefusal(stream, io.EOF)))
+
+	local := errors.New("synthetic marshal failure")
+	assert.Equal(t, local, helloRefusal(stream, local))
+}

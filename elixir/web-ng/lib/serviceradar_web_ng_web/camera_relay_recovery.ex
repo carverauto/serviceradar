@@ -5,6 +5,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecovery do
   A tile whose relay was refused for a passing reason, as when its agent is
   offline or has no room, waits (`CameraRelayRetry`) and is tried again. When its
   agent comes back it is tried at once, also after its attempts were used up.
+  A tile whose relay is being asked for is left alone until the answer comes.
   Tiles whose relay ended follow their session through
   `CameraMultiview.refresh_tile_session/2`; here they only gain from the agent's
   return.
@@ -32,6 +33,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecovery do
       page = %{tiles: tiles, show: show}
 
       socket
+      |> put_private(__MODULE__, %{armed: nil, opening: %{}})
       |> attach_hook(__MODULE__, :after_render, &arm(&1, page))
       |> attach_hook(__MODULE__, :handle_info, &handle_info(&1, &2, page))
       |> attach_hook(__MODULE__, :handle_async, &handle_async(&1, &2, &3, page))
@@ -42,17 +44,25 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecovery do
 
   # One timer is outstanding, for the tile due first.
   defp arm(socket, page) do
-    due = for tile <- page.tiles.(socket), CameraMultiview.waiting_for_relay?(tile), do: tile.relay_retry.due_at
+    due = for tile <- waiting(socket, page), do: tile.relay_retry.due_at
 
-    case {Enum.min(due, fn -> nil end), socket.private[__MODULE__]} do
+    case {Enum.min(due, fn -> nil end), state(socket).armed} do
       {due_at, %{due_at: due_at}} ->
         socket
 
       {due_at, armed} ->
         if armed, do: Process.cancel_timer(armed.timer)
-        put_private(socket, __MODULE__, due_at && %{due_at: due_at, timer: send_at(due_at)})
+        put_state(socket, armed: due_at && %{due_at: due_at, timer: send_at(due_at)})
     end
   end
+
+  defp waiting(socket, page),
+    do: Enum.filter(page.tiles.(socket), &(CameraMultiview.waiting_for_relay?(&1) and not opening?(socket, &1)))
+
+  defp opening?(socket, tile), do: Map.has_key?(state(socket).opening, tile[:camera_source_id])
+
+  defp state(socket), do: socket.private[__MODULE__]
+  defp put_state(socket, changes), do: put_private(socket, __MODULE__, Map.merge(state(socket), Map.new(changes)))
 
   defp send_at(due_at) do
     delay_ms = max(due_at * 1000 - System.monotonic_time(:millisecond), 0)
@@ -60,8 +70,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecovery do
   end
 
   defp handle_info({__MODULE__, :due}, socket, page) do
-    waiting = Enum.filter(page.tiles.(socket), &CameraMultiview.waiting_for_relay?/1)
-    {:halt, socket |> put_private(__MODULE__, nil) |> retry(waiting, page) |> arm(page)}
+    {:halt, socket |> put_state(armed: nil) |> retry(waiting(socket, page), page) |> arm(page)}
   end
 
   # Sent once the agent's control session can take commands.
@@ -84,7 +93,10 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecovery do
   defp handle_info(_message, socket, _page), do: {:cont, socket}
 
   defp renewed(socket, agent_id, page) do
-    for shown <- page.tiles.(socket), tile = CameraMultiview.renew_retry(shown, agent_id), do: {shown, tile}
+    for shown <- page.tiles.(socket),
+        not opening?(socket, shown),
+        tile = CameraMultiview.renew_retry(shown, agent_id),
+        do: {shown, tile}
   end
 
   # The attempt is counted on the page before the relay is requested, so an
@@ -101,23 +113,30 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecovery do
       socket
     else
       scope = socket.assigns.current_scope
+      ref = make_ref()
 
-      start_async(socket, {__MODULE__, make_ref()}, fn ->
+      socket
+      |> put_state(opening: Enum.reduce(opening, state(socket).opening, &Map.put(&2, &1.camera_source_id, ref)))
+      |> start_async({__MODULE__, ref}, fn ->
         Enum.zip(opening, CameraMultiview.open_camera_tiles(scope, opening, fn _tile -> :ok end))
       end)
     end
   end
 
-  defp handle_async({__MODULE__, _ref}, {:ok, answers}, socket, page) do
-    {:halt, Enum.reduce(answers, socket, &show_answer(&2, &1, page))}
+  defp handle_async({__MODULE__, ref}, {:ok, answers}, socket, page) do
+    socket = answered(socket, ref)
+    {:halt, answers |> Enum.reduce(socket, &show_answer(&2, &1, page)) |> arm(page)}
   end
 
-  defp handle_async({__MODULE__, _ref}, {:exit, reason}, socket, _page) do
+  defp handle_async({__MODULE__, ref}, {:exit, reason}, socket, page) do
     Logger.warning("Camera relays could not be reopened: #{inspect(reason, limit: 20, printable_limit: 200)}")
-    {:halt, socket}
+    {:halt, socket |> answered(ref) |> arm(page)}
   end
 
   defp handle_async(_name, _result, socket, _page), do: {:cont, socket}
+
+  defp answered(socket, ref),
+    do: put_state(socket, opening: Map.reject(state(socket).opening, fn {_camera, asked} -> asked == ref end))
 
   # A tile that changed since it was asked for, or left the page, keeps what it is.
   defp show_answer(socket, {asked, answer}, page) do

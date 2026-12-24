@@ -104,7 +104,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRetry do
     retry = follow(retry, session, now)
 
     cond do
-      retry.attempts >= @max_attempts and now >= retry.due_at -> :give_up
+      is_nil(retry.due_at) or (retry.attempts >= @max_attempts and now >= retry.due_at) -> :give_up
       now < retry.due_at -> {:wait, retry}
       true -> {:open, %{retry | attempts: retry.attempts + 1, due_at: now + delay(retry.attempts)}}
     end

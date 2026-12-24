@@ -212,6 +212,7 @@ export function createDashboardCameraApi({
         getCanvas: () => surfaces?.canvas || null,
         getVideo: () => surfaces?.video || null,
         setSurfaceVisibility,
+        recoversRelay: true,
         onStateChange: (viewerState, viewerDetail = {}) => {
           if (viewerState === CAMERA_HANDLE_STATES.CLOSED) return
           if (viewerState === CAMERA_HANDLE_STATES.PLAYING) retry.playing()

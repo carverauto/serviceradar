@@ -85,6 +85,7 @@ export default {
       setSurfaceVisibility: (transport) => this.setSurfaceVisibility(transport),
       onStateChange: (state) => this.handleViewerStateChange(state),
       onPlayingChange: (playing, failed) => announceVideoState(this.el, playing, failed),
+      recoversRelay: this.el.dataset.recoversRelay === "true",
     })
 
     if (supportsLiveViewEvents) {

@@ -60,7 +60,7 @@ describe("a viewer whose relay ended", () => {
     vi.unstubAllGlobals()
   })
 
-  function startPlaying() {
+  function startPlaying(options = {recoversRelay: true}) {
     const seen = {playing: [], states: [], status: {}}
     const canvas = {getContext: () => ({drawImage() {}})}
     viewer = new CameraRelayViewer({
@@ -74,6 +74,7 @@ describe("a viewer whose relay ended", () => {
       report: (role, value) => (seen.status[role] = value),
       onPlayingChange: (playing, failed = false) => seen.playing.push({playing, failed}),
       onStateChange: (state, detail) => seen.states.push({state, ...detail}),
+      ...options,
     })
     viewer.start()
 
@@ -93,6 +94,17 @@ describe("a viewer whose relay ended", () => {
     expect(seen.playing).toEqual([{playing: true, failed: false}])
     expect(seen.status["player-status"]).toBe("Live video interrupted. Reconnecting...")
     expect(seen.states.at(-1)).toMatchObject({state: "failed", retryable: true, message: "relay lease expired"})
+  })
+
+  test("says the video stopped on a page that does not ask for another relay", () => {
+    const {socket, seen} = startPlaying({})
+
+    socket.emit("message", endedRelay({close_reason: "relay lease expired", retryable: true}))
+    socket.emit("close", {code: 1000})
+
+    expect(seen.playing.at(-1)).toEqual({playing: false, failed: true})
+    expect(seen.status["player-status"]).toBe("Live video stopped")
+    expect(seen.states.some((state) => state.retryable)).toBe(false)
   })
 
   test("drops its picture when the relay ended for good", () => {
