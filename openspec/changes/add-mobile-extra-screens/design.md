@@ -15,7 +15,7 @@ measured.
 
 ## Decisions
 
-### D1. Limits, written down before measuring
+### D1. Goals for the speed, written down before measuring
 
 The data, all invented, on an installation with 3 web nodes, once with StarRocks and once
 without:
@@ -27,13 +27,22 @@ without:
 - 500 ports with 4 counters, one value a minute, for 24 hours.
 - 20,000 alerts in 3 days.
 
-The limit for every query of steps 1 to 5:
+The goals for every query of steps 1 to 5, for each page of a paged answer:
 
 - Alone, 95 of 100 answers arrive within 1 second.
 - Beside the outage load of Home, 95 of 100 arrive within 2 seconds, and Home keeps its
   own limit (`add-mobile-state-and-place`, design D4). Without that load script, only the
   first line counts.
 - No request fails or runs into a time limit, and no answer is larger than 1 MB.
+
+The paged cases are measured page by page and as a whole walk: the device with 600
+changes (two pages), the day with 2,000 outages (four pages) and their devices in requests
+of 200, and alerts by `time:1s` over 24 hours with `limit:1000` (87 pages). The report gives the time of
+each page and of the whole walk.
+
+These are goals, not limits for the customer. When one is missed, the cause is looked
+for first: the plan, an index, the query text. Leaving the part out is the last choice,
+and the owner makes it.
 
 A step must pass on both stores. It is not offered for one store only, because the two
 would be hard to explain and to test.
@@ -42,19 +51,19 @@ would be hard to explain and to test.
 
     in:device_availability_history device_uid:"<uid>" time:last_90d sort:changed_at:desc,device_uid:desc,to_state:desc limit:500
 
+- `limit:500` is a page size. The app follows `next_cursor` until it has all changes of
+  the 90 days, and draws only then. Both apps decide by `next_cursor`; the iPhone app
+  counts rows today.
 - Both apps already count the last 7 days this way (`DeviceUptime`, `Uptime`), with the
   words "99.8% online in 7 days" and "98.8% online in the known 3 days". The step changes
-  the query, the length and the case of a cut list. It keeps the rules: a row says that
+  the query, the length and the paging. It keeps the rules: a row says that
   the device was `from_state` from `from_since` until `changed_at`; the device row covers
   the time since `availability_changed_at`; all other time is unknown and does not count;
   the share is cut after one decimal, so a device with an outage never shows 100%.
 - `time:last_90d` and not a range of local days: 90 days is the longest range the server
   accepts, and a clock change can make 90 local days one hour longer.
-- **Cut:** when the answer has a `next_cursor`, the time before the oldest change is
-  unknown to the phone, and the line below the title says "Only the newest 500 changes"
-  instead of "unknown for ...". Both apps decide by `next_cursor`; the iPhone app counts
-  rows today. A list with exactly 500 rows can look cut although it is not. That is
-  accepted.
+- These cursors count rows and end at `srql_max_cursor_offset`, 100,000 rows by default.
+  One device would need a change every 78 seconds for 90 days to reach it.
 - A device whose state has not changed for longer than the server keeps changes is still
   known since `availability_changed_at`. So the known time can be longer than 14 days
   without StarRocks. An operator who limits all telemetry in Postgres to fewer days also
@@ -84,13 +93,17 @@ equal. Without a complete hour, or when the highest is 0, there is no line.
     in:device_availability_history from_state:unavailable time:last_24h sort:changed_at:desc,device_uid:desc,to_state:desc limit:500
     in:devices uid:("<uid>", ...) limit:200
 
+- `limit:500` is a page size. The app follows `next_cursor` until it has the 24 hours. It
+  asks for the tags in requests of 200 devices, because the server takes at most 200
+  values in a list, as many requests as there are new devices. Until all pages are there,
+  Home shows no lines; the rest of Home does not wait.
+
 - A row of the first query is an outage that has ended. A device that is still offline has
   no such row, and Home asks for at most 24 offline devices. On the green Home nothing is
   offline, so the first query is enough. That is the reason for the rule. Home is green
   only for a user who may see devices and alerts.
-- The second query gives the tag `site`. The server takes at most 200 values in a list, so
-  above 200 devices there is one line for everything. The phone keeps the sites it has and
-  asks only for new devices.
+- The second query gives the tag `site`. The phone keeps the sites it has and asks only
+  for new devices.
 - Block: from the first to the last moment at which devices of the site were offline
   without a break. Depth: the number of different devices in it. At most 4 sites, those
   with the longest total outage first; all others share the last line "Other sites", with
@@ -102,9 +115,8 @@ equal. Without a complete hour, or when the highest is 0, there is no line.
 - Without a row the drawing is one empty line with "No recorded outage in 24 hours".
 - A device without a site, or one that is no longer listed, goes to the last line. If no
   device has a site, there is one line without a name.
-- **Cut:** with a `next_cursor`, the lines begin at `changed_at` of the last row, and the
-  phone says "Only since 14:20". The time before has no line, because a line means "all
-  online".
+- A failed page or tag request leaves all lines out until the next try. The time it
+  would cover is never drawn as calm, because a line means "all online".
 - Time in which the state was unknown is not drawn, and the caption says "Recorded outages
   in 24 hours".
 - Asked again after 5 minutes, or when Home turns green. It never delays the rest of Home.
@@ -119,10 +131,14 @@ equal. Without a complete hour, or when the highest is 0, there is no line.
   The web asks the same two in the same order, and then an older form that the phone
   leaves out.
 - One hour touches at most 13 points for each device, so 1,300 rows cannot be cut.
-- The value is the newest point, in milliseconds. If that point began more than 15 minutes
-  ago, the row falls back to "Online for ...". 15 minutes are 5 for the point, 5 between
-  two pings and 5 until the app asks again. A sweep runs once an hour by default, so its
-  devices keep "Online for ..." until somebody sets a shorter interval.
+- The value is the newest point, in milliseconds. The row shows it only when the hour
+  holds at least two points whose starts are at most 15 minutes apart, and the newest
+  began at most 15 minutes ago. Otherwise the row keeps "Online for ...". 15 minutes are 5
+  for the point, 5 between two pings and 5 until the app asks again.
+- A sweep runs once an hour by default, so its devices have one point in the hour and
+  keep "Online for ...", also just after the sweep, until somebody sets an interval of 15
+  minutes or less. Without the second point the row would show a value for 15 minutes
+  after each sweep and then lose it for 45.
 - The line has gaps by the rule of the chart on the device page: where two points are more
   than 2.5 steps apart.
 - The scenario rules in `contracts/mobile/scenarios/README.md` say that a row has no
@@ -135,25 +151,48 @@ equal. Without a complete hour, or when the highest is 0, there is no line.
 
 ### D6. Alerts are counted by the server
 
+    in:alerts time:last_24h stats:"count() as alerts by time"
     in:alerts time:last_24h stats:"count() as alerts by time:1h"
 
-This is refused today. `in:mtr_traces` accepts the same form, and the SRQL spec already
+This is refused today. `in:mtr_traces` accepts the second form, and the SRQL spec already
 describes it in "Time bucket as a stats group dimension". As there, the column of the time
 is called `bucket`. Alerts are in Postgres on every installation.
 
-- An hour without alerts returns 0. Without that row, a line chart would draw a straight
-  line from the hour before to the hour after.
-- `time:` must be the only group, and the query must have a time range. Both keep the rule
+- **Automatic step.** `by time` without a duration takes the smallest of 1m, 5m, 15m, 1h,
+  6h and 1d that gives at most 90 steps: 1h for 24 hours, 6h for 7 days, 1d for 90 days.
+  Every row names its step in a column `step`. Dashboard panels use this form, because
+  their range can be changed. Bare `time` is new for alerts only.
+- **Explicit step.** `by time:<duration>` uses exactly that step, however many steps the
+  range holds. Nothing is refused for their number.
+- **Pages.** The answer comes in pages of consecutive steps: the newest page first, the
+  oldest step first within a page, and `next_cursor` to the earlier steps while any remain.
+  A page has `limit:` steps, but at most 1,000, as the other groups of alerts. A larger
+  `limit:` gives a page of 1,000 and a cursor, not an error. The SQL reads only the alerts
+  of the page and builds only its steps, so `time:1s` over 90 days costs the same per page
+  as any other page, and following the cursor counts every alert.
+- **What has to change for the cursor.** `translate.rs` gives every translation an offset
+  cursor, and `srql.ex` passes it on when a page is full. Groups of alerts ignore it today:
+  their SQL has `LIMIT` but no `OFFSET`, so the next page repeats the first. Offset cursors
+  also end at `srql_max_cursor_offset`, 100,000 by default, and `time:1s` over 90 days has
+  7,776,000 steps. Time steps get a cursor of their own, signed with the same secret: it
+  carries the step, the end of the range fixed by the first page, and the start of the
+  oldest step already sent. The next page is the window just before that start, so there
+  is no offset and no end at 100,000. `pagination.limit` reports the real page size, so
+  `srql.ex` keeps its rule "a full page has a cursor" unchanged. A range that `last_24h`
+  moves between requests does not shift the pages, because the cursor fixes its end.
+- A step without alerts returns 0. Without that row, a line chart would draw a straight
+  line from the step before to the step after.
+- Steps start at UTC multiples of the step, and the first and the last step are cut to the
+  range, so the first and the last are usually not whole. Every alert of the range is in
+  exactly one step: the sum of all steps equals the count of the range.
+- `time` must be the only group, and the query must have a time range. Both keep the rule
   for 0 simple. One severity is a filter: `severity:critical`.
-- Oldest hour first. The other groups of alerts stay largest first
-  (`add-srql-alerts-stats`).
-- The server makes at most as many buckets as `limit:` allows, so `time:1s` over 90 days
-  does not build millions of rows.
-- It counts alerts by the time they were raised, not alerts that were open in that hour.
-- The first and the last hour are usually not whole.
+- The other groups of alerts stay largest first (`add-srql-alerts-stats`).
+- It counts alerts by the time they were raised, not alerts that were open in that step.
 - Alternative: 24 count queries, one for each hour. Exact today, but 24 requests on every
   refresh.
-- Alternative: count the rows on the phone. Wrong above 500 alerts, see the proposal.
+- Alternative: count the rows on the phone. It loads every alert of the range, see the
+  proposal.
 
 ## Risks / Trade-offs
 
@@ -183,7 +222,9 @@ Server:
 - Rates and buckets: `rust/srql/src/query/downsample/sql.rs`, `rust/srql/src/query/starrocks.rs`;
   hourly rollup `priv/repo/migrations/20260619090000_rebuild_interface_hourly_with_partition.exs:48-54`.
 - Reply time on the web: `elixir/web-ng/lib/serviceradar_web_ng_web/live/device_live/icmp_data.ex:11-15`.
-- Alert groups: `rust/srql/src/query/alerts.rs:351-362`; the model for D6
+- Alert groups: `rust/srql/src/query/alerts.rs:351-362`, their SQL without `OFFSET`
+  `rust/srql/src/query/alerts.rs:459-490`; offset cursors `rust/srql/src/query/translate.rs:246-266`,
+  ending at `rust/srql/src/config.rs:114-116`; the model for D6
   `rust/srql/src/query/mtr_traces.rs:1147-1195`; deletion of alerts
   `elixir/serviceradar_core/lib/serviceradar/jobs/alerts_retention_worker.ex:18-34`.
 - Panel types: `elixir/web-ng/lib/serviceradar_web_ng/dashboards/authored/visual_options.ex`.
@@ -216,5 +257,5 @@ Apps:
 - How long a change takes until it is in the history. When Home turns green at once after
   an outage, that outage can be missing until the next request.
 - How often installations ping their devices. That decides how many rows step 4 fills.
-- Whether a line panel on the web accepts the answer of step 5 as it is (task 5.6).
+- Whether a line panel on the web accepts the answer of step 5 as it is (task 5.7).
 - The CPU panel that the proposal names as the replacement for busy hours.

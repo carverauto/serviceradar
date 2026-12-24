@@ -3,7 +3,8 @@
 ### Requirement: A device shows its availability of 90 days
 The app SHALL show for a device the outages of the last 90 days on one line, their number, and the share of the known time in which the device was online.
 Time without a record SHALL be drawn as unknown, MUST NOT count as online or offline, and MUST NOT be hidden.
-When a part of the 90 days is unknown, the app SHALL say for how long the state is known. When the server returned only a part of the changes, the app SHALL say that it shows only the newest.
+When a part of the 90 days is unknown, the app SHALL say for how long the state is known.
+The app SHALL follow `next_cursor` until it has all changes of the 90 days, and MUST NOT draw the line from a part of them.
 The app MUST NOT show 100% for a device that had an outage.
 
 #### Scenario: Two outages
@@ -17,11 +18,11 @@ The app MUST NOT show 100% for a device that had an outage.
 - **THEN** the heading names the known 30 days instead of 90 days
 - **AND** the time before that day is drawn as unknown
 
-#### Scenario: More changes than one answer holds
-- **GIVEN** a device with 600 changes in 90 days
+#### Scenario: More changes than one page holds
+- **GIVEN** a device with 600 changes in 90 days and pages of 500 changes
 - **WHEN** the user opens it
-- **THEN** the app says that it shows only the newest changes
-- **AND** the time before is drawn as unknown
+- **THEN** the app asks for the second page with `next_cursor`
+- **AND** the line and the heading show all 600 changes
 
 #### Scenario: One short outage
 - **GIVEN** a device that was offline for one minute in 90 days
@@ -53,8 +54,9 @@ The app MUST NOT call this value a peak, MUST leave out hours that are not compl
 
 ### Requirement: The calm Home shows the outages of 24 hours
 For a user who may see devices and alerts, the app SHALL show the recorded outages of the last 24 hours on Home while no device is offline or unknown and no alert is open, with their time, their length and the number of devices, by site when the devices have the tag `site`.
-When the server returned only a part of the outages, the app SHALL say from which time on the lines are complete and MUST NOT draw the time before as online.
-The app SHALL show one line for all sites when the outages concern more than 200 devices.
+The app SHALL follow `next_cursor` until it has all outages of the 24 hours, and SHALL ask for the tags of the devices in as many requests of 200 devices as needed.
+Until all pages and tags are there, the app MUST NOT show the lines; it MUST NOT show a part of the outages as the whole.
+The app SHALL name at most 4 sites, and SHALL show the outages of all other sites on one last line "Other sites".
 A failure of this part MUST NOT change or delay the rest of Home.
 
 #### Scenario: Outage in the night
@@ -62,10 +64,17 @@ A failure of this part MUST NOT change or delay the rest of Home.
 - **WHEN** the user opens Home at 08:00
 - **THEN** the line of SITE01 has a block for that time that names 12 devices and 1 h 6 min
 
-#### Scenario: More outages than one answer holds
-- **GIVEN** 800 outages in the last 24 hours
+#### Scenario: More outages than one page holds
+- **GIVEN** 800 outages of 300 devices at 6 sites in the last 24 hours, and pages of 500 outages
 - **WHEN** the user opens Home while all devices are online
-- **THEN** the lines begin at the time from which all outages are known, and the app names that time
+- **THEN** the app follows `next_cursor` once and asks for the tags in two requests
+- **AND** 4 sites have a line with their name, and the outages of the other 2 sites are on the line "Other sites"
+- **AND** every one of the 800 outages is on a line
+
+#### Scenario: A page fails
+- **GIVEN** 800 outages in the last 24 hours, and the request for the second page fails
+- **WHEN** the user opens Home while all devices are online
+- **THEN** Home shows no lines, and the rest of Home is as without this part
 
 #### Scenario: Quiet day
 - **GIVEN** no recorded outage in the last 24 hours
@@ -83,7 +92,7 @@ A failure of this part MUST NOT change or delay the rest of Home.
 - **THEN** Home shows that outage in place of the lines
 
 ### Requirement: The device list shows the reply time
-The app SHALL show in the device list, for an online device that is pinged, the newest mean reply time and a line of the last hour, and SHALL keep the length of the present state for all other devices.
+The app SHALL show in the device list, for an online device whose last hour holds at least two reply times at most 15 minutes apart, the newest mean reply time and a line of the last hour, and SHALL keep the length of the present state for all other devices.
 The app MUST NOT show a value that is older than 15 minutes as the present one, and SHALL leave gaps in the line by the same rule as in the chart of the reply time on the page of the device.
 The list SHALL appear without waiting for these values, and the app MUST NOT ask for them when the user may not view metrics.
 
@@ -96,6 +105,11 @@ The list SHALL appear without waiting for these values, and the app MUST NOT ask
 - **GIVEN** an online device whose last reply time is 30 minutes old
 - **WHEN** the user opens the device list
 - **THEN** its row says how long the device is online and shows no reply time
+
+#### Scenario: Device swept once an hour
+- **GIVEN** an online device that is measured only by a sweep once an hour
+- **WHEN** the user opens the device list 2 minutes after the sweep, and again 30 minutes after it
+- **THEN** both times its row says how long the device is online and shows no reply time
 
 #### Scenario: User without metrics
 - **GIVEN** a user who may view devices but not metrics
