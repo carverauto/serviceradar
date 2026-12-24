@@ -57,6 +57,7 @@ final class AlertTests: XCTestCase {
         phone.see(text: "History of this alert")
         phone.seeNoLonger(phone.app.tabBars.firstMatch)
         phone.goBack()
+        phone.see(phone.app.tabBars.firstMatch)
         phone.tap("Acknowledge all 12")
         phone.waitForRequest("the second one") { $0.path == StubServer.action("acknowledge", onAlert: 23) }
         phone.waitUntil("all are acknowledged") { (try? StubServer.count(of: "acknowledge")) == 13 }

@@ -16,7 +16,6 @@ struct ScreenView: View {
     var openedCamera: CameraScreen?
     @Environment(\.openURL) private var openURL
     @Environment(\.isTablet) private var isTablet
-    @Environment(\.verticalSizeClass) private var height
     @State private var isPageMissing = false
 
     var body: some View {
@@ -64,8 +63,6 @@ struct ScreenView: View {
                 .environment(\.pageSide, isTablet ? Spacing.wideSide : Spacing.side)
                 .navigationTitle(camera.title)
                 .navigationBarTitleDisplayMode(.inline)
-                // On its side, a phone has room only for the picture.
-                .unless("fix") { $0.toolbar(height == .compact ? .hidden : .automatic, for: .tabBar) }
         }
     }
 

@@ -21,11 +21,9 @@ import UIKit
         let line = NSMutableParagraphStyle()
         // In line with the page below.
         line.firstLineHeadIndent = 4
-        if !Trial.on("noAppearance") {
         UINavigationBar.appearance().largeTitleTextAttributes = [
             .font: NarrowStyle.pageTitle.titleFont, .foregroundColor: UIColor(Palette.ink), .paragraphStyle: line,
         ]
-        }
         UISegmentedControl.appearance().selectedSegmentTintColor = UIColor(Palette.segment)
     }
 

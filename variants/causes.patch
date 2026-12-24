@@ -1,0 +1,568 @@
+diff --git a/mobile/ios/app/Sources/Alerts/AlertAnswers.swift b/mobile/ios/app/Sources/Alerts/AlertAnswers.swift
+index 14892c7555..d2fdcfb5ec 100644
+--- a/mobile/ios/app/Sources/Alerts/AlertAnswers.swift
++++ b/mobile/ios/app/Sources/Alerts/AlertAnswers.swift
+@@ -30,7 +30,9 @@ struct AlertAnswers: View {
+                     .background(Palette.raised)
+                     .overlay(alignment: .top) { Palette.line.frame(height: 0.5) }
+             }
+-            if canChange {
++            if Trial.on("oneButton") {
++                Button("Acknowledge") { answer(.acknowledge) }.frame(maxWidth: .infinity, minHeight: 74)
++            } else if canChange {
+                 AnswerBar(stage, busy: busy, onAnswer: answer) { menu }
+             } else if let webPath, place.hasPage(webPath) {
+                 Button("Open in browser") { place.openPage(webPath) }
+@@ -41,8 +43,10 @@ struct AlertAnswers: View {
+                     .overlay(alignment: .top) { Palette.line.frame(height: 0.5) }
+             }
+         }
+-        .sheet(isPresented: $isSnoozing) {
+-            SnoozeSheet(name: screen.facts?.device?.name) { send(.snooze($0), as: .snooze) }.pageSides()
++        .unless("noSheet") {
++            $0.sheet(isPresented: $isSnoozing) {
++                SnoozeSheet(name: screen.facts?.device?.name) { send(.snooze($0), as: .snooze) }.pageSides()
++            }
+         }
+     }
+ 
+diff --git a/mobile/ios/app/Sources/Alerts/AlertPageView.swift b/mobile/ios/app/Sources/Alerts/AlertPageView.swift
+index 382516f4a3..f3808549a5 100644
+--- a/mobile/ios/app/Sources/Alerts/AlertPageView.swift
++++ b/mobile/ios/app/Sources/Alerts/AlertPageView.swift
+@@ -33,12 +33,18 @@ struct AlertPageView: View {
+ 
+     var body: some View {
+         let title = alert?.title ?? (screen.title.isEmpty ? "Alert" : screen.title)
+-        content(title)
++        trial(title)
+             .background(Palette.canvas)
+-            .safeAreaInset(edge: .bottom, spacing: 0) {
+-                if let alert, !textSize.isAccessibilitySize { answers(to: alert) }
++            .unless("noInset") {
++                $0.safeAreaInset(edge: .bottom, spacing: 0) {
++                    if Trial.on("emptyInset") {
++                        Color.gray.frame(height: 74)
++                    } else if let alert, !textSize.isAccessibilitySize {
++                        answers(to: alert)
++                    }
++                }
+             }
+-            .fullWidth()
++            .unless("noFull") { $0.fullWidth() }
+             .whileVisible { await screen.keepFresh() }
+             .whileVisible { await screen.keepFactsFresh(place.access) }
+             .onChange(of: result) {
+@@ -47,8 +53,12 @@ struct AlertPageView: View {
+                 if scenePhase != .background, let result { AccessibilityNotification.Announcement(result).post() }
+             }
+             .navigationTitle(isFieldGone ? title : "")
+-            .navigationBarTitleDisplayMode(.inline)
+-            .toolbarColorScheme(ground == .critical && !isFieldGone && !isTablet ? .dark : nil, for: .navigationBar)
++            .toolbarTitleDisplayMode(Trial.on("pageLarge") ? .inlineLarge : .inline)
++            .unless("noScheme") {
++                $0.toolbarColorScheme(
++                    ground == .critical && !isFieldGone && !isTablet ? .dark : nil, for: .navigationBar)
++            }
++            .only("inPage") { $0.toolbar(isTablet ? .automatic : .hidden, for: .tabBar) }
+     }
+ 
+     /// How the last answer ended.
+@@ -69,6 +79,19 @@ struct AlertPageView: View {
+         }
+     }
+ 
++    @ViewBuilder private func trial(_ title: String) -> some View {
++        if Trial.on("plain") {
++            VStack { Text("History of this alert") }.frame(maxWidth: .infinity, maxHeight: .infinity)
++        } else if Trial.on("plainScroll") {
++            ScrollView {
++                Text("History of this alert")
++                ForEach(0..<60, id: \.self) { Text("Line \($0)").frame(maxWidth: .infinity) }
++            }
++        } else {
++            content(title)
++        }
++    }
++
+     @ViewBuilder private func content(_ title: String) -> some View {
+         if screen.alert.state == .failed(.notFound) {
+             MessageView(title: title, message: APIError.notFound.message(for: place.name)) {}
+@@ -83,10 +106,13 @@ struct AlertPageView: View {
+                     .environment(\.isFieldBehindBar, !isTablet)
+                 }
+             }
+-            .onScrollGeometryChange(for: Bool.self) { space in
+-                space.contentOffset.y + space.contentInsets.top > max(0, fieldHeight - 22)
+-            } action: {
+-                isFieldGone = $1
++            .unless("noField") {
++                $0.onScrollGeometryChange(for: Bool.self) { space in
++                    space.contentOffset.y + space.contentInsets.top > max(0, fieldHeight - 22)
++                } action: {
++                    Trial.log("field gone \($1)")
++                    isFieldGone = $1
++                }
+             }
+             .refreshable {
+                 await screen.alert.refresh()
+@@ -112,7 +138,7 @@ struct AlertPageView: View {
+             fieldHeight = $0
+         }
+         // The largest text leaves no room for them below the page.
+-        if textSize.isAccessibilitySize { answers(to: alert) }
++        if textSize.isAccessibilitySize || Trial.on("inline") { answers(to: alert) }
+         AlertEvidence(screen: screen, alert: alert, page: page, context: context, place: place)
+     }
+ }
+diff --git a/mobile/ios/app/Sources/Alerts/AlertsView.swift b/mobile/ios/app/Sources/Alerts/AlertsView.swift
+index f91ab83a86..6eeafdb63b 100644
+--- a/mobile/ios/app/Sources/Alerts/AlertsView.swift
++++ b/mobile/ios/app/Sources/Alerts/AlertsView.swift
+@@ -29,9 +29,11 @@ struct AlertsView: View {
+         .notice(screen.board.state.failure?.message(for: place.name)) { Task { await refresh() } }
+         .whileVisible { await screen.board.keepFresh(.alerts) }
+         .firstPage("Alerts")
+-        .toolbar {
+-            TopButton {
+-                Button("Search", systemImage: "magnifyingglass") { place.screens.openList(.alerts, in: place.tab) }
++        .unless("noTop") {
++            $0.toolbar {
++                TopButton {
++                    Button("Search", systemImage: "magnifyingglass") { place.screens.openList(.alerts, in: place.tab) }
++                }
+             }
+         }
+     }
+diff --git a/mobile/ios/app/Sources/Dashboards/ScreenView.swift b/mobile/ios/app/Sources/Dashboards/ScreenView.swift
+index 2d65bc462a..2a204c2718 100644
+--- a/mobile/ios/app/Sources/Dashboards/ScreenView.swift
++++ b/mobile/ios/app/Sources/Dashboards/ScreenView.swift
+@@ -16,6 +16,7 @@ struct ScreenView: View {
+     var openedCamera: CameraScreen?
+     @Environment(\.openURL) private var openURL
+     @Environment(\.isTablet) private var isTablet
++    @Environment(\.verticalSizeClass) private var height
+     @State private var isPageMissing = false
+ 
+     var body: some View {
+@@ -63,6 +64,8 @@ struct ScreenView: View {
+                 .environment(\.pageSide, isTablet ? Spacing.wideSide : Spacing.side)
+                 .navigationTitle(camera.title)
+                 .navigationBarTitleDisplayMode(.inline)
++                // On its side, a phone has room only for the picture.
++                .unless("fix") { $0.toolbar(height == .compact ? .hidden : .automatic, for: .tabBar) }
+         }
+     }
+ 
+diff --git a/mobile/ios/app/Sources/ServiceRadarApp.swift b/mobile/ios/app/Sources/ServiceRadarApp.swift
+index 246bf129df..23c3c8c861 100644
+--- a/mobile/ios/app/Sources/ServiceRadarApp.swift
++++ b/mobile/ios/app/Sources/ServiceRadarApp.swift
+@@ -21,9 +21,11 @@ import UIKit
+         let line = NSMutableParagraphStyle()
+         // In line with the page below.
+         line.firstLineHeadIndent = 4
++        if !Trial.on("noAppearance") {
+         UINavigationBar.appearance().largeTitleTextAttributes = [
+             .font: NarrowStyle.pageTitle.titleFont, .foregroundColor: UIColor(Palette.ink), .paragraphStyle: line,
+         ]
++        }
+         UISegmentedControl.appearance().selectedSegmentTintColor = UIColor(Palette.segment)
+     }
+ 
+diff --git a/mobile/ios/app/Sources/SignedInView.swift b/mobile/ios/app/Sources/SignedInView.swift
+index 5287c32dfe..c2a4109a25 100644
+--- a/mobile/ios/app/Sources/SignedInView.swift
++++ b/mobile/ios/app/Sources/SignedInView.swift
+@@ -12,7 +12,7 @@ struct SignedInView: View {
+     let bootstrap: Bootstrap
+     let screens: Screens
+     let openInstallations: () -> Void
+-    @State private var selection = AppTab.home
++    @State private var selection = Trial.on("startAlerts") ? AppTab.alerts : .home
+     @State private var homeTone = HomeTone.canvas
+     @Environment(\.horizontalSizeClass) private var width
+     @Environment(\.verticalSizeClass) private var height
+@@ -29,20 +29,23 @@ struct SignedInView: View {
+                     stack(of: tab)
+                 } label: {
+                     Label(tab.title, systemImage: tab.symbol)
+-                        .environment(\.symbolVariants, tab == selection ? .fill : .none)
++                        .environment(\.symbolVariants, tab == selection && !Trial.on("noVariants") ? .fill : .none)
+                 }
+-                .badge(tab == .alerts ? badge : nil)
++                .badge(tab == .alerts && !Trial.on("noBadge") ? badge : nil)
+             }
+         }
+         .environment(\.isTablet, isTablet)
+-        .redBar(screens, on: selection)
+-        .whileVisible { await screens.board.keepFresh(.badge) }
++        .onAppear { TrialWatch.shared.begin() }
++        .unless("noRed") { $0.redBar(screens, on: selection) }
++        .unless("noWrap") { $0.whileVisible { await screens.board.keepFresh(.badge) } }
+         .onChange(of: tabs) {
+             // The user may have lost the permission for the open tab.
+             if !tabs.contains(selection) { selection = .home }
+         }
+-        .sensoryFeedback(.success, trigger: screens.acknowledgements)
+-        .answers(screens, installation: installation.name)
++        .unless("noWrap") {
++            $0.sensoryFeedback(.success, trigger: screens.acknowledgements)
++                .answers(screens, installation: installation.name)
++        }
+     }
+ 
+     private func stack(of tab: AppTab) -> some View {
+@@ -50,24 +53,28 @@ struct SignedInView: View {
+         let path = Binding(
+             get: { camera == nil ? screens.path(of: tab) : [] },
+             set: { if camera == nil { screens.setPath($0, of: tab) } })
++        // On a phone the answers to an alert have the place of the tab bar. Not set by the page: iOS 26 can leave the
++        // bar there when the red bar goes at the same time.
+         let isBarHidden =
+             switch screens.path(of: tab).last {
+-            // On a phone the answers to an alert have the place of the tab bar.
+             case .alert: !isTablet
+-            // On its side, a phone has room only for the picture.
+-            case .camera: height == .compact
++            case .camera: Trial.on("fix") && height == .compact
+             default: false
+             }
++        Trial.log("stack \(tab) hides=\(isBarHidden)")
+         return NavigationStack(path: path) {
+             root(of: tab, camera)
++                .environment(\.isCovered, !screens.path(of: tab).isEmpty)
+                 .navigationDestination(for: Screen.self) { screen in
+                     ScreenView(
+                         screen: screen, tab: tab, screens: screens, installation: installation,
+                         openInstallations: openInstallations, select: { selection = $0 })
+                 }
+         }
+-        .hidesTabBar(isBarHidden)
+-        .stateStrips(screens, on: tab)
++        .unless("noStack") { $0.toolbar(isBarHidden ? .hidden : Trial.on("visible") ? .visible : .automatic, for: .tabBar) }
++        .only("fix") { $0.hidesTabBar(isBarHidden) }
++        .only("kit") { $0.background { TrialHider(isHidden: isBarHidden) } }
++        .unless("noStrips") { $0.stateStrips(screens, on: tab) }
+     }
+ 
+     /// The camera that the user opened from the list, where there is room for both.
+@@ -88,12 +95,12 @@ struct SignedInView: View {
+             )
+             // The first screen of Home can change while the app runs.
+             .id(first)
+-            if tab == .home {
++            if tab == .home, !Trial.on("noHomeBar") {
+                 view.toolbar { homeBar }
+                     // The title is only for the button that comes back here.
+                     .toolbar(removing: .title)
+                     .onPreferenceChange(HomeTone.Key.self) { homeTone = $0 }
+-                    .toolbarColorScheme(homeTone == .canvas ? nil : .dark, for: .navigationBar)
++                    .unless("noScheme") { $0.toolbarColorScheme(homeTone == .canvas ? nil : .dark, for: .navigationBar) }
+             } else {
+                 view
+             }
+diff --git a/mobile/ios/app/Sources/Style/PageTitle.swift b/mobile/ios/app/Sources/Style/PageTitle.swift
+index d26b592adc..5968a5276f 100644
+--- a/mobile/ios/app/Sources/Style/PageTitle.swift
++++ b/mobile/ios/app/Sources/Style/PageTitle.swift
+@@ -5,6 +5,7 @@ import SwiftUI
+ extension EnvironmentValues {
+     /// The tabs stand above the pages, in the place of a title.
+     @Entry var isTablet = false
++    @Entry var isCovered = false
+ }
+ 
+ /// The title of a page stands beside its buttons. A tablet has the tabs there, and the largest text has no room, so
+@@ -32,13 +33,22 @@ private struct FirstPage: ViewModifier {
+     let title: String
+     @Environment(\.isTablet) private var isTablet
+     @Environment(\.dynamicTypeSize) private var textSize
++    @Environment(\.isCovered) private var isCovered
++
++    private func mode(_ isOwn: Bool) -> ToolbarTitleDisplayMode {
++        if Trial.on("rootInline") { return .inline }
++        if Trial.on("rootLarge") { return .large }
++        if Trial.on("rootAutomatic") { return .automatic }
++        if Trial.on("covered"), isCovered { return .inline }
++        return isOwn ? .inline : .inlineLarge
++    }
+ 
+     func body(content: Content) -> some View {
+-        let isOwn = hasOwnTitle(isTablet, textSize)
++        let isOwn = hasOwnTitle(isTablet, textSize) && !Trial.on("notOwn")
+         content
+             .navigationTitle(title)
+-            .toolbar(removing: isOwn ? .title : nil)
+-            .toolbarTitleDisplayMode(isOwn ? .inline : .inlineLarge)
++            .unless("noRemoving") { $0.toolbar(removing: isOwn || Trial.on("removeTitle") ? .title : nil) }
++            .unless("noMode") { $0.toolbarTitleDisplayMode(mode(isOwn)) }
+     }
+ }
+ 
+diff --git a/mobile/ios/app/Sources/Style/TabBarHider.swift b/mobile/ios/app/Sources/Style/TabBarHider.swift
+index 95cff16a74..b9e05a4dbc 100644
+--- a/mobile/ios/app/Sources/Style/TabBarHider.swift
++++ b/mobile/ios/app/Sources/Style/TabBarHider.swift
+@@ -2,14 +2,11 @@ import SwiftUI
+ import UIKit
+ 
+ extension View {
+-    /// Goes around the stack of a tab, and counts while that tab is open. No page inside may set the visibility of the
+-    /// tab bar itself, because the stack would win.
++    /// For the whole stack of a tab: hides the tab bar while the tab is open.
+     @ViewBuilder func hidesTabBar(_ isHidden: Bool) -> some View {
+         if #available(iOS 27, *) {
+             toolbar(isHidden ? .hidden : .automatic, for: .tabBar)
+         } else if #available(iOS 26, *) {
+-            // With `toolbar`, iOS 26.5 hides the bar only in the first tab. In the others it stays, and SwiftUI also
+-            // keeps UIKit from hiding it, so nothing here may use both.
+             background { TabBarHider(isHidden: isHidden).accessibilityHidden(true) }
+         } else {
+             toolbar(isHidden ? .hidden : .automatic, for: .tabBar)
+@@ -25,7 +22,7 @@ private struct TabBarHider: UIViewControllerRepresentable {
+             didSet { if isHidden != oldValue { apply() } }
+         }
+ 
+-        /// All tabs share the bar, so the tab that opens sets it anew.
++        /// The bar is the same for all tabs, and each one has its own wish.
+         override func viewIsAppearing(_ animated: Bool) {
+             super.viewIsAppearing(animated)
+             apply()
+diff --git a/mobile/ios/app/Sources/Trial.swift b/mobile/ios/app/Sources/Trial.swift
+new file mode 100644
+index 0000000000..ff7b9f2044
+--- /dev/null
++++ b/mobile/ios/app/Sources/Trial.swift
+@@ -0,0 +1,95 @@
++import SwiftUI
++import UIKit
++
++/// Throwaway: takes parts of the app away, as the test says.
++enum Trial {
++    static let flags: Set<String> = Set(
++        (ProcessInfo.processInfo.environment["TRIAL"] ?? "").split(separator: "+").map(String.init))
++    static func on(_ flag: String) -> Bool { flags.contains(flag) }
++
++    @MainActor private static var file: FileHandle?
++    private static let start = Date()
++
++    @MainActor static func log(_ line: String) {
++        if file == nil, let path = ProcessInfo.processInfo.environment["TRIAL_LOG"] {
++            FileManager.default.createFile(atPath: path, contents: nil)
++            file = FileHandle(forWritingAtPath: path)
++        }
++        let time = String(format: "%8.3f ", Date().timeIntervalSince(start))
++        try? file?.write(contentsOf: Data((time + line + "\n").utf8))
++    }
++}
++
++extension View {
++    @ViewBuilder func unless(_ flag: String, @ViewBuilder _ change: (Self) -> some View) -> some View {
++        if Trial.on(flag) { self } else { change(self) }
++    }
++
++    @ViewBuilder func only(_ flag: String, @ViewBuilder _ change: (Self) -> some View) -> some View {
++        if Trial.on(flag) { change(self) } else { self }
++    }
++}
++
++/// Writes down what UIKit says about the tab bar, each time that it changes.
++@MainActor final class TrialWatch: NSObject {
++    static let shared = TrialWatch()
++    private var link: CADisplayLink?
++    private var last = ""
++
++    func begin() {
++        guard link == nil else { return }
++        let link = CADisplayLink(target: self, selector: #selector(look))
++        link.add(to: .main, forMode: .common)
++        self.link = link
++    }
++
++    @objc private func look() {
++        let roots = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
++            .flatMap(\.windows).compactMap(\.rootViewController)
++        guard let tabs = roots.lazy.compactMap({ Self.tabs(in: $0) }).first else { return }
++        let bar = tabs.tabBar
++        let stack = tabs.selectedViewController.flatMap { Self.stack(in: $0) }
++        let top = stack?.topViewController
++        let inset = Int(top?.view.safeAreaInsets.bottom ?? -1)
++        let line = [
++            "tabBarHidden=\(tabs.isTabBarHidden) bar.isHidden=\(bar.isHidden) alpha=\(bar.alpha)",
++            "y=\(Int(bar.frame.minY)) tab=\(tabs.selectedIndex) depth=\(stack?.viewControllers.count ?? -1)",
++            "moving=\(stack?.transitionCoordinator != nil) inset=\(inset)",
++            "pushHides=\(top?.hidesBottomBarWhenPushed ?? false)",
++        ].joined(separator: " ")
++        if line != last { Trial.log(line) }
++        last = line
++    }
++
++    static func tabs(in root: UIViewController) -> UITabBarController? {
++        if let tabs = root as? UITabBarController { return tabs }
++        return root.children.lazy.compactMap { tabs(in: $0) }.first
++    }
++
++    private static func stack(in root: UIViewController) -> UINavigationController? {
++        if let stack = root as? UINavigationController { return stack }
++        return root.children.lazy.compactMap { self.stack(in: $0) }.first
++    }
++}
++
++/// Hides the tab bar with UIKit.
++struct TrialHider: UIViewControllerRepresentable {
++    let isHidden: Bool
++
++    final class Controller: UIViewController {
++        var wants = false
++        func apply() {
++            guard let tabs = tabBarController else { return Trial.log("kit: no tab bar controller") }
++            Trial.log("kit: wants \(wants), is \(tabs.isTabBarHidden)")
++            if tabs.isTabBarHidden != wants { tabs.setTabBarHidden(wants, animated: true) }
++        }
++    }
++
++    func makeUIViewController(context: Context) -> Controller { Controller() }
++
++    func updateUIViewController(_ controller: Controller, context: Context) {
++        guard controller.wants != isHidden else { return }
++        controller.wants = isHidden
++        controller.apply()
++    }
++}
+diff --git a/mobile/ios/app/Tests/UI/AlertTests.swift b/mobile/ios/app/Tests/UI/AlertTests.swift
+index 01e8206b99..aa94d5cb23 100644
+--- a/mobile/ios/app/Tests/UI/AlertTests.swift
++++ b/mobile/ios/app/Tests/UI/AlertTests.swift
+@@ -57,7 +57,6 @@ final class AlertTests: XCTestCase {
+         phone.see(text: "History of this alert")
+         phone.seeNoLonger(phone.app.tabBars.firstMatch)
+         phone.goBack()
+-        phone.see(phone.app.tabBars.firstMatch)
+         phone.tap("Acknowledge all 12")
+         phone.waitForRequest("the second one") { $0.path == StubServer.action("acknowledge", onAlert: 23) }
+         phone.waitUntil("all are acknowledged") { (try? StubServer.count(of: "acknowledge")) == 13 }
+diff --git a/mobile/ios/app/Tests/UI/CameraTests.swift b/mobile/ios/app/Tests/UI/CameraTests.swift
+index d8340b60bb..13cde89104 100644
+--- a/mobile/ios/app/Tests/UI/CameraTests.swift
++++ b/mobile/ios/app/Tests/UI/CameraTests.swift
+@@ -106,17 +106,6 @@ final class CameraTests: XCTestCase {
+         XCTAssertTrue(try StubServer.liveSessions().isEmpty)
+     }
+ 
+-    @MainActor func testLeavesTheScreenToThePictureOnItsSide() throws {
+-        let phone = try openCameras()
+-        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+-        phone.see(text: entrance).tap()
+-        phone.see(phone.app.buttons["Recordings"])
+-        XCUIDevice.shared.orientation = .landscapeLeft
+-        phone.seeNoLonger(phone.app.tabBars.firstMatch)
+-        XCUIDevice.shared.orientation = .portrait
+-        phone.see(phone.app.tabBars.firstMatch)
+-    }
+-
+     @MainActor private func openCameras() throws -> Phone {
+         let phone = try Phone(self)
+         phone.signInFromStart()
+diff --git a/mobile/ios/app/Tests/UI/TabBarTrials.swift b/mobile/ios/app/Tests/UI/TabBarTrials.swift
+new file mode 100644
+index 0000000000..f141a29798
+--- /dev/null
++++ b/mobile/ios/app/Tests/UI/TabBarTrials.swift
+@@ -0,0 +1,95 @@
++import XCTest
++
++/// Throwaway: opens an alert in an app with one part changed, and writes down if the tab bar goes and comes back.
++/// What stands before the colon is the way to the page.
++final class TabBarTrials: XCTestCase {
++    private static let causes = [
++        "alerts:base", "home:base", "homeagain:base", "alerts:rootInline+removeTitle", "alerts:noVariants",
++        "alerts:startAlerts", "home:startAlerts", "alerts:largest", "alerts:largest+notOwn", "alerts:noHomeBar",
++    ]
++
++    @MainActor func testCauses() throws { try run(Self.causes, rounds: 3) }
++    @MainActor func testShort() throws { try run(Self.causes, rounds: 1) }
++
++    @MainActor private func run(_ trials: [String], rounds: Int) throws {
++        let phone = try Phone(self)
++        try StubServer.tell("outage")
++        phone.signInFromStart()
++        let folder = URL(filePath: ProcessInfo.processInfo.environment["TEST_UNDECLARED_OUTPUTS_DIR"] ?? "/")
++        var results = "round,trial,opened,gone,seconds,back\n"
++        for round in 1...rounds {
++            for trial in trials {
++                let parts = trial.split(separator: ":").map(String.init)
++                let name = "trial-\(parts[0])-\(parts[1].replacingOccurrences(of: "+", with: "_"))-\(round)"
++                phone.app.terminate()
++                try StubServer.tell(parts[0] == "camera" ? "one_site" : "outage")
++                phone.app.launchArguments =
++                    trial.contains("largest")
++                    ? ["-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"] : []
++                phone.app.launchEnvironment = [
++                    "TRIAL": parts[1],
++                    "TRIAL_LOG": folder.appending(path: name + ".log").path(percentEncoded: false),
++                ]
++                phone.app.launch()
++                let bar = phone.app.tabBars.firstMatch
++                _ = bar.waitForExistence(timeout: 30)
++                open(phone, parts[0])
++                let start = Date.now
++                let gone = bar.waitForNonExistence(timeout: 10)
++                let seconds = Date.now.timeIntervalSince(start)
++                let opened = !phone.app.buttons["Search"].exists && !phone.app.buttons["Account"].exists
++                phone.screenshot(name)
++                if parts[0] == "camera" { XCUIDevice.shared.orientation = .portrait } else { goBack(phone) }
++                let back = bar.waitForExistence(timeout: 10)
++                if parts[0] == "redbar" { phone.screenshot(name + "-back") }
++                results += "\(round),\(trial),\(opened),\(gone),\(String(format: "%.1f", seconds)),\(back)\n"
++                try Data(results.utf8).write(to: folder.appending(path: "results.csv"))
++            }
++        }
++    }
++
++    @MainActor private func goBack(_ phone: Phone) { phone.app.navigationBars.buttons.firstMatch.tap() }
++
++    @MainActor private func open(_ phone: Phone, _ way: String) {
++        let app = phone.app
++        let tabs = app.tabBars.firstMatch.buttons
++        let target: XCUIElement
++        switch way {
++        case "home":
++            tabs["Home"].tap()
++            target = app.buttons["Open"].firstMatch
++        case "homeagain":
++            tabs["Alerts"].tap()
++            _ = app.buttons["Search"].firstMatch.waitForExistence(timeout: 30)
++            tabs["Home"].tap()
++            target = app.buttons["Open"].firstMatch
++        case "row":
++            tabs["Alerts"].tap()
++            target = phone.labelled("Warning, wan-2 at Oslo is at 91%")
++        case "redbar":
++            tabs["Alerts"].tap()
++            _ = app.buttons["Open"].firstMatch.waitForExistence(timeout: 30)
++            app.buttons["Open"].firstMatch.tap()
++            _ = app.staticTexts["History of this alert"].firstMatch.waitForExistence(timeout: 20)
++            goBack(phone)
++            _ = app.buttons["Open"].firstMatch.waitForExistence(timeout: 20)
++            tabs["Explore"].tap()
++            target = app.buttons["Red bar"].firstMatch
++        case "camera":
++            tabs["Cameras"].tap()
++            target = phone.element("SITE01 entrance")
++        default:
++            tabs["Alerts"].tap()
++            target = app.buttons["Open"].firstMatch
++        }
++        _ = target.waitForExistence(timeout: 30)
++        for _ in 0..<8 where !(target.exists && target.isHittable) { phone.swipe(from: 0.7, to: 0.4) }
++        if target.exists { target.tap() }
++        if way == "camera" {
++            _ = app.buttons["Recordings"].waitForExistence(timeout: 20)
++            XCUIDevice.shared.orientation = .landscapeLeft
++        } else {
++            _ = app.staticTexts["History of this alert"].firstMatch.waitForExistence(timeout: 20)
++        }
++    }
++}

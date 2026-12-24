@@ -29,11 +29,9 @@ struct AlertsView: View {
         .notice(screen.board.state.failure?.message(for: place.name)) { Task { await refresh() } }
         .whileVisible { await screen.board.keepFresh(.alerts) }
         .firstPage("Alerts")
-        .unless("noTop") {
-            $0.toolbar {
-                TopButton {
-                    Button("Search", systemImage: "magnifyingglass") { place.screens.openList(.alerts, in: place.tab) }
-                }
+        .toolbar {
+            TopButton {
+                Button("Search", systemImage: "magnifyingglass") { place.screens.openList(.alerts, in: place.tab) }
             }
         }
     }

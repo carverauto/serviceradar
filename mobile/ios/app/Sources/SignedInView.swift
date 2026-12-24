@@ -31,21 +31,18 @@ struct SignedInView: View {
                     Label(tab.title, systemImage: tab.symbol)
                         .environment(\.symbolVariants, tab == selection ? .fill : .none)
                 }
-                .badge(tab == .alerts && !Trial.on("noBadge") ? badge : nil)
+                .badge(tab == .alerts ? badge : nil)
             }
         }
         .environment(\.isTablet, isTablet)
-        .onAppear { TrialWatch.shared.begin() }
-        .unless("noRed") { $0.redBar(screens, on: selection) }
-        .unless("noWrap") { $0.whileVisible { await screens.board.keepFresh(.badge) } }
+        .redBar(screens, on: selection)
+        .whileVisible { await screens.board.keepFresh(.badge) }
         .onChange(of: tabs) {
             // The user may have lost the permission for the open tab.
             if !tabs.contains(selection) { selection = .home }
         }
-        .unless("noWrap") {
-            $0.sensoryFeedback(.success, trigger: screens.acknowledgements)
-                .answers(screens, installation: installation.name)
-        }
+        .sensoryFeedback(.success, trigger: screens.acknowledgements)
+        .answers(screens, installation: installation.name)
     }
 
     private func stack(of tab: AppTab) -> some View {
@@ -53,28 +50,24 @@ struct SignedInView: View {
         let path = Binding(
             get: { camera == nil ? screens.path(of: tab) : [] },
             set: { if camera == nil { screens.setPath($0, of: tab) } })
-        // On a phone the answers to an alert have the place of the tab bar. Not set by the page: iOS 26 can leave the
-        // bar there when the red bar goes at the same time.
         let isBarHidden =
             switch screens.path(of: tab).last {
+            // On a phone the answers to an alert have the place of the tab bar.
             case .alert: !isTablet
-            case .camera: Trial.on("fix") && height == .compact
+            // On its side, a phone has room only for the picture.
+            case .camera: height == .compact
             default: false
             }
-        Trial.log("stack \(tab) hides=\(isBarHidden)")
         return NavigationStack(path: path) {
             root(of: tab, camera)
-                .environment(\.isCovered, !screens.path(of: tab).isEmpty)
                 .navigationDestination(for: Screen.self) { screen in
                     ScreenView(
                         screen: screen, tab: tab, screens: screens, installation: installation,
                         openInstallations: openInstallations, select: { selection = $0 })
                 }
         }
-        .unless("noStack") { $0.toolbar(isBarHidden ? .hidden : Trial.on("visible") ? .visible : .automatic, for: .tabBar) }
-        .only("fix") { $0.hidesTabBar(isBarHidden) }
-        .only("kit") { $0.background { TrialHider(isHidden: isBarHidden) } }
-        .unless("noStrips") { $0.stateStrips(screens, on: tab) }
+        .hidesTabBar(isBarHidden)
+        .stateStrips(screens, on: tab)
     }
 
     /// The camera that the user opened from the list, where there is room for both.
@@ -100,7 +93,7 @@ struct SignedInView: View {
                     // The title is only for the button that comes back here.
                     .toolbar(removing: .title)
                     .onPreferenceChange(HomeTone.Key.self) { homeTone = $0 }
-                    .unless("noScheme") { $0.toolbarColorScheme(homeTone == .canvas ? nil : .dark, for: .navigationBar) }
+                    .toolbarColorScheme(homeTone == .canvas ? nil : .dark, for: .navigationBar)
             } else {
                 view
             }

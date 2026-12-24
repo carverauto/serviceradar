@@ -1,0 +1,103 @@
+diff --git a/mobile/ios/app/Sources/Dashboards/ScreenView.swift b/mobile/ios/app/Sources/Dashboards/ScreenView.swift
+index 2d65bc462a..4d3fd7d201 100644
+--- a/mobile/ios/app/Sources/Dashboards/ScreenView.swift
++++ b/mobile/ios/app/Sources/Dashboards/ScreenView.swift
+@@ -16,6 +16,7 @@ struct ScreenView: View {
+     var openedCamera: CameraScreen?
+     @Environment(\.openURL) private var openURL
+     @Environment(\.isTablet) private var isTablet
++    @Environment(\.verticalSizeClass) private var height
+     @State private var isPageMissing = false
+ 
+     var body: some View {
+@@ -63,6 +64,8 @@ struct ScreenView: View {
+                 .environment(\.pageSide, isTablet ? Spacing.wideSide : Spacing.side)
+                 .navigationTitle(camera.title)
+                 .navigationBarTitleDisplayMode(.inline)
++                // On its side, a phone has room only for the picture.
++                .toolbar(height == .compact ? .hidden : .automatic, for: .tabBar)
+         }
+     }
+ 
+diff --git a/mobile/ios/app/Sources/SignedInView.swift b/mobile/ios/app/Sources/SignedInView.swift
+index 5287c32dfe..8f46ceefef 100644
+--- a/mobile/ios/app/Sources/SignedInView.swift
++++ b/mobile/ios/app/Sources/SignedInView.swift
+@@ -50,14 +50,9 @@ struct SignedInView: View {
+         let path = Binding(
+             get: { camera == nil ? screens.path(of: tab) : [] },
+             set: { if camera == nil { screens.setPath($0, of: tab) } })
+-        let isBarHidden =
+-            switch screens.path(of: tab).last {
+-            // On a phone the answers to an alert have the place of the tab bar.
+-            case .alert: !isTablet
+-            // On its side, a phone has room only for the picture.
+-            case .camera: height == .compact
+-            default: false
+-            }
++        // On a phone the answers to an alert have the place of the tab bar. Not set by the page: iOS 26 can leave the
++        // bar there when the red bar goes at the same time.
++        let isBarHidden = if !isTablet, case .alert? = screens.path(of: tab).last { true } else { false }
+         return NavigationStack(path: path) {
+             root(of: tab, camera)
+                 .navigationDestination(for: Screen.self) { screen in
+@@ -66,7 +61,7 @@ struct SignedInView: View {
+                         openInstallations: openInstallations, select: { selection = $0 })
+                 }
+         }
+-        .hidesTabBar(isBarHidden)
++        .toolbar(isBarHidden ? .hidden : .automatic, for: .tabBar)
+         .stateStrips(screens, on: tab)
+     }
+ 
+diff --git a/mobile/ios/app/Sources/Style/TabBarHider.swift b/mobile/ios/app/Sources/Style/TabBarHider.swift
+deleted file mode 100644
+index 95cff16a74..0000000000
+--- a/mobile/ios/app/Sources/Style/TabBarHider.swift
++++ /dev/null
+@@ -1,45 +0,0 @@
+-import SwiftUI
+-import UIKit
+-
+-extension View {
+-    /// Goes around the stack of a tab, and counts while that tab is open. No page inside may set the visibility of the
+-    /// tab bar itself, because the stack would win.
+-    @ViewBuilder func hidesTabBar(_ isHidden: Bool) -> some View {
+-        if #available(iOS 27, *) {
+-            toolbar(isHidden ? .hidden : .automatic, for: .tabBar)
+-        } else if #available(iOS 26, *) {
+-            // With `toolbar`, iOS 26.5 hides the bar only in the first tab. In the others it stays, and SwiftUI also
+-            // keeps UIKit from hiding it, so nothing here may use both.
+-            background { TabBarHider(isHidden: isHidden).accessibilityHidden(true) }
+-        } else {
+-            toolbar(isHidden ? .hidden : .automatic, for: .tabBar)
+-        }
+-    }
+-}
+-
+-private struct TabBarHider: UIViewControllerRepresentable {
+-    let isHidden: Bool
+-
+-    final class Controller: UIViewController {
+-        var isHidden = false {
+-            didSet { if isHidden != oldValue { apply() } }
+-        }
+-
+-        /// All tabs share the bar, so the tab that opens sets it anew.
+-        override func viewIsAppearing(_ animated: Bool) {
+-            super.viewIsAppearing(animated)
+-            apply()
+-        }
+-
+-        private func apply() {
+-            guard viewIfLoaded?.window != nil, let tabs = tabBarController, tabs.isTabBarHidden != isHidden else {
+-                return
+-            }
+-            tabs.setTabBarHidden(isHidden, animated: true)
+-        }
+-    }
+-
+-    func makeUIViewController(context: Context) -> Controller { Controller() }
+-
+-    func updateUIViewController(_ controller: Controller, context: Context) { controller.isHidden = isHidden }
+-}

@@ -2,11 +2,14 @@ import SwiftUI
 import UIKit
 
 extension View {
-    /// For the whole stack of a tab: hides the tab bar while the tab is open.
+    /// Goes around the stack of a tab, and counts while that tab is open. No page inside may set the visibility of the
+    /// tab bar itself, because the stack would win.
     @ViewBuilder func hidesTabBar(_ isHidden: Bool) -> some View {
         if #available(iOS 27, *) {
             toolbar(isHidden ? .hidden : .automatic, for: .tabBar)
         } else if #available(iOS 26, *) {
+            // With `toolbar`, iOS 26.5 hides the bar only in the first tab. In the others it stays, and SwiftUI also
+            // keeps UIKit from hiding it, so nothing here may use both.
             background { TabBarHider(isHidden: isHidden).accessibilityHidden(true) }
         } else {
             toolbar(isHidden ? .hidden : .automatic, for: .tabBar)
@@ -22,7 +25,7 @@ private struct TabBarHider: UIViewControllerRepresentable {
             didSet { if isHidden != oldValue { apply() } }
         }
 
-        /// The bar is the same for all tabs, and each one has its own wish.
+        /// All tabs share the bar, so the tab that opens sets it anew.
         override func viewIsAppearing(_ animated: Bool) {
             super.viewIsAppearing(animated)
             apply()

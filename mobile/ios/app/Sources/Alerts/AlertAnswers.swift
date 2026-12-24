@@ -30,9 +30,7 @@ struct AlertAnswers: View {
                     .background(Palette.raised)
                     .overlay(alignment: .top) { Palette.line.frame(height: 0.5) }
             }
-            if Trial.on("oneButton") {
-                Button("Acknowledge") { answer(.acknowledge) }.frame(maxWidth: .infinity, minHeight: 74)
-            } else if canChange {
+            if canChange {
                 AnswerBar(stage, busy: busy, onAnswer: answer) { menu }
             } else if let webPath, place.hasPage(webPath) {
                 Button("Open in browser") { place.openPage(webPath) }
@@ -43,10 +41,8 @@ struct AlertAnswers: View {
                     .overlay(alignment: .top) { Palette.line.frame(height: 0.5) }
             }
         }
-        .unless("noSheet") {
-            $0.sheet(isPresented: $isSnoozing) {
-                SnoozeSheet(name: screen.facts?.device?.name) { send(.snooze($0), as: .snooze) }.pageSides()
-            }
+        .sheet(isPresented: $isSnoozing) {
+            SnoozeSheet(name: screen.facts?.device?.name) { send(.snooze($0), as: .snooze) }.pageSides()
         }
     }
 

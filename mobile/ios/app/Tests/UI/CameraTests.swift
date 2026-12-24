@@ -106,6 +106,17 @@ final class CameraTests: XCTestCase {
         XCTAssertTrue(try StubServer.liveSessions().isEmpty)
     }
 
+    @MainActor func testLeavesTheScreenToThePictureOnItsSide() throws {
+        let phone = try openCameras()
+        addTeardownBlock { @MainActor in XCUIDevice.shared.orientation = .portrait }
+        phone.see(text: entrance).tap()
+        phone.see(phone.app.buttons["Recordings"])
+        XCUIDevice.shared.orientation = .landscapeLeft
+        phone.seeNoLonger(phone.app.tabBars.firstMatch)
+        XCUIDevice.shared.orientation = .portrait
+        phone.see(phone.app.tabBars.firstMatch)
+    }
+
     @MainActor private func openCameras() throws -> Phone {
         let phone = try Phone(self)
         phone.signInFromStart()
