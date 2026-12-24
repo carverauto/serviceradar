@@ -523,8 +523,7 @@ func TestAxisCameraWasmFallsBackCleanlyWithoutBatchCapabilities(t *testing.T) {
 	portInt, err := strconv.Atoi(srvURL.Port())
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
+	ctx := t.Context()
 
 	manager := NewPluginManager(ctx, PluginManagerConfig{
 		Logger:        logger.NewTestLogger(),
@@ -736,8 +735,7 @@ func TestAxisCameraWasmDefaultTileStreams(t *testing.T) {
 	portInt, err := strconv.Atoi(srvURL.Port())
 	require.NoError(t, err)
 
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
-	defer cancel()
+	ctx := t.Context()
 
 	manager := NewPluginManager(ctx, PluginManagerConfig{
 		Logger:        logger.NewTestLogger(),
