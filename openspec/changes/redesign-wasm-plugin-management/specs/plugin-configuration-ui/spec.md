@@ -40,6 +40,20 @@ For each assignment it SHALL show:
 Choosing a version other than the latest approved SHALL require a deliberate
 pin action.
 
+An operator who may change plugin assignments SHALL be able to switch a manual
+assignment or a target policy between tracking the latest approved version and
+staying pinned. Pinning SHALL stop an automatic rollout of that owner that has
+not finished.
+
+When an assignment is not updating, the view SHALL say why:
+- its owner is pinned and a newer approved version exists;
+- a newer version is waiting for approval, naming new permissions when they are
+  the reason;
+- the last update was rolled back, with the recorded reason.
+
+An assignment owned by a rule or a policy SHALL show that owner's update policy.
+The policy stored on the assignment row itself SHALL NOT be shown.
+
 #### Scenario: Credential-rule assignment
 - **WHEN** an assignment is materialized by a credential rule
 - **THEN** the detail view labels it with that rule and links to it
@@ -48,6 +62,18 @@ pin action.
 #### Scenario: Pinning a version
 - **WHEN** an operator selects an older approved version for an assignment
 - **THEN** the assignment is pinned to that version and stops tracking latest
+
+#### Scenario: Pinning a target policy
+- **WHEN** an operator pins an assignment that a target policy owns
+- **THEN** the policy is pinned, and with it every assignment it owns
+
+#### Scenario: Update waiting for new permissions
+- **WHEN** a newer version stays staged because it asks for a wider grant
+- **THEN** the assignment shows that the version is waiting for approval of new permissions
+
+#### Scenario: Rolled-back update
+- **WHEN** the last rollout of an assignment's owner was rolled back
+- **THEN** the assignment names the version and the reason
 
 ### Requirement: Separate views for installed plugins, pending updates and the catalog
 

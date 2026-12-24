@@ -423,15 +423,16 @@ defmodule ServiceRadarWebNG.Plugins.PluginFleet do
     end)
   end
 
-  # Credential rules always resolve the latest approved package. A target policy
-  # whose record is gone keeps the package it stored, so it counts as pinned.
+  # Credential rules always resolve the latest approved package, also through the
+  # assignment that consolidates several of them. A target policy whose record is
+  # gone keeps the package it stored, so it counts as pinned.
   defp owner_update_policy({:manual, _id}, [assignment], _policies_by_id), do: assignment.update_policy || :pinned
   defp owner_update_policy({:credential_rule, _id}, _assignments, _policies_by_id), do: :track_latest_approved
 
   defp owner_update_policy({:target_policy, id}, _assignments, policies_by_id) do
     case Map.get(policies_by_id, id) do
       %{update_policy: policy} when policy in [:track_latest_approved, :pinned] -> policy
-      _ -> :pinned
+      _ -> if AssignmentOwner.consolidated?(id), do: :track_latest_approved, else: :pinned
     end
   end
 
