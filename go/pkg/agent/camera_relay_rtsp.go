@@ -31,7 +31,6 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
-	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph264"
 	codech264 "github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -130,7 +129,7 @@ func newRTSPCameraRelayStream(spec cameraRelaySessionSpec, log logger.Logger) (c
 		done:     make(chan struct{}),
 	}
 
-	var sequence uint64
+	var numbering cameraRelayNumbering
 	gate := newCameraRelayKeyframeGate(h264Format.SPS, h264Format.PPS)
 	rtcpClock := newCameraRelayRTCPClock()
 
@@ -155,6 +154,24 @@ func newRTSPCameraRelayStream(spec cameraRelaySessionSpec, log logger.Logger) (c
 			return
 		}
 
+		// The decoder misses most losses: it checks only the middle of a
+		// fragmented NAL unit. Starting a new one at each loss keeps an access
+		// unit from spanning it, so the skipped number lands where video is missing.
+		// A repeated packet carries nothing new and is not a loss.
+		switch numbering.observeRTP(pkt.SequenceNumber) {
+		case cameraRelayRTPNext:
+		case cameraRelayRTPRepeat:
+			return
+		case cameraRelayRTPLoss:
+			numbering.skip()
+			fresh, createErr := h264Format.CreateDecoder()
+			if createErr != nil {
+				stream.fail(fmt.Errorf("%w: create h264 decoder: %w", errCameraRelayMediaDecodeFailed, createErr))
+				return
+			}
+			decoder = fresh
+		}
+
 		pts, ok := client.PacketPTS(media, pkt)
 		if !ok {
 			gate.droppedPackets.Add(1)
@@ -163,32 +180,14 @@ func newRTSPCameraRelayStream(spec cameraRelaySessionSpec, log logger.Logger) (c
 
 		accessUnit, decodeErr := decoder.Decode(pkt)
 		if decodeErr != nil {
-			if errors.Is(decodeErr, rtph264.ErrNonStartingPacketAndNoPrevious) ||
-				errors.Is(decodeErr, rtph264.ErrMorePacketsNeeded) {
-				return
-			}
-			if isRecoverableH264PacketLoss(decodeErr) {
-				now := time.Now()
-				firstLoss, resyncElapsed := gate.notePacketLoss(now)
-				if firstLoss {
-					log.Warn().
-						Err(decodeErr).
-						Str("relay_session_id", spec.RelaySessionID).
-						Msg("Camera relay RTSP packet loss; waiting for next H264 keyframe")
-				}
-				if resyncElapsed >= cameraRelayFirstKeyframeTimeout {
-					stream.fail(fmt.Errorf("%w: decode h264 access unit: %w", errCameraRelayMediaDecodeFailed, decodeErr))
-				}
-				return
-			}
-
-			stream.fail(fmt.Errorf("%w: decode h264 access unit: %w", errCameraRelayMediaDecodeFailed, decodeErr))
+			handleCameraRelayH264DecodeError(decodeErr, &numbering, gate, stream, spec.RelaySessionID, log)
 			return
 		}
 
 		acquiring := !gate.acquired.Load()
 		accessUnit, ok = gate.admit(accessUnit)
 		if !ok {
+			numbering.skip()
 			if gate.resyncTimedOut(time.Now(), cameraRelayFirstKeyframeTimeout) {
 				stream.fail(fmt.Errorf("%w within %s after packet loss (%d access units before a usable IDR)",
 					errCameraRelayNoKeyframe, cameraRelayFirstKeyframeTimeout, gate.droppedUnits.Load()))
@@ -217,11 +216,10 @@ func newRTSPCameraRelayStream(spec cameraRelaySessionSpec, log logger.Logger) (c
 			time.Now().UTC(),
 		)
 
-		sequence++
 		chunk := &cameraRelayChunk{
 			TrackID:                  "video",
 			Payload:                  payload,
-			Sequence:                 sequence,
+			Sequence:                 numbering.next(),
 			PTS:                      pts,
 			PTSClockRate:             uint32(h264Format.ClockRate()),
 			DTS:                      pts,
@@ -370,20 +368,6 @@ func (s *rtspCameraRelayStream) fail(err error) {
 	go func() {
 		_ = s.Close()
 	}()
-}
-
-// isRecoverableH264PacketLoss reports whether err is one of gortsplib's
-// fragmented FU-A packet-loss discard errors (missing sequence number or
-// trailing non-starting FU-A fragment after a discarded frame). Rather than
-// tearing down the relay session on transient jitter or replayer wraparound,
-// the receiver drops the broken GOP and resyncs on the next IDR.
-func isRecoverableH264PacketLoss(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	return strings.Contains(msg, "discarding frame since a RTP packet is missing") ||
-		strings.Contains(msg, "invalid FU-A packet (non-starting)")
 }
 
 func (s *rtspCameraRelayStream) finish(err error) {
