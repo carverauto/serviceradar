@@ -31,7 +31,6 @@ import (
 	"github.com/bluenviron/gortsplib/v5/pkg/base"
 	"github.com/bluenviron/gortsplib/v5/pkg/description"
 	"github.com/bluenviron/gortsplib/v5/pkg/format"
-	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph264"
 	codech264 "github.com/bluenviron/mediacommon/v2/pkg/codecs/h264"
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -181,29 +180,7 @@ func newRTSPCameraRelayStream(spec cameraRelaySessionSpec, log logger.Logger) (c
 
 		accessUnit, decodeErr := decoder.Decode(pkt)
 		if decodeErr != nil {
-			// A fragment without its start is normal when joining a camera
-			// mid-frame, and the rest of a damaged frame after that.
-			orphanFragment := errors.Is(decodeErr, rtph264.ErrNonStartingPacketAndNoPrevious)
-			if errors.Is(decodeErr, rtph264.ErrMorePacketsNeeded) || (orphanFragment && !numbering.started()) {
-				return
-			}
-			if orphanFragment || isRecoverableH264PacketLoss(decodeErr) {
-				now := time.Now()
-				firstLoss, resyncElapsed := gate.notePacketLoss(now)
-				if firstLoss {
-					numbering.skip()
-					log.Warn().
-						Err(decodeErr).
-						Str("relay_session_id", spec.RelaySessionID).
-						Msg("Camera relay RTSP packet loss; waiting for next H264 keyframe")
-				}
-				if resyncElapsed >= cameraRelayFirstKeyframeTimeout {
-					stream.fail(fmt.Errorf("%w: decode h264 access unit: %w", errCameraRelayMediaDecodeFailed, decodeErr))
-				}
-				return
-			}
-
-			stream.fail(fmt.Errorf("%w: decode h264 access unit: %w", errCameraRelayMediaDecodeFailed, decodeErr))
+			handleCameraRelayH264DecodeError(decodeErr, &numbering, gate, stream, spec.RelaySessionID, log)
 			return
 		}
 

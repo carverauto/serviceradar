@@ -16,7 +16,16 @@
 
 package agent
 
-import "strings"
+import (
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/bluenviron/gortsplib/v5/pkg/format/rtph264"
+
+	"github.com/carverauto/serviceradar/go/pkg/logger"
+)
 
 // cameraRelayNumbering numbers a relay's chunks from 1. The recorder learns
 // that video is missing only from a skipped number, so every loss after the
@@ -69,6 +78,43 @@ func (n *cameraRelayNumbering) observeRTP(rtpSequence uint16) cameraRelayRTPOrde
 		return cameraRelayRTPLoss
 	}
 	return cameraRelayRTPNext
+}
+
+// handleCameraRelayH264DecodeError handles an error from rtph264.Decoder.Decode.
+// Incomplete frames wait for more packets; recoverable packet loss closes the
+// keyframe gate and skips a chunk number; unrecoverable errors and resync
+// timeouts fail the relay stream.
+func handleCameraRelayH264DecodeError(
+	decodeErr error,
+	numbering *cameraRelayNumbering,
+	gate *cameraRelayKeyframeGate,
+	stream *rtspCameraRelayStream,
+	relaySessionID string,
+	log logger.Logger,
+) {
+	// A fragment without its start is normal when joining a camera
+	// mid-frame, and the rest of a damaged frame after that.
+	orphanFragment := errors.Is(decodeErr, rtph264.ErrNonStartingPacketAndNoPrevious)
+	if errors.Is(decodeErr, rtph264.ErrMorePacketsNeeded) || (orphanFragment && !numbering.started()) {
+		return
+	}
+	if orphanFragment || isRecoverableH264PacketLoss(decodeErr) {
+		now := time.Now()
+		firstLoss, resyncElapsed := gate.notePacketLoss(now)
+		if firstLoss {
+			numbering.skip()
+			log.Warn().
+				Err(decodeErr).
+				Str("relay_session_id", relaySessionID).
+				Msg("Camera relay RTSP packet loss; waiting for next H264 keyframe")
+		}
+		if resyncElapsed >= cameraRelayFirstKeyframeTimeout {
+			stream.fail(fmt.Errorf("%w: decode h264 access unit: %w", errCameraRelayMediaDecodeFailed, decodeErr))
+		}
+		return
+	}
+
+	stream.fail(fmt.Errorf("%w: decode h264 access unit: %w", errCameraRelayMediaDecodeFailed, decodeErr))
 }
 
 // isRecoverableH264PacketLoss reports whether err is one of gortsplib's
