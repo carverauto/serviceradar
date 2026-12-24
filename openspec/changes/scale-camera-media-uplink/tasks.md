@@ -26,7 +26,8 @@ Phase 0 decides whether the rest is built. Each later phase ships alone and in o
 - [ ] 1.6 Agent numbers every frame, including those discarded after packet loss from
       the camera
 - [ ] 1.7 Owner decision 9; gateway and core-elx releases choose their scheduler count as
-      decided, never below today's value and never above the CPU quota
+      decided there (recommended: the container's CPU limit clamped to today's value as
+      floor and a fixed upper bound)
 - [ ] 1.8 Tests over a real listener: stream beyond 16 MB, slow core, wrong agent, revoked
       certificate, core restart, both directions of version skew
 

@@ -19,8 +19,8 @@ Read in the source, not measured.
 | Every relay goes to the first core node in the list | `CoreNodeForwarder.select_core_node/1` | One core replica carries all cameras of a gateway |
 | Gateway to core is one Erlang distribution link, with TLS, shared with cluster traffic | `CameraMediaForwarder` | Unknown ceiling; a full link can delay cluster messages |
 | The media gateway must be the control gateway | `RelaySessionLifecycle.ensure_assignment/2` compares `gateway_id` | A second connection that lands on another gateway is refused |
-| Core never checks the lease token | `CameraMediaServer` only checks it is not empty; `CameraMediaIngress.request_attrs/1` drops it; `ensure_assignment/2` does not compare it | Today the `gateway_id` match is the only thing tying a media request to its relay |
-| Fixed scheduler counts: gateway `+S 2:2`, `+SDcpu 2`, `+SDio 2`; core-elx `+S 4:4`, `+SDcpu 4`, `+SDio 4` | `rel/vm.args.eex` of each release; `rel/env.sh.eex` keeps them there on purpose so `ELIXIR_ERL_OPTIONS` cannot override them | A shipped gateway stops at about 2 CPUs whatever its pod limit, a core-elx node at about 4. The caps exist so that a node never runs more schedulers than its CPU quota, which avoids CFS throttling |
+| Core never checks the lease token | `CameraMediaServer` only checks it is not empty; `CameraMediaIngress.request_attrs/1` drops it; `ensure_assignment/2` does not compare it | Today a media request is checked for the mTLS-bound agent ID, the relay session, the camera and profile and the `gateway_id`, but never for the per-relay lease token issued in the open command. That token must be checked before the `gateway_id` match is dropped |
+| Fixed scheduler counts: gateway `+S 2:2`, `+SDcpu 2`, `+SDio 2`; core-elx `+S 4:4`, `+SDcpu 4`, `+SDio 4` | `rel/vm.args.eex` of each release; `rel/env.sh.eex` keeps them there on purpose so `ELIXIR_ERL_OPTIONS` cannot override them | A shipped gateway stops at about 2 CPUs whatever its pod limit, a core-elx node at about 4. The caps keep the scheduler count near the pod's CPU limit to avoid CFS throttling; the gateway floors a 1-core limit at 2 on purpose |
 
 Core itself has no shared process per frame: each relay has its own process and its
 pipeline is found in a table. Core also has no admission limit at all.
@@ -145,9 +145,11 @@ new stream it is the bitrate in its profile (`ServiceRadar.Camera.StreamFigures`
 6 Mb/s when that is unknown. Limits apply to new streams only. A running stream is
 never ended by admission, apart from the viewer-only streams in section 3.
 
-The default bandwidth budget is a figure per CPU core that phase 0 measures, times the
-effective scheduler count of the process (section 10, decision 9), not the cores of the
-host. Until then no default is claimed. One safety ceiling on count
+The default bandwidth budget is a figure per CPU core set by the highest passed step of
+the qualification ladder, times the CPUs the process may use: the effective scheduler
+count for the gateway and core-elx (section 10, decision 9) and the process CPU limit
+(`GOMAXPROCS`) for the Go agent, never the cores of the host. Until then no default is
+claimed. One safety ceiling on count
 remains, at the highest level that passed qualification.
 
 Each participant decides from its own counters. Agents report theirs on the control
@@ -361,7 +363,7 @@ automatically. Until then a person moves cameras of a lost agent.
 | 6 | Recommend local recording above about 200 recorded cameras per site? | Yes, as advice in the product, not as a rule |
 | 7 | Agent groups set by hand, no automatic balancing? | Yes |
 | 8 | Move cameras automatically, with a gap of up to about 90 seconds, when an agent is lost? | Yes, after task 1.3 of the recording plane |
-| 9 | How does a gateway or core-elx release choose its scheduler count? | Open. Recommended, not decided: at start, derive it from the container's CPU limit, never below today's value (2 for the gateway, 4 for core-elx) and with a fixed upper bound, so that a node still never runs more schedulers than its CPU quota. Alternative: a chart value per release. Needed before a gateway carries 1,000 streams |
+| 9 | How does a gateway or core-elx release choose its scheduler count? | Open. Recommended, not decided: at start, derive it from the container's CPU limit, clamped to today's value as the floor (2 for the gateway, 4 for core-elx) and a fixed upper bound. Between floor and bound a node never runs more schedulers than its CPU quota; a pod below the floor keeps today's floor, as it does now. Alternative: a chart value per release. Needed before a gateway carries 1,000 streams |
 
 ## 11. Open questions
 
