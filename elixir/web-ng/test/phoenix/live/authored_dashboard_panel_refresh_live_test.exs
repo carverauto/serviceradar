@@ -4,6 +4,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardPanelRefreshLiveTest do
 
   import Phoenix.LiveViewTest
 
+  alias ServiceRadar.Actors.SystemActor
+  alias ServiceRadar.Identity.Users
   alias ServiceRadarWebNG.Accounts.Scope
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelRefresh
@@ -51,6 +53,18 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardPanelRefreshLiveTest do
     view = open(conn, viewer_user_fixture(), dashboard)
 
     {:ok, _dashboard} = Dashboards.update_authored_dashboard(scope, dashboard, %{visibility: :private})
+    due(view, panel)
+
+    assert_redirect(view, "/analytics", 5_000)
+  end
+
+  test "a viewer deactivated after opening the dashboard gets no new rows and leaves it", %{conn: conn, scope: scope} do
+    {dashboard, panel} = dashboard!(scope)
+    viewer = viewer_user_fixture()
+    view = open(conn, viewer, dashboard)
+
+    {:ok, _viewer} = Users.deactivate(viewer, actor: SystemActor.system(:test))
+    store_event("Window opened")
     due(view, panel)
 
     assert_redirect(view, "/analytics", 5_000)

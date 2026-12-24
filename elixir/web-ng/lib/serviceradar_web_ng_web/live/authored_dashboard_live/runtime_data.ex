@@ -2,7 +2,9 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData do
   @moduledoc false
 
   alias Ash.Error.Forbidden
+  alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Dashboards.AuthoredDashboard
+  alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Dashboards.Catalog
   alias ServiceRadarWebNG.Dashboards.PanelData.Stat
@@ -63,7 +65,23 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData do
   dashboard. `{:error, :access_lost}` when they may not.
   """
   def reload_panel(scope, dashboard, panel, variable_values) do
-    scope = UserAuth.scope_for_user(scope.user, identity_claims: scope.identity_claims)
+    with {:ok, user} <- active_user(scope.user) do
+      scope = UserAuth.scope_for_user(user, identity_claims: scope.identity_claims)
+      reload_panel_for(scope, dashboard, panel, variable_values)
+    end
+  end
+
+  defp active_user(%User{id: id}) do
+    case Ash.get(User, id, actor: SystemActor.system(:dashboard_refresh), not_found_error?: false) do
+      {:ok, %User{status: :active} = user} -> {:ok, user}
+      {:ok, _missing_or_inactive} -> {:error, :access_lost}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp active_user(_user), do: {:error, :access_lost}
+
+  defp reload_panel_for(scope, dashboard, panel, variable_values) do
     variables = DashboardVariables.list(dashboard)
 
     case Dashboards.get_authored_dashboard(scope, dashboard.id, load: []) do
