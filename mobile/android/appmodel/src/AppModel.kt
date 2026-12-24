@@ -35,8 +35,9 @@ import kotlinx.coroutines.launch
  *
  * All calls and [scope] use one thread. Only large answers are read on [decoding]. At most one
  * piece of [work] may change the screen, and the next one cancels it, so a late answer never
- * reaches the screen. No piece starts and no request is sent while the app is locked: they wait, also
- * with a browser answer.
+ * reaches the screen. No piece starts while the app is locked, also not with a browser answer, and no request
+ * is sent. Only what changes something on the server, or gets new tokens, goes on when the app locks after it
+ * has started.
  */
 class AppModel(
     transport: HttpTransport,
@@ -49,13 +50,7 @@ class AppModel(
 ) {
     private val saved = SavedInstallations(storage.registry)
 
-    /** An answer that is on its way still arrives while the app is locked, because it may hold new tokens. */
-    private val lockedTransport =
-        HttpTransport { request ->
-            lock.awaitOpen()
-            transport.send(request)
-        }
-    private val connections = Connections(lockedTransport, storage, scope, clock)
+    private val connections = Connections(LockedTransport(lock, transport), storage, scope, clock)
     private val shown = MutableStateFlow<AppState>(AppState.Starting)
     private val beingRemoved = MutableStateFlow(emptySet<UUID>())
     private val stillSaved = MutableStateFlow<Installation?>(null)

@@ -314,6 +314,12 @@ class StubServerTest(unittest.TestCase):
         self.assertEqual((200, "image/png"), (response.status, response.headers["Content-Type"]))
         self.assertEqual((b"\x89PNG\r\n\x1a\n", (256, 256)), (content[:8], struct.unpack(">II", content[16:24])))
 
+    def test_a_fault_can_hit_every_tile(self):
+        self.add_fault("/tiles/", status=503)
+        for path in ("/tiles/light/2/1/1.png", "/tiles/dark/3/0/5.png"):
+            self.call("GET", path, status=503)
+        self.call("GET", BOOTSTRAP, status=401)
+
     def test_a_favourite_shows_everywhere_until_a_reset(self):
         def favourites():
             token = self.sign_in()["access_token"]

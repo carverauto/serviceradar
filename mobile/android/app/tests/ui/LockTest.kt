@@ -58,7 +58,13 @@ class LockTest {
         phone.see("Sites (8)")
         phone.closeSheet("Sites (8)")
 
+        // A map has a network client of its own, and tries again and again.
+        phone.goBack()
+        StubServer.fail(StubServer.TILES, always = true)
+        phone.openMap("Terminal map", MapColor.OK)
+        phone.waitUntil("a request for a tile") { tiles() > 0 }
         leaveAndFindItLocked()
+        val tilesBefore = tiles()
         // The usual look is the last one, and stays.
         for (look in Look.entries.reversed()) {
             val same = Phone(look)
@@ -67,6 +73,7 @@ class LockTest {
             same.screenshot("locked")
         }
         unlock()
+        phone.waitUntil("a request for a tile after the unlock") { tiles() > tilesBefore }
 
         phone.openTab("Devices")
         phone.openAccountMenu("Switch installation")
@@ -76,6 +83,8 @@ class LockTest {
         leaveAndReturn()
         phone.see("App lock")
     }
+
+    private fun tiles(): Int = StubServer.requests().count { it.path.startsWith(StubServer.TILES) }
 
     private fun leaveAndReturn() {
         phone.leaveApp()

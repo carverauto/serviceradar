@@ -37,6 +37,21 @@ public struct HTTPRequest: Sendable {
     public let headers: [String: String]
     public let body: Data?
     public let maximumResponseBytes: Int
+    /// Changes nothing on the server, so the app may give it up and send it again.
+    public let isRead: Bool
+
+    /// A POST only reads when `isRead` says so.
+    init(
+        method: Method, url: URL, headers: [String: String], body: Data?, maximumResponseBytes: Int,
+        isRead: Bool = false
+    ) {
+        self.method = method
+        self.url = url
+        self.headers = headers
+        self.body = body
+        self.maximumResponseBytes = maximumResponseBytes
+        self.isRead = isRead || method == .get
+    }
 }
 
 public struct HTTPResponse: Sendable {

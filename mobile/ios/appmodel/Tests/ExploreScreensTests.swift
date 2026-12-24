@@ -296,12 +296,16 @@ import Testing
         server.catalogStatus = 503
         let first = try open()
         try await device.wait { server.catalogRequests == 1 }
-        try await device.letLateAnswersArrive()
         #expect(first.suggestions.isEmpty)
         server.catalogStatus = 200
         screens.setPath([], of: .observe)
         let second = try open()
-        try await device.wait { second.suggestions == ["in:logs"] }
+        try await device.wait {
+            // Does nothing until the app has the first answer, which no screen shows.
+            second.load()
+            return second.suggestions == ["in:logs"]
+        }
+        #expect(server.catalogRequests == 2)
     }
 
     @Test func anActionIsSentOnceAndShowsEverywhere() async throws {

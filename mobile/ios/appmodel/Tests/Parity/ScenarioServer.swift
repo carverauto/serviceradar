@@ -32,6 +32,13 @@ import ServiceRadarExplore
         if case .object(let fields) = answer, case .integer(let seconds)? = fields["leave"] {
             whileAnswering(Int(seconds))
         }
+        if case .object(let fields) = answer, fields["failure"] == .string("given_up") {
+            let (silence, line) = AsyncStream<Void>.makeStream()
+            // Ends only when the app gives the request up.
+            for await _ in silence {}
+            line.finish()
+            throw .cancelled
+        }
         let response: Result<HTTPResponse, TransportError>
         do { response = try Self.response(answer) } catch {
             problems.append("\(name): \(error)")

@@ -77,6 +77,17 @@ final class MemoryStorage: InstallationStorage, LockStorage {
     }
 }
 
+/// The system, which stops an app that is off the screen and has not asked for more time.
+@MainActor final class SystemTime: BackgroundTime {
+    /// How many times the app has asked and not ended it.
+    private(set) var held = 0
+
+    func begin() -> @MainActor () -> Void {
+        held += 1
+        return { self.held -= 1 }
+    }
+}
+
 /// The device as its lock sees it: a clock, and a user who may know the passcode.
 @MainActor final class PasscodeUser: DeviceAuthentication {
     var time = DeviceTime(boot: "boot-1", millis: 1_000_000)

@@ -12,8 +12,9 @@ word fails the test, and so does a file that no feature names. The last step is 
     replaced. All queries have one path, so the name of a request may end with what the query
     searches (`"POST /api/query in:alerts"`), which goes before the name without it.
     One of `file` (in `contracts/mobile/`), `json`, `text` or `failure` (`offline`,
-    `untrusted_certificate`), and `status` when it is not 200. With `leave`, the user leaves the app for
-    so many seconds before the answer arrives.
+    `untrusted_certificate`, `given_up`: no answer comes, and the app has to give the request up itself), and
+    `status` when it is not 200. With `leave`, the user leaves the app for so many seconds before the answer
+    arrives.
   - `do`: what the user does, with its parameters: `start`, `restart`, `connect` (`address`),
     `sign_in` (`browser`: `approve`, `refuse`, `close`), `retry`, `refresh` (the app comes back to
     the front), `open_folder` (`folder`), `load_more`, `open_dashboard` (`dashboard`, `folder`),

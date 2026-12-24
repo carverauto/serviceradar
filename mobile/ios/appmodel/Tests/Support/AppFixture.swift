@@ -69,30 +69,35 @@ import Testing
 
     let clock = Clock()
     let storage = MemoryStorage()
-    let network = FakeNetwork()
+    let network: FakeNetwork
+    private let transport: any HTTPTransport
     let browser: FakeBrowser
     let user = PasscodeUser()
+    let backgroundTime = SystemTime()
     private(set) var app: AppModel
 
-    init() {
+    /// `transport` is what is between the app and the network.
+    init(network: FakeNetwork = FakeNetwork(), transport: (any HTTPTransport)? = nil) {
+        self.network = network
+        self.transport = transport ?? network
         browser = FakeBrowser(network: network)
-        app = Self.launch(clock, storage, network, browser, user)
+        app = Self.launch(clock, storage, self.transport, browser, user, backgroundTime)
         app.lock.returned()
     }
 
     /// Only for an app that has nothing under way. The system can also start it before the user opens it.
     func relaunch(isOpened: Bool = true) {
-        app = Self.launch(clock, storage, network, browser, user)
+        app = Self.launch(clock, storage, transport, browser, user, backgroundTime)
         if isOpened { app.lock.returned() }
     }
 
     private static func launch(
-        _ clock: Clock, _ storage: MemoryStorage, _ network: FakeNetwork, _ browser: FakeBrowser,
-        _ user: PasscodeUser
+        _ clock: Clock, _ storage: MemoryStorage, _ transport: any HTTPTransport, _ browser: FakeBrowser,
+        _ user: PasscodeUser, _ backgroundTime: SystemTime
     ) -> AppModel {
         AppModel(
-            storage: storage, transport: network, browser: browser, digest: PlainDigest(), deviceName: "Test phone",
-            lock: user.lock(storage), now: { clock.now }, time: clock.screenTime)
+            storage: storage, transport: transport, browser: browser, digest: PlainDigest(), deviceName: "Test phone",
+            lock: user.lock(storage), backgroundTime: backgroundTime, now: { clock.now }, time: clock.screenTime)
     }
 
     /// Adds an installation and signs in to it.

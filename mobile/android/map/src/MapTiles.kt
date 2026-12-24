@@ -5,7 +5,6 @@ import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
-import org.maplibre.android.MapLibre
 import org.maplibre.android.offline.OfflineManager
 
 /**
@@ -14,7 +13,7 @@ import org.maplibre.android.offline.OfflineManager
  * MapLibre could not delete them.
  */
 suspend fun deleteMapTiles(context: Context) {
-    MapLibre.getInstance(context)
+    startMapLibre(context)
     suspendCancellableCoroutine { done ->
         OfflineManager.getInstance(context).clearAmbientCache(
             object : OfflineManager.FileSourceCallback {

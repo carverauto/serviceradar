@@ -30,7 +30,7 @@ import ServiceRadarDashboards
     ) -> AppModel {
         let app = AppModel(
             storage: storage, transport: server, browser: browser, digest: PlainDigest(), deviceName: "Test phone",
-            lock: user.lock(storage))
+            lock: user.lock(storage), backgroundTime: SystemTime())
         app.lock.returned()
         return app
     }

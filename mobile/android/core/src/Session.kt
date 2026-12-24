@@ -93,9 +93,9 @@ class Session(
     suspend fun get(path: ServerPath, query: Map<String, String> = emptyMap()): ByteArray =
         authorized { token -> api.get(path, token, query) }
 
-    /** Sends [body] to [path], with the same rules as [get]. */
-    suspend fun post(path: ServerPath, body: JsonObject): ByteArray =
-        authorized { token -> api.postJson(path, token, body) }
+    /** Sends [body] to [path] as [ApiClient.postJson] does, with the same rules as [get]. */
+    suspend fun post(path: ServerPath, body: JsonObject, isRead: Boolean = false): ByteArray =
+        authorized { token -> api.postJson(path, token, body, isRead) }
 
     /** Asks for a file as [ApiClient.postForFile] does, with the same rules as [get]. */
     suspend fun postForFile(path: ServerPath, body: JsonObject, type: String, maxResponseBytes: Int): HttpResponse =

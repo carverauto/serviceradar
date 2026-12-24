@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import ServiceRadarCore
 
 /// How long the app may be off the screen before it locks. The raw values are seconds.
 public enum LockDelay: Int, CaseIterable, Codable, Sendable {
@@ -63,10 +62,15 @@ public final class AppLock {
     /// Enough for the page of the passcode to close, when it covered the app.
     private static let passcodePageSeconds = 5
 
+    private struct Waiter {
+        let id: UUID
+        let goOn: CheckedContinuation<Void, Never>
+    }
+
     private var state = State.open {
         didSet {
-            guard state == .open else { return }
-            for waiter in waiting { waiter.resume() }
+            guard state == .open else { return endReads() }
+            for waiter in waiting { waiter.goOn.resume() }
             waiting = []
         }
     }
@@ -82,7 +86,9 @@ public final class AppLock {
     @ObservationIgnored private var isUnread = false
     @ObservationIgnored private var isAsking = false
     @ObservationIgnored private var hasAsked = false
-    @ObservationIgnored private var waiting: [CheckedContinuation<Void, Never>] = []
+    @ObservationIgnored private var waiting: [Waiter] = []
+    /// The requests under way that can be sent again. Each entry gives one up.
+    @ObservationIgnored private var reads: [UUID: @Sendable () -> Void] = [:]
 
     @ObservationIgnored private let storage: any LockStorage
     @ObservationIgnored private let now: () -> DeviceTime
@@ -116,9 +122,66 @@ public final class AppLock {
     /// False also while the app is off the screen, unless the lock is off.
     public var isOpen: Bool { state == .open }
 
-    /// Waits while the app is locked or off the screen. All work and every request of the app start with it.
+    /// Waits while the app is locked or off the screen, unless the calling task is cancelled. All work and every
+    /// request of the app start with it. A request that changes something may still be under way when the app locks.
     func opened() async {
-        while !isOpen { await withCheckedContinuation { waiting.append($0) } }
+        while !isOpen, !Task.isCancelled {
+            let id = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { waiting.append(Waiter(id: id, goOn: $0)) }
+            } onCancel: {
+                Task { @MainActor in self.stopWaiting(id) }
+            }
+        }
+    }
+
+    private func stopWaiting(_ id: UUID) {
+        guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+        waiting.remove(at: index).goOn.resume()
+    }
+
+    /// Reads from a server when the lock is open. Gives up when the app leaves the screen, and starts again when the
+    /// lock is open.
+    ///
+    /// The system can stop an app that is off the screen at any moment. What such an app has not sent yet would go
+    /// out when the user comes back, before the lock is open.
+    public func reading<Answer: Sendable>(
+        _ read: @escaping @Sendable () async throws -> Answer
+    ) async throws -> Answer {
+        while true {
+            await opened()
+            // The user may have come back to something newer.
+            try Task.checkCancellation()
+            if let answer = await whileOpen(read) { return try answer.get() }
+        }
+    }
+
+    /// Nil when it was given up.
+    private func whileOpen<Answer: Sendable>(
+        _ read: @escaping @Sendable () async throws -> Answer
+    ) async -> Result<Answer, any Error>? {
+        guard isOpen else { return nil }
+        let id = UUID()
+        let request = Task {
+            // The app may leave before the task has started.
+            try Task.checkCancellation()
+            return try await read()
+        }
+        reads[id] = { request.cancel() }
+        let answer = await withTaskCancellationHandler {
+            await request.result
+        } onCancel: {
+            request.cancel()
+        }
+        let isGivenUp = reads.removeValue(forKey: id) == nil
+        if isGivenUp, case .failure = answer { return nil }
+        return answer
+    }
+
+    private func endReads() {
+        let ending = reads.values
+        reads = [:]
+        for giveUp in ending { giveUp() }
     }
 
     /// The app has left the screen.
@@ -236,19 +299,5 @@ public final class AppLock {
         } catch {
             return false
         }
-    }
-}
-
-/// Sends nothing while the app is locked or off the screen. An answer that is on its way still arrives, because
-/// it may hold new tokens.
-struct LockedTransport: HTTPTransport {
-    let lock: AppLock
-    let transport: any HTTPTransport
-
-    func send(_ request: HTTPRequest) async throws(TransportError) -> HTTPResponse {
-        await lock.opened()
-        // The user may have come back to something newer.
-        if Task.isCancelled { throw .cancelled }
-        return try await transport.send(request)
     }
 }

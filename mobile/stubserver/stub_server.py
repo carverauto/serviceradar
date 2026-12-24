@@ -9,7 +9,8 @@ Four endpoints are for the test itself:
 
   POST /_stub/faults    makes requests to one path fail:
       {"path": "/oauth/token",  all queries have one path, so "/api/query in:logs" is that of the logs
-                                and "/api/query in:logs cursor:20" that of their page at this cursor
+                                and "/api/query in:logs cursor:20" that of their page at this cursor;
+                                "/tiles/" is every tile
        "delay_ms": 500,          wait before answering
        "status": 503,            answer this instead of doing the work
        "error": "invalid_grant", the error code in that answer
@@ -25,6 +26,7 @@ Four endpoints are for the test itself:
 
 import argparse
 from dataclasses import dataclass, field
+from datetime import datetime
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -225,13 +227,17 @@ class Handler(BaseHTTPRequestHandler):
     def _handle(self, body: bytes):
         url = urlsplit(self.path)
         if self.server.logs_paths:
-            print(f"{time.strftime('%H:%M:%S')} {self.command} {url.path}", file=sys.stderr, flush=True)
+            # With milliseconds, to compare it with the steps of a test.
+            now = datetime.now().isoformat(sep=" ", timespec="milliseconds")
+            print(f"{now} {self.command} {url.path}", file=sys.stderr, flush=True)
         if url.path.startswith("/_stub/"):
             return self._send(self._control(url.path, body))
 
         installation = self.server.installation
         request = {"method": self.command, "path": url.path}
         paths = {url.path}
+        if url.path.startswith(TILES):
+            paths.add(TILES)
         if url.path.startswith("/api/"):
             content = read_json(body)
             request |= {"query": dict(parse_qsl(url.query)), "body": content}

@@ -94,7 +94,7 @@ class SrqlApi(
                 put("limit", limit)
                 put("cursor", cursor)
             }
-        return answers.read(SrqlResult::decode) { session.post(PATH, request) }
+        return answers.read(SrqlResult::decode) { session.post(PATH, request, isRead = true) }
     }
 
     private companion object {

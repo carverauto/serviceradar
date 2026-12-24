@@ -13,7 +13,6 @@ import com.serviceradar.mobile.core.map.MapFeatures
 import com.serviceradar.mobile.core.map.MapLayerRows
 import com.serviceradar.mobile.core.map.TapTarget
 import com.serviceradar.mobile.core.map.tapTargets
-import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
@@ -60,7 +59,7 @@ internal class MapEngine(context: Context) {
     }
 
     init {
-        MapLibre.getInstance(context)
+        startMapLibre(context)
         val options = MapLibreMapOptions.createFromAttributes(context)
             .rotateGesturesEnabled(false)
             .tiltGesturesEnabled(false)

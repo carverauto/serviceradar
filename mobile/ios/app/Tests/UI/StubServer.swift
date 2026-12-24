@@ -43,6 +43,8 @@ enum StubServer {
 
     static let bootstrap = "/api/mobile/v1/bootstrap"
     static let dashboards = "/api/mobile/v1/dashboards"
+    /// The start of the path of every tile, and the path of a fault for all of them.
+    static let tiles = "/tiles/"
     static let home = dashboards + "/authored/00000000-0000-4000-8000-000000000002"
 
     /// The path of a fault for all queries of one entity, or only for the page at this cursor.

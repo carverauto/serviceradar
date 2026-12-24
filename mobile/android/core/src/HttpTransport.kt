@@ -7,6 +7,8 @@ class HttpRequest(
     val headers: Map<String, String>,
     val body: ByteArray?,
     val maxResponseBytes: Int,
+    /** Changes nothing on the server, so the app may give it up and send it again. */
+    val isRead: Boolean = method == Method.GET,
 ) {
     enum class Method { GET, POST }
 }

@@ -45,7 +45,8 @@ public struct DashboardsAPI: Sendable {
     public func panel(
         _ id: String, of dashboard: Dashboard, inputs: PanelInputs
     ) async throws(APIError) -> PanelResult {
-        try PanelResult(document: await requests.post(Self.path(id, of: dashboard) + "/data", json: inputs))
+        try PanelResult(
+            document: await requests.post(Self.path(id, of: dashboard) + "/data", json: inputs, isRead: true))
     }
 
     /// The rows of one layer of a map panel.

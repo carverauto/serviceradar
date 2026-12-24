@@ -56,7 +56,7 @@ class DashboardsApi(
                 put("id", id)
                 put("favorite", favorite)
             }
-        return post("/favorite", request) { body -> decodeDocument(body) { it.flag("favorite") } }
+        return post("/favorite", request, isRead = false) { body -> decodeDocument(body) { it.flag("favorite") } }
     }
 
     /** Returns an authored dashboard as it is shown in [folderId], or a package that opens in the app. */
@@ -64,7 +64,7 @@ class DashboardsApi(
         get(place(type, id), folderQuery(folderId)) { Dashboard.decode(it, type) }
 
     suspend fun panel(dashboard: Dashboard, panelId: String, inputs: PanelInputs): PanelResult =
-        post("${place(dashboard, panelId)}/data", json(inputs), PanelResult::decode)
+        post("${place(dashboard, panelId)}/data", json(inputs), isRead = true, PanelResult::decode)
 
     /** Returns the rows of one layer of a map panel. */
     suspend fun layer(dashboard: Dashboard, panelId: String, layerId: String, inputs: PanelInputs): LayerResult {
@@ -88,8 +88,8 @@ class DashboardsApi(
     private suspend fun <T> get(rest: String, query: Map<String, String>, decode: (ByteArray) -> T): T =
         answers.read(decode) { session.get(path(rest), query) }
 
-    private suspend fun <T> post(rest: String, body: JsonObject, decode: (ByteArray) -> T): T =
-        answers.read(decode) { session.post(path(rest), body) }
+    private suspend fun <T> post(rest: String, body: JsonObject, isRead: Boolean, decode: (ByteArray) -> T): T =
+        answers.read(decode) { session.post(path(rest), body, isRead) }
 
     private fun folderQuery(folderId: String?) = if (folderId == null) emptyMap() else mapOf("folder" to folderId)
 

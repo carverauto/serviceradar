@@ -74,3 +74,6 @@ uses the copies in the Swift core, which a test compares with `design/tokens.jso
 
 An Android app that uses `android/map` must ask for `ACCESS_NETWORK_STATE` in its own manifest, or
 it crashes when the map opens. Bazel does not take permissions over from libraries.
+
+MapLibre loads tiles with a network client of its own. Both apps call `routeMapRequests` before the first
+map, so that the app lock holds these requests back too. An app that does not call it has no such lock.

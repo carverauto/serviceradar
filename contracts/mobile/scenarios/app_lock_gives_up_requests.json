@@ -1,0 +1,123 @@
+{
+  "about": "The app is locked while the server has not answered yet. It gives up what only reads, because the system could send it later from a locked app, and asks again after the user has unlocked it.",
+  "after": "sign_in.json",
+  "steps": [
+    {
+      "do": "lock_after",
+      "seconds": 0
+    },
+    {
+      "answers": {
+        "GET /api/mobile/v1/bootstrap": {
+          "failure": "given_up",
+          "leave": 0
+        },
+        "POST /api/query in:devices": {
+          "file": "query_devices.json"
+        }
+      }
+    },
+    {
+      "do": "refresh"
+    },
+    {
+      "expect": {
+        "locked": true,
+        "sent": [
+          {
+            "request": "GET /api/mobile/v1/bootstrap"
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "GET /api/mobile/v1/bootstrap": {
+          "file": "bootstrap.json"
+        }
+      }
+    },
+    {
+      "do": "unlock"
+    },
+    {
+      "expect": {
+        "locked": false,
+        "screen": "ready",
+        "sent": [
+          {
+            "request": "GET /api/mobile/v1/bootstrap"
+          }
+        ]
+      }
+    },
+    {
+      "do": "open_tab",
+      "tab": "devices"
+    },
+    {
+      "expect": {
+        "rows": [
+          "host01.example.com",
+          "192.0.2.11"
+        ],
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:devices sort:hostname:asc"
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:devices": {
+          "failure": "given_up",
+          "leave": 0
+        }
+      }
+    },
+    {
+      "do": "pull"
+    },
+    {
+      "expect": {
+        "locked": true,
+        "sent": [
+          {
+            "request": "POST /api/query",
+            "text": "in:devices sort:hostname:asc"
+          }
+        ]
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:devices": {
+          "file": "query_devices.json"
+        }
+      }
+    },
+    {
+      "do": "unlock"
+    },
+    {
+      "expect": {
+        "locked": false,
+        "rows": [
+          "host01.example.com",
+          "192.0.2.11"
+        ],
+        "sent": [
+          {
+            "request": "GET /api/mobile/v1/bootstrap"
+          },
+          {
+            "request": "POST /api/query",
+            "text": "in:devices sort:hostname:asc"
+          }
+        ]
+      }
+    }
+  ]
+}

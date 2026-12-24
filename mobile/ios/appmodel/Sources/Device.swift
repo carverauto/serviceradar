@@ -28,3 +28,9 @@ public protocol InstallationStorage: Sendable {
     /// The address the browser came back with. Nil when the user closed it.
     func open(_ url: URL) async throws -> String?
 }
+
+/// Lets the app run on for a short time after it has left the screen, instead of being stopped by the system.
+@MainActor public protocol BackgroundTime: Sendable {
+    /// Returns what ends it. The system ends it too, after about half a minute.
+    func begin() -> @MainActor () -> Void
+}

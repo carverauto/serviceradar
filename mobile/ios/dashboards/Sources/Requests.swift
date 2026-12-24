@@ -15,8 +15,9 @@ public struct Requests: Sendable {
         do { return try await client.get(path, query: query) } catch { throw noticed(error) }
     }
 
-    public func post(_ path: String, json: some Encodable) async throws(APIError) -> Data {
-        do { return try await client.post(path, json: json) } catch { throw noticed(error) }
+    /// `isRead` says that the request changes nothing on the server.
+    public func post(_ path: String, json: some Encodable, isRead: Bool = false) async throws(APIError) -> Data {
+        do { return try await client.post(path, json: json, isRead: isRead) } catch { throw noticed(error) }
     }
 
     func postForFile(

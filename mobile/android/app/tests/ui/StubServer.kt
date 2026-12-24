@@ -20,6 +20,9 @@ object StubServer {
     private const val QUERY = "/api/query"
     const val HOME = "$DASHBOARDS/authored/00000000-0000-4000-8000-000000000002"
 
+    /** The start of the path of every tile, and the path of a fault for all of them. */
+    const val TILES = "/tiles/"
+
     /** Continued with the ID of an alert and an action. */
     const val ALERTS = "/api/mobile/v1/alerts"
 

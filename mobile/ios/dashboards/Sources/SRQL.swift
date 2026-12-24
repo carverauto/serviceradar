@@ -74,7 +74,7 @@ public struct SRQLAPI: Sendable {
     /// limit. Data that needs StarRocks is `rejected` as `starrocks_required` without it.
     public func query(_ query: String, limit: Int = 100, cursor: String? = nil) async throws(APIError) -> SRQLResult {
         let request = Request(query: query, limit: limit, cursor: cursor)
-        return try SRQLResult(document: await requests.post("/api/query", json: request))
+        return try SRQLResult(document: await requests.post("/api/query", json: request, isRead: true))
     }
 
     private struct Request: Encodable {

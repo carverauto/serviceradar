@@ -167,7 +167,7 @@ import Testing
         guard case .home(let dashboard) = first else { return #expect(Bool(false)) }
         #expect(dashboard.title == "Uplinks" && dashboard.id == "d-1")
 
-        // The same answer leaves the screen as it is.
+        // The same dashboard leaves the screen as it is.
         try await refresh()
         #expect(screens.first(of: .home) == first)
 
@@ -196,12 +196,15 @@ import Testing
         #expect(device.app.screens === screens)
     }
 
-    /// Waits for the answer, which can leave everything as it is.
+    /// Waits until the app has the answer, which a new name of the user shows. Until then it asks nothing more.
     private func refresh() async throws {
-        let requests = device.network.requestedHosts.count
+        let name = "Operator after request \(device.network.requestedHosts.count)"
+        device.network.displayName = name
         device.app.refresh()
-        try await device.wait { device.network.requestedHosts.count > requests }
-        try await device.letLateAnswersArrive()
+        try await device.wait {
+            guard case .ready(_, let bootstrap) = device.app.state else { return false }
+            return bootstrap.account.name == name
+        }
     }
 
     @Test func anEndedSessionOnAnyScreenLeadsToSignIn() async throws {

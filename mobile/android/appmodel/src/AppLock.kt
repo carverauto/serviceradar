@@ -2,6 +2,7 @@ package com.serviceradar.mobile.appmodel
 
 import com.serviceradar.mobile.core.ApiException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -99,9 +100,31 @@ class AppLock(
         current.value = if (saved == null) State.OPEN else State.AWAY
     }
 
-    /** Waits while the app is locked or off the screen. All work and every request of the app start with it. */
+    /**
+     * Waits while the app is locked or off the screen. All work and every request of the app start with it. A
+     * request that changes something may still be under way when the app locks.
+     */
     suspend fun awaitOpen() {
         current.first { it == State.OPEN }
+    }
+
+    /**
+     * Returns what [send] returns, and null when the app left the screen before that. [send] is cancelled then.
+     *
+     * The system can stop an app that is off the screen at any moment. What such an app has not sent yet would
+     * go out when the user comes back, before the lock is open.
+     */
+    suspend fun <T : Any> whileOpen(send: suspend () -> T): T? = coroutineScope {
+        var answer: T? = null
+        val sending = launch { if (current.value == State.OPEN) answer = send() }
+        val leaving =
+            launch {
+                current.first { it != State.OPEN }
+                sending.cancel()
+            }
+        sending.join()
+        leaving.cancel()
+        answer
     }
 
     /**

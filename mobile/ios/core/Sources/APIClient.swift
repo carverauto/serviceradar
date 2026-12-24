@@ -24,29 +24,32 @@ public struct APIClient: Sendable {
         try await answer(.get, path, query: query)
     }
 
-    /// The body of the answer to a JSON body.
-    public func post(_ path: String, json: some Encodable) async throws(APIError) -> Data {
+    /// The body of the answer to a JSON body. `isRead` says that the request changes nothing on the server.
+    public func post(_ path: String, json: some Encodable, isRead: Bool = false) async throws(APIError) -> Data {
         guard let body = try? JSONEncoder().encode(json) else { throw .unexpected(status: nil) }
-        return try await answer(.post, path, body: body)
+        return try await answer(.post, path, body: body, isRead: isRead)
     }
 
     /// The answer to a JSON body, whatever its status apart from 401. For a file of the media type `type`, whose
-    /// headers count and whose request can fail with a reason of its own.
+    /// headers count and whose request can fail with a reason of its own. The request only reads.
     public func postForFile(
         _ path: String, json: some Encodable, type: String, maximumBytes: Int
     ) async throws(APIError) -> HTTPResponse {
         guard let body = try? JSONEncoder().encode(json) else { throw .unexpected(status: nil) }
-        let response = try await response(.post, path, body: body, type: type, maximumBytes: maximumBytes)
+        let response = try await response(
+            .post, path, body: body, type: type, maximumBytes: maximumBytes, isRead: true)
         // The server refused the new token too.
         if response.status == 401 { throw .unexpected(status: 401) }
         return response
     }
 
     private func answer(
-        _ method: HTTPRequest.Method, _ path: String, query: [String: String] = [:], body: Data? = nil
+        _ method: HTTPRequest.Method, _ path: String, query: [String: String] = [:], body: Data? = nil,
+        isRead: Bool = false
     ) async throws(APIError) -> Data {
         let response = try await response(
-            method, path, query: query, body: body, type: Self.json, maximumBytes: Self.maximumResponseBytes)
+            method, path, query: query, body: body, type: Self.json, maximumBytes: Self.maximumResponseBytes,
+            isRead: isRead)
         if response.status == 400 {
             throw .rejected(reason: (try? JSONDecoder().decode(Refusal.self, from: response.body))?.error)
         }
@@ -61,7 +64,7 @@ public struct APIClient: Sendable {
     /// a POST can be sent again too.
     private func response(
         _ method: HTTPRequest.Method, _ path: String, query: [String: String] = [:], body: Data?, type: String,
-        maximumBytes: Int
+        maximumBytes: Int, isRead: Bool
     ) async throws(APIError) -> HTTPResponse {
         guard let url = address.url(path: path, query: query) else { throw .unexpected(status: nil) }
 
@@ -72,7 +75,8 @@ public struct APIClient: Sendable {
             if body != nil { headers["Content-Type"] = Self.json }
             return try await transport.response(
                 to: HTTPRequest(
-                    method: method, url: url, headers: headers, body: body, maximumResponseBytes: maximumBytes))
+                    method: method, url: url, headers: headers, body: body, maximumResponseBytes: maximumBytes,
+                    isRead: isRead))
         }
 
         let token = try await session.accessToken()

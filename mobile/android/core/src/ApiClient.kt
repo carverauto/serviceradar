@@ -26,15 +26,16 @@ class ApiClient(private val address: InstallationAddress, private val transport:
     suspend fun get(path: ServerPath, accessToken: String, query: Map<String, String> = emptyMap()): ByteArray =
         send(Method.GET, path, bearer(accessToken), null, query).bodyIfOk()
 
-    /** Reports an answer of 401 as [get] does. */
-    suspend fun postJson(path: ServerPath, accessToken: String, body: JsonObject): ByteArray {
+    /** Reports an answer of 401 as [get] does. [isRead] says that the request changes nothing on the server. */
+    suspend fun postJson(path: ServerPath, accessToken: String, body: JsonObject, isRead: Boolean = false): ByteArray {
         val headers = bearer(accessToken) + ("Content-Type" to "application/json")
-        return send(Method.POST, path, headers, body.toString().toByteArray()).bodyIfOk()
+        return send(Method.POST, path, headers, body.toString().toByteArray(), isRead = isRead).bodyIfOk()
     }
 
     /**
      * Sends [body] and asks for a file of the media [type]. Returns every answer except 401, because the
      * body of another one can say why there is no file. [bodyIfOk] turns the others into an [ApiException].
+     * The request only reads.
      */
     suspend fun postForFile(
         path: ServerPath,
@@ -46,7 +47,7 @@ class ApiClient(private val address: InstallationAddress, private val transport:
         val headers =
             bearer(accessToken) + mapOf("Content-Type" to "application/json", "Accept" to "$type, application/json")
         val bytes = body.toString().toByteArray()
-        val response = send(Method.POST, path, headers, bytes, maxResponseBytes = maxResponseBytes)
+        val response = send(Method.POST, path, headers, bytes, maxResponseBytes = maxResponseBytes, isRead = true)
         if (response.status == UNAUTHORIZED) throw ApiException.Unexpected(response.status)
         return response
     }
@@ -65,6 +66,7 @@ class ApiClient(private val address: InstallationAddress, private val transport:
         body: ByteArray?,
         query: Map<String, String> = emptyMap(),
         maxResponseBytes: Int = MAX_RESPONSE_BYTES,
+        isRead: Boolean = method == Method.GET,
     ): HttpResponse {
         val url = path.on(address)
         val request =
@@ -74,6 +76,7 @@ class ApiClient(private val address: InstallationAddress, private val transport:
                 mapOf("Accept" to "application/json") + headers,
                 body,
                 maxResponseBytes,
+                isRead,
             )
         val response =
             try {

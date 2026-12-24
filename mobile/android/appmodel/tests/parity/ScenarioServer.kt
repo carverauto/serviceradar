@@ -9,6 +9,7 @@ import java.net.URI
 import java.net.URLDecoder
 import java.security.cert.CertificateException
 import javax.net.ssl.SSLHandshakeException
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -44,14 +45,16 @@ class ScenarioServer : HttpTransport {
         sent += query?.let { describe(name, it) } ?: describe(request, name, url.rawQuery)
         // A query can have an answer for what it searches.
         val longer = query?.let { "$name in:${SrqlText.entity(it.getValue("query").text)}" }
-        return try {
+        val response = try {
             val answer = checkNotNull(answers[longer] ?: answers[name]) { "no answer" }.jsonObject
             answer["leave"]?.let { whileAnswering(it.jsonPrimitive.int) }
-            response(answer)
+            if (answer["failure"]?.text == "given_up") null else response(answer)
         } catch (e: RuntimeException) {
             problems += "$name: ${e.message}"
             throw IOException(e)
         }
+        // Ends only when the app gives the request up.
+        return response ?: awaitCancellation()
     }
 
     private fun json(request: HttpRequest) =

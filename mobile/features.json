@@ -73,6 +73,7 @@
       "scenarios": [
         "app_lock.json",
         "app_lock_during_requests.json",
+        "app_lock_gives_up_requests.json",
         "app_lock_device_list.json"
       ],
       "ios": {

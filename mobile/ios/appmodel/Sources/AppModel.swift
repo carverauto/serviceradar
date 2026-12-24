@@ -5,7 +5,8 @@ import ServiceRadarDashboards
 
 /// Decides what the app shows. Views read the properties and call the methods.
 ///
-/// No work starts and no request is sent while the app is locked: they wait, also with an answer of the browser.
+/// No work starts while the app is locked, also not with an answer of the browser, and no request is sent. Only what
+/// changes something on the server, or gets new tokens, goes on when the app locks after it has started.
 @MainActor @Observable
 public final class AppModel {
     private struct Connection {
@@ -60,11 +61,11 @@ public final class AppModel {
 
     public init(
         storage: any InstallationStorage, transport: any HTTPTransport, browser: any SignInBrowser,
-        digest: any SHA256Digest, deviceName: String, lock: AppLock, now: @escaping @Sendable () -> Date = { Date() },
-        time: ScreenTime = .system
+        digest: any SHA256Digest, deviceName: String, lock: AppLock, backgroundTime: any BackgroundTime,
+        now: @escaping @Sendable () -> Date = { Date() }, time: ScreenTime = .system
     ) {
         self.storage = storage
-        self.transport = LockedTransport(lock: lock, transport: transport)
+        self.transport = LockedTransport(lock: lock, backgroundTime: backgroundTime, transport: transport)
         self.browser = browser
         self.digest = digest
         self.deviceName = deviceName
