@@ -482,6 +482,11 @@ export class CameraRelayMsePlayer extends CameraRelayPlayer {
     this.fedFrameCount = 0
     this.playingHandler = null
     this.errorHandler = null
+    this.paused = false
+  }
+
+  setPaused(paused) {
+    this.paused = Boolean(paused)
   }
 
   close() {
@@ -559,7 +564,7 @@ export class CameraRelayMsePlayer extends CameraRelayPlayer {
       compositionTimeOffset: compositionTimeOffsetMs,
     })
 
-    this.setStatus(`Streaming live video via MSE (${this.fedFrameCount} frames)`)
+    if (!this.paused) this.setStatus(`Streaming live video via MSE (${this.fedFrameCount} frames)`)
     return {decoded: true, frame}
   }
 

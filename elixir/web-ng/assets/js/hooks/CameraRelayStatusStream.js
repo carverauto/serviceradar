@@ -102,22 +102,17 @@ export default {
     }
 
     const fullscreenButton = this.el.querySelector("[data-role='live-fullscreen']")
-    fullscreenButton?.addEventListener("click", (event) => {
-      event.stopPropagation?.()
+    fullscreenButton?.addEventListener("click", () => {
       // A page with controls beside the video marks the element that holds both.
       const stage = this.el.closest("[data-fullscreen-stage]") || fullscreenButton.parentElement
       toggleFullscreen(stage, this.el.querySelector("[data-role='video-element']"))
     })
 
     if (this.pausable) {
-      this.frameElement = this.el.querySelector("[data-role='relay-frame']")
+      this.frameElement = this.el.querySelector("[data-role='relay-pause-surface']")
       if (this.frameElement?.addEventListener) {
-        this.frameClickHandler = (event) => {
-          if (event.target?.closest?.("button, a, input, select, textarea, summary, details")) return
-          this.viewer?.togglePause()
-        }
+        this.frameClickHandler = () => this.viewer?.togglePause()
         this.frameKeydownHandler = (event) => {
-          if (event.target !== this.frameElement) return
           if (event.key !== " " && event.key !== "Enter") return
           event.preventDefault?.()
           this.viewer?.togglePause()

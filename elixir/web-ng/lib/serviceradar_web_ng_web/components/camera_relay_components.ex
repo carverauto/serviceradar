@@ -39,14 +39,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayComponents do
       data-playback-state={relay_playback_state(@session)}
       class={["sr-camera-relay-player", @compact && "sr-camera-relay-player-compact", @class]}
     >
-      <div
-        data-role="relay-frame"
-        tabindex={@pausable && "0"}
-        role={@pausable && "button"}
-        aria-label={@pausable && "Toggle live video pause"}
-        aria-pressed={@pausable && "false"}
-        class="sr-camera-relay-frame"
-      >
+      <div class="sr-camera-relay-frame">
         <img
           :if={is_binary(@poster_url) and @poster_url != ""}
           src={@poster_url}
@@ -62,6 +55,15 @@ defmodule ServiceRadarWebNGWeb.CameraRelayComponents do
           muted
           playsinline
           autoplay
+        />
+        <div
+          :if={@pausable}
+          data-role="relay-pause-surface"
+          tabindex="0"
+          role="button"
+          aria-label="Toggle live video pause"
+          aria-pressed="false"
+          class="sr-camera-relay-pause-surface"
         />
         <div
           :if={@pausable}

@@ -542,7 +542,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
             mode: :timeline,
             requested_mode: :timeline,
             live_mode?: false,
+            live_paused?: false,
             live_tile: nil,
+            live_overlay_labels: [],
             clip_modal: nil,
             error: nil
           )
@@ -555,7 +557,9 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
             mode: :published,
             requested_mode: :published,
             live_mode?: false,
+            live_paused?: false,
             live_tile: nil,
+            live_overlay_labels: [],
             clip_modal: nil,
             error: nil
           )
@@ -601,19 +605,24 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
   end
 
   def handle_event("camera_live_pause_changed", %{"paused" => paused}, socket) when is_boolean(paused) do
-    socket = assign(socket, :live_paused?, paused)
+    cond do
+      paused and not socket.assigns.live_mode? ->
+        {:noreply, socket}
 
-    if not paused do
-      for item <- socket.assigns.live_overlay_labels do
-        Process.send_after(
-          self(),
-          {:expire_live_overlay_label, item.id},
-          LiveMetadataOverlays.ttl_ms()
-        )
-      end
+      not paused and socket.assigns.live_paused? ->
+        for item <- socket.assigns.live_overlay_labels do
+          Process.send_after(
+            self(),
+            {:expire_live_overlay_label, item.id},
+            LiveMetadataOverlays.ttl_ms()
+          )
+        end
+
+        {:noreply, assign(socket, :live_paused?, false)}
+
+      true ->
+        {:noreply, assign(socket, :live_paused?, paused)}
     end
-
-    {:noreply, socket}
   end
 
   def handle_event("camera_live_pause_changed", _params, socket), do: {:noreply, socket}
@@ -4709,7 +4718,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
     end
   end
 
+  defp reset_live_pause(socket), do: assign(socket, live_paused?: false, live_overlay_labels: [])
+
   defp start_live_stream(socket) do
+    socket = reset_live_pause(socket)
     scope = socket.assigns.current_scope
     source_id = current_source_id(socket)
     source = socket.assigns.source
@@ -4960,7 +4972,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         socket = assign(socket, :can_view_live?, viewable?)
 
         if socket.assigns.live_mode? and not viewable?,
-          do: assign(socket, :live_tile, CameraMultiview.unreadable_tile()),
+          do: socket |> reset_live_pause() |> assign(:live_tile, CameraMultiview.unreadable_tile()),
           else: socket
 
       :error ->
@@ -4976,10 +4988,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Recordings do
         CameraMultiview.refresh_tile_session(socket.assigns.current_scope, tile) ||
           CameraMultiview.unreadable_tile()
 
-      if rearm? or CameraMultiview.session_id(refreshed) != relay_session_id,
-        do: schedule_live_relay_refresh(refreshed)
+      session_changed? = CameraMultiview.session_id(refreshed) != relay_session_id
+
+      if rearm? or session_changed?, do: schedule_live_relay_refresh(refreshed)
 
       socket
+      |> then(&if(session_changed?, do: reset_live_pause(&1), else: &1))
       |> assign(:live_tile, refreshed)
       |> subscribe_live_tile(refreshed)
     else

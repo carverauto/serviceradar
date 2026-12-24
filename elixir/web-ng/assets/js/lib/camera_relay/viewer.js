@@ -257,10 +257,18 @@ export class CameraRelayViewer {
   }
 
   losePicture() {
-    if (this.paused) this.setPaused(false)
+    this.clearPause()
     if (!this.pictureSource) return
     this.pictureSource = null
     this.onPlayingChange(false)
+  }
+
+  clearPause() {
+    if (!this.paused) return
+    this.paused = false
+    this.player?.setPaused?.(false)
+    this.earlyPlayer?.setPaused?.(false)
+    if (!this.destroyedFlag) this.onPausedChange(false)
   }
 
   isPaused() {
@@ -284,7 +292,8 @@ export class CameraRelayViewer {
     this.player?.setPaused?.(paused)
     this.earlyPlayer?.setPaused?.(paused)
 
-    const video = this.webrtcVideo || (this.player instanceof CameraRelayMsePlayer ? this.getVideo() : null)
+    const webrtcShowing = Boolean(this.pictureSource) && this.pictureSource === this.peerConnection && Boolean(this.webrtcVideo)
+    const video = webrtcShowing ? this.webrtcVideo : this.player instanceof CameraRelayMsePlayer ? this.getVideo() : null
     if (video) {
       if (paused) {
         video.pause?.()
@@ -307,7 +316,7 @@ export class CameraRelayViewer {
     this.reportPlayerStatus(
       paused
         ? "Live video paused"
-        : this.webrtcVideo
+        : webrtcShowing
           ? "WebRTC live media playing"
           : "Live video playing"
     )
@@ -329,6 +338,7 @@ export class CameraRelayViewer {
     if (this.holdPlayerStatus) return
     this.holdPlayerStatus = true
     this.pictureSource = null
+    this.clearPause()
     this.onPlayingChange(false, true)
   }
 
@@ -341,6 +351,7 @@ export class CameraRelayViewer {
   endStream(source) {
     if (this.destroyedFlag) return
     if (this.pictureSource === source) this.pictureSource = null
+    if (!this.pictureSource) this.clearPause()
     this.reportPlayerStatus("Live video stopped")
     this.onPlayingChange(false, true)
   }
@@ -1231,13 +1242,16 @@ export class CameraRelayViewer {
         return player
       }
 
-      case CAMERA_RELAY_MSE_TRANSPORT:
-        return new CameraRelayMsePlayer({
+      case CAMERA_RELAY_MSE_TRANSPORT: {
+        const player = new CameraRelayMsePlayer({
           video: this.getVideo(),
           setStatus: (value) => this.reportPlayerStatus(value),
           onFirstFrame,
           onFailure: (message) => this.failSource(this.socket, message),
         })
+        player.setPaused(this.paused)
+        return player
+      }
 
       default:
         return null

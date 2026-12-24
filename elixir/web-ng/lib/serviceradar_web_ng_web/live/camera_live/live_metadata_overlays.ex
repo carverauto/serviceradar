@@ -39,15 +39,12 @@ defmodule ServiceRadarWebNGWeb.CameraLive.LiveMetadataOverlays do
     max_age_ms = Keyword.get(opts, :max_age_ms, @max_event_age_ms)
     batch_window_ms = Keyword.get(opts, :batch_window_ms, @batch_window_ms)
 
-    candidates =
-      rows
-      |> Enum.filter(&matches_camera?(&1, camera_source_id))
-      |> Enum.flat_map(&to_candidate/1)
-      |> Enum.reject(&already_seen?(&1.id, seen_ids, now_ms))
-      |> Enum.filter(&fresh_event?(&1.time_ms, now_ms, max_age_ms))
-
-    candidates
+    rows
+    |> Enum.filter(&matches_camera?(&1, camera_source_id))
+    |> Enum.flat_map(&to_candidate/1)
+    |> Enum.filter(&fresh_event?(&1.time_ms, now_ms, max_age_ms))
     |> filter_batch_window(batch_window_ms)
+    |> Enum.reject(&already_seen?(&1.id, seen_ids, now_ms))
     |> Enum.map(&%{id: &1.id, label: &1.label})
   end
 

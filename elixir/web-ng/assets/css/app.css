@@ -5091,7 +5091,13 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   background: #081012;
 }
 
-.sr-camera-relay-player[data-pausable="true"].is-playing .sr-camera-relay-frame {
+.sr-camera-relay-pause-surface {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+}
+
+.is-playing .sr-camera-relay-pause-surface {
   cursor: pointer;
 }
 

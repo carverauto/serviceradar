@@ -1794,7 +1794,7 @@ describe("CameraRelayStatusStream", () => {
     expect(pushedEvents.filter((e) => e.name === "camera_live_viewer_ready")).toHaveLength(1)
   })
 
-  it("toggles live WebRTC video pause on frame click, ignores button clicks, and notifies LiveView", async () => {
+  it("toggles live WebRTC video pause on surface click and notifies LiveView", async () => {
     vi.useFakeTimers()
     const element = buildHookElement()
     element.dataset.webrtcPlaybackTransport = "membrane_webrtc"
@@ -1808,7 +1808,7 @@ describe("CameraRelayStatusStream", () => {
         this.attributes.set(name, value)
       },
     })
-    element.roles.set("relay-frame", frame)
+    element.roles.set("relay-pause-surface", frame)
 
     const video = new EventTarget()
     video.dataset = {}
@@ -1883,14 +1883,6 @@ describe("CameraRelayStatusStream", () => {
     expect(frame.attributes.get("aria-pressed")).toBe("true")
     expect(pushedEvents).toContainEqual({name: "camera_live_pause_changed", payload: {paused: true}})
 
-    // Clicking a nested button inside the frame does not toggle pause.
-    const buttonClick = new Event("click")
-    Object.defineProperty(buttonClick, "target", {
-      value: {closest: (selector) => (selector.includes("button") ? {} : null)},
-    })
-    frame.dispatchEvent(buttonClick)
-    expect(element.classList.contains("is-paused")).toBe(true)
-
     // Clicking the frame again resumes live video and notifies LiveView.
     frame.dispatchEvent(new Event("click"))
     expect(video.play).toHaveBeenCalledTimes(1)
@@ -1913,7 +1905,7 @@ describe("CameraRelayStatusStream", () => {
     const element = buildHookElement()
     element.dataset.pausable = "true"
     element.roles.set("video-canvas", canvas)
-    element.roles.set("relay-frame", frame)
+    element.roles.set("relay-pause-surface", frame)
 
     const MockWebSocket = createMockWebSocketClass()
     const FakeDecoder = fakeVideoDecoder()
@@ -1956,6 +1948,17 @@ describe("CameraRelayStatusStream", () => {
       ws.emit("message", {data: encodeFrame({keyframe: false, sequence: 3, pts: 99_000_000})})
       FakeDecoder.instances.at(-1).outputAll()
       expect(drawImage).toHaveBeenCalledTimes(2)
+
+      // A stream that ends while paused drops the paused state and keeps its stopped status.
+      frame.dispatchEvent(new Event("click"))
+      expect(element.classList.contains("is-paused")).toBe(true)
+      ws.emit("close", {})
+      expect(element.classList.contains("is-paused")).toBe(false)
+      expect(element.dataset.paused).toBe("false")
+      expect(element.roles.get("player-status").textContent).toBe("Live video stopped")
+      frame.dispatchEvent(new Event("click"))
+      expect(element.classList.contains("is-paused")).toBe(false)
+      expect(element.roles.get("player-status").textContent).toBe("Live video stopped")
     } finally {
       vi.unstubAllGlobals()
     }
