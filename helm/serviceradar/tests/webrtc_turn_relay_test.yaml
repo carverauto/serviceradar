@@ -710,6 +710,30 @@ tests:
           path: metadata.name
           value: serviceradar-turn-relay-egress-calico
 
+  - it: places the TURN pod by the configured affinity
+    set:
+      webrtc.iceCredentials.backend: static_secret
+      webrtc.iceCredentials.staticSecret.existingSecretName: turn-shared-secret
+      webrtc.turnServer.enabled: true
+      webrtc.turnServer.externalHostname: turn.example.com
+      webrtc.turnServer.exposure: service
+      webrtc.turnServer.affinity: &turnAffinity
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: example.com/media
+                    operator: In
+                    values: ["true"]
+    asserts:
+      - equal:
+          path: spec.template.spec.affinity
+          value: *turnAffinity
+        template: templates/webrtc-turn-server.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+
   - it: fails rendering a relay range wider than 1000 ports
     set:
       webrtc.iceCredentials.backend: static_secret

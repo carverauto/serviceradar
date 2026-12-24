@@ -16,14 +16,7 @@ export default defineDashboardConfig({
         limit: 2000,
         required: true,
         coordinates: {longitude: "longitude", latitude: "latitude"},
-        fields: [
-          {name: "site_code", type: "string"},
-          {name: "name", type: "string"},
-          {name: "region", type: "string"},
-          {name: "longitude", type: "number"},
-          {name: "latitude", type: "number"},
-          {name: "ap_count", type: "number"},
-        ],
+        fields: ["site_code", "name", "region", "longitude", "latitude", "ap_count"],
       },
     ],
     renderer: {
@@ -36,6 +29,8 @@ export default defineDashboardConfig({
   renderer: {
     entry: "src/main.jsx",
   },
+  // What the phone apps draw. `npm run dev` shows it at /mobile.
+  mobile: "src/mobile-view.json",
   samples: {
     frames: "fixtures/sample-frames.json",
     settings: "fixtures/sample-settings.json",

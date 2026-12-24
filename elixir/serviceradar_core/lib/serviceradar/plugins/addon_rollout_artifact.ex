@@ -570,6 +570,9 @@ defmodule ServiceRadar.Plugins.AddonRolloutArtifact do
   end
 
   @impl true
+  def failure_blocks_candidate?(_rollout), do: true
+
+  @impl true
   def recovered?(evidence, previous, since) do
     status = status_from_evidence(evidence)
 

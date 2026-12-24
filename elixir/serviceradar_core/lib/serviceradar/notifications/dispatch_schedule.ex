@@ -27,11 +27,10 @@ defmodule ServiceRadar.Notifications.DispatchSchedule do
   | `DeliveryRetentionWorker` | daily 04:11 | `:maintenance` |
 
   `RoutingWorker` and `DispatchWorker` are **not** here and must not be added.
-  They are event-driven: routing is enqueued by the alert lifecycle (design D8
-  reserves originating a first notification for it alone) and by
+  They are event-driven: routing is enqueued by `AlertLifecycle`, by
+  `ServiceRadar.Monitoring.Alert`'s `:send_notifications` safety net, and by
   `ContinuationWorker` for a due escalation rung; dispatch is enqueued by
-  routing. A cron entry for either would be a third origination path racing the
-  other two.
+  routing.
 
   The retention pass is on `:maintenance` rather than `:notifications` because it
   is a daily bulk delete that can run for minutes; see that worker's moduledoc.

@@ -218,6 +218,7 @@ ASYNC_INTEGRATION_SRCS = [
     "test/serviceradar/plugins/rollout_artifact_kind_db_test.exs",
     "test/serviceradar/plugins/single_enabled_addon_profile_db_test.exs",
     "test/serviceradar/plugins/snmp_requirement_catalog_test.exs",
+    "test/serviceradar/plugins/wasm_plugin_rollout_baseline_db_test.exs",
     "test/serviceradar/plugins/wasm_plugin_rollout_db_test.exs",
     "test/serviceradar/plugins/workload_identity_addon_package_seeder_test.exs",
     "test/serviceradar/prefix_tags/manual_test.exs",
@@ -404,6 +405,7 @@ SERIAL_INTEGRATION_MODULE_COUNTS = {
     "test/serviceradar/jobs/orphan_rescue_db_test.exs": 1,
     "test/serviceradar/jobs/refresh_trace_summaries_worker_db_test.exs": 1,
     "test/integration/settings_backup_integration_test.exs": 1,
+    "test/serviceradar/monitoring/alert_scheduled_scans_db_test.exs": 1,
     "test/serviceradar/monitoring/alert_send_notification_db_test.exs": 1,
     "test/serviceradar/monitoring/poll_job_integration_test.exs": 1,
     "test/serviceradar/network_discovery/endpoint_attachment_binding_e2e_test.exs": 1,
@@ -532,6 +534,7 @@ SERIAL_INTEGRATION_MODULE_COUNTS = {
     "test/serviceradar/vulnerability_service/check_run_db_test.exs": 1,
     "test/serviceradar/vulnerability_service/host_results_db_test.exs": 1,
     "test/serviceradar/vulnerability_service/settings_db_test.exs": 1,
+    "test/serviceradar/webrtc/relay_monitor/alerts_db_test.exs": 1,
 }
 
 FIXED_EXTERNAL_INTEGRATION_SRCS = [

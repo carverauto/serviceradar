@@ -162,7 +162,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData do
 
   defp aggregate_expression(_aggregate, _value_field), do: :skip
 
-  defp stats_query?(query), do: Regex.match?(~r/(^|\s)stats:/i, query)
+  @doc "Whether the query aggregates its rows itself."
+  def stats_query?(query), do: Regex.match?(~r/(^|\s)stats:/i, query)
 
   defp srql_identifier?(value), do: Regex.match?(~r/^[A-Za-z_][A-Za-z0-9_.]*$/, value)
 

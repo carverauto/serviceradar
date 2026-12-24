@@ -140,6 +140,7 @@ defmodule ServiceRadarAgentGateway.CameraMediaServer do
 
     try do
       request_stream
+      |> Stream.transform(0, &within_upload_budget!/2)
       |> Enum.map(fn
         %Camera.MediaChunk{} = chunk ->
           {chunk, ingress_pid, agent_id} = handle_media_chunk(chunk, identity)
@@ -270,6 +271,21 @@ defmodule ServiceRadarAgentGateway.CameraMediaServer do
       {:error, reason} ->
         raise GRPC.RPCError, status: :aborted, message: "failed to close upstream relay session: #{inspect(reason)}"
     end
+  end
+
+  # One upload is collected before it is forwarded, so it needs a limit of its own:
+  # the gRPC server bounds a message, not a stream.
+  defp within_upload_budget!(chunk, uploaded_bytes) do
+    uploaded_bytes = uploaded_bytes + :erlang.external_size(chunk)
+    max_bytes = ServiceRadarAgentGateway.Application.edge_grpc_max_body_size()
+
+    if uploaded_bytes > max_bytes do
+      raise GRPC.RPCError,
+        status: :resource_exhausted,
+        message: "media upload exceeded max size #{max_bytes}"
+    end
+
+    {[chunk], uploaded_bytes}
   end
 
   defp handle_media_chunk(chunk, identity) do

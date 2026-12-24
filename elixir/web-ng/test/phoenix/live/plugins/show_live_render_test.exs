@@ -314,6 +314,7 @@ defmodule ServiceRadarWebNGWeb.Plugins.ShowLiveRenderTest do
         "resources_override" => ""
       },
       assignments: [],
+      update_policies: %{},
       authenticated_partition_preview: nil,
       recovery_confirmation: nil,
       policy_recovery_polls: %{},

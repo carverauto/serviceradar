@@ -4,8 +4,10 @@ defmodule ServiceRadar.Notifications.RoutingWorker do
   attempt for each one that is dispatchable.
 
   This is the job `AlertLifecycle` enqueues when an incident is owed a
-  notification, and the job `ServiceRadar.Notifications.ContinuationWorker`
-  enqueues when an escalation rung comes due. It calls
+  notification, `ServiceRadar.Monitoring.Alert`'s `:send_notifications` trigger
+  enqueues as a missed-first-notification safety net, and
+  `ServiceRadar.Notifications.ContinuationWorker` enqueues when an escalation
+  rung comes due. It calls
   `ServiceRadar.Notifications.Dispatcher.route/3` and then, for each id in
   `planned`, enqueues a `ServiceRadar.Notifications.DispatchWorker`. It decides
   nothing itself: matching, deduplication, escalation, and suppression are all
@@ -43,14 +45,14 @@ defmodule ServiceRadar.Notifications.RoutingWorker do
   `DispatchWorker` needs no Oban retry, and giving it one would multiply the
   channel's configured attempt budget by Oban's.
 
-  A **routing** request that fails leaves nothing at all. Design D8 reserves
-  originating a first notification for `AlertLifecycle` alone, precisely so the
-  scheduler cannot race it and double-page; the corollary is that the scheduler
-  also cannot rescue it. If this job dies on a transient database error, that
-  incident is simply never routed. So it retries, and it is safe to retry because
-  `route/3` is idempotent: it recomputes the plan, excludes the dispatches that
-  already have rows, and serialises concurrent requests for the same routing
-  request key on an advisory lock.
+  A **routing** request that fails leaves no delivery row, so
+  `ContinuationWorker` cannot rescue it. While `Alert`'s `:send_notifications`
+  trigger rescues unnotified open alerts after two minutes (within 24 hours), a
+  terminal `:resolve` close-out cannot be rediscovered at all, and retrying
+  immediately avoids waiting on the safety-net scan for a transient database
+  error. Retrying is safe because `route/3` is idempotent: it recomputes the
+  plan, excludes the dispatches that already have rows, and serialises
+  concurrent requests for the same routing request key on an advisory lock.
 
   ## Queue
 

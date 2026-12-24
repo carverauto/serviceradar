@@ -23,7 +23,7 @@ defmodule ServiceRadarWebNG.SRQL.FleetQuery do
     end
   rescue
     _error in Forbidden -> {:error, :forbidden}
-    error in Ash.Error.Invalid -> {:error, error}
+    error -> {:error, error}
   end
 
   @doc "Reads the identity of at most 20 exact assignments, without the rest of the fleet."

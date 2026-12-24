@@ -41,7 +41,7 @@ defmodule ServiceRadarWebNG.Dashboards.ReportImporter do
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Dashboards.AuthoredDashboard
-  alias ServiceRadarWebNG.Dashboards.Definition
+  alias ServiceRadar.Dashboards.Definition
   alias ServiceRadarWebNG.Dashboards.DefinitionLoader
   alias ServiceRadarWebNG.Dashboards.ReportIndex
   alias ServiceRadarWebNG.Dashboards.SystemReports

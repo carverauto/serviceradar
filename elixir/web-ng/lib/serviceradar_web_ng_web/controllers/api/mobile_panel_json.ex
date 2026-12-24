@@ -10,6 +10,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSON do
   alias ServiceRadarWebNG.Dashboards.PanelData
   alias ServiceRadarWebNG.Dashboards.PanelData.Table
   alias ServiceRadarWebNG.Dashboards.PanelData.Values
+  alias ServiceRadarWebNGWeb.Api.MobileMapJSON
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.RuntimeData
 
   @errors %{
@@ -48,8 +49,21 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSON do
     }
   end
 
-  # The reason can hold the query, so the app gets only a code and a fixed text.
-  defp error(reason) do
+  @doc "The answer for the map panel stored as `stored`, whose layers are loaded one by one."
+  @spec map(map(), map(), DateTime.t()) :: map()
+  def map(panel, stored, generated_at) do
+    %{
+      panel_id: panel.id,
+      type: "map",
+      generated_at: Values.instant(generated_at),
+      data: MobileMapJSON.data(stored),
+      error: nil
+    }
+  end
+
+  @doc "Why a query failed. The reason can hold the query, so the app gets only a code and a fixed text."
+  @spec error(term()) :: %{code: String.t(), message: String.t()}
+  def error(reason) do
     code = if reason in [:forbidden, :starrocks_required], do: reason, else: :query_failed
     %{code: Atom.to_string(code), message: Map.fetch!(@errors, code)}
   end
@@ -59,11 +73,15 @@ defmodule ServiceRadarWebNGWeb.Api.MobilePanelJSON do
     data = data(kind, data)
 
     if Map.has_key?(data, :truncated) do
-      Map.update!(data, :truncated, &(&1 or length(preview.rows) >= RuntimeData.row_limit(panel)))
+      Map.update!(data, :truncated, &(&1 or truncated?(panel, preview)))
     else
       data
     end
   end
+
+  # The rows of a package frame come with the answer.
+  defp truncated?(_panel, %{truncated: truncated?}), do: truncated?
+  defp truncated?(panel, preview), do: length(preview.rows) >= RuntimeData.row_limit(panel)
 
   defp data(:value, stat) do
     %{

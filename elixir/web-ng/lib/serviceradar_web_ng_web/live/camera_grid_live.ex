@@ -9,8 +9,10 @@ defmodule ServiceRadarWebNGWeb.CameraGridLive do
 
   The page is read again after every tour interval (the next page) or, without a
   tour, every minute (the same page), which picks up new cameras, changed states
-  and relays that failed. Live tiles keep their session through that. The panel's
-  Refresh reads the current page again at once, through `refresh/1`.
+  and relays that failed. Live tiles keep their session through that, and so do
+  tiles that `CameraRelayRecovery` is asking a relay for again. The panel's
+  Refresh reads the current page again at once, through `refresh/1`, and asks
+  again for those tiles at once.
   """
   use ServiceRadarWebNGWeb, :live_view
 
@@ -22,6 +24,7 @@ defmodule ServiceRadarWebNGWeb.CameraGridLive do
   alias ServiceRadarWebNGWeb.CameraGrid.Tiles
   alias ServiceRadarWebNGWeb.CameraLive.LayoutOpening
   alias ServiceRadarWebNGWeb.CameraMultiview
+  alias ServiceRadarWebNGWeb.CameraRelayRecovery
   alias ServiceRadarWebNGWeb.CameraStillComponents
 
   require Logger
@@ -87,7 +90,7 @@ defmodule ServiceRadarWebNGWeb.CameraGridLive do
     if connected?(socket) do
       CameraAccessRecheck.schedule()
       :ok = Phoenix.PubSub.subscribe(ServiceRadar.PubSub, refresh_topic(socket.parent_pid, session["panel_id"]))
-      {:ok, load_page(socket, 0)}
+      {:ok, socket |> load_page(0) |> CameraRelayRecovery.attach(& &1.assigns.tiles, &show_recovered_tile/3)}
     else
       {:ok, socket}
     end
@@ -227,7 +230,13 @@ defmodule ServiceRadarWebNGWeb.CameraGridLive do
 
   def handle_info({:camera_grid_page_due, _superseded}, socket), do: {:noreply, socket}
 
-  def handle_info(:refresh_camera_grid, socket), do: {:noreply, reload_page(socket)}
+  def handle_info(:refresh_camera_grid, socket),
+    do:
+      {:noreply,
+       socket
+       |> update(:tiles, &Tiles.retry_now(&1, fn tile -> CameraRelayRecovery.opening?(socket, tile) end))
+       |> update_relays()
+       |> reload_page()}
 
   def handle_info({:refresh_camera_multiview_relay_session, session_id}, socket) do
     socket = update(socket, :refresh_timers, &LayoutOpening.refresh_fired(&1, session_id))
@@ -299,13 +308,17 @@ defmodule ServiceRadarWebNGWeb.CameraGridLive do
     end
   end
 
-  defp refresh_session(socket, session_id) do
-    scope = socket.assigns.current_scope
+  defp show_recovered_tile(socket, shown, tile) do
+    tile = Map.put(tile, :failed, is_nil(tile.session))
 
     socket
-    |> update(:tiles, fn tiles ->
-      Tiles.refresh(tiles, session_id, &CameraMultiview.refresh_tile_session(scope, &1))
-    end)
+    |> update(:tiles, fn tiles -> Enum.map(tiles, &if(&1 == shown, do: tile, else: &1)) end)
+    |> follow_sessions()
+  end
+
+  defp refresh_session(socket, session_id) do
+    socket
+    |> update(:tiles, &Tiles.refresh(&1, session_id, fn tile -> CameraRelayRecovery.refresh_tile(socket, tile) end))
     |> follow_sessions()
   end
 

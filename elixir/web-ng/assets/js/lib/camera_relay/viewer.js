@@ -181,6 +181,8 @@ export class CameraRelayViewer {
   //   onStateChange(state, detail) one of CAMERA_VIEWER_STATES
   //   onPlayingChange(playing, failed) whether a playback surface shows live
   //                                 media; failed when playback failed or ended
+  //   recoversRelay                 the page asks for another relay once one
+  //                                 ended for a passing reason
   constructor(options = {}) {
     this.relaySessionId = options.relaySessionId || extractRelaySessionId(options.webrtcSignalingPath)
     this.streamPath = options.streamPath
@@ -197,6 +199,7 @@ export class CameraRelayViewer {
     this.onStateChange = options.onStateChange || noop
     this.onPlayingChange = options.onPlayingChange || noop
     this.onPausedChange = options.onPausedChange || noop
+    this.recoversRelay = Boolean(options.recoversRelay)
     this.paused = false
 
     this.socket = null
@@ -242,6 +245,8 @@ export class CameraRelayViewer {
     this.picturedTransports = new Set()
     this.pictureSource = null
     this.holdPlayerStatus = false
+    this.interrupted = false
+    this.relayEnded = false
     this.state = null
   }
 
@@ -258,7 +263,7 @@ export class CameraRelayViewer {
 
   losePicture() {
     this.clearPause()
-    if (!this.pictureSource) return
+    if (!this.pictureSource || (this.interrupted && !this.destroyedFlag)) return
     this.pictureSource = null
     this.onPlayingChange(false)
   }
@@ -281,7 +286,7 @@ export class CameraRelayViewer {
 
   setPaused(nextPaused) {
     const paused = Boolean(nextPaused)
-    if (paused && (this.destroyedFlag || !this.pictureSource)) {
+    if (paused && (this.destroyedFlag || this.interrupted || !this.pictureSource)) {
       return false
     }
     if (this.paused === paused) {
@@ -349,11 +354,22 @@ export class CameraRelayViewer {
   // The viewer's last media source closed: nothing will take over, so the
   // player is failed whether or not it had shown a picture.
   endStream(source) {
-    if (this.destroyedFlag) return
+    if (this.destroyedFlag || this.interrupted) return
     if (this.pictureSource === source) this.pictureSource = null
     if (!this.pictureSource) this.clearPause()
     this.reportPlayerStatus("Live video stopped")
     this.onPlayingChange(false, true)
+  }
+
+  // The relay ended for a reason a new one gets past, and the page asks for that.
+  // The last picture stays meanwhile, under a status that says it is not live.
+  interrupt(message) {
+    if (this.interrupted) return
+    this.interrupted = true
+    this.report("player-status", "Live video interrupted. Reconnecting...")
+    this.holdPlayerStatus = true
+    if (!this.pictureSource) this.onPlayingChange(false, true)
+    this.setState(CAMERA_VIEWER_STATES.FAILED, {reason: "relay_interrupted", retryable: true, message})
   }
 
   start() {
@@ -621,12 +637,12 @@ export class CameraRelayViewer {
   // on it, so it is reopened while media lives. Codes 1000 and 1008 are the
   // server ending the session.
   scheduleStatusReconnect(code) {
-    if (this.destroyedFlag || !this.receivedRelaySnapshot || !this.peerConnection) return
-    if (code === 1000 || code === 1008) return
+    const reconnects = () => !this.destroyedFlag && !this.relayEnded && this.peerConnection
+    if (!this.receivedRelaySnapshot || !reconnects() || code === 1000 || code === 1008) return
 
     clearTimeout(this.statusReconnectTimer)
     this.statusReconnectTimer = setTimeout(() => {
-      if (!this.destroyedFlag && this.peerConnection) this.connectStatusWebsocket()
+      if (reconnects()) this.connectStatusWebsocket()
     }, STATUS_RECONNECT_DELAY_MS)
   }
 
@@ -655,8 +671,9 @@ export class CameraRelayViewer {
         throw new Error("WebRTC offer was not returned for this relay session")
       }
 
-      if (this.destroyedFlag || this.transportSelection.selectedTransport !== CAMERA_RELAY_WEBRTC_TRANSPORT) {
+      if (this.destroyedFlag || this.relayEnded || this.transportSelection.selectedTransport !== CAMERA_RELAY_WEBRTC_TRANSPORT) {
         this.releaseWebRtcViewer(viewerSessionId)
+        this.stopSetupIfEnded()
         return
       }
 
@@ -673,10 +690,14 @@ export class CameraRelayViewer {
       })
 
       const peerConnection = this.peerConnection
-      const isCurrentViewer = this.watchWebRtcMedia(peerConnection)
+      this.watchWebRtcMedia(peerConnection)
+      const stillSettingUp = () => {
+        this.stopSetupIfEnded()
+        return this.peerConnection === peerConnection
+      }
 
       await peerConnection.setRemoteDescription({type: "offer", sdp: offerSdp})
-      if (!isCurrentViewer()) return
+      if (!stillSettingUp()) return
       this.webrtcRemoteDescriptionApplied = true
       this.addRemoteCandidates(peerConnection, session.remote_ice_candidates)
       if (this.webrtcPendingRemoteCandidates.length > 0) {
@@ -684,21 +705,22 @@ export class CameraRelayViewer {
         this.addRemoteCandidates(peerConnection, pending)
       }
       const answer = await peerConnection.createAnswer()
-      if (!isCurrentViewer()) return
+      if (!stillSettingUp()) return
       await peerConnection.setLocalDescription(answer)
-      if (!isCurrentViewer()) return
+      if (!stillSettingUp()) return
 
       const answerBody = await this.submitWebRtcAnswer(answer.sdp)
-      if (!isCurrentViewer()) return
+      if (!stillSettingUp()) return
 
       this.addRemoteCandidates(peerConnection, answerBody?.data?.remote_ice_candidates)
       if (answerBody?.data?.ice_gathering_state === "complete") {
         this.webrtcIceGatheringComplete = true
       }
-      this.pollRemoteCandidates(peerConnection, isCurrentViewer)
+      this.pollRemoteCandidates(peerConnection, () => this.isLiveViewer(peerConnection))
       this.report("transport-status", "WebRTC answer applied")
       this.reportPlayerStatus("Waiting for WebRTC media...")
     } catch (error) {
+      if (this.relayEnded && !this.destroyedFlag) this.report("transport-status", "Relay session ended")
       this.useWebsocketFallback(error.message || "WebRTC viewer setup failed")
     }
   }
@@ -734,7 +756,7 @@ export class CameraRelayViewer {
     })
 
     peerConnection.addEventListener("icecandidate", (event) => {
-      if (!isCurrentViewer() || !this.webrtcViewerSessionId) {
+      if (!this.isLiveViewer(peerConnection) || !this.webrtcViewerSessionId) {
         return
       }
 
@@ -749,7 +771,10 @@ export class CameraRelayViewer {
         this.flushOutboundCandidates()
       }
     })
-    return isCurrentViewer
+  }
+
+  isLiveViewer(peerConnection) {
+    return !this.destroyedFlag && !this.relayEnded && this.peerConnection === peerConnection
   }
 
   setPreloadedWebRtcSession(session) {
@@ -757,8 +782,8 @@ export class CameraRelayViewer {
       return
     }
 
-    // If a viewer session is already active, release the unused preloaded offer.
-    if (this.webrtcViewerSessionId) {
+    // An ended relay or an active viewer session leaves the preloaded offer unused.
+    if (this.relayEnded || this.webrtcViewerSessionId) {
       if (session.viewer_session_id !== this.webrtcViewerSessionId) {
         this.releaseWebRtcViewer(session.viewer_session_id)
       }
@@ -799,7 +824,7 @@ export class CameraRelayViewer {
       this.webrtcOutboundCandidateTimer = null
     }
 
-    if (this.destroyedFlag || !this.webrtcViewerSessionId || this.webrtcOutboundCandidates.length === 0) {
+    if (this.destroyedFlag || this.relayEnded || !this.webrtcViewerSessionId || this.webrtcOutboundCandidates.length === 0) {
       this.webrtcOutboundCandidates = []
       return
     }
@@ -938,7 +963,7 @@ export class CameraRelayViewer {
   }
 
   attachWebRtcTrack(peerConnection, event) {
-    const isCurrentViewer = () => !this.destroyedFlag && this.peerConnection === peerConnection
+    const isCurrentViewer = () => this.isLiveViewer(peerConnection)
     if (!isCurrentViewer()) return
     const video = this.getVideo()
     const stream = webRtcTrackStream(event)
@@ -1009,9 +1034,7 @@ export class CameraRelayViewer {
       await Promise.resolve()
     }
 
-    if (this.destroyedFlag) {
-      throw new Error("WebRTC viewer setup was stopped")
-    }
+    this.stopSetupIfEnded()
 
     if (this.preloadedWebRtcSession) {
       const preloaded = this.preloadedWebRtcSession
@@ -1022,10 +1045,6 @@ export class CameraRelayViewer {
     let lastError = null
 
     for (let attempt = 1; attempt <= WEBRTC_CREATE_MAX_ATTEMPTS; attempt += 1) {
-      if (this.destroyedFlag) {
-        throw new Error("WebRTC viewer setup was stopped")
-      }
-
       const createResponse = await fetch(this.webrtcSignalingPath, {
         method: "POST",
         headers: jsonHeaders(),
@@ -1037,6 +1056,7 @@ export class CameraRelayViewer {
       if (createResponse.ok) {
         return createBody
       }
+      this.stopSetupIfEnded()
 
       const retryableNotReady =
         attempt < WEBRTC_CREATE_MAX_ATTEMPTS &&
@@ -1056,11 +1076,16 @@ export class CameraRelayViewer {
         WEBRTC_CREATE_MAX_RETRY_DELAY_MS
       )
       await this.waitForRelayActivation(retryDelayMs)
+      this.stopSetupIfEnded()
       this.report("transport-status", "Creating WebRTC viewer session...")
       this.reportPlayerStatus("Waiting for WebRTC offer...")
     }
 
     throw new Error(lastError || "WebRTC viewer session could not be created")
+  }
+
+  stopSetupIfEnded() {
+    if (this.destroyedFlag || this.relayEnded) throw new Error("WebRTC viewer setup was stopped")
   }
 
   destroyWebRtc() {
@@ -1110,9 +1135,12 @@ export class CameraRelayViewer {
   }
 
   useWebsocketFallback(reason) {
-    if (this.destroyedFlag || this.transportSelection.selectedTransport !== CAMERA_RELAY_WEBRTC_TRANSPORT) {
-      return
+    if (this.destroyedFlag || this.transportSelection.selectedTransport !== CAMERA_RELAY_WEBRTC_TRANSPORT) return
+    if (this.relayEnded) {
+      if (!(this.interrupted && this.peerConnection && this.pictureSource === this.peerConnection)) this.destroyWebRtc()
+      return this.endStream(this.pictureSource)
     }
+    if (this.interrupted) return
 
     if (this.earlyPlayer && this.isStatusSocketOpen()) {
       this.destroyWebRtc()
@@ -1212,11 +1240,14 @@ export class CameraRelayViewer {
     )
     this.reportState("playback-state", payload.playback_state)
 
-    if (payload.status === "active" || payload.playback_state === "ready") {
+    this.relayEnded = ["closed", "failed"].includes(payload.status)
+    if (this.relayEnded || payload.status === "active" || payload.playback_state === "ready") {
       this.wakeRelayActivation()
     }
 
-    if (payload.termination_kind === "failure") {
+    if (payload.retryable && this.recoversRelay) {
+      this.interrupt(payload.failure_summary || payload.failure_reason || payload.close_reason)
+    } else if (payload.termination_kind === "failure") {
       this.setState(CAMERA_VIEWER_STATES.FAILED, {
         reason: "relay_failure",
         message: payload.failure_summary || payload.failure_reason,

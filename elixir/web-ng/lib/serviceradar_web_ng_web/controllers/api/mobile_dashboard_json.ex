@@ -8,7 +8,10 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardJSON do
 
   alias ServiceRadar.Dashboards.AuthoredDashboard
   alias ServiceRadar.Dashboards.DashboardInstance
+  alias ServiceRadar.Integrations.MapboxSettings
+  alias ServiceRadarWebNG.Dashboards
   alias ServiceRadarWebNG.Homepage
+  alias ServiceRadarWebNGWeb.Api.MobilePackage
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.LayoutHelpers
   alias ServiceRadarWebNGWeb.DashboardHubLive.Items
@@ -47,9 +50,6 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardJSON do
   @doc "A dashboard from `RuntimeData.open/3`, without panel data."
   @spec definition(map(), MapSet.t()) :: map()
   def definition(%{dashboard: dashboard, folder_context: folder} = opened, favorites) do
-    layouts = LayoutHelpers.panel_layouts(opened.panels)
-    values = DashboardVariables.values(opened.variables, %{})
-
     %{
       id: dashboard.id,
       title: dashboard.title,
@@ -58,36 +58,71 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardJSON do
       template: dashboard.folder_template,
       web_path: Items.authored_href(dashboard, if(folder.template_at?, do: folder.folder_id)),
       folder: definition_folder(folder),
-      variables: Enum.map(opened.variables, &variable(&1, values)),
-      panels: Enum.map(opened.panels, &panel(&1, layouts))
+      variables: variables(opened.variables, DashboardVariables.values(opened.variables, %{})),
+      panels: panels(opened.panels)
     }
   end
+
+  @doc """
+  A package dashboard from `MobilePackage.open/2`, without panel data. `path`
+  holds the visible folders down to the one it is filed in, and `settings` the
+  tile source of its maps.
+  """
+  @spec package_definition(MobilePackage.t(), [map()], MapSet.t(), MapboxSettings.t() | nil) :: map()
+  def package_definition(%{instance: instance} = opened, path, favorites, settings) do
+    %{
+      id: instance.route_slug,
+      title: Items.package_title(instance),
+      description: text(instance.dashboard_package.description),
+      favorite: MapSet.member?(favorites, {:package, instance.route_slug}),
+      template: false,
+      web_path: Homepage.dashboard_path({:package, instance}),
+      folder: definition_folder(%{folder_id: instance.folder_id, path: path}),
+      variables: variables(opened.variables, MobilePackage.values(opened, %{})),
+      panels: opened.panels |> Enum.map(& &1.panel) |> panels(),
+      basemap: basemap(settings)
+    }
+  end
+
+  # The apps need an address for dark mode too.
+  defp basemap(%{tile_url_light: light, tile_url_dark: dark, tile_attribution: attribution}) when is_binary(light) do
+    %{light_url: light, dark_url: dark || light, attribution: attribution}
+  end
+
+  # The apps draw their own outline map.
+  defp basemap(_settings), do: nil
 
   # The path ends with the folder itself unless the user may not list it.
   defp definition_folder(%{folder_id: id, path: path}) do
     if id && match?(%{id: ^id}, List.last(path)), do: %{id: id, path: path(path)}
   end
 
-  defp variable(variable, values) do
-    %{
-      name: variable.name,
-      label: to_string(variable.label),
-      type: Atom.to_string(variable.type),
-      options: Enum.map(variable.options, &to_string/1),
-      default: Map.fetch!(values, variable.name)
-    }
+  defp variables(variables, defaults) do
+    Enum.map(variables, fn variable ->
+      %{
+        name: variable.name,
+        label: to_string(variable.label),
+        type: Atom.to_string(variable.type),
+        options: Enum.map(variable.options, &to_string/1),
+        default: Map.fetch!(defaults, variable.name)
+      }
+    end)
   end
 
-  defp panel(panel, layouts) do
-    layout = Map.fetch!(layouts, panel.id)
+  defp panels(panels) do
+    layouts = LayoutHelpers.panel_layouts(panels)
 
-    %{
-      id: panel.id,
-      title: panel.title || "",
-      type: to_string(panel.visual_type),
-      layout: %{x: layout["x"], y: layout["y"], w: layout["w"], h: layout["h"]},
-      refresh_seconds: panel.refresh_interval_seconds || 0
-    }
+    Enum.map(panels, fn panel ->
+      layout = Map.fetch!(layouts, panel.id)
+
+      %{
+        id: panel.id,
+        title: panel.title || "",
+        type: to_string(panel.visual_type),
+        layout: %{x: layout["x"], y: layout["y"], w: layout["w"], h: layout["h"]},
+        refresh_seconds: panel.refresh_interval_seconds || 0
+      }
+    end)
   end
 
   defp folder(folder, context) do
@@ -110,6 +145,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardJSON do
       description: text(dashboard.description),
       favorite: MapSet.member?(context.favorites, {:authored, dashboard.id}),
       template: dashboard.folder_template,
+      native: false,
       folder_id: open_at,
       path: path_to(context, dashboard.folder_id),
       web_path: Items.authored_href(dashboard, open_at)
@@ -124,6 +160,7 @@ defmodule ServiceRadarWebNGWeb.Api.MobileDashboardJSON do
       description: text(instance.dashboard_package.description),
       favorite: MapSet.member?(context.favorites, {:package, instance.route_slug}),
       template: false,
+      native: not is_nil(Dashboards.mobile_view(instance.dashboard_package)),
       folder_id: nil,
       path: path_to(context, instance.folder_id),
       web_path: Homepage.dashboard_path({:package, instance})

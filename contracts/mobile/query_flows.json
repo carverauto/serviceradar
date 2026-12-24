@@ -1,0 +1,271 @@
+{
+  "error": null,
+  "pagination": {
+    "limit": 100,
+    "next_cursor": null,
+    "prev_cursor": null
+  },
+  "results": [
+    {
+      "agent_id": "agent-site01",
+      "app": "https",
+      "attribution_status": null,
+      "bytes_in": 250000,
+      "bytes_out": 1000000,
+      "bytes_total": 1250000,
+      "cmdline": null,
+      "comm": "checkout-api",
+      "container_id": null,
+      "device_uid": "sr:00000000-0000-4000-8000-0000000000d1",
+      "direction_label": "outbound",
+      "dst_as_number": 64497,
+      "dst_endpoint_ip": "2001:db8::1",
+      "dst_endpoint_port": 443,
+      "dst_service_label": "https",
+      "end_time": "2026-06-12T11:59:00.000000Z",
+      "flow_source": "netflow",
+      "id": "00000000-0000-4000-8000-000000000301",
+      "input_snmp": 3,
+      "output_snmp": 4,
+      "packets_in": 800,
+      "packets_out": 1000,
+      "packets_total": 1800,
+      "partition": "default",
+      "pid": 4242,
+      "protocol_group": "tcp",
+      "protocol_name": "TCP",
+      "protocol_num": 6,
+      "public_endpoint": null,
+      "sampler_address": "192.0.2.1",
+      "sampling_rate": 1,
+      "src_as_number": 64496,
+      "src_endpoint_ip": "192.0.2.10",
+      "src_endpoint_port": 51514,
+      "start_time": "2026-06-12T11:58:30.000000Z",
+      "tcp_flags": 27,
+      "time": "2026-06-12T11:59:00.000000Z",
+      "uid": 1000,
+      "workload_identity": null
+    },
+    {
+      "agent_id": null,
+      "app": "unknown",
+      "attribution_status": null,
+      "bytes_in": null,
+      "bytes_out": null,
+      "bytes_total": 0,
+      "cmdline": null,
+      "comm": null,
+      "container_id": null,
+      "device_uid": null,
+      "direction_label": null,
+      "dst_as_number": null,
+      "dst_endpoint_ip": null,
+      "dst_endpoint_port": null,
+      "dst_service_label": null,
+      "end_time": null,
+      "flow_source": null,
+      "id": "00000000-0000-4000-8000-000000000302",
+      "input_snmp": null,
+      "output_snmp": null,
+      "packets_in": null,
+      "packets_out": null,
+      "packets_total": 0,
+      "partition": null,
+      "pid": null,
+      "protocol_group": "other",
+      "protocol_name": null,
+      "protocol_num": null,
+      "public_endpoint": null,
+      "sampler_address": null,
+      "sampling_rate": null,
+      "src_as_number": null,
+      "src_endpoint_ip": null,
+      "src_endpoint_port": null,
+      "start_time": null,
+      "tcp_flags": null,
+      "time": "2026-06-12T11:58:00.000000Z",
+      "uid": null,
+      "workload_identity": null
+    }
+  ],
+  "schema": {
+    "columns": [
+      "id",
+      "time",
+      "device_uid",
+      "src_endpoint_ip",
+      "dst_endpoint_ip",
+      "src_endpoint_port",
+      "dst_endpoint_port",
+      "protocol_num",
+      "protocol_name",
+      "protocol_group",
+      "bytes_total",
+      "packets_total",
+      "bytes_in",
+      "bytes_out",
+      "packets_in",
+      "packets_out",
+      "sampling_rate",
+      "direction_label",
+      "sampler_address",
+      "flow_source",
+      "dst_service_label",
+      "app",
+      "src_as_number",
+      "dst_as_number",
+      "tcp_flags",
+      "input_snmp",
+      "output_snmp",
+      "start_time",
+      "end_time",
+      "partition",
+      "agent_id",
+      "pid",
+      "uid",
+      "comm",
+      "cmdline",
+      "container_id",
+      "workload_identity",
+      "public_endpoint",
+      "attribution_status"
+    ]
+  },
+  "viz": {
+    "columns": [
+      {
+        "name": "time",
+        "semantic": "time",
+        "type": "timestamptz"
+      },
+      {
+        "name": "src_endpoint_ip",
+        "type": "text"
+      },
+      {
+        "name": "src_endpoint_port",
+        "type": "int"
+      },
+      {
+        "name": "dst_endpoint_ip",
+        "type": "text"
+      },
+      {
+        "name": "dst_endpoint_port",
+        "type": "int"
+      },
+      {
+        "name": "protocol_num",
+        "type": "int"
+      },
+      {
+        "name": "protocol_name",
+        "type": "text"
+      },
+      {
+        "name": "bytes_total",
+        "semantic": "value",
+        "type": "int"
+      },
+      {
+        "name": "packets_total",
+        "semantic": "value",
+        "type": "int"
+      },
+      {
+        "name": "bytes_in",
+        "semantic": "value",
+        "type": "int"
+      },
+      {
+        "name": "bytes_out",
+        "semantic": "value",
+        "type": "int"
+      },
+      {
+        "name": "sampler_address",
+        "type": "text"
+      },
+      {
+        "name": "exporter_name",
+        "type": "text"
+      },
+      {
+        "name": "in_if_name",
+        "type": "text"
+      },
+      {
+        "name": "out_if_name",
+        "type": "text"
+      },
+      {
+        "name": "in_if_speed_bps",
+        "type": "int"
+      },
+      {
+        "name": "out_if_speed_bps",
+        "type": "int"
+      },
+      {
+        "name": "attribution_status",
+        "type": "text"
+      },
+      {
+        "name": "pid",
+        "type": "text"
+      },
+      {
+        "name": "process",
+        "type": "text"
+      },
+      {
+        "name": "cmdline",
+        "type": "text"
+      },
+      {
+        "name": "uid",
+        "type": "text"
+      },
+      {
+        "name": "container_id",
+        "type": "text"
+      },
+      {
+        "name": "agent_id",
+        "type": "text"
+      },
+      {
+        "name": "pod_namespace",
+        "type": "text"
+      },
+      {
+        "name": "pod_name",
+        "type": "text"
+      },
+      {
+        "name": "container_name",
+        "type": "text"
+      },
+      {
+        "name": "image",
+        "type": "text"
+      },
+      {
+        "name": "ocsf_payload",
+        "type": "jsonb"
+      }
+    ],
+    "suggestions": [
+      {
+        "kind": "table"
+      },
+      {
+        "kind": "timeseries",
+        "series": "src_endpoint_ip",
+        "x": "time",
+        "y": "bytes_total"
+      }
+    ]
+  }
+}

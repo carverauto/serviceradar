@@ -217,13 +217,7 @@ defmodule ServiceRadarAgentGateway.Application do
 
       [
         # gRPC server that receives status pushes from Go agents
-        {GRPC.Server.Supervisor,
-         endpoint: ServiceRadarAgentGateway.Endpoint,
-         port: grpc_port,
-         start_server: true,
-         max_body_size: edge_grpc_max_body_size(),
-         exception_log_filter: {ServiceRadarAgentGateway.GRPCExceptionLogFilter, :report?},
-         adapter_opts: edge_grpc_adapter_opts(grpc_ssl_opts)},
+        {GRPC.Server.Supervisor, edge_grpc_server_opts(grpc_port, grpc_ssl_opts)},
         ServiceRadarAgentGateway.ReleaseArtifactServer.child_spec(artifact_server_opts)
       ]
     else
@@ -401,6 +395,25 @@ defmodule ServiceRadarAgentGateway.Application do
           []
       end
     end)
+  end
+
+  @doc false
+  # `max_body_size` bounds a unary body. A stream has no lifetime limit (see
+  # third_party/patches/grpc_server), so each of its messages is bounded by
+  # `:max_message_length`, which grpc reads from its application environment and which
+  # defaults to 2 GiB. One setting bounds both.
+  def edge_grpc_server_opts(port, cred) do
+    max_bytes = edge_grpc_max_body_size()
+    Application.put_env(:grpc, :max_message_length, max_bytes)
+
+    [
+      endpoint: ServiceRadarAgentGateway.Endpoint,
+      port: port,
+      start_server: true,
+      max_body_size: max_bytes,
+      exception_log_filter: {ServiceRadarAgentGateway.GRPCExceptionLogFilter, :report?},
+      adapter_opts: edge_grpc_adapter_opts(cred)
+    ]
   end
 
   @doc false

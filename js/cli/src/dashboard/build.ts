@@ -24,7 +24,10 @@ export async function buildCommand(options: Record<string, any>): Promise<void> 
   const projectDir = resolve(options.cwd || process.cwd())
   const config = options.configObject || await loadConfig(projectDir, options.config)
 
-  const validation = await validateProject(projectDir, config, {skipDigestCheck: true})
+  const validation = await validateProject(projectDir, config, {
+    skipDigestCheck: true,
+    mobileView: options.mobileView,
+  })
   if (validation.failures.length > 0) {
     throw new Error(formatValidationFailures(validation.failures))
   }

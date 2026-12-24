@@ -21,6 +21,9 @@ defmodule ServiceRadar.Monitoring.Changes.RecordNotificationSent do
   alert would then never notify and never be seen again by the scan that exists
   to catch exactly that.
 
+  `last_notification_at` matters to the first page too: set before anything was
+  routed, it tells `Dispatcher.route/3` that the ladder starts late.
+
   Deliberately no `change/3`: the atomic expression is the only definition, so
   there is no second Elixir-side increment that could drift from it.
   """
