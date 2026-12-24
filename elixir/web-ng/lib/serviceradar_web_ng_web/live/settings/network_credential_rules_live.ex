@@ -26,6 +26,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
   alias ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialFieldComponents
   alias ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialInventoryComponents
   alias ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.CredentialManagement
+  alias ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive.EventCollection
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   require Ash.Query
@@ -1200,6 +1201,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
       )
       |> assign(:show_ssh_policy?, ssh_host_key_policies != [])
       |> assign(:show_auto_discovery?, Map.get(rule_controls, "auto_discovery_enabled", false))
+      |> assign(:show_collect_events?, EventCollection.supported?(integration_profile))
       |> assign(:show_controller_host?, Map.get(rule_controls, "controller_host", false))
       |> assign(:controller_host_label, controller_host_label(integration_profile))
       |> assign(:show_allowed_ports?, Map.get(rule_controls, "allowed_ports", false))
@@ -1547,6 +1549,12 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
             type="checkbox"
             label="Allow auto-discovery credential trials"
           />
+          <div :if={@show_collect_events?}>
+            <.input field={@form[:collect_events]} type="checkbox" label="Collect events" />
+            <p class="text-xs text-sr-muted">
+              Record what the matched devices report, such as motion, alarms and faults.
+            </p>
+          </div>
           <.input :if={@show_allowed_ports?} field={@form[:allowed_ports]} label="Allowed Ports" />
           <.input field={@form[:description]} type="textarea" label="Description" />
 
@@ -1858,9 +1866,11 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
         |> push_patch(to: ~p"/settings/networks/credentials")
 
       rule ->
+        profile = Map.get(socket.assigns.integration_profiles, rule.provider)
+
         socket
         |> assign(:editing_rule, rule)
-        |> assign(:rule_form, rule_form(rule_params(rule)))
+        |> assign(:rule_form, rule_form(rule_params(rule, profile)))
     end
   end
 
@@ -2000,6 +2010,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
       "server_cert_fingerprint" => form_string(form, :server_cert_fingerprint),
       "ssh_host_key_policy" => form_string(form, :ssh_host_key_policy),
       "auto_discovery_enabled" => form_string(form, :auto_discovery_enabled),
+      "collect_events" => form_string(form, :collect_events),
       "controller_host" => form_string(form, :controller_host),
       "plugin_config" => form_plugin_config(form),
       "schedule_enabled" => form_string(form, :schedule_enabled),
@@ -2313,6 +2324,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     |> Map.put("auth_method", defaults["auth_method"] || first_auth_method(profile))
     |> Map.put("purposes", purposes)
     |> Map.put("purpose", List.first(purposes) || "")
+    |> Map.put("collect_events", EventCollection.form_value(%{}, profile))
   end
 
   defp scheduled_rule_defaults(profile) do
@@ -2342,7 +2354,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     }
   end
 
-  defp rule_params(rule) do
+  defp rule_params(rule, profile) do
     %{
       "name" => rule.name,
       "description" => rule.description || "",
@@ -2365,6 +2377,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
       "credential_use_principals" => credential_policy_selectors(rule.metadata, "principals"),
       "credential_use_groups" => credential_policy_selectors(rule.metadata, "groups"),
       "auto_discovery_enabled" => auto_discovery_enabled?(rule),
+      "collect_events" => EventCollection.form_value(rule.metadata, profile),
       "plugin_config" => metadata_form_value(rule.metadata, "plugin_config", %{}),
       "schedule_enabled" => metadata_form_value(rule.metadata, "schedule_enabled", false),
       "cadence_seconds" => metadata_form_value(rule.metadata, "cadence_seconds", 86_400)
@@ -2401,6 +2414,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
     |> Map.put_new("controller_host", "")
     |> put_plugin_defaults(profile, defaults)
     |> clear_unsupported_profile_fields(profile)
+    |> EventCollection.put_form_default(profile)
   end
 
   defp normalize_rule_form_params(_, integration_profiles), do: default_rule_params(%{}, integration_profiles)
@@ -2656,7 +2670,10 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLive do
         Map.get(controls, "controller_host", false)
       )
 
-    {:ok, maybe_put_credential_use_policy(metadata, credential_use_policy)}
+    {:ok,
+     metadata
+     |> EventCollection.put_metadata(profile, params)
+     |> maybe_put_credential_use_policy(credential_use_policy)}
   end
 
   defp scheduled_rule_metadata(params, purposes, profile, credential_use_policy) do
