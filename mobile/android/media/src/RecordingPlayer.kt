@@ -35,6 +35,7 @@ class RecordingPlayer(context: Context, private val onEvent: (RecordingEvent) ->
     }
     private val player = ExoPlayer.Builder(
         context,
+        RecordingRenderers(context),
         HlsMediaSource.Factory(source).setLoadErrorHandlingPolicy(RetryUnlessRefused()),
     ).build()
     private var state: RecordingState? = null
