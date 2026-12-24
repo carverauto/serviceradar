@@ -196,10 +196,10 @@ The image comes from `image.registry`, `image.tags.turnRelay` and
 The chart refuses to render when the backend is unknown, the TTL is out of
 range, `static_secret` has no Secret, no browser TURN URL, or neither the chart
 relay nor a `peerTurnUrls` entry, a TURN URL carries credentials, the relay is
-enabled without an external hostname or without `static_secret`, a port range is
-invalid, or a [removed value](#upgrading) is still set. It also refuses
-`hostNetwork` for the relay or for core: the relay never sends to its own address,
-so it must not share one with a media pod.
+enabled without an external hostname or without `static_secret`, a port range,
+socket buffer size or memory limit is invalid, or a [removed value](#upgrading)
+is still set. It also refuses `hostNetwork` for the relay or for core: the relay
+never sends to its own address, so it must not share one with a media pod.
 
 The values reach the releases as environment variables:
 `SERVICERADAR_WEBRTC_ICE_BACKEND`, `SERVICERADAR_WEBRTC_ICE_CREDENTIAL_TTL_SECONDS`,

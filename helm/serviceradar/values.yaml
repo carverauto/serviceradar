@@ -3072,8 +3072,9 @@ webrtc:
     # Lifetime of each minted credential, 60..3600 seconds.
     ttlSeconds: 600
     # The TURN REST shared secret: an operator-created Secret (32..512
-    # printable, non-whitespace bytes) mounted as a file into web-ng, core-elx
-    # and the TURN server. The chart never accepts the secret in values.
+    # printable, non-whitespace bytes) mounted as a file into web-ng and the
+    # TURN relay (and into core-elx when peerTurnUrls is set). The chart never
+    # accepts the secret in values.
     staticSecret:
       existingSecretName: ""
       secretKey: "shared-secret"

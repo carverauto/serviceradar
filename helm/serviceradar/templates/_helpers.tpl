@@ -1478,8 +1478,9 @@ as YAML for `fromYaml`:
 
 The shared secret is ServiceRadar-to-itself material (it authenticates
 ServiceRadar to its own TURN server), so it lives in a Kubernetes Secret
-mounted as a file into web-ng, core-elx and the TURN server only -- never in
-values, an environment value, or the unified credential store.
+mounted as a file into web-ng and the TURN relay (and core-elx when
+peerTurnUrls is set) only -- never in values, an environment value, or the
+unified credential store.
 */}}
 {{- define "serviceradar.webrtcIce" -}}
 {{- $webrtc := default (dict) .Values.webrtc -}}
@@ -1674,11 +1675,12 @@ ICE credential provider env for web-ng (audience "browser") or core-elx
 {{- end -}}
 
 {{/*
-Media port range env for core-elx, and the host of the TURN relay that sends to
-those ports: remote desktop peers get the browser's ICE servers and must not
-allocate on that one. Nothing renders without the chart-managed relay, so core-elx
-keeps binding ephemeral ports otherwise.
-  {{ include "serviceradar.webrtcMediaEnv" (dict "ice" $webrtcIce "values" .Values) }}
+Media port range, single-hop TURN host, and relay status address env for
+core-elx: remote desktop peers get the browser's ICE servers and must not
+allocate on the chart-managed relay, and core collects status from its
+headless status Service. Nothing renders without the chart-managed relay, so
+core-elx keeps binding ephemeral ports and collects no relay status otherwise.
+  {{ include "serviceradar.webrtcMediaEnv" (dict "ice" $webrtcIce "values" .Values "namespace" .Release.Namespace "turnServerName" (include "serviceradar.webrtcTurnServerName" .)) }}
 */}}
 {{- define "serviceradar.webrtcMediaEnv" -}}
 {{- if .ice.turnServer -}}
