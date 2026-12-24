@@ -66,7 +66,8 @@ struct SignedInView: View {
                         openInstallations: openInstallations, select: { selection = $0 })
                 }
         }
-        .hidesTabBar(isBarHidden)
+        // The stack would win over a page that sets it.
+        .toolbar(isBarHidden ? .hidden : .automatic, for: .tabBar)
         .stateStrips(screens, on: tab)
     }
 
@@ -90,8 +91,8 @@ struct SignedInView: View {
             .id(first)
             if tab == .home {
                 view.toolbar { homeBar }
-                    // The title is only for the button that comes back here.
-                    .toolbar(removing: .title)
+                    // It is only for the button that comes back here.
+                    .hidesTitle()
                     .onPreferenceChange(HomeTone.Key.self) { homeTone = $0 }
                     .toolbarColorScheme(homeTone == .canvas ? nil : .dark, for: .navigationBar)
             } else {

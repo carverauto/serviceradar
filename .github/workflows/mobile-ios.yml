@@ -45,9 +45,8 @@ jobs:
       max-parallel: 3
       matrix:
         include:
-          - { target: chosen_ui_tests, variant: unfixed, tests: "AlertTests/testAcknowledgesFromTheRedBarAndTheList,CameraTests/testLeavesTheScreenToThePictureOnItsSide,StateLooksTests/testLight" }
-          - { target: chosen_ui_tests, variant: fixed, tests: "AlertTests,CameraTests,StateLooksTests/testLight" }
           - { target: chosen_ui_tests, variant: causes, tests: "TabBarTrials/testCauses" }
+          - { target: chosen_ui_tests, variant: fixed, tests: "AlertTests,CameraTests,StateLooksTests/testLight,StateLooksTests/testLargestText,LooksTests/testLight" }
           - { target: tablet_ui_tests, variant: fixed, tests: "StateLooksTests/testLight,TabletTests" }
     steps:
       - name: Checkout
