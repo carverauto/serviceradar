@@ -6,10 +6,14 @@ import {
   createDashboardEventsApi,
   createFrameRefresh,
 } from "../lib/dashboard_runtime/channel_apis"
+import {MAPBOX_WHEEL_SURFACE, installWheelZoomGate} from "../utils/wheel_zoom_gate"
 
 const DEFAULT_LIGHT_STYLE = "mapbox://styles/mapbox/light-v11"
 const DEFAULT_DARK_STYLE = "mapbox://styles/mapbox/dark-v11"
 const OSM_STYLE_ID = "serviceradar-dashboard-osm-raster"
+// Dashboard packages build maps with the host's Mapbox GL and plan views with the
+// host's Deck, which gives the canvas it creates this id.
+const WHEEL_SURFACES = `${MAPBOX_WHEEL_SURFACE}, #deckgl-overlay`
 const MAX_INLINE_LAYER_ROWS = 10000
 const DEFAULT_RENDERER_BOOT_TIMEOUT_MS = 10000
 
@@ -341,6 +345,7 @@ const DashboardWasmHost = {
       }
     }
     window.addEventListener("resize", this._onResize)
+    this._removeWheelZoomGate = installWheelZoomGate(this.el, WHEEL_SURFACES)
     document.addEventListener("visibilitychange", this._onVisibilityChange)
 
     this._themeObserver = new MutationObserver(this._onThemeChange)
@@ -530,6 +535,7 @@ const DashboardWasmHost = {
     } catch (_error) {}
     this._bootAbortController = null
     window.removeEventListener("resize", this._onResize)
+    this._removeWheelZoomGate?.()
     document.removeEventListener("visibilitychange", this._onVisibilityChange)
 
     try {

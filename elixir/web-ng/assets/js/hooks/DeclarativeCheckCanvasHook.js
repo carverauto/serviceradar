@@ -2,6 +2,7 @@ import React from "react"
 import {createRoot} from "react-dom/client"
 
 import DeclarativeCheckBuilderCanvas from "../../component/src/DeclarativeCheckBuilderCanvas.jsx"
+import {REACT_FLOW_WHEEL_SURFACE, installWheelZoomGate} from "../utils/wheel_zoom_gate"
 
 function parseProps(el) {
   if (!el?.dataset?.props) return {}
@@ -40,6 +41,7 @@ export default {
       }
     })
 
+    this.removeWheelZoomGate = installWheelZoomGate(this.el, REACT_FLOW_WHEEL_SURFACE)
     this.reactRoot = createRoot(this.el)
     this.renderBuilder()
   },
@@ -63,6 +65,7 @@ export default {
   },
 
   destroyed() {
+    this.removeWheelZoomGate()
     if (this.reactRoot) {
       this.reactRoot.unmount()
       this.reactRoot = null

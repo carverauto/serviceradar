@@ -1,6 +1,7 @@
 import {canvasPoint, focalZoomViewState, panViewState, wheelZoomDelta} from "./deck_camera_controls"
 import {runRecoverableManagedCameraUpdate} from "./lifecycle_managed_camera_recovery"
 import {hasManagedTopologyScene} from "./topology_layout_mode"
+import {wheelZoomAllowed} from "../../utils/wheel_zoom_gate"
 
 export const godViewLifecycleDomInteractionMethods = {
   startAnimationLoop() {
@@ -199,7 +200,7 @@ export const godViewLifecycleDomInteractionMethods = {
     }
   },
   handleWheelZoom(event) {
-    if (!this.state.deck) return
+    if (!this.state.deck || !wheelZoomAllowed(event)) return
     event.preventDefault()
     event.stopPropagation?.()
 

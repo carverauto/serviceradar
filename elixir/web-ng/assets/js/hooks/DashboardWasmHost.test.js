@@ -1149,6 +1149,8 @@ describe("DashboardWasmHost async boot/updated/destroyed race hardening", () => 
     let innerHtmlValue = ""
     const el = {
       dataset: {},
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
       classList: {add: vi.fn()},
       children,
       appendChild: vi.fn((node) => {
