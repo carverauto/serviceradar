@@ -287,10 +287,9 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
 
   # The browser's ICE list arrives without TURN credentials (web-ng mints
   # those for the browser only). This peer mints its own for the TURN servers
-  # it is configured with. Those are the ones that cannot reach its host
-  # address: an external relay, and the in-cluster TURN Service unless it runs
-  # single hop. There a relay candidate has to exist on both sides. With no
-  # such server the ICE credential backend is `none` here and the browser's
+  # it is configured with. Those are external relays, which cannot reach its host
+  # address, so a relay candidate has to exist on both sides. With no such
+  # server the ICE credential backend is `none` here and the browser's
   # relay pairs with this peer's host candidate. `ice_transport_policy` stays
   # `:all`, so host and server-reflexive pairs are still tried first.
   defp peer_ice_servers(state, opts) do

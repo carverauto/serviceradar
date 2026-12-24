@@ -9,6 +9,18 @@ It SHALL accept an optional `webrtc.turnServer.udpExternalHostname`, defaulting 
 It SHALL relay only to the current addresses of media-serving pods, on the configured media port range, and SHALL deny every other destination, including loopback, link-local, RFC 1918, CGNAT, ULA, public and cluster addresses.
 Relayed media SHALL cross the TURN server once: the media-serving peer SHALL send from its own media socket to the browser's relay address and SHALL NOT hold an allocation on that server.
 
+Rendering SHALL fail, naming the value, when the TURN server is enabled together with a value that an earlier chart accepted for it and this one no longer has, and when the TURN server or core is configured for the host network.
+
+#### Scenario: Upgrade with a removed value
+- **GIVEN** an install with the TURN server enabled whose values still set `webrtc.turnServer.singleHop`
+- **WHEN** the chart is upgraded
+- **THEN** rendering SHALL fail with an error naming `webrtc.turnServer.singleHop`
+
+#### Scenario: External TURN server only
+- **GIVEN** an install that uses `turnUrls` and `peerTurnUrls` without the chart-managed TURN server
+- **WHEN** the chart is upgraded
+- **THEN** both peers SHALL still allocate on the external server
+
 #### Scenario: Enabled without an external hostname
 - **WHEN** an operator enables the TURN server without setting its external hostname
 - **THEN** chart rendering SHALL fail with an error naming the missing value
@@ -39,7 +51,7 @@ Relayed media SHALL cross the TURN server once: the media-serving peer SHALL sen
 
 ### Requirement: Relay destinations are enforced twice
 The TURN server SHALL check every relayed datagram's destination address and port against the current media-serving pods and the media port range, and SHALL refresh that set at runtime as media pods come and go.
-The chart SHALL also render, whether or not chart-wide network policy is enabled, a NetworkPolicy that limits the TURN pods' egress to the media-serving pods' UDP media range and cluster DNS, and no other chart policy SHALL add egress to the TURN pods.
+The chart SHALL also render, whether or not chart-wide network policy is enabled, a NetworkPolicy that limits the TURN pods' egress to the media-serving pods' UDP media range and DNS in `kube-system` or on operator-declared servers, and no other chart policy SHALL add egress to the TURN pods.
 When the set of media pods cannot be resolved, the server SHALL keep the last known set for a bounded time, then refuse new permissions, and shortly afterwards stop relaying to that set.
 
 #### Scenario: Port outside the media range

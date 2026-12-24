@@ -64,7 +64,7 @@ defmodule ServiceRadarCoreElx.RemoteDesktop.WebRTCSignalPolicy do
   Validates a candidate of core-elx's own peer before the browser gets it.
 
   The same rules apply, except that a host candidate on a media socket passes:
-  a TURN server that runs single hop relays to exactly that private address, and
+  the deployment's TURN relay sends to exactly that private address, and
   the browser can only ask it to for a candidate it was given.
   """
   @spec validate_local_candidate(term(), GenServer.server()) :: :ok | {:error, reason()}

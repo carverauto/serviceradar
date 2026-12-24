@@ -164,8 +164,8 @@ spec:
       labels:
         app: serviceradar-core
         app.kubernetes.io/part-of: serviceradar
-        {{- if $webrtcIce.singleHop }}
-        # The pods the TURN server may relay to.
+        {{- if $webrtcIce.turnServer }}
+        # The pods the TURN relay may send to.
         serviceradar.io/webrtc-media: "true"
         {{- end }}
       annotations:

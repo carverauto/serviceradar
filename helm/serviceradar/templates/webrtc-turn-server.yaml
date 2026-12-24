@@ -1,38 +1,26 @@
 {{- /*
-Chart-managed TURN relay (eturnal) for WebRTC viewers (add-webrtc-turn-relay).
+Chart-managed TURN relay (serviceradar-turn-relay) for WebRTC viewers.
 
 Traffic model:
-  browser  --UDP/TCP 3478, TLS 5349--> gateway or Service --> eturnal (client side)
-  core-elx --UDP 3478 (in-cluster Service)--------------> eturnal (client side)
-  browser relay allocation <--> core-elx relay allocation, both on this pod
+  browser  --UDP/TCP 3478, TLS 5349--> gateway or Service --> relay (client port)
+  core-elx --UDP media port-----------> browser's relay port on the relay pod
 
-Relay addresses are the pod address, so the relay port range is reachable only
-in-cluster and is never published. eturnal refuses to relay to its
-"recommended" deny list (RFC 1918, loopback, link-local, CGNAT, ULA, ...) plus
-webrtc.turnServer.deniedPeerCIDRs; the one allowed private peer is the pod's own
-relay address, which is what lets the browser's and core-elx's allocations
-reach each other. A core-elx host candidate is a pod address and is refused, so
-the working pair is always relay-to-relay. That is also why the Deployment
-runs one replica: two allocations on different replicas would need each
-other's pod address allowed.
+core-elx allocates nothing here. Relay addresses are the pod address, so the relay
+port range is reachable only in-cluster and is never published.
 
-With webrtc.turnServer.singleHop the core-elx side changes: core-elx allocates
-nothing and sends from its host socket to the browser's relay address. eturnal
-then refuses every peer except webrtc.turnServer.mediaPeerCIDRs, and
-webrtc-turn-single-hop-policies.yaml limits this pod's egress to the media ports
-of the media-serving pods. The egress check below holds the pod back on a
-cluster whose network plugin does not enforce that.
+The relay sends to the addresses behind the headless Service below, on the media
+port range, and to nothing else. It follows core-elx pods as they come and go.
+webrtc-turn-network-policies.yaml repeats that limit in the network.
 
-The shared secret and the pod address are known only at runtime, so an init
-container renders the final eturnal.yml into a memory-backed emptyDir.
+A pod is ready once it has resolved the media pods. With RollingUpdate a relay that
+cannot do so never replaces one that works.
 */ -}}
 {{- $webrtc := default (dict) .Values.webrtc -}}
 {{- $turn := default (dict) $webrtc.turnServer -}}
 {{- if $turn.enabled }}
 {{- $ice := include "serviceradar.webrtcIce" . | fromYaml -}}
 {{- $name := include "serviceradar.webrtcTurnServerName" . -}}
-{{- $image := default (dict) $turn.image -}}
-{{- $imageRef := printf "%s:%s" (default "ghcr.io/processone/eturnal" $image.repository) (default "1.12.3" $image.tag) -}}
+{{- $mediaService := include "serviceradar.webrtcMediaServiceName" . -}}
 {{- $exposure := default "gateway" $turn.exposure -}}
 {{- if not (has $exposure (list "gateway" "service")) -}}
   {{- fail (printf "webrtc.turnServer.exposure must be gateway or service, got %q" $exposure) -}}
@@ -41,21 +29,13 @@ container renders the final eturnal.yml into a memory-backed emptyDir.
 {{- $tlsEnabled := default false $tls.enabled -}}
 {{- $tlsSecretName := default "serviceradar-turn-tls" $tls.secretName -}}
 {{- $issuerRef := default (dict) (default (dict) $tls.certManager).issuerRef -}}
-{{- $relay := default (dict) $turn.relayPortRange -}}
-{{- $relayMin := int (default 49160 $relay.min) -}}
-{{- $relayMax := int (default 50159 $relay.max) -}}
-{{- if or (lt $relayMin 1025) (gt $relayMax 65535) (gt $relayMin $relayMax) -}}
-  {{- fail "webrtc.turnServer.relayPortRange must satisfy 1025 <= min <= max <= 65535" -}}
+{{- $relayPorts := include "serviceradar.webrtcRelayPorts" $turn | fromYaml -}}
+{{- $logLevel := default "info" $turn.logLevel -}}
+{{- if not (has $logLevel (list "debug" "info" "warn" "error")) -}}
+  {{- fail (printf "webrtc.turnServer.logLevel must be debug, info, warn or error, got %q" $logLevel) -}}
 {{- end -}}
-{{- if gt (sub $relayMax $relayMin) 999 -}}
-  {{- fail "webrtc.turnServer.relayPortRange may span at most 1000 ports" -}}
-{{- end -}}
-{{- $deniedPeerCIDRs := default (list) $turn.deniedPeerCIDRs -}}
-{{- range $cidr := $deniedPeerCIDRs -}}
-  {{- if not (and (kindIs "string" $cidr) (regexMatch `^[0-9A-Fa-f:.]+/[0-9]{1,3}$` $cidr)) -}}
-    {{- fail (printf "webrtc.turnServer.deniedPeerCIDRs entries must be CIDRs, got %v" $cidr) -}}
-  {{- end -}}
-{{- end -}}
+{{- $buffers := default (dict) $turn.socketBuffers -}}
+{{- $memoryLimit := (default (dict) (default (dict) $turn.resources).limits).memory -}}
 {{- $gateway := default (dict) $turn.gateway -}}
 {{- $gatewayApi := default (dict) .Values.gatewayApi -}}
 {{- $managedGateway := and (default false $gatewayApi.enabled) (eq (default "managed" $gatewayApi.mode) "managed") -}}
@@ -72,63 +52,24 @@ container renders the final eturnal.yml into a memory-backed emptyDir.
 {{- if $tlsEnabled -}}
   {{- $clientPorts = append $clientPorts (dict "name" "turn-tls" "protocol" "TCP" "port" 5349) -}}
 {{- end -}}
-{{- $np := default (dict) .Values.networkPolicy -}}
-{{- $calico := default (dict) $np.calicoLogDenied -}}
 apiVersion: v1
-kind: ConfigMap
+kind: Service
 metadata:
-  name: {{ $name }}-config
+  name: {{ $mediaService }}
   labels:
     app.kubernetes.io/part-of: serviceradar
-    app.kubernetes.io/component: turn-server
-data:
-  # __POD_IP__ is replaced and the secret appended by the render-config init
-  # container. Keep the last key a top-level scalar under `eturnal:`.
-  eturnal.yml.tmpl: |
-    eturnal:
-      listen:
-        - ip: "0.0.0.0"
-          port: 3478
-          transport: udp
-        - ip: "0.0.0.0"
-          port: 3478
-          transport: tcp
-        {{- if $tlsEnabled }}
-        - ip: "0.0.0.0"
-          port: 5349
-          transport: tls
-      tls_crt_file: /etc/eturnal-tls/tls.crt
-      tls_key_file: /etc/eturnal-tls/tls.key
-        {{- end }}
-      relay_ipv4_addr: "__POD_IP__"
-      relay_ipv6_addr: none
-      relay_min_port: {{ $relayMin }}
-      relay_max_port: {{ $relayMax }}
-      blacklist_peers:
-        {{- if $ice.singleHop }}
-        - "0.0.0.0/0"
-        - "::/0"
-        {{- else }}
-        - recommended
-        {{- range $cidr := $deniedPeerCIDRs }}
-        - {{ $cidr | quote }}
-        {{- end }}
-        {{- end }}
-      whitelist_peers:
-        {{- /* eturnal lets the whitelist win over the blacklist. */}}
-        {{- if $ice.singleHop }}
-        {{- range $cidr := $ice.mediaCIDRs }}
-        - {{ $cidr | quote }}
-        {{- end }}
-        {{- else }}
-        - "__POD_IP__"
-        {{- end }}
-      max_permissions: {{ int (default 10 $turn.maxPermissions) }}
-      realm: {{ $turn.externalHostname | quote }}
-      software_name: none
-      run_dir: /opt/eturnal/run
-      log_dir: stdout
-      log_level: {{ default "info" $turn.logLevel }}
+    app.kubernetes.io/component: core
+spec:
+  # One DNS answer per media pod. A core-elx pod that is not ready can already
+  # serve viewers, and one that terminates still does.
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    serviceradar.io/webrtc-media: "true"
+  ports:
+  - name: media
+    port: {{ $ice.mediaPortMin }}
+    protocol: UDP
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -139,10 +80,12 @@ metadata:
     app.kubernetes.io/part-of: serviceradar
     app.kubernetes.io/component: turn-server
 spec:
-  # One replica by design; see the note at the top of this template.
   replicas: 1
   strategy:
-    type: Recreate
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
   selector:
     matchLabels:
       app: {{ $name }}
@@ -152,125 +95,61 @@ spec:
         app: {{ $name }}
         app.kubernetes.io/part-of: serviceradar
         app.kubernetes.io/component: turn-server
-        {{- if $ice.singleHop }}
         # Keeps the chart-wide egress allows off this pod.
         serviceradar.io/dedicated-network-policy: "true"
-        {{- end }}
-      annotations:
-        checksum/config: {{ printf "%s%s" (toJson $turn) (toJson $ice) | sha256sum }}
     spec:
       {{- include "serviceradar.podDnsConfig" . | nindent 6 }}
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
-        runAsUser: 9000
-        runAsGroup: 9000
-        fsGroup: 9000
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
       {{- include "serviceradar.imagePullSecrets" . | nindent 6 }}
-      initContainers:
-      {{- if $ice.singleHop }}
-      # A plugin that ignores NetworkPolicy would let a viewer's TURN credential
-      # reach any port inside mediaPeerCIDRs. The Kubernetes API stands for every
-      # forbidden destination: while this pod can reach it, the pod stays not
-      # ready. Three refusals in a row, since a policy can take effect a moment
-      # after the pod starts and one failed connection proves little.
-      - name: check-egress
-        image: {{ $imageRef }}
-        imagePullPolicy: {{ default "IfNotPresent" $image.pullPolicy }}
-        command:
-          - /bin/sh
-          - -c
-          - |
-            set -eu
-            : "${KUBERNETES_SERVICE_HOST:?}" "${KUBERNETES_SERVICE_PORT:?}"
-            # The image has no TCP client besides the Erlang runtime of eturnal.
-            for dir in /opt/eturnal/erts-*/bin; do PATH="$PATH:$dir"; done
-            probe='{ok, Host} = inet:parse_address(os:getenv("KUBERNETES_SERVICE_HOST")),
-              Port = list_to_integer(os:getenv("KUBERNETES_SERVICE_PORT")),
-              case gen_tcp:connect(Host, Port, [], 2000) of {ok, _} -> halt(10); {error, _} -> halt(11) end.'
-            blocked=0
-            while [ "$blocked" -lt 3 ]; do
-              status=0
-              erl -boot /opt/eturnal/bin/no_dot_erlang -noinput -eval "$probe" || status=$?
-              case "$status" in
-                10)
-                  blocked=0
-                  echo "check-egress: this pod can reach the Kubernetes API, so the NetworkPolicy for the TURN server is not enforced; not starting the relay" >&2
-                  sleep 10
-                  ;;
-                11)
-                  blocked=$((blocked + 1))
-                  sleep 1
-                  ;;
-                *)
-                  echo "check-egress: the probe failed with status $status" >&2
-                  exit 1
-                  ;;
-              esac
-            done
-            echo "check-egress: egress is restricted"
-        env:
-        - name: HOME
-          value: /tmp
-        - name: ERL_CRASH_DUMP
-          value: /dev/null
-        securityContext:
-          allowPrivilegeEscalation: false
-          readOnlyRootFilesystem: true
-          capabilities:
-            drop: [ALL]
-        volumeMounts:
-        - name: tmp
-          mountPath: /tmp
+      {{- with $turn.affinity }}
+      affinity: {{ toYaml . | nindent 8 }}
       {{- end }}
-      - name: render-config
-        image: {{ $imageRef }}
-        imagePullPolicy: {{ default "IfNotPresent" $image.pullPolicy }}
-        command:
-          - /bin/sh
-          - -c
-          - |
-            set -eu
-            # The secret file is validated by web-ng and core-elx at boot
-            # (32..512 printable, non-whitespace bytes); drop the trailing
-            # newline a Secret created from a file usually carries, and quote
-            # it as a single-quoted YAML scalar.
-            [ -n "${POD_IP:-}" ] || { echo "render-config: pod IP is unknown" >&2; exit 1; }
-            secret="$(tr -d '\r\n' < /etc/eturnal-secret/shared-secret | sed "s/'/''/g")"
-            [ -n "$secret" ] || { echo "render-config: TURN shared secret is empty or unreadable" >&2; exit 1; }
-            sed "s/__POD_IP__/${POD_IP}/g" /etc/eturnal-template/eturnal.yml.tmpl > /etc/eturnal/eturnal.yml
-            printf "  secret: '%s'\n" "$secret" >> /etc/eturnal/eturnal.yml
+      containers:
+      - name: turn-relay
+        image: {{ include "serviceradar.imageRef" (dict "Values" .Values "Chart" .Chart "name" "serviceradar-turn-relay" "service" "turnRelay") }}
+        imagePullPolicy: {{ include "serviceradar.imagePullPolicy" . }}
         env:
-        - name: POD_IP
+        - name: TURN_RELAY_REALM
+          value: {{ $turn.externalHostname | quote }}
+        - name: TURN_RELAY_SHARED_SECRET_FILE
+          value: /etc/serviceradar/webrtc-turn/shared-secret
+        - name: TURN_RELAY_MEDIA_HOST
+          value: {{ printf "%s.%s.svc.cluster.local" $mediaService .Release.Namespace | quote }}
+        - name: TURN_RELAY_MEDIA_PORT_MIN
+          value: {{ $ice.mediaPortMin | quote }}
+        - name: TURN_RELAY_MEDIA_PORT_MAX
+          value: {{ $ice.mediaPortMax | quote }}
+        - name: TURN_RELAY_ADDRESS
           valueFrom:
             fieldRef:
               fieldPath: status.podIP
-        securityContext:
-          allowPrivilegeEscalation: false
-          readOnlyRootFilesystem: true
-          capabilities:
-            drop: [ALL]
-        volumeMounts:
-        - name: config-template
-          mountPath: /etc/eturnal-template
-          readOnly: true
-        - name: shared-secret
-          mountPath: /etc/eturnal-secret
-          readOnly: true
-        - name: config
-          mountPath: /etc/eturnal
-      containers:
-      - name: eturnal
-        image: {{ $imageRef }}
-        imagePullPolicy: {{ default "IfNotPresent" $image.pullPolicy }}
-        env:
-        - name: ETURNAL_ETC_DIR
-          value: /etc/eturnal
-        # No public-address autodetection: the relay address is the pod IP.
-        - name: STUN_SERVICE
-          value: "false"
+        - name: TURN_RELAY_PORT_MIN
+          value: {{ $relayPorts.min | quote }}
+        - name: TURN_RELAY_PORT_MAX
+          value: {{ $relayPorts.max | quote }}
+        - name: TURN_RELAY_RECEIVE_BUFFER_BYTES
+          value: {{ default 8388608 $buffers.receiveBytes | int64 | quote }}
+        - name: TURN_RELAY_SEND_BUFFER_BYTES
+          value: {{ default 8388608 $buffers.sendBytes | int64 | quote }}
+        {{- if $tlsEnabled }}
+        - name: TURN_RELAY_TLS_CERT_FILE
+          value: /etc/serviceradar/webrtc-turn-tls/tls.crt
+        - name: TURN_RELAY_TLS_KEY_FILE
+          value: /etc/serviceradar/webrtc-turn-tls/tls.key
+        {{- end }}
+        - name: LOG_LEVEL
+          value: {{ $logLevel }}
+        {{- with include "serviceradar.goMemoryLimit" $memoryLimit }}
+        - name: GOMEMLIMIT
+          value: {{ . | quote }}
+        {{- end }}
         ports:
         - name: turn-udp
           containerPort: 3478
@@ -283,39 +162,33 @@ spec:
           containerPort: 5349
           protocol: TCP
         {{- end }}
+        # Health and figures without a login. No Service or route carries it.
+        - name: status
+          containerPort: 9478
+          protocol: TCP
         readinessProbe:
-          tcpSocket:
-            port: turn-tcp
-          periodSeconds: 10
+          httpGet:
+            path: /readyz
+            port: status
+          periodSeconds: 5
         livenessProbe:
-          tcpSocket:
-            port: turn-tcp
-          initialDelaySeconds: 15
-          periodSeconds: 30
-        securityContext:
-          allowPrivilegeEscalation: false
-          readOnlyRootFilesystem: true
-          capabilities:
-            drop: [ALL]
+          httpGet:
+            path: /healthz
+            port: status
+          periodSeconds: 15
+        {{- include "serviceradar.containerSecurityContext" . | nindent 8 }}
         resources:
           {{- toYaml (default (dict) $turn.resources) | nindent 10 }}
         volumeMounts:
-        - name: config
-          mountPath: /etc/eturnal
+        - name: shared-secret
+          mountPath: /etc/serviceradar/webrtc-turn
           readOnly: true
-        - name: run
-          mountPath: /opt/eturnal/run
-        - name: tmp
-          mountPath: /tmp
         {{- if $tlsEnabled }}
         - name: tls
-          mountPath: /etc/eturnal-tls
+          mountPath: /etc/serviceradar/webrtc-turn-tls
           readOnly: true
         {{- end }}
       volumes:
-      - name: config-template
-        configMap:
-          name: {{ $name }}-config
       - name: shared-secret
         secret:
           secretName: {{ $ice.secretName | quote }}
@@ -323,16 +196,6 @@ spec:
           items:
             - key: {{ $ice.secretKey | quote }}
               path: shared-secret
-      - name: config
-        emptyDir:
-          medium: Memory
-          sizeLimit: 1Mi
-      - name: run
-        emptyDir:
-          sizeLimit: 16Mi
-      - name: tmp
-        emptyDir:
-          sizeLimit: 16Mi
       {{- if $tlsEnabled }}
       - name: tls
         secret:
@@ -438,171 +301,6 @@ spec:
           name: {{ $name }}
           port: {{ $route.port }}
           weight: 1
-{{- end }}
-{{- end }}
-{{- end }}
-{{- if default false $np.enabled }}
----
-# The TURN pod admits clients only on the client ports (from the gateway's
-# data-plane namespace, or from allowedCIDRs when the Service is exposed
-# directly) and admits relay ports only from core-elx and from itself.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ $name }}-ingress
-  labels:
-    app.kubernetes.io/part-of: serviceradar
-    app.kubernetes.io/component: turn-server
-spec:
-  podSelector:
-    matchLabels:
-      app: {{ $name }}
-  policyTypes:
-    - Ingress
-  ingress:
-    - from:
-        {{- if eq $exposure "gateway" }}
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: {{ default "envoy-gateway-system" $gateway.envoyGatewayNamespace | quote }}
-        {{- else }}
-        {{- range $cidr := default (list "0.0.0.0/0") $service.allowedCIDRs }}
-        - ipBlock:
-            cidr: {{ $cidr | quote }}
-        {{- end }}
-        {{- end }}
-      ports:
-        {{- range $port := $clientPorts }}
-        - protocol: {{ $port.protocol }}
-          port: {{ $port.port }}
-        {{- end }}
-    - from:
-        - podSelector:
-            matchLabels:
-              app: serviceradar-core
-      ports:
-        {{- if not $ice.singleHop }}
-        - protocol: UDP
-          port: 3478
-        {{- end }}
-        - protocol: UDP
-          port: {{ $relayMin }}
-          endPort: {{ $relayMax }}
-    {{- if not $ice.singleHop }}
-    - from:
-        - podSelector:
-            matchLabels:
-              app: {{ $name }}
-      ports:
-        - protocol: UDP
-          port: {{ $relayMin }}
-          endPort: {{ $relayMax }}
-    {{- end }}
----
-# core-elx sends to relay addresses on the TURN pod and, unless it runs single
-# hop, allocates its own relay on the TURN Service. Explicit, so it holds when
-# same-namespace egress is not allowed chart-wide.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ $name }}-core-egress
-  labels:
-    app.kubernetes.io/part-of: serviceradar
-    app.kubernetes.io/component: core
-spec:
-  podSelector:
-    matchLabels:
-      app: serviceradar-core
-  policyTypes:
-    - Egress
-  egress:
-    - to:
-        - podSelector:
-            matchLabels:
-              app: {{ $name }}
-      ports:
-        {{- if not $ice.singleHop }}
-        - protocol: UDP
-          port: 3478
-        {{- end }}
-        - protocol: UDP
-          port: {{ $relayMin }}
-          endPort: {{ $relayMax }}
-{{- if not $ice.singleHop }}
----
-# Relay-to-relay is a UDP send from this pod to its own relay address.
-# Explicit, so it holds when same-namespace egress is not allowed chart-wide.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ $name }}-relay-egress
-  labels:
-    app.kubernetes.io/part-of: serviceradar
-    app.kubernetes.io/component: turn-server
-spec:
-  podSelector:
-    matchLabels:
-      app: {{ $name }}
-  policyTypes:
-    - Egress
-  egress:
-    - to:
-        - podSelector:
-            matchLabels:
-              app: {{ $name }}
-      ports:
-        - protocol: UDP
-          port: {{ $relayMin }}
-          endPort: {{ $relayMax }}
-{{- end }}
-{{- if default false $calico.enabled }}
----
-# Calico's ordered final Deny outranks additive Kubernetes allows; insert the
-# same core-elx -> TURN exception just before it.
-apiVersion: projectcalico.org/v3
-kind: NetworkPolicy
-metadata:
-  name: {{ $name }}-core-egress-calico
-  labels:
-    app.kubernetes.io/part-of: serviceradar
-    app.kubernetes.io/component: core
-spec:
-  order: {{ subf (default 1000 $calico.order) 1 }}
-  selector: "app == 'serviceradar-core'"
-  types:
-    - Egress
-  egress:
-    - action: Allow
-      protocol: UDP
-      destination:
-        selector: {{ printf "app == '%s'" $name | quote }}
-        ports:
-          {{- if not $ice.singleHop }}
-          - 3478
-          {{- end }}
-          - {{ printf "%d:%d" $relayMin $relayMax | quote }}
-{{- if not $ice.singleHop }}
----
-# Same relay-to-relay exception, ordered just before Calico's final Deny.
-apiVersion: projectcalico.org/v3
-kind: NetworkPolicy
-metadata:
-  name: {{ $name }}-relay-egress-calico
-  labels:
-    app.kubernetes.io/part-of: serviceradar
-    app.kubernetes.io/component: turn-server
-spec:
-  order: {{ subf (default 1000 $calico.order) 1 }}
-  selector: {{ printf "app == '%s'" $name | quote }}
-  types:
-    - Egress
-  egress:
-    - action: Allow
-      protocol: UDP
-      destination:
-        selector: {{ printf "app == '%s'" $name | quote }}
-        ports:
-          - {{ printf "%d:%d" $relayMin $relayMax | quote }}
 {{- end }}
 {{- end }}
 {{- end }}

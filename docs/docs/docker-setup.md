@@ -263,6 +263,11 @@ export NETFLOW_CACHE_SCHEDULER_ENABLED=true
 docker compose up -d --force-recreate core-elx
 ```
 
+## Optional TURN Relay
+
+Browsers outside the Docker host can play cameras over WebRTC through the optional
+`turn` profile. See [WebRTC TURN Relay](./webrtc-turn-relay.md#docker-compose).
+
 ## Troubleshooting
 
 - **Web UI not reachable**: Ensure Caddy is running (`docker compose ps`) and check its logs (`docker compose logs caddy`).
