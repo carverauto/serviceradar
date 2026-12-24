@@ -106,6 +106,49 @@ defmodule ServiceRadar.ClusterSupervisorTest do
     refute_received {:disconnect, @peer}
   end
 
+  test "DNS discovery defaults to non-destructive disconnect to avoid overlapping-partition cascades" do
+    ip = {192, 0, 2, 18}
+    response_sequence = [[ip], [], []]
+    answers = start_supervised!({Agent, fn -> response_sequence end})
+
+    resolver = fn _query ->
+      Agent.get_and_update(answers, fn
+        [answer | rest] -> {answer, rest}
+        [] -> {[], []}
+      end)
+    end
+
+    topology = [
+      strategy: DNSPoll,
+      list_nodes: {__MODULE__, :connected, []},
+      config: [
+        query: "core-default-disconnect.example.org",
+        node_basename: "core",
+        polling_interval: 60_000,
+        resolver: resolver
+      ]
+    ]
+
+    previous = Application.fetch_env(:libcluster, :topologies)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, value} -> Application.put_env(:libcluster, :topologies, value)
+        :error -> Application.delete_env(:libcluster, :topologies)
+      end
+    end)
+
+    Application.put_env(:libcluster, :topologies, default_disconnect_dns: topology)
+    start_supervised!(ClusterSupervisor)
+
+    [{:default_disconnect_dns, poller, _, _}] =
+      Supervisor.which_children(ClusterSupervisor.Cluster)
+
+    state = :sys.get_state(poller)
+    assert state.disconnect == {ClusterSupervisor, :ignore_disconnect, []}
+    assert ClusterSupervisor.ignore_disconnect(@peer) == true
+  end
+
   def connected, do: [@peer]
   def connected_pair, do: [@peer, :"core@192.0.2.19"]
 

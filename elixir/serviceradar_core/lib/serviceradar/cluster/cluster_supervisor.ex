@@ -65,13 +65,29 @@ defmodule ServiceRadar.ClusterSupervisor do
   end
 
   defp configure_discovery(spec) do
-    if spec[:strategy] == DNSPoll do
-      resolver = Keyword.get(spec[:config], :resolver, &lookup_ips/1)
-      put_in(spec, [:config, :resolver], fn query -> resolve_peers(query, resolver) end)
+    spec =
+      if spec[:strategy] == DNSPoll do
+        resolver = Keyword.get(spec[:config], :resolver, &lookup_ips/1)
+        put_in(spec, [:config, :resolver], fn query -> resolve_peers(query, resolver) end)
+      else
+        spec
+      end
+
+    if spec[:strategy] in [DNSPoll, Cluster.Strategy.Kubernetes, Cluster.Strategy.Kubernetes.DNS] do
+      Keyword.put_new(spec, :disconnect, {__MODULE__, :ignore_disconnect, []})
     else
       spec
     end
   end
+
+  @doc false
+  # Never actively disconnect a live BEAM peer solely because it disappeared from
+  # DNS (for example, while draining during a rolling deploy or a brief readiness
+  # blip). Asymmetric libcluster disconnects trigger Erlang `global`'s
+  # `prevent_overlapping_partitions` and cascade across healthy nodes; ERTS
+  # `net_ticktime` and socket teardown disconnect truly exited pods symmetrically.
+  @spec ignore_disconnect(node()) :: true
+  def ignore_disconnect(_node), do: true
 
   defp lookup_ips(query), do: query |> String.to_charlist() |> DNSPoll.lookup_all_ips()
 
