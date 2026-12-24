@@ -43,7 +43,7 @@ DOCS_PATTERNS = (
     "openspec/**",
 )
 
-# Paths inside DOCS_PATTERNS that a build or test reads. Touching one runs everything.
+# Paths inside DOCS_PATTERNS that a build or test reads. Touching one is not docs-only.
 # Audited against the Markdown sources in the build graph:
 #   bazel query 'filter("^//.*\.md$", kind("source file", deps(//...)))'
 # and against code that reads Markdown (@external_resource, File.read!, include_str!,
