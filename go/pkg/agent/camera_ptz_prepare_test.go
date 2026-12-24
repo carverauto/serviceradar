@@ -108,10 +108,10 @@ func TestCameraPTZStaysPreparedWhileAPageAsks(t *testing.T) {
 		}
 		requests, _ := rig.took()
 		require.Equal(t, []string{"0 open", "600000 open"}, requests, "an open page has the camera read again every ten minutes")
-		require.Empty(t, rig.released)
+		require.Empty(t, rig.releasedAssignments())
 
 		rig.sleep(cameraPTZPreparedFor)
-		require.Equal(t, []string{"assignment-example"}, rig.released)
+		require.Equal(t, []string{"assignment-example"}, rig.releasedAssignments())
 		rig.open("s1", ptzCam)
 		requirePTZ(t, rig, []string{"780000 open"}, []string{"s1 opened"})
 	})
