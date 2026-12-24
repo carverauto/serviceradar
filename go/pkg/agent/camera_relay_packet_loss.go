@@ -43,13 +43,32 @@ func (n *cameraRelayNumbering) skip() {
 	}
 }
 
-// packetsLostBefore records an RTP sequence number and reports whether packets
-// are missing between it and the one before. A repeated number is not a loss.
-func (n *cameraRelayNumbering) packetsLostBefore(rtpSequence uint16) bool {
+// cameraRelayRTPOrder is how an RTP packet's sequence number follows the one
+// handled before it.
+type cameraRelayRTPOrder int
+
+const (
+	cameraRelayRTPNext cameraRelayRTPOrder = iota
+	cameraRelayRTPRepeat
+	cameraRelayRTPLoss
+)
+
+// observeRTP records an RTP sequence number and reports whether it repeats the
+// one before, follows missing packets, or neither. The first packet of a
+// stream is neither.
+func (n *cameraRelayNumbering) observeRTP(rtpSequence uint16) cameraRelayRTPOrder {
 	step := rtpSequence - n.rtpLast
-	lost := n.rtpActive && step > 1
+	active := n.rtpActive
 	n.rtpLast, n.rtpActive = rtpSequence, true
-	return lost
+	switch {
+	case !active:
+		return cameraRelayRTPNext
+	case step == 0:
+		return cameraRelayRTPRepeat
+	case step > 1:
+		return cameraRelayRTPLoss
+	}
+	return cameraRelayRTPNext
 }
 
 // isRecoverableH264PacketLoss reports whether err is one of gortsplib's

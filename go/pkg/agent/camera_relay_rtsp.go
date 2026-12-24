@@ -158,7 +158,12 @@ func newRTSPCameraRelayStream(spec cameraRelaySessionSpec, log logger.Logger) (c
 		// The decoder misses most losses: it checks only the middle of a
 		// fragmented NAL unit. Starting a new one at each loss keeps an access
 		// unit from spanning it, so the skipped number lands where video is missing.
-		if numbering.packetsLostBefore(pkt.SequenceNumber) {
+		// A repeated packet carries nothing new and is not a loss.
+		switch numbering.observeRTP(pkt.SequenceNumber) {
+		case cameraRelayRTPNext:
+		case cameraRelayRTPRepeat:
+			return
+		case cameraRelayRTPLoss:
 			numbering.skip()
 			fresh, createErr := h264Format.CreateDecoder()
 			if createErr != nil {

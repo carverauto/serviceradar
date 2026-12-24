@@ -21,6 +21,11 @@ func TestRTSPCameraRelaySkipsANumberWhereverVideoIsMissing(t *testing.T) {
 			return append(packets[:index:index], packets[index+1:]...)
 		}
 	}
+	repeat := func(index int) func([]*rtp.Packet) []*rtp.Packet {
+		return func(packets []*rtp.Packet) []*rtp.Packet {
+			return append(packets[:index+1:index+1], packets[index:]...)
+		}
+	}
 
 	for _, tc := range []struct {
 		name      string
@@ -59,14 +64,41 @@ func TestRTSPCameraRelaySkipsANumberWhereverVideoIsMissing(t *testing.T) {
 			delivered: []int{0, 1, 3, 4, 5},
 		},
 		{
-			// No packet is missing, but the decoder discards the frame.
-			name:    "fragment repeated",
-			frames:  []byte{keyframe, small, large, keyframe, small},
-			damaged: 2,
-			damage: func(packets []*rtp.Packet) []*rtp.Packet {
-				return append(packets[:2:2], packets[1:]...)
-			},
-			delivered: []int{0, 1, 3, 4},
+			name:      "last fragment repeated",
+			frames:    []byte{keyframe, small, large, small, small},
+			damaged:   2,
+			damage:    repeat(3),
+			delivered: []int{0, 1, 2, 3, 4},
+		},
+		{
+			name:      "last fragment repeated without markers",
+			frames:    []byte{keyframe, small, large, small, small},
+			damaged:   2,
+			damage:    repeat(3),
+			unmarked:  true,
+			delivered: []int{0, 1, 2, 3},
+		},
+		{
+			name:      "middle fragment repeated",
+			frames:    []byte{keyframe, small, large, small, small},
+			damaged:   2,
+			damage:    repeat(1),
+			delivered: []int{0, 1, 2, 3, 4},
+		},
+		{
+			name:      "single-packet frame repeated",
+			frames:    []byte{keyframe, small, small, small},
+			damaged:   1,
+			damage:    repeat(0),
+			delivered: []int{0, 1, 2, 3},
+		},
+		{
+			name:      "single-packet frame repeated without markers",
+			frames:    []byte{keyframe, small, small, small},
+			damaged:   1,
+			damage:    repeat(0),
+			unmarked:  true,
+			delivered: []int{0, 1, 2},
 		},
 		{
 			// Without markers a frame is complete only once the next one starts,
