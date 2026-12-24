@@ -4,7 +4,7 @@ load("@rules_elixir//:hex_stubs.bzl", "hex_stubs", "hex_stubs_test", "hex_stubs_
 # replaces `mix deps.get` + `mix deps.compile`: each package becomes a real Bazel target
 # producing ErlangAppInfo.
 #
-# Everything here except bundlex.BUILD is generated -- see :write below. The closure itself is
+# Everything here except HAND_WRITTEN is generated -- see :write below. The closure itself is
 # declared from hex_packages.bzl by //third_party/hex:extensions.bzl, which the root
 # MODULE.bazel loads as a single module extension.
 #
@@ -31,11 +31,13 @@ MIX_LOCKS = [
     "//elixir/web-ng:mix.lock",
 ]
 
-# Hand-written, because the generator cannot produce them: bundlex and ex_turn are pinned
-# from git rather than resolved from hex.pm, so neither is a Hex mix.lock entry.
+# Hand-written, because the generator cannot produce them: bundlex, ex_turn and
+# ex_webrtc are pinned from git rather than resolved from hex.pm, so none is a Hex
+# mix.lock entry.
 HAND_WRITTEN = [
     "bundlex.BUILD",
     "ex_turn.BUILD",
+    "ex_webrtc.BUILD",
 ]
 
 hex_stubs(
@@ -77,6 +79,8 @@ hex_stubs(
         "bundlex": "@hex_bundlex//:erlang_app",
         # Pinned from git too (see :extensions.bzl); ex_ice declares the edge to it.
         "ex_turn": "@hex_ex_turn//:erlang_app",
+        # And ex_webrtc; the Membrane WebRTC plugin declares the edge to it.
+        "ex_webrtc": "@hex_ex_webrtc//:erlang_app",
         # First-party projects that override a Hex dependency via `path:` in mix.exs never
         # appear as lock entries, but Hex packages still declare an edge to them (gnat ->
         # connection). Without this the edge is dropped and the dependent fails with "module
