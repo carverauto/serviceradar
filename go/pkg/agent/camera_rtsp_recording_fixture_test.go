@@ -54,7 +54,7 @@ func TestCameraRTSPRecordingCapture(t *testing.T) {
 	if len(requests) == 0 || len(requests) > 4 {
 		t.Fatal("capture requires one to four bounded synthetic connections")
 	}
-	server, handler, url := startSyntheticCameraRTSP(t, false)
+	server, handler, url := startSyntheticCameraRTSP(t)
 	var captures []cameraRTSPCapture
 	for _, request := range requests {
 		captures = append(captures, captureCameraRTSP(t, server, handler, url, request))
@@ -75,7 +75,7 @@ func TestCameraRTSPRecordingCapture(t *testing.T) {
 // below are independently invented wire values, never local receive timestamps.
 // The production receiver continues to emit relative PTS/DTS with unknown UTC.
 func TestCameraRTCPClockEvidence(t *testing.T) {
-	server, handler, url := startSyntheticCameraRTSP(t, true)
+	server, handler, url := startSyntheticCameraRTSP(t)
 	for _, epoch := range []struct {
 		name string
 		ntp  uint64

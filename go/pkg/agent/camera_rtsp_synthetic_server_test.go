@@ -43,7 +43,7 @@ func (*syntheticCameraRTSPServer) OnPlay(*gortsplib.ServerHandlerOnPlayCtx) (*ba
 	return &base.Response{StatusCode: base.StatusOK}, nil
 }
 
-func startSyntheticCameraRTSP(t *testing.T, disableSenderReports bool) (*gortsplib.Server, *syntheticCameraRTSPServer, string) {
+func startSyntheticCameraRTSP(t *testing.T) (*gortsplib.Server, *syntheticCameraRTSPServer, string) {
 	t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(t.Context(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -59,7 +59,7 @@ func startSyntheticCameraRTSP(t *testing.T, disableSenderReports bool) (*gortspl
 		WriteTimeout:             2 * time.Second,
 		IdleTimeout:              3 * time.Second,
 		WriteQueueSize:           256,
-		DisableRTCPSenderReports: disableSenderReports,
+		DisableRTCPSenderReports: true,
 	}
 	if err := server.Start(); err != nil {
 		t.Fatal(err)

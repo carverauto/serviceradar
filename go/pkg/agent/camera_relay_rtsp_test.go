@@ -68,7 +68,7 @@ const syntheticFrameTicks = 3_000
 func relaySyntheticH264(t *testing.T, sps, pps []byte, units [][][]byte, n int) []*cameraRelayChunk {
 	t.Helper()
 
-	server, handler, url := startSyntheticCameraRTSP(t, false)
+	server, handler, url := startSyntheticCameraRTSP(t)
 	media := &description.Media{
 		Type:    description.MediaTypeVideo,
 		Formats: []format.Format{&format.H264{PayloadTyp: 96, PacketizationMode: 1, SPS: sps, PPS: pps}},
@@ -218,7 +218,7 @@ func TestRTSPCameraRelayRecoversFromDroppedFUAFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	server, handler, url := startSyntheticCameraRTSP(t, false)
+	server, handler, url := startSyntheticCameraRTSP(t)
 	media := &description.Media{
 		Type:    description.MediaTypeVideo,
 		Formats: []format.Format{&format.H264{PayloadTyp: 96, PacketizationMode: 1, SPS: sps, PPS: pps}},
@@ -306,7 +306,7 @@ func TestRTSPCameraRelayDecodeFailureUnregistersSourceWithoutDeadlock(t *testing
 	pps := []byte{0x68, 0xce, 0x3c, 0x80}
 	idr := []byte{0x65, 0x88, 0x84, 0x21, 0xa0}
 
-	server, handler, url := startSyntheticCameraRTSP(t, false)
+	server, handler, url := startSyntheticCameraRTSP(t)
 	media := &description.Media{
 		Type:    description.MediaTypeVideo,
 		Formats: []format.Format{&format.H264{PayloadTyp: 96, PacketizationMode: 1, SPS: sps, PPS: pps}},
