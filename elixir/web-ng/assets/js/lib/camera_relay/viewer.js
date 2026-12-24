@@ -715,8 +715,8 @@ export class CameraRelayViewer {
       return
     }
 
-    // If a viewer session is already active, release the unused preloaded offer.
-    if (this.webrtcViewerSessionId) {
+    // An ended relay or an active viewer session leaves the preloaded offer unused.
+    if (this.relayEnded || this.webrtcViewerSessionId) {
       if (session.viewer_session_id !== this.webrtcViewerSessionId) {
         this.releaseWebRtcViewer(session.viewer_session_id)
       }
@@ -757,7 +757,7 @@ export class CameraRelayViewer {
       this.webrtcOutboundCandidateTimer = null
     }
 
-    if (this.destroyedFlag || !this.webrtcViewerSessionId || this.webrtcOutboundCandidates.length === 0) {
+    if (this.destroyedFlag || this.relayEnded || !this.webrtcViewerSessionId || this.webrtcOutboundCandidates.length === 0) {
       this.webrtcOutboundCandidates = []
       return
     }
@@ -1065,7 +1065,7 @@ export class CameraRelayViewer {
   useWebsocketFallback(reason) {
     if (this.destroyedFlag || this.transportSelection.selectedTransport !== CAMERA_RELAY_WEBRTC_TRANSPORT) return
     if (this.relayEnded) {
-      if (!(this.interrupted && this.pictureSource)) this.destroyWebRtc()
+      if (!(this.interrupted && this.peerConnection && this.pictureSource === this.peerConnection)) this.destroyWebRtc()
       return this.endStream(this.pictureSource)
     }
     if (this.interrupted) return

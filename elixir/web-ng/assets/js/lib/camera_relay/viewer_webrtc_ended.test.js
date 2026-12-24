@@ -1,5 +1,6 @@
 import {afterEach, beforeEach, describe, expect, test, vi} from "vitest"
 
+import {encodeFrame, fakeVideoDecoder} from "./test_media"
 import {CameraRelayViewer} from "./viewer"
 
 const SIGNALING_PATH = "/api/camera-relay-sessions/relay-1/webrtc/session"
@@ -42,8 +43,8 @@ class FakePeerConnection {
     this.listeners[event] = callback
   }
 
-  emit(event) {
-    this.listeners[event]?.()
+  emit(event, payload) {
+    this.listeners[event]?.(payload)
   }
 
   async setRemoteDescription() {
@@ -119,7 +120,7 @@ describe("a WebRTC viewer whose relay ends during setup", () => {
   })
 
   function startViewer(options = {}) {
-    seen = {states: [], status: {}}
+    seen = {states: [], status: {}, playing: []}
     viewer = new CameraRelayViewer({
       streamPath: "/v1/camera-relay-sessions/relay-1/stream",
       webrtcSignalingPath: SIGNALING_PATH,
@@ -128,7 +129,8 @@ describe("a WebRTC viewer whose relay ends during setup", () => {
         available_playback_transports: ["membrane_webrtc", "websocket_h264_annexb_webcodecs"],
         webrtc_playback_transport: "membrane_webrtc",
       },
-      getCanvas: () => null,
+      getCanvas: () => ({getContext: () => ({drawImage() {}})}),
+      onPlayingChange: (playing, failed = false) => seen.playing.push({playing, failed}),
       getVideo: () => null,
       report: (role, value) => (seen.status[role] = value),
       onStateChange: (state, detail) => seen.states.push({state, ...detail}),
@@ -237,5 +239,59 @@ describe("a WebRTC viewer whose relay ends during setup", () => {
     expect(FakeSocket.instances).toHaveLength(1)
     expect(peerConnection.closed).toBe(true)
     expect(seen.status["player-status"]).toBe("Live video stopped")
+  })
+
+  test("releases WebRTC while it holds the early picture of a relay that ended during setup", async () => {
+    const VideoDecoder = fakeVideoDecoder()
+    vi.stubGlobal("VideoDecoder", VideoDecoder)
+    vi.stubGlobal("EncodedVideoChunk", class { constructor(init) { Object.assign(this, init) } })
+    window.VideoDecoder = VideoDecoder
+    const remoteDescription = controlled()
+    FakePeerConnection.remoteDescription = remoteDescription.promise
+    fetchMock.mockResolvedValue(response(204, {}))
+    const view = startViewer({recoversRelay: true, sendWebRtcAnswer: async () => ({data: {}})})
+    view.setPreloadedWebRtcSession(offer)
+    view.start()
+    await flush()
+    const [statusSocket] = FakeSocket.instances
+    statusSocket.emit("message", {data: encodeFrame({sequence: 1, keyframe: true, pts: 0})})
+    VideoDecoder.instances[0].outputAll()
+    expect(seen.playing).toEqual([{playing: true, failed: false}])
+
+    statusSocket.emit("message", ended({retryable: true}))
+    remoteDescription.resolve()
+    await flush()
+
+    expect(FakePeerConnection.instances[0].closed).toBe(true)
+    expect(fetchMock).toHaveBeenCalledWith(`${SIGNALING_PATH}/viewer-1`, expect.objectContaining({method: "DELETE"}))
+    expect(seen.playing).toEqual([{playing: true, failed: false}])
+  })
+
+  test("releases a preloaded offer that arrives after the relay ended", async () => {
+    fetchMock.mockReturnValueOnce(controlled().promise).mockResolvedValue(response(204, {}))
+    const view = startViewer()
+    view.start()
+    await flush()
+
+    FakeSocket.instances[0].emit("message", ended())
+    view.setPreloadedWebRtcSession({...offer, viewer_session_id: "viewer-late"})
+
+    expect(fetchMock).toHaveBeenLastCalledWith(`${SIGNALING_PATH}/viewer-late`, expect.objectContaining({method: "DELETE"}))
+  })
+
+  test("does not send gathered candidates once the relay ended", async () => {
+    vi.useFakeTimers()
+    const sendWebRtcCandidates = vi.fn()
+    const view = startViewer({sendWebRtcAnswer: async () => ({data: {}}), sendWebRtcCandidates})
+    view.setPreloadedWebRtcSession(offer)
+    view.start()
+    await flush()
+    const [peerConnection] = FakePeerConnection.instances
+    peerConnection.emit("icecandidate", {candidate: {toJSON: () => ({candidate: "candidate:1 1 udp 1 192.0.2.10 50000 typ host"})}})
+
+    FakeSocket.instances[0].emit("message", ended())
+    await vi.runOnlyPendingTimersAsync()
+
+    expect(sendWebRtcCandidates).not.toHaveBeenCalled()
   })
 })
