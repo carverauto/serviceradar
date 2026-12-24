@@ -115,6 +115,24 @@ defmodule ServiceRadarWebNGWeb.CameraGridLiveTest do
     refute has_element?(grid, "[data-camera-id='#{camera_id(1)}'] .sr-camera-cell-empty")
   end
 
+  test "only a radar's tile is labelled Radar, whether or not it plays" do
+    install(cameras(2))
+    radar = camera_id(1)
+    load = Application.fetch_env!(:serviceradar_web_ng, :camera_relay_candidate_loader)
+
+    put_env(:camera_relay_candidate_loader, fn scope, limit, opts ->
+      for tile <- load.(scope, limit, opts),
+          do: Map.put(tile, :sensor_kind, if(tile.camera_source_id == radar, do: :radar, else: :camera))
+    end)
+
+    grid = open_wall(%{"page_size" => 2})
+    assert radar_tiles(grid) == [radar]
+
+    show(grid, [1, 2])
+    assert radar in live_tiles(grid)
+    assert radar_tiles(grid) == [radar]
+  end
+
   test "changing page releases the sessions of the page before" do
     install(cameras(6))
     grid = open_wall(%{"page_size" => 4})
@@ -325,6 +343,9 @@ defmodule ServiceRadarWebNGWeb.CameraGridLiveTest do
   end
 
   defp tiles(grid), do: grid |> document() |> LazyHTML.query("[data-camera-id]") |> LazyHTML.attribute("data-camera-id")
+
+  defp radar_tiles(grid),
+    do: Enum.filter(tiles(grid), &has_element?(grid, "[data-camera-id='#{&1}'] [data-role='camera-radar-badge']"))
 
   defp live_tiles(grid) do
     grid

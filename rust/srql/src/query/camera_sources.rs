@@ -12,6 +12,8 @@
 //! and pages all cover only the cameras the caller may see.
 
 mod device;
+#[cfg(test)]
+mod sensor_kind_tests;
 mod stats;
 
 use super::{BindParam, QueryPlan, bind_sql_param, rewrite_placeholders};
@@ -116,8 +118,16 @@ macro_rules! availability_status_sql {
     };
 }
 
+macro_rules! sensor_kind_sql {
+    () => {
+        "COALESCE(cs.sensor_kind, 'camera')"
+    };
+}
+
 const LIFECYCLE_STATE_SQL: &str = lifecycle_state_sql!();
 const AVAILABILITY_STATUS_SQL: &str = availability_status_sql!();
+/// What the source senses with. A source without a reported kind is a camera.
+const SENSOR_KIND_SQL: &str = sensor_kind_sql!();
 const LIFECYCLE_STATES: [&str; 3] = ["active", "missing", "retired"];
 
 const PAYLOAD_SQL: &str = concat!(
@@ -127,6 +137,9 @@ const PAYLOAD_SQL: &str = concat!(
      'vendor', cs.vendor, \
      'vendor_camera_id', cs.vendor_camera_id, \
      'display_name', cs.display_name, \
+     'sensor_kind', ",
+    sensor_kind_sql!(),
+    ", \
      'assigned_agent_id', cs.assigned_agent_id, \
      'assigned_gateway_id', cs.assigned_gateway_id, \
      'availability_status', ",
@@ -286,6 +299,7 @@ fn field_column(field: &str) -> Option<&'static str> {
         "vendor" => Some("cs.vendor"),
         "vendor_camera_id" | "camera_id" => Some("cs.vendor_camera_id"),
         "display_name" | "name" => Some("cs.display_name"),
+        "sensor_kind" => Some(SENSOR_KIND_SQL),
         "availability_status" | "availability" | "status" => Some(AVAILABILITY_STATUS_SQL),
         "assigned_agent_id" | "agent_id" => Some("cs.assigned_agent_id"),
         "assigned_gateway_id" | "gateway_id" => Some("cs.assigned_gateway_id"),

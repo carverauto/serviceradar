@@ -1,6 +1,6 @@
 defmodule ServiceRadarWebNGWeb.CameraLive.CameraMissingAndRemovedPresentationTest do
   @moduledoc """
-  How a missing or removed camera reads where it is shown outside its own page:
+  How a missing or removed camera, or a radar, reads where it is shown outside its own page:
   the device page's camera section, the recording pickers, and a retained-footage
   result.
   """
@@ -50,6 +50,15 @@ defmodule ServiceRadarWebNGWeb.CameraLive.CameraMissingAndRemovedPresentationTes
 
       assert CameraRecordingSettings.camera_source_option_label(source("b", "Dock Camera", @missing_since)) ==
                "Dock Camera (sr:device-b) · Missing"
+    end
+
+    test "mark a radar, also when it is missing" do
+      radar = "a" |> source("Yard", nil) |> Map.put(:sensor_kind, :radar)
+
+      assert CameraRecordingSettings.camera_source_option_label(radar) == "Yard (sr:device-a) · Radar"
+
+      assert CameraRecordingSettings.camera_source_option_label(%{radar | missing_since: @missing_since}) ==
+               "Yard (sr:device-a) · Radar · Missing"
     end
   end
 

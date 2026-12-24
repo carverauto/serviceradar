@@ -39,7 +39,7 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Tiles do
 
       cond do
         before && streamable?(tile) && keep?(before) ->
-          Map.merge(before, Map.take(tile, [:label, :detail]))
+          Map.merge(before, Map.take(tile, [:label, :detail, :sensor_kind]))
 
         before && streamable?(before) && streamable?(tile) ->
           %{idle(tile) | error: before.error}

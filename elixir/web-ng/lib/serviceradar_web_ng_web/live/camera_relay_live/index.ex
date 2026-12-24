@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayLive.Index do
   alias ServiceRadar.Inventory.Device
   alias ServiceRadar.Inventory.IdentityReconciler
   alias ServiceRadarWebNG.CameraRelayHealth
+  alias ServiceRadarWebNGWeb.CameraSensorComponents
 
   require Ash.Query
   require Logger
@@ -388,7 +389,10 @@ defmodule ServiceRadarWebNGWeb.CameraRelayLive.Index do
                   <tr :for={session <- @active_sessions}>
                     <td>
                       <div class="space-y-1">
-                        <div class="font-medium text-sr-ink">{camera_label(session)}</div>
+                        <div class="flex flex-wrap items-center gap-2 font-medium text-sr-ink">
+                          {camera_label(session)}
+                          <CameraSensorComponents.radar_badge source={camera_source(session)} />
+                        </div>
                         <div class="text-xs text-sr-ink/55">
                           {profile_label(session)}
                         </div>
@@ -498,6 +502,7 @@ defmodule ServiceRadarWebNGWeb.CameraRelayLive.Index do
                   <div class="min-w-0 space-y-1">
                     <div class="flex flex-wrap items-center gap-2">
                       <span class="font-medium text-sr-ink">{camera_label(session)}</span>
+                      <CameraSensorComponents.radar_badge source={camera_source(session)} />
                       <.ui_badge size="sm" variant={status_badge_variant(session.status)}>
                         {format_status(session.status)}
                       </.ui_badge>
@@ -941,12 +946,21 @@ defmodule ServiceRadarWebNGWeb.CameraRelayLive.Index do
 
   defp normalize_terminal_filter(_value), do: "all"
 
+  # The session's camera, or an empty map when it was not loaded or is gone.
+  defp camera_source(session) do
+    case Map.get(session, :camera_source) do
+      %Ash.NotLoaded{} -> %{}
+      %{} = source -> source
+      nil -> %{}
+    end
+  end
+
   defp camera_label(session) do
-    source = Map.get(session, :camera_source)
+    source = camera_source(session)
 
     cond do
-      is_map(source) and present?(Map.get(source, :display_name)) -> source.display_name
-      is_map(source) and present?(Map.get(source, :vendor_camera_id)) -> source.vendor_camera_id
+      present?(Map.get(source, :display_name)) -> source.display_name
+      present?(Map.get(source, :vendor_camera_id)) -> source.vendor_camera_id
       true -> session.camera_source_id
     end
   end

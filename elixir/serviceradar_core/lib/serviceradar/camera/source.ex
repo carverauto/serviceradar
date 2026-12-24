@@ -212,7 +212,8 @@ defmodule ServiceRadar.Camera.Source do
         :last_event_type,
         :last_event_message,
         :metadata,
-        :ptz_capabilities
+        :ptz_capabilities,
+        :sensor_kind
       ]
     end
   end
@@ -311,6 +312,12 @@ defmodule ServiceRadar.Camera.Source do
     # See `ServiceRadar.Camera.PtzCapabilities`; only the inventory ingestor writes it.
     attribute :ptz_capabilities, :map do
       public? true
+    end
+
+    # Nil means that no plugin has reported a kind, and reads as a camera.
+    attribute :sensor_kind, :atom do
+      public? true
+      constraints one_of: [:camera, :radar]
     end
 
     attribute :missing_since, :utc_datetime_usec do

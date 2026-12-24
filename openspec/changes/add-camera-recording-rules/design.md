@@ -181,8 +181,8 @@ Stopping recording never deletes video and never releases a hold.
 
 The query goes through `SRQLTargetQuery` with `cameras` as the only entity. A
 rule may filter only on: camera ID, device, name, vendor, vendor camera ID,
-agent, gateway, model, region, group and `tags.*`. Everything else is refused
-with a message that names the field:
+sensor kind, agent, gateway, model, region, group and `tags.*`. Everything else
+is refused with a message that names the field:
 
 - `time:`, because a camera would leave the rule as time passes
 - `sort:`, because the resolver controls the order for paging

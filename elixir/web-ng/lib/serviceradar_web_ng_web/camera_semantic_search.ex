@@ -227,7 +227,7 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearch do
           |> Map.put(:camera_sources, target_sources)
 
         with {:ok, payload} <- VantageClient.semantic_search(rpc_params, vantage_opts),
-             payload = mark_removed_cameras(payload, target_sources),
+             payload = describe_cameras(payload, target_sources),
              results = List.wrap(Map.get(payload, :results, [])),
              audit_meta = Map.get(payload, :audit_meta, %{}),
              :ok <-
@@ -269,6 +269,7 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearch do
               Map.put(acc, uuid, %{
                 display_name: fetch_val(row, :display_name),
                 device_uid: fetch_val(row, :device_uid),
+                sensor_kind: fetch_val(row, :sensor_kind),
                 retired_at: fetch_val(row, :retired_at),
                 retired_reason: fetch_val(row, :retired_reason)
               })
@@ -282,29 +283,32 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearch do
     end
   end
 
-  # Each hit of a removed camera carries `camera_retired_at` and
-  # `camera_retired_reason`, so result cards can label it. Vantage never
-  # receives the lifecycle fields.
-  defp mark_removed_cameras(%{results: results} = payload, sources) do
-    marked =
+  # Each hit carries its camera's `camera_sensor_kind`, and a removed camera's
+  # `camera_retired_at` and `camera_retired_reason`, so result cards can label
+  # it. Vantage never receives these fields.
+  defp describe_cameras(%{results: results} = payload, sources) do
+    described =
       Enum.map(results, fn
         hit when is_map(hit) ->
           case Map.get(sources, to_string(fetch_val(hit, :camera_source_id))) do
-            %{retired_at: %DateTime{} = retired_at} = source ->
-              hit
-              |> Map.put(:camera_retired_at, retired_at)
-              |> Map.put(:camera_retired_reason, source.retired_reason)
-
-            _ ->
-              hit
+            nil -> hit
+            source -> hit |> Map.put(:camera_sensor_kind, source.sensor_kind) |> put_removal(source)
           end
 
         hit ->
           hit
       end)
 
-    %{payload | results: marked}
+    %{payload | results: described}
   end
+
+  defp put_removal(hit, %{retired_at: %DateTime{} = retired_at} = source) do
+    hit
+    |> Map.put(:camera_retired_at, retired_at)
+    |> Map.put(:camera_retired_reason, source.retired_reason)
+  end
+
+  defp put_removal(hit, _source), do: hit
 
   defp select_target_sources(authorized_by_id, %{camera_source_id: cam_id}) when is_binary(cam_id) do
     if Map.has_key?(authorized_by_id, cam_id) do
@@ -590,6 +594,7 @@ defmodule ServiceRadarWebNGWeb.CameraSemanticSearch do
       action_tags: action_tags,
       match_sources: match_sources,
       timeline_path: timeline_path,
+      camera_sensor_kind: fetch_val(hit, :camera_sensor_kind),
       camera_retired_at: fetch_val(hit, :camera_retired_at),
       camera_retired_reason: fetch_val(hit, :camera_retired_reason)
     }

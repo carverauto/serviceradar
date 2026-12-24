@@ -10,6 +10,7 @@ defmodule ServiceRadar.Camera.RecordingRuleQueryTest do
           "in:cameras device_uid:(dev-a,dev-b) name:%Lobby%",
           "in:cameras vendor:axis vendor_camera_id:cam-1",
           "in:cameras agent_id:agent-1 gateway_id:gateway-1",
+          "in:cameras !sensor_kind:radar",
           "in:cameras model:%dome% region:west group:doors",
           "in:cameras tags.Zone:private !tags.floor:2"
         ] do

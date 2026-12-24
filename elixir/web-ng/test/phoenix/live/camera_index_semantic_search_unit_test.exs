@@ -52,6 +52,7 @@ defmodule ServiceRadarWebNGWeb.CameraIndexSemanticSearchUnitTest do
              %{
                camera_source_id: @camera_id,
                camera_display_name: "Synthetic Side Gate",
+               camera_sensor_kind: :radar,
                visual_frame_id: nil,
                catalog_entry_id: nil,
                best_timeline_ts_us: @hit_ts_us - 60_000_000,
@@ -116,6 +117,12 @@ defmodule ServiceRadarWebNGWeb.CameraIndexSemanticSearchUnitTest do
     camera_badges = LazyHTML.query(doc, "[data-role='semantic-hit-camera-badge']")
     assert LazyHTML.text(camera_badges) =~ "Synthetic Front Entry"
     assert LazyHTML.text(camera_badges) =~ "Synthetic Side Gate"
+
+    # Only the hit from a radar is labelled.
+    assert doc
+           |> LazyHTML.query("[data-role='semantic-hit-camera-badge'] [data-role='camera-radar-badge']")
+           |> Enum.count() ==
+             1
 
     captions = LazyHTML.query(doc, "[data-role='semantic-hit-caption']")
     assert Enum.count(captions) == 1

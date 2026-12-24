@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
   alias ServiceRadarWebNGWeb.CameraLive.LifecycleComponents
   alias ServiceRadarWebNGWeb.CameraMultiview
   alias ServiceRadarWebNGWeb.CameraRelayRecovery
+  alias ServiceRadarWebNGWeb.CameraSensorComponents
   alias ServiceRadarWebNGWeb.CameraStillComponents
   alias ServiceRadarWebNGWeb.LogLive.EventSummary
 
@@ -59,6 +60,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
             <div>
               <div class="flex flex-wrap items-center gap-2">
                 <h2>{(@camera_tile && @camera_tile.label) || "ServiceRadar Vantage"}</h2>
+                <CameraSensorComponents.radar_badge :if={@camera_tile} source={@camera_tile} />
                 <.ui_badge
                   :if={@camera_tile && @camera_tile[:event_ingestion]}
                   id="camera-event-ingestion-badge"

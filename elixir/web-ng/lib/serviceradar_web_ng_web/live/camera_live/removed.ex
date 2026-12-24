@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Removed do
   alias ServiceRadarWebNGWeb.CameraAccess
   alias ServiceRadarWebNGWeb.CameraLifecycleView
   alias ServiceRadarWebNGWeb.CameraLive.CameraRemoval
+  alias ServiceRadarWebNGWeb.CameraSensorComponents
 
   @per_page 50
 
@@ -95,6 +96,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Removed do
                 <span class="truncate text-sm font-semibold text-sr-ink">
                   {camera.display_name || camera.vendor_camera_id || "Camera"}
                 </span>
+                <CameraSensorComponents.radar_badge source={camera} />
                 <span
                   :if={camera.still_reported_at}
                   id={"#{dom_id}-still-reported"}

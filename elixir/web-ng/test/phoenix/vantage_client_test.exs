@@ -446,7 +446,8 @@ defmodule ServiceRadarWebNG.Vantage.ClientTest do
                       %{
                         id: @camera_a,
                         display_name: "Synthetic Gate A",
-                        device_uid: "sr:synthetic-a"
+                        device_uid: "sr:synthetic-a",
+                        sensor_kind: :radar
                       }
                     ]}
                  end,
@@ -480,6 +481,7 @@ defmodule ServiceRadarWebNG.Vantage.ClientTest do
       assert formatted.query == "white van"
       assert [hit] = formatted.results
       assert hit.camera_source_id == @camera_a
+      assert hit.camera_sensor_kind == :radar
       assert hit.timeline_path =~ "/cameras/#{@camera_a}/recordings?mode=timeline"
     end
 
