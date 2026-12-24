@@ -191,6 +191,7 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
     service_radar =
       %{
         "source_type" => @log_provider,
+        "event_type" => "ip_camera",
         "ingest_transport" => "nats_mqtt",
         "camera_id" => normalized.camera_id
       }
@@ -200,6 +201,7 @@ defmodule ServiceRadar.EventWriter.Processors.AxisMqttEvents do
     event_metadata =
       %{
         "version" => OCSF.schema_version(),
+        "event_type" => "ip_camera",
         "product" => %{
           "vendor_name" => "AXIS",
           "name" => "AXIS OS MQTT"
