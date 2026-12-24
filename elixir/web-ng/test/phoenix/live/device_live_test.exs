@@ -2061,7 +2061,13 @@ defmodule ServiceRadarWebNGWeb.DeviceLiveTest do
     assert chart_queries.() == []
 
     respond_with.({:ok, %{"results" => []}})
-    assert ["in:snmp_metrics" <> _rest] = chart_queries.()
+    assert ["in:snmp_metrics" <> _rest = query] = chart_queries.()
+
+    # SRQL drops the newest rows beyond the limit, and the chart spans four hours of
+    # one-minute rows for each counter.
+    assert query =~ "bucket:1m"
+    assert [_, limit] = Regex.run(~r/ limit:(\d+)/, query)
+    assert String.to_integer(limit) >= 8 * 4 * 60
   end
 
   @tag :web_ng_shared_fixture_db

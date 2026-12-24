@@ -331,8 +331,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceDataReferenceLinesTest do
                [%{"if_index" => 9, "if_name" => "eth9"}],
                :scope,
                time_range: "last_1h",
-               bucket: "1m",
-               limit: 10
+               bucket: "1m"
              )
 
     assert panel.assigns.rate_mode == :rate

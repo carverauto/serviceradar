@@ -987,8 +987,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
       metric_statuses: []
     }
 
-    # Six hours of samples: the default two-hour focus window would start at 14:00
-    # and hide the 13:30 episode open; a drift focus reaches back to it.
+    # The chart holds two hours on each side of the finding, from 14:00 to 18:00.
     points =
       for minute <- 0..(6 * 60)//10 do
         {DateTime.shift(~U[2026-06-22 10:30:00Z], minute: minute), 120.0 + rem(minute, 7)}
@@ -1036,6 +1035,31 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
            ) == ["Drift episode"]
 
     assert html =~ "Shading marks the time the change lasted"
+
+    # The episode opened at 13:30, before the chart: it fills the chart from its left edge.
+    assert drift_episode_span(document, panel_selector) == {0.0, 0.5}
+
+    assert LazyHTML.attribute(
+             LazyHTML.query(document, "#{panel_selector} [data-time-axis-iso]"),
+             "data-time-axis-iso"
+           ) == ["2026-06-22T14:00:00Z", "2026-06-22T16:00:00Z", "2026-06-22T18:00:00Z"]
+
+    recent =
+      put_in(
+        anomaly,
+        ["metadata", "anomaly", "episode_started_at_unix_nano"],
+        DateTime.to_unix(~U[2026-06-22 15:00:00Z], :nanosecond)
+      )
+
+    recent_html =
+      render_component(&AnomalyCapacityComponents.anomaly_capacity_section/1,
+        overview: overview,
+        detail: %{kind: "anomaly", row: recent},
+        metric_sections: metric_sections,
+        timezone: "Etc/UTC"
+      )
+
+    assert recent_html |> LazyHTML.from_fragment() |> drift_episode_span(panel_selector) == {0.25, 0.5}
 
     legacy =
       Map.merge(anomaly, %{
@@ -1244,7 +1268,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
       "metric_name" => "usage_percent memory_usage",
       "severity" => "Low",
       "status" => "projected",
-      "forecasted_at" => "2026-06-22T20:00:00Z",
+      "forecasted_at" => "2026-06-22T21:00:00Z",
       "projected_exhaustion_at" => "2026-06-29T20:00:00Z"
     }
 
@@ -1261,6 +1285,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
       metric_statuses: []
     }
 
+    # The last sample is three hours before the marker, so the two hours around it are empty.
     points =
       for hour <- 14..18 do
         {DateTime.shift(~U[2026-06-22 00:00:00Z], hour: hour), hour * 1.0}
@@ -1270,7 +1295,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
       %{
         key: "memory",
         title: "Memory",
-        subtitle: "around Jun 22 20:00 UTC",
+        subtitle: "around Jun 22 21:00 UTC",
         error: nil,
         panels: [
           %{
@@ -1477,4 +1502,20 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.AnomalyCapacityComponentsTest do
   defp series_component(name, value), do: "#{name}=#{series_hex(value)}"
   defp series_tag_component(name, value), do: "tag_#{series_hex(name)}=#{series_hex(value)}"
   defp series_hex(value), do: value |> to_string() |> Base.encode16(case: :lower)
+
+  # Start and end of the shaded episode as fractions of the time axis.
+  defp drift_episode_span(document, panel_selector) do
+    number = fn selector, name ->
+      [value | _] = document |> LazyHTML.query("#{panel_selector} #{selector}") |> LazyHTML.attribute(name)
+      {number, ""} = Float.parse(value)
+      number
+    end
+
+    left = number.("[data-chart-width]", "data-chart-left-pad")
+    right = number.("[data-chart-width]", "data-chart-width") - number.("[data-chart-width]", "data-chart-right-pad")
+    start = number.("[data-testid=timeseries-anomaly-window]", "x")
+    width = number.("[data-testid=timeseries-anomaly-window]", "width")
+
+    {Float.round((start - left) / (right - left), 2), Float.round((start + width - left) / (right - left), 2)}
+  end
 end

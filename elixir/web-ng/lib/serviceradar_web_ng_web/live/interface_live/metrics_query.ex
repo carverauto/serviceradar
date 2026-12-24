@@ -104,7 +104,6 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery do
     # window picks the bucket instead, as the sysmon charts do. agg:rate averages
     # the per-sample rates inside a bucket, so a coarser one stays a true rate.
     bucket = Keyword.get(opts, :bucket) || Query.bucket_for_time_range(time_range)
-    limit = Keyword.get(opts, :limit, row_limit(names))
 
     [
       dataset,
@@ -115,7 +114,7 @@ defmodule ServiceRadarWebNGWeb.InterfaceLive.MetricsQuery do
       "bucket:#{bucket}",
       "agg:rate",
       "series:metric_name",
-      "limit:#{limit}"
+      "limit:#{row_limit(names)}"
     ]
     |> Enum.reject(&blank?/1)
     |> Enum.join(" ")
