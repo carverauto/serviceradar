@@ -270,6 +270,8 @@ account on the camera or the stored credential. No second credential is added.
   hold-to-move shows only Home and presets. Until the camera has answered, the
   status says that it is connecting. A move that ended before that is not sent,
   because nobody holds it any more.
+- **Full screen:** the picture fills the screen and the controls lie on top of it,
+  in a see-through panel in the lower left corner, without the list of keys.
 - **Keyboard:** `W`, `A`, `S`, `D` to move and `Q`, `E` to zoom, by position on the
   keyboard, anywhere on the live page except in a field or while a dialog is
   open. Shift is full speed. Arrows, `+`, `-` and `H` for home need focus on the
