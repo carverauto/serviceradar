@@ -631,6 +631,12 @@
     gap: 0.75rem;
   }
 
+  /* A grid item is as wide as its longest unbreakable content unless told
+     otherwise, and one long value then makes the whole modal scroll sideways. */
+  .sr-ui-modal-body > * {
+    min-width: 0;
+  }
+
   .sr-ui-modal-action {
     display: flex;
     flex-wrap: wrap;
