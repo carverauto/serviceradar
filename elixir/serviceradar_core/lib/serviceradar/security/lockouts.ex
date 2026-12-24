@@ -9,10 +9,21 @@ defmodule ServiceRadar.Security.Lockouts do
     1. Emits a `:login_failed` `SecurityEvent` so the audit stream
        reflects the attempt regardless of whether it crosses the
        lockout threshold.
-    2. Counts recent `:login_failed` events for the actor over the
-       trailing window; if that count exceeds the configured
-       threshold and the actor is not already locked, opens a new
-       `AuthLockout` row with a default expiration.
+    2. Counts the actor's failures over the trailing window, in the
+       rate limiter at once and in the stored `:login_failed` events,
+       which survive a restart. If either count reaches the threshold
+       and the actor is not already locked, opens a new `AuthLockout`
+       row with a default expiration.
+
+  Failures from before the actor's last unlock do not count, and neither do those
+  of a known browser (`record_known_browser_failure/2`).
+
+  The threshold and window are those of the `:auth_account_lockout`
+  bucket of `ServiceRadar.Security.RateLimiter`; `:threshold` and
+  `:window_seconds` in this module's own configuration win over them.
+
+  Every function takes the account as the user typed it and compares it as
+  `account_key/1` does.
 
   All ServiceRadar.Security.Lockouts functions use the SystemActor so
   background lockout writes are properly authorized.
@@ -23,35 +34,65 @@ defmodule ServiceRadar.Security.Lockouts do
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Security.AuthLockout
   alias ServiceRadar.Security.Events
+  alias ServiceRadar.Security.RateLimiter
   alias ServiceRadar.Security.SecurityEvent
 
   require Ash.Query
+  require Logger
 
-  @default_threshold 20
-  @default_window_seconds 3_600
+  @failure_bucket :auth_account_lockout
   @default_lock_seconds 3_600
+  # `AuthLockout.actor_id` holds no more.
+  @max_key_bytes 128
+
+  @doc """
+  Returns the name an account counts under: without surrounding space and in
+  lower case, because sign-in ignores both. A name too long for a lockout row,
+  or containing a NUL byte, counts under its digest.
+
+  The database may read "\u0130" as a plain "i", but Elixir lowers it to an "i"
+  with a combining dot. Both count as the plain letter.
+  """
+  @spec account_key(String.t()) :: String.t()
+  def account_key(account) when is_binary(account) do
+    # The bytes are those of the combining dot, however often it is repeated.
+    name =
+      account |> String.trim() |> String.downcase() |> String.replace(~r/i(\xCC\x87)+/, "i")
+
+    if byte_size(name) <= @max_key_bytes and not String.contains?(name, <<0>>),
+      do: name,
+      else: "sha256:" <> sha256(name)
+  end
+
+  @doc "Returns the digest of `account_key/1`, which limiter state holds in place of the name."
+  @spec account_digest(String.t()) :: String.t()
+  def account_digest(account) when is_binary(account), do: account |> account_key() |> sha256()
+
+  defp sha256(name), do: Base.encode16(:crypto.hash(:sha256, name), case: :lower)
 
   @doc """
   Records a failed login and triggers a lockout if the actor has
   crossed the configured threshold.
 
-  `actor_id` is the string identifier (typically `to_string(user.id)`)
-  that ties failures to a single account across source IPs. `metadata`
-  is folded into the SecurityEvent `details`.
+  `actor_id` is the account identifier as the user typed it (normalized
+  with `account_key/1`) that ties failures to a single account across
+  source IPs. `metadata` is folded into the SecurityEvent `details`.
   """
   @spec record_failed_login(String.t(), map()) :: :ok | {:locked, AuthLockout.t()}
   def record_failed_login(actor_id, metadata \\ %{}) when is_binary(actor_id) do
-    Events.record(%{
-      kind: :login_failed,
-      severity: :warning,
-      actor_id: actor_id,
-      ip: Map.get(metadata, :ip),
-      route: Map.get(metadata, :route),
-      details: Map.drop(metadata, [:ip, :route])
-    })
+    actor_id = account_key(actor_id)
 
+    record_failure_event(actor_id, metadata)
     maybe_trigger_lockout(actor_id, metadata)
   end
+
+  @doc """
+  Records a failed login of a browser that has its own limit on failures. It is
+  visible to administrators and does not count towards a lockout.
+  """
+  @spec record_known_browser_failure(String.t(), map()) :: :ok
+  def record_known_browser_failure(actor_id, metadata \\ %{}) when is_binary(actor_id),
+    do: actor_id |> account_key() |> record_failure_event(Map.put(metadata, :known_browser, true))
 
   @doc """
   Returns the currently-active lockout for `actor_id`, or nil.
@@ -60,7 +101,7 @@ defmodule ServiceRadar.Security.Lockouts do
   def active_lockout(actor_id) when is_binary(actor_id) do
     actor = SystemActor.system(:lockouts)
 
-    case AuthLockout.get_active_for(actor_id, actor: actor) do
+    case AuthLockout.get_active_for(account_key(actor_id), actor: actor) do
       {:ok, %AuthLockout{} = row} -> row
       _ -> nil
     end
@@ -85,6 +126,8 @@ defmodule ServiceRadar.Security.Lockouts do
 
     case result do
       {:ok, updated} ->
+        RateLimiter.clear(@failure_bucket, account_digest(lockout.actor_id))
+
         Events.record(%{
           kind: :lockout_cleared,
           severity: :info,
@@ -101,41 +144,86 @@ defmodule ServiceRadar.Security.Lockouts do
 
   ## Internals
 
+  defp record_failure_event(actor_id, metadata) do
+    Events.record(%{
+      kind: :login_failed,
+      severity: :warning,
+      actor_id: actor_id,
+      ip: Map.get(metadata, :ip),
+      route: Map.get(metadata, :route),
+      details: Map.drop(metadata, [:ip, :route])
+    })
+  end
+
   defp maybe_trigger_lockout(actor_id, metadata) do
     config = config()
-
-    threshold = Keyword.get(config, :threshold, @default_threshold)
-    window_seconds = Keyword.get(config, :window_seconds, @default_window_seconds)
     lock_seconds = Keyword.get(config, :lock_seconds, @default_lock_seconds)
 
-    # The Events.record/1 call above is fire-and-forget — the
-    # SecurityEvent we just recorded isn't visible to the query below
-    # yet. Counting prior persisted events and adding 1 for the
-    # current attempt gives the correct trip threshold without
-    # waiting on the async recorder.
-    if recent_failed_login_count(actor_id, window_seconds) + 1 >= threshold do
+    overrides =
+      Enum.flat_map(config, fn
+        {:threshold, threshold} -> [limit: threshold]
+        {:window_seconds, window_seconds} -> [window_seconds: window_seconds]
+        _other -> []
+      end)
+
+    {threshold, window_seconds} = RateLimiter.resolve_bucket(@failure_bucket, overrides)
+
+    # Events are stored later, or dropped while their queue is full. The limiter
+    # counts at once, so neither a burst nor a flood of other events hides failures.
+    # The stored count adds 1 for the failure recorded just now.
+    if count_failure(actor_id, threshold, window_seconds) >= threshold or
+         recent_failed_login_count(actor_id, window_seconds) + 1 >= threshold do
       lock_if_not_already_locked(actor_id, lock_seconds, metadata)
     else
       :ok
     end
   end
 
+  defp count_failure(actor_id, threshold, window_seconds) do
+    key = account_digest(actor_id)
+    opts = [limit: threshold, window_seconds: window_seconds]
+
+    :ok = RateLimiter.record(@failure_bucket, key, opts)
+    threshold - RateLimiter.remaining(@failure_bucket, key, opts)
+  end
+
   defp recent_failed_login_count(actor_id, window_seconds) do
     actor = SystemActor.system(:lockouts)
-    cutoff = DateTime.shift(DateTime.utc_now(), second: -window_seconds)
+    window_start = DateTime.shift(DateTime.utc_now(), second: -window_seconds)
+    cutoff = Enum.max([window_start | unlocked_at(actor_id, actor)], DateTime)
 
     case SecurityEvent
          |> Ash.Query.filter(
-           expr(kind == :login_failed and actor_id == ^actor_id and occurred_at >= ^cutoff)
+           expr(
+             kind == :login_failed and actor_id == ^actor_id and occurred_at >= ^cutoff and
+               fragment("(? ->> 'known_browser') IS DISTINCT FROM 'true'", details)
+           )
          )
          |> Ash.count(actor: actor) do
       {:ok, count} -> count
-      _ -> 0
+      {:error, error} -> uncounted(error)
     end
   rescue
-    # If SecurityEvent storage is unreachable, fall back to not locking
-    # rather than crashing the auth flow.
-    _ -> 0
+    error -> uncounted(error)
+  end
+
+  # If the stored failures cannot be read, the limiter's count alone decides,
+  # rather than crashing the auth flow.
+  defp uncounted(error) do
+    Logger.warning("Stored sign-in failures could not be counted: #{Exception.message(error)}")
+    0
+  end
+
+  # When the account was last unlocked, as a list of at most one time. The stored
+  # time has whole seconds, so the next one is the first that is surely later. The
+  # limiter still counts the failures in between.
+  defp unlocked_at(actor_id, actor) do
+    AuthLockout
+    |> Ash.Query.filter(expr(actor_id == ^actor_id and not is_nil(cleared_at)))
+    |> Ash.Query.sort(cleared_at: :desc)
+    |> Ash.Query.limit(1)
+    |> Ash.read!(actor: actor)
+    |> Enum.map(&DateTime.shift(&1.cleared_at, second: 1))
   end
 
   defp lock_if_not_already_locked(actor_id, lock_seconds, metadata) do

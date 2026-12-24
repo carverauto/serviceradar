@@ -24,6 +24,18 @@ gap does not flicker. Groups are fixed in world space, so panning does not
 reshuffle them or rebuild the layer. Clicking a group flies to its centre at
 `enterZoom`. Tune `LOD` in `src/main.jsx`.
 
+## Mobile view
+
+`src/mobile-view.json` describes what the phone apps draw for this dashboard: a
+total, a map and a table over the same `sites` frame. `npm run dev` shows it at
+`/mobile`, drawn from the selected fixture, and redraws it when the file changes.
+
+The phone runs no code from this package. Anything `src/main.jsx` calculates in
+JavaScript has to come from the query if the phone should show it too.
+
+A ServiceRadar server that does not know `mobile_view` refuses the package.
+Build for it with `npm run build -- --no-mobile-view`.
+
 ## Mapbox token
 
 The renderer falls back to a token-free background when no Mapbox token is

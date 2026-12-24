@@ -2,6 +2,8 @@ import {geoEquirectangular, geoPath} from "d3-geo"
 import countries110m from "world-atlas/countries-110m.json"
 import {feature} from "topojson-client"
 
+import {createWheelZoomHint, wheelZoomAllowed} from "../utils/wheel_zoom_gate"
+
 const MAP_VIEWS = new Set(["topology_traffic", "netflow"])
 const WORLD_COUNTRIES = feature(countries110m, countries110m.objects.countries)
 const WORLD_MAP_PATHS = buildWorldMapPaths()
@@ -897,6 +899,7 @@ export default {
     this._resetViewBox = this._resetViewBox.bind(this)
     this._fitWorld = this._fitWorld.bind(this)
     this._blockMapGesture = this._blockMapGesture.bind(this)
+    this.wheelZoomHint = createWheelZoomHint()
     document.addEventListener("change", this._onMapViewChange)
     window.addEventListener("serviceradar:dashboard-map-view", this._onExternalMapViewChange)
     this.el.addEventListener("wheel", this._onMapWheel, {passive: false})
@@ -942,6 +945,7 @@ export default {
     this.svgOverlay?.removeEventListener("click", this._onSvgOverlayClick)
     this.svgOverlay?.removeEventListener("wheel", this._onMapWheel)
     this.svgOverlay?.removeEventListener("pointerdown", this._onMapPointerDown)
+    this.wheelZoomHint.remove()
     this.resizeObserver?.disconnect()
     this._unbindInteractionControls()
     this.anchorDetails?.remove()
@@ -1006,7 +1010,13 @@ export default {
   },
 
   _onMapWheel(event) {
-    if (this.mapView !== "netflow") return this._blockMapGesture(event)
+    const zoomable = this.mapView === "netflow"
+    if (!wheelZoomAllowed(event)) {
+      if (zoomable) this.wheelZoomHint.show(this.el.parentElement)
+      return
+    }
+    // Keep a pinch over a map that cannot zoom from zooming the whole page.
+    if (!zoomable) return this._blockMapGesture(event)
 
     event.preventDefault()
     event.stopPropagation()

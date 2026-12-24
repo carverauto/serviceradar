@@ -5,7 +5,6 @@ defmodule ServiceRadarWebNGWeb.OAuthBackchannelLogoutAuditRouteDbTest do
   import ServiceRadarWebNGWeb.MobileOAuthHelpers
 
   alias ServiceRadar.Security.Events
-  alias ServiceRadar.Security.RateLimiter
   alias ServiceRadar.Security.SecurityEvent
   alias ServiceRadarWebNG.OAuth
   alias ServiceRadarWebNG.OAuth.Pkce
@@ -16,7 +15,6 @@ defmodule ServiceRadarWebNGWeb.OAuthBackchannelLogoutAuditRouteDbTest do
   @iss "https://idp.example.com"
 
   setup do
-    RateLimiter.clear(:oauth_authorization_code, "127.0.0.1")
     previous = Application.get_env(:serviceradar_web_ng, :mcp_logout_token_verifier)
     previous_flag = Application.get_env(:serviceradar_web_ng, :mcp_enabled, false)
     Application.put_env(:serviceradar_web_ng, :mcp_enabled, true)
@@ -27,8 +25,6 @@ defmodule ServiceRadarWebNGWeb.OAuthBackchannelLogoutAuditRouteDbTest do
       if previous,
         do: Application.put_env(:serviceradar_web_ng, :mcp_logout_token_verifier, previous),
         else: Application.delete_env(:serviceradar_web_ng, :mcp_logout_token_verifier)
-
-      RateLimiter.clear(:oauth_authorization_code, "127.0.0.1")
     end)
 
     %{user: admin_user_fixture()}

@@ -15,12 +15,12 @@ final class InstallationsTests: XCTestCase {
         phone.see(text: "Current")
         phone.screenshot("installations")
         phone.see(text: StubServer.address).tap()
-        phone.see(text: Phone.signedIn)
+        phone.see(text: "SITE01 overview")
 
         phone.openAccountMenu("Switch installation")
         phone.removeInstallation(StubServer.otherAddress)
         phone.see(text: StubServer.address)
         phone.tap("Done")
-        phone.see(text: Phone.signedIn)
+        phone.see(text: "SITE01 overview")
     }
 }

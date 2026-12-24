@@ -8,7 +8,7 @@ defmodule ServiceRadarWebNGWeb.OAuthControllerTest do
 
   @moduletag :web_ng_shared_fixture_db
 
-  @password_action :oauth_password_grant
+  @password_action :auth_password_address
   @client_credentials_action :oauth_client_credentials
   @ip "127.0.0.1"
 
@@ -25,7 +25,8 @@ defmodule ServiceRadarWebNGWeb.OAuthControllerTest do
   end
 
   test "password grant is rate limited", %{conn: conn} do
-    Enum.each(1..10, fn _ -> RateLimiter.record(@password_action, @ip) end)
+    {limit, _window} = RateLimiter.resolve_bucket(@password_action)
+    Enum.each(1..limit, fn _ -> RateLimiter.record(@password_action, @ip) end)
 
     conn =
       conn

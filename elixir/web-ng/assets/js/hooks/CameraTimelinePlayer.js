@@ -979,13 +979,20 @@ export function buildScrubberEventSegments(
         maxScore: null,
         thumbnailUrl: null,
         count: 1,
+        showOccurrenceCount: false,
       })
     }
   }
 
   if (rawPoints.length === 0 && metadataSegments.length === 0) return []
 
-  // Group by category and merge adjacent points within mergeGapSeconds
+  // Scale merge gap with duration on long playback windows (>2m) so dense
+  // markers coalesce cleanly without chaining into a solid wall across the bar.
+  const longWindow = duration > 120
+  const effectiveMergeGap = longWindow ? Math.max(mergeGapSeconds, duration * 0.015) : mergeGapSeconds
+  const maxSmartClusterSpan = longWindow ? duration * 0.03 : Number.POSITIVE_INFINITY
+
+  // Group by category and merge adjacent points within the category merge gap
   const byCategory = new Map()
   for (const pt of rawPoints) {
     if (!byCategory.has(pt.category)) byCategory.set(pt.category, [])
@@ -1013,12 +1020,19 @@ export function buildScrubberEventSegments(
   const segments = []
   for (const [category, pts] of byCategory.entries()) {
     pts.sort((a, b) => a.startSec - b.startSec)
+    const isMotion = SCRUBBER_CATEGORY_STYLES[category]?.tier === "motion"
+    const mergeGap = isMotion ? mergeGapSeconds : effectiveMergeGap
+    const maxSpan = isMotion ? Number.POSITIVE_INFINITY : maxSmartClusterSpan
     let current = null
 
     for (const pt of pts) {
+      const canMerge =
+        current &&
+        pt.startSec <= current.endSec + mergeGap &&
+        (pt.endSec <= current.endSec || pt.endSec - current.startSec <= maxSpan)
       if (!current) {
         current = newScrubberSegment(category, pt)
-      } else if (pt.startSec <= current.endSec + mergeGapSeconds) {
+      } else if (canMerge) {
         current.endSec = Math.max(current.endSec, pt.endSec)
         const ptSev = Number.isFinite(pt.severityId) ? pt.severityId : 1
         if (ptSev > current.severityId) {
@@ -1050,7 +1064,31 @@ export function buildScrubberEventSegments(
     if (current) segments.push(current)
   }
 
-  segments.push(...metadataSegments)
+  // Bucket dense timed-label metadata markers on long windows (>2m) into at
+  // most 24 spaced point ticks so high-frequency POS/metadata feeds stay crisp
+  // and never cover the filmstrip with overlapping pills or a solid bar.
+  if (metadataSegments.length > 0) {
+    metadataSegments.sort((a, b) => a.startSec - b.startSec)
+    if (longWindow) {
+      const maxMetaBuckets = 24
+      const buckets = new Map()
+      for (const pt of metadataSegments) {
+        const idx = Math.min(maxMetaBuckets - 1, Math.max(0, Math.floor((pt.startSec / duration) * maxMetaBuckets)))
+        const existing = buckets.get(idx)
+        if (!existing) {
+          buckets.set(idx, {...pt, endSec: pt.startSec})
+        } else {
+          existing.count += 1
+          existing.showOccurrenceCount = true
+        }
+      }
+      for (const idx of Array.from(buckets.keys()).sort((a, b) => a - b)) {
+        segments.push(buckets.get(idx))
+      }
+    } else {
+      segments.push(...metadataSegments)
+    }
+  }
 
   const tierRank = seg => {
     const tier = SCRUBBER_CATEGORY_STYLES[seg.category]?.tier
@@ -1068,7 +1106,8 @@ export function buildScrubberEventSegments(
     const style = SCRUBBER_CATEGORY_STYLES[seg.category] || SCRUBBER_CATEGORY_STYLES.object
     const rawLeft = (seg.startSec / duration) * 100
     const rawWidth = ((seg.endSec - seg.startSec) / duration) * 100
-    const widthPct = Math.min(100, Math.max(minWidthPct, rawWidth))
+    const effectiveMinWidth = style.tier === "metadata" ? Math.min(minWidthPct, 0.7) : minWidthPct
+    const widthPct = Math.min(100, Math.max(effectiveMinWidth, rawWidth))
     const leftPct = Math.min(Math.max(0, rawLeft), Math.max(0, 100 - widthPct))
     const scorePart = seg.maxScore !== null ? ` · ${Math.round(seg.maxScore * 100)}%` : ""
     const timePart = formatScrubberTime(seg.startSec)
@@ -1560,7 +1599,7 @@ export default {
             tier === "motion"
               ? `absolute bottom-0 h-[2px] z-[3] cursor-pointer rounded-full ${bgClass} transition-colors`
               : tier === "metadata"
-                ? `absolute bottom-0.5 h-3 z-[5] cursor-pointer rounded-full ${bgClass} shadow-sm ring-1 ${ringClass} transition-transform hover:scale-y-125`
+                ? `absolute bottom-0.5 h-1.5 z-[5] cursor-pointer rounded-full ${bgClass} shadow-xs ring-1 ${ringClass} transition-transform hover:scale-y-125`
                 : `absolute bottom-0.5 h-1.5 z-[4] cursor-pointer rounded-full ${bgClass} shadow-sm ring-1 ${ringClass} transition-transform hover:scale-y-125`
           return (
             `<button type="button" data-role="scrubber-event-segment" ` +
@@ -1947,7 +1986,8 @@ export default {
       this.copyBadge.dataset.servedCopy = ""
       return
     }
-    this.copyBadge.textContent = `Serving: ${copy}`
+    // The header can carry qualifiers after the copy ("local; provisional"); viewers see the copy.
+    this.copyBadge.textContent = `Serving: ${copy.split(";")[0].trim()}`
     this.copyBadge.dataset.servedCopy = copy
   },
 

@@ -2,14 +2,13 @@ defmodule ServiceRadarWebNGWeb.MobileDashboardContract do
   @moduledoc "The dashboard answers of `MobileContract`, over an invented catalog of terminal walls."
 
   alias ServiceRadar.Dashboards.AuthoredDashboard
-  alias ServiceRadar.Dashboards.DashboardInstance
-  alias ServiceRadar.Dashboards.DashboardPackage
   alias ServiceRadar.Dashboards.DashboardPanel
   alias ServiceRadar.Dashboards.Folder
   alias ServiceRadarWebNG.Dashboards.Authored.Visuals
   alias ServiceRadarWebNGWeb.Api.MobileDashboardJSON
   alias ServiceRadarWebNGWeb.Api.MobilePanelJSON
   alias ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables
+  alias ServiceRadarWebNGWeb.MobilePackageContract
 
   @site %{id: "00000000-0000-4000-8000-0000000000f1", name: "SITE01"}
   @hall %{id: "00000000-0000-4000-8000-0000000000f2", name: "Hall A"}
@@ -240,15 +239,7 @@ defmodule ServiceRadarWebNGWeb.MobileDashboardContract do
     }
   end
 
-  defp package(folder_id) do
-    %DashboardInstance{
-      name: "Terminal map",
-      route_slug: "terminal-map",
-      folder_id: folder_id,
-      dashboard_package: %DashboardPackage{name: "Terminal map", description: "Live map of the terminals"}
-    }
-  end
-
+  defp package(folder_id), do: MobilePackageContract.instance(folder_id)
   defp folder(%{id: id, name: name}, parent_id), do: %Folder{id: id, name: name, parent_id: parent_id}
   defp page(entries, more? \\ false), do: %{entries: entries, page: 0, more?: more?}
   defp context, do: %{paths: @paths, favorites: @favorites}

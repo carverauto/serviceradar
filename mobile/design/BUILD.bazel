@@ -4,6 +4,11 @@ load("@rules_python//python:py_library.bzl", "py_library")
 load("@rules_python//python:py_test.bzl", "py_test")
 load("@rules_swift//swift:swift.bzl", "swift_library")
 
+exports_files(
+    ["tokens.json"],
+    visibility = ["//ios/core:__pkg__"],
+)
+
 py_library(
     name = "generator",
     srcs = [

@@ -16,6 +16,10 @@ class FakeInstallation(val host: String) {
     var apiStatus = 200
     var retryAfterSeconds: Int? = null
     var features = """{"id":"dashboards","available":true,"reason":null}"""
+    var homeDashboard = "null"
+
+    /** Answers the requests below "/api/mobile/v1/dashboards". */
+    var dashboards: (path: String, request: HttpRequest) -> HttpResponse = { _, _ -> json(404, "{}") }
 
     /** Requests that this host should never get, such as a token of another one. */
     val violations = mutableListOf<String>()
@@ -48,7 +52,7 @@ class FakeInstallation(val host: String) {
             "/oauth/token" -> exchange(fields(checkNotNull(request.body).decodeToString()))
             "/oauth/revoke" -> revoke(fields(checkNotNull(request.body).decodeToString()))
             "/api/mobile/v1/bootstrap" -> bootstrap(request)
-            else -> json(404, "{}")
+            else -> if (path.startsWith(DASHBOARDS)) dashboard(request, path) else json(404, "{}")
         }
     }
 
@@ -66,6 +70,9 @@ class FakeInstallation(val host: String) {
         return json(200, "{}")
     }
 
+    private fun dashboard(request: HttpRequest, path: String): HttpResponse =
+        refusal(request) ?: dashboards(path.removePrefix(DASHBOARDS), request)
+
     private fun refusal(request: HttpRequest): HttpResponse? {
         val token = request.headers.getValue("Authorization").removePrefix("Bearer ")
         if (!token.endsWith("-$host")) violations += "$token sent to $host"
@@ -77,7 +84,7 @@ class FakeInstallation(val host: String) {
         return json(
             apiStatus,
             """{"api_level":1,"user":{"email":"operator@$host","display_name":null},
-               "permissions":[],"features":[$features],"home_dashboard":null}""",
+               "permissions":[],"features":[$features],"home_dashboard":$homeDashboard}""",
         )
     }
 
@@ -91,6 +98,8 @@ class FakeInstallation(val host: String) {
     }
 
     companion object {
+        private const val DASHBOARDS = "/api/mobile/v1/dashboards"
+
         fun discovery(apiLevel: Int = 1, available: Boolean = true, reason: String? = null): String {
             val quoted = reason?.let { "\"$it\"" }
             return """{"product":"serviceradar","api_level":$apiLevel,

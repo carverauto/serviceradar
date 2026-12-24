@@ -656,14 +656,18 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
         }
       ]
 
+      unregistered_sid = "00000000-0000-4000-8000-0000000009ff"
+
       assert {:ok, health} =
                RecordingHealth.summary(
                  actor: viewer,
                  now: now,
                  member_by_storage_id: %{sid => "nvr-0"},
+                 known_storage_ids: [unregistered_sid],
                  loaders: %{
                    settings_loader: fn -> {:ok, settings} end,
                    usage_loader: fn -> {:ok, usage} end,
+                   local_storage_bindings_loader: fn -> {:ok, [%{storage_id: sid}]} end,
                    backlog_loader: fn -> {:ok, backlog} end,
                    quarantined_loader: fn -> {:ok, [quarantined]} end,
                    gaps_loader: fn -> {:ok, gaps} end,
@@ -691,7 +695,10 @@ defmodule ServiceRadar.Camera.CameraRecordingPolicyAndHealthTest do
       assert health.gaps_24h.by_reason.handover_overflow == 1
       assert health.gaps_24h.by_reason.nvr_refused == 1
 
-      assert [member] = health.storage_members
+      assert [%{storage_id: ^unregistered_sid, storage_registered?: false}, member] =
+               Enum.sort_by(health.storage_members, & &1.storage_registered?)
+
+      assert member.storage_registered?
       assert member.storage_id == sid
       assert member.member_name == "nvr-0"
       assert member.desired_settings.revision == 2

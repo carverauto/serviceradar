@@ -1,7 +1,9 @@
 defmodule ServiceRadarWebNG.Dashboards.DefinitionSerializerTest do
   use ExUnit.Case, async: true
 
+  alias ServiceRadar.Dashboards.Definition
   alias ServiceRadarWebNG.Dashboards.DefinitionSerializer
+  alias ServiceRadarWebNGWeb.AuthoredDashboardLive.SourceQueries
 
   @moduletag :db_free
 
@@ -248,5 +250,56 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionSerializerTest do
       assert decoded["slug"] == "my-dashboard"
       assert length(decoded["panels"]) == 1
     end
+
+    test "an exported workbench panel whose label is unset validates, and an unknown field does not" do
+      fields = [%{"name" => "total", "type" => "number"}]
+      preview = %{fields: fields, rows: [%{"total" => 42}], compatible_visuals: ["bar"]}
+      params = %{"name" => "Device total", "srql_query" => "in:devices stats:\"count() as total\""}
+      source = SourceQueries.source_from_preview(params, preview)
+      attrs = SourceQueries.panel_attrs_from_output(%{id: nil, panels: []}, source, :bar, %{})
+
+      raw =
+        %{slug: "bench", title: "Bench", description: nil, default_time_range: nil, variables: %{}}
+        |> Map.put(:metadata, SourceQueries.upsert_source_metadata(%{}, source))
+        |> Map.put(:panels, [attrs])
+        |> DefinitionSerializer.serialize()
+        |> Jason.encode!()
+        |> Jason.decode!()
+
+      assert %{"label_field" => nil, "value_field" => "total"} = attrs.data_binding
+      assert {:ok, %{panels: [%{data_binding: %{"value_field" => "total"}}]}} = Definition.validate(raw, "bench.json")
+
+      unknown = put_in(raw, ["panels", Access.at(0), "data_binding", "value_field"], "missing")
+      assert {:error, message} = Definition.validate(unknown, "bench.json")
+      assert message =~ "missing"
+    end
+  end
+
+  test "an exported camera wall imports with the same query, pins, options and layout" do
+    config = %{
+      "page_size" => 16,
+      "pinned_camera_ids" => ["00000000-0000-4000-8000-00000000000b", "00000000-0000-4000-8000-00000000000a"],
+      "tour_interval_seconds" => 20,
+      "show_offline" => false
+    }
+
+    wall =
+      panel(%{
+        srql_query: "in:cameras group:$site",
+        visual_type: :camera_grid,
+        data_binding: %{},
+        visual_config: config
+      })
+
+    exported = DefinitionSerializer.serialize(dashboard(%{panels: [wall]}))
+
+    assert {:ok, %{panels: [imported]}} = Definition.validate(exported, "wall.json")
+
+    assert %{
+             srql_query: "in:cameras group:$site",
+             visual_type: :camera_grid,
+             visual_config: ^config,
+             layout: %{"x" => 0, "y" => 0, "w" => 12, "h" => 4}
+           } = imported
   end
 end

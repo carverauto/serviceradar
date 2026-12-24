@@ -33,15 +33,13 @@ defmodule ServiceRadar.Monitoring.AlertGenerator do
   nothing, and it enqueues nothing.
 
   The alert row IS the notification request. An alert created here has
-  `notification_count == 0`, which is precisely what `Alert.:needs_notification`
-  selects, so the `:send_notifications` AshOban trigger picks it up on the next
-  tick and runs `Alert.:send_notification` - the action that emits the `:fire`
-  routing request into `ServiceRadar.Notifications`. That scan is the
-  first-notification safety net design D8 sanctions for the alert-creation paths
-  that do not go through `AlertLifecycle` (`LogPromotion` and `TrivyReports` are
-  the two in tree), and it is why this module must NOT enqueue a routing request
-  of its own: D8 reserves originating a new incident notification for
-  `AlertLifecycle`, and a second emission from here would race it.
+  `notification_count == 0`, which `Alert`'s `:send_notifications` AshOban
+  trigger picks up once the alert enters its window (see
+  `ServiceRadar.Monitoring.Alert`), running `Alert.:send_notification` to emit
+  the `:fire` routing request into `ServiceRadar.Notifications`. That scan is
+  the first-notification safety net for alert-creation paths that do not go
+  through `AlertLifecycle` (`LogPromotion` and `TrivyReports` are two in tree),
+  and it is why this module must NOT enqueue a routing request of its own.
 
   This module used to call `ServiceRadar.Monitoring.WebhookNotifier` after each
   create. Nothing supervised that GenServer, so every one of those calls took the

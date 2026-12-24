@@ -5,11 +5,13 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLiveTest do
   import Phoenix.LiveViewTest
 
   alias ServiceRadar.AgentConfig.DependencyDiagnostics
+  alias ServiceRadar.Identity.RoleProfile
   alias ServiceRadar.Infrastructure.Agent
   alias ServiceRadar.Integrations.HorizonSettings
   alias ServiceRadar.Integrations.IntegrationSource
   alias ServiceRadar.Integrations.IntegrationUpdateRun
   alias ServiceRadar.Integrations.IntegrationUpdateRunTarget
+  alias ServiceRadar.Integrations.MapboxSettings
   alias ServiceRadar.Plugins.Plugin
   alias ServiceRadar.Plugins.PluginAssignment
   alias ServiceRadar.Plugins.PluginPackage
@@ -710,6 +712,47 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLiveTest do
 
     assert {:error, {:redirect, %{to: "/settings/profile"}}} =
              live(viewer_conn, ~p"/settings/networks/integrations")
+  end
+
+  test "a viewer with settings.integrations.manage saves the map settings until it is revoked" do
+    viewer = %{role: :viewer} |> AccountsFixtures.user_fixture() |> put_permissions!(["settings.integrations.manage"])
+    {:ok, lv, _html} = build_conn() |> log_in_user(viewer) |> live(~p"/settings/networks/integrations?tab=mapbox")
+
+    save_light_style(lv, "mapbox://styles/example/first")
+    assert render(lv) =~ "Mapbox settings saved"
+    assert saved_light_style() == "mapbox://styles/example/first"
+
+    put_permissions!(viewer, [])
+    save_light_style(lv, "mapbox://styles/example/second")
+    assert_redirect(lv, ~p"/settings/profile")
+    assert saved_light_style() == "mapbox://styles/example/first"
+  end
+
+  defp save_light_style(lv, style) do
+    lv
+    |> form(~s(form[phx-submit="mapbox_save"]), %{"mapbox" => %{"style_light" => style}})
+    |> render_submit()
+  end
+
+  defp saved_light_style do
+    {:ok, settings} = MapboxSettings.get_settings(actor: system_actor())
+    settings.style_light
+  end
+
+  defp put_permissions!(user, permissions) do
+    profile =
+      RoleProfile
+      |> Ash.Changeset.for_create(
+        :create,
+        %{name: "Map settings #{System.unique_integer([:positive])}", permissions: permissions},
+        actor: system_actor(),
+        context: %{privilege_boundary_owned: true}
+      )
+      |> Ash.create!()
+
+    user
+    |> Ash.Changeset.for_update(:update_role_profile, %{role_profile_id: profile.id}, actor: system_actor())
+    |> Ash.update!()
   end
 
   defp register_and_log_in_admin_user(%{conn: conn}) do

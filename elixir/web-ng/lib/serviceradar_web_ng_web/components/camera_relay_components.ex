@@ -13,6 +13,8 @@ defmodule ServiceRadarWebNGWeb.CameraRelayComponents do
   attr(:liveview_webrtc_signaling, :boolean, default: false)
   attr(:notify_viewer_ready, :boolean, default: false)
   attr(:fullscreen, :boolean, default: false, doc: "offers full screen while video plays")
+  attr(:pausable, :boolean, default: false, doc: "allows clicking the live video frame to pause/resume")
+  attr(:notify_pause_change, :boolean, default: false, doc: "pushes camera_live_pause_changed to LiveView")
 
   def relay_player(assigns) do
     ~H"""
@@ -31,6 +33,9 @@ defmodule ServiceRadarWebNGWeb.CameraRelayComponents do
       data-webrtc-ice-servers={relay_webrtc_ice_servers_json(@session)}
       data-liveview-webrtc-signaling={@liveview_webrtc_signaling && "true"}
       data-notify-viewer-ready={@notify_viewer_ready && "true"}
+      data-pausable={@pausable && "true"}
+      data-notify-pause-change={@notify_pause_change && "true"}
+      data-paused="false"
       data-playback-state={relay_playback_state(@session)}
       class={["sr-camera-relay-player", @compact && "sr-camera-relay-player-compact", @class]}
     >
@@ -51,6 +56,24 @@ defmodule ServiceRadarWebNGWeb.CameraRelayComponents do
           playsinline
           autoplay
         />
+        <div
+          :if={@pausable}
+          data-role="relay-pause-surface"
+          tabindex="0"
+          role="button"
+          aria-label="Toggle live video pause"
+          aria-pressed="false"
+          class="sr-camera-relay-pause-surface"
+        />
+        <div
+          :if={@pausable}
+          data-role="live-paused-indicator"
+          class="sr-camera-relay-paused-badge"
+          aria-live="polite"
+        >
+          <.icon name="hero-pause-solid" class="size-3.5" />
+          <span>Paused · Click to resume</span>
+        </div>
         <button
           :if={@fullscreen}
           type="button"
@@ -65,25 +88,28 @@ defmodule ServiceRadarWebNGWeb.CameraRelayComponents do
       <div
         :if={@compact}
         data-role="relay-compact-bar"
-        class="flex flex-wrap items-center justify-between gap-2 bg-zinc-950/95 px-3 py-1.5 text-[11px] text-zinc-300"
+        class="flex flex-wrap items-center justify-between gap-2 border-t border-sr-line bg-sr-surface px-3 py-1.5 text-[11px] text-sr-muted"
       >
         <div class="flex min-w-0 flex-wrap items-center gap-2">
-          <span class="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
-            <span class="size-1.5 rounded-full bg-emerald-400"></span>
+          <span class="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+            <span class="size-1.5 rounded-full bg-emerald-500 dark:bg-emerald-400"></span>
             <span data-role="transport-status">Connecting stream...</span>
           </span>
-          <span data-role="viewer-count" class="font-mono text-[10px] text-zinc-400">
+          <span data-role="viewer-count" class="font-mono text-[10px] text-sr-muted">
             Viewers: {Map.get(@session, :viewer_count, 0)}
           </span>
-          <span data-role="failure-reason" class="sr-camera-relay-muted text-[10px] text-rose-400">
+          <span
+            data-role="failure-reason"
+            class="sr-camera-relay-muted text-[10px] text-rose-600 dark:text-rose-400"
+          >
             {relay_failure_reason_text(@session)}
           </span>
         </div>
-        <details data-role="relay-diagnostics-details" class="text-[10px] text-zinc-400">
-          <summary class="cursor-pointer select-none rounded border border-zinc-700/80 bg-zinc-900 px-2 py-0.5 font-medium text-zinc-300 hover:border-zinc-500">
+        <details data-role="relay-diagnostics-details" class="text-[10px] text-sr-muted">
+          <summary class="cursor-pointer select-none rounded border border-sr-line bg-sr-canvas px-2 py-0.5 font-medium text-sr-muted hover:border-sr-line-strong">
             Stream info
           </summary>
-          <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-zinc-800 bg-zinc-900/90 px-2.5 py-1.5 font-mono text-[10px] text-zinc-400">
+          <div class="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-sr-line bg-sr-canvas px-2.5 py-1.5 font-mono text-[10px] text-sr-muted">
             <span data-role="player-status">Waiting for decoder...</span>
             <span data-role="compatibility-status">
               Preferred: {relay_preferred_playback_transport(@session)}

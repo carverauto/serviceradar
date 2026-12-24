@@ -1,7 +1,10 @@
 import mapboxgl from "mapbox-gl"
 
+import {MAPBOX_WHEEL_SURFACE, installWheelZoomGate} from "../utils/wheel_zoom_gate"
+
 export default {
   mounted() {
+    this._removeWheelZoomGate = installWheelZoomGate(this.el, MAPBOX_WHEEL_SURFACE)
     this._initOrUpdate()
     this._themeObserver = new MutationObserver(() => this._applyThemeStyle())
     // daisyUI typically drives theme via `data-theme` on <html>, but be resilient:
@@ -31,6 +34,7 @@ export default {
     } catch (_e) {}
   },
   destroyed() {
+    this._removeWheelZoomGate()
     try {
       this._themeObserver?.disconnect()
     } catch (_e) {}

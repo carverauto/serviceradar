@@ -78,13 +78,19 @@ paths:
               schema:
                 $ref: '#/components/schemas/QueryResponse'
         '400':
-          description: Invalid or non-read-only query
+          description: Invalid or non-read-only query, or one that took too long
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '401':
           description: Authentication required
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: The database cannot be reached or failed. Retry after the time in `Retry-After`.
           content:
             application/json:
               schema:

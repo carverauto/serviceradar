@@ -29,25 +29,30 @@ const (
 var renditions = []Rendition{RenditionMain, RenditionSub}
 
 // encodeArgs holds the video settings for each rendition. The scale filters
-// only shrink and keep the aspect ratio. Rates follow a real 1080p camera.
-// The buffer is half a second of video for main, which bounds keyframe size.
+// only shrink and keep the aspect ratio. Rates and tight VBV buffers match a
+// Constrained Baseline IP camera so IDR keyframes stay compact (~30-60 KB)
+// rather than blasting multi-hundred-KB UDP/TURN bursts every 2 seconds.
 var encodeArgs = map[Rendition][]string{
-	RenditionMain: h264Args("min(1920,iw)", "min(1080,ih)", "4000k", "2000k"),
-	RenditionSub:  h264Args("min(640,iw)", "min(360,ih)", "600k", "600k"),
+	RenditionMain: h264Args("min(1920,iw)", "min(1080,ih)", "2000k", "400k"),
+	RenditionSub:  h264Args("min(640,iw)", "min(360,ih)", "600k", "150k"),
 }
 
-// h264Args encodes without B-frames (the agent relay needs that) and with a
-// keyframe every 60 frames, which is 2 s for the ~30 fps clips. Threads are
-// capped because x264 otherwise sizes itself to the node, not to the
-// container's CPU and memory limits.
+// h264Args encodes Constrained Baseline without B-frames (the agent relay
+// needs that), zerolatency tuning, tight VBV/ipratio to cap keyframe bursts,
+// and a keyframe every 60 frames (2 s for ~30 fps clips). Threads are capped
+// because x264 otherwise sizes itself to the node, not to the container's CPU
+// and memory limits.
 func h264Args(width, height, rate, buffer string) []string {
 	return []string{
 		"-map", "0:v:0",
 		"-vf", fmt.Sprintf("scale=w='%s':h='%s':force_original_aspect_ratio=decrease:force_divisible_by=2", width, height),
 		"-c:v", "libx264",
+		"-profile:v", "baseline",
 		"-preset", "veryfast",
+		"-tune", "zerolatency",
 		"-threads", "2",
 		"-b:v", rate, "-maxrate", rate, "-bufsize", buffer,
+		"-x264-params", "ipratio=1.1",
 		"-bf", "0",
 		"-g", "60", "-keyint_min", "60", "-sc_threshold", "0",
 		"-pix_fmt", "yuv420p",

@@ -72,7 +72,11 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CompositeVerdictComponents do
         >
           <span class="text-sr-muted">{input.label}</span>
 
-          <span class={["font-mono", input.stale && "text-amber-400", !input.stale && "text-sr-ink"]}>
+          <span class={[
+            "font-mono",
+            input.stale && "text-amber-700 dark:text-amber-400",
+            !input.stale && "text-sr-ink"
+          ]}>
             {input.value}
           </span>
 
@@ -81,7 +85,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.CompositeVerdictComponents do
           </span>
 
           <span class="text-sr-muted">{input.age}</span>
-          <span :if={input.stale} class="text-amber-400">stale</span>
+          <span :if={input.stale} class="text-amber-700 dark:text-amber-400">stale</span>
 
           <span :if={input.reason} class="font-mono text-sr-muted">{input.reason}</span>
 

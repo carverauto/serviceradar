@@ -3,6 +3,15 @@ public enum Feature: String, CaseIterable, Sendable {
     case manageInstallations = "installations.manage"
     case browserSignIn = "signin.browser"
     case sessionEnd = "session.end"
+    case homeDashboard = "home.dashboard"
+    case dashboardCatalog = "dashboards.catalog"
+    case dashboardSearch = "dashboards.search"
+    case dashboardFavorite = "dashboards.favorite"
+    case dashboardView = "dashboards.view"
+    case dashboardPanels = "dashboards.panels"
+    case dashboardVariables = "dashboards.variables"
+    case packageDashboardLink = "dashboards.package_link"
+    case dashboardMap = "dashboards.map"
     case appLock = "app.lock"
 
     /// Unfinished features. A store build does not offer them.

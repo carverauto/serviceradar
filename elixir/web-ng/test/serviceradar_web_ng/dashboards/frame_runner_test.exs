@@ -403,7 +403,13 @@ defmodule ServiceRadarWebNG.Dashboards.FrameRunnerTest do
     send(ok_pid, {:continue_frame, "ok"})
 
     assert [
-             %{"id" => "slow", "status" => "error", "error" => ":frame_timeout", "results" => []},
+             %{
+               "id" => "slow",
+               "status" => "error",
+               "error" => ":frame_timeout",
+               "error_code" => "query_failed",
+               "results" => []
+             },
              %{"id" => "ok", "status" => "ok", "results" => [%{"id" => "ok"}]}
            ] = Task.await(task)
   end

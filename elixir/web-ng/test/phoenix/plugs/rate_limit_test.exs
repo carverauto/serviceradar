@@ -192,8 +192,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.RateLimitTest do
 
   describe "config-driven buckets" do
     test "uses bucket config when no explicit opts are supplied" do
-      # auth_local is configured as 5/60s in core config.
-      opts = RateLimit.init(bucket: :auth_local)
+      # auth_password_account is configured as 5/60s in core config.
+      opts = RateLimit.init(bucket: :auth_password_account)
 
       Enum.each(1..5, fn _ ->
         conn = build_conn(:remote_ip, {172, 16, 0, 1})
@@ -207,8 +207,8 @@ defmodule ServiceRadarWebNGWeb.Plugs.RateLimitTest do
 
     test "standalone web release retains the login limit without dependency config" do
       without_rate_limiter_config(fn ->
-        assert {5, 60} = RateLimiter.resolve_bucket(:auth_local)
-        assert_bucket_denies_sixth_request(:auth_local, {172, 16, 0, 11})
+        assert {5, 60} = RateLimiter.resolve_bucket(:auth_password_account)
+        assert_bucket_denies_sixth_request(:auth_password_account, {172, 16, 0, 11})
       end)
     end
 

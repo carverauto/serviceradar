@@ -1,0 +1,41 @@
+load("@rules_android//android:rules.bzl", "android_binary")
+load("@rules_kotlin//kotlin:android.bzl", "kt_android_library")
+load("@rules_python//python:py_test.bzl", "py_test")
+
+kt_android_library(
+    name = "mapproof_lib",
+    srcs = glob(["src/**/*.kt"]),
+    custom_package = "com.serviceradar.mobile.mapproof",
+    manifest = "AndroidManifest.xml",
+    plugins = ["//android/app:compose_compiler"],
+    deps = [
+        "//android/core",
+        "//android/map",
+        "@mobile_maven//:androidx_activity_activity_compose",
+        "@mobile_maven//:androidx_compose_foundation_foundation_layout",
+        "@mobile_maven//:androidx_compose_material3_material3",
+        "@mobile_maven//:androidx_compose_runtime_runtime",
+        "@mobile_maven//:androidx_compose_ui_ui",
+        "@mobile_maven//:org_jetbrains_kotlinx_kotlinx_serialization_json_jvm",
+    ],
+)
+
+# An app of its own, signed with the public debug key. mobile/README.md says how to run it.
+android_binary(
+    name = "MapProof",
+    manifest = "AndroidManifest.xml",
+    manifest_values = {
+        "applicationId": "com.serviceradar.mobile.mapproof",
+        "versionCode": "1",
+        "versionName": "1",
+    },
+    deps = [":mapproof_lib"],
+)
+
+py_test(
+    name = "apk_test",
+    size = "small",
+    srcs = ["tests/apk_test.py"],
+    data = [":MapProof.apk"],
+    env = {"APK": "$(rootpath :MapProof.apk)"},
+)

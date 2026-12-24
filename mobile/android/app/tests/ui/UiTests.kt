@@ -2,6 +2,7 @@ package com.serviceradar.mobile.uitests
 
 import android.app.Activity
 import android.app.Instrumentation
+import android.content.res.Configuration
 import android.os.Bundle
 import java.util.concurrent.ConcurrentHashMap
 import org.junit.runner.Description
@@ -49,6 +50,9 @@ class UiTests : Instrumentation() {
     val isAppStarted: Boolean
         get() = started.isNotEmpty()
 
+    /** What each activity on the screen is drawn for. */
+    fun startedLooks(): List<Configuration> = started.map { it.resources.configuration }
+
     private fun request(name: String): Request {
         val (type, method) = name.split("#")
         return Request.method(Class.forName("${UiTests::class.java.packageName}.$type"), method)
@@ -72,6 +76,10 @@ class UiTests : Instrumentation() {
                 LooksTest::class.java,
                 SessionTest::class.java,
                 InstallationsTest::class.java,
+                CatalogTest::class.java,
+                DashboardTest::class.java,
+                MapTest::class.java,
+                LateMapTest::class.java,
             )
 
         private var chosen: String? = null

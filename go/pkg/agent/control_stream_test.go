@@ -646,6 +646,7 @@ func TestSendControlHello_IncludesRuntimeMetadata(t *testing.T) {
 		pluginCapabilityEmitInventoryBatch,
 		cameraSourceResolutionCapability,
 		cameraSnapshotCapability,
+		cameraPTZCapability,
 	} {
 		if !slices.Contains(hello.GetCapabilities(), capability) {
 			t.Fatalf("control stream hello capabilities missing %q: %#v", capability, hello.GetCapabilities())

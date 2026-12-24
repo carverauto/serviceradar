@@ -318,7 +318,10 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
             role="alert"
             class="flex items-start gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2.5 text-xs text-sr-ink"
           >
-            <.icon name="hero-exclamation-triangle" class="mt-0.5 size-4 shrink-0 text-amber-400" />
+            <.icon
+              name="hero-exclamation-triangle"
+              class="mt-0.5 size-4 shrink-0 text-amber-700 dark:text-amber-400"
+            />
             <div>
               <p class="font-semibold">Visual search workers unavailable</p>
               <p class="mt-0.5 text-sr-muted">
@@ -418,6 +421,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                   <LifecycleComponents.removed_badge
                     id={"#{dom_id}-removed-badge"}
                     source={removed_source(hit)}
+                    on_dark={true}
                   />
                 </span>
               </div>
@@ -475,7 +479,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                     id={"#{dom_id}-open-timeline"}
                     data-role="open-in-timeline-link"
                     navigate={hit.timeline_path}
-                    class="inline-flex items-center gap-1 text-xs font-medium text-emerald-400 transition-colors hover:text-emerald-300"
+                    class="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400 transition-colors hover:text-emerald-800 dark:hover:text-emerald-300"
                   >
                     <span>Open in Timeline</span>
                     <.icon
@@ -546,7 +550,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
                   phx-value-id={tile.camera_source_id}
                   data-confirm={"Remove #{tile.label}? It leaves every live view; its device stays in inventory and its recordings stay available."}
                   title="Remove camera"
-                  class="inline-flex items-center rounded border border-rose-500/40 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-rose-200 transition-colors hover:border-rose-400 hover:bg-rose-500/25"
+                  class="inline-flex items-center rounded border border-rose-500/40 bg-rose-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-rose-600 dark:text-rose-200 transition-colors hover:border-rose-400 hover:bg-rose-500/25"
                 >
                   <.icon name="hero-archive-box-x-mark" class="size-3" />
                 </button>

@@ -1,0 +1,150 @@
+{
+  "id": "00000000-0000-4000-8000-000000000002",
+  "title": "SITE01 overview",
+  "description": "Availability and traffic at the example site",
+  "favorite": true,
+  "template": false,
+  "web_path": "/dashboard/site01-overview",
+  "folder": null,
+  "variables": [
+    {
+      "name": "site",
+      "label": "Site",
+      "type": "string",
+      "options": [
+        "SITE01",
+        "SITE02"
+      ],
+      "default": "SITE01"
+    },
+    {
+      "name": "limit",
+      "label": "Rows",
+      "type": "integer",
+      "options": [],
+      "default": "10"
+    }
+  ],
+  "panels": [
+    {
+      "id": "devices-online",
+      "title": "Devices online",
+      "type": "stat",
+      "layout": {
+        "x": 0,
+        "y": 0,
+        "w": 3,
+        "h": 2
+      },
+      "refresh_seconds": 30
+    },
+    {
+      "id": "cpu",
+      "title": "Busiest CPU",
+      "type": "gauge",
+      "layout": {
+        "x": 3,
+        "y": 0,
+        "w": 3,
+        "h": 2
+      },
+      "refresh_seconds": 30
+    },
+    {
+      "id": "availability",
+      "title": "Availability",
+      "type": "availability",
+      "layout": {
+        "x": 6,
+        "y": 0,
+        "w": 3,
+        "h": 2
+      },
+      "refresh_seconds": 60
+    },
+    {
+      "id": "traffic",
+      "title": "WAN traffic",
+      "type": "timeseries",
+      "layout": {
+        "x": 0,
+        "y": 2,
+        "w": 6,
+        "h": 4
+      },
+      "refresh_seconds": 60
+    },
+    {
+      "id": "top-interfaces",
+      "title": "Top interfaces",
+      "type": "bar",
+      "layout": {
+        "x": 6,
+        "y": 2,
+        "w": 6,
+        "h": 4
+      },
+      "refresh_seconds": 60
+    },
+    {
+      "id": "services",
+      "title": "Services",
+      "type": "status_list",
+      "layout": {
+        "x": 0,
+        "y": 6,
+        "w": 6,
+        "h": 4
+      },
+      "refresh_seconds": 30
+    },
+    {
+      "id": "events",
+      "title": "Recent events",
+      "type": "table",
+      "layout": {
+        "x": 6,
+        "y": 6,
+        "w": 6,
+        "h": 4
+      },
+      "refresh_seconds": 0
+    },
+    {
+      "id": "by-severity",
+      "title": "Alerts by severity",
+      "type": "pivot",
+      "layout": {
+        "x": 0,
+        "y": 10,
+        "w": 6,
+        "h": 3
+      },
+      "refresh_seconds": 0
+    },
+    {
+      "id": "radar",
+      "title": "Newer panel",
+      "type": "radar",
+      "layout": {
+        "x": 6,
+        "y": 10,
+        "w": 3,
+        "h": 3
+      },
+      "refresh_seconds": 0
+    },
+    {
+      "id": "flows",
+      "title": "Top flows",
+      "type": "table",
+      "layout": {
+        "x": 9,
+        "y": 10,
+        "w": 3,
+        "h": 3
+      },
+      "refresh_seconds": 0
+    }
+  ]
+}

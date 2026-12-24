@@ -43,7 +43,31 @@
     <string name="signed_in">Signed in</string>
     <string name="sign_out">Sign out</string>
 
-    <string name="not_built_yet">This part of the app is not ready yet. Use ServiceRadar in the browser.</string>
+    <string name="home">Home</string>
+    <string name="dashboards">Dashboards</string>
+
+    <string name="no_dashboards">Your account may not see dashboards. Ask an administrator for access.</string>
+    <string name="search">Search</string>
+    <string name="search_hint">Folders and dashboards</string>
+    <string name="folder">Folder</string>
+    <string name="favorite_label">Favorite %1$s</string>
+    <string name="remove_favorite_label">Remove favorite %1$s</string>
+    <string name="favorite_not_saved">Favorite not saved</string>
+    <string name="home_dashboard">Your home dashboard</string>
+    <string name="open_in_browser">Open in browser</string>
+    <string name="opens_in_browser">Opens in the browser</string>
+    <string name="page_not_opened_title">Page not opened</string>
+    <string name="page_not_opened">The page could not be opened. Try again.</string>
+    <string name="time_range">Time</string>
+    <string name="choice">%1$s: %2$s</string>
+    <string name="apply">Apply</string>
+    <string name="show_all">Show all (%1$d)</string>
+    <string name="details">Show details</string>
+    <string name="open_full_dashboard">Open full dashboard</string>
+    <string name="move_map">Use two fingers to move the map.</string>
+    <string name="show_as_list">Show as list</string>
+    <string name="layer_rows">%1$s (%2$d)</string>
+    <string name="no_panels">This dashboard has no panels.</string>
 
     <string name="this_device">This device</string>
     <string name="start_over">Start over</string>

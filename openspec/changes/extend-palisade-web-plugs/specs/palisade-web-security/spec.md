@@ -20,7 +20,7 @@ Its default content security policy SHALL allow only same-origin resources and S
 - **THEN** the policy is sent as `content-security-policy-report-only` and the enforcing header is absent
 
 ### Requirement: Client addresses trust forwarding headers only from trusted proxies
-`palisade` SHALL resolve the client address from the socket peer. It SHALL use `X-Forwarded-For` only when the peer address lies within configured trusted CIDRs. Header parsing SHALL be bounded in byte length, address count, and header count. The same resolution SHALL be available for LiveView connect info.
+`palisade` SHALL resolve the client address from the socket peer. It SHALL use `X-Forwarded-For` only when the peer address lies within configured trusted CIDRs. Header parsing SHALL be bounded in byte length, address count, and header count, and SHALL keep the end of a longer header, which the nearest proxies wrote. The same resolution SHALL be available for LiveView connect info.
 
 #### Scenario: Untrusted peer sends a forwarding header
 - **WHEN** a peer outside the trusted CIDRs sends `X-Forwarded-For: 203.0.113.9`
@@ -28,7 +28,7 @@ Its default content security policy SHALL allow only same-origin resources and S
 
 #### Scenario: Oversized header
 - **WHEN** a trusted proxy forwards an `X-Forwarded-For` header that exceeds the bounds
-- **THEN** the header is ignored and the peer address is used
+- **THEN** only its end is read, and the client address the proxy appended is still found
 
 ### Requirement: Rate limiting has a pluggable backend with a safe single-node default
 `palisade` SHALL define a rate-limit behaviour and provide a single-node ETS backend. The ETS backend SHALL bound its table size and SHALL deny requests when the table is full. The rate-limit plug SHALL support named buckets keyed by client address or a custom key. It SHALL set rate-limit response headers, and it SHALL answer denied requests with 429 and `retry-after`.

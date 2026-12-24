@@ -79,24 +79,44 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables do
     end
   end
 
-  def values(variables, current_values) when is_list(variables) do
+  @doc """
+  The value of each variable: the current one, else the default, else the first
+  option. An empty value counts as missing where the variable does not accept it,
+  unless `keep_empty: true` says that empty means "no filter".
+  """
+  def values(variables_or_dashboard, current_values, opts \\ [])
+
+  def values(variables, current_values, opts) when is_list(variables) do
     current_values = current_values || %{}
+    keep_empty? = Keyword.get(opts, :keep_empty, false)
+
+    accept = fn
+      "", _variable when keep_empty? -> ""
+      value, variable -> normalize_value(value, variable)
+    end
 
     Map.new(variables, fn variable ->
       requested = Map.get(current_values, variable.name)
-
-      value =
-        normalize_value(requested, variable) || normalize_value(variable.default, variable) ||
-          List.first(variable.options) || ""
+      value = accept.(requested, variable) || accept.(variable.default, variable) || List.first(variable.options) || ""
 
       {variable.name, to_string(value)}
     end)
   end
 
-  def values(dashboard, current_values) do
+  def values(dashboard, current_values, opts) do
     dashboard
     |> list()
-    |> values(current_values)
+    |> values(current_values, opts)
+  end
+
+  @doc "The SRQL literal for the value of the variable stored as `name`, or nil when the value is empty or the view has no such variable."
+  @spec literal(String.t(), map(), [map()]) :: String.t() | nil
+  def literal(name, values, variables) do
+    name = normalize_name(name)
+
+    if Map.get(values, name, "") != "" do
+      replacement_value(name, values, Map.new(variables, &{&1.name, &1}))
+    end
   end
 
   def substitute(query, values) when is_binary(query) and is_map(values) do
@@ -212,8 +232,10 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables do
   end
 
   defp default(config, options) do
-    default = config["default"] || config[:default] || List.first(options) || ""
-    to_string(default)
+    # Only nil is no default: false is a value.
+    [config["default"], config[:default], List.first(options)]
+    |> Enum.find("", &(not is_nil(&1)))
+    |> to_string()
   end
 
   defp variable_type(config) do
@@ -284,7 +306,9 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.DashboardVariables do
     if String.downcase(to_string(value)) == "true", do: "true", else: "false"
   end
 
-  defp string_literal(value) do
+  @doc "`value` as a quoted SRQL string."
+  @spec string_literal(term()) :: String.t()
+  def string_literal(value) do
     ~s("#{escaped_string_content(value, "\"")}")
   end
 

@@ -37,13 +37,12 @@ defmodule ServiceRadar.Notifications.Escalation do
   plus however long two retries took" and the policy stops meaning what its
   author read.
 
-  ## The one exception: snooze expiry rebases the origin
+  ## First exception: snooze expiry rebases the origin
 
   After an alert's snooze expires, the delays of the steps that have not yet
   been dispatched are measured from the **snooze expiry instant**, because
-  snoozing is an explicit operator statement that the clock should restart. No
-  other event rebases the origin - not a dispatch, not a failure, not a
-  failover, not an acknowledgement.
+  snoozing is an explicit operator statement that the clock should restart. A
+  dispatch, a failure, a failover and an acknowledgement never rebase it.
 
   The expiry instant is `alert.snooze_until` once it is at or before `now`;
   while `snooze_until` is still in the future the origin remains the fire time
@@ -52,6 +51,19 @@ defmodule ServiceRadar.Notifications.Escalation do
   :unsnooze`, or `update :acknowledge`, which nils `snooze_until`) returns the
   origin to the fire time, so dispatch resumes immediately rather than waiting
   out a deferral the operator just cancelled.
+
+  ## Second exception: a missed first notification starts the ladder late
+
+  When the missed-notification scan routes an alert hours after it fired, every
+  rung and repeat is already overdue. Measured from the fire time they would all
+  page at once, and nobody could acknowledge in between. So the ladder starts at
+  `context.late_start_at`: its first rung is due then, and later rungs keep their
+  distance to it. A `late_start_at` after `context.now` counts as `now`, so the
+  first rung can never be pushed into the future.
+
+  Only the request that starts the ladder carries `late_start_at`. Later requests
+  read the start back from the earliest entry in `context.dispatched`, which is
+  also why a ladder that already started on time is never moved.
 
   ## Acknowledgement
 
@@ -106,6 +118,8 @@ defmodule ServiceRadar.Notifications.Escalation do
     * `:steps` - the ladder. Each step carries `:step_number`, `:delay_seconds`,
       `:condition`, and its channel set as `:channel_ids` or as `:channels`
       (maps or structs with an `:id`).
+    * `:late_start_at` - when a missed first notification is being made up.
+      Capped at `:now`. Ignored once `:dispatched` has an entry.
     * `:renotify_seconds` - the governing rule's floor. Falls back to
       `rule.renotify_seconds`.
     * `:rule` - the stateful alert rule.
@@ -175,9 +189,8 @@ defmodule ServiceRadar.Notifications.Escalation do
   def plan(context) when is_map(context) do
     now = fetch_now!(context)
     alert = Map.get(context, :alert)
-    origin = delay_origin(context)
-
     {steps, step_diagnostics} = normalize_steps(Map.get(context, :steps))
+    origin = delay_origin(context, steps)
     acknowledged? = acknowledged?(context, alert)
     resolved? = resolved?(context, alert)
 
@@ -203,8 +216,8 @@ defmodule ServiceRadar.Notifications.Escalation do
   @doc """
   The instant the ladder's `delay_seconds` offsets are measured from.
 
-  The alert fire time, except after a snooze expiry, which is the one event that
-  rebases it. Exposed because it is the rule most worth asserting directly.
+  The alert fire time, except after a snooze expiry or for a ladder that started
+  late. Exposed because it is the rule most worth asserting directly.
 
   A snooze expiry earlier than the fire time is not physically reachable -
   `update :snooze` refuses a timestamp that is not in the future - but if one is
@@ -213,14 +226,47 @@ defmodule ServiceRadar.Notifications.Escalation do
   """
   @spec delay_origin(context()) :: DateTime.t()
   def delay_origin(context) when is_map(context) do
-    now = fetch_now!(context)
-    fire_time = fetch_fire_time!(context)
+    {steps, _diagnostics} = normalize_steps(Map.get(context, :steps))
+    delay_origin(context, steps)
+  end
 
-    case snooze_expiry(context, now) do
-      nil -> fire_time
-      expiry -> latest(expiry, fire_time)
+  defp delay_origin(context, steps) do
+    now = fetch_now!(context)
+
+    context
+    |> fetch_fire_time!()
+    |> latest(ladder_start(context, steps))
+    |> latest(snooze_expiry(context, now))
+  end
+
+  # The origin the ladder was started from, as far as the context shows it. For
+  # a ladder that started on time this is the fire time again.
+  defp ladder_start(context, steps) do
+    delays = Map.new(steps, &{&1.step_number, &1.delay_seconds})
+
+    context
+    |> Map.get(:dispatched)
+    |> dispatched_list()
+    |> Enum.filter(fn {step_number, _channel_id, _due_at} -> is_map_key(delays, step_number) end)
+    |> Enum.min_by(fn {_step, _channel, due_at} -> due_at end, DateTime, fn -> nil end)
+    |> case do
+      nil -> late_start(context, steps)
+      {step_number, _channel_id, due_at} -> before(due_at, delays[step_number])
     end
   end
+
+  defp late_start(context, steps) do
+    with %DateTime{} = started_at <- Map.get(context, :late_start_at),
+         [_ | _] = delays <- for(step <- steps, step.channel_ids != [], do: step.delay_seconds) do
+      [started_at, fetch_now!(context)]
+      |> Enum.min(DateTime)
+      |> before(Enum.min(delays))
+    else
+      _not_late -> nil
+    end
+  end
+
+  defp before(instant, seconds), do: DateTime.shift(instant, second: -seconds)
 
   @doc """
   The instant a step becomes due for a given origin.
@@ -312,29 +358,18 @@ defmodule ServiceRadar.Notifications.Escalation do
   # one that produced it, and list subtraction would silently re-emit the
   # dispatch.
   defp reject_dispatched(dispatches, context) do
-    case dispatched_keys(context) do
-      nil -> dispatches
-      keys -> Enum.reject(dispatches, &MapSet.member?(keys, dispatch_key(&1)))
-    end
+    keys = context |> Map.get(:dispatched) |> dispatched_list() |> MapSet.new(&dispatch_key/1)
+
+    Enum.reject(dispatches, &MapSet.member?(keys, dispatch_key(&1)))
   end
 
-  defp dispatched_keys(context) do
-    case Map.get(context, :dispatched) do
-      nil -> nil
-      %MapSet{} = dispatched -> dispatched |> MapSet.to_list() |> dispatched_keys_from_list()
-      dispatched when is_list(dispatched) -> dispatched_keys_from_list(dispatched)
-      _other -> nil
-    end
+  defp dispatched_list(%MapSet{} = dispatched), do: dispatched_list(MapSet.to_list(dispatched))
+
+  defp dispatched_list(dispatched) when is_list(dispatched) do
+    Enum.filter(dispatched, &match?({_step_number, _channel_id, %DateTime{}}, &1))
   end
 
-  defp dispatched_keys_from_list(dispatched) do
-    dispatched
-    |> Enum.flat_map(fn
-      {_step_number, _channel_id, %DateTime{}} = dispatch -> [dispatch_key(dispatch)]
-      _other -> []
-    end)
-    |> MapSet.new()
-  end
+  defp dispatched_list(_dispatched), do: []
 
   defp dispatch_key({step_number, channel_id, due_at}) do
     {step_number, channel_id, DateTime.to_unix(due_at, :microsecond)}
@@ -562,6 +597,8 @@ defmodule ServiceRadar.Notifications.Escalation do
                 "measured from it"
     end
   end
+
+  defp latest(%DateTime{} = left, nil), do: left
 
   defp latest(%DateTime{} = left, %DateTime{} = right) do
     if DateTime.before?(left, right), do: right, else: left

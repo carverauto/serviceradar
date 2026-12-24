@@ -1,0 +1,19 @@
+{
+  "id": "example-package",
+  "title": "Site map",
+  "description": "Sites and their links",
+  "favorite": true,
+  "template": false,
+  "web_path": "/dashboards/example-package",
+  "folder": null,
+  "variables": [{"name": "region", "label": "Region", "type": "string", "options": ["north", "south"], "default": "north"}],
+  "panels": [
+    {"id": "map-1", "title": "Sites", "type": "map", "layout": {"x": 0, "y": 0, "w": 12, "h": 8}, "refresh_seconds": 60},
+    {"id": "stat-1", "title": "Sites down", "type": "stat", "layout": {"x": 0, "y": 8, "w": 3, "h": 2}, "refresh_seconds": 60}
+  ],
+  "basemap": {
+    "light_url": "https://tiles.example.com/light/{z}/{x}/{y}.png",
+    "dark_url": "https://tiles.example.com/dark/{z}/{x}/{y}.png",
+    "attribution": "Example Maps"
+  }
+}

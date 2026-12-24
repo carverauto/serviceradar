@@ -15,7 +15,7 @@ defmodule ServiceRadarWebNG.Dashboards.DefinitionLoader do
   symptom -- a dashboard missing from the library -- gives no hint where to look.
   """
 
-  alias ServiceRadarWebNG.Dashboards.Definition
+  alias ServiceRadar.Dashboards.Definition
   alias ServiceRadarWebNG.Dashboards.ReportIndex
 
   @definition_dir "dashboards"

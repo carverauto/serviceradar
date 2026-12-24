@@ -18,14 +18,21 @@ defmodule ServiceRadar.Security.RateLimiter do
       config :serviceradar_core, #{__MODULE__},
         default_bucket: [limit: 60, window_seconds: 60],
         buckets: %{
-          auth_local: [limit: 5, window_seconds: 60],
+          auth_password_account: [limit: 5, window_seconds: 60],
           cli_device_auth: [limit: 30, window_seconds: 60],
           dashboard_publish: [limit: 10, window_seconds: 60]
         }
 
-  Consistency is eventual. A burst that races the broadcast window can
-  slip at most `N - 1` extra requests through, where `N` is the cluster
-  size — acceptable for rate-limit and lockout purposes.
+  Consistency is eventual. A limit is exact on one node only: requests that
+  reach several nodes before the broadcast does can each fill it there, so a
+  burst over `N` nodes gets at most `N` times the limit.
+
+  An entry is dropped once the window of its named bucket is over, so a caller
+  must not pass a longer window for a named bucket.
+
+  A limit on failures is taken with `take/1` before the slow check that decides,
+  and returned with `give_back/1` when that check succeeds. Requests sent at the
+  same moment then cannot pass the limit together.
   """
 
   @behaviour Palisade.RateLimit
@@ -41,9 +48,19 @@ defmodule ServiceRadar.Security.RateLimiter do
   @snapshot_timeout to_timeout(second: 2)
   @built_in_default_bucket [limit: 60, window_seconds: 60]
   @built_in_buckets %{
-    auth_local: [limit: 5, window_seconds: 60],
+    # Failed passwords, per account and address. All password sign-ins share it.
+    auth_password_account: [limit: 5, window_seconds: 60],
+    # Failed passwords, per address over all accounts, without those of known browsers.
+    auth_password_address: [limit: 30, window_seconds: 60],
+    # Failed passwords of a browser that knows the account, per browser and account.
+    auth_known_browser: [limit: 10, window_seconds: 3_600],
+    # Failed sign-ins that lock an account, over all addresses. Read by `Lockouts`.
+    auth_account_lockout: [limit: 20, window_seconds: 3_600],
     auth_password_reset: [limit: 5, window_seconds: 300],
-    auth_oidc_callback: [limit: 30, window_seconds: 60],
+    # Callbacks, per single sign-on login attempt.
+    auth_oidc_attempt: [limit: 5, window_seconds: 60],
+    # Callbacks that did not sign anybody in, per address.
+    auth_oidc_failure: [limit: 100, window_seconds: 60],
     cli_device_auth: [limit: 30, window_seconds: 60],
     dashboard_publish: [limit: 10, window_seconds: 60],
     dashboard_publish_admin: [limit: 30, window_seconds: 60],
@@ -51,11 +68,16 @@ defmodule ServiceRadar.Security.RateLimiter do
     edge_onboarding_package_create_partition: [limit: 30, window_seconds: 60],
     cli_token_poll: [limit: 60, window_seconds: 60],
     plugin_upload: [limit: 10, window_seconds: 60],
-    oauth_password_grant: [limit: 10, window_seconds: 60],
     oauth_client_credentials: [limit: 20, window_seconds: 60],
-    oauth_authorize: [limit: 30, window_seconds: 60],
-    ## Client API
-    oauth_authorization_code: [limit: 30, window_seconds: 60],
+    # Per user and address when signed in, per address when not.
+    oauth_authorize: [limit: 60, window_seconds: 60],
+    oauth_authorize_anonymous: [limit: 600, window_seconds: 60],
+    # Per grant, which is one signed-in device. Refreshes and revocations count apart.
+    oauth_grant: [limit: 30, window_seconds: 60],
+    # Per authorization code.
+    oauth_code: [limit: 10, window_seconds: 60],
+    # Unknown tokens and codes and bad logout tokens, per address.
+    oauth_bad_request: [limit: 600, window_seconds: 60],
     mcp: [limit: 60, window_seconds: 60],
     docs_search: [limit: 120, window_seconds: 60],
     rum_session_summary: [limit: 120, window_seconds: 60],
@@ -72,6 +94,7 @@ defmodule ServiceRadar.Security.RateLimiter do
   @type bucket :: atom() | binary()
   @type subject_key :: term()
   @type opts :: [limit: pos_integer(), window_seconds: pos_integer()]
+  @type place :: {bucket(), subject_key(), integer()}
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -117,6 +140,35 @@ defmodule ServiceRadar.Security.RateLimiter do
   end
 
   @doc """
+  Takes one place in every `{bucket, key}` of `limits`, or in none when one is
+  full. The error names the full limit with the longest wait.
+
+  A place counts like a recorded attempt until `give_back/1` returns it.
+  """
+  @spec take([{bucket(), subject_key()}]) ::
+          {:ok, [place()]} | {:error, {bucket(), subject_key()}, pos_integer()}
+  def take(limits) do
+    resolved = Enum.map(limits, fn {bucket, key} -> {bucket, key, resolve_bucket(bucket)} end)
+    GenServer.call(__MODULE__, {:take, resolved})
+  end
+
+  @doc """
+  Returns places from `take/1`, locally and on peers. A place that `clear/2`
+  has already removed stays removed.
+  """
+  @spec give_back([place()]) :: :ok
+  def give_back([]), do: :ok
+  def give_back(places), do: GenServer.call(__MODULE__, {:give_back, places})
+
+  @doc "Returns how many more attempts `{bucket, key}` has in the current window."
+  @spec remaining(bucket(), subject_key(), opts()) :: non_neg_integer()
+  def remaining(bucket, key, opts \\ []) do
+    {limit, window} = resolve_bucket(bucket, opts)
+    attempts = get_attempts({bucket, key}, System.system_time(:second) - window)
+    max(0, limit - length(attempts))
+  end
+
+  @doc """
   `Palisade.RateLimit` callback.
 
   `Palisade.Plug.RateLimit` passes `key` as `{bucket, subject}`. This
@@ -130,9 +182,13 @@ defmodule ServiceRadar.Security.RateLimiter do
       when is_integer(limit) and limit > 0 and is_integer(window_ms) and window_ms > 0 do
     window = max(1, div(window_ms, 1000))
 
-    case check_and_record(bucket, subject, limit: limit, window_seconds: window) do
+    opts = [limit: limit, window_seconds: window]
+
+    case check_and_record(bucket, subject, opts) do
       :ok ->
-        {:allow, requests_remaining({bucket, subject}, limit, window), window_ms}
+        # This request is counted, so the header never claims a full budget, not
+        # even when the count was cleared in between.
+        {:allow, min(limit - 1, remaining(bucket, subject, opts)), window_ms}
 
       {:error, retry_after} when is_integer(retry_after) and retry_after > 0 ->
         {:deny, retry_after * 1000}
@@ -159,11 +215,7 @@ defmodule ServiceRadar.Security.RateLimiter do
   def resolve_bucket(bucket, opts \\ []) do
     config = Application.get_env(:serviceradar_core, __MODULE__, [])
     default = Keyword.get(config, :default_bucket, @built_in_default_bucket)
-
-    buckets =
-      Map.merge(@built_in_buckets, config |> Keyword.get(:buckets, %{}) |> normalize_buckets())
-
-    base = Map.get(buckets, bucket, default)
+    base = Map.get(named_buckets(config), bucket, default)
     limit = Keyword.get(opts, :limit, Keyword.get(base, :limit, 60))
     window = Keyword.get(opts, :window_seconds, Keyword.get(base, :window_seconds, 60))
     {limit, window}
@@ -253,6 +305,37 @@ defmodule ServiceRadar.Security.RateLimiter do
     end
   end
 
+  def handle_call({:take, limits}, _from, state) do
+    now = System.system_time(:second)
+
+    full =
+      for {bucket, key, {limit, window}} <- limits,
+          {:error, retry_after} <- [do_check(bucket, key, limit, window, now)],
+          do: {{bucket, key}, retry_after}
+
+    if full == [] do
+      places =
+        for {bucket, key, {_limit, window}} <- limits do
+          write_attempt(bucket, key, now, window)
+          broadcast({:peer_record, bucket, key, now, window})
+          {bucket, key, now}
+        end
+
+      {:reply, {:ok, places}, state}
+    else
+      {limit, retry_after} = Enum.max_by(full, &elem(&1, 1))
+      {:reply, {:error, limit, retry_after}, state}
+    end
+  end
+
+  def handle_call({:give_back, places}, _from, state) do
+    Enum.each(places, &drop_attempt/1)
+    # A plain message, not a cast: a peer on a release that does not know it
+    # ignores the message, but an unknown cast would stop its limiter.
+    Enum.each(peer_pids(), &send(&1, {:peer_give_back, places}))
+    {:reply, :ok, state}
+  end
+
   def handle_call({:record, bucket, key, window}, _from, state) do
     now = System.system_time(:second)
     write_attempt(bucket, key, now, window)
@@ -323,23 +406,12 @@ defmodule ServiceRadar.Security.RateLimiter do
 
   def handle_info({:nodedown, _node}, state), do: {:noreply, state}
 
-  def handle_info(_, state), do: {:noreply, state}
-
-  # check_and_record has already counted this request. An empty table means
-  # the write was not visible yet; charge one so the header cannot claim a
-  # full budget for a request that was just allowed.
-  defp requests_remaining(cache_key, limit, window) do
-    now = System.system_time(:second)
-
-    case :ets.lookup(__table__(), cache_key) do
-      [{^cache_key, attempts}] ->
-        in_window = Enum.count(attempts, &(&1 >= now - window))
-        max(0, limit - in_window)
-
-      [] ->
-        max(0, limit - 1)
-    end
+  def handle_info({:peer_give_back, places}, state) do
+    Enum.each(places, &drop_attempt/1)
+    {:noreply, state}
   end
+
+  def handle_info(_, state), do: {:noreply, state}
 
   defp do_check(bucket, key, limit, window, now \\ nil) do
     now = now || System.system_time(:second)
@@ -364,6 +436,15 @@ defmodule ServiceRadar.Security.RateLimiter do
     :ok
   end
 
+  defp drop_attempt({bucket, key, ts}) do
+    cache_key = {bucket, key}
+
+    case List.delete(get_attempts(cache_key, 0), ts) do
+      [] -> :ets.delete(@table, cache_key)
+      attempts -> :ets.insert(@table, {cache_key, attempts})
+    end
+  end
+
   defp get_attempts(cache_key, window_start) do
     case :ets.lookup(@table, cache_key) do
       [{^cache_key, attempts}] -> Enum.filter(attempts, &(&1 >= window_start))
@@ -371,9 +452,11 @@ defmodule ServiceRadar.Security.RateLimiter do
     end
   end
 
+  # Attempts in the same second have equal timestamps and are still separate
+  # attempts, so each timestamp stays as often as the side with more of them has it.
   defp merge_timestamps(bucket, key, incoming) do
     existing = get_attempts({bucket, key}, 0)
-    (existing ++ incoming) |> Enum.uniq() |> Enum.sort(:desc)
+    Enum.sort(existing ++ (incoming -- existing), :desc)
   end
 
   defp peer_pids do
@@ -465,13 +548,11 @@ defmodule ServiceRadar.Security.RateLimiter do
 
   defp cleanup_expired do
     now = System.system_time(:second)
-    # Keep timestamps for at least 24h so long-window buckets (e.g. the
-    # 24h backoff bucket added by the lockout work) still see history.
-    # Bucket-specific filtering still happens at read time.
-    cutoff = now - 86_400
+    buckets = named_buckets(Application.get_env(:serviceradar_core, __MODULE__, []))
 
     :ets.foldl(
-      fn {key, attempts}, _acc ->
+      fn {{bucket, _subject} = key, attempts}, _acc ->
+        cutoff = now - retention_seconds(buckets[bucket])
         filtered = Enum.filter(attempts, &(&1 >= cutoff))
 
         if Enum.empty?(filtered) do
@@ -485,6 +566,14 @@ defmodule ServiceRadar.Security.RateLimiter do
       :ok,
       @table
     )
+  end
+
+  # Only the caller knows the window of a bucket without a name, so it is kept a day.
+  defp retention_seconds(nil), do: 86_400
+  defp retention_seconds(bucket), do: Keyword.get(bucket, :window_seconds, 60)
+
+  defp named_buckets(config) do
+    Map.merge(@built_in_buckets, config |> Keyword.get(:buckets, %{}) |> normalize_buckets())
   end
 
   defp normalize_buckets(buckets) when is_map(buckets), do: buckets

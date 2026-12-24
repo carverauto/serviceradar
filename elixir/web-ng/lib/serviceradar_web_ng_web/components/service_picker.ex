@@ -422,14 +422,19 @@ defmodule ServiceRadarWebNGWeb.Components.ServicePicker do
           </span>
         </div>
 
-        <div :if={@picker.error} id="service-picker-error" role="alert" class="text-xs text-rose-400">
+        <div
+          :if={@picker.error}
+          id="service-picker-error"
+          role="alert"
+          class="text-xs text-rose-600 dark:text-rose-400"
+        >
           {@picker.error}
         </div>
         <div
           :if={@picker.notice}
           id="service-picker-notice"
           role="status"
-          class="text-xs text-amber-400"
+          class="text-xs text-amber-700 dark:text-amber-400"
         >
           {@picker.notice}
         </div>

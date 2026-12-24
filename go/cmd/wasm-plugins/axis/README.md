@@ -2,7 +2,7 @@
 
 ServiceRadar TinyGo/WASM plugin for AXIS cameras running AXIS OS 10, 11, 12 or legacy firmware.
 
-## Current Scope (v0.3.1)
+## Current Scope (v0.4.0)
 - [Fleet polling and streaming inventory](#config) with batched VAPIX requests
 - VAPIX prefers SHA-256 Digest over MD5 Digest (including batched 401 challenge/response retries per page). It accepts challenges that offer `qop="auth"` or omit `qop`, skips challenges that offer only `auth-int`, and falls back to Basic if no supported Digest challenge remains.
 - Basic device identity polling via JSON-RPC `POST /axis-cgi/basicdeviceinfo.cgi` (`getAllProperties` with `getAllUnrestrictedProperties` fallback), enriched with `param.cgi` (`MACAddress`, `Soc`, `Architecture`) and legacy `GET` fallback
@@ -29,8 +29,9 @@ Output:
 - `bazel-bin/build/wasm_plugins/axis_camera_stream_bundle.zip`
 - `bazel-bin/build/wasm_plugins/axis_camera_stream_bundle.sha256`
 
-The same Wasm artifact exports both bundle variants:
+The same Wasm artifact exports both bundle variants and on-demand PTZ control:
 - `run_check` for discovery/status/event polling
+- `control_camera_ptz` for [camera movement](#camera-movement)
 - `stream_camera` for the reference live-media bridge path
 
 Each bundle contains the canonical import shape:
@@ -163,6 +164,37 @@ the plugin reads the basic device information of the camera at the selected
 address, unless the requested id is that address, and answers
 `source_not_found` when a different camera answers there, so a camera replaced
 since inventory ran never supplies a still for the one it replaced.
+
+## Camera Movement
+
+`control_camera_ptz` answers one
+[agent PTZ request](../../../pkg/agent/camera_ptz_run.go) with a
+`serviceradar.camera_ptz.v1` document and never runs inventory. `open` finds the
+camera as snapshots do, reads its PTZ abilities and preset names, and returns a
+locator that later requests carry so that they skip those steps. A stop without
+a locator repeats them.
+
+All commands go to `/axis-cgi/com/ptz.cgi`:
+
+| Request | Arguments |
+| --- | --- |
+| move | `continuouspantiltmove=<pan>,<tilt>&continuouszoommove=<zoom>` |
+| stop | `move=stop`, with `&continuouszoommove=0` when the camera has zoom; only `continuouszoommove=0` when zoom is all it has |
+| home | `move=home` |
+| preset | `gotoserverpresetname=<name>` |
+| list presets | `query=presetposall` |
+
+A move names only axes the camera reports. VAPIX documents `move=stop` for
+pan/tilt only, so zoom is stopped by its speed. A camera that has neither
+pan/tilt nor presets is not sent `move=stop`, because refusing it would refuse
+the zoom stop too. A named preset on a camera without presets, or a blank one,
+is `ptz_unsupported` and is not sent. The camera account needs "Viewer with
+access to PTZ controls"; otherwise the answer is `ptz_not_permitted`. VAPIX
+reports a refusal as HTTP 200 with a body starting `Error:`, which becomes
+`camera_control_queue_enabled` when it mentions the queue, `preset_not_found`
+for a preset, and `ptz_unsupported` otherwise. A refused stop on a camera with
+pan/tilt or zoom is `invalid_response` instead: the camera may still be moving,
+and the agent does not retry a stop that is `ptz_unsupported`.
 
 ## Required Capabilities
 

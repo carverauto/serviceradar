@@ -447,13 +447,15 @@ defmodule ServiceRadar.Camera.RecordingHealth do
         not MapSet.member?(mapped_member_names, fetch_field(pol, :nvr_member))
       end)
 
+    registered_sids = MapSet.new(local_bindings, &to_string(fetch_field(&1, :storage_id)))
+
     members =
       Enum.map(known_sids, fn sid ->
         member_reservations =
           Map.get(reservations.by_storage, sid, zero_storage_reservations())
 
-        build_single_storage_summary(
-          sid,
+        sid
+        |> build_single_storage_summary(
           Map.get(member_by_sid, sid),
           Map.get(settings_by_sid, sid),
           Map.get(measurements_by_sid, sid, %{}),
@@ -463,6 +465,7 @@ defmodule ServiceRadar.Camera.RecordingHealth do
           continuous_policies,
           member_reservations
         )
+        |> Map.put(:storage_registered?, MapSet.member?(registered_sids, sid))
       end)
 
     {members, unassigned_continuous}

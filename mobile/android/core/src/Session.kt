@@ -97,6 +97,10 @@ class Session(
     suspend fun post(path: ServerPath, body: JsonObject): ByteArray =
         authorized { token -> api.postJson(path, token, body) }
 
+    /** Asks for a file as [ApiClient.postForFile] does, with the same rules as [get]. */
+    suspend fun postForFile(path: ServerPath, body: JsonObject, type: String, maxResponseBytes: Int): HttpResponse =
+        authorized { token -> api.postForFile(path, token, body, type, maxResponseBytes) }
+
     /**
      * Deletes the tokens, then asks the server to end the session. The server may be out of
      * reach, or the tokens unreadable; they are gone from this phone either way.

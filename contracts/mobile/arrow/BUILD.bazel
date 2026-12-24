@@ -1,0 +1,42 @@
+load("@aspect_bazel_lib//lib:write_source_files.bzl", "write_source_files")
+
+# Arrow files of map layers, written by the server's own encoder from invented rows, and
+# what a reader must find in each. The Arrow readers of both mobile apps are tested with
+# them. The diff tests of :update_files fail when a copy is stale. After an intended
+# change of the encoder or the cases (//elixir/serviceradar_srql/native/srql_nif), run:
+#
+#     bazel run --config=remote //contracts/mobile/arrow:update_files
+_FILES = [
+    name + extension
+    for name in [
+        "decimal_text",
+        "sites_200",
+        "types_with_nulls",
+        "unicode_text",
+        "zero_rows",
+    ]
+    for extension in [
+        ".arrow",
+        ".json",
+    ]
+]
+
+genrule(
+    name = "generated_files",
+    outs = ["generated/" + name for name in _FILES],
+    cmd = "$(execpath //elixir/serviceradar_srql/native/srql_nif:write_arrow_files) $(RULEDIR)/generated",
+    tools = ["//elixir/serviceradar_srql/native/srql_nif:write_arrow_files"],
+)
+
+write_source_files(
+    name = "update_files",
+    files = {
+        name: ":generated/" + name
+        for name in _FILES
+    },
+)
+
+exports_files(
+    _FILES,
+    visibility = ["//visibility:public"],
+)

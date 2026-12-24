@@ -206,7 +206,8 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.Index do
   end
 
   @impl true
-  def handle_info({:horizon_flash, level, message}, socket) when level in [:info, :error] do
+  def handle_info({flash, level, message}, socket)
+      when flash in [:horizon_flash, :map_tiles_flash] and level in [:info, :error] do
     {:noreply, put_flash(socket, level, message)}
   end
 
@@ -237,29 +238,15 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.Index do
 
   @impl true
   def handle_event("mapbox_save", %{"mapbox" => params}, socket) do
-    actor = get_actor(socket)
-    record = socket.assigns.mapbox_settings || load_mapbox_settings(actor)
-    update_params = build_mapbox_update_params(params)
+    case RBAC.authorize_current(socket.assigns.current_scope, ["settings.integrations.manage"]) do
+      {:ok, scope} ->
+        {:noreply, socket |> assign(:current_scope, scope) |> save_mapbox_settings(params)}
 
-    result =
-      case record do
-        %MapboxSettings{} ->
-          MapboxSettings.update_settings(record, update_params, actor: actor)
-
-        _ ->
-          MapboxSettings.create(update_params, actor: actor)
-      end
-
-    case result do
-      {:ok, %MapboxSettings{} = updated} ->
+      {:error, _} ->
         {:noreply,
          socket
-         |> put_flash(:info, "Mapbox settings saved")
-         |> assign(:mapbox_settings, updated)
-         |> assign(:mapbox_form, mapbox_settings_to_form(updated))}
-
-      {:error, err} ->
-        {:noreply, put_flash(socket, :error, "Failed to save Mapbox settings: #{format_ash_error(err)}")}
+         |> put_flash(:error, "Not authorized to manage integrations")
+         |> redirect(to: ~p"/settings/profile")}
     end
   end
 
@@ -669,6 +656,38 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.Index do
   end
 
   defp normalize_settings_tab(_), do: "crm_ipam"
+
+  defp save_mapbox_settings(socket, params) do
+    scope = socket.assigns.current_scope
+    update_params = build_mapbox_update_params(params)
+
+    record =
+      case socket.assigns.mapbox_settings || MapboxSettings.get_settings(scope: scope) do
+        %MapboxSettings{} = settings -> settings
+        {:ok, %MapboxSettings{} = settings} -> settings
+        _ -> nil
+      end
+
+    result =
+      case record do
+        %MapboxSettings{} ->
+          MapboxSettings.update_settings(record, update_params, scope: scope)
+
+        _ ->
+          MapboxSettings.create(update_params, scope: scope)
+      end
+
+    case result do
+      {:ok, %MapboxSettings{} = updated} ->
+        socket
+        |> put_flash(:info, "Mapbox settings saved")
+        |> assign(:mapbox_settings, updated)
+        |> assign(:mapbox_form, mapbox_settings_to_form(updated))
+
+      {:error, err} ->
+        put_flash(socket, :error, "Failed to save Mapbox settings: #{format_ash_error(err)}")
+    end
+  end
 
   defp load_mapbox_settings(actor) do
     case MapboxSettings.get_settings(actor: actor) do
@@ -1158,6 +1177,14 @@ defmodule ServiceRadarWebNGWeb.Settings.IntegrationsLive.Index do
             <div class="text-sm text-sr-muted">Mapbox settings are unavailable.</div>
           <% end %>
         </.ui_panel>
+
+        <.live_component
+          :if={@settings_tab == "mapbox" && @mapbox_settings}
+          module={ServiceRadarWebNGWeb.Settings.IntegrationsLive.MapTiles}
+          id="map-tiles"
+          scope={@current_scope}
+          settings={@mapbox_settings}
+        />
 
         <.live_component
           :if={@settings_tab == "horizon"}

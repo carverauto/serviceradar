@@ -108,7 +108,14 @@ defmodule ServiceRadarSRQL.Native do
   @doc """
   Encode normalized SRQL row JSON into an Apache Arrow IPC file payload.
   """
-  def encode_arrow_json(_columns, _rows_json), do: :erlang.nif_error(:nif_not_loaded)
+  def encode_arrow_json(columns, rows_json), do: encode_arrow_json(columns, rows_json, [])
+
+  @doc """
+  As `encode_arrow_json/2`, with the columns in `float64_columns` always written
+  as Float64. A number stored as text is converted; any other value that is not
+  a finite number becomes null.
+  """
+  def encode_arrow_json(_columns, _rows_json, _float64_columns), do: :erlang.nif_error(:nif_not_loaded)
 
   @doc """
   Decode an Arancini Cap'n Proto update payload into JSON.

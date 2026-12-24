@@ -326,6 +326,11 @@ export class CameraRelayCanvasPlayer extends CameraRelayPlayer {
     this.lastTimestampUs = null
     this.decodedFrameCount = 0
     this.droppedFrameCount = 0
+    this.paused = false
+  }
+
+  setPaused(paused) {
+    this.paused = Boolean(paused)
   }
 
   close() {
@@ -444,13 +449,18 @@ export class CameraRelayCanvasPlayer extends CameraRelayPlayer {
         this.catchingUp = false
       }
 
+      this.decodedFrameCount += 1
+      if (this.paused) {
+        this.showPicture()
+        return
+      }
+
       if (this.canvas.width !== videoFrame.codedWidth || this.canvas.height !== videoFrame.codedHeight) {
         this.canvas.width = videoFrame.codedWidth
         this.canvas.height = videoFrame.codedHeight
       }
 
       this.context.drawImage(videoFrame, 0, 0, this.canvas.width, this.canvas.height)
-      this.decodedFrameCount += 1
       this.setStatus(`Rendering live video (${this.decodedFrameCount} frames)`)
       this.showPicture()
     } finally {
@@ -472,6 +482,11 @@ export class CameraRelayMsePlayer extends CameraRelayPlayer {
     this.fedFrameCount = 0
     this.playingHandler = null
     this.errorHandler = null
+    this.paused = false
+  }
+
+  setPaused(paused) {
+    this.paused = Boolean(paused)
   }
 
   close() {
@@ -549,7 +564,7 @@ export class CameraRelayMsePlayer extends CameraRelayPlayer {
       compositionTimeOffset: compositionTimeOffsetMs,
     })
 
-    this.setStatus(`Streaming live video via MSE (${this.fedFrameCount} frames)`)
+    if (!this.paused) this.setStatus(`Streaming live video via MSE (${this.fedFrameCount} frames)`)
     return {decoded: true, frame}
   }
 

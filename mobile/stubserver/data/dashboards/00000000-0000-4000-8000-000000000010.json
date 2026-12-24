@@ -1,0 +1,44 @@
+{
+  "folder": {
+    "id": "00000000-0000-4000-8000-000000000010",
+    "title": "SITE01"
+  },
+  "breadcrumbs": [
+    {
+      "id": "00000000-0000-4000-8000-000000000010",
+      "title": "SITE01"
+    }
+  ],
+  "folders": [
+    {
+      "id": "00000000-0000-4000-8000-000000000011",
+      "title": "Closet A",
+      "path": [
+        {
+          "id": "00000000-0000-4000-8000-000000000010",
+          "title": "SITE01"
+        }
+      ]
+    }
+  ],
+  "dashboards": [
+    {
+      "type": "authored",
+      "id": "00000000-0000-4000-8000-000000000004",
+      "title": "Access switches",
+      "description": null,
+      "favorite": false,
+      "template": false,
+      "folder_id": null,
+      "path": [
+        {
+          "id": "00000000-0000-4000-8000-000000000010",
+          "title": "SITE01"
+        }
+      ],
+      "web_path": "/dashboard/access-switches"
+    }
+  ],
+  "templates": [],
+  "next_page": null
+}

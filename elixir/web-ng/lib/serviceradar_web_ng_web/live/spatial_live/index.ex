@@ -61,7 +61,7 @@ defmodule ServiceRadarWebNGWeb.SpatialLive.Index do
               </div>
               <div class="flex items-center gap-1 ml-4">
                 <span class="text-sr-muted">
-                  Drag to Pan | Scroll to Zoom | Option+Drag to Orbit
+                  Drag to Pan | ⌘/Ctrl+Scroll to Zoom | Option+Drag to Orbit
                 </span>
               </div>
             </div>

@@ -1,0 +1,237 @@
+{
+  "layers": [
+    {
+      "id": "links",
+      "type": "line",
+      "source_position": ["a_lng", "a_lat"],
+      "target_position": ["b_lng", "b_lat"],
+      "width": 3,
+      "min_zoom": 2,
+      "max_zoom": 22
+    },
+    {
+      "id": "flights",
+      "type": "arc",
+      "source_position": ["a_lng", "a_lat"],
+      "target_position": ["b_lng", "b_lat"],
+      "color": "warning"
+    },
+    {
+      "id": "sites",
+      "type": "scatterplot",
+      "position": ["longitude", "latitude"],
+      "fill_color_field": "status",
+      "fill_color_map": {"up": "ok", "down": "critical"},
+      "radius_field": "ap_count",
+      "cluster": {
+        "radius_pixels": 50,
+        "disable_at_zoom": 7,
+        "aggregate_fields": ["ap_count", "down_count"],
+        "fill_color": "brand"
+      }
+    },
+    {
+      "id": "dense",
+      "type": "scatterplot",
+      "position": ["longitude", "latitude"],
+      "radius": 6,
+      "cluster": {"radius_pixels": 80, "disable_at_zoom": 20, "fill_color": {"light": "#f1ca78", "dark": "#8a5300"}}
+    },
+    {"id": "plain", "type": "scatterplot", "position": ["longitude", "latitude"], "radius": 6},
+    {
+      "id": "names",
+      "type": "text",
+      "position": ["longitude", "latitude"],
+      "text_field": "name",
+      "size": 12,
+      "min_zoom": 5,
+      "max_zoom": 18
+    }
+  ],
+  "theme": "light",
+  "assets": "asset://map",
+  "style": {
+    "version": 8,
+    "glyphs": "asset://map/glyphs/{fontstack}/{range}.pbf",
+    "sources": {
+      "map:countries": {"type": "geojson", "data": "asset://map/countries.geojson"},
+      "links": {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}},
+      "flights": {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}},
+      "sites": {
+        "type": "geojson",
+        "data": {"type": "FeatureCollection", "features": []},
+        "cluster": true,
+        "clusterRadius": 50,
+        "clusterMaxZoom": 6,
+        "maxzoom": 18,
+        "clusterProperties": {"sum0": ["+", ["get", "sum0"]], "sum1": ["+", ["get", "sum1"]]}
+      },
+      "dense": {
+        "type": "geojson",
+        "data": {"type": "FeatureCollection", "features": []},
+        "cluster": true,
+        "clusterRadius": 80,
+        "clusterMaxZoom": 19,
+        "maxzoom": 20,
+        "clusterProperties": {}
+      },
+      "plain": {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}},
+      "names": {"type": "geojson", "data": {"type": "FeatureCollection", "features": []}}
+    },
+    "layers": [
+      {"id": "map:sea", "type": "background", "paint": {"background-color": "#eff4f1"}},
+      {"id": "map:land", "type": "fill", "source": "map:countries", "paint": {"fill-color": "#fcfdfd"}},
+      {
+        "id": "map:borders",
+        "type": "line",
+        "source": "map:countries",
+        "paint": {"line-color": "#74877e", "line-width": 0.5}
+      },
+      {
+        "id": "links",
+        "type": "line",
+        "source": "links",
+        "minzoom": 2,
+        "layout": {"line-cap": "round", "line-join": "round"},
+        "paint": {"line-color": ["get", "color"], "line-width": 3}
+      },
+      {
+        "id": "flights",
+        "type": "line",
+        "source": "flights",
+        "layout": {"line-cap": "round", "line-join": "round"},
+        "paint": {"line-color": ["get", "color"], "line-width": 2}
+      },
+      {
+        "id": "sites",
+        "type": "circle",
+        "source": "sites",
+        "filter": ["!", ["has", "point_count"]],
+        "paint": {
+          "circle-radius": ["get", "radius"],
+          "circle-color": ["get", "color"],
+          "circle-stroke-width": 1,
+          "circle-stroke-color": "#fcfdfd"
+        }
+      },
+      {
+        "id": "sites:clusters",
+        "type": "circle",
+        "source": "sites",
+        "filter": ["has", "point_count"],
+        "paint": {
+          "circle-radius": ["step", ["get", "point_count"], 16, 100, 20, 1000, 26],
+          "circle-color": "#076b3e",
+          "circle-stroke-width": 1,
+          "circle-stroke-color": "#fcfdfd"
+        }
+      },
+      {
+        "id": "sites:counts",
+        "type": "symbol",
+        "source": "sites",
+        "filter": ["has", "point_count"],
+        "layout": {
+          "text-field": ["get", "point_count_abbreviated"],
+          "text-font": ["NotoSans-Regular"],
+          "text-size": 12,
+          "text-allow-overlap": true,
+          "text-ignore-placement": true
+        },
+        "paint": {"text-color": "#f8fffb"}
+      },
+      {
+        "id": "sites:sums",
+        "type": "symbol",
+        "source": "sites",
+        "filter": ["has", "point_count"],
+        "layout": {
+          "text-field": [
+            "concat",
+            "ap count ",
+            ["number-format", ["get", "sum0"], {"max-fraction-digits": 1}],
+            "\ndown count ",
+            ["number-format", ["get", "sum1"], {"max-fraction-digits": 1}]
+          ],
+          "text-font": ["NotoSans-Regular"],
+          "text-size": 10,
+          "text-anchor": "top",
+          "text-offset": [
+            "step",
+            ["get", "point_count"],
+            ["literal", [0, 1.8]],
+            100,
+            ["literal", [0, 2.2]],
+            1000,
+            ["literal", [0, 2.8]]
+          ]
+        },
+        "paint": {"text-color": "#0b1720", "text-halo-color": "#fcfdfd", "text-halo-width": 1.5}
+      },
+      {
+        "id": "dense",
+        "type": "circle",
+        "source": "dense",
+        "filter": ["!", ["has", "point_count"]],
+        "paint": {
+          "circle-radius": ["get", "radius"],
+          "circle-color": ["get", "color"],
+          "circle-stroke-width": 1,
+          "circle-stroke-color": "#fcfdfd"
+        }
+      },
+      {
+        "id": "dense:clusters",
+        "type": "circle",
+        "source": "dense",
+        "filter": ["has", "point_count"],
+        "paint": {
+          "circle-radius": ["step", ["get", "point_count"], 16, 100, 20, 1000, 26],
+          "circle-color": "#f1ca78",
+          "circle-stroke-width": 1,
+          "circle-stroke-color": "#fcfdfd"
+        }
+      },
+      {
+        "id": "dense:counts",
+        "type": "symbol",
+        "source": "dense",
+        "filter": ["has", "point_count"],
+        "layout": {
+          "text-field": ["get", "point_count_abbreviated"],
+          "text-font": ["NotoSans-Regular"],
+          "text-size": 12,
+          "text-allow-overlap": true,
+          "text-ignore-placement": true
+        },
+        "paint": {"text-color": "#0b1720"}
+      },
+      {
+        "id": "plain",
+        "type": "circle",
+        "source": "plain",
+        "paint": {
+          "circle-radius": ["get", "radius"],
+          "circle-color": ["get", "color"],
+          "circle-stroke-width": 1,
+          "circle-stroke-color": "#fcfdfd"
+        }
+      },
+      {
+        "id": "names",
+        "type": "symbol",
+        "source": "names",
+        "minzoom": 5,
+        "maxzoom": 18,
+        "layout": {
+          "text-field": ["get", "text"],
+          "text-font": ["NotoSans-Regular"],
+          "text-size": 12,
+          "text-anchor": "bottom",
+          "text-offset": [0, -1.3333333333]
+        },
+        "paint": {"text-color": ["get", "color"], "text-halo-color": "#fcfdfd", "text-halo-width": 1.5}
+      }
+    ]
+  }
+}

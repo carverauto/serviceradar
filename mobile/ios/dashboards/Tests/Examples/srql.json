@@ -1,0 +1,11 @@
+{
+  "results": [
+    {"device_id": "example:1", "uid": "example:1", "hostname": "host01", "tags": {"site_code": "SITE01"}},
+    {"device_id": "example:2", "uid": "example:2", "hostname": null, "tags": {}}
+  ],
+  "pagination": {"next_cursor": "cursor-2", "prev_cursor": null, "limit": 2},
+  "schema": {"columns": ["hostname", "device_id", "tags"]},
+  "viz": null,
+  "error": null,
+  "notice": "The vulnerability data is old."
+}

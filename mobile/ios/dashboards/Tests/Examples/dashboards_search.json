@@ -1,0 +1,8 @@
+{
+  "folders": [{"id": "a1000000-0000-4000-8000-000000000002", "title": "Closet 1", "path": [{"id": "a1000000-0000-4000-8000-000000000001", "title": "SITE01"}]}],
+  "dashboards": [
+    {"type": "authored", "id": "d1000000-0000-4000-8000-000000000001", "title": "Site overview", "description": null, "favorite": true,
+     "template": false, "folder_id": null, "path": [{"id": "a1000000-0000-4000-8000-000000000001", "title": "SITE01"}], "web_path": "/dashboard/d1000000-0000-4000-8000-000000000001"}
+  ],
+  "next_page": 3
+}

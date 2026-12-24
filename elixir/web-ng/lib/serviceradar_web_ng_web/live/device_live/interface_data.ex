@@ -566,7 +566,7 @@ defmodule ServiceRadarWebNGWeb.DeviceLive.InterfaceData do
       source: source
     } = normalize_metric_interface(fav_iface)
 
-    query_opts = Keyword.take(opts, [:time_range, :bucket, :limit])
+    query_opts = Keyword.take(opts, [:time_range, :bucket])
     query = MetricsQuery.build_counter_query(device_uid, if_index, metrics_selected, source, query_opts)
 
     fetch_metric_panels(srql_module, query, scope, iface_name, if_index, reference_lines)

@@ -1,13 +1,17 @@
-"""The app asks for what it needs and nothing more."""
+"""The app contains everything a map loads by name, and asks for what it needs and nothing more."""
 
+import json
 import os
 import unittest
 import xml.etree.ElementTree as ElementTree
+import zipfile
 
 ANDROID_NAME = "{http://schemas.android.com/apk/res/android}name"
 
 ASKED = {
     "android.permission.INTERNET",
+    # Bazel leaves out what libraries ask for, and MapLibre crashes at the start without it.
+    "android.permission.ACCESS_NETWORK_STATE",
     "android.permission.USE_BIOMETRIC",
     # androidx.core asks for it, so that receivers it registers as not exported only take broadcasts
     # of this app on Android 12 and older. Only apps signed with the same key can hold it.
@@ -16,6 +20,22 @@ ASKED = {
 
 
 class BundleContentTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with zipfile.ZipFile(os.environ["BUNDLE"]) as bundle:
+            cls.sizes = {entry.filename: entry.file_size for entry in bundle.infolist()}
+            cls.countries = json.loads(bundle.read("base/assets/map/countries.geojson"))
+
+    def test_the_map_files_and_their_licences_are_where_the_app_looks_for_them(self):
+        self.assertGreater(len(self.countries["features"]), 150)
+        self.assertGreater(self.sizes["base/assets/map/glyphs/NotoSans-Regular/0-255.pbf"], 10_000)
+        for licence in ("maplibre-android.md", "natural-earth.md", "noto-sans.txt"):
+            self.assertIn(f"base/assets/map/licenses/{licence}", self.sizes)
+
+    def test_phones_get_both_render_engines(self):
+        for engine in ("libmaplibre.so", "libmaplibre-opengl.so"):
+            self.assertIn(f"base/lib/arm64-v8a/{engine}", self.sizes)
+
     def test_the_app_asks_only_for_the_network_and_the_app_lock(self):
         manifest = ElementTree.parse(os.environ["MANIFEST"]).getroot()
         asked = {

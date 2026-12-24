@@ -1,0 +1,13 @@
+{
+  "folder": {"id": "a1000000-0000-4000-8000-000000000002", "title": "Closet 1"},
+  "breadcrumbs": [{"id": "a1000000-0000-4000-8000-000000000001", "title": "SITE01"}, {"id": "a1000000-0000-4000-8000-000000000002", "title": "Closet 1"}],
+  "folders": [],
+  "dashboards": [],
+  "templates": [
+    {"type": "authored", "id": "d1000000-0000-4000-8000-000000000002", "title": "Closet template", "description": null, "favorite": false,
+     "template": true, "folder_id": "a1000000-0000-4000-8000-000000000002", "path": [{"id": "a1000000-0000-4000-8000-000000000001", "title": "SITE01"}],
+     "web_path": "/dashboard/d1000000-0000-4000-8000-000000000002?folder=a1000000-0000-4000-8000-000000000002"}
+  ],
+  "favorites": [],
+  "next_page": null
+}

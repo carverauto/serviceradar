@@ -84,8 +84,8 @@ func TestEncodeBehavesLikeACamera(t *testing.T) {
 		maxBitrate  int
 		maxKeyframe int
 	}{
-		{RenditionMain, "1920x1080", 4_500_000, 300_000},
-		{RenditionSub, "640x360", 800_000, 80_000},
+		{RenditionMain, "1920x1080", 2_300_000, 75_000},
+		{RenditionSub, "640x360", 750_000, 30_000},
 	} {
 		t.Run(string(tc.rendition), func(t *testing.T) {
 			// framecrc lists stream, dts, pts, duration, size and checksum

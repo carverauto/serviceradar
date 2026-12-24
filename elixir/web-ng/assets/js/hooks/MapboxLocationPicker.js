@@ -1,5 +1,7 @@
 import mapboxgl from "mapbox-gl"
 
+import {MAPBOX_WHEEL_SURFACE, installWheelZoomGate} from "../utils/wheel_zoom_gate"
+
 function parseCoord(value) {
   const n = Number.parseFloat(value)
   return Number.isFinite(n) ? n : null
@@ -7,6 +9,7 @@ function parseCoord(value) {
 
 export default {
   mounted() {
+    this._removeWheelZoomGate = installWheelZoomGate(this.el, MAPBOX_WHEEL_SURFACE)
     this._init()
   },
 
@@ -23,6 +26,7 @@ export default {
   },
 
   destroyed() {
+    this._removeWheelZoomGate()
     try {
       this._marker?.remove()
     } catch (_e) {}

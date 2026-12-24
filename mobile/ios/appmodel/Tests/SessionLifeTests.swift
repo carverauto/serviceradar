@@ -9,6 +9,23 @@ import Testing
     var app: AppModel { device.app }
     private let host = "host01.example.com"
 
+    @Test func aRefreshThatIsUnderWayIsNotStartedAgain() async throws {
+        try await device.signIn(to: host)
+        let requests = device.network.requestedHosts.count
+        device.network.isHolding = true
+        app.refresh()
+        try await device.wait { device.network.heldPaths.count == 1 }
+        // Another panel learns at the same time that the session ended.
+        app.refresh()
+        device.network.displayName = "Example Operator 2"
+        device.network.isHolding = false
+        try await device.wait {
+            guard case .ready(_, let bootstrap) = app.state else { return false }
+            return bootstrap.account.name == "Example Operator 2"
+        }
+        #expect(device.network.requestedHosts.count == requests + 1)
+    }
+
     @Test func aRelaunchOpensTheInstallationWithoutAsking() async throws {
         let installation = try await device.signIn(to: host)
         device.relaunch()
@@ -60,6 +77,18 @@ import Testing
         #expect(Set(device.storage.content.tokens.keys) == [other.id])
     }
 
+    @Test func anEndedSessionDeletesTheMapTilesAlthoughItsDataStays() async throws {
+        let installation = try await device.signIn(to: host)
+        let deletions = device.storage.content.tileDeletions
+        device.network.revokeAll(at: host)
+        device.storage.lock(.data)
+        device.relaunch()
+        app.start()
+        try await device.wait { app.state == .failed(.storageUnavailable, during: .signOut(installation)) }
+        #expect(device.storage.content.tileDeletions == deletions + 1)
+        #expect(device.storage.content.tokens[installation.id] == nil)
+    }
+
     @Test func aRefreshThatFailsKeepsTheScreen() async throws {
         try await device.signIn(to: host)
         device.network.set(.offline, for: host)
@@ -75,6 +104,7 @@ import Testing
         device.network.set(.accessDenied, for: host)
         app.refresh()
         try await device.wait { app.state == .failed(.notAllowed, during: .open(installation)) }
+        #expect(app.screens == nil)
         #expect(device.storage.content.tokens[installation.id] != nil)
     }
 
@@ -95,7 +125,7 @@ import Testing
         try device.shown(host)
     }
 
-    @Test(arguments: [MemoryStorage.Part.tokens, .data])
+    @Test(arguments: [MemoryStorage.Part.tokens, .data, .tiles])
     func aSignOutThatLeavesSomethingBehindSaysSo(part: MemoryStorage.Part) async throws {
         let installation = try await device.signIn(to: host)
         device.storage.lock(part)

@@ -5,10 +5,12 @@ use super::{
 use crate::parser::{self, FilterOp, FilterValue, OrderDirection};
 use std::time::Duration as StdDuration;
 
+mod alert_order;
 mod device_queries;
 mod entity_examples;
 mod keyset;
 mod metric_caggs;
+mod mobile_contract;
 mod placeholders;
 mod telemetry_ids;
 mod translation;

@@ -40,7 +40,14 @@ struct RootView: View {
         case .connect, .checking, .failed(_, during: .check):
             ConnectView(model: model)
         case .ready(let installation, let bootstrap):
-            SignedInView(model: model, installation: installation, bootstrap: bootstrap, open: { opened = $0 })
+            if let screens = model.screens {
+                SignedInView(
+                    model: model, installation: installation, bootstrap: bootstrap, screens: screens,
+                    open: { opened = $0 }
+                )
+                // Nothing of one installation's screens may stay when the user opens another.
+                .id(installation.id)
+            }
         case .signIn, .signingIn, .loading, .signingOut, .failed:
             NavigationStack {
                 StatusView(model: model)

@@ -44,10 +44,17 @@ unset, the emitter is inactive.
 | `MQTT_TLS_INSECURE_SKIP_VERIFY` | `false` | Skip TLS server certificate verification (lab/demo only) |
 | `MQTT_USERNAME` / `MQTT_PASSWORD` | *(unset)* | Optional credentials (also supports `*_FILE` variants; `MQTT_PASSWORD` requires `MQTT_USERNAME`) |
 
-## Build
+## Build and publish
 
 ```sh
 bazel test --config=remote //demo/onvif-replayer:onvif_replayer_test
 bazel build --config=remote //demo/onvif-replayer:image
-bazel run //demo/onvif-replayer:image_push
+```
+
+Do not push from a workstation. Publish a signed, promoted image through
+[`.github/workflows/publish-onvif-replayer.yml`](../../.github/workflows/publish-onvif-replayer.yml)
+(`image` defaults to `onvif-replayer`):
+
+```sh
+gh workflow run publish-onvif-replayer.yml --ref staging
 ```

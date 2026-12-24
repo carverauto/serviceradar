@@ -4,14 +4,14 @@ defmodule ServiceRadarWebNGWeb.OAuth.TokenResponse do
   import Phoenix.Controller, only: [json: 2]
   import Plug.Conn
 
-  alias ServiceRadar.Security.RateLimiter
-  alias ServiceRadarWebNGWeb.ClientIP
+  alias ServiceRadarWebNGWeb.Plugs.RateLimit
+  alias ServiceRadarWebNGWeb.SignInLimits
 
-  @doc "Records one request against the code-grant budget of the caller's address."
-  @spec rate_limit(Plug.Conn.t()) :: :ok | {:rate_limited, integer()}
-  def rate_limit(conn) do
-    case RateLimiter.check_and_record(:oauth_authorization_code, ClientIP.get(conn)) do
-      :ok -> :ok
+  @doc "Counts one request for the known grant or code in `found`, or else as a bad one of the caller's address."
+  @spec rate_limit(Plug.Conn.t(), atom(), {:ok, term()} | {:error, atom()}) :: :ok | {:rate_limited, pos_integer()}
+  def rate_limit(conn, bucket, found) do
+    case RateLimit.take(conn, SignInLimits.oauth(conn, bucket, found)) do
+      {:ok, _conn} -> :ok
       {:error, retry_after} -> {:rate_limited, retry_after}
     end
   end

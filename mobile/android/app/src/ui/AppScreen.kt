@@ -5,6 +5,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -39,15 +40,15 @@ fun AppScreen(model: AppModel) {
     }
 
     val listed = saved.takeIf { over == Feature.MANAGE_INSTALLATIONS }
-    // The screen below stays, so that the user comes back to it as it was.
+    // The screen below stays, so that the user comes back to the same tab.
     Box {
-        CurrentScreen(model, isFirst = saved == null, ::open)
+        CurrentScreen(model, isFirst = saved == null, isCovered = listed != null, ::open)
         listed?.let { InstallationsScreen(it, model, onClose = { over = null }) }
     }
 }
 
 @Composable
-private fun CurrentScreen(model: AppModel, isFirst: Boolean, onOpen: (Feature) -> Unit) {
+private fun CurrentScreen(model: AppModel, isFirst: Boolean, isCovered: Boolean, onOpen: (Feature) -> Unit) {
     val state by model.state.collectAsState()
     val openInstallations = { onOpen(Feature.MANAGE_INSTALLATIONS) }
     when (val now = state) {
@@ -77,7 +78,10 @@ private fun CurrentScreen(model: AppModel, isFirst: Boolean, onOpen: (Feature) -
             openInstallations,
         )
 
-        is AppState.Ready -> ShellScreen(now, onOpen, onAdd = model::addInstallation)
+        // Another installation starts with fresh tabs.
+        is AppState.Ready -> key(now.installation.id) {
+            ShellScreen(now, isCovered, onOpen, onAdd = model::addInstallation)
+        }
 
         is AppState.SigningOut -> WaitingScreen(
             stringResource(R.string.signing_out, now.installation.displayName),

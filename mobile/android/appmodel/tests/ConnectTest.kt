@@ -170,4 +170,24 @@ class ConnectTest {
         assertEquals(AppState.Connect(), phone.settle())
         assertEquals(emptyMap<String, String>(), phone.storage.texts)
     }
+
+    @Test
+    fun anUnreadableListStaysUntilTheMapTilesAreGone() = runTest {
+        val phone = Phone(this, internet)
+        phone.storage.registry.write("{\"version\":2}".toByteArray())
+        val before = phone.storage.texts
+        phone.areTilesStuck = true
+        phone.app.start()
+        assertEquals(Problem.SAVED_LIST_UNREADABLE, phone.failure().problem)
+        phone.app.startOver()
+        assertEquals(Problem.STORAGE_UNAVAILABLE, phone.failure().problem)
+        phone.app.retry()
+        assertEquals(Problem.SAVED_LIST_UNREADABLE, phone.failure().problem)
+        assertEquals(before, phone.storage.texts)
+
+        phone.areTilesStuck = false
+        phone.app.startOver()
+        assertEquals(AppState.Connect(), phone.settle())
+        assertEquals(emptyMap<String, String>(), phone.storage.texts)
+    }
 }

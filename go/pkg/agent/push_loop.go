@@ -127,6 +127,7 @@ type PushLoop struct {
 	endpointInventoryFreshSem  chan struct{}
 	cameraRelayManager         *cameraRelayManager
 	remoteConsoleManager       *remoteConsoleManager
+	cameraPTZ                  *cameraPTZManager
 	applicationHTTPMu          sync.Mutex
 	applicationHTTPSessions    map[string]*remoteaccess.ApplicationHTTPAdapter
 	applicationHTTPRequests    map[string]map[string]*applicationHTTPRequestState
@@ -351,6 +352,7 @@ func newPushLoop(server *Server, gateway *agentgateway.GatewayClient, interval t
 		endpointInventoryFreshSem:      make(chan struct{}, 1),
 		cameraRelayManager:             cameraRelayManager,
 		remoteConsoleManager:           remoteConsoleManager,
+		cameraPTZ:                      newServerCameraPTZManager(server, log),
 		readSystemdUnitStatus:          readSystemdUnitStatusDefault,
 		hostNetworkVisibilitySupported: runtimeSupportsHostNetworkVisibility,
 		addonHost:                      host,
@@ -533,6 +535,10 @@ func remoteAccessKnownHostsFile(server *Server) string {
 func (p *PushLoop) Start(ctx context.Context) error {
 	// Ensure done is closed when Start exits (only once)
 	defer p.doneOnce.Do(func() { close(p.done) })
+
+	// Runs before done closes, while the plugins are still loaded.
+	defer p.cameraPTZ.Shutdown()
+	p.cameraPTZ.Recover()
 
 	runCtx, cancel := context.WithCancel(ctx)
 	p.cancelMu.Lock()

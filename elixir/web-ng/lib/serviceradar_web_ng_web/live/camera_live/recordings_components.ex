@@ -29,6 +29,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   attr :stream_profiles, :list, default: []
   attr :live_mode?, :boolean, default: false
   attr :live_tile, :map, default: nil
+  attr :live_overlay_labels, :list, default: []
   attr :ptz, :map, default: nil
   attr :roi_drawer_open?, :boolean, default: false
   attr :roi_paint_mode, :string, default: "focus"
@@ -252,6 +253,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
         stream_profiles={@stream_profiles}
         live_mode?={@live_mode?}
         live_tile={@live_tile}
+        live_overlay_labels={@live_overlay_labels}
         ptz={@ptz}
         roi_drawer_open?={@roi_drawer_open?}
         roi_paint_mode={@roi_paint_mode}
@@ -478,6 +480,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   attr :stream_profiles, :list, required: true
   attr :live_mode?, :boolean, default: false
   attr :live_tile, :map, default: nil
+  attr :live_overlay_labels, :list, default: []
   attr :ptz, :map, default: nil
   attr :roi_drawer_open?, :boolean, default: false
   attr :roi_paint_mode, :string, default: "focus"
@@ -703,7 +706,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
       |> assign(:roi_total_cells, roi_total_cells)
       |> assign(:time_basis_label, format_time_basis(time_basis, time_uncertainty))
       |> assign(:time_basis_short, to_string(time_basis))
-      |> assign(:has_provisional?, any_provisional?(buckets, blocks))
       |> assign(:has_local_only_after_archive?, any_local_only_after_archive?(buckets, blocks))
       |> assign(:scheduled_continuous?, coverage_field(coverage, :scheduled_continuous?) == true)
       |> assign(:recorder_running?, coverage_field(coverage, :continuous_recording_active?) == true)
@@ -943,11 +945,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
             </div>
           </div>
 
-          <%!-- Sleek Dark Pill Zoom Slider (- ━━●━━ +) --%>
+          <%!-- Pill Zoom Slider (- ━━●━━ +) --%>
           <form
             id="camera-timeline-zoom-form"
             phx-change="set_timeline_zoom"
-            class="mt-1.5 flex items-center gap-1 rounded-full border border-zinc-700/60 bg-zinc-900/90 px-1.5 py-0.5 text-zinc-100 shadow-xs"
+            class="mt-1.5 flex items-center gap-1 rounded-full border border-sr-line bg-sr-canvas px-1.5 py-0.5 text-sr-ink shadow-xs"
           >
             <button
               id="camera-timeline-zoom-out"
@@ -956,7 +958,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
               phx-value-direction="out"
               disabled={@timeline_span == "7d"}
               title="Zoom out"
-              class="flex size-4 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-zinc-300 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-35"
+              class="flex size-4 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-sr-muted transition-colors hover:bg-sr-subtle hover:text-sr-ink disabled:opacity-35"
             >
               -
             </button>
@@ -979,11 +981,11 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
               phx-value-direction="in"
               disabled={@timeline_span == "15m"}
               title="Zoom in"
-              class="flex size-4 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-zinc-300 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-35"
+              class="flex size-4 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-sr-muted transition-colors hover:bg-sr-subtle hover:text-sr-ink disabled:opacity-35"
             >
               +
             </button>
-            <span class="shrink-0 pl-0.5 font-mono text-[9px] font-medium text-zinc-400">
+            <span class="shrink-0 pl-0.5 font-mono text-[9px] font-medium text-sr-muted">
               {@timeline_span}
             </span>
           </form>
@@ -1014,7 +1016,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                   class={[
                     "rounded py-0.5 text-[10px] font-medium transition-colors",
                     if(@timeline_span == span,
-                      do: "bg-sr-ink text-sr-surface",
+                      do: "bg-sr-brand/15 text-sr-brand",
                       else: "text-sr-muted hover:text-sr-ink"
                     )
                   ]}
@@ -1182,7 +1184,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                     :for={{bucket, idx} <- @vertical_buckets}
                     id={"camera-timeline-bucket-#{idx}"}
                     data-bucket-state={bucket_state_name(bucket)}
-                    data-provisional={to_string(bucket_provisional?(bucket))}
                     title={bucket_title(bucket)}
                     class={[
                       "w-full flex-1",
@@ -1249,7 +1250,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 ]}
               >
                 <span :if={marker.merged_count > 1} data-role="event-cluster-count">
-                  {marker.cluster_count}
+                  {if(marker.cluster_count > 99, do: "99+", else: marker.cluster_count)}
                 </span>
                 <span class="sr-only">{marker.title}</span>
               </button>
@@ -1450,15 +1451,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 {@time_basis_label}
               </.ui_badge>
               <.ui_badge
-                :if={@has_provisional?}
-                id="camera-timeline-provisional-badge"
-                data-role="provisional-copy-badge"
-                variant="warning"
-                size="xs"
-              >
-                provisional
-              </.ui_badge>
-              <.ui_badge
                 :if={@reanchors != []}
                 id="camera-timeline-reanchor-badge"
                 variant="outline"
@@ -1519,7 +1511,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                   class={[
                     "rounded px-2 py-0.5 text-[11px] font-medium transition-colors",
                     if(@timeline_source == val,
-                      do: "bg-sr-ink text-sr-surface",
+                      do: "bg-sr-brand/15 text-sr-brand",
                       else: "text-sr-muted hover:text-sr-ink"
                     )
                   ]}
@@ -1584,8 +1576,22 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
               <div
                 id="camera-timeline-live-screen"
                 data-fullscreen-stage
-                class="sr-camera-live-stage overflow-hidden rounded-lg border border-sr-line bg-black"
+                class="sr-camera-live-stage relative overflow-hidden rounded-lg border border-sr-line bg-black"
               >
+                <div
+                  :if={@live_overlay_labels != []}
+                  id="camera-live-stream-metadata-overlays"
+                  class="pointer-events-none absolute top-3 left-3 z-20 flex max-w-[90%] flex-col items-start gap-1.5"
+                >
+                  <div
+                    :for={item <- @live_overlay_labels}
+                    id={"camera-live-overlay-#{item.id}"}
+                    class="inline-flex items-center gap-1.5 rounded-md border border-amber-400/70 bg-zinc-950/90 px-2.5 py-1 text-xs font-semibold text-amber-300 shadow-lg backdrop-blur-sm"
+                  >
+                    <span class="size-2 shrink-0 rounded-full bg-amber-400"></span>
+                    <span class="truncate">{item.label}</span>
+                  </div>
+                </div>
                 <CameraRelayComponents.relay_player
                   :if={@live_tile && @live_tile.session}
                   session={@live_tile.session}
@@ -1595,6 +1601,8 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                   liveview_webrtc_signaling={true}
                   notify_viewer_ready={true}
                   fullscreen={true}
+                  pausable={true}
+                  notify_pause_change={true}
                 />
                 <div
                   :if={@live_tile && @live_tile[:retired]}
@@ -1606,6 +1614,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                     retired={@live_tile.retired}
                     timezone={@timezone}
                     recordings_event="switch_recordings_mode"
+                    on_dark={true}
                   />
                 </div>
                 <div
@@ -1746,7 +1755,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 aria-valuenow="0"
                 aria-valuemax="0"
                 tabindex="0"
-                class="mt-2 select-none rounded-lg border border-sr-line bg-zinc-950/90 px-2.5 pt-2 pb-1.5"
+                class="mt-2 select-none rounded-lg border border-sr-line bg-sr-canvas px-2.5 pt-2 pb-1.5"
               >
                 <div
                   data-role="scrubber-track"
@@ -1821,7 +1830,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 <%!-- Subtle Scrubber Time Ticks --%>
                 <div
                   data-role="scrubber-ticks"
-                  class="mt-1 flex items-center justify-between font-mono text-[9px] text-zinc-400"
+                  class="mt-1 flex items-center justify-between font-mono text-[9px] text-sr-muted"
                 >
                 </div>
               </div>
@@ -2188,7 +2197,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 class={[
                   "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium transition-colors",
                   if(@timeline_clips_mode == mode_val,
-                    do: "bg-sr-ink text-sr-surface",
+                    do: "bg-sr-brand/15 text-sr-brand",
                     else: "text-sr-muted hover:text-sr-ink"
                   )
                 ]}
@@ -2355,7 +2364,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 class={[
                   "rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors",
                   if((@timeline_min_severity || 0) == sev_val,
-                    do: "bg-sr-ink text-sr-surface",
+                    do: "bg-sr-brand/15 text-sr-brand",
                     else: "text-sr-muted hover:text-sr-ink"
                   )
                 ]}
@@ -2882,14 +2891,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                       }
                       profile={@recording_evidence.profile}
                     />
-                    <.ui_badge
-                      :if={block_provisional?(block)}
-                      data-role="block-provisional-badge"
-                      variant="warning"
-                      size="xs"
-                    >
-                      provisional
-                    </.ui_badge>
                     <.ui_badge :if={block_reanchored?(block)} variant="outline" size="xs">
                       Clock re-anchored
                     </.ui_badge>
@@ -3297,7 +3298,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
               aria-valuenow="0"
               aria-valuemax="0"
               tabindex="0"
-              class="mt-2 select-none rounded-lg border border-sr-line bg-zinc-950/90 px-2.5 pt-2 pb-1.5"
+              class="mt-2 select-none rounded-lg border border-sr-line bg-sr-canvas px-2.5 pt-2 pb-1.5"
             >
               <div
                 data-role="scrubber-track"
@@ -3358,7 +3359,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
 
               <div
                 data-role="scrubber-ticks"
-                class="mt-1 flex items-center justify-between font-mono text-[9px] text-zinc-400"
+                class="mt-1 flex items-center justify-between font-mono text-[9px] text-sr-muted"
               >
               </div>
             </div>
@@ -3683,14 +3684,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
     to_string(state)
   end
 
-  defp bucket_provisional?(bucket) do
-    coverage_field(bucket, :provisional?) == true or coverage_field(bucket, :provisional) == true
-  end
-
-  defp block_provisional?(block) do
-    coverage_field(block, :provisional?) == true or coverage_field(block, :provisional) == true
-  end
-
   defp block_reanchored?(block) do
     coverage_field(block, :reanchored?) == true or coverage_field(block, :reanchored) == true
   end
@@ -3699,15 +3692,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
     label = copy_state_label(bucket_state_name(bucket))
     reason = coverage_field(bucket, :gap_reason) || coverage_field(bucket, :reason)
 
-    cond do
-      bucket_provisional?(bucket) -> "#{label} (provisional)"
-      not is_nil(reason) -> "#{label}: #{reason}"
-      true -> label
-    end
-  end
-
-  defp any_provisional?(buckets, blocks) do
-    Enum.any?(buckets, &bucket_provisional?/1) or Enum.any?(blocks, &block_provisional?/1)
+    if is_nil(reason), do: label, else: "#{label}: #{reason}"
   end
 
   defp any_local_only_after_archive?(buckets, blocks) do
@@ -3964,7 +3949,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   defp build_event_markers(clips, from_us, to_us, now_us)
        when is_list(clips) and is_integer(from_us) and is_integer(to_us) and to_us > from_us do
     span_us = to_us - from_us
-    min_gap = 2.2
+    min_gap = 5.5
 
     clips
     |> Enum.filter(fn clip ->
@@ -4203,7 +4188,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
 
   defp build_window_scrubber_events(_, _, _, _), do: []
 
-  @max_horizontal_scrubber_events 60
+  @max_horizontal_scrubber_events 24
 
   defp cluster_dense_scrubber_events(events, _play_from_us, _play_to_us)
        when length(events) <= @max_horizontal_scrubber_events, do: events

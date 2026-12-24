@@ -5,6 +5,8 @@ import java.io.IOException
 import java.util.UUID
 import javax.crypto.SecretKey
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 
 /** Everything the app keeps on the phone. Each installation has its own tokens and cache. */
@@ -38,5 +40,28 @@ class FileStorage(private val root: File, private val io: CoroutineDispatcher, p
 
     private suspend fun delete(directory: File) = withContext(io) {
         if (!directory.deleteRecursively()) throw IOException("could not delete ${directory.name}")
+    }
+}
+
+/** [files], and the pictures of background maps, which the phone keeps for all installations in a place of its own. */
+class MapTileStorage(private val files: AppStorage, private val deleteTiles: suspend () -> Unit) : AppStorage by files {
+    override suspend fun deleteCache(id: UUID) {
+        val cache = attempt { files.deleteCache(id) }
+        val tiles = attempt { deleteTiles() }
+        if (cache != null && tiles != null) cache.addSuppressed(tiles)
+        (cache ?: tiles)?.let { throw it }
+    }
+
+    override suspend fun deleteEverything() {
+        deleteTiles()
+        files.deleteEverything()
+    }
+
+    private suspend fun attempt(block: suspend () -> Unit): Exception? = try {
+        block()
+        null
+    } catch (e: Exception) {
+        currentCoroutineContext().ensureActive()
+        e
     }
 }

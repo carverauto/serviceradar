@@ -30,21 +30,21 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComponents do
 
     ~H"""
     <article
-      class="sr-authored-dashboard-panel rounded-lg border border-slate-800/80 bg-[#0f172a]/95 text-slate-100 shadow-xl shadow-cyan-950/20 backdrop-blur-md"
+      class="sr-authored-dashboard-panel rounded-lg border border-sr-line bg-sr-surface text-sr-ink shadow-sm"
       style={@style}
     >
-      <div class="flex shrink-0 flex-col gap-2 border-b border-slate-800/80 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+      <div class="flex shrink-0 flex-col gap-2 border-b border-sr-line px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
         <div class="min-w-0">
           <div class="flex flex-wrap items-center gap-2">
-            <h2 class="truncate text-sm font-semibold text-slate-100">{@panel.title}</h2>
+            <h2 class="truncate text-sm font-semibold text-sr-ink">{@panel.title}</h2>
             <.ui_badge :if={refresh_interval_label(@panel)} size="xs" variant="ghost">
               {refresh_interval_label(@panel)}
             </.ui_badge>
           </div>
-          <p class="mt-1 truncate font-mono text-xs text-slate-400">{@panel.srql_query}</p>
+          <p class="mt-1 truncate font-mono text-xs text-sr-muted">{@panel.srql_query}</p>
         </div>
         <div class="flex shrink-0 flex-wrap items-center gap-1">
-          <.ui_badge size="sm" variant="outline" class="border-cyan-500/30 text-cyan-300">
+          <.ui_badge size="sm" variant="outline" class="border-sr-brand/30 text-sr-brand">
             {@panel.visual_type}
           </.ui_badge>
           <.panel_action_menu
@@ -57,7 +57,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComponents do
       </div>
       <div
         :if={@expanded_srql?}
-        class="shrink-0 border-b border-slate-800/80 bg-slate-950/60 px-4 py-3"
+        class="shrink-0 border-b border-sr-line bg-sr-canvas px-4 py-3"
       >
         <pre class="overflow-x-auto whitespace-pre-wrap font-mono text-xs"><%= @panel.srql_query %></pre>
       </div>
@@ -88,7 +88,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComponents do
 
     ~H"""
     <article
-      class="sr-authored-dashboard-panel rounded-lg border border-error/30 bg-[#0f172a]/95 text-slate-100"
+      class="sr-authored-dashboard-panel rounded-lg border border-error/30 bg-sr-surface text-sr-ink"
       style={@style}
     >
       <div class="flex shrink-0 flex-col gap-2 border-b border-error/20 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
@@ -104,7 +104,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComponents do
       </div>
       <div
         :if={@expanded_srql?}
-        class="shrink-0 border-b border-slate-800/80 bg-slate-950/60 px-4 py-3"
+        class="shrink-0 border-b border-sr-line bg-sr-canvas px-4 py-3"
       >
         <pre class="overflow-x-auto whitespace-pre-wrap font-mono text-xs"><%= @panel.srql_query %></pre>
       </div>
@@ -118,7 +118,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComponents do
   def panel_result(assigns) do
     ~H"""
     <article
-      class="sr-authored-dashboard-panel rounded-lg border border-slate-800/80 bg-[#0f172a]/95 p-4 text-sm text-slate-400"
+      class="sr-authored-dashboard-panel rounded-lg border border-sr-line bg-sr-surface p-4 text-sm text-sr-muted"
       style={@style}
     >
       {@panel.title}
@@ -207,17 +207,17 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComponents do
       <div>
         <div
           id={"authored-dashboard-panel-#{@panel.id}-stat-value"}
-          class="text-4xl font-semibold tracking-normal text-slate-100"
+          class="text-4xl font-semibold tracking-normal text-sr-ink"
         >
-          <span>{@stat.text}</span><span class="text-xl text-slate-400">{@stat.unit}</span>
+          <span>{@stat.text}</span><span class="text-xl text-sr-muted">{@stat.unit}</span>
         </div>
         <div
           id={"authored-dashboard-panel-#{@panel.id}-stat-label"}
-          class="mt-2 text-sm text-slate-400"
+          class="mt-2 text-sm text-sr-muted"
         >
           {@stat.label}
         </div>
-        <div :if={@trend_summary} class="mt-2 text-xs text-slate-500">
+        <div :if={@trend_summary} class="mt-2 text-xs text-sr-muted">
           {Stat.trend_text(@trend_summary)}
         </div>
       </div>
@@ -249,8 +249,8 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComponents do
 
     ~H"""
     <div class="flex h-full min-h-0 flex-col gap-2">
-      <div class="shrink-0 text-sm font-medium text-slate-100">Pivot Table</div>
-      <div class="min-h-0 flex-1 overflow-auto rounded-lg border border-slate-800/80">
+      <div class="shrink-0 text-sm font-medium text-sr-ink">Pivot Table</div>
+      <div class="min-h-0 flex-1 overflow-auto rounded-lg border border-sr-line">
         <table class={ui_table_class(size: "sm")}>
           <thead>
             <tr>
@@ -308,7 +308,7 @@ defmodule ServiceRadarWebNGWeb.AuthoredDashboardLive.PanelComponents do
     assigns = assign(assigns, :table, Table.build(assigns.panel, assigns.rows, assigns.fields))
 
     ~H"""
-    <div class="h-full min-h-0 overflow-auto rounded-lg border border-slate-800/80">
+    <div class="h-full min-h-0 overflow-auto rounded-lg border border-sr-line">
       <table class={ui_table_class(size: "sm")}>
         <thead>
           <tr>
