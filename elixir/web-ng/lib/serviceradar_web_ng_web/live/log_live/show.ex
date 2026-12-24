@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
   alias ServiceRadarWebNGWeb.Components.PromotionRuleBuilder
   alias ServiceRadarWebNGWeb.Observability.DetailStreamComponents
   alias ServiceRadarWebNGWeb.Observability.ResourceDetail
+  alias ServiceRadarWebNGWeb.Observability.StreamQueryModalComponent
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
 
@@ -33,6 +34,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
      |> assign(:stream_entries, [])
      |> assign(:stream_severity, "all")
      |> assign(:stream_query, nil)
+     |> assign(:stream_query_modal_open, false)
      |> assign(:stream_cursor, nil)
      |> assign(:stream_next_cursor, nil)
      |> assign(:stream_prev_cursor, nil)
@@ -111,6 +113,10 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
   def handle_event("set_stream_severity", %{"severity" => severity}, socket)
       when severity in ~w(all info warn warning error debug) do
     {:noreply, assign(socket, :stream_severity, severity)}
+  end
+
+  def handle_event("open_stream_query_modal", _params, socket) do
+    {:noreply, assign(socket, :stream_query_modal_open, true)}
   end
 
   def handle_event("stream_next", _params, socket) do
@@ -219,6 +225,17 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
   end
 
   @impl true
+  def handle_info(:stream_query_modal_closed, socket) do
+    {:noreply, assign(socket, :stream_query_modal_open, false)}
+  end
+
+  def handle_info({:stream_query_applied, query}, socket) when is_binary(query) do
+    {:noreply,
+     socket
+     |> assign(:stream_query_modal_open, false)
+     |> apply_stream_query(query)}
+  end
+
   def handle_info({:rule_builder_closed}, socket) do
     {:noreply, assign(socket, :show_rule_builder, false)}
   end
@@ -276,6 +293,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
             severity_filters={~w(all info warn error debug)}
             context_label={Map.get(@log, "service_name")}
             stream_query={@stream_query || Map.get(@srql, :query)}
+            editable_query={true}
             has_prev={@stream_page > 1}
             has_next={is_binary(@stream_next_cursor) and @stream_next_cursor != ""}
             empty_label="No matching entries"
@@ -310,6 +328,16 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
       </div>
 
       <.live_component
+        :if={@stream_query_modal_open}
+        module={StreamQueryModalComponent}
+        id="log-stream-query-modal"
+        title="Log stream query"
+        entity="logs"
+        query={@stream_query || Map.get(@srql, :query)}
+        current_scope={@current_scope}
+      />
+
+      <.live_component
         :if={@show_rule_builder}
         module={PromotionRuleBuilder}
         id="rule-builder"
@@ -318,9 +346,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
       />
     </Layouts.app>
     """
-  end
 
-  # -- data loading -----------------------------------------------------------
+    # -- data loading -----------------------------------------------------------
+  end
 
   defp load_log(result, scope) do
     case result do
@@ -436,6 +464,20 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
         fallback
       end
 
+    apply_stream_query(socket, query)
+  end
+
+  defp apply_stream_query(socket, raw_query) when is_binary(raw_query) do
+    fallback = socket.assigns.stream_query || stream_query_for_log(socket.assigns.log)
+    trimmed = String.trim(raw_query)
+
+    query =
+      if trimmed != "" and String.contains?(trimmed, "in:logs") do
+        strip_embedded_limit(trimmed)
+      else
+        fallback
+      end
+
     {stream, next_cursor, prev_cursor} =
       load_stream_page(
         query,
@@ -482,6 +524,9 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
         error: nil,
         loading: false
       })
+
+      # -- detail header / meta ---------------------------------------------------
+
       |> sync_builder_state(query)
 
     assign(socket, :srql, srql)
@@ -528,8 +573,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
   end
 
   defp page_title_for(_, log_id), do: "Log · #{String.slice(to_string(log_id), 0, 8)}"
-
-  # -- detail header / meta ---------------------------------------------------
 
   attr(:log, :map, required: true)
   attr(:log_id, :string, required: true)
@@ -700,6 +743,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
       </div>
     </div>
     """
+
+    # -- message hero -----------------------------------------------------------
   end
 
   # Main log viewer with a single equality filter (service / source IP).
@@ -717,8 +762,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
       ~p"/observability/logs?#{%{q: query}}"
     end
   end
-
-  # -- message hero -----------------------------------------------------------
 
   attr(:log, :map, required: true)
   attr(:body_mode, :string, required: true)
@@ -941,6 +984,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
       </div>
     </div>
     """
+
+    # -- message helpers --------------------------------------------------------
   end
 
   attr :log, :map, required: true
@@ -978,8 +1023,6 @@ defmodule ServiceRadarWebNGWeb.LogLive.Show do
     </div>
     """
   end
-
-  # -- message helpers --------------------------------------------------------
 
   defp log_message(log) when is_map(log), do: Map.get(log, "body") || Map.get(log, "message") || ""
 

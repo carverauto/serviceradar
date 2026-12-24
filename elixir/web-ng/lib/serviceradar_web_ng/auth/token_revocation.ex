@@ -1,19 +1,23 @@
 defmodule ServiceRadarWebNG.Auth.TokenRevocation do
   @moduledoc """
   Cluster-safe token revocation service backed by CNPG.
+
+  A revocation that cannot be read is not one that does not exist. The checks then
+  answer `{:error, :revocation_unavailable}`: whoever asks accepts no token and
+  issues none, but ends nothing either, because the token may still be good.
   """
 
   use GenServer
 
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Identity.RevokedToken
+  alias ServiceRadarWebNG.Auth.UserSockets
 
   require Logger
 
   @table :revoked_tokens
   @cleanup_interval to_timeout(hour: 1)
   @default_ttl_seconds 30 * 24 * 60 * 60
-  @user_marker_ttl_seconds 366 * 24 * 60 * 60
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -46,47 +50,42 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
     end
   end
 
-  @spec check_revoked(String.t() | nil) :: :ok | {:error, :revoked}
+  @spec check_revoked(String.t() | nil) :: :ok | {:error, :revoked | :revocation_unavailable}
   def check_revoked(nil), do: :ok
 
   def check_revoked(jti) when is_binary(jti) do
     case lookup_active_entry(jti) do
       {:ok, _entry} -> {:error, :revoked}
       :not_found -> :ok
+      {:error, _unavailable} = error -> error
     end
   end
 
   @spec revoke_all_for_user(String.t(), keyword()) :: :ok | {:error, term()}
   def revoke_all_for_user(user_id, opts \\ []) when is_binary(user_id) do
     reason = Keyword.get(opts, :reason, :user_tokens_revoked)
-    revoked_before = DateTime.utc_now()
 
-    entry = %{
-      jti: user_marker_jti(user_id),
-      user_id: user_id,
-      reason: reason,
-      revoked_at: revoked_before,
-      revoked_before: revoked_before,
-      expires_at: DateTime.add(revoked_before, user_marker_ttl_ms(), :millisecond)
-    }
-
-    case persist_entry(entry) do
-      {:ok, persisted} ->
-        cache_entry(persisted)
-        Logger.info("Token revoked", jti: persisted.jti, user_id: persisted.user_id, reason: persisted.reason)
+    case RevokedToken.revoke_user(user_id, normalize_reason(reason), actor: system_actor()) do
+      {:ok, marker} ->
+        Logger.info("Token revoked", jti: marker.jti, user_id: user_id, reason: reason)
         :ok
 
-      {:error, reason} = error ->
-        Logger.warning("Failed to persist token revocation", jti: entry.jti, reason: inspect(reason))
-        error
+      {:error, error} = failure ->
+        Logger.warning("Failed to persist token revocation",
+          jti: RevokedToken.user_marker_jti(user_id),
+          reason: inspect(error)
+        )
+
+        failure
     end
   end
 
   @doc """
   Revokes every Guardian token issued to a user and disconnects their live
-  sockets. The broadcast still runs when persistence fails so connected
-  sessions end immediately; callers retain the inactive-user check as the
-  durable authorization boundary for deactivation.
+  sockets and streams (see `ServiceRadarWebNG.Auth.UserSockets`). The broadcast
+  still runs when persistence fails so connected sessions end immediately; callers
+  retain the inactive-user check as the durable authorization boundary for
+  deactivation.
   """
   @spec end_user_sessions(String.t(), atom()) :: :ok
   def end_user_sessions(user_id, reason) when is_binary(user_id) and is_atom(reason) do
@@ -102,40 +101,32 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
         )
     end
 
-    topic = "users_sessions:#{user_id}"
-
-    Phoenix.PubSub.broadcast(
-      ServiceRadarWebNG.PubSub,
-      topic,
-      %Phoenix.Socket.Broadcast{topic: topic, event: "disconnect", payload: %{}}
-    )
+    UserSockets.end_all(user_id)
   end
 
   @spec check_user_revoked(String.t(), DateTime.t() | integer() | binary() | nil) ::
-          :ok | {:error, :user_revoked}
+          :ok | {:error, :user_revoked | :revocation_unavailable}
   def check_user_revoked(_user_id, nil), do: :ok
 
   def check_user_revoked(user_id, issued_at) when is_binary(user_id) do
-    case lookup_active_entry(user_marker_jti(user_id)) do
+    case lookup_active_entry(RevokedToken.user_marker_jti(user_id)) do
       {:ok, %{revoked_before: %DateTime{} = revoked_before}} ->
         check_revoked_before(issued_at, revoked_before, user_id)
 
-      _ ->
+      {:error, _unavailable} = error ->
+        error
+
+      _no_marker ->
         :ok
     end
   end
 
   @spec check_user_tokens_revoked(String.t(), DateTime.t() | integer() | binary() | nil) ::
-          :ok | {:error, :user_revoked}
+          :ok | {:error, :user_revoked | :revocation_unavailable}
   def check_user_tokens_revoked(user_id, issued_at), do: check_user_revoked(user_id, issued_at)
 
-  @spec get_revocation_info(String.t()) :: {:ok, map()} | :not_found
-  def get_revocation_info(jti) when is_binary(jti) do
-    case lookup_active_entry(jti) do
-      {:ok, entry} -> {:ok, entry}
-      :not_found -> :not_found
-    end
-  end
+  @spec get_revocation_info(String.t()) :: {:ok, map()} | :not_found | {:error, :revocation_unavailable}
+  def get_revocation_info(jti) when is_binary(jti), do: lookup_active_entry(jti)
 
   @spec clear_revocation(String.t()) :: :ok | {:error, term()}
   def clear_revocation(jti) when is_binary(jti) do
@@ -160,7 +151,6 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
   end
 
   defp default_ttl_ms, do: @default_ttl_seconds * 1000
-  defp user_marker_ttl_ms, do: @user_marker_ttl_seconds * 1000
 
   defp schedule_cleanup do
     Process.send_after(self(), :cleanup, @cleanup_interval)
@@ -206,8 +196,8 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
         cache_entry(entry)
         {:ok, entry}
 
-      :not_found ->
-        :not_found
+      other ->
+        other
     end
   end
 
@@ -225,9 +215,16 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
         {:ok, to_entry(record)}
 
       {:error, reason} ->
-        Logger.warning("Failed to read token revocation", jti: jti, reason: inspect(reason))
-        :not_found
+        revocation_unavailable(jti, inspect(reason))
     end
+  catch
+    # A read that raises or exits is a read that failed.
+    kind, reason -> revocation_unavailable(jti, Exception.format_banner(kind, reason, __STACKTRACE__))
+  end
+
+  defp revocation_unavailable(jti, reason) do
+    Logger.error("Failed to read token revocation", jti: jti, reason: reason)
+    {:error, :revocation_unavailable}
   end
 
   defp persist_entry(entry) do
@@ -300,6 +297,10 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
         :ok
     end
   end
+
+  # A user's marker is always read from the database, because any node can move it
+  # forward.
+  defp cache_entry(%{revoked_before: %DateTime{}}), do: :ok
 
   defp cache_entry(entry) do
     if :ets.whereis(@table) != :undefined do
@@ -423,5 +424,4 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocation do
   defp normalize_issued_at(_issued_at), do: :error
 
   defp system_actor, do: SystemActor.system(:token_revocation)
-  defp user_marker_jti(user_id), do: "user:#{user_id}:all"
 end

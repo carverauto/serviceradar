@@ -239,15 +239,18 @@ defmodule ServiceRadarWebNGWeb.McpOAuthTest do
     refute Map.has_key?(tokens, "refresh_token")
   end
 
-  test "a refresh token from a password grant stops working once SSO without an IdP token takes the grant over", %{
+  test "SSO without an IdP token ends a password grant and its refresh token stops working", %{
     user: user
   } do
     {challenge, verifier} = pkce()
     {grant, code} = issue_code!(user, challenge, %{auth_method: :password})
     tokens = exchange_code(code, verifier)
 
-    {rebound, _code} = issue_code!(user, elem(pkce(), 0), %{auth_method: :oidc, idp_iss: "https://idp.example"})
-    assert rebound.id == grant.id
+    {replacement, _code} = issue_code!(user, elem(pkce(), 0), %{auth_method: :oidc, idp_iss: "https://idp.example"})
+    assert replacement.id != grant.id
+
+    {:ok, revoked} = McpOAuthGrant.get_by_id(grant.id, actor: SystemActor.system(:oauth_token))
+    assert revoked.revoked_at
 
     conn = token_conn(%{"grant_type" => "refresh_token", "refresh_token" => tokens["refresh_token"]})
     assert json_response(conn, 400)["error"] == "invalid_grant"

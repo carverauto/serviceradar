@@ -115,7 +115,7 @@ defmodule ServiceRadarWebNGWeb.Auth.KnownBrowserSignInDbTest do
     assert known_browser_failures(email) == 1
   end
 
-  test "only a password that signs in on a web form gives the cookie", %{user: user, email: email} do
+  test "a password that signs in on a web form or is set from a reset link gives the cookie", %{user: user, email: email} do
     refute given_cookie(sign_in("/auth/sign-in", email, "wrong"))
 
     grant = %{"grant_type" => "password", "username" => email, "password" => @password}
@@ -131,9 +131,10 @@ defmodule ServiceRadarWebNGWeb.Auth.KnownBrowserSignInDbTest do
         "user" => %{"password" => password, "password_confirmation" => password}
       })
 
-    assert signed_in?(conn)
-    refute given_cookie(conn)
-    assert given_cookie(sign_in("/auth/sign-in", email, password))
+    refute signed_in?(conn)
+    cookie = given_cookie(conn)
+    lock(email)
+    assert signed_in?(sign_in("/auth/sign-in", email, password, cookie))
   end
 
   defp known_browser(form, email, cookie \\ nil) do
@@ -165,7 +166,7 @@ defmodule ServiceRadarWebNGWeb.Auth.KnownBrowserSignInDbTest do
   defp signed_in?(conn), do: is_binary(get_session(conn, "user_token"))
   defp locked?(conn), do: not signed_in?(conn) and error(conn) =~ "locked"
   defp refused?(conn), do: not signed_in?(conn) and error(conn) =~ "Too many login attempts"
-  defp wrong?(conn), do: not signed_in?(conn) and error(conn) == "Invalid email or password."
+  defp wrong?(conn), do: not signed_in?(conn) and error(conn) =~ "Invalid email or password."
 
   defp error(conn), do: Phoenix.Flash.get(conn.assigns.flash, :error)
 

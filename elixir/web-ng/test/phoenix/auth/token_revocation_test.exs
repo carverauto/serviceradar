@@ -8,6 +8,7 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocationTest do
   use ServiceRadarWebNG.DataCase, async: false
   use ServiceRadarWebNG.AshTestHelpers
 
+  alias ServiceRadar.Identity.RevokedToken
   alias ServiceRadarWebNG.Auth.TokenRevocation
 
   @moduletag :web_ng_shared_fixture_db
@@ -112,6 +113,16 @@ defmodule ServiceRadarWebNG.Auth.TokenRevocationTest do
       # Token issued after revocation should be accepted
       issued_at = DateTime.utc_now()
       assert :ok = TokenRevocation.check_user_tokens_revoked(user_id, issued_at)
+    end
+
+    test "a marker another node wrote later counts at once", %{user_id: user_id} do
+      assert :ok = TokenRevocation.revoke_all_for_user(user_id)
+      issued_at = DateTime.utc_now()
+      assert :ok = TokenRevocation.check_user_tokens_revoked(user_id, issued_at)
+
+      RevokedToken.revoke_user!(user_id, "password_changed", actor: system_actor())
+
+      assert {:error, :user_revoked} = TokenRevocation.check_user_tokens_revoked(user_id, issued_at)
     end
 
     test "accepts unix timestamp for issued_at", %{user_id: user_id} do

@@ -15,7 +15,9 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
   alias ServiceRadar.Identity.Constants
   alias ServiceRadar.Identity.OAuthClient
   alias ServiceRadar.Identity.OAuthClient.Credentials
+  alias ServiceRadarWebNG.OAuth.IdP
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.BrowserApproval
   alias ServiceRadarWebNGWeb.Settings.Shell
 
   @api_credentials_permission Constants.api_credentials_manage_permission()
@@ -298,7 +300,7 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
                         variant="ghost"
                         size="xs"
                         phx-click="copy_value"
-                        phx-value-value={to_string(@revealed_docs_search_client.client.id)}
+                        phx-value-text={to_string(@revealed_docs_search_client.client.id)}
                       >
                         Copy
                       </.ui_button>
@@ -643,7 +645,7 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
             <.ui_button
               type="button"
               phx-click="copy_value"
-              phx-value-value={@client.id}
+              phx-value-text={@client.id}
               size="sm"
               variant="outline"
             >
@@ -719,7 +721,7 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
   end
 
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(_params, session, socket) do
     scope = socket.assigns.current_scope
 
     if RBAC.can?(scope, @api_credentials_permission) do
@@ -727,6 +729,7 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
 
       {:ok,
        socket
+       |> assign(:idp, IdP.from_session(session, scope))
        |> assign(:clients, load_clients(user))
        |> assign(:docs_search_clients, load_docs_search_clients(scope))
        |> assign(:show_create_modal, false)
@@ -774,12 +777,11 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
     # Ensure scopes is a list
     scopes = if is_list(scopes), do: scopes, else: [scopes]
 
-    case Credentials.create_client(user.id,
-           name: name,
-           description: description,
-           scopes: scopes,
-           actor: user
-         ) do
+    create = fn ->
+      Credentials.create_client(user.id, name: name, description: description, scopes: scopes, actor: user)
+    end
+
+    case BrowserApproval.client_credentials(user, socket.assigns.idp, create) do
       {:ok, client, raw_secret} ->
         {:noreply,
          socket
@@ -788,6 +790,9 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
          |> assign(:new_client, client)
          |> assign(:new_secret, raw_secret)
          |> assign(:clients, load_clients(user))}
+
+      {:error, message} when is_binary(message) ->
+        {:noreply, put_flash(socket, :error, message)}
 
       {:error, error} ->
         {:noreply, put_flash(socket, :error, "Failed to create client: #{inspect(error)}")}
@@ -806,7 +811,8 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
     {:noreply, push_event(socket, "clipboard", %{text: id})}
   end
 
-  def handle_event("copy_value", %{"value" => value}, socket) do
+  # Not `value`: the browser overwrites that key with the button's own (empty) value.
+  def handle_event("copy_value", %{"text" => value}, socket) do
     {:noreply, push_event(socket, "clipboard", %{text: value})}
   end
 
@@ -888,11 +894,11 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
       name = params |> Map.get("name", "") |> String.trim()
       description = trim_or_nil(Map.get(params, "description"))
 
-      case Credentials.create_docs_search_client(scope.user.id,
-             name: name,
-             description: description,
-             scope: scope
-           ) do
+      create = fn ->
+        Credentials.create_docs_search_client(scope.user.id, name: name, description: description, scope: scope)
+      end
+
+      case BrowserApproval.client_credentials(scope.user, socket.assigns.idp, create) do
         {:ok, client, raw_secret} ->
           {:noreply,
            socket
@@ -921,7 +927,9 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
 
     with true <- RBAC.can?(scope, @api_credentials_permission),
          {:ok, %OAuthClient{} = client} <- find_docs_search_client(client_id, scope) do
-      case Credentials.rotate_docs_search_client(client, scope: scope) do
+      rotate = fn -> Credentials.rotate_docs_search_client(client, scope: scope) end
+
+      case BrowserApproval.client_credentials(scope.user, socket.assigns.idp, rotate) do
         {:ok, updated, raw_secret} ->
           {:noreply,
            socket
@@ -1010,6 +1018,8 @@ defmodule ServiceRadarWebNGWeb.UserLive.ApiCredentials do
       trimmed -> trimmed
     end
   end
+
+  defp format_ash_error(message) when is_binary(message), do: message
 
   defp format_ash_error(error) do
     Exception.message(error)

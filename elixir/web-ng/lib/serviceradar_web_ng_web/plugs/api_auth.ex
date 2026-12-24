@@ -48,6 +48,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ApiAuth do
   alias ServiceRadarWebNG.ApiTokenUsage
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNGWeb.ClientIP
+  alias ServiceRadarWebNGWeb.StreamSignIn
 
   require Logger
 
@@ -144,7 +145,7 @@ defmodule ServiceRadarWebNGWeb.Plugs.ApiAuth do
     case verify_api_bearer_token(token) do
       {:ok, user, claims} ->
         scope = Scope.for_user(user)
-        conn = assign_scope(conn, scope, user)
+        conn = conn |> assign_scope(scope, user) |> StreamSignIn.put_token(claims)
 
         # Surface the JWT id for downstream auditing (CLI session record_use,
         # dashboard publish events) without re-decoding the token.

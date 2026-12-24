@@ -205,6 +205,13 @@ func (r *ptzRig) took() (requests, events []string) {
 	return requests, events
 }
 
+// releasedAssignments returns a copy of the assignments released so far.
+func (r *ptzRig) releasedAssignments() []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.released...)
+}
+
 func requirePTZ(t *testing.T, rig *ptzRig, wantRequests, wantEvents []string) {
 	t.Helper()
 	requests, events := rig.took()

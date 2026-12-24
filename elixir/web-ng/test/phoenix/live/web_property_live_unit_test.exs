@@ -11,6 +11,7 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLiveUnitTest do
   alias Phoenix.LiveView.Socket
   alias ServiceRadar.Inventory.WebProperty
   alias ServiceRadarWebNG.Accounts.Scope
+  alias ServiceRadarWebNGWeb.BrowserClick
   alias ServiceRadarWebNGWeb.WebPropertyLive.Index
   alias ServiceRadarWebNGWeb.WebPropertyLive.Show
 
@@ -248,6 +249,23 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLiveUnitTest do
       {config_idx, _} = :binary.match(boomerang_text, "window.BOOMR_config")
       {script_idx, _} = :binary.match(boomerang_text, "<script src=")
       assert config_idx < script_idx
+    end)
+  end
+
+  test "the Copy Snippet button copies the snippet it sits next to" do
+    wp = rum_web_property()
+
+    with_otlp_onboarding([http_endpoint: "https://otlp.example.com/"], fn ->
+      {:ok, show_socket} = Show.mount(%{}, %{}, manager_socket())
+      show_socket = Show.apply_property_state(show_socket, wp, [], [], [])
+
+      html = render_component(&Show.render/1, show_socket.assigns)
+      params = BrowserClick.params(html, "#copy-rum-snippet-button")
+
+      assert {:noreply, socket} = Show.handle_event("copy_value", params, show_socket)
+      assert [["clipboard", %{text: text}]] = Phoenix.LiveView.Utils.get_push_events(socket)
+      assert text =~ ~s(beaconUrl: "https://otlp.example.com/rum/v1/beacon")
+      assert text =~ "sr_rum_unit_test_key"
     end)
   end
 

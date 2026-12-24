@@ -2,8 +2,9 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayWebRTCControllerTest do
   use ServiceRadarWebNGWeb.ConnCase, async: false
 
   import ServiceRadarWebNG.AshTestHelpers,
-    only: [admin_user_fixture: 0]
+    only: [admin_user_fixture: 0, system_actor: 0]
 
+  alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Auth.Guardian
   alias ServiceRadarWebNG.TestSupport.CameraRelayWebRTCSignalingManagerStub
 
@@ -231,6 +232,25 @@ defmodule ServiceRadarWebNGWeb.Api.CameraRelayWebRTCControllerTest do
       )
 
     assert json_response(oversized_conn, 400)["error"] == "invalid_request"
+  end
+
+  test "a viewer whose sign-in ends while it starts is closed", %{conn: conn, relay_session_id: relay_session_id} do
+    user = admin_user_fixture()
+    {:ok, token, _claims} = Guardian.create_access_token(user, claims: Guardian.password_claims())
+    viewer_session_id = Ecto.UUID.generate()
+
+    Application.put_env(:serviceradar_web_ng, :camera_relay_webrtc_create_result, fn _relay_session_id, _opts ->
+      User.deactivate!(user, %{}, actor: system_actor())
+      {:ok, %{viewer_session_id: viewer_session_id, signaling_state: "offer_created", offer_sdp: "v=0\r\n..."}}
+    end)
+
+    conn =
+      conn
+      |> put_req_header("authorization", "Bearer #{token}")
+      |> post(~p"/api/camera-relay-sessions/#{relay_session_id}/webrtc/session", %{})
+
+    assert json_response(conn, 401)
+    assert_received {:webrtc_close_session, ^relay_session_id, ^viewer_session_id, _opts}
   end
 
   test "returns 422 when webrtc playback is disabled", %{conn: conn, relay_session_id: relay_session_id} do

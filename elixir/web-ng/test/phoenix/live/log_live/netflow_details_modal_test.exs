@@ -283,7 +283,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsModalTest do
   defp filter_button_value(doc, field) do
     doc
     |> LazyHTML.query("button[phx-click='netflow_modal_filter'][phx-value-field='#{field}']")
-    |> LazyHTML.attribute("phx-value-value")
+    |> LazyHTML.attribute("phx-value-filter")
   end
 
   defp badge_present?(doc, variant_class, expected_label) do

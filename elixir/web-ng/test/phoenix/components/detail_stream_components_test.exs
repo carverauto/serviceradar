@@ -62,4 +62,27 @@ defmodule ServiceRadarWebNGWeb.Components.DetailStreamComponentsTest do
     assert rerendered_ids == ids
     assert LazyHTML.attribute(LazyHTML.query(document, "#review-stream a"), "href") == ["/logs/row-0", "/logs/row-1"]
   end
+
+  test "renders stream query as a clickable button opening the SRQL builder modal when editable" do
+    assigns = %{
+      id: "alert-stream",
+      title: "Alert stream",
+      entries: [],
+      page: 1,
+      page_count: 0,
+      selected_id: "none",
+      stream_severity: "all",
+      severity_filters: ~w(all critical warning info),
+      stream_query: ~s|in:alerts status:"pending" time:last_7d sort:timestamp:desc|,
+      editable_query: true,
+      timezone: "Etc/UTC"
+    }
+
+    html = render_component(&DetailStreamComponents.detail_stream_pane/1, assigns)
+    document = LazyHTML.from_fragment(html)
+    trigger = LazyHTML.query(document, "button#alert-stream-query-trigger")
+
+    assert LazyHTML.attribute(trigger, "phx-click") == ["open_stream_query_modal"]
+    assert html =~ ~s|in:alerts status:&quot;pending&quot; time:last_7d sort:timestamp:desc|
+  end
 end

@@ -1,6 +1,7 @@
 defmodule ServiceRadarWebNGWeb.Api.UserControllerTest do
   use ServiceRadarWebNGWeb.ConnCase, async: true
 
+  alias Phoenix.Socket.Broadcast
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.AshTestHelpers
 
@@ -136,7 +137,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserControllerTest do
       {:ok, reloaded} = Ash.get(User, user.id, scope: scope)
       assert reloaded.status == :inactive
 
-      assert_receive %Phoenix.Socket.Broadcast{event: "disconnect"}
+      assert_receive %Broadcast{event: "disconnect"}
 
       assert {:error, _revoked} =
                ServiceRadarWebNG.Auth.TokenRevocation.check_user_revoked(user.id, issued_before)
@@ -158,6 +159,19 @@ defmodule ServiceRadarWebNGWeb.Api.UserControllerTest do
 
       {:ok, reloaded} = Ash.get(User, user.id, scope: scope)
       assert reloaded.status == :active
+    end
+  end
+
+  describe "POST /api/admin/users/:id/local-login" do
+    test "taking local sign-in from an account has its open sockets asked again", %{conn: conn} do
+      user = AshTestHelpers.viewer_user_fixture()
+      ServiceRadarWebNGWeb.Endpoint.subscribe("users_sessions:#{user.id}")
+
+      assert json_response(post(conn, ~p"/api/admin/users/#{user.id}/local-login", %{"enabled" => true}), 200)
+      refute_received %Broadcast{}
+
+      assert json_response(post(conn, ~p"/api/admin/users/#{user.id}/local-login", %{"enabled" => false}), 200)
+      assert_receive %Broadcast{event: "disconnect"}
     end
   end
 

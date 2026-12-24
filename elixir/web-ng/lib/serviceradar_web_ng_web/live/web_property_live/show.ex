@@ -15,12 +15,14 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
   alias ServiceRadar.Inventory.WebPropertyPubSub
   alias ServiceRadar.Monitoring.ServiceCheck
   alias ServiceRadar.Plugins.PluginAssignment
+  alias ServiceRadarWebNG.OAuth.IdP
   alias ServiceRadarWebNG.RBAC
+  alias ServiceRadarWebNGWeb.BrowserApproval
 
   require Ash.Query
 
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(_params, session, socket) do
     scope = socket.assigns[:current_scope]
     can_view = RBAC.can?(scope, "devices.view")
     can_manage = RBAC.can?(scope, "settings.networks.manage")
@@ -32,6 +34,7 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
     {:ok,
      socket
      |> assign(:page_title, "Website Details")
+     |> assign(:idp, IdP.from_session(session, scope))
      |> assign(:can_view, can_view)
      |> assign(:can_manage, can_manage)
      |> assign(:web_property_id, nil)
@@ -185,7 +188,8 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
     end
   end
 
-  def handle_event("copy_value", %{"value" => text}, socket) when is_binary(text) do
+  # Not `value`: the browser overwrites that key with the button's own (empty) value.
+  def handle_event("copy_value", %{"text" => text}, socket) when is_binary(text) do
     {:noreply, push_event(socket, "clipboard", %{text: text})}
   end
 
@@ -203,11 +207,11 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
          |> assign(:rum_client_error, "Client name is required.")
          |> assign(:rum_client_form, to_form(params, as: :rum_client))}
       else
-        case OAuthCredentials.create_web_property_client(wp.id, user_id,
-               name: name,
-               description: description,
-               scope: scope
-             ) do
+        create = fn ->
+          OAuthCredentials.create_web_property_client(wp.id, user_id, name: name, description: description, scope: scope)
+        end
+
+        case BrowserApproval.client_credentials(scope.user, socket.assigns.idp, create) do
           {:ok, client, raw_secret} ->
             {:noreply,
              socket
@@ -239,7 +243,9 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
     with true <- RBAC.can?(scope, "settings.networks.manage"),
          %WebProperty{} = wp <- socket.assigns.web_property,
          {:ok, %OAuthClient{} = client} <- find_bound_rum_client(wp.id, client_id, scope) do
-      case OAuthCredentials.rotate_web_property_client(client, scope: scope) do
+      rotate = fn -> OAuthCredentials.rotate_web_property_client(client, scope: scope) end
+
+      case BrowserApproval.client_credentials(scope.user, socket.assigns.idp, rotate) do
         {:ok, updated, raw_secret} ->
           {:noreply,
            socket
@@ -637,6 +643,8 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
     end
   end
 
+  defp format_ash_error(message) when is_binary(message), do: message
+
   defp format_ash_error(error) do
     Exception.message(error)
   rescue
@@ -871,7 +879,7 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
                       variant="ghost"
                       size="xs"
                       phx-click="copy_value"
-                      phx-value-value={@web_property.rum_site_key}
+                      phx-value-text={@web_property.rum_site_key}
                     >
                       Copy
                     </.ui_button>
@@ -940,7 +948,7 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
                 variant="ghost"
                 size="xs"
                 phx-click="copy_value"
-                phx-value-value={rum_snippet_text(@web_property, @rum_script_url, @rum_beacon_url)}
+                phx-value-text={rum_snippet_text(@web_property, @rum_script_url, @rum_beacon_url)}
               >
                 Copy Snippet
               </.ui_button>
@@ -1014,7 +1022,7 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
                         variant="ghost"
                         size="xs"
                         phx-click="copy_value"
-                        phx-value-value={to_string(@revealed_rum_client.client.id)}
+                        phx-value-text={to_string(@revealed_rum_client.client.id)}
                       >
                         Copy
                       </.ui_button>
@@ -1083,7 +1091,7 @@ defmodule ServiceRadarWebNGWeb.WebPropertyLive.Show do
                             variant="ghost"
                             size="xs"
                             phx-click="copy_value"
-                            phx-value-value={to_string(client.id)}
+                            phx-value-text={to_string(client.id)}
                           >
                             Copy
                           </.ui_button>

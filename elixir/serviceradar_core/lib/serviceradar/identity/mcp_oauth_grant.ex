@@ -4,6 +4,8 @@ defmodule ServiceRadar.Identity.McpOAuthGrant do
 
   Binds a public client to a user and, when the user signed in via OIDC, to the
   IdP session (`sid` plus an encrypted IdP refresh token when issued).
+  `auth_method` is `:password` only when the user typed one here. A session that
+  a gateway proxy established is `:gateway`, or `:oidc` for the mobile client.
 
   `serviceradar-mcp` holds one active grant per user. `serviceradar-mobile`
   holds one per user and app installation, and sets `installation_id` and
@@ -20,7 +22,7 @@ defmodule ServiceRadar.Identity.McpOAuthGrant do
   alias ServiceRadar.Identity.Constants
   alias ServiceRadar.Policies.Checks.ActorHasPermission
 
-  @auth_methods [:oidc, :password]
+  @auth_methods [:oidc, :password, :gateway]
   @mcp_manage_check {ActorHasPermission, permission: Constants.mcp_manage_permission()}
   @auth_manage_check {ActorHasPermission, permission: Constants.auth_manage_permission()}
   @mobile_client "serviceradar-mobile"

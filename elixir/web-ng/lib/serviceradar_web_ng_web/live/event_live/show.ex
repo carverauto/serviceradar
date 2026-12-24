@@ -17,6 +17,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   alias ServiceRadarWebNGWeb.Observability.DetailStreamComponents
   alias ServiceRadarWebNGWeb.Observability.EventDeviceReference
   alias ServiceRadarWebNGWeb.Observability.ResourceDetail
+  alias ServiceRadarWebNGWeb.Observability.StreamQueryModalComponent
   alias ServiceRadarWebNGWeb.SRQL.Builder
   alias ServiceRadarWebNGWeb.SRQL.Page, as: SRQLPage
 
@@ -45,6 +46,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
      |> assign(:stream_entries, [])
      |> assign(:stream_severity, "all")
      |> assign(:stream_query, nil)
+     |> assign(:stream_query_modal_open, false)
      |> assign(:stream_cursor, nil)
      |> assign(:stream_next_cursor, nil)
      |> assign(:stream_prev_cursor, nil)
@@ -168,6 +170,10 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
     {:noreply, assign(socket, :stream_severity, severity)}
   end
 
+  def handle_event("open_stream_query_modal", _params, socket) do
+    {:noreply, assign(socket, :stream_query_modal_open, true)}
+  end
+
   def handle_event("stream_next", _params, socket) do
     cursor = socket.assigns.stream_next_cursor
 
@@ -272,6 +278,18 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   end
 
   @impl true
+  def handle_info(:stream_query_modal_closed, socket) do
+    {:noreply, assign(socket, :stream_query_modal_open, false)}
+  end
+
+  def handle_info({:stream_query_applied, query}, socket) when is_binary(query) do
+    {:noreply,
+     socket
+     |> assign(:stream_query_modal_open, false)
+     |> apply_stream_query(query)}
+  end
+
+  @impl true
   def render(assigns) do
     assigns =
       assign(
@@ -312,6 +330,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
             severity_filters={~w(all critical high medium low info)}
             context_label={stream_context_label(@event)}
             stream_query={@stream_query || Map.get(@srql, :query)}
+            editable_query={true}
             has_prev={@stream_page > 1}
             has_next={is_binary(@stream_next_cursor) and @stream_next_cursor != ""}
             empty_label="No matching events"
@@ -367,6 +386,16 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
         </div>
       </div>
 
+      <.live_component
+        :if={@stream_query_modal_open}
+        module={StreamQueryModalComponent}
+        id="event-stream-query-modal"
+        title="Event stream query"
+        entity="events"
+        query={@stream_query || Map.get(@srql, :query)}
+        current_scope={@current_scope}
+      />
+
       <.alert_rule_builder
         :if={@show_alert_rule_builder}
         form={@alert_rule_form}
@@ -374,9 +403,9 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
       />
     </Layouts.app>
     """
-  end
 
-  # -- data loading -----------------------------------------------------------
+    # -- data loading -----------------------------------------------------------
+  end
 
   defp load_event(result) do
     case result do
@@ -497,6 +526,20 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
         fallback
       end
 
+    apply_stream_query(socket, query)
+  end
+
+  defp apply_stream_query(socket, raw_query) when is_binary(raw_query) do
+    fallback = socket.assigns.stream_query || stream_query_for_event(socket.assigns.event)
+    trimmed = String.trim(raw_query)
+
+    query =
+      if trimmed != "" and String.contains?(trimmed, "in:events") do
+        strip_embedded_limit(trimmed)
+      else
+        fallback
+      end
+
     {stream, next_cursor, prev_cursor} =
       load_stream_page(
         query,
@@ -531,6 +574,8 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
         _ ->
           "/events/#{event_id}"
       end
+
+    # -- detail header / meta ---------------------------------------------------
 
     srql =
       socket.assigns.srql
@@ -592,8 +637,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   defp stream_context_label(%{} = event) do
     Map.get(event, "host") || Map.get(event, "log_provider") || Map.get(event, "source")
   end
-
-  # -- detail header / meta ---------------------------------------------------
 
   attr :event, :map, required: true
   attr :event_id, :string, required: true
@@ -710,6 +753,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
         %{
           label: "Activity",
           value: activity,
+          # -- message hero / context -------------------------------------------------
           mono?: false,
           href: events_filter_href("activity_name", activity)
         }
@@ -783,8 +827,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
       ~p"/observability/events?#{%{q: query}}"
     end
   end
-
-  # -- message hero / context -------------------------------------------------
 
   attr :event, :map, required: true
 
@@ -1030,8 +1072,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   defp flatten_scalar_facts(_), do: []
 
-  # -- domain panels (preserved) ----------------------------------------------
-
   attr(:related, :map, required: true)
 
   defp related_links(assigns) do
@@ -1043,6 +1083,7 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
       assigns
       |> assign(:log_id, log_id)
       |> assign(:alert, alert)
+      # -- domain panels (preserved) ----------------------------------------------
       |> assign(:triggering_event_id, triggering_event_id)
 
     ~H"""
@@ -1176,12 +1217,12 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
 
   defp legacy_ref(_event, _scope), do: nil
 
-  # -- anomaly context / metric panels -----------------------------------------
-
   defp build_anomaly_context(event, device_ref) when is_map(event) do
     if anomaly_finding?(event) do
       finding = anomaly_detection_payload(event)
       dimensions = anomaly_dimensions(event, finding)
+
+      # -- anomaly context / metric panels -----------------------------------------
 
       series_key =
         blank_to_nil(
@@ -2672,6 +2713,8 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
     Map.get(map, key) || Map.get(map, waf_atom_key(key))
   end
 
+  # -- alert rule builder -----------------------------------------------------
+
   defp waf_value(_, _), do: nil
 
   defp waf_atom_key("client_ip"), do: :client_ip
@@ -2840,8 +2883,6 @@ defmodule ServiceRadarWebNGWeb.EventLive.Show do
   defp can_create_rules?(%{user: _} = scope), do: ServiceRadarWebNG.RBAC.can?(scope, "observability.rules.create")
 
   defp can_create_rules?(_), do: false
-
-  # -- alert rule builder -----------------------------------------------------
 
   @alert_severity_options [
     {"Critical", "critical"},

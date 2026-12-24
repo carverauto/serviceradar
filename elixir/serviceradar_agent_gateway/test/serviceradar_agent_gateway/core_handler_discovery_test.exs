@@ -9,6 +9,7 @@ defmodule ServiceRadarAgentGateway.CoreHandlerDiscoveryTest do
   use ExUnit.Case, async: false
 
   alias ServiceRadarAgentGateway.ClusterProcessLocator
+  alias ServiceRadarAgentGateway.DistributionTestHelpers
   alias ServiceRadarAgentGateway.StatusHandlerTestHelpers
   alias ServiceRadarAgentGateway.StatusProcessor
 
@@ -19,11 +20,7 @@ defmodule ServiceRadarAgentGateway.CoreHandlerDiscoveryTest do
   setup do
     StatusHandlerTestHelpers.legacy_core_transport!()
 
-    if !Node.alive?() do
-      {_, 0} = System.cmd("epmd", ["-daemon"])
-      {:ok, _} = :net_kernel.start([:core_handler_discovery_test, :shortnames])
-      on_exit(fn -> :net_kernel.stop() end)
-    end
+    DistributionTestHelpers.start!(:core_handler_discovery_test)
 
     existing = Process.whereis(ServiceRadar.StatusHandler)
     StatusHandlerTestHelpers.unregister_quietly(ServiceRadar.StatusHandler)
@@ -132,7 +129,7 @@ defmodule ServiceRadarAgentGateway.CoreHandlerDiscoveryTest do
     node = :peer.call(peer, :erlang, :node, [])
     :ok = :peer.call(peer, :code, :add_paths, [:code.get_path()])
     {:ok, _} = :peer.call(peer, Application, :ensure_all_started, [:elixir])
-    assert Node.connect(node)
+    assert Node.connect(node) == true
     {peer, node}
   end
 

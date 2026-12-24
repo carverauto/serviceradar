@@ -14,6 +14,7 @@ defmodule ServiceRadarWebNGWeb.Api.UserController do
 
   alias ServiceRadar.Identity.User
   alias ServiceRadarWebNG.Auth.TokenRevocation
+  alias ServiceRadarWebNG.Auth.UserSockets
 
   require Ash.Query
 
@@ -197,8 +198,12 @@ defmodule ServiceRadarWebNGWeb.Api.UserController do
         |> Ash.Changeset.for_update(:set_local_login, %{local_login_enabled: enabled}, scope: scope)
         |> Ash.update(scope: scope)
         |> case do
-          {:ok, updated} -> json(conn, user_to_json(updated))
-          {:error, error} -> {:error, error}
+          {:ok, updated} ->
+            if not updated.local_login_enabled, do: UserSockets.recheck(updated.id)
+            json(conn, user_to_json(updated))
+
+          {:error, error} ->
+            {:error, error}
         end
 
       {:error, error} ->

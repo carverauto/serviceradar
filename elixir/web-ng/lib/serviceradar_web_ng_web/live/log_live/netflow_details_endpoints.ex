@@ -53,7 +53,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsEndpoints do
                   variant="ghost"
                   phx-click="netflow_modal_filter"
                   phx-value-field="src_ip"
-                  phx-value-value={@src_ip}
+                  phx-value-filter={@src_ip}
                 >
                   Filter src
                 </.ui_button>
@@ -95,7 +95,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsEndpoints do
                   variant="ghost"
                   phx-click="netflow_modal_filter"
                   phx-value-field="dst_ip"
-                  phx-value-value={@dst_ip}
+                  phx-value-filter={@dst_ip}
                 >
                   Filter dst
                 </.ui_button>
@@ -105,7 +105,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowDetailsEndpoints do
                   variant="ghost"
                   phx-click="netflow_modal_filter"
                   phx-value-field="dst_port"
-                  phx-value-value={to_string(@dst_port)}
+                  phx-value-filter={to_string(@dst_port)}
                 >
                   Filter port
                 </.ui_button>

@@ -604,7 +604,8 @@ defmodule ServiceRadarWebNGWeb.LogLive.Index do
     end
   end
 
-  def handle_event("netflow_modal_filter", %{"field" => field_raw, "value" => value_raw}, socket) do
+  # Not `value`: the browser overwrites that key with the button's own (empty) value.
+  def handle_event("netflow_modal_filter", %{"field" => field_raw, "filter" => value_raw}, socket) do
     field = (field_raw || "") |> to_string() |> String.trim()
     value = (value_raw || "") |> to_string() |> String.trim()
 

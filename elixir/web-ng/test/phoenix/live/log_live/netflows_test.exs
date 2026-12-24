@@ -7,6 +7,7 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowsTest do
   alias ServiceRadar.Integrations.MapboxSettings
   alias ServiceRadar.Observability.NetflowLocalCidr
   alias ServiceRadarWebNG.AccountsFixtures
+  alias ServiceRadarWebNGWeb.BrowserClick
 
   setup %{conn: conn} do
     user = AccountsFixtures.user_fixture(%{role: :operator})
@@ -127,10 +128,11 @@ defmodule ServiceRadarWebNGWeb.LogLive.NetflowsTest do
 
     lv
     |> element(~s(button[phx-click="netflow_modal_filter"][phx-value-field="src_ip"]))
-    |> render_click()
+    |> BrowserClick.click()
 
     path = assert_patch(lv)
     assert String.starts_with?(path, "/observability/netflows?")
+    assert URI.decode_query(URI.parse(path).query)["q"] =~ "src_ip:"
   end
 
   @tag :web_ng_shared_fixture_db

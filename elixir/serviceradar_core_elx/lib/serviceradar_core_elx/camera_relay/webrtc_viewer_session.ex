@@ -15,6 +15,10 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
   browser must add them: a relay candidate behind TURN is unreachable until
   the browser has installed a TURN permission for it, and it can only do that
   for a candidate it knows.
+
+  The media goes from the sink straight to the browser, so no socket of the user
+  that closes would end it. The session therefore ends itself when the user's
+  sign-ins have ended.
   """
 
   use GenServer, restart: :temporary
@@ -54,6 +58,8 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
 
   @impl true
   def handle_call({:create_offer, opts}, from, state) do
+    :ok = follow_user(opts[:scope], state)
+
     case MediaPorts.checkout(state.config.media_ports) do
       {:ok, media_options} ->
         create_offer(Keyword.merge(opts, media_options), from, state)
@@ -135,6 +141,12 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
     connection_failed("Camera relay WebRTC viewer", reason, state)
   end
 
+  def handle_info({:camera_relay_user_ended, _user_id}, state) do
+    ViewerStartTiming.failed(state.timing, "sign_in_ended")
+    if state.pending_reply_to, do: GenServer.reply(state.pending_reply_to, {:error, "sign-in ended"})
+    stop(state, "sign-in ended")
+  end
+
   # The Signaling process stopped on its own, normally because the sink crashed.
   def handle_info({:DOWN, ref, :process, _pid, reason}, %{signaling_monitor_ref: ref} = state) do
     connection_failed("Camera relay WebRTC signaling", reason, state)
@@ -145,6 +157,11 @@ defmodule ServiceRadarCoreElx.CameraRelay.WebRTCViewerSession do
   end
 
   def handle_info(_message, state), do: {:noreply, state}
+
+  defp follow_user(%{user: %{id: user_id}}, state) when not is_nil(user_id),
+    do: state.config.relay_pubsub.subscribe_user(user_id)
+
+  defp follow_user(_scope, _state), do: :ok
 
   defp create_offer(opts, from, %{config: config} = state) do
     signaling = Signaling.start()

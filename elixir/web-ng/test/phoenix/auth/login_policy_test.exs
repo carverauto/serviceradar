@@ -2,7 +2,12 @@ defmodule ServiceRadarWebNGWeb.Auth.LoginPolicyTest do
   # async: false — the break-glass switch is read from global application env.
   use ExUnit.Case, async: false
 
+  import ExUnit.CaptureLog
+
+  alias ServiceRadarWebNG.OAuth.SignInRule
+  alias ServiceRadarWebNGWeb.Auth.ConfigCache
   alias ServiceRadarWebNGWeb.Auth.LoginPolicy
+  alias ServiceRadarWebNGWeb.Auth.PasswordReset
 
   # Pure unit test — no database required.
   @moduletag :db_free
@@ -110,6 +115,115 @@ defmodule ServiceRadarWebNGWeb.Auth.LoginPolicyTest do
         assert LoginPolicy.local_login_allowed?(user(hp, enabled), settings) == expected,
                "settings=#{inspect(settings)} enabled=#{enabled} hp=#{inspect(hp)} expected=#{expected}"
       end
+    end
+  end
+
+  describe "decide/2" do
+    setup do
+      set_auth(force_local_login: false, disable_sso: false)
+      :ok
+    end
+
+    test "answers from settings that were read" do
+      assert LoginPolicy.decide(user("$2b$hash", false), {:ok, @password_only}) == :allow
+      assert LoginPolicy.decide(user("$2b$hash", true), {:ok, @active_sso}) == :allow
+      assert LoginPolicy.decide(user("$2b$hash", false), {:ok, @active_sso}) == :deny
+      assert LoginPolicy.decide(user(nil, true), {:ok, @password_only}) == :deny
+    end
+
+    test "settings never saved are an answer; settings that cannot be read are none" do
+      assert LoginPolicy.decide(user("$2b$hash", false), {:error, :not_configured}) == :deny
+      assert LoginPolicy.decide(user("$2b$hash", false), {:error, :load_failed}) == :undecided
+      assert LoginPolicy.decide(user("$2b$hash", true), {:error, :load_failed}) == :allow
+    end
+
+    test "break glass needs no settings" do
+      set_auth(force_local_login: true, disable_sso: false)
+      assert LoginPolicy.decide(user("$2b$hash", false), {:error, :load_failed}) == :allow
+    end
+  end
+
+  describe "decide/1" do
+    setup do
+      {:ok, _apps} = Application.ensure_all_started(:phoenix_pubsub)
+
+      if is_nil(Process.whereis(ServiceRadar.PubSub)),
+        do: start_supervised!({Phoenix.PubSub, name: ServiceRadar.PubSub})
+
+      if is_nil(Process.whereis(ConfigCache)), do: start_supervised!(ConfigCache)
+
+      previous = Application.get_env(@app, :auth_settings_loader)
+
+      on_exit(fn ->
+        if previous,
+          do: Application.put_env(@app, :auth_settings_loader, previous),
+          else: Application.delete_env(@app, :auth_settings_loader)
+
+        forget_settings()
+      end)
+    end
+
+    test "decides with the settings of the moment" do
+      set_auth(force_local_login: false, disable_sso: false)
+
+      load_with(fn -> {:ok, @active_sso} end)
+      assert LoginPolicy.decide(user("$2b$hash", false)) == :deny
+
+      load_with(fn -> {:ok, @password_only} end)
+      assert LoginPolicy.decide(user("$2b$hash", false)) == :allow
+    end
+
+    test "a read that raises or exits leaves the account undecided, unless it has local sign-in" do
+      set_auth(force_local_login: false, disable_sso: false)
+
+      for loader <- [fn -> raise "unreachable" end, fn -> exit(:timeout) end] do
+        load_with(loader)
+        assert capture_log(fn -> assert LoginPolicy.decide(user("$2b$hash", false)) == :undecided end) =~ "auth_settings"
+        # The next read is a new one, and does not wait for the one that failed.
+        assert capture_log(fn -> assert LoginPolicy.decide(user("$2b$hash", true)) == :allow end) =~ "auth_settings"
+      end
+    end
+
+    test "break glass reads no settings" do
+      test = self()
+      set_auth(force_local_login: true, disable_sso: false)
+
+      load_with(fn ->
+        send(test, :read)
+        {:error, :unreachable}
+      end)
+
+      assert LoginPolicy.decide(user("$2b$hash", false)) == :allow
+      refute_received :read
+    end
+
+    test "under break glass the rule's callers read no settings, and password recovery still does" do
+      test = self()
+      set_auth(force_local_login: true, disable_sso: false)
+
+      load_with(fn ->
+        send(test, :read)
+        {:ok, @active_sso}
+      end)
+
+      for settings <- [LoginPolicy.settings(), SignInRule.settings()] do
+        assert LoginPolicy.decide(user("$2b$hash", false), settings) == :allow
+      end
+
+      refute_received :read
+
+      refute PasswordReset.permitted?(user("$2b$hash", false))
+      assert_received :read
+    end
+
+    defp load_with(loader) do
+      Application.put_env(@app, :auth_settings_loader, loader)
+      forget_settings()
+    end
+
+    defp forget_settings do
+      if :ets.whereis(ConfigCache) != :undefined, do: :ets.delete(ConfigCache, :auth_settings)
+      :ok
     end
   end
 

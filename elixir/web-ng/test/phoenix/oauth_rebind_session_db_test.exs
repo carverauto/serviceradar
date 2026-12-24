@@ -34,14 +34,14 @@ defmodule ServiceRadarWebNGWeb.OAuthRebindSessionDbTest do
     assert moved.idp_check_until == nil
   end
 
-  test "a password authorization drops the SSO binding", %{user: user} do
-    grant = authorize(user, sso("sid-a", "synthetic-token-p"))
+  test "a password authorization ends the SSO grant and gets one without its binding", %{user: user} do
+    earlier = authorize(user, sso("sid-a", "synthetic-token-p"))
 
-    authorize(user, %{auth_method: :password})
+    grant = authorize(user, %{auth_method: :password})
 
-    moved = reload(grant)
-    assert moved.auth_method == :password
-    assert {moved.idp_iss, moved.idp_sid, moved.idp_refresh_token} == {nil, nil, nil}
+    assert reload(earlier).revoked_at
+    assert grant.auth_method == :password
+    assert {grant.idp_iss, grant.idp_sid, grant.idp_refresh_token} == {nil, nil, nil}
   end
 
   test "authorizing again in the same session without a token keeps the token and lease", %{user: user} do

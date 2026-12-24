@@ -28,16 +28,16 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.RepositoryModalComponents do
     assigns = assign(assigns, :api_token_secrets, api_token_secrets)
 
     ~H"""
-    <div
+    <dialog
       :if={@open}
       id="catalog-repositories-modal"
       data-role="catalog-repositories-modal"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
-      role="dialog"
-      aria-modal="true"
+      phx-hook="DialogTopLayer"
+      data-cancel="close_repositories_modal"
+      class="sr-ui-modal sr-ui-modal-open"
       aria-label="Catalog Repositories"
     >
-      <div class="flex max-h-[92vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl border border-sr-line bg-sr-surface shadow-2xl">
+      <div class="flex max-h-[92vh] w-[calc(100vw-2rem)] max-w-4xl flex-col overflow-hidden rounded-xl border border-sr-line bg-sr-surface shadow-2xl">
         <div class="flex items-center justify-between border-b border-sr-line px-6 py-4">
           <div>
             <h2 class="text-lg font-semibold text-sr-ink">Catalog & GitOps Repositories</h2>
@@ -336,7 +336,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.RepositoryModalComponents do
           </section>
         </div>
       </div>
-    </div>
+    </dialog>
     """
   end
 
@@ -348,16 +348,16 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.RepositoryModalComponents do
 
   def gitops_push_modal(assigns) do
     ~H"""
-    <div
+    <dialog
       :if={@open}
       id="gitops-push-modal"
       data-role="gitops-push-modal"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
-      role="dialog"
-      aria-modal="true"
+      phx-hook="DialogTopLayer"
+      data-cancel="close_gitops_push"
+      class="sr-ui-modal sr-ui-modal-open"
       aria-label="Push Solution Pack to Private Git"
     >
-      <div class="w-full max-w-xl rounded-xl border border-sr-line bg-sr-surface shadow-2xl">
+      <div class="w-[calc(100vw-2rem)] max-w-xl rounded-xl border border-sr-line bg-sr-surface shadow-2xl">
         <div class="flex items-center justify-between border-b border-sr-line px-6 py-4">
           <div>
             <h2 class="text-base font-semibold text-sr-ink">Push / Back Up to Private Git</h2>
@@ -460,7 +460,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.RepositoryModalComponents do
           </.form>
         </div>
       </div>
-    </div>
+    </dialog>
     """
   end
 
@@ -469,16 +469,16 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.RepositoryModalComponents do
 
   def gitops_pull_drawer(assigns) do
     ~H"""
-    <div
+    <dialog
       :if={@open}
       id="gitops-pull-drawer"
       data-role="gitops-pull-drawer"
-      class="fixed inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-xs"
-      role="dialog"
-      aria-modal="true"
+      phx-hook="DialogTopLayer"
+      data-cancel="close_gitops_pull"
+      class="sr-ui-modal sr-ui-modal-open grid-rows-[minmax(0,1fr)]"
       aria-label="GitOps Pull Dry-Run Promotion"
     >
-      <div class="flex h-full w-full max-w-2xl flex-col border-l border-sr-line bg-sr-surface shadow-2xl">
+      <div class="flex h-full min-h-0 w-full max-w-2xl flex-col justify-self-end self-stretch border-l border-sr-line bg-sr-surface shadow-2xl">
         <div class="flex items-center justify-between border-b border-sr-line px-6 py-4">
           <div>
             <h2 class="text-base font-semibold text-sr-ink">
@@ -580,7 +580,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.RepositoryModalComponents do
           </div>
         </div>
       </div>
-    </div>
+    </dialog>
     """
   end
 
@@ -590,16 +590,16 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.RepositoryModalComponents do
 
   def import_pack_modal(assigns) do
     ~H"""
-    <div
+    <dialog
       :if={@open}
       id="import-pack-modal"
       data-role="import-pack-modal"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
-      role="dialog"
-      aria-modal="true"
+      phx-hook="DialogTopLayer"
+      data-cancel="close_import_modal"
+      class="sr-ui-modal sr-ui-modal-open"
       aria-label="Import Solution Pack"
     >
-      <div class="w-full max-w-lg rounded-xl border border-sr-line bg-sr-surface shadow-2xl">
+      <div class="w-[calc(100vw-2rem)] max-w-lg rounded-xl border border-sr-line bg-sr-surface shadow-2xl">
         <div class="flex items-center justify-between border-b border-sr-line px-6 py-4">
           <div>
             <h2 class="text-base font-semibold text-sr-ink">Import .srpack or .json Pack</h2>
@@ -644,7 +644,7 @@ defmodule ServiceRadarWebNGWeb.CatalogLive.RepositoryModalComponents do
           </div>
         </form>
       </div>
-    </div>
+    </dialog>
     """
   end
 end

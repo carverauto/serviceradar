@@ -9,6 +9,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSessionTest do
   alias ServiceRadar.ProcessRegistry
   alias ServiceRadarAgentGateway.ConfigTestHelpers
   alias ServiceRadarAgentGateway.ControlStreamSession
+  alias ServiceRadarAgentGateway.DistributionTestHelpers
 
   # A registered session reports its connection tagged with the gateway id.
   setup do
@@ -2056,11 +2057,7 @@ defmodule ServiceRadarAgentGateway.ControlStreamSessionTest do
   end
 
   defp start_file_transfer_core_peer!(session_id, transfer_id) do
-    if !Node.alive?() do
-      {_, 0} = System.cmd("epmd", ["-daemon"])
-      {:ok, _} = :net_kernel.start([:gateway_control_stream_test, :shortnames])
-      on_exit(fn -> :net_kernel.stop() end)
-    end
+    DistributionTestHelpers.start!(:gateway_control_stream_test)
 
     basename = "control_stream_core_#{System.unique_integer([:positive])}"
 

@@ -147,16 +147,16 @@ func TestCameraPTZReleasesAnAssignmentWithItsLastCamera(t *testing.T) {
 		rig.open("s1", ptzCam)
 		rig.open("s2", "camera-vendor-2")
 		rig.closeSession("s2")
-		require.Empty(t, rig.released, "another camera of the assignment is still controlled")
+		require.Empty(t, rig.releasedAssignments(), "another camera of the assignment is still controlled")
 
 		rig.move("s1", "press-1", 40, 0)
 		rig.answerWith(func(cameraPTZRequest) string { return cameraPTZFailureTimeout })
 		rig.closeSession("s1")
-		require.Empty(t, rig.released, "the camera has not accepted its stop")
+		require.Empty(t, rig.releasedAssignments(), "the camera has not accepted its stop")
 
 		rig.answerWith(nil)
 		rig.sleep(cameraPTZStopRetry)
-		require.Equal(t, []string{"assignment-example"}, rig.released)
+		require.Equal(t, []string{"assignment-example"}, rig.releasedAssignments())
 	})
 }
 

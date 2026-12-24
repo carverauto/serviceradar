@@ -141,7 +141,10 @@ Shared rules for every client below:
 Access tokens last **one hour**. Refresh behavior depends on the sign-in method.
 
 - Local password and Gateway Proxy logins use rotating refresh tokens
-  that expire after 8 hours by default.
+  that expire after 8 hours by default. Local password grants also re-check
+  [local password login policy](./auth-configuration.md#local-password-login-with-sso)
+  at each refresh and end with `invalid_grant` if the account must use SSO;
+  Gateway Proxy grants are not subject to that rule.
 - OIDC: the grant stores the IdP `sid` and, when the
   IdP issued one, an encrypted IdP refresh token. Each MCP refresh confirms
   that IdP session is still alive. Sign out of Authentik, or an IdP
@@ -152,11 +155,13 @@ Access tokens last **one hour**. Refresh behavior depends on the sign-in method.
   to the web OIDC scopes (Settings → Authentication) so Authentik issues a
   refresh token, and include the `sid` claim on the id_token.
 
-All your MCP clients share one grant. Revoking it under **Settings -> MCP Sessions**
-signs them all out. See [App Sign-Ins](./auth-configuration.md#app-sign-ins)
-for token revocation and account changes. Older MCP access tokens issued
-without a grant identifier remain valid until expiry, up to one hour after
-issuance.
+Your MCP clients authorized the same way share one grant; authorizing from a
+password session and from an SSO or gateway session never share a grant (see
+[Local Password Login With SSO](./auth-configuration.md#local-password-login-with-sso)).
+Revoking the grant under **Settings -> MCP Sessions** signs all clients on it
+out. See [App Sign-Ins](./auth-configuration.md#app-sign-ins) for token
+revocation and account changes. Older MCP access tokens issued without a grant
+identifier remain valid until expiry, up to one hour after issuance.
 
 ### Codex
 
