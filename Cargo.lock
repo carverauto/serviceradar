@@ -187,9 +187,9 @@ dependencies = [
 
 [[package]]
 name = "arancini-lib"
-version = "0.7.6"
+version = "0.7.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9d89e0ee34594eef8dd4ffd24bd111b5a6d64e321d81850006c00d8cfe5d1f0"
+checksum = "e0164f6637537a0e6cf23dbe3d10c838e6a2bbbf0b5190e8928a56dc31c595a4"
 dependencies = [
  "ahash 0.8.12",
  "anyhow",
