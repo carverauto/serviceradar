@@ -114,5 +114,45 @@ defmodule ServiceRadarWebNGWeb.DashboardLive.NetflowTrafficStarRocksTest do
       assert Enum.all?(rest, &(&1.conversation_count == 1))
       assert NetflowTraffic.collapse_arcs([]) == []
     end
+
+    test "preserves attribution count, metadata, and attributed IP pair when collapsing mixed arcs" do
+      unattributed_heavy =
+        link("10.0.2.10", "198.51.100.1", @home, @ashburn, 90_000, flows: 8, label: "Ashburn, US")
+
+      attributed_lighter =
+        "10.0.2.9"
+        |> link("198.51.100.2", @home, @ashburn, 12_000, flows: 2, label: "Ashburn, US")
+        |> Map.merge(%{
+          attributed_flow_count: 3,
+          attribution_agent_id: "agent-k8s-cp3-worker1",
+          attribution_comm: "cosign",
+          attribution_pid: 4242,
+          attribution_pod_namespace: "demo",
+          attribution_pod_name: "worker-1",
+          attribution_container_name: "cosign",
+          attribution_image: "registry.example/cosign:latest"
+        })
+
+      attributed_second =
+        "10.0.2.8"
+        |> link("198.51.100.3", @home, @ashburn, 4_000, flows: 1, label: "Ashburn, US")
+        |> Map.merge(%{
+          attributed_flow_count: 2,
+          attribution_comm: "speaker"
+        })
+
+      assert [arc] = NetflowTraffic.collapse_arcs([unattributed_heavy, attributed_lighter, attributed_second])
+
+      assert arc.bytes == 106_000
+      assert arc.conversation_count == 3
+      assert arc.attributed_flow_count == 5
+      assert arc.attribution_src_ip == "10.0.2.9"
+      assert arc.attribution_dst_ip == "198.51.100.2"
+      assert arc.attribution_comm == "cosign"
+      assert arc.attribution_pid == 4242
+      assert arc.attribution_agent_id == "agent-k8s-cp3-worker1"
+      assert arc.attribution_pod_namespace == "demo"
+      assert arc.attribution_pod_name == "worker-1"
+    end
   end
 end

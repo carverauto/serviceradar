@@ -3294,6 +3294,12 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   filter: drop-shadow(0 0 11px rgba(244, 63, 94, 0.58));
 }
 
+.sr-ops-traffic-path.is-netflow-attributed {
+  opacity: 0.96;
+  stroke-dasharray: none;
+  filter: drop-shadow(0 0 8px rgba(14, 165, 233, 0.52));
+}
+
 .sr-ops-traffic-path-halo {
   pointer-events: none;
   opacity: 0.24;
@@ -3351,6 +3357,10 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
 
 .sr-ops-traffic-arrow.is-netflow-threat {
   filter: drop-shadow(0 0 8px rgba(244, 63, 94, 0.62));
+}
+
+.sr-ops-traffic-arrow.is-netflow-attributed {
+  filter: drop-shadow(0 0 7px rgba(14, 165, 233, 0.56));
 }
 
 .sr-ops-traffic-arrow.is-netflow-busy {
