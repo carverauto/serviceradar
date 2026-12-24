@@ -20,6 +20,7 @@ defmodule ServiceRadar.Plugins.Changes.ApplyPluginUpdatePolicy do
 
   use Ash.Resource.Change
 
+  alias Ash.Changeset.OriginalDataNotAvailable
   alias ServiceRadar.Actors.SystemActor
   alias ServiceRadar.Plugins.AddonRolloutEligibility
   alias ServiceRadar.Plugins.PluginAssignment
@@ -51,7 +52,18 @@ defmodule ServiceRadar.Plugins.Changes.ApplyPluginUpdatePolicy do
   end
 
   @impl true
-  def atomic(changeset, _opts, _context) do
+  def atomic(%{data: %OriginalDataNotAvailable{}} = changeset, _opts, _context) do
+    if param_provided?(changeset, :plugin_package_id) and
+         not param_provided?(changeset, :update_policy) do
+      {:not_atomic, "telling a version choice from an upgrade needs the stored package"}
+    else
+      atomic_changes(changeset)
+    end
+  end
+
+  def atomic(changeset, _opts, _context), do: atomic_changes(changeset)
+
+  defp atomic_changes(changeset) do
     case update_changes(changeset) do
       changes when map_size(changes) == 0 -> :ok
       changes -> {:atomic, changes}

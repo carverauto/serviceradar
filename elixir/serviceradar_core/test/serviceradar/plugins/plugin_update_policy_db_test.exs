@@ -147,6 +147,63 @@ defmodule ServiceRadar.Plugins.PluginUpdatePolicyDbTest do
              )
   end
 
+  test "a bulk upgrade of target policies to the latest approved version keeps their policy",
+       ctx do
+    current = approved_package!(ctx, "bulk-upgrade", :trusted, version: "1.0.0")
+    latest = approved_package!(ctx, "bulk-upgrade", :trusted, version: "1.1.0", plugin?: false)
+    policy = target_policy!(current)
+    policy_id = policy.id
+    latest_id = latest.id
+
+    query = Ash.Query.filter(PluginTargetPolicy, id == ^policy_id)
+
+    assert %Ash.BulkResult{status: :success, records: [upgraded]} =
+             Ash.bulk_update(query, :update, %{plugin_package_id: latest_id},
+               strategy: [:atomic, :stream],
+               actor: admin(),
+               return_records?: true,
+               return_errors?: true
+             )
+
+    assert %{
+             plugin_package_id: ^latest_id,
+             update_policy: :track_latest_approved,
+             update_policy_source: :default
+           } = upgraded
+
+    assert %Ash.BulkResult{status: :success} =
+             Ash.bulk_update(query, :update, %{update_policy: :pinned},
+               strategy: :atomic,
+               actor: admin(),
+               return_errors?: true
+             )
+
+    assert policy_of(PluginTargetPolicy, policy) == {:pinned, :operator}
+  end
+
+  test "an operator cannot set the update policy of a policy-owned assignment", ctx do
+    package = approved_package!(ctx, "set-policy-owned", :trusted)
+
+    assignment =
+      manual_assignment!(ctx, package,
+        actor: SystemActor.system(:plugin_update_policy_db_test),
+        source: :policy,
+        policy_id: "plugin-target-policy:#{ctx.unique}",
+        source_key: "set-policy-owned-#{ctx.unique}"
+      )
+
+    assert {:error, %Ash.Error.Invalid{}} =
+             assignment
+             |> Ash.Changeset.for_update(
+               :set_update_policy,
+               %{update_policy: :track_latest_approved},
+               actor: admin()
+             )
+             |> Ash.update()
+
+    assert policy_of(PluginAssignment, assignment) == {:pinned, :default}
+  end
+
   test "an operator can set the update policy of an assignment :update would reject", ctx do
     revoked = approved_package!(ctx, "set-policy-revoked", :trusted)
     stale_params = approved_package!(ctx, "set-policy-params", :trusted)

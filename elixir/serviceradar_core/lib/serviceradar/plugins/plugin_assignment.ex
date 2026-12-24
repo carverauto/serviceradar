@@ -152,6 +152,7 @@ defmodule ServiceRadar.Plugins.PluginAssignment do
       accept [:update_policy]
 
       change RejectLegacyUnboundAssignmentMutation
+      change RejectPolicyOwnedAssignmentDestroy
       change ApplyPluginUpdatePolicy
     end
 
