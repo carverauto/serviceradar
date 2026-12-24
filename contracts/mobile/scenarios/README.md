@@ -171,7 +171,10 @@ The words of the scenarios `device_*` and `devices_*`. Phone, texts and clock ar
   - On the page of a device: `open_ports` (the list of its ports), `choose_measure` (`measure`), `choose_range`
     (`range`: `1 hour`, `6 hours`, `24 hours`, `7 days`, `30 days`), `choose_moment` (`time`: the finger is there on the
     time axis). `alert_action` is for the alert of the answer bar.
-  - `open_port` (`port`: its name), on the page of a device or in the list of its ports. On the page of the port:
+  - `open_faults`, the line about the faults of the ports, opens the same list. There: `open_segment` (`segment`: `Up`,
+    `Down`, `All`), `load_more` and `retry` (Try again).
+  - `open_port` (`port`: its name), one of the rows of ports on the page of a device or in the list. On the page of the
+    port:
     `choose_direction` (`direction`: `In`, `Out`), `choose_range`, `choose_moment`, `retry` (Try again) and `pull`.
 - `expect` on the tab Devices:
   - `sites`: `name` and `text` of each site, and `more_sites`, the line below them, or null.
@@ -184,9 +187,12 @@ The words of the scenarios `device_*` and `devices_*`. Phone, texts and clock ar
   - `last_reply`, `site` and `logs` (the texts of the lines) of a device that is offline. `alerts`: the titles, and
     `actions`: the buttons of the answer bar.
   - `availability`: `title`, `detail`, and the `parts` of the time axis with `state`, `from` and `to`. Or null.
-  - `ports`: `title`, `drawn` (how many are drawn), `state` ("As of 11:42"), or null. `faults`: the names of the ports
-    in the rows below the drawing. `ports_note`: what is not known about the ports, or null. After `open_ports`:
-    `title`, `state`, `groups` and `more` of the list.
+  - `ports`: `title`, `drawn` (how many are drawn), `state` ("As of 11:42"), or null. `port_rows`: the names
+    of the ports with a row there. `faults`: the text of the line about the faults, or null. `ports_note`: what is not
+    known about the ports, or null.
+  - After `open_ports` or `open_faults`: `title`, `state` (the line below it), `segments`, `segment` (the chosen one),
+    `groups` (as on the tab Devices, with the title null for a list that is not in parts), `message` (what stands in
+    place of the ports, or why they did not come), `note` (what the server cannot find) and `more`.
   - `measures`: the names to choose from. `measure`: the chosen one with `name`, `range`, `at` and `value`. The last two
     are null when there is no measurement at this moment.
   - On the page of a port: `title`, `state`, `age` ("As of 11:42", or null) and `alias`. `traffic`: `direction`,
@@ -194,8 +200,7 @@ The words of the scenarios `device_*` and `devices_*`. Phone, texts and clock ar
     and `failure` (why the last answer failed), each null when it is not there. Null as a whole without traffic.
   - `sections`: the parts that have a place on the page, by the names `Last reply`, `Availability`, `Logs`, `Alerts`,
     `Ports`, `Measures` and `Cameras`, with `shown` or `failed`. The facts and the links to the lists always have one.
-  - `parts`: the same names in the order of the page, with `Busiest ports`, `Related` (the links to the lists) and
-    `Facts`.
+  - `parts`: the same names in the order of the page, with `Related` (the links to the lists) and `Facts`.
 
 What the scenarios fix:
 
@@ -240,11 +245,11 @@ What the scenarios fix:
 - **Parts of the page.** A part without data has no place on the page, and neither has one that the user may not see.
   One that fails has a sentence and a way to load it again. No part says that there is nothing. Two columns on a wide
   page keep the order.
-  - Online: Alerts, Availability, Ports, Measures, Busiest ports, Cameras, Related, Facts.
+  - Online: Alerts, Availability, Ports, Measures, Cameras, Related, Facts.
   - Offline: Last reply, Availability, Logs, Alerts, Measures, Ports, Cameras, Related, Facts.
-  - The headings are "Last log lines", "Alerts", "Busiest ports", "Cameras", "Related" and "Facts", and otherwise the
+  - The headings are "Last log lines", "Alerts", "Cameras", "Related" and "Facts", and otherwise the
     titles below. No heading has the number of the alerts, because the app asks for ten at most. The facts have "Copy
-    all". The busiest ports are the three with the highest load, of a device with more than three ports.
+    all".
 - **Offline device.** The app asks for the replies and the last five lines from 30 minutes before the change to 30
   minutes after it, or to now. After a change more than 7 days ago it asks for neither. The last measurement of the
   replies is "Last reply at 11:42". Their unit is a minute, so nothing finer is said. It can be later than the change,
@@ -266,29 +271,50 @@ What the scenarios fix:
   1. Switched off: `if_admin_status` is 2.
   2. Down: `if_oper_status` is 2, and the port has an `if_alias` or is a favourite. Without either it has "No link".
   3. Unknown: `if_oper_status` is neither 1 nor 2.
-  4. Errors in the last hour: one of its rates in the answer is above 0, not only the newest. The rate is no number of
-     errors, so none is named. `in_errors` and `out_errors` count since the start of the device and are not used.
+  4. Up, errors in the last hour: one of its rates in the answer is above 0, not only the newest. The rate is no number
+     of errors, so none is named. `in_errors` and `out_errors` count since the start of the device and are not used.
   5. Up.
-  The list has the groups Down, Errors in the last hour, Up, No link, Switched off and Unknown. Up and the errors are
-  ordered by load, the others by `if_index`. The load is the larger of the two directions in the newest answer, divided by
-  the speed, as whole percent, "under 1%" below that. Without a speed there is only the rate, and such ports stand last.
-  No port has a load or a rate when one of the two questions about the directions was not answered.
+  The load is the larger of the two directions in the newest answer, divided by the speed, as whole percent, "under 1%"
+  below that. Without a speed there is only the rate. No port has a load or a rate when one of the two questions about
+  the directions was not answered.
+- **List of the ports.** It has the choices Up, Down and All, always all three, each with its number. Up has every port
+  with a link, also one with errors, and Down every other one. The user came to look at a port that works, so the list
+  opens on Up, and on Down only when none is up. It opens on Up also when the device has more ports than the app knows,
+  because one of the others can be up. The line about the faults opens the choice that has them: Down when a port is
+  down, and otherwise Up. Down has the groups Down, No link, Switched off and Unknown, each with its number, so that
+  nobody takes an unused port for a fault. Up and All are one list, and under All each row names its state: "Down, Link
+  to wan-1". An empty choice says "No port is up."
+- **Order of the ports.** The one on the front of the device, so that a port keeps its place while its load changes.
+  Those that are `physical` stand first. Then the names are compared piece by piece: numbers by their value, all other
+  text without regard to capitals, a number before text, and a name that ends before one that goes on. `Gi1/0/2` stands
+  before `Gi1/0/10`. Names that are the same this way are ordered by `if_index`.
 - **Errors that are not known.** When the question about the errors was not answered, the ports have "The errors of
   the ports could not be loaded." and a way to load them again. A user who may not see measurements is not told so.
 - **Drawing of the ports.** The first 48 whose `interface_kind` is `physical`, by `if_index`. Without a physical one
-  there is no drawing. Below it stand at most four ports with a fault: first those that are down, then those with
-  errors, each by `if_index`.
-- **Title of the ports.** It counts all physical ports, also those that are not drawn, or all ports when none is
-  physical. The first that is true:
-  1. A fault: "2 ports are down, 2 have errors", with the name of the port instead of "1 port".
-  2. A single port: "eth0 is up", "eth0 has no link", "eth0 is switched off", "The state of eth0 is unknown".
-  3. The state of all is unknown: "The state of 4 ports is unknown".
-  4. "29 of 48 ports are up", "1 of 48 ports is up", and "29 of 48 ports are up, 4 unknown".
-  The interfaces of a device are asked for at most 200 at once. When there are more, the title says "188 of the first
-  200 ports are up" and "2 of the first 200 ports are down, 1 has errors", and the list keeps the order of the server
-  and has no groups.
+  there is no drawing.
+- **Rows of ports on the page of a device.** Below the drawing stand the three ports with the highest load, "Busiest
+  now", and none without a load. A device with at most three ports has all of them as rows, with neither a drawing nor a
+  list: those that are up first, then the others in the order of the groups.
+- **Line about the faults.** One row below the ports that work, and never a list before them: "2 ports are down, 2 have
+  errors". It counts all ports, and has the name of a single one: "eth51 is down, eth2 has errors". There is none
+  without a fault, and none for a few ports, whose rows say it.
+- **Title of the ports.** It says how many are up, and counts all physical ports, also those that are not drawn, or all
+  ports when none is physical. The first that is true:
+  1. A single port: "eth0 is up", "eth0 is down", "eth0 has no link", "eth0 is switched off", "The state of eth0 is
+     unknown". But when the only physical port is down and the line about the faults is there, that line has its name,
+     and the title counts all ports: "4 of 5 ports are up".
+  2. The state of all is unknown: "The state of 4 ports is unknown".
+  3. "29 of 48 ports are up", "1 of 48 ports is up", and "29 of 48 ports are up, 4 unknown".
+- **More ports than one answer has.** The interfaces of a device are asked for at most 200 at once. When there are more,
+  the title says "188 of the first 200 ports are up", and the line "2 of the first 200 ports are down, 1 has errors".
+  The choices of the list have no numbers then, because the server does not count ports. It finds those of each choice,
+  page by page, with the entries `ports_up`, `ports_not_up` and `ports_all` of `page_queries.json`. They keep its order,
+  without groups, and each row under Down names its state. The server does not find a port that never reported a state
+  with either of the first two, and Down says so: "Ports that never reported a state are only under All." When the next
+  page fails, the ports that are here stay, the user reads why without scrolling back, and "Try again" asks only for
+  that page.
 - **Ports of an offline device** are those of the last reading, "As of 11:42", in past words: "39 of 48 ports were up",
-  "eth1 was down".
+  "2 ports were down". They have no load, so none of them has a row there when there are more than three.
 - **Page of a port.** Its state in the word of the list, with the speed when it is up: "Up, 1 Gbit/s", "Down",
   "No link". Below it its alias. Then "Traffic" with the choice "In" or "Out", which has its value, its moment, its
   range and its failure like a measure of a device, and "Facts" with "Copy all". The page of a user who may not see

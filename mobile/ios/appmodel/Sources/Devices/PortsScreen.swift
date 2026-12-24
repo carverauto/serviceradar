@@ -10,33 +10,76 @@ public final class PortsScreen: ScreenModel {
     public let device: DeviceScreen
     /// Page by page, for a device with more ports than its page asks for.
     public let rest: RowList
+    public private(set) var choice: PortChoice
 
-    @ObservationIgnored private var isOpen = false
+    @ObservationIgnored private var asksForRest = false
 
-    init(_ device: DeviceScreen) {
+    init(_ device: DeviceScreen, _ choice: PortChoice) {
         self.device = device
+        self.choice = choice
         rest = device.source.rowList()
     }
 
-    /// As `DeviceScreen.keepFresh`.
-    public func keepFresh(_ access: ExploreAccess) async { await device.keepFresh(access) }
+    private var query: PartQuery { .ports(of: device.uid, choice) }
 
-    /// The app sees that the first answer has not all ports.
-    public func openRest() {
-        guard !isOpen else { return }
-        isOpen = true
-        let query = PartQuery.allPorts(of: device.uid)
+    /// As `DeviceScreen.keepFresh`.
+    public func keepFresh(_ access: ExploreAccess) async {
+        if !asksForRest, DevicePorts.mayLack(device.ports.value ?? []) {
+            asksForRest = true
+            askForRest()
+        }
+        await device.keepFresh(access)
+    }
+
+    public func choose(_ choice: PortChoice) {
+        guard choice != self.choice else { return }
+        self.choice = choice
+        if asksForRest { askForRest() }
+    }
+
+    private func askForRest() {
+        let query = query
         Task { await rest.open(query.text, pageSize: query.limit) }
+    }
+
+    public func refresh() async {
+        await device.refresh()
+        if asksForRest { await rest.refresh() }
+    }
+
+    /// Asks again for the page that failed. Those that are here stay.
+    public func retry() { Task { await rest.retry() } }
+
+    /// The first page of the rows is on its way.
+    public var isWaitingForRest: Bool {
+        asksForRest && (rest.text != query.text || rest.results.phase == .loadingFirst)
     }
 
     public func title(_ context: RowContext) -> String {
         "Ports of \(device.identity.value.map { DeviceView($0, uid: device.uid, context).name } ?? device.title)"
     }
 
-    public func restContents(installation name: String, _ context: RowContext) -> ListContents {
+    /// What the numbers of the choices do not say: "2 ports are down, 2 have errors. Load now".
+    public func caption(_ context: RowContext) -> String? {
+        guard let ports = device.ports(context).value else { return nil }
+        let parts = [ports.isCut ? ports.title : ports.faults, ports.state].compactMap(\.self)
+        return parts.isEmpty ? nil : parts.joined(separator: ". ")
+    }
+
+    /// Until the first page is here, the ports that the page of the device knows.
+    public func ports(_ context: RowContext) -> DeviceSection<DevicePorts> {
+        let known = device.ports(context)
+        guard case .shown(let ports) = known, ports.isCut, rest.text == query.text, !rest.results.pages.isEmpty else {
+            return known
+        }
+        return .shown(ports.with(rest.results.pages.flatMap(\.rows)))
+    }
+
+    /// What there is to say about the pages.
+    public func restContents(installation name: String, empty: String, _ context: RowContext) -> ListContents {
         ListContents(
-            [rest], RowPages.interfaces.rows(rest.results.pages, context), empty: "No ports are known.",
-            refreshes: false, name: name, context)
+            [rest], RowPages.interfaces.rows(rest.results.pages, context), empty: empty, refreshes: false, name: name,
+            context)
     }
 }
 

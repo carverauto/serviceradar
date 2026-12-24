@@ -8,6 +8,7 @@ import com.serviceradar.mobile.dashboards.view.NO_VALUE
 import com.serviceradar.mobile.dashboards.view.RowView
 import com.serviceradar.mobile.explore.device.DeviceState
 import com.serviceradar.mobile.explore.device.Measure
+import com.serviceradar.mobile.explore.device.PortChoice
 import com.serviceradar.mobile.explore.device.bucket
 import com.serviceradar.mobile.explore.device.placeText
 import com.serviceradar.mobile.explore.state.StateQueries
@@ -30,13 +31,16 @@ class DeviceQueries(private val uid: String) {
     val changes = limited("in:device_availability_history device_uid:$quoted time:last_7d sort:changed_at:desc", 100)
     val openAlerts = StateQueries.alertsOf(listOf(uid))
 
-    /** All of them, page by page. */
-    val allInterfaces = "in:interfaces device_id:$quoted latest:true sort:if_index:asc"
-    val interfaces = limited(allInterfaces, MOST_INTERFACES)
+    /** The first ones. A device can have more, which come with [ports]. */
+    val interfaces = limited(ports(PortChoice.ALL).text, MOST_INTERFACES)
     val received = rates("\"ifHCInOctets\",\"ifInOctets\"", "last_30m", "15m")
     val sent = rates("\"ifHCOutOctets\",\"ifOutOctets\"", "last_30m", "15m")
     val errors = rates("\"ifInErrors\",\"ifOutErrors\"", "last_1h", "1h")
     val cameras = PartQuery("in:camera_sources device_uid:$quoted sort:display_name:asc", 20)
+
+    /** Page by page. */
+    fun ports(choice: PortChoice) =
+        PartQuery("in:interfaces device_id:$quoted latest:true${choice.filter} sort:if_index:asc", MOST_INTERFACES)
 
     /** The last lines of the time of [axis]. */
     fun lastLogs(axis: TimeAxis) = limited(StateQueries.logsList(listOf(uid), axis), 5)

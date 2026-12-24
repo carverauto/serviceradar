@@ -65,11 +65,9 @@ struct DeviceParts: View {
             PartSection("Alerts", page.alerts, place, retry: screen.retry) { alerts in self.alerts(alerts) }
         case .ports:
             PartSection("Ports", page.ports, place, retry: screen.retry) { ports in
-                PortsSection(ports: ports, note: page.portsNote, screen: screen, context: context, place: place)
+                PortsSection(ports: ports, screen: screen, formats: context.formats, place: place)
             }
         case .measures: DeviceMeasures(screen: screen, page: page, context: context, place: place)
-        case .busiest:
-            if let ports = page.ports.value { BusiestPorts(ports: page.busiest(ports), screen: screen, place: place) }
         case .cameras:
             PartSection("Cameras", page.cameras, place, retry: screen.retry) { cameras in self.cameras(cameras) }
         case .related: related

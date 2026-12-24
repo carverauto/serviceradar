@@ -12,10 +12,7 @@ import com.serviceradar.mobile.explore.ExploreList
 import com.serviceradar.mobile.explore.Part
 import com.serviceradar.mobile.explore.PartQuery
 import com.serviceradar.mobile.explore.PartState
-import com.serviceradar.mobile.explore.RowList
-import com.serviceradar.mobile.explore.RowPage
 import com.serviceradar.mobile.explore.device.DevicePage
-import com.serviceradar.mobile.explore.device.DevicePorts
 import com.serviceradar.mobile.explore.device.DeviceSection
 import com.serviceradar.mobile.explore.device.Measure
 import com.serviceradar.mobile.explore.device.MeasureChoice
@@ -113,7 +110,7 @@ class DeviceScreen internal constructor(
         DeviceSection.PORTS -> listOf(interfaces)
         DeviceSection.MEASURES -> measured.values
         DeviceSection.CAMERAS -> listOf(cameras)
-        DeviceSection.BUSIEST_PORTS, DeviceSection.RELATED, DeviceSection.FACTS -> emptyList()
+        DeviceSection.RELATED, DeviceSection.FACTS -> emptyList()
     }.forEach { if (it.state.value.lastFailure != null) it.refresh() }
 
     /** Asks again which ports had errors. */
@@ -214,45 +211,5 @@ class DeviceScreen internal constructor(
     companion object {
         /** What the device sent opens as lists. */
         val LISTS = listOf(ExploreList.LOGS, ExploreList.EVENTS, ExploreList.FLOWS)
-    }
-}
-
-/** All ports of a [device], as its page has them. */
-class PortsScreen internal constructor(
-    val device: DeviceScreen,
-    services: Services,
-    private val scope: CoroutineScope,
-) : Screen(Feature.DEVICE_DETAIL) {
-    /** All of them, page by page, when the device has more than its page asks for. Empty otherwise. */
-    val rows = RowList(services.srql, scope, services.clock)
-    private var isOpen = false
-
-    override suspend fun whileShown() {
-        if (!isOpen) {
-            isOpen = true
-            if (device.page.value.ports()?.hasMore == true) rows.open(device.queries.allInterfaces, PAGE_SIZE)
-        }
-        device.whileShown()
-    }
-
-    /** What the list shows. Null until the ports are here. */
-    fun ports(page: DevicePage, pages: List<RowPage>): DevicePorts? {
-        if (pages.isEmpty()) return page.ports()
-        val rates = (page.rates as? PartState.Shown)?.value ?: PortRates.NONE
-        return DevicePorts.of(pages.flatMap { it.result.rows }, rates, page.isOffline, hasMore = true)
-    }
-
-    /** "Ports of core-sw-02" */
-    fun title(page: DevicePage): String = "Ports of ${page.name ?: device.title}"
-
-    fun refresh() {
-        device.refresh()
-        rows.refresh()
-    }
-
-    override fun close() = scope.cancel()
-
-    private companion object {
-        const val PAGE_SIZE = 100
     }
 }

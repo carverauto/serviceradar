@@ -67,8 +67,10 @@ extension PartQuery {
     }
 
     /// Page by page, for a device with more.
-    public static func allPorts(of uid: String) -> Self {
-        Self("in:interfaces device_id:\(SRQLText.quoted(uid)) latest:true sort:if_index:asc", limit: mostPorts)
+    public static func ports(of uid: String, _ choice: PortChoice) -> Self {
+        Self(
+            "in:interfaces device_id:\(SRQLText.quoted(uid)) latest:true\(choice.filter) sort:if_index:asc",
+            limit: mostPorts)
     }
 
     public static func received(byPortsOf uid: String) -> Self {

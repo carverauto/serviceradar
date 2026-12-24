@@ -19,6 +19,7 @@ import com.serviceradar.mobile.explore.device.DevicePage
 import com.serviceradar.mobile.explore.device.DevicesChoice
 import com.serviceradar.mobile.explore.device.DevicesTally
 import com.serviceradar.mobile.explore.device.Measure
+import com.serviceradar.mobile.explore.device.PortChoice
 import com.serviceradar.mobile.explore.device.PortRates
 import com.serviceradar.mobile.explore.device.Rows
 import com.serviceradar.mobile.explore.device.Traffic
@@ -97,7 +98,10 @@ object SrqlResultFuzz {
             )
             page.sections(now)
             page.uptime(now)?.let { check(it.parts.last().to == now) { it.parts } }
-            page.ports()?.let { ports -> check(ports.title.isNotEmpty() && ports.groups.isNotEmpty()) }
+            page.ports()?.let { ports ->
+                check(ports.title.isNotEmpty() && ports.faults != "")
+                check(ports.groups(PortChoice.ALL).sumOf { it.ports.size } == ports.ports.size)
+            }
             page.measureView(formats, now)
             page.logs(formats, now)
             page.alertToAnswer()

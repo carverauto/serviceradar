@@ -93,4 +93,44 @@ final class DeviceTests: XCTestCase {
         phone.tap("Open in browser")
         phone.seeInBrowser("/devices/sr:00000000-0000-4000-8000-000000000101")
     }
+
+    @MainActor func testGoesFromADeviceToTheChartOfAPort() throws {
+        let phone = try Phone(self)
+        try StubServer.tell("outage")
+        phone.signInFromStart()
+        phone.openTab("Devices")
+        phone.tap("Search")
+        phone.write("sw-02", in: phone.scrollToSearchField())
+        phone.see(text: "core-sw-02").tap()
+        phone.scroll(to: phone.element("34 of 48 ports are up"))
+        // The ports that work stand before the line about the faults.
+        let faults = phone.scroll(to: phone.element("2 ports are down, 2 have errors"))
+        let busiest = phone.see(text: "ge-0/0/1")
+        XCTAssertLessThanOrEqual(busiest.frame.maxY, faults.frame.minY, "the faults stand before the ports that work")
+        phone.scroll(to: busiest).tap()
+        // All of its chart, without scrolling.
+        let chart = phone.see(phone.labelled("In, last 24 hours"))
+        let tabs = phone.app.tabBars.firstMatch
+        let bottom = tabs.exists ? tabs.frame.minY : phone.app.frame.maxY
+        phone.waitUntil("the whole chart") { chart.frame.maxY <= bottom && chart.frame.minY > 0 }
+        phone.goBack()
+
+        phone.scroll(to: phone.element("2 ports are down, 2 have errors")).tap()
+        phone.see(text: "ge-0/0/12")
+        phone.goBack()
+        phone.scroll(to: phone.app.buttons["All 50 ports"]).tap()
+        phone.see(phone.app.buttons["Down 14"])
+        phone.see(text: "ge-0/0/2")
+        XCTAssertFalse(phone.element("ge-0/0/7").exists)
+        phone.screenshot("ports")
+        phone.tap("Down 14")
+        phone.screenshot("ports-down")
+        phone.see(text: "ge-0/0/7").tap()
+        phone.see(phone.app.buttons["Out"])
+        phone.goBack()
+        // The choice stays.
+        phone.see(text: "ge-0/0/12")
+        phone.tap("All 50")
+        phone.see(phone.saying("Down, Link to wan-1"))
+    }
 }

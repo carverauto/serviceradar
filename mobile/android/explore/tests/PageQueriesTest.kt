@@ -5,6 +5,7 @@ import com.serviceradar.mobile.explore.device.DevicePage
 import com.serviceradar.mobile.explore.device.DevicesQueries
 import com.serviceradar.mobile.explore.device.DevicesSegment
 import com.serviceradar.mobile.explore.device.Measure
+import com.serviceradar.mobile.explore.device.PortChoice
 import com.serviceradar.mobile.explore.state.StateQueries
 import java.io.File
 import kotlinx.serialization.json.Json
@@ -43,6 +44,9 @@ class PageQueriesTest {
             "device_last_replies" to StateQueries.replyTime(uid, failure).text,
             "device_last_logs" to device.lastLogs(failure).text,
             "device_ports" to device.interfaces.text,
+            "ports_up" to device.ports(PortChoice.UP).text,
+            "ports_not_up" to device.ports(PortChoice.DOWN).text,
+            "ports_all" to device.ports(PortChoice.ALL).text,
             "ports_load_in" to device.received.text,
             "ports_load_out" to device.sent.text,
             "ports_errors" to device.errors.text,

@@ -5,72 +5,78 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.serviceradar.mobile.appmodel.screens.PortsScreen
 import com.serviceradar.mobile.design.Spacing
+import com.serviceradar.mobile.design.TypeScale
 import com.serviceradar.mobile.explore.device.DeviceSection
-import com.serviceradar.mobile.explore.device.PortsSegment
+import com.serviceradar.mobile.explore.device.PortChoice
 import com.serviceradar.mobile.explore.state.numberOf
 import com.serviceradar.mobile.state.PageText
 import com.serviceradar.mobile.state.RefreshBox
 import com.serviceradar.mobile.ui.CenteredProgress
 import com.serviceradar.mobile.ui.Frame
 import com.serviceradar.mobile.ui.LocalPageSide
+import com.serviceradar.mobile.ui.LocalPalette
 import com.serviceradar.mobile.ui.Notice
 import com.serviceradar.mobile.ui.SectionHeader
 import com.serviceradar.mobile.ui.SegmentRow
 import com.serviceradar.mobile.ui.rememberFormats
 
-/** All ports of a device: first those with a fault, then by their load. */
+/** All ports of a device. The user came to look at one that works, so the page opens on those that are up. */
 @Composable
 fun PortsContent(screen: PortsScreen, place: Place, frame: Frame, modifier: Modifier = Modifier) {
     val page by screen.device.page.collectAsState()
     val rows by screen.rows.state.collectAsState()
-    var chosen by rememberSaveable { mutableStateOf(PortsSegment.ALL) }
+    val choice by screen.choice.collectAsState()
     val formats = rememberFormats()
     val ports = remember(page, rows) { screen.ports(page, rows.pages) }
-    val loads = remember(page, formats, frame.now) { page.portsState(formats, frame.now) }
-    val failure = page.failure(DeviceSection.PORTS) ?: rows.failure
+    val caption = remember(page, formats, frame.now) { PortsScreen.caption(page, formats, frame.now) }
+    val failure = page.failure(DeviceSection.PORTS) ?: rows.failure?.takeIf { !rows.lacksMore }
     RefreshBox(isAsking = false, screen::refresh, modifier.fillMaxSize(), hasStatusBar = false) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = Spacing.large)) {
-            failure?.let { item(key = "failure") { Notice(place.describe(it), screen::refresh) } }
+            failure?.let { item(key = "failure") { Notice(place.describe(it), screen::retry) } }
             if (ports == null) {
                 if (failure == null) item(key = "loading") { CenteredProgress() }
                 return@LazyColumn
             }
-            item(key = "title") {
-                PageText(listOfNotNull(ports.title, loads).joinToString(". "), Modifier.padding(top = Spacing.xsmall))
-            }
+            caption?.let { item(key = "caption") { PageText(it, Modifier.padding(top = Spacing.xsmall)) } }
             item(key = "note") { ErrorsNote(screen.device, page) }
-            val segments = ports.segments.entries.toList()
-            val segment = chosen.takeIf { it in ports.segments } ?: PortsSegment.ALL
-            if (segments.isNotEmpty()) {
-                item(key = "segments") {
-                    SegmentRow(
-                        segments.map { "${it.key.title} ${numberOf(it.value)}" },
-                        segments.indexOfFirst { it.key == segment },
-                        Modifier.padding(horizontal = LocalPageSide.current).padding(top = Spacing.medium),
-                    ) { chosen = segments[it].key }
-                }
+            item(key = "choices") {
+                SegmentRow(
+                    PortChoice.entries.map { ports.title(it) },
+                    choice.ordinal,
+                    Modifier.padding(horizontal = LocalPageSide.current)
+                        .padding(top = Spacing.medium, bottom = Spacing.small),
+                ) { screen.choose(PortChoice.entries[it]) }
             }
-            for (group in ports.groups(segment)) {
-                group.title?.let { item(key = it) { SectionHeader(it) } }
+            ports.note(choice)?.let { item(key = "missing") { PageText(it, Modifier.padding(top = Spacing.small)) } }
+            PortsScreen.emptyText(ports, choice, rows)?.let {
+                item(key = "empty") { PageText(it, Modifier.padding(top = Spacing.small)) }
+            }
+            for (group in ports.groups(choice)) {
+                group.title?.let { item(key = it) { GroupHeader(it, group.ports.size) } }
                 items(group.ports) { port ->
-                    PortLine(port, hasNumber = true) {
+                    PortLine(port, hasNumber = true, ports.namesState(choice)) {
                         place.screens.openInterface(place.tab, screen.device, port.row)
                     }
                 }
             }
-            if (rows.hasMore && rows.failure == null) {
+            if (rows.pages.isEmpty() && rows.loading != null) item(key = "rows") { CenteredProgress() }
+            if (rows.lacksMore) {
+                // It failed where the user is, not at the top.
+                item(key = "more") {
+                    rows.failure?.let {
+                        Notice(place.describe(it), screen::retry, Modifier.padding(top = Spacing.medium))
+                    }
+                }
+            } else if (rows.hasMore && rows.failure == null) {
                 item(key = "more") {
                     LaunchedEffect(rows.pages) { screen.rows.loadMore() }
                     CenteredProgress()
@@ -78,4 +84,9 @@ fun PortsContent(screen: PortsScreen, place: Place, frame: Frame, modifier: Modi
             }
         }
     }
+}
+
+@Composable
+private fun GroupHeader(title: String, count: Int) = SectionHeader(title) {
+    Text(numberOf(count), color = LocalPalette.current.muted, style = TypeScale.label)
 }

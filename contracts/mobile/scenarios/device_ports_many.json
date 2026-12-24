@@ -1,0 +1,426 @@
+{
+  "about": "A device with more ports than one answer has. Nobody knows how many are up, so the choices have no numbers. The server finds the ports of each choice, page by page in its order, and every row keeps its load. When the next page fails, the others stay, and Try again asks for that page.",
+  "after": "observe_menu.json",
+  "steps": [
+    {
+      "answers": {
+        "POST /api/query": {
+          "json": {
+            "results": [],
+            "schema": {"columns": ["uid"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:devices uid:\"sr:00000000-0000-4000-8000-000000000361\" include_deleted:true include_inactive:true include_retired:true": {
+          "json": {
+            "results": [
+              {"uid": "sr:00000000-0000-4000-8000-000000000361", "name": "host361", "hostname": "host361.example.com", "ip": "192.0.2.111", "device_type": "Switch", "availability_state": "available", "availability_changed_at": "2026-04-29T12:00:00Z", "is_active": true, "tags": {"site": "SITE01"}}
+            ],
+            "schema": {"columns": ["uid", "name", "hostname", "ip", "device_type", "availability_state", "availability_changed_at", "is_active", "tags"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000361\" latest:true sort:if_index:asc limit:200": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:1", "if_index": 1, "if_name": "Gi1/0/1", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:2", "if_index": 2, "if_name": "Gi1/0/2", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:3", "if_index": 3, "if_name": "Gi1/0/3", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:4", "if_index": 4, "if_name": "Gi1/0/4", "if_alias": "ap-03", "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:5", "if_index": 5, "if_name": "Gi1/0/5", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:6", "if_index": 6, "if_name": "Gi1/0/6", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": null, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:7", "if_index": 7, "if_name": "Gi1/0/7", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:8", "if_index": 8, "if_name": "Gi1/0/8", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:9", "if_index": 9, "if_name": "Gi1/0/9", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:10", "if_index": 10, "if_name": "Gi1/0/10", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:11", "if_index": 11, "if_name": "Gi1/0/11", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:12", "if_index": 12, "if_name": "Gi1/0/12", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:13", "if_index": 13, "if_name": "Gi1/0/13", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:14", "if_index": 14, "if_name": "Gi1/0/14", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:15", "if_index": 15, "if_name": "Gi1/0/15", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:16", "if_index": 16, "if_name": "Gi1/0/16", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:17", "if_index": 17, "if_name": "Gi1/0/17", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:18", "if_index": 18, "if_name": "Gi1/0/18", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:19", "if_index": 19, "if_name": "Gi1/0/19", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:20", "if_index": 20, "if_name": "Gi1/0/20", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:21", "if_index": 21, "if_name": "Gi1/0/21", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:22", "if_index": 22, "if_name": "Gi1/0/22", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:23", "if_index": 23, "if_name": "Gi1/0/23", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:24", "if_index": 24, "if_name": "Gi1/0/24", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:25", "if_index": 25, "if_name": "Gi1/0/25", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:26", "if_index": 26, "if_name": "Gi1/0/26", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:27", "if_index": 27, "if_name": "Gi1/0/27", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:28", "if_index": 28, "if_name": "Gi1/0/28", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:29", "if_index": 29, "if_name": "Gi1/0/29", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:30", "if_index": 30, "if_name": "Gi1/0/30", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:31", "if_index": 31, "if_name": "Gi1/0/31", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:32", "if_index": 32, "if_name": "Gi1/0/32", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:33", "if_index": 33, "if_name": "Gi1/0/33", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:34", "if_index": 34, "if_name": "Gi1/0/34", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:35", "if_index": 35, "if_name": "Gi1/0/35", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:36", "if_index": 36, "if_name": "Gi1/0/36", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:37", "if_index": 37, "if_name": "Gi1/0/37", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:38", "if_index": 38, "if_name": "Gi1/0/38", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:39", "if_index": 39, "if_name": "Gi1/0/39", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:40", "if_index": 40, "if_name": "Gi1/0/40", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:41", "if_index": 41, "if_name": "Gi1/0/41", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:42", "if_index": 42, "if_name": "Gi1/0/42", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:43", "if_index": 43, "if_name": "Gi1/0/43", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:44", "if_index": 44, "if_name": "Gi1/0/44", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:45", "if_index": 45, "if_name": "Gi1/0/45", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:46", "if_index": 46, "if_name": "Gi1/0/46", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:47", "if_index": 47, "if_name": "Gi1/0/47", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:48", "if_index": 48, "if_name": "Gi1/0/48", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:49", "if_index": 49, "if_name": "Gi1/0/49", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:50", "if_index": 50, "if_name": "Gi1/0/50", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:51", "if_index": 51, "if_name": "Gi2/0/1", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:52", "if_index": 52, "if_name": "Gi2/0/2", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:53", "if_index": 53, "if_name": "Gi2/0/3", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:54", "if_index": 54, "if_name": "Gi2/0/4", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:55", "if_index": 55, "if_name": "Gi2/0/5", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:56", "if_index": 56, "if_name": "Gi2/0/6", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:57", "if_index": 57, "if_name": "Gi2/0/7", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:58", "if_index": 58, "if_name": "Gi2/0/8", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:59", "if_index": 59, "if_name": "Gi2/0/9", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:60", "if_index": 60, "if_name": "Gi2/0/10", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:61", "if_index": 61, "if_name": "Gi2/0/11", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:62", "if_index": 62, "if_name": "Gi2/0/12", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:63", "if_index": 63, "if_name": "Gi2/0/13", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:64", "if_index": 64, "if_name": "Gi2/0/14", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:65", "if_index": 65, "if_name": "Gi2/0/15", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:66", "if_index": 66, "if_name": "Gi2/0/16", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:67", "if_index": 67, "if_name": "Gi2/0/17", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:68", "if_index": 68, "if_name": "Gi2/0/18", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:69", "if_index": 69, "if_name": "Gi2/0/19", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:70", "if_index": 70, "if_name": "Gi2/0/20", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:71", "if_index": 71, "if_name": "Gi2/0/21", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:72", "if_index": 72, "if_name": "Gi2/0/22", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:73", "if_index": 73, "if_name": "Gi2/0/23", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:74", "if_index": 74, "if_name": "Gi2/0/24", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:75", "if_index": 75, "if_name": "Gi2/0/25", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:76", "if_index": 76, "if_name": "Gi2/0/26", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:77", "if_index": 77, "if_name": "Gi2/0/27", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:78", "if_index": 78, "if_name": "Gi2/0/28", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:79", "if_index": 79, "if_name": "Gi2/0/29", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:80", "if_index": 80, "if_name": "Gi2/0/30", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:81", "if_index": 81, "if_name": "Gi2/0/31", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:82", "if_index": 82, "if_name": "Gi2/0/32", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:83", "if_index": 83, "if_name": "Gi2/0/33", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:84", "if_index": 84, "if_name": "Gi2/0/34", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:85", "if_index": 85, "if_name": "Gi2/0/35", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:86", "if_index": 86, "if_name": "Gi2/0/36", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:87", "if_index": 87, "if_name": "Gi2/0/37", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:88", "if_index": 88, "if_name": "Gi2/0/38", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:89", "if_index": 89, "if_name": "Gi2/0/39", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:90", "if_index": 90, "if_name": "Gi2/0/40", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:91", "if_index": 91, "if_name": "Gi2/0/41", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:92", "if_index": 92, "if_name": "Gi2/0/42", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:93", "if_index": 93, "if_name": "Gi2/0/43", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:94", "if_index": 94, "if_name": "Gi2/0/44", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:95", "if_index": 95, "if_name": "Gi2/0/45", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:96", "if_index": 96, "if_name": "Gi2/0/46", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:97", "if_index": 97, "if_name": "Gi2/0/47", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:98", "if_index": 98, "if_name": "Gi2/0/48", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:99", "if_index": 99, "if_name": "Gi2/0/49", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:100", "if_index": 100, "if_name": "Gi2/0/50", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:101", "if_index": 101, "if_name": "Gi3/0/1", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:102", "if_index": 102, "if_name": "Gi3/0/2", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:103", "if_index": 103, "if_name": "Gi3/0/3", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:104", "if_index": 104, "if_name": "Gi3/0/4", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:105", "if_index": 105, "if_name": "Gi3/0/5", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:106", "if_index": 106, "if_name": "Gi3/0/6", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:107", "if_index": 107, "if_name": "Gi3/0/7", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:108", "if_index": 108, "if_name": "Gi3/0/8", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:109", "if_index": 109, "if_name": "Gi3/0/9", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:110", "if_index": 110, "if_name": "Gi3/0/10", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:111", "if_index": 111, "if_name": "Gi3/0/11", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:112", "if_index": 112, "if_name": "Gi3/0/12", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:113", "if_index": 113, "if_name": "Gi3/0/13", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:114", "if_index": 114, "if_name": "Gi3/0/14", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:115", "if_index": 115, "if_name": "Gi3/0/15", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:116", "if_index": 116, "if_name": "Gi3/0/16", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:117", "if_index": 117, "if_name": "Gi3/0/17", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:118", "if_index": 118, "if_name": "Gi3/0/18", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:119", "if_index": 119, "if_name": "Gi3/0/19", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:120", "if_index": 120, "if_name": "Gi3/0/20", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:121", "if_index": 121, "if_name": "Gi3/0/21", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:122", "if_index": 122, "if_name": "Gi3/0/22", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:123", "if_index": 123, "if_name": "Gi3/0/23", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:124", "if_index": 124, "if_name": "Gi3/0/24", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:125", "if_index": 125, "if_name": "Gi3/0/25", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:126", "if_index": 126, "if_name": "Gi3/0/26", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:127", "if_index": 127, "if_name": "Gi3/0/27", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:128", "if_index": 128, "if_name": "Gi3/0/28", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:129", "if_index": 129, "if_name": "Gi3/0/29", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:130", "if_index": 130, "if_name": "Gi3/0/30", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:131", "if_index": 131, "if_name": "Gi3/0/31", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:132", "if_index": 132, "if_name": "Gi3/0/32", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:133", "if_index": 133, "if_name": "Gi3/0/33", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:134", "if_index": 134, "if_name": "Gi3/0/34", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:135", "if_index": 135, "if_name": "Gi3/0/35", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:136", "if_index": 136, "if_name": "Gi3/0/36", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:137", "if_index": 137, "if_name": "Gi3/0/37", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:138", "if_index": 138, "if_name": "Gi3/0/38", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:139", "if_index": 139, "if_name": "Gi3/0/39", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:140", "if_index": 140, "if_name": "Gi3/0/40", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:141", "if_index": 141, "if_name": "Gi3/0/41", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:142", "if_index": 142, "if_name": "Gi3/0/42", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:143", "if_index": 143, "if_name": "Gi3/0/43", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:144", "if_index": 144, "if_name": "Gi3/0/44", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:145", "if_index": 145, "if_name": "Gi3/0/45", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:146", "if_index": 146, "if_name": "Gi3/0/46", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:147", "if_index": 147, "if_name": "Gi3/0/47", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:148", "if_index": 148, "if_name": "Gi3/0/48", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:149", "if_index": 149, "if_name": "Gi3/0/49", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:150", "if_index": 150, "if_name": "Gi3/0/50", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:151", "if_index": 151, "if_name": "Gi4/0/1", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:152", "if_index": 152, "if_name": "Gi4/0/2", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:153", "if_index": 153, "if_name": "Gi4/0/3", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:154", "if_index": 154, "if_name": "Gi4/0/4", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:155", "if_index": 155, "if_name": "Gi4/0/5", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:156", "if_index": 156, "if_name": "Gi4/0/6", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:157", "if_index": 157, "if_name": "Gi4/0/7", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:158", "if_index": 158, "if_name": "Gi4/0/8", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:159", "if_index": 159, "if_name": "Gi4/0/9", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:160", "if_index": 160, "if_name": "Gi4/0/10", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:161", "if_index": 161, "if_name": "Gi4/0/11", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:162", "if_index": 162, "if_name": "Gi4/0/12", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:163", "if_index": 163, "if_name": "Gi4/0/13", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:164", "if_index": 164, "if_name": "Gi4/0/14", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:165", "if_index": 165, "if_name": "Gi4/0/15", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:166", "if_index": 166, "if_name": "Gi4/0/16", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:167", "if_index": 167, "if_name": "Gi4/0/17", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:168", "if_index": 168, "if_name": "Gi4/0/18", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:169", "if_index": 169, "if_name": "Gi4/0/19", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:170", "if_index": 170, "if_name": "Gi4/0/20", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:171", "if_index": 171, "if_name": "Gi4/0/21", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:172", "if_index": 172, "if_name": "Gi4/0/22", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:173", "if_index": 173, "if_name": "Gi4/0/23", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:174", "if_index": 174, "if_name": "Gi4/0/24", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:175", "if_index": 175, "if_name": "Gi4/0/25", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:176", "if_index": 176, "if_name": "Gi4/0/26", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:177", "if_index": 177, "if_name": "Gi4/0/27", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:178", "if_index": 178, "if_name": "Gi4/0/28", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:179", "if_index": 179, "if_name": "Gi4/0/29", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:180", "if_index": 180, "if_name": "Gi4/0/30", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:181", "if_index": 181, "if_name": "Gi4/0/31", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:182", "if_index": 182, "if_name": "Gi4/0/32", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:183", "if_index": 183, "if_name": "Gi4/0/33", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:184", "if_index": 184, "if_name": "Gi4/0/34", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:185", "if_index": 185, "if_name": "Gi4/0/35", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:186", "if_index": 186, "if_name": "Gi4/0/36", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:187", "if_index": 187, "if_name": "Gi4/0/37", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:188", "if_index": 188, "if_name": "Gi4/0/38", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:189", "if_index": 189, "if_name": "Gi4/0/39", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:190", "if_index": 190, "if_name": "Gi4/0/40", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:191", "if_index": 191, "if_name": "Gi4/0/41", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:192", "if_index": 192, "if_name": "Gi4/0/42", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:193", "if_index": 193, "if_name": "Gi4/0/43", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:194", "if_index": 194, "if_name": "Gi4/0/44", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:195", "if_index": 195, "if_name": "Gi4/0/45", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:196", "if_index": 196, "if_name": "Gi4/0/46", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:197", "if_index": 197, "if_name": "Gi4/0/47", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:198", "if_index": 198, "if_name": "Gi4/0/48", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:199", "if_index": 199, "if_name": "Gi4/0/49", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:200", "if_index": 200, "if_name": "Gi4/0/50", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false}
+            ],
+            "schema": {"columns": ["timestamp", "device_id", "interface_uid", "if_index", "if_name", "if_alias", "interface_kind", "speed_bps", "if_admin_status", "if_oper_status", "favorited"]},
+            "pagination": {"next_cursor": "cursor-first"}
+          }
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-000000000361\" metric_name:(\"ifHCInOctets\",\"ifInOctets\") time:last_30m bucket:15m agg:rate series:if_index sort:timestamp:desc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T12:00:00Z", "series": "1", "value": 12500000},
+              {"timestamp": "2026-06-12T12:00:00Z", "series": "3", "value": 62500000},
+              {"timestamp": "2026-06-12T12:00:00Z", "series": "201", "value": 50000000}
+            ],
+            "schema": {"columns": ["timestamp", "series", "value"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-000000000361\" metric_name:(\"ifHCOutOctets\",\"ifOutOctets\") time:last_30m bucket:15m agg:rate series:if_index sort:timestamp:desc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T12:00:00Z", "series": "1", "value": 1000},
+              {"timestamp": "2026-06-12T12:00:00Z", "series": "3", "value": 1000},
+              {"timestamp": "2026-06-12T12:00:00Z", "series": "201", "value": 1000}
+            ],
+            "schema": {"columns": ["timestamp", "series", "value"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:timeseries_metrics device_id:\"sr:00000000-0000-4000-8000-000000000361\" metric_name:(\"ifInErrors\",\"ifOutErrors\") time:last_1h bucket:1h agg:rate series:if_index sort:timestamp:desc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T12:00:00Z", "series": "201", "value": 0.1}
+            ],
+            "schema": {"columns": ["timestamp", "series", "value"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000361\" latest:true if_oper_status:1 sort:if_index:asc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:1", "if_index": 1, "if_name": "Gi1/0/1", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:2", "if_index": 2, "if_name": "Gi1/0/2", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false}
+            ],
+            "schema": {"columns": ["timestamp", "device_id", "interface_uid", "if_index", "if_name", "if_alias", "interface_kind", "speed_bps", "if_admin_status", "if_oper_status", "favorited"]},
+            "pagination": {"next_cursor": "cursor-2"}
+          }
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000361\" latest:true !if_oper_status:1 sort:if_index:asc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:4", "if_index": 4, "if_name": "Gi1/0/4", "if_alias": "ap-03", "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:5", "if_index": 5, "if_name": "Gi1/0/5", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false}
+            ],
+            "schema": {"columns": ["timestamp", "device_id", "interface_uid", "if_index", "if_name", "if_alias", "interface_kind", "speed_bps", "if_admin_status", "if_oper_status", "favorited"]},
+            "pagination": {"next_cursor": null}
+          }
+        },
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000361\" latest:true sort:if_index:asc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:4", "if_index": 4, "if_name": "Gi1/0/4", "if_alias": "ap-03", "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:5", "if_index": 5, "if_name": "Gi1/0/5", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 2, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:6", "if_index": 6, "if_name": "Gi1/0/6", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": null, "favorited": false}
+            ],
+            "schema": {"columns": ["timestamp", "device_id", "interface_uid", "if_index", "if_name", "if_alias", "interface_kind", "speed_bps", "if_admin_status", "if_oper_status", "favorited"]},
+            "pagination": {"next_cursor": "cursor-2"}
+          }
+        }
+      }
+    },
+    {"do": "open_link", "type": "device", "id": "sr:00000000-0000-4000-8000-000000000361", "title": "host361"},
+    {"expect": {"ports": {"title": "197 of the first 200 ports are up, 1 unknown", "drawn": 48, "state": null}, "port_rows": ["Gi1/0/3", "Gi1/0/1"], "faults": "1 of the first 200 ports is down"}},
+    {"do": "open_ports"},
+    {
+      "expect": {
+        "state": "197 of the first 200 ports are up, 1 unknown. Load now",
+        "segments": ["Up", "Down", "All"],
+        "segment": "Up",
+        "groups": [
+          {
+            "title": null,
+            "rows": [
+              {"name": "Gi1/0/1", "detail": null, "value": "10%", "below": "100 Mbit/s of 1 Gbit/s"},
+              {"name": "Gi1/0/2", "detail": null, "value": null, "below": null}
+            ]
+          }
+        ],
+        "note": null,
+        "more": true
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000361\" latest:true if_oper_status:1 sort:if_index:asc": {"status": 503, "json": {"error": "unavailable"}}
+      }
+    },
+    {"do": "load_more"},
+    {
+      "expect": {
+        "message": "host01.example.com cannot answer right now. Try again in a moment.",
+        "groups": [
+          {
+            "title": null,
+            "rows": [
+              {"name": "Gi1/0/1", "detail": null, "value": "10%", "below": "100 Mbit/s of 1 Gbit/s"},
+              {"name": "Gi1/0/2", "detail": null, "value": null, "below": null}
+            ]
+          }
+        ],
+        "more": true
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000361\" latest:true if_oper_status:1 sort:if_index:asc": {
+          "json": {
+            "results": [
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:2", "if_index": 2, "if_name": "Gi1/0/2", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false},
+              {"timestamp": "2026-06-12T11:58:00Z", "device_id": "sr:00000000-0000-4000-8000-000000000361", "interface_uid": "ifindex:201", "if_index": 201, "if_name": "Gi5/0/1", "if_alias": null, "interface_kind": "physical", "speed_bps": 1000000000, "if_admin_status": 1, "if_oper_status": 1, "favorited": false}
+            ],
+            "schema": {"columns": ["timestamp", "device_id", "interface_uid", "if_index", "if_name", "if_alias", "interface_kind", "speed_bps", "if_admin_status", "if_oper_status", "favorited"]},
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "retry"},
+    {
+      "expect": {
+        "segment": "Up",
+        "groups": [
+          {
+            "title": null,
+            "rows": [
+              {"name": "Gi1/0/1", "detail": null, "value": "10%", "below": "100 Mbit/s of 1 Gbit/s"},
+              {"name": "Gi1/0/2", "detail": null, "value": null, "below": null},
+              {"name": "Gi5/0/1", "detail": null, "value": "40%", "below": "400 Mbit/s of 1 Gbit/s"}
+            ]
+          }
+        ],
+        "more": false
+      }
+    },
+    {"do": "open_segment", "segment": "Down"},
+    {
+      "expect": {
+        "segment": "Down",
+        "groups": [
+          {
+            "title": null,
+            "rows": [
+              {"name": "Gi1/0/4", "detail": "Down, ap-03", "value": null, "below": null},
+              {"name": "Gi1/0/5", "detail": "No link", "value": null, "below": null}
+            ]
+          }
+        ],
+        "note": "Ports that never reported a state are only under All.",
+        "more": false,
+        "sent": [{"request": "POST /api/query", "text": "in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000361\" latest:true !if_oper_status:1 sort:if_index:asc"}]
+      }
+    },
+    {"do": "open_segment", "segment": "All"},
+    {
+      "expect": {
+        "segment": "All",
+        "groups": [
+          {
+            "title": null,
+            "rows": [
+              {"name": "Gi1/0/4", "detail": "Down, ap-03", "value": null, "below": null},
+              {"name": "Gi1/0/5", "detail": "No link", "value": null, "below": null},
+              {"name": "Gi1/0/6", "detail": "Unknown", "value": null, "below": null}
+            ]
+          }
+        ],
+        "note": null,
+        "more": true,
+        "sent": [{"request": "POST /api/query", "text": "in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000361\" latest:true sort:if_index:asc"}]
+      }
+    },
+    {
+      "answers": {
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000361\" latest:true !if_oper_status:1 sort:if_index:asc": {
+          "json": {
+            "results": [],
+            "schema": {"columns": ["timestamp", "device_id", "interface_uid", "if_index", "if_name", "if_alias", "interface_kind", "speed_bps", "if_admin_status", "if_oper_status", "favorited"]},
+            "pagination": {"next_cursor": null}
+          }
+        }
+      }
+    },
+    {"do": "open_segment", "segment": "Down"},
+    {"expect": {"groups": [], "message": "No port is down.", "more": false}},
+    {
+      "answers": {
+        "POST /api/query in:interfaces device_id:\"sr:00000000-0000-4000-8000-000000000361\" latest:true if_oper_status:1 sort:if_index:asc": {"status": 503, "json": {"error": "unavailable"}}
+      }
+    },
+    {"do": "open_segment", "segment": "Up"},
+    {"expect": {"segment": "Up", "message": "host01.example.com cannot answer right now. Try again in a moment.", "more": false}}
+  ]
+}

@@ -206,6 +206,7 @@
     <string name="port">Port</string>
     <string name="errors">Errors</string>
     <string name="ports">Ports</string>
+    <string name="busiest_now">Busiest now</string>
     <string name="all_not_online">All %1$s that are not online</string>
     <string name="online_count">Online %1$s</string>
     <string name="all_sites">All sites</string>

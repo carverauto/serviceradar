@@ -26,6 +26,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
@@ -39,8 +40,8 @@ import com.serviceradar.mobile.design.Status
 import com.serviceradar.mobile.design.TypeScale
 import com.serviceradar.mobile.explore.device.DevicePage
 import com.serviceradar.mobile.explore.device.DevicePorts
-import com.serviceradar.mobile.explore.device.DeviceSection
 import com.serviceradar.mobile.explore.device.Port
+import com.serviceradar.mobile.explore.device.PortChoice
 import com.serviceradar.mobile.explore.device.PortState
 import com.serviceradar.mobile.explore.state.numberOf
 import com.serviceradar.mobile.panels.status
@@ -57,7 +58,7 @@ import com.serviceradar.mobile.ui.SectionHeader
 import com.serviceradar.mobile.ui.isLargeText
 import java.time.Instant
 
-/** The ports on the page of a device: a drawing of them, and those with a fault. A few are only rows. */
+/** The ports on the page of a device: a drawing, those that carry most, and what is wrong. A few are only rows. */
 @Composable
 internal fun PortsPart(
     ports: DevicePorts,
@@ -67,17 +68,16 @@ internal fun PortsPart(
     formats: Formats,
     now: Instant,
 ) {
-    val open = { port: Port -> place.screens.openInterface(place.tab, screen, port.row) }
-    val age = ports.age(formats, now)
     val header = if (ports.isFew) {
         stringResource(if (ports.ports.size == 1) R.string.port else R.string.ports)
     } else {
         ports.title
     }
     SectionHeader(header)
-    age?.let { PageText(it, Modifier.padding(bottom = Spacing.small)) }
+    ports.age(formats, now)?.let { PageText(it, Modifier.padding(bottom = Spacing.small)) }
+    val open = { port: Port -> place.screens.openInterface(place.tab, screen, port.row) }
     if (ports.isFew) {
-        for (port in ports.groups.flatMap { it.ports }) PortLine(port, hasNumber = false) { open(port) }
+        for (port in ports.onPage) PortLine(port, hasNumber = false) { open(port) }
         ErrorsNote(screen, page)
         return
     }
@@ -86,34 +86,36 @@ internal fun PortsPart(
     } else {
         stringResource(R.string.all_ports_of, numberOf(ports.ports.size))
     }
-    val openAll = { place.screens.openPorts(place.tab, screen) }
-    if (ports.drawn.isNotEmpty()) {
-        Box(
-            Modifier.fillMaxWidth().clickable(onClickLabel = all, onClick = openAll)
-                .clearAndSetSemantics {
-                    contentDescription = ports.title
-                    role = Role.Button
-                    onClick(all) {
-                        openAll()
-                        true
-                    }
-                }
-                .padding(horizontal = LocalPageSide.current, vertical = Spacing.xsmall),
-        ) { PortsDrawing(ports.drawn.map { it.box }) }
+    val openAll = { choice: PortChoice -> place.screens.openPorts(place.tab, screen, choice) }
+    if (ports.drawn.isNotEmpty()) Drawing(ports, all) { openAll(ports.firstChoice) }
+    if (ports.onPage.isNotEmpty()) {
+        Text(
+            stringResource(R.string.busiest_now),
+            Modifier.padding(horizontal = LocalPageSide.current).padding(top = Spacing.medium)
+                .semantics { heading() },
+            color = LocalPalette.current.muted,
+            style = TypeScale.label,
+        )
+        for (port in ports.onPage) PortLine(port, hasNumber = false) { open(port) }
     }
-    for (port in ports.faults) FaultLine(port) { open(port) }
+    ports.faults?.let { FaultsLine(it, ports.choiceOfFaults) { openAll(ports.choiceOfFaults) } }
     ErrorsNote(screen, page)
-    PageLink(all, openAll)
+    PageLink(all, { openAll(ports.firstChoice) })
 }
 
-/** Which ports carry most now. */
 @Composable
-internal fun BusiestPorts(ports: DevicePorts, screen: DeviceScreen, place: Place) {
-    SectionHeader(DeviceSection.BUSIEST_PORTS.title)
-    for (port in ports.busiest) {
-        PortLine(port, hasNumber = false) { place.screens.openInterface(place.tab, screen, port.row) }
-    }
-}
+private fun Drawing(ports: DevicePorts, label: String, onOpen: () -> Unit) = Box(
+    Modifier.fillMaxWidth().clickable(onClickLabel = label, onClick = onOpen)
+        .clearAndSetSemantics {
+            contentDescription = ports.title
+            role = Role.Button
+            onClick(label) {
+                onOpen()
+                true
+            }
+        }
+        .padding(horizontal = LocalPageSide.current, vertical = Spacing.xsmall),
+) { PortsDrawing(ports.drawn.map { it.box }) }
 
 /** What nobody knows about the ports, and a way to ask again. */
 @Composable
@@ -121,8 +123,9 @@ internal fun ErrorsNote(screen: DeviceScreen, page: DevicePage) {
     page.portsNote?.let { Notice(it, screen::retryErrors, Modifier.padding(top = Spacing.small)) }
 }
 
+/** What is wrong with the ports, in one row. */
 @Composable
-private fun FaultLine(port: Port, onOpen: () -> Unit) = Column(
+private fun FaultsLine(text: String, choice: PortChoice, onOpen: () -> Unit) = Column(
     Modifier.fillMaxWidth().clickable(onClick = onOpen).semantics(mergeDescendants = true) {},
 ) {
     val palette = LocalPalette.current
@@ -131,8 +134,8 @@ private fun FaultLine(port: Port, onOpen: () -> Unit) = Column(
         Arrangement.spacedBy(14.dp),
         Alignment.CenterVertically,
     ) {
-        PortSign(port.state)
-        PortName(port, listOfNotNull(port.state.title, port.detail).joinToString(", "), Modifier.weight(1f))
+        PortSign(if (choice == PortChoice.DOWN) PortState.DOWN else PortState.ERRORS)
+        Text(text, Modifier.weight(1f), color = palette.ink, style = TypeScale.heading)
         Icon(painterResource(R.drawable.ic_forward), contentDescription = null, tint = palette.muted)
     }
     HorizontalDivider(
@@ -158,17 +161,20 @@ private fun PortName(port: Port, detail: String?, modifier: Modifier) = Column(m
     if (!detail.isNullOrEmpty()) NameText(detail, style = TypeScale.detail, color = palette.muted)
 }
 
-/** A port with what it carries, or why it carries nothing. [hasNumber] for a list in which the user looks for one. */
+/**
+ * A port with what it carries, or why it carries nothing. [hasNumber] for a list in which the user looks for one, and
+ * [namesState] for one where the ports have several states and no title says which.
+ */
 @Composable
-internal fun PortLine(port: Port, hasNumber: Boolean, onOpen: () -> Unit) = Column(
+internal fun PortLine(port: Port, hasNumber: Boolean, namesState: Boolean = false, onOpen: () -> Unit) = Column(
     Modifier.fillMaxWidth().clickable(onClick = onOpen).semantics(mergeDescendants = true) {},
 ) {
     val palette = LocalPalette.current
     val side = LocalPageSide.current
     if (isLargeText()) {
         Column(Modifier.padding(horizontal = side, vertical = 10.dp), Arrangement.spacedBy(6.dp)) {
-            PortName(port, port.detail, Modifier)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { PortEnd(port, hasBar = false) }
+            PortName(port, port.detail(namesState), Modifier)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) { PortEnd(port, hasBar = false, namesState) }
         }
     } else {
         Row(
@@ -184,8 +190,8 @@ internal fun PortLine(port: Port, hasNumber: Boolean, onOpen: () -> Unit) = Colu
                     style = TypeScale.label,
                 )
             }
-            PortName(port, port.detail, Modifier.weight(1f))
-            PortEnd(port, hasBar = true)
+            PortName(port, port.detail(namesState), Modifier.weight(1f))
+            PortEnd(port, hasBar = true, namesState)
         }
     }
     val indent = if (hasNumber && !isLargeText()) 40.dp else 0.dp
@@ -193,11 +199,13 @@ internal fun PortLine(port: Port, hasNumber: Boolean, onOpen: () -> Unit) = Colu
 }
 
 @Composable
-private fun PortEnd(port: Port, hasBar: Boolean) {
+private fun PortEnd(port: Port, hasBar: Boolean, namesState: Boolean) {
     val palette = LocalPalette.current
     if (port.state.isFault) {
         val word = stringResource(R.string.errors)
-        val spoken = if (port.state == PortState.DOWN) Modifier else Modifier.semantics { contentDescription = word }
+        // The line below the name can have the word already.
+        val isSaid = port.state == PortState.DOWN || namesState
+        val spoken = if (isSaid) Modifier else Modifier.semantics { contentDescription = word }
         Box(spoken) { PortSign(port.state) }
     }
     val load = port.load
@@ -213,7 +221,7 @@ private fun PortEnd(port: Port, hasBar: Boolean) {
             style = TypeScale.label,
             textAlign = if (hasBar) TextAlign.End else null,
         )
-    } else if (port.state != PortState.ERRORS) {
+    } else if (port.state != PortState.ERRORS && !namesState) {
         val color = if (port.state == PortState.DOWN) palette.status(Status.CRITICAL).foreground else palette.muted
         Text(port.state.title, color = color, style = TypeScale.label)
     }

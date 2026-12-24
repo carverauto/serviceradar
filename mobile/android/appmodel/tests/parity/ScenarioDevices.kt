@@ -207,7 +207,9 @@ class ScenarioDevices(
                 )
             } ?: JsonNull
 
-            "faults" -> texts(page.ports()?.takeIf { it.drawn.isNotEmpty() }?.faults.orEmpty().map { it.name })
+            "faults" -> JsonPrimitive(page.ports()?.faults)
+
+            "port_rows" -> texts(page.ports()?.onPage.orEmpty().map { it.name })
 
             "ports_note" -> JsonPrimitive(page.portsNote)
 

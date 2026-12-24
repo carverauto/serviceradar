@@ -57,8 +57,6 @@ internal class DeviceParts(
 
             DeviceSection.MEASURES -> MeasurePart(screen, page, place, formats, now)
 
-            DeviceSection.BUSIEST_PORTS -> remember(page) { page.ports() }?.let { BusiestPorts(it, screen, place) }
-
             DeviceSection.CAMERAS -> Cameras()
 
             DeviceSection.RELATED -> Related()

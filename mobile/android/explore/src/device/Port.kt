@@ -9,11 +9,13 @@ import com.serviceradar.mobile.explore.number
 import com.serviceradar.mobile.explore.text
 import kotlin.math.roundToInt
 
-/** What a port does, in the order of the list. The [title] stands above its ports. */
+/** What a port does. Those that are not up have their groups in this order, each below its [title]. */
 enum class PortState(val title: String) {
-    DOWN("Down"),
-    ERRORS("Errors in the last hour"),
     UP("Up"),
+    ERRORS("Up, errors in the last hour"),
+
+    /** It is expected to have a link. */
+    DOWN("Down"),
 
     /** Nobody named it or marked it, so nobody expects a link. */
     NO_LINK("No link"),
@@ -26,8 +28,8 @@ enum class PortState(val title: String) {
     val isFault: Boolean
         get() = this == DOWN || this == ERRORS
 
-    /** Only for these the load says something. */
-    internal val hasLoad: Boolean
+    /** It has a link. Only then its load says something. */
+    val isUp: Boolean
         get() = this == UP || this == ERRORS
 }
 
@@ -36,7 +38,7 @@ data class Port(val row: SrqlRow, val state: PortState, val rate: Double? = null
     val name: String = InterfaceView.title(row)
 
     /** What its administrator calls it. */
-    val detail: String? = row.text("if_alias")
+    val alias: String? = row.text("if_alias")
 
     internal val index: Long = InterfaceView.index(row) ?: Long.MAX_VALUE
 
@@ -62,6 +64,10 @@ data class Port(val row: SrqlRow, val state: PortState, val rate: Double? = null
             load > 0 && load < 0.01 -> "under 1%"
             else -> "${(load * 100).roundToInt()}%"
         }
+
+    /** Below its name: the [alias], and its state in a list where the ports have several. */
+    fun detail(namesState: Boolean): String? =
+        if (namesState) listOfNotNull(state.title, alias).joinToString(", ") else alias
 
     /** "603.3 Mbit/s of 1 Gbit/s" */
     val below: String?

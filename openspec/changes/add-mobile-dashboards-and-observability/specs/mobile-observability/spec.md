@@ -49,6 +49,12 @@ The app SHALL search and filter devices on the server and SHALL show a device's 
 - **WHEN** the user searches for `192.0.2.10`
 - **THEN** the matching device is listed and opens to its detail
 
+#### Scenario: Look at the traffic of a port
+- **GIVEN** a switch with ports that are up, ports that are down and ports that nobody uses
+- **WHEN** the user opens the list of its ports
+- **THEN** the list shows the ports that are up, in the order of their numbers, and a tap on one opens its traffic
+- **AND** the ports that are down are one choice away, apart from the ones that nobody uses
+
 ### Requirement: Users can explore observability data
 The app SHALL provide logs, events, traces, metrics and flows with time range, filters and paging, backed by SRQL, and SHALL let the user view and edit the query.
 

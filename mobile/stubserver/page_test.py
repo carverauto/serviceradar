@@ -20,8 +20,9 @@ class PageTest(unittest.TestCase):
         self.now = datetime(2026, 6, 12, 12, tzinfo=timezone.utc)
         self.server = Explore(lambda: self.now, "devices")
 
-    def rows(self, id, device=None, site=None):
-        text = QUERIES[id]
+    def rows(self, id, device=None, site=None, more=""):
+        """`more` stands at the end of the query. Without a limit in its text the server gives only a page."""
+        text = QUERIES[id] + more
         if device:
             [found] = self.server.query({"query": f'in:devices name:"{device}"', "limit": 1})["results"]
             text = text.replace(DEVICE, found["uid"])
@@ -71,6 +72,12 @@ class PageTest(unittest.TestCase):
         self.assertEqual(0, received["7"])
         errors = self.newest("ports_errors", "core-sw-02")
         self.assertEqual(["18", "3"], sorted(index for index, rate in errors.items() if rate))
+
+    def test_the_ports_that_are_up_and_the_others_are_all_ports(self):
+        up, others, every = (self.rows(id, "core-sw-02", more=" limit:200") for id in ("ports_up", "ports_not_up", "ports_all"))
+        self.assertEqual((36, 14), (len(up), len(others)))
+        self.assertEqual({1}, {port["if_oper_status"] for port in up})
+        self.assertEqual(every, sorted(up + others, key=lambda port: port["if_index"]))
 
     def test_a_device_that_stopped_has_its_last_words_and_nothing_after_them(self):
         [device] = self.server.query({"query": 'in:devices name:"core-sw-01"', "limit": 1})["results"]
