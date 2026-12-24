@@ -5101,6 +5101,38 @@ table:has(.sr-ui-dropdown) td:has(.sr-ui-dropdown) {
   background: #081012;
 }
 
+.sr-camera-relay-pause-surface {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+}
+
+.is-playing .sr-camera-relay-pause-surface {
+  cursor: pointer;
+}
+
+.sr-camera-relay-paused-badge {
+  position: absolute;
+  left: 0.5rem;
+  bottom: 0.5rem;
+  z-index: 11;
+  display: none;
+  align-items: center;
+  gap: 0.35rem;
+  border-radius: 0.375rem;
+  background: rgba(8, 14, 16, 0.84);
+  border: 1px solid rgba(251, 191, 36, 0.55);
+  color: #fde68a;
+  padding: 0.25rem 0.55rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  pointer-events: none;
+}
+
+.is-paused .sr-camera-relay-paused-badge {
+  display: inline-flex;
+}
+
 .sr-camera-relay-poster {
   position: absolute;
   inset: 0;
