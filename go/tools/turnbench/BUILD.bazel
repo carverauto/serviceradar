@@ -1,0 +1,45 @@
+load("@io_bazel_rules_go//go:def.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "turnbench_lib",
+    srcs = [
+        "bench.go",
+        "main.go",
+        "observe.go",
+        "stats.go",
+        "viewer.go",
+    ],
+    importpath = "github.com/carverauto/serviceradar/go/tools/turnbench",
+    visibility = ["//visibility:private"],
+    deps = ["//go/internal/turnclient"],
+)
+
+go_binary(
+    name = "turnbench",
+    embed = [":turnbench_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "turnbench_test",
+    size = "small",
+    srcs = ["bench_test.go"],
+    embed = [":turnbench_lib"],
+    deps = ["@com_github_stretchr_testify//require"],
+)
+
+go_test(
+    name = "turnbench_binary_test",
+    size = "small",
+    srcs = ["bench_binary_test.go"],
+    data = [
+        ":turnbench",
+        "//go/cmd/turn-relay",
+    ],
+    env = {
+        "TURNBENCH_BINARY": "$(rootpath :turnbench)",
+        "TURN_RELAY_BINARY": "$(rootpath //go/cmd/turn-relay:turn-relay)",
+    },
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = ["@com_github_stretchr_testify//require"],
+)
