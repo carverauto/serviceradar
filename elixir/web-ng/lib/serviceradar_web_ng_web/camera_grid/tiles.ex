@@ -50,9 +50,13 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Tiles do
     end)
   end
 
-  @doc "Gives up the wait of every tile retrying its relay, so that it is opened again now."
-  @spec retry_now([tile()]) :: [tile()]
-  def retry_now(tiles), do: Enum.map(tiles, &if(retrying?(&1), do: idle(&1), else: &1))
+  @doc """
+  Gives up the wait of every tile retrying its relay, so that it is opened again
+  now, except a tile `opening?` says a relay is already being asked for.
+  """
+  @spec retry_now([tile()], (tile() -> boolean())) :: [tile()]
+  def retry_now(tiles, opening?),
+    do: Enum.map(tiles, &if(retrying?(&1) and not opening?.(&1), do: idle(&1), else: &1))
 
   @doc "Releases every tile whose camera is not in `visible`."
   @spec release_hidden([tile()], MapSet.t(String.t())) :: [tile()]

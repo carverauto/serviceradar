@@ -71,8 +71,12 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.TilesTest do
     assert Tiles.session_ids(hidden) == MapSet.new()
 
     # Refresh on the panel is somebody asking.
-    {needed, _tiles, _batch} = read_again |> Tiles.retry_now() |> open()
+    {needed, _tiles, _batch} = read_again |> Tiles.retry_now(fn _tile -> false end) |> open()
     assert Tiles.camera_ids(needed) == ~w(away ended)
+
+    # Not while CameraRelayRecovery is already asking for one of them.
+    {needed, _tiles, _batch} = read_again |> Tiles.retry_now(&(&1.camera_source_id == "away")) |> open()
+    assert Tiles.camera_ids(needed) == ~w(ended)
   end
 
   test "only an open says the relay is opening; a failed tile keeps its reason out of view until its retry starts" do

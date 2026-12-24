@@ -96,6 +96,15 @@ describe("a viewer whose relay ended", () => {
     expect(seen.states.at(-1)).toMatchObject({state: "failed", retryable: true, message: "relay lease expired"})
   })
 
+  test("gives the failure as the reason when the relay failed without a summary", () => {
+    const {socket, seen} = startPlaying()
+
+    const failed = {status: "failed", termination_kind: "failure", failure_reason: "relay dispatch failed"}
+    socket.emit("message", endedRelay({...failed, retryable: true}))
+
+    expect(seen.states.at(-1)).toMatchObject({state: "failed", retryable: true, message: "relay dispatch failed"})
+  })
+
   test("says the video stopped on a page that does not ask for another relay", () => {
     const {socket, seen} = startPlaying({})
 

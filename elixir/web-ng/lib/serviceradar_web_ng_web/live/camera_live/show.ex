@@ -223,7 +223,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Show do
 
     if CameraMultiview.session_id(tile) == relay_session_id do
       refreshed =
-        CameraMultiview.refresh_tile_session(socket.assigns.current_scope, tile) ||
+        CameraRelayRecovery.refresh_tile(socket, tile) ||
           CameraMultiview.unreadable_tile()
 
       if rearm? or CameraMultiview.session_id(refreshed) != relay_session_id,

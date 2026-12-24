@@ -895,7 +895,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.Index do
         socket
 
       tile ->
-        refreshed = CameraMultiview.refresh_tile_session(socket.assigns.current_scope, tile)
+        refreshed = CameraRelayRecovery.refresh_tile(socket, tile)
         show_refreshed_tile(socket, tile, refreshed)
     end
   end

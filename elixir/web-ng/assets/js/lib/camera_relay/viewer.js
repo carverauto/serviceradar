@@ -1163,7 +1163,7 @@ export class CameraRelayViewer {
     }
 
     if (payload.retryable && this.recoversRelay) {
-      this.interrupt(payload.failure_summary || payload.close_reason)
+      this.interrupt(payload.failure_summary || payload.failure_reason || payload.close_reason)
     } else if (payload.termination_kind === "failure") {
       this.setState(CAMERA_VIEWER_STATES.FAILED, {
         reason: "relay_failure",

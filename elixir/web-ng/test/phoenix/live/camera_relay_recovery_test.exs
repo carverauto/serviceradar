@@ -23,7 +23,8 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecoveryTest do
     :camera_relay_candidate_loader,
     :camera_relay_session_fetcher,
     :camera_relay_session_manager,
-    :camera_relay_session_manager_open_result
+    :camera_relay_session_manager_open_result,
+    :camera_relay_session_manager_test_pid
   ]
 
   defmodule Page do
@@ -49,6 +50,42 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecoveryTest do
       <p id="notice">{@relay_notice}</p>
       """
     end
+  end
+
+  defmodule Wall do
+    @moduledoc false
+    use Phoenix.LiveView
+
+    alias ServiceRadarWebNGWeb.CameraMultiview
+    alias ServiceRadarWebNGWeb.CameraRelayRecovery
+
+    def mount(_params, %{"scope" => scope, "tiles" => tiles}, socket) do
+      socket = assign(socket, current_scope: scope, tiles: tiles)
+      {:ok, CameraRelayRecovery.attach(socket, & &1.assigns.tiles, &show/3)}
+    end
+
+    def handle_info({:tiles, tiles}, socket), do: {:noreply, assign(socket, :tiles, tiles)}
+
+    # As a page's relay refresh does.
+    def handle_info({:refresh, session_id}, socket) do
+      tiles =
+        Enum.map(socket.assigns.tiles, fn tile ->
+          if CameraMultiview.session_id(tile) == session_id,
+            do: CameraRelayRecovery.refresh_tile(socket, tile),
+            else: tile
+        end)
+
+      {:noreply, assign(socket, :tiles, tiles)}
+    end
+
+    def render(assigns) do
+      ~H"""
+      <p :for={tile <- @tiles} id={tile.camera_source_id}>{if tile.session, do: tile.session.id, else: tile.error}</p>
+      """
+    end
+
+    defp show(socket, shown, tile),
+      do: assign(socket, :tiles, Enum.map(socket.assigns.tiles, &if(&1 == shown, do: tile, else: &1)))
   end
 
   setup_all do
@@ -147,6 +184,63 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecoveryTest do
     refute_received {:asked, _camera, _opener}
   end
 
+  test "a relay opened for a tile that left the page is released, as a viewer that closed" do
+    Application.put_env(:serviceradar_web_ng, :camera_relay_session_manager_test_pid, self())
+    hold_opens()
+    view = open_wall([waiting("front")])
+
+    assert_receive {:asked, "front", opener}, 10_000
+    send(view.pid, {:tiles, []})
+    render(view)
+
+    send(opener, {:answer, {:ok, %RelaySession{id: "relay-front", status: :active}}})
+
+    # RelaySessionManager keeps a relay open for its other viewers on a viewer's release, never on a forced one.
+    assert_receive {:close_session, "relay-front", opts}, 10_000
+    assert opts[:reason] =~ "viewer closed"
+    refute opts[:force]
+  end
+
+  test "a relay opened for a tile that left the page stays open while another tile shows it" do
+    Application.put_env(:serviceradar_web_ng, :camera_relay_session_manager_test_pid, self())
+    hold_opens()
+    shared = %RelaySession{id: "relay-shared", status: :active}
+    back = Map.put(candidate("back", "agent-1"), :session, shared)
+    view = open_wall([waiting("front"), back])
+
+    assert_receive {:asked, "front", opener}, 10_000
+    send(view.pid, {:tiles, [back]})
+    render(view)
+
+    send(opener, {:answer, {:ok, shared}})
+    render_async(view)
+    render_async(view)
+
+    assert has_element?(view, "#back", "relay-shared")
+    refute_received {:close_session, _session, _opts}
+  end
+
+  test "the page does not ask for a relay of a tile while one is being asked for, and shows the answer" do
+    hold_opens()
+    ended = %{id: "relay-old", status: :closed, close_reason: "relay lease expired"}
+    # What a refresh would read: a session stuck opening, which the page asks for again.
+    opened_at = DateTime.add(DateTime.utc_now(), -60)
+    stuck = %{id: "relay-old", status: :opening, media_ingest_id: nil, updated_at: opened_at}
+    Application.put_env(:serviceradar_web_ng, :camera_relay_session_fetcher, fn _id, _opts -> {:ok, stuck} end)
+
+    view = open_wall([Map.put(candidate("front", "agent-1"), :session, ended)])
+    send(view.pid, {ServiceRadarWebNGWeb.CameraRelayRecovery, {:agent_back, "agent-1"}})
+    assert_receive {:asked, "front", opener}, 10_000
+
+    send(view.pid, {:refresh, "relay-old"})
+    render(view)
+    refute_received {:asked, _camera, _opener}
+
+    send(opener, {:answer, {:ok, %RelaySession{id: "relay-new", status: :opening}}})
+    render_async(view)
+    assert has_element?(view, "#front", "relay-new")
+  end
+
   test "the agent's return revives a tile that used up its attempts, and no tile whose camera refused its credentials" do
     stopped = Map.merge(candidate("front", "agent-1"), %{session: nil, relay_retry: CameraRelayRetry.stopped()})
     refute CameraMultiview.waiting_for_relay?(stopped)
@@ -156,6 +250,30 @@ defmodule ServiceRadarWebNGWeb.CameraRelayRecoveryTest do
     refused = %RelaySession{id: "relay-1", status: :failed, failure_reason: "authentication_failed: 401"}
     refute CameraMultiview.renew_retry(%{stopped | session: refused}, "agent-1")
     refute CameraMultiview.renew_retry(%{stopped | session: %{refused | status: :active}}, "agent-1")
+  end
+
+  defp hold_opens do
+    test = self()
+
+    Application.put_env(:serviceradar_web_ng, :camera_relay_session_manager_open_result, fn camera, _profile, _opts ->
+      send(test, {:asked, camera, self()})
+
+      receive do
+        {:answer, answer} -> answer
+      end
+    end)
+  end
+
+  # Due at once; its attempt starts when the timer fires, or here.
+  defp open_wall(tiles) do
+    {:ok, view, _html} = live_isolated(build_conn(), Wall, session: %{"scope" => scope(), "tiles" => tiles})
+    send(view.pid, {ServiceRadarWebNGWeb.CameraRelayRecovery, :due})
+    view
+  end
+
+  defp waiting(id) do
+    retry = CameraRelayRetry.refused(System.monotonic_time(:second) - 10)
+    Map.merge(candidate(id, "agent-1"), %{error: "Assigned agent agent-1 is offline", relay_retry: retry})
   end
 
   defp open_page(candidates) do

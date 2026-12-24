@@ -23,6 +23,8 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   @terminal_statuses [:closing, :closed, :failed, "closing", "closed", "failed"]
   # Answers to an open that asking again cannot change.
   @final_open_errors [:forbidden, :camera_retired, :not_found, :invalid_uuid]
+  # A viewer's release: the relay stays open while another viewer holds it.
+  @release_reason "camera tile viewer closed"
 
   def quality_options, do: @quality_options
 
@@ -321,6 +323,10 @@ defmodule ServiceRadarWebNGWeb.CameraMultiview do
   end
 
   def refresh_tile_session(_scope, tile), do: tile
+
+  @doc "Gives up, as the caller, a relay session no tile shows; other viewers keep it open."
+  def release_relay(scope, session_id),
+    do: relay_session_manager().request_close(session_id, scope: scope, reason: @release_reason)
 
   @doc "The tile a single-camera page shows once its camera is no longer readable."
   def unreadable_tile, do: %{label: "Camera", detail: "Primary stream", session: nil, error: "Camera not found"}
