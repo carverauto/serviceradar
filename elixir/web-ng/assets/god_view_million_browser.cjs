@@ -181,9 +181,18 @@ async function main() {
     // Exercise controller zoom with packet flow active, then let its visible
     // tiles settle before checking the independent telemetry-cache contract.
     await page.mouse.move(640, 360)
+    // A plain wheel belongs to the page: the hint appears and the camera stays put.
+    const cameraZoom = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() =>
+      requestAnimationFrame(() => resolve(window.__SR_WORLD_TRANSPORT__.renderer.deck.getViewports()[0].zoom)))))
+    const zoomBeforePlainWheel = await cameraZoom()
+    await page.mouse.wheel(0, -180)
+    await page.getByText("scroll to zoom").waitFor({state: "visible"})
+    assert.equal(await cameraZoom(), zoomBeforePlainWheel, "a wheel without the modifier must not zoom")
+    await page.keyboard.down("Control")
     await page.mouse.wheel(0, -180)
     await page.waitForFunction(() => window.__SR_WORLD_TRANSPORT__.renderer.deck.getViewports()[0].zoom > 8.2)
     await page.mouse.wheel(0, 180)
+    await page.keyboard.up("Control")
     await page.waitForFunction(() => {
       const {renderer, measurements} = window.__SR_WORLD_TRANSPORT__
       const viewport = renderer.deck.getViewports()[0]

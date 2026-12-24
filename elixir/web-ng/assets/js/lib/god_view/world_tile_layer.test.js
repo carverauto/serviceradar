@@ -91,7 +91,7 @@ describe("world tile rendering contract", () => {
 
   it("keeps the detail sample when only other layers change and reads again when Traffic is enabled", async () => {
     vi.useFakeTimers({toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance"]})
-    const domNode = () => ({style: {}, append(...children) {this.firstChild ??= children[0]}, replaceChildren() {}, querySelectorAll() {return []}, setAttribute() {}, addEventListener() {}, remove() {}})
+    const domNode = () => ({style: {}, append(...children) {this.firstChild ??= children[0]}, replaceChildren() {}, querySelectorAll() {return []}, setAttribute() {}, addEventListener() {}, removeEventListener() {}, remove() {}})
     vi.stubGlobal("document", {createElement: domNode, addEventListener() {}})
     vi.stubGlobal("window", {location: {pathname: "/topology"}, addEventListener() {}, removeEventListener() {}})
     vi.stubGlobal("ResizeObserver", class {observe() {} disconnect() {}})
@@ -287,7 +287,7 @@ describe("world tile rendering contract", () => {
 
   it.each(["world", "detail"])("submits %s draws before camera updates retire attribute buffers", async mode => {
     vi.useFakeTimers()
-    const domNode = () => ({style: {}, append(...children) {this.firstChild ??= children[0]}, replaceChildren() {}, querySelectorAll() {return []}, setAttribute() {}, addEventListener() {}, remove() {}})
+    const domNode = () => ({style: {}, append(...children) {this.firstChild ??= children[0]}, replaceChildren() {}, querySelectorAll() {return []}, setAttribute() {}, addEventListener() {}, removeEventListener() {}, remove() {}})
     vi.stubGlobal("document", {createElement: domNode, addEventListener() {}})
     vi.stubGlobal("window", {location: {pathname: "/topology"}, addEventListener() {}, removeEventListener() {}})
     vi.stubGlobal("ResizeObserver", class {observe() {} disconnect() {}})
@@ -359,7 +359,7 @@ describe("world tile rendering contract", () => {
   it("waits for the displayed camera before sharing its location and resets after pan and zoom", async () => {
     vi.useFakeTimers()
     const handlers = new Map()
-    const domNode = () => ({style: {}, append(...children) {this.firstChild ??= children[0]}, replaceChildren() {}, querySelectorAll() {return []}, setAttribute() {}, addEventListener() {}, remove() {}})
+    const domNode = () => ({style: {}, append(...children) {this.firstChild ??= children[0]}, replaceChildren() {}, querySelectorAll() {return []}, setAttribute() {}, addEventListener() {}, removeEventListener() {}, remove() {}})
     vi.stubGlobal("document", {createElement: domNode, addEventListener() {}})
     const replaceState = vi.fn()
     vi.stubGlobal("window", {location: {pathname: "/topology", href: "https://atlas.example.com/topology"},

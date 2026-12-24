@@ -1,5 +1,8 @@
+import {installWheelZoomGate} from "../utils/wheel_zoom_gate"
+
 export default {
   mounted() {
+    this.removeWheelZoomGate = installWheelZoomGate(this.el.parentElement, "canvas")
     const apiUrl = this.el.dataset.apiUrl
     this.deck = null
     this.emptyState = null
@@ -170,6 +173,7 @@ export default {
     this.initDeck()
   },
   destroyed() {
+    this.removeWheelZoomGate()
     this.resizeObserver?.disconnect()
     this.emptyState?.remove()
     if (this.deck) {

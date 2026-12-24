@@ -16,6 +16,7 @@ import {buildWorldEdgeSummary, buildWorldEdgeTooltip} from "./world_edge_tooltip
 import {WORLD_EXTENT, WORLD_TILE_SIZE, MAX_TILE_BYTES} from "./world_tile_decode"
 import {readBoundedBody, topologyTarget, worldExchange, worldJson, worldJsonParams} from "./world_http"
 import {clearPlanLocation, readPlanLocation, planLocationURL} from "../spatial_location"
+import {installWheelZoomGate} from "../../utils/wheel_zoom_gate"
 import {
   formatHorizonHealthSources,
   formatLossPct,
@@ -182,6 +183,8 @@ export default class WorldMapRenderer {
     this.el.addEventListener("pointerdown", event => {
       if (this.detailRenderer && event.target.tagName === "CANVAS") this.dismissPanel()
     }, {signal: this.lifetime.signal})
+    // Covers this map's canvas and the detail scene's, which mounts inside el.
+    this.removeWheelZoomGate = installWheelZoomGate(this.el, "canvas")
     this.setOverview()
     this.deck = new TopologyDeck({
       canvas: this.canvas, width: this.el.clientWidth, height: this.el.clientHeight,
@@ -1317,6 +1320,7 @@ export default class WorldMapRenderer {
   destroy() {
     this.destroyed = true
     this.lifetime.abort()
+    this.removeWheelZoomGate?.()
     this.filterPanel?.destroy()
     this.selection?.abort()
     this.clearHoverEdge()
