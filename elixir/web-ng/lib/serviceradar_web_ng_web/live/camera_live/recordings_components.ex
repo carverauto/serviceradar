@@ -1246,7 +1246,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
                 ]}
               >
                 <span :if={marker.merged_count > 1} data-role="event-cluster-count">
-                  {marker.cluster_count}
+                  {if(marker.cluster_count > 99, do: "99+", else: marker.cluster_count)}
                 </span>
                 <span class="sr-only">{marker.title}</span>
               </button>
@@ -3975,7 +3975,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
   defp build_event_markers(clips, from_us, to_us, now_us)
        when is_list(clips) and is_integer(from_us) and is_integer(to_us) and to_us > from_us do
     span_us = to_us - from_us
-    min_gap = 2.2
+    min_gap = 5.5
 
     clips
     |> Enum.filter(fn clip ->
@@ -4214,7 +4214,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.RecordingsComponents do
 
   defp build_window_scrubber_events(_, _, _, _), do: []
 
-  @max_horizontal_scrubber_events 60
+  @max_horizontal_scrubber_events 24
 
   defp cluster_dense_scrubber_events(events, _play_from_us, _play_to_us)
        when length(events) <= @max_horizontal_scrubber_events, do: events
