@@ -44,6 +44,8 @@ defmodule ServiceRadarWebNG.OAuth.SessionApproval do
       {:ok, {:refused, reason}} -> {:error, reason}
       result -> result
     end
+  catch
+    {__MODULE__, :revocation_unavailable} -> {:error, :revocation_unavailable}
   end
 
   # Shared, so that approvals of one user do not wait for each other.
@@ -63,7 +65,7 @@ defmodule ServiceRadarWebNG.OAuth.SessionApproval do
     case TokenRevocation.check_user_revoked(user.id, idp[:session_issued_at]) do
       :ok -> :ok
       {:error, :user_revoked} -> {:refused, :session_ended}
-      {:error, :revocation_unavailable} = error -> error
+      {:error, :revocation_unavailable} -> throw({__MODULE__, :revocation_unavailable})
     end
   end
 

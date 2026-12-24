@@ -2,6 +2,7 @@ defmodule ServiceRadarWebNGWeb.OAuthSessionApprovalDbTest do
   use ServiceRadarWebNGWeb.ConnCase, async: false
   use ServiceRadarWebNG.AshTestHelpers
 
+  import ExUnit.CaptureLog
   import Phoenix.LiveViewTest
   import ServiceRadarWebNGWeb.MobileOAuthHelpers
   import ServiceRadarWebNGWeb.SignInPolicyHelpers
@@ -57,6 +58,19 @@ defmodule ServiceRadarWebNGWeb.OAuthSessionApprovalDbTest do
 
       User.deactivate!(user, %{}, actor: system_actor())
       assert approve_app(user, session, @sso) == {:error, :session_ended}
+      assert grants(user) == []
+    end
+
+    # The read fails inside PostgreSQL, which aborts the approval's transaction.
+    # The rename is rolled back with the test's sandbox.
+    test "is refused, storing nothing, when the user's ended sign-ins cannot be read", %{user: user} do
+      session = session(user)
+      ServiceRadar.Repo.query!("ALTER TABLE platform.token_revocations RENAME TO token_revocations_unreadable")
+
+      capture_log(fn ->
+        assert approve_app(user, session, %{}) == {:error, :revocation_unavailable}
+      end)
+
       assert grants(user) == []
     end
   end

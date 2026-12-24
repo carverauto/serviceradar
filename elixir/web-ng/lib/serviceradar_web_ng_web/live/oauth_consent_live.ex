@@ -58,6 +58,9 @@ defmodule ServiceRadarWebNGWeb.OAuthConsentLive do
       {:error, :session_ended} ->
         {:noreply, put_flash(socket, :error, "Your sign-in has ended. Sign in again.")}
 
+      {:error, :revocation_unavailable} ->
+        {:noreply, put_flash(socket, :error, "Your sign-in cannot be checked right now. Try again shortly.")}
+
       _ ->
         {:noreply, put_flash(socket, :error, "Unable to complete authorization.")}
     end
