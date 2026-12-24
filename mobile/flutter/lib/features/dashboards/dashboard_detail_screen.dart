@@ -7,6 +7,8 @@ import '../../core/models/panel_data.dart';
 import '../../core/network/http_transport.dart';
 import '../../core/network/serviceradar_api.dart';
 import '../../theme/shift_theme.dart';
+import '../../widgets/shift_chrome.dart';
+import '../../widgets/shift_rows.dart';
 import '../../widgets/shift_states.dart';
 import 'map_layer_plan.dart';
 import 'map_panel_widget.dart';
@@ -335,38 +337,78 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
     final title = detail?.title ?? widget.initialTitle ?? 'Dashboard';
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-        actions: <Widget>[
-          if (detail != null) ...<Widget>[
-            IconButton(
-              tooltip: _isFavorite ? 'Remove favorite' : 'Favorite dashboard',
-              onPressed: _toggleFavorite,
-              icon: Icon(
-                _isFavorite ? Icons.star_rounded : Icons.star_outline_rounded,
-                color: _isFavorite ? palette.status.warning.fill : null,
+      backgroundColor: palette.colors.canvas,
+      body: Column(
+        children: <Widget>[
+          SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                ShiftSpacing.side,
+                ShiftSpacing.small,
+                ShiftSpacing.side,
+                ShiftSpacing.small,
+              ),
+              child: Row(
+                children: <Widget>[
+                  ShiftCircleButton(
+                    icon: Icons.chevron_left_rounded,
+                    tooltip: 'Back',
+                    onPressed: () => Navigator.of(context).maybePop(),
+                  ),
+                  const SizedBox(width: ShiftSpacing.medium),
+                  Expanded(
+                    child: Text(
+                      title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: ShiftTypography.narrow.sheetTitle.toTextStyle(
+                        color: palette.colors.ink,
+                        platform: palette.platform,
+                      ),
+                    ),
+                  ),
+                  if (detail != null) ...<Widget>[
+                    const SizedBox(width: ShiftSpacing.small),
+                    _HeaderToggleCircleButton(
+                      icon: _isFavorite
+                          ? Icons.star_rounded
+                          : Icons.star_outline_rounded,
+                      tooltip: _isFavorite
+                          ? 'Remove favorite'
+                          : 'Favorite dashboard',
+                      active: _isFavorite,
+                      onPressed: _toggleFavorite,
+                    ),
+                    if (widget.onPinHome != null) ...<Widget>[
+                      const SizedBox(width: ShiftSpacing.small),
+                      _HeaderToggleCircleButton(
+                        icon: _isPinnedHome
+                            ? Icons.push_pin_rounded
+                            : Icons.push_pin_outlined,
+                        tooltip: _isPinnedHome
+                            ? 'Pinned as Home'
+                            : 'Pin as Home',
+                        active: _isPinnedHome,
+                        onPressed: () {
+                          setState(() => _isPinnedHome = true);
+                          widget.onPinHome!(detail);
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text('Pinned "${detail.title}" as Home'),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ],
+                ],
               ),
             ),
-            if (widget.onPinHome != null)
-              IconButton(
-                tooltip: _isPinnedHome ? 'Pinned as Home' : 'Pin as Home',
-                onPressed: () {
-                  setState(() => _isPinnedHome = true);
-                  widget.onPinHome!(detail);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('Pinned "${detail.title}" as Home')),
-                  );
-                },
-                icon: Icon(
-                  _isPinnedHome
-                      ? Icons.push_pin_rounded
-                      : Icons.push_pin_outlined,
-                ),
-              ),
-          ],
+          ),
+          Expanded(child: _buildBody(palette, detail)),
         ],
       ),
-      body: _buildBody(palette, detail),
     );
   }
 
@@ -401,64 +443,173 @@ class _DashboardDetailScreenState extends State<DashboardDetailScreen> {
       onRefresh: _refresh,
       child: ListView(
         physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(
-          ShiftSpacing.side,
-          ShiftSpacing.small,
-          ShiftSpacing.side,
-          ShiftSpacing.xlarge,
-        ),
+        padding: const EdgeInsets.only(bottom: ShiftSpacing.xlarge),
         children: <Widget>[
-          if (detail.description != null &&
-              detail.description!.trim().isNotEmpty) ...<Widget>[
-            Text(
-              detail.description!,
-              style: ShiftTypography.detail.toTextStyle(
-                color: palette.colors.muted,
-                platform: palette.platform,
-              ),
-            ),
-            const SizedBox(height: ShiftSpacing.small),
-          ],
-          _TimeRangeStrip(selected: _timeRange, onSelected: _selectTimeRange),
-          if (uniqueVars.isNotEmpty) ...<Widget>[
-            const SizedBox(height: ShiftSpacing.small),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: <Widget>[
-                  for (final variable in uniqueVars) ...<Widget>[
-                    ActionChip(
-                      label: Text(
-                        '${variable.label}: ${_variables[variable.name] ?? variable.defaultValue}',
-                      ),
-                      onPressed: () =>
-                          unawaited(_promptVariableEditor(variable)),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: ShiftSpacing.side),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: <Widget>[
+                if (detail.description != null &&
+                    detail.description!.trim().isNotEmpty) ...<Widget>[
+                  Text(
+                    detail.description!,
+                    style: ShiftTypography.detail.toTextStyle(
+                      color: palette.colors.muted,
+                      platform: palette.platform,
                     ),
-                    const SizedBox(width: ShiftSpacing.small),
-                  ],
+                  ),
+                  const SizedBox(height: ShiftSpacing.small),
                 ],
-              ),
+                _TimeRangeStrip(
+                  selected: _timeRange,
+                  onSelected: _selectTimeRange,
+                ),
+                if (uniqueVars.isNotEmpty) ...<Widget>[
+                  const SizedBox(height: ShiftSpacing.small),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: <Widget>[
+                        for (var i = 0; i < uniqueVars.length; i++) ...<Widget>[
+                          if (i > 0) const SizedBox(width: ShiftSpacing.small),
+                          _ShiftPillButton(
+                            label:
+                                '${uniqueVars[i].label}: ${_variables[uniqueVars[i].name] ?? uniqueVars[i].defaultValue}',
+                            selected: false,
+                            onTap: () =>
+                                unawaited(_promptVariableEditor(uniqueVars[i])),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ),
+                ],
+                const SizedBox(height: ShiftSpacing.medium),
+              ],
             ),
-          ],
-          const SizedBox(height: ShiftSpacing.medium),
+          ),
+          const ShiftHairlineDivider(indent: 0),
           if (detail.panels.isEmpty)
-            const ShiftEmptyView(
-              title: 'No panels yet',
-              message: 'Add panels to this dashboard on the web app.',
+            const Padding(
+              padding: EdgeInsets.all(ShiftSpacing.side),
+              child: ShiftEmptyView(
+                title: 'No panels yet',
+                message: 'Add panels to this dashboard on the web app.',
+              ),
             )
           else
-            for (final panel in detail.panels) ...<Widget>[
-              _DashboardPanelCard(
-                panel: panel,
-                state: _panelStates[panel.id] ?? const _PanelLoadState(),
+            for (var i = 0; i < detail.panels.length; i++) ...<Widget>[
+              if (i > 0) const ShiftHairlineDivider(indent: 0),
+              _DashboardPanelSection(
+                panel: detail.panels[i],
+                state:
+                    _panelStates[detail.panels[i].id] ??
+                    const _PanelLoadState(),
                 adminBasemap: detail.basemap,
                 headlessMap: widget.headlessMap,
                 onFeatureLink: widget.onFeatureLink,
-                onRetry: () => unawaited(_loadSinglePanel(detail, panel)),
+                onRetry: () =>
+                    unawaited(_loadSinglePanel(detail, detail.panels[i])),
               ),
-              const SizedBox(height: ShiftSpacing.medium),
             ],
         ],
+      ),
+    );
+  }
+}
+
+class _HeaderToggleCircleButton extends StatelessWidget {
+  const _HeaderToggleCircleButton({
+    required this.icon,
+    required this.tooltip,
+    required this.active,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final bool active;
+  final VoidCallback onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!active) {
+      return ShiftCircleButton(
+        icon: icon,
+        tooltip: tooltip,
+        onPressed: onPressed,
+      );
+    }
+    final palette = ShiftPalette.of(context);
+    return Tooltip(
+      message: tooltip,
+      child: Semantics(
+        button: true,
+        selected: true,
+        label: tooltip,
+        child: Material(
+          color: palette.colors.selected,
+          shape: const CircleBorder(),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: onPressed,
+            customBorder: const CircleBorder(),
+            child: SizedBox(
+              width: 44,
+              height: 44,
+              child: Icon(icon, size: 20, color: palette.colors.brand),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _ShiftPillButton extends StatelessWidget {
+  const _ShiftPillButton({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShiftPalette.of(context);
+    final bg = selected ? palette.colors.brandFill : palette.colors.subtle;
+    final fg = selected ? palette.colors.onBrand : palette.colors.ink;
+    return Semantics(
+      button: true,
+      selected: selected,
+      label: label,
+      child: Material(
+        color: bg,
+        shape: const StadiumBorder(),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          customBorder: const StadiumBorder(),
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 36),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+            alignment: Alignment.center,
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: ShiftTypography.label
+                  .toTextStyle(color: fg, platform: palette.platform)
+                  .copyWith(
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  ),
+            ),
+          ),
+        ),
       ),
     );
   }
@@ -476,13 +627,17 @@ class _TimeRangeStrip extends StatelessWidget {
       scrollDirection: Axis.horizontal,
       child: Row(
         children: <Widget>[
-          for (final range in DashboardTimeRange.values) ...<Widget>[
-            ChoiceChip(
-              label: Text(range.label),
-              selected: selected == range,
-              onSelected: (_) => onSelected(range),
+          for (
+            var i = 0;
+            i < DashboardTimeRange.values.length;
+            i++
+          ) ...<Widget>[
+            if (i > 0) const SizedBox(width: ShiftSpacing.small),
+            _ShiftPillButton(
+              label: DashboardTimeRange.values[i].label,
+              selected: selected == DashboardTimeRange.values[i],
+              onTap: () => onSelected(DashboardTimeRange.values[i]),
             ),
-            const SizedBox(width: ShiftSpacing.small),
           ],
         ],
       ),
@@ -490,8 +645,8 @@ class _TimeRangeStrip extends StatelessWidget {
   }
 }
 
-class _DashboardPanelCard extends StatelessWidget {
-  const _DashboardPanelCard({
+class _DashboardPanelSection extends StatelessWidget {
+  const _DashboardPanelSection({
     required this.panel,
     required this.state,
     required this.onRetry,
@@ -510,47 +665,50 @@ class _DashboardPanelCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.all(ShiftSpacing.medium),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            Semantics(
-              header: true,
-              child: Text(
-                panel.title,
-                style: ShiftTypography.heading.toTextStyle(
-                  color: palette.colors.ink,
-                  platform: palette.platform,
-                ),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(
+        ShiftSpacing.side,
+        ShiftSpacing.medium,
+        ShiftSpacing.side,
+        ShiftSpacing.medium,
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Semantics(
+            header: true,
+            child: Text(
+              panel.title,
+              style: ShiftTypography.narrow.section.toTextStyle(
+                color: palette.colors.ink,
+                platform: palette.platform,
               ),
             ),
-            const SizedBox(height: ShiftSpacing.small),
-            if (state.loading && state.envelope == null)
-              ShiftSkeleton.block(height: 88)
-            else if (state.errorMessage != null)
-              PanelErrorView(
-                error: PanelError(
-                  code: 'query_failed',
-                  message: state.errorMessage!,
-                ),
-                onRetry: onRetry,
-              )
-            else if (state.envelope != null)
-              PanelRenderer(
-                envelope: state.envelope!,
-                mapPayloads: state.mapPayloads,
-                adminBasemap: adminBasemap,
-                onRetry: onRetry,
-                onFeatureLink: onFeatureLink,
-                headlessMap: headlessMap,
-              )
-            else
-              ShiftSkeleton.block(height: 64),
-          ],
-        ),
+          ),
+          const SizedBox(height: ShiftSpacing.small),
+          if (state.loading && state.envelope == null)
+            ShiftSkeleton.block(height: 88)
+          else if (state.errorMessage != null)
+            PanelErrorView(
+              error: PanelError(
+                code: 'query_failed',
+                message: state.errorMessage!,
+              ),
+              onRetry: onRetry,
+            )
+          else if (state.envelope != null)
+            PanelRenderer(
+              envelope: state.envelope!,
+              mapPayloads: state.mapPayloads,
+              adminBasemap: adminBasemap,
+              onRetry: onRetry,
+              onFeatureLink: onFeatureLink,
+              headlessMap: headlessMap,
+            )
+          else
+            ShiftSkeleton.block(height: 64),
+        ],
       ),
     );
   }

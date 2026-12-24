@@ -12,6 +12,7 @@ import 'package:serviceradar_mobile/features/alerts/alert_detail_screen.dart';
 import 'package:serviceradar_mobile/features/alerts/alerts_screen.dart';
 import 'package:serviceradar_mobile/features/auth/app_lock_screen.dart';
 import 'package:serviceradar_mobile/features/auth/settings_screen.dart';
+import 'package:serviceradar_mobile/features/home/home_dashboard_switcher.dart';
 import 'package:serviceradar_mobile/features/home/home_screen.dart';
 import 'package:serviceradar_mobile/features/home/home_state_model.dart';
 import 'package:serviceradar_mobile/features/home/one_day_lanes.dart';
@@ -61,11 +62,25 @@ class _SeededHomeDataController extends HomeDataController {
   HomeDataState build() => _initial;
 }
 
+class _SeededBootstrap extends BootstrapNotifier {
+  _SeededBootstrap(this._info);
+  final BootstrapInfo? _info;
+  @override
+  Future<BootstrapInfo?> build() async => _info;
+}
+
 class _SeededInstallations extends InstallationsNotifier {
   _SeededInstallations(this._state);
   final InstallationsState _state;
   @override
   Future<InstallationsState> build() async => _state;
+}
+
+String _requestSrqlQuery(MobileHttpRequest request) {
+  final bytes = request.body;
+  if (bytes == null || bytes.isEmpty) return '';
+  final body = jsonDecode(utf8.decode(bytes)) as Map<String, Object?>;
+  return (body['query'] as String?) ?? '';
 }
 
 MobileHttpResponse _jsonResponse(
@@ -140,6 +155,8 @@ Future<InstallationStore> _seedStore(InstallationRecord record) async {
   );
   return store;
 }
+
+void _noop() {}
 
 void main() {
   final baseNow = DateTime.utc(2026, 6, 15, 14, 0);
@@ -278,7 +295,7 @@ void main() {
 
   group('HomeScreen widget', () {
     testWidgets(
-      'critical header <50% height, neutral ack button, shifts after ack',
+      'compact critical header omits failure chart, keeps neutral ack button',
       (tester) async {
         final crit = _syntheticAlert(
           id: 'a-crit-1',
@@ -348,11 +365,12 @@ void main() {
         final headerSize = tester.getSize(
           find.byKey(const ValueKey<String>('home_header_constraints')),
         );
-        expect(headerSize.height, lessThan(844 * 0.5));
-        expect(find.byType(OrderOfFailureChart), findsOneWidget);
-        expect(find.text('Overview · affected first'), findsOneWidget);
+        expect(headerSize.height, lessThan(200));
+        expect(find.byType(OrderOfFailureChart), findsNothing);
+        expect(find.text('Overview'), findsOneWidget);
+        expect(find.text('affected first'), findsOneWidget);
         expect(find.byType(OneDayLanes), findsOneWidget);
-        expect(find.text('now'), findsOneWidget);
+        expect(find.text('now'), findsWidgets);
 
         // Verify primary Ack button on red field is NOT red or green.
         final ackBtn = tester.widget<FilledButton>(
@@ -374,6 +392,258 @@ void main() {
     );
 
     testWidgets(
+      'renders traffic area band and routes every Home tile and lane directly',
+      (tester) async {
+        tester.view.physicalSize = const Size(390, 900);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final calls = <String>[];
+        await tester.pumpWidget(
+          _wrapApp(
+            HomeScreen(
+              onOpenAlertsTab: () => calls.add('alerts'),
+              onOpenDevicesTab: () => calls.add('devices'),
+              onOpenCamerasTab: () => calls.add('cameras'),
+              onOpenExploreTab: () => calls.add('explore'),
+              onOpenTraffic: () => calls.add('traffic'),
+              onOpenLogs: () => calls.add('logs'),
+              onOpenEvents: () => calls.add('events'),
+              onOpenRequests: () => calls.add('requests'),
+              onOpenWeaknesses: () => calls.add('weaknesses'),
+              onOpenServices: () => calls.add('services'),
+            ),
+            size: const Size(390, 900),
+            overrides: [
+              clockProvider.overrideWithValue(_FixedClock(baseNow)),
+              alertsControllerProvider.overrideWith(
+                () => _SeededAlertsController(const AlertsState(alerts: [])),
+              ),
+              homeDataControllerProvider.overrideWith(
+                () => _SeededHomeDataController(
+                  HomeDataState(
+                    counts: const HomeCounts(
+                      devicesTotal: 24,
+                      devicesOnline: 24,
+                      camerasTotal: 4,
+                      camerasOnline: 4,
+                      servicesTotal: 8,
+                      servicesUp: 8,
+                      requestsTotal: 1000,
+                      requestsFailed: 3,
+                      riskHighCount: 2,
+                      eventsLast12h: 19,
+                    ),
+                    lastUpdatedAt: baseNow.subtract(const Duration(minutes: 1)),
+                    traffic: const HomeTrafficSummary(
+                      headline: 'Reported traffic at 14:00',
+                      value: '8.71',
+                      unit: 'Gbit/s',
+                      points: [4e9, 5e9, 6e9, 8.71e9],
+                      topSenderLabel: '198.51.100.12, 24%',
+                      referenceLabel: '5 Gbit/s',
+                    ),
+                    laneSeries: const [
+                      OneDayLaneData(
+                        label: 'Outages',
+                        summary: 'None',
+                        segments: [LaneSegmentStatus.ok, LaneSegmentStatus.ok],
+                      ),
+                      OneDayLaneData(
+                        label: 'Alerts',
+                        summary: '2 raised',
+                        segments: [
+                          LaneSegmentStatus.ok,
+                          LaneSegmentStatus.warning,
+                        ],
+                      ),
+                      OneDayLaneData(
+                        label: 'Log errors',
+                        summary: '9 in 24h',
+                        segments: [
+                          LaneSegmentStatus.ok,
+                          LaneSegmentStatus.warning,
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+
+        expect(find.text('All 24 devices are online'), findsOneWidget);
+        expect(find.text('Reported traffic at 14:00'), findsOneWidget);
+        expect(find.text('198.51.100.12, 24%'), findsOneWidget);
+        expect(find.text('5 Gbit/s'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('one_day_lanes_traffic_band')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('one_day_lane_outages')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('one_day_lane_alerts')),
+        );
+        await tester.tap(
+          find.byKey(const ValueKey<String>('one_day_lane_log_errors')),
+        );
+        await tester.tap(find.text('Services'));
+        await tester.tap(find.text('Requests'));
+        await tester.tap(find.text('Risk'));
+        await tester.tap(find.text('Events'));
+
+        expect(calls, [
+          'traffic',
+          'devices',
+          'alerts',
+          'logs',
+          'services',
+          'requests',
+          'weaknesses',
+          'events',
+        ]);
+      },
+    );
+
+    test('HomeDataController parses flexible flow columns and omits duplicate traffic lane', () async {
+      final store = await _seedStore(testInstallation);
+      final bucket1 = baseNow
+          .subtract(const Duration(hours: 2))
+          .toIso8601String();
+      final bucket2 = baseNow
+          .subtract(const Duration(hours: 1))
+          .toIso8601String();
+      // 3.92e12 bytes/h * 8 / 3600 = 8.711... Gbit/s
+      const bytesLastHour = 3920000000000;
+      final client = _FakeHttpClient((request) {
+        final query = _requestSrqlQuery(request);
+        if (query.startsWith('in:flows') && query.contains('bucket:1h')) {
+          return _jsonResponse(200, {
+            'results': [
+              {'bucket': bucket1, 'sum': 2000000000000},
+              {'bucket': bucket2, 'bytes_total': bytesLastHour},
+            ],
+          });
+        }
+        if (query.startsWith('in:flows') &&
+            query.contains('by src_endpoint_ip')) {
+          return _jsonResponse(500, {'error': 'temporary_failure'});
+        }
+        if (query.startsWith('in:flows')) {
+          return _jsonResponse(200, {
+            'results': [
+              {'total_bytes': bytesLastHour},
+            ],
+          });
+        }
+        if (query.startsWith('in:devices') && query.contains('availability')) {
+          return _jsonResponse(200, {
+            'results': [
+              {'availability': 'available', 'devices': 10},
+            ],
+          });
+        }
+        return _jsonResponse(200, {'results': []});
+      });
+
+      final container = ProviderContainer(
+        overrides: [
+          clockProvider.overrideWithValue(_FixedClock(baseNow)),
+          installationStoreProvider.overrideWithValue(store),
+          mobileHttpClientProvider.overrideWithValue(client),
+          installationsProvider.overrideWith(
+            () => _SeededInstallations(
+              const InstallationsState(
+                installations: [testInstallation],
+                activeId: 'inst-synthetic-1',
+              ),
+            ),
+          ),
+          bootstrapProvider.overrideWith(() => _SeededBootstrap(null)),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(installationsProvider.future);
+      await container.read(homeDataControllerProvider.notifier).refresh();
+
+      final state = container.read(homeDataControllerProvider);
+      expect(state.traffic, isNotNull);
+      expect(state.traffic!.points.length, 24);
+      expect(state.traffic!.value, '8.71');
+      expect(state.traffic!.unit, 'Gbit/s');
+      expect(state.traffic!.referenceLabel, '5 Gbit/s');
+      expect(state.traffic!.topSenderLabel, isNull);
+      expect(
+        state.laneSeries.any((l) => l.label == 'Reported traffic'),
+        isFalse,
+      );
+    });
+
+    test('HomeDataController skips flow queries when bootstrap marks flows starrocks_required', () async {
+      final store = await _seedStore(testInstallation);
+      final client = _FakeHttpClient((request) {
+        final query = _requestSrqlQuery(request);
+        if (query.startsWith('in:devices')) {
+          return _jsonResponse(200, {
+            'results': [
+              {'availability': 'available', 'devices': 5},
+            ],
+          });
+        }
+        return _jsonResponse(200, {'results': []});
+      });
+      const bootstrap = BootstrapInfo(
+        apiLevel: 1,
+        user: MobileUser(
+          id: 'u-1',
+          displayName: 'Alex Operator',
+          email: 'alex@example.test',
+          role: 'admin',
+        ),
+        permissions: {'devices.read'},
+        features: {
+          'flows': FeatureStatus(
+            id: MobileFeatureId.flows,
+            rawId: 'flows',
+            available: false,
+            reason: FeatureUnavailableReason.starrocksRequired,
+          ),
+        },
+      );
+
+      final container = ProviderContainer(
+        overrides: [
+          clockProvider.overrideWithValue(_FixedClock(baseNow)),
+          installationStoreProvider.overrideWithValue(store),
+          mobileHttpClientProvider.overrideWithValue(client),
+          installationsProvider.overrideWith(
+            () => _SeededInstallations(
+              const InstallationsState(
+                installations: [testInstallation],
+                activeId: 'inst-synthetic-1',
+              ),
+            ),
+          ),
+          bootstrapProvider.overrideWith(() => _SeededBootstrap(bootstrap)),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(installationsProvider.future);
+      await container.read(bootstrapProvider.future);
+      await container.read(homeDataControllerProvider.notifier).refresh();
+
+      final flowQueries = client.requests.where(
+        (r) => _requestSrqlQuery(r).startsWith('in:flows'),
+      );
+      expect(flowQueries, isEmpty);
+      expect(container.read(homeDataControllerProvider).traffic, isNull);
+    });
+
+    testWidgets(
       'Guard view shown when user lacks devices & alerts permission',
       (tester) async {
         await tester.pumpWidget(
@@ -389,6 +659,254 @@ void main() {
         expect(find.text('Limited access'), findsOneWidget);
       },
     );
+
+    testWidgets(
+      'renders vertical timeline rail, footer row, and sticky header on scroll',
+      (tester) async {
+        final store = await _seedStore(testInstallation);
+        final client = _FakeHttpClient((request) {
+          if (request.uri.path.contains('/api/mobile/v1/dashboards')) {
+            return _jsonResponse(200, {
+              'breadcrumbs': [],
+              'folders': [],
+              'favorites': [],
+              'templates': [],
+              'dashboards': [
+                {
+                  'id': 'dash-ops-1',
+                  'type': 'authored',
+                  'title': 'Operations',
+                  'description': 'Synthetic operations board',
+                  'favorite': false,
+                  'template': false,
+                  'native': false,
+                  'path': [],
+                },
+                {
+                  'id': 'dash-net-1',
+                  'type': 'authored',
+                  'title': 'Network links',
+                  'favorite': true,
+                  'template': false,
+                  'native': false,
+                  'path': [
+                    {'id': 'f-net', 'title': 'Network'},
+                  ],
+                },
+              ],
+            });
+          }
+          return _jsonResponse(200, {'results': [], 'pagination': {}});
+        });
+
+        await tester.pumpWidget(
+          _wrapApp(
+            const HomeScreen(onOpenExploreTab: _noop),
+            size: const Size(390, 640),
+            overrides: [
+              clockProvider.overrideWithValue(_FixedClock(baseNow)),
+              installationStoreProvider.overrideWithValue(store),
+              mobileHttpClientProvider.overrideWithValue(client),
+              installationsProvider.overrideWith(
+                () => _SeededInstallations(
+                  const InstallationsState(
+                    installations: [testInstallation],
+                    activeId: 'inst-synthetic-1',
+                  ),
+                ),
+              ),
+              alertsControllerProvider.overrideWith(
+                () => _SeededAlertsController(const AlertsState(alerts: [])),
+              ),
+              homeDataControllerProvider.overrideWith(
+                () => _SeededHomeDataController(
+                  HomeDataState(
+                    counts: const HomeCounts(
+                      devicesTotal: 16,
+                      devicesOnline: 16,
+                      camerasTotal: 2,
+                      camerasOnline: 2,
+                      servicesTotal: 4,
+                      servicesUp: 4,
+                      eventsLast12h: 3,
+                    ),
+                    lastUpdatedAt: baseNow.subtract(const Duration(minutes: 1)),
+                    recentEvents: [
+                      HomeEventItem(
+                        id: 'ev-1',
+                        title: 'Branch router recovered',
+                        source: 'Synthetic site A',
+                        timestamp: baseNow.subtract(const Duration(hours: 1)),
+                      ),
+                      HomeEventItem(
+                        id: 'ev-2',
+                        title: 'Database disk at 62%',
+                        source: 'Synthetic site B',
+                        severity: AlertSeverity.warning,
+                        timestamp: baseNow.subtract(const Duration(hours: 3)),
+                      ),
+                      HomeEventItem(
+                        id: 'ev-3',
+                        title: 'Backup completed',
+                        source: 'Scheduled job',
+                        timestamp: baseNow.subtract(const Duration(hours: 5)),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+
+        // At top, compact sticky header is absent from the tree.
+        expect(
+          find.byKey(const ValueKey<String>('home_compact_sticky_header')),
+          findsNothing,
+        );
+
+        // Scroll past the top state header to trigger compact sticky header
+        // and reveal the timeline rail + footer row.
+        final listView = find.byType(ListView).first;
+        await tester.scrollUntilVisible(
+          find.byKey(const ValueKey<String>('home_dashboard_footer_row')),
+          160,
+          scrollable: find
+              .descendant(of: listView, matching: find.byType(Scrollable))
+              .first,
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          find.byKey(const ValueKey<String>('home_compact_sticky_header')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('home_timeline_rail')),
+          findsOneWidget,
+        );
+        expect(find.text('Branch router recovered'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('home_dashboard_footer_row')),
+          findsOneWidget,
+        );
+        expect(find.text('Home opens with Overview'), findsOneWidget);
+        expect(find.text('Choose another dashboard'), findsOneWidget);
+
+        // Tapping the footer row opens the Shift Dashboards switcher sheet.
+        await tester.tap(
+          find.byKey(const ValueKey<String>('home_dashboard_footer_row')),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Dashboards'), findsOneWidget);
+        expect(find.text('Find a dashboard'), findsOneWidget);
+        expect(find.text('Built in'), findsOneWidget);
+        expect(find.text('Operations'), findsOneWidget);
+        expect(find.text('Network links'), findsOneWidget);
+        expect(find.text('In Network'), findsOneWidget);
+        expect(find.text('All 3 dashboards'), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey<String>('dashboard_home_callout')),
+          findsOneWidget,
+        );
+      },
+    );
+  });
+
+  group('HomeDashboardSwitcher sheet', () {
+    testWidgets('shows house pinning, checkmark on active home, and callout', (
+      tester,
+    ) async {
+      final store = await _seedStore(testInstallation);
+      final client = _FakeHttpClient((request) {
+        return _jsonResponse(200, {
+          'breadcrumbs': [],
+          'folders': [],
+          'favorites': [],
+          'templates': [],
+          'dashboards': [
+            {
+              'id': 'dash-alpha',
+              'type': 'authored',
+              'title': 'Alpha board',
+              'description': 'Custom operator view',
+              'favorite': false,
+              'template': false,
+              'native': false,
+              'path': [],
+            },
+            {
+              'id': 'dash-beta',
+              'type': 'authored',
+              'title': 'Beta board',
+              'favorite': true,
+              'template': false,
+              'native': false,
+              'path': [
+                {'id': 'f-ops', 'title': 'Ops'},
+              ],
+            },
+          ],
+        });
+      });
+
+      await tester.pumpWidget(
+        _wrapApp(
+          Builder(
+            builder: (context) => Scaffold(
+              body: Center(
+                child: ElevatedButton(
+                  onPressed: () => showHomeDashboardSwitcher(
+                    context,
+                    currentPinned: const HomeDashboardChoice(
+                      id: 'dash-alpha',
+                      type: 'authored',
+                      title: 'Alpha board',
+                    ),
+                  ),
+                  child: const Text('Open switcher'),
+                ),
+              ),
+            ),
+          ),
+          overrides: [
+            installationStoreProvider.overrideWithValue(store),
+            mobileHttpClientProvider.overrideWithValue(client),
+            installationsProvider.overrideWith(
+              () => _SeededInstallations(
+                const InstallationsState(
+                  installations: [testInstallation],
+                  activeId: 'inst-synthetic-1',
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+
+      await tester.tap(find.text('Open switcher'));
+      await tester.pumpAndSettle();
+
+      // Active pinned dashboard has green checkmark, favorite star, and filled house icon.
+      expect(find.byIcon(Icons.check_rounded), findsOneWidget);
+      expect(find.byIcon(Icons.star_rounded), findsOneWidget);
+      final alphaPin = tester.widget<IconButton>(
+        find.byKey(const ValueKey<String>('dashboard_pin_home_dash-alpha')),
+      );
+      expect((alphaPin.icon as Icon).icon, Icons.home_rounded);
+
+      final overviewPin = tester.widget<IconButton>(
+        find.byKey(const ValueKey<String>('dashboard_pin_home_overview')),
+      );
+      expect((overviewPin.icon as Icon).icon, Icons.home_outlined);
+
+      expect(
+        find.byKey(const ValueKey<String>('dashboard_home_callout')),
+        findsOneWidget,
+      );
+      expect(find.textContaining('Alpha board'), findsAtLeastNWidgets(2));
+    });
   });
 
   group('UnackAlertBar Show vs Acknowledge rule', () {
@@ -528,16 +1046,71 @@ void main() {
         expect(find.text('Devices'), findsNothing);
         expect(find.text('Cameras'), findsOneWidget);
         expect(find.text('99+'), findsOneWidget);
-        // UnackAlertBar visible on Home tab.
-        expect(find.byType(UnackAlertBar), findsOneWidget);
+        // UnackAlertBar is hidden on Home (Home header already shows critical state).
+        expect(find.byType(UnackAlertBar), findsNothing);
 
-        // Navigate to Cameras placeholder.
+        // Navigate to Cameras placeholder: UnackAlertBar appears on non-Home, non-Alerts tabs.
         await tester.tap(find.text('Cameras'));
         await tester.pumpAndSettle();
         expect(find.text('Cameras require server update'), findsOneWidget);
+        expect(find.byType(UnackAlertBar), findsOneWidget);
 
         // Navigate to Alerts tab: UnackAlertBar hides on Alerts.
         await tester.tap(find.text('Alerts'));
+        await tester.pumpAndSettle();
+        expect(find.byType(UnackAlertBar), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'UnackAlertBar hidden on Home and Alerts, shown on Devices and swipe-dismissible',
+      (tester) async {
+        final critical = [
+          _syntheticAlert(
+            id: 'crit-1',
+            deviceUid: 'dev-1',
+            triggeredAt: baseNow.subtract(const Duration(minutes: 5)),
+          ),
+          _syntheticAlert(
+            id: 'crit-2',
+            deviceUid: 'dev-2',
+            triggeredAt: baseNow.subtract(const Duration(minutes: 3)),
+          ),
+        ];
+
+        await tester.pumpWidget(
+          _wrapApp(
+            AppShell(
+              homeBuilder: (_) => const Text('Home Body'),
+              alertsBuilder: (_) => const Text('Alerts Body'),
+              devicesBuilder: (_) => const Text('Devices Body'),
+              exploreBuilder: (_) => const Text('Explore Body'),
+            ),
+            size: const Size(390, 844),
+            overrides: [
+              clockProvider.overrideWithValue(_FixedClock(baseNow)),
+              alertsControllerProvider.overrideWith(
+                () => _SeededAlertsController(AlertsState(alerts: critical)),
+              ),
+            ],
+          ),
+        );
+
+        // Hidden on Home.
+        expect(find.byType(UnackAlertBar), findsNothing);
+
+        // Hidden on Alerts.
+        await tester.tap(find.text('Alerts'));
+        await tester.pumpAndSettle();
+        expect(find.byType(UnackAlertBar), findsNothing);
+
+        // Shown on Devices.
+        await tester.tap(find.text('Devices'));
+        await tester.pumpAndSettle();
+        expect(find.byType(UnackAlertBar), findsOneWidget);
+
+        // Swipe horizontally to dismiss.
+        await tester.drag(find.byType(UnackAlertBar), const Offset(400, 0));
         await tester.pumpAndSettle();
         expect(find.byType(UnackAlertBar), findsNothing);
       },
@@ -586,14 +1159,18 @@ void main() {
       );
 
       // Open includes acknowledged (3 total); Unacknowledged is 2.
-      expect(find.text('Open (3)'), findsOneWidget);
-      expect(find.text('Unacknowledged (2)'), findsOneWidget);
+      expect(find.text('Open 3'), findsOneWidget);
+      expect(find.text('Unack 2'), findsOneWidget);
+      expect(find.text('Also not acknowledged'), findsOneWidget);
+      expect(find.text('Acknowledged'), findsOneWidget);
 
-      final ePos = tester.getTopLeft(find.text('Emergency item')).dy;
+      // Unacknowledged critical alert sits in the crimson hero above
+      // "Also not acknowledged" warning and "Acknowledged" items.
       final cPos = tester.getTopLeft(find.text('Critical item')).dy;
       final wPos = tester.getTopLeft(find.text('Warning item')).dy;
-      expect(ePos, lessThan(cPos));
+      final ePos = tester.getTopLeft(find.text('Emergency item')).dy;
       expect(cPos, lessThan(wPos));
+      expect(wPos, lessThan(ePos));
     });
 
     test(
@@ -769,6 +1346,22 @@ void main() {
         ),
       );
 
+      // Full-bleed header (no Material AppBar) + diagnostic timeline + floating bar.
+      expect(find.byType(AppBar), findsNothing);
+      expect(
+        find.byKey(const ValueKey<String>('alert_detail_header')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('alert_detail_diagnostic_timeline')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey<String>('alert_detail_action_bar')),
+        findsOneWidget,
+      );
+      expect(find.text('Acknowledge'), findsOneWidget);
+
       // Excluded fields must NEVER appear.
       expect(find.textContaining('SECRET-ONCALL'), findsNothing);
       expect(find.textContaining('SECRET-ASSIGNEE'), findsNothing);
@@ -776,6 +1369,11 @@ void main() {
       expect(find.textContaining('SECRET-RUNBOOK'), findsNothing);
       expect(find.textContaining('SECRET-COMMENT'), findsNothing);
 
+      // Unacked alert puts Resolve in the More sheet, preserving offline dialog.
+      await tester.tap(
+        find.byKey(const ValueKey<String>('alert_detail_more_button')),
+      );
+      await tester.pumpAndSettle();
       await tester.tap(
         find.byKey(const ValueKey<String>('alert_detail_resolve_button')),
       );
@@ -785,6 +1383,44 @@ void main() {
         findsOneWidget,
       );
       expect(find.text('Resolve while device is offline?'), findsOneWidget);
+    });
+
+    testWidgets('acknowledged alert shows Resolve primary pill & metric lane', (
+      tester,
+    ) async {
+      final alert = AlertRecord(
+        id: 'd-ack-1',
+        title: 'High packet loss on gw-2',
+        severity: AlertSeverity.critical,
+        status: AlertStatus.acknowledged,
+        deviceUid: 'gw-2',
+        metricName: 'Packet loss',
+        metricValue: 18.0,
+        thresholdValue: 5.0,
+        triggeredAt: baseNow.subtract(const Duration(minutes: 25)),
+        acknowledgedAt: baseNow.subtract(const Duration(minutes: 5)),
+      );
+      await tester.pumpWidget(
+        _wrapApp(
+          AlertDetailScreen(
+            alertId: 'd-ack-1',
+            initialAlert: alert,
+            devicePresenceOverride: DevicePresence.online,
+          ),
+          overrides: [clockProvider.overrideWithValue(_FixedClock(baseNow))],
+        ),
+      );
+
+      expect(find.byType(AppBar), findsNothing);
+      expect(find.text('Packet loss'), findsWidgets);
+      expect(find.text('Resolve'), findsOneWidget);
+      expect(find.text('Acknowledge'), findsNothing);
+
+      final header = tester.widget<Container>(
+        find.byKey(const ValueKey<String>('alert_detail_header')),
+      );
+      final decoration = header.decoration as BoxDecoration;
+      expect(decoration.color, isNot(ShiftFieldColors.light.critical));
     });
 
     testWidgets('snooze sheet offers 15m, 1h, 4h, 24h presets', (tester) async {

@@ -65,16 +65,43 @@ final activeApiSessionProvider = FutureProvider<ActiveApiSession?>((ref) async {
     installation.serverAddress,
   );
   if (baseUri == null) return null;
-  final tokens = await ref
-      .watch(installationStoreProvider)
-      .loadTokens(installation.id);
-  if (tokens == null || tokens.accessToken.isEmpty) return null;
+  // Watch the store so test overrides invalidate this session cleanly.
+  ref.watch(installationStoreProvider);
+  final accessToken = await resolveValidAccessToken(
+    ref,
+    installation: installation,
+    baseUri: baseUri,
+  );
+  if (accessToken == null || accessToken.isEmpty) return null;
   return ActiveApiSession(
     installation: installation,
     baseUri: baseUri,
-    accessToken: tokens.accessToken,
+    accessToken: accessToken,
   );
 });
+
+/// Memoized SRQL devices data source derived from the active session and API.
+final devicesDataSourceProvider = Provider<SrqlDevicesDataSource?>((ref) {
+  final session = ref.watch(activeApiSessionProvider).value;
+  if (session == null) return null;
+  return session.devicesSource(ref.watch(serviceRadarApiProvider));
+});
+
+/// Memoized SRQL traffic data source derived from the active session and API.
+final trafficDataSourceProvider = Provider<SrqlTrafficDataSource?>((ref) {
+  final session = ref.watch(activeApiSessionProvider).value;
+  if (session == null) return null;
+  return session.trafficSource(ref.watch(serviceRadarApiProvider));
+});
+
+/// Memoized SRQL question results data source derived from the active session
+/// and API.
+final questionResultsDataSourceProvider =
+    Provider<SrqlQuestionResultsDataSource?>((ref) {
+      final session = ref.watch(activeApiSessionProvider).value;
+      if (session == null) return null;
+      return session.questionSource(ref.watch(serviceRadarApiProvider));
+    });
 
 final savedQuestionsControllerProvider = Provider<SavedQuestionsController>((
   ref,
@@ -185,7 +212,6 @@ String _routeForScaleTopic(ExploreScaleTopic topic) => switch (topic) {
   ExploreScaleTopic.websites => AppRoutes.scaleRequests,
   ExploreScaleTopic.pathTraces => AppRoutes.scalePorts,
   ExploreScaleTopic.bgpPeers => AppRoutes.scaleBgp,
-  ExploreScaleTopic.atlas => AppRoutes.dashboards,
   ExploreScaleTopic.events => AppRoutes.scaleEvents,
   ExploreScaleTopic.anomalies => AppRoutes.scaleAnomalies,
   ExploreScaleTopic.weaknesses => AppRoutes.scaleWeaknesses,
@@ -285,7 +311,8 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               devices: args.devices,
               isQuiet30d: args.isQuiet30d,
               now: r.watch(clockProvider).now(),
-              dataSource: s.devicesSource(api),
+              dataSource:
+                  r.watch(devicesDataSourceProvider) ?? s.devicesSource(api),
               onOpenDevice: (d) =>
                   ctx.push('/devices/${Uri.encodeComponent(d.uid)}', extra: d),
             ),
@@ -303,7 +330,8 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             builder: (ctx, r, s, api) => DeviceDetailScreen(
               device: device,
               now: r.watch(clockProvider).now(),
-              dataSource: s.devicesSource(api),
+              dataSource:
+                  r.watch(devicesDataSourceProvider) ?? s.devicesSource(api),
               onOpenAlert: (a) =>
                   ctx.push('/alerts/${Uri.encodeComponent(a.id)}', extra: a),
             ),
@@ -327,7 +355,8 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               portClasses: args.portClasses,
               portNeighbors: args.portNeighbors,
               now: r.watch(clockProvider).now(),
-              dataSource: s.devicesSource(api),
+              dataSource:
+                  r.watch(devicesDataSourceProvider) ?? s.devicesSource(api),
             ),
           );
         },
@@ -352,7 +381,8 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               classifiedPort: args.classifiedPort,
               isStarred: args.isStarred,
               now: r.watch(clockProvider).now(),
-              dataSource: s.devicesSource(api),
+              dataSource:
+                  r.watch(devicesDataSourceProvider) ?? s.devicesSource(api),
             ),
           );
         },
@@ -417,7 +447,8 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               r.watch(bootstrapProvider).value,
             ),
             now: r.watch(clockProvider).now(),
-            dataSource: s.trafficSource(api),
+            dataSource:
+                r.watch(trafficDataSourceProvider) ?? s.trafficSource(api),
           ),
         ),
       ),
@@ -434,13 +465,14 @@ final appRouterProvider = Provider<GoRouter>((ref) {
                   range: TrafficTimeRange.last1h,
                 );
           return _SessionGate(
-            builder: (_, _, s, api) => TrafficDetailScreen(
+            builder: (_, r, s, api) => TrafficDetailScreen(
               title: args.title,
               windowStart: args.windowStart,
               windowEnd: args.windowEnd,
               range: args.range,
               filterClause: args.filterClause,
-              dataSource: s.trafficSource(api),
+              dataSource:
+                  r.watch(trafficDataSourceProvider) ?? s.trafficSource(api),
             ),
           );
         },
@@ -461,7 +493,9 @@ final appRouterProvider = Provider<GoRouter>((ref) {
               initialQuestion: question,
               savedQuestions: r.watch(savedQuestionsControllerProvider),
               now: r.watch(clockProvider).now(),
-              dataSource: s.questionSource(api),
+              dataSource:
+                  r.watch(questionResultsDataSourceProvider) ??
+                  s.questionSource(api),
             ),
           );
         },
@@ -471,7 +505,11 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         builder: (context, state) => _ScaleRouteLoader<List<AlertRecord>>(
           title: 'Alerts',
           query: SrqlQueryBuilder.openAlerts(limit: 100),
-          parse: (rows) => rows.map(AlertRecord.fromJson).toList(),
+          fallbackQuery:
+              'in:alerts $openAlertStatuses sort:triggered_at:desc limit:100',
+          parse: (rows) =>
+              rows.map(AlertRecord.fromJson).toList()
+                ..sort((a, b) => a.severity.compareTo(b.severity)),
           builder: (ctx, alerts, now) => ScaleAlertsScreen(
             alerts: alerts,
             now: now,
@@ -485,6 +523,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         builder: (context, state) => _ScaleRouteLoader<List<ScaleAnomalyItem>>(
           title: 'Anomalies',
           query: SrqlQueryBuilder.largeInstallAnomaliesOpen(),
+          fallbackQuery: 'in:anomaly_episodes status:open limit:100',
           parse: (rows) => rows
               .map((r) => ScaleAnomalyItem(episode: AnomalyEpisode.fromJson(r)))
               .toList(),
@@ -497,6 +536,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         builder: (context, state) => _ScaleRouteLoader<List<ScaleBgpPeer>>(
           title: 'BGP peers',
           query: SrqlQueryBuilder.largeInstallBgpPeers(),
+          fallbackQuery: 'in:bmp_events time:last_7d sort:time:desc limit:100',
           parse: (rows) => rows
               .map((r) => ScaleBgpPeer(session: BgpPeerSession.fromJson(r)))
               .toList(),
@@ -508,6 +548,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         builder: (context, state) => _ScaleRouteLoader<List<ScaleEventRecord>>(
           title: 'Events',
           query: SrqlQueryBuilder.largeInstallEvents(),
+          fallbackQuery: 'in:events sort:time:desc limit:100',
           parse: (rows) => rows
               .map(
                 (r) => ScaleEventRecord(
@@ -525,6 +566,8 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         builder: (context, state) => _ScaleRouteLoader<List<ScalePortRecord>>(
           title: 'Ports that matter',
           query: SrqlQueryBuilder.largeInstallPortsDown(),
+          fallbackQuery:
+              'in:interfaces if_admin_status:1 if_oper_status:2 limit:100',
           parse: (rows) => rows
               .map(
                 (r) => ScalePortRecord(
@@ -541,8 +584,22 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         builder: (context, state) => _ScaleRouteLoader<List<ScaleServiceStat>>(
           title: 'Requests',
           query: 'in:otel_trace_summaries time:last_1h sort:timestamp:desc limit:100',
+          fallbackQuery:
+              'in:otel_traces time:last_1h sort:timestamp:desc limit:100',
           parse: (rows) => ScaleServiceStat.aggregateTraces(
-            rows.map(TraceSummary.fromJson).toList(),
+            rows.map((r) {
+              final normalized = Map<String, Object?>.of(r);
+              normalized['root_service_name'] ??= r['service_name'];
+              normalized['root_span_name'] ??= r['name'];
+              if (normalized['duration_ms'] == null) {
+                final start = asBigInt(r['start_time_unix_nano']);
+                final end = asBigInt(r['end_time_unix_nano']);
+                if (start != null && end != null && end >= start) {
+                  normalized['duration_ms'] = (end - start).toDouble() / 1e6;
+                }
+              }
+              return TraceSummary.fromJson(normalized);
+            }).toList(),
           ),
           builder: (_, services, _) => ScaleRequestsScreen(services: services),
         ),
@@ -553,6 +610,9 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             _ScaleRouteLoader<List<ScaleWeaknessRecord>>(
               title: 'Weaknesses',
               query: SrqlQueryBuilder.largeInstallWeaknesses(),
+              fallbackQuery:
+                  'in:endpoint_vulnerability_assessments status:active '
+                  'sort:last_seen_at:desc limit:100',
               parse: (rows) => rows
                   .map(
                     (r) => ScaleWeaknessRecord(
@@ -635,11 +695,22 @@ class _AppShellRoute extends ConsumerStatefulWidget {
 class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
   late ShellTab _tab;
   int _shellRevision = 0;
+  String? _lastLoadedInstallationId;
 
   @override
   void initState() {
     super.initState();
     _tab = widget.initialTab;
+  }
+
+  void _ensureInitialDataLoaded(ActiveApiSession session) {
+    if (_lastLoadedInstallationId == session.installation.id) return;
+    _lastLoadedInstallationId = session.installation.id;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(ref.read(homeDataControllerProvider.notifier).refresh());
+      unawaited(ref.read(alertsControllerProvider.notifier).refresh());
+    });
   }
 
   void _jumpToTab(ShellTab tab) => setState(() {
@@ -671,6 +742,7 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
   Widget build(BuildContext context) {
     return _SessionGate(
       builder: (context, ref, session, api) {
+        _ensureInitialDataLoaded(session);
         final bootstrap = ref.watch(bootstrapProvider).value;
         final now = ref.watch(clockProvider).now();
         return AppShell(
@@ -685,6 +757,21 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
             onOpenDevicesTab: () => _jumpToTab(ShellTab.devices),
             onOpenCamerasTab: () => _jumpToTab(ShellTab.cameras),
             onOpenExploreTab: () => _jumpToTab(ShellTab.explore),
+            onOpenTraffic: () => context.push(AppRoutes.traffic),
+            onOpenLogs: () => context.push(
+              AppRoutes.question,
+              extra: SentenceQuestion(
+                kind: QuestionKind.logs,
+                conditions: const <String, QuestionCondition>{
+                  'level': QuestionCondition(values: <String>['errors']),
+                },
+                time: 'time:last_1h',
+              ),
+            ),
+            onOpenEvents: () => context.push(AppRoutes.scaleEvents),
+            onOpenRequests: () => context.push(AppRoutes.scaleRequests),
+            onOpenWeaknesses: () => context.push(AppRoutes.scaleWeaknesses),
+            onOpenServices: () => context.push(AppRoutes.scaleRequests),
             onOpenSettings: () => context.push(AppRoutes.settings),
             onOpenEventDevice: (uid) =>
                 context.push('/devices/${Uri.encodeComponent(uid)}'),
@@ -694,7 +781,9 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
                 context.push('/alerts/${Uri.encodeComponent(a.id)}', extra: a),
           ),
           devicesBuilder: (_) => DevicesScreen(
-            dataSource: session.devicesSource(api),
+            dataSource:
+                ref.watch(devicesDataSourceProvider) ??
+                session.devicesSource(api),
             now: now,
             onOpenDevice: (d) => context.push(
               '/devices/${Uri.encodeComponent(d.uid)}',
@@ -703,12 +792,32 @@ class _AppShellRouteState extends ConsumerState<_AppShellRoute> {
           ),
           exploreBuilder: (_) => ExploreScreen(
             bootstrap: bootstrap,
-            trafficDataSource: session.trafficSource(api),
-            questionDataSource: session.questionSource(api),
+            api: api,
+            baseUri: session.baseUri,
+            accessToken: session.accessToken,
+            trafficDataSource:
+                ref.watch(trafficDataSourceProvider) ??
+                session.trafficSource(api),
+            questionDataSource:
+                ref.watch(questionResultsDataSourceProvider) ??
+                session.questionSource(api),
             savedQuestions: ref.watch(savedQuestionsControllerProvider),
             now: now,
             onOpenTraffic: () => context.push(AppRoutes.traffic),
             onOpenDashboards: () => context.push(AppRoutes.dashboards),
+            onOpenDashboard: (summary) {
+              final q = Uri(
+                queryParameters: {
+                  if (summary.folderId?.isNotEmpty == true)
+                    'folder': summary.folderId!,
+                  if (summary.title.isNotEmpty) 'title': summary.title,
+                },
+              ).query;
+              context.push(
+                '/dashboards/${Uri.encodeComponent(summary.type)}'
+                '/${Uri.encodeComponent(summary.id)}${q.isEmpty ? '' : '?$q'}',
+              );
+            },
             onOpenScalePage: (topic) => _openScaleTopic(context, topic),
             onOpenQuestion: (q) => context.push(AppRoutes.question, extra: q),
           ),
@@ -724,10 +833,12 @@ class _ScaleRouteLoader<T> extends ConsumerStatefulWidget {
     required this.query,
     required this.parse,
     required this.builder,
+    this.fallbackQuery,
   });
 
   final String title;
   final String query;
+  final String? fallbackQuery;
   final T Function(List<Map<String, Object?>> rows) parse;
   final Widget Function(BuildContext context, T data, DateTime now) builder;
 
@@ -738,19 +849,63 @@ class _ScaleRouteLoader<T> extends ConsumerStatefulWidget {
 
 class _ScaleRouteLoaderState<T> extends ConsumerState<_ScaleRouteLoader<T>> {
   Future<T>? _future;
-  ActiveApiSession? _lastSession;
+  String? _lastInstallationId;
 
   void _ensureLoaded(ActiveApiSession session, {bool force = false}) {
-    if (!force && identical(_lastSession, session) && _future != null) return;
-    _lastSession = session;
+    if (!force &&
+        _lastInstallationId == session.installation.id &&
+        _future != null) {
+      return;
+    }
+    _lastInstallationId = session.installation.id;
     final api = ref.read(serviceRadarApiProvider);
-    _future = api
-        .runSrqlQuery(
+    _future = _loadWithFallback(api, session);
+  }
+
+  Future<T> _loadWithFallback(
+    ServiceRadarApi api,
+    ActiveApiSession session,
+  ) async {
+    var token = session.accessToken;
+    Future<SrqlResult> runWithAuth(String query) async {
+      try {
+        return await api.runSrqlQuery(
           baseUri: session.baseUri,
-          accessToken: session.accessToken,
-          query: widget.query,
-        )
-        .then((res) => widget.parse(res.results));
+          accessToken: token,
+          query: query,
+        );
+      } on MobileHttpException catch (err) {
+        if (err.statusCode != 401) rethrow;
+        final refreshed = await ref
+            .read(authTokenResolverProvider)
+            .resolve(
+              installation: session.installation,
+              baseUri: session.baseUri,
+              forceRefresh: true,
+            );
+        if (refreshed == null || refreshed == token) rethrow;
+        token = refreshed;
+        return api.runSrqlQuery(
+          baseUri: session.baseUri,
+          accessToken: token,
+          query: query,
+        );
+      }
+    }
+
+    try {
+      final res = await runWithAuth(widget.query);
+      return widget.parse(res.results);
+    } on MobileHttpException catch (err) {
+      final fallback = widget.fallbackQuery;
+      if (err.statusCode == 400 &&
+          fallback != null &&
+          fallback != widget.query) {
+        final res = await runWithAuth(fallback);
+        return widget.parse(res.results);
+      }
+      rethrow;
+    }
   }
 
   @override
@@ -765,24 +920,39 @@ class _ScaleRouteLoaderState<T> extends ConsumerState<_ScaleRouteLoader<T>> {
             if (snapshot.connectionState == ConnectionState.waiting &&
                 !snapshot.hasData) {
               return Scaffold(
-                appBar: AppBar(title: Text(widget.title)),
-                body: ListView(
-                  padding: const EdgeInsets.all(ShiftSpacing.side),
+                backgroundColor: ShiftPalette.of(context).colors.canvas,
+                body: Column(
                   children: <Widget>[
-                    ShiftSkeleton.block(height: 64),
-                    const SizedBox(height: ShiftSpacing.small),
-                    ShiftSkeleton.block(height: 64),
+                    ScaleTopBar(title: widget.title),
+                    Expanded(
+                      child: ListView(
+                        padding: const EdgeInsets.all(ShiftSpacing.side),
+                        children: <Widget>[
+                          ShiftSkeleton.block(height: 64),
+                          const SizedBox(height: ShiftSpacing.small),
+                          ShiftSkeleton.block(height: 64),
+                        ],
+                      ),
+                    ),
                   ],
                 ),
               );
             }
             if (snapshot.hasError) {
               return Scaffold(
-                appBar: AppBar(title: Text(widget.title)),
-                body: ShiftErrorView(
-                  message: 'Could not load ${widget.title.toLowerCase()}.',
-                  onRetry: () =>
-                      setState(() => _ensureLoaded(session, force: true)),
+                backgroundColor: ShiftPalette.of(context).colors.canvas,
+                body: Column(
+                  children: <Widget>[
+                    ScaleTopBar(title: widget.title),
+                    Expanded(
+                      child: ShiftErrorView(
+                        message:
+                            'Could not load ${widget.title.toLowerCase()}.',
+                        onRetry: () =>
+                            setState(() => _ensureLoaded(session, force: true)),
+                      ),
+                    ),
+                  ],
                 ),
               );
             }

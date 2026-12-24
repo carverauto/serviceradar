@@ -92,60 +92,71 @@ class ScaleAnomalyDetailScreen extends StatelessWidget {
         : item.displayMetricClass;
 
     return Scaffold(
-      appBar: AppBar(title: Text(item.displayDevice)),
-      body: ListView(
-        padding: const EdgeInsets.only(bottom: ShiftSpacing.large),
+      backgroundColor: palette.colors.canvas,
+      body: Column(
         children: <Widget>[
-          ScaleHeadline(
-            headline: title,
-            detail: '${item.displaySeverity} · ${item.displayMetricClass}',
-            unknownsNotes: item.series.isEmpty
-                ? const <String>['No time-series evidence samples returned']
-                : const <String>[],
-          ),
-          if (item.currentValue != null && item.usualValue != null) ...<Widget>[
-            const ShiftSectionHeader(title: 'Now vs usual'),
-            ScaleSectionSurface(
+          ScaleTopBar(title: item.displayDevice),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.only(bottom: ShiftSpacing.large),
               children: <Widget>[
-                _ComparisonBars(
-                  currentValue: item.currentValue!,
-                  usualValue: item.usualValue!,
-                  unit: item.unit,
+                ScaleHeadline(
+                  headline: title,
+                  detail:
+                      '${item.displaySeverity} · ${item.displayMetricClass}',
+                  unknownsNotes: item.series.isEmpty
+                      ? const <String>[
+                          'No time-series evidence samples returned',
+                        ]
+                      : const <String>[],
+                ),
+                if (item.currentValue != null &&
+                    item.usualValue != null) ...<Widget>[
+                  const ShiftSectionHeader(title: 'Now vs usual'),
+                  ScaleSectionSurface(
+                    children: <Widget>[
+                      _ComparisonBars(
+                        currentValue: item.currentValue!,
+                        usualValue: item.usualValue!,
+                        unit: item.unit,
+                      ),
+                    ],
+                  ),
+                ],
+                const ShiftSectionHeader(title: 'Evidence around anomaly'),
+                ColoredBox(
+                  color: palette.colors.surface,
+                  child: Padding(
+                    padding: const EdgeInsets.only(
+                      top: ShiftSpacing.medium,
+                      bottom: ShiftSpacing.small,
+                    ),
+                    child: ScaleAnomalyCenteredChart(
+                      anomalyAt: centerTime,
+                      windowHalfSpan: item.windowHalfSpan,
+                      series: item.series,
+                      unit: item.unit,
+                    ),
+                  ),
+                ),
+                const ShiftSectionHeader(title: 'Details'),
+                ScaleSectionSurface(
+                  children: <Widget>[
+                    ScaleSummaryRow(title: 'Device', value: item.displayDevice),
+                    const ShiftHairlineDivider(),
+                    ScaleSummaryRow(
+                      title: 'Metric class',
+                      value: item.displayMetricClass,
+                    ),
+                    const ShiftHairlineDivider(),
+                    ScaleSummaryRow(
+                      title: 'Detected at',
+                      value: formatScaleHourMinute(centerTime.toLocal()),
+                    ),
+                  ],
                 ),
               ],
             ),
-          ],
-          const ShiftSectionHeader(title: 'Evidence around anomaly'),
-          ColoredBox(
-            color: palette.colors.surface,
-            child: Padding(
-              padding: const EdgeInsets.only(
-                top: ShiftSpacing.medium,
-                bottom: ShiftSpacing.small,
-              ),
-              child: ScaleAnomalyCenteredChart(
-                anomalyAt: centerTime,
-                windowHalfSpan: item.windowHalfSpan,
-                series: item.series,
-                unit: item.unit,
-              ),
-            ),
-          ),
-          const ShiftSectionHeader(title: 'Details'),
-          ScaleSectionSurface(
-            children: <Widget>[
-              ScaleSummaryRow(title: 'Device', value: item.displayDevice),
-              const ShiftHairlineDivider(),
-              ScaleSummaryRow(
-                title: 'Metric class',
-                value: item.displayMetricClass,
-              ),
-              const ShiftHairlineDivider(),
-              ScaleSummaryRow(
-                title: 'Detected at',
-                value: formatScaleHourMinute(centerTime.toLocal()),
-              ),
-            ],
           ),
         ],
       ),

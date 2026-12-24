@@ -162,6 +162,7 @@ class DeviceGroupSummary {
     required this.unknownCount,
     required this.fraction,
     this.devices = const <DeviceRecord>[],
+    this.rawKeys = const <String>[],
   });
 
   final String id;
@@ -174,8 +175,23 @@ class DeviceGroupSummary {
   final int unknownCount;
   final double fraction;
   final List<DeviceRecord> devices;
+  final List<String> rawKeys;
 
   bool get hasActiveOffline => offlineCount > 0;
+}
+
+/// Formats an integer count with thousands separators (e.g. `1,020`, `50,760`).
+String formatDeviceCount(int value) {
+  final isNegative = value < 0;
+  final digits = value.abs().toString();
+  final buffer = StringBuffer();
+  for (var i = 0; i < digits.length; i++) {
+    if (i > 0 && (digits.length - i) % 3 == 0) {
+      buffer.write(',');
+    }
+    buffer.write(digits[i]);
+  }
+  return isNegative ? '-${buffer.toString()}' : buffer.toString();
 }
 
 /// Fleet-level aggregate rendered by `DevicesScreen`.
@@ -192,6 +208,7 @@ class DeviceFleetSnapshot {
     required this.devices,
     this.asOf,
     this.serverTotalOverride,
+    this.serverGroups = const <DeviceGroupBy, List<DeviceGroupSummary>>{},
   });
 
   final int totalCount;
@@ -208,7 +225,25 @@ class DeviceFleetSnapshot {
   final DateTime? asOf;
   final int? serverTotalOverride;
 
+  /// Optional server-aggregated group summaries keyed by dimension.
+  /// When present and non-empty for a dimension, `DevicesScreen` renders these
+  /// true fleet counts instead of counting only the loaded sample rows.
+  final Map<DeviceGroupBy, List<DeviceGroupSummary>> serverGroups;
+
   bool get isSmallFleet => totalCount <= smallFleetMaxDevices;
+
+  String get primaryHeadline {
+    if (offlineCount > 0) {
+      return '${formatDeviceCount(offlineCount)} offline';
+    }
+    if (onlineCount > 0) {
+      return 'All ${formatDeviceCount(onlineCount)} devices are online';
+    }
+    if (totalCount > 0) {
+      return '${formatDeviceCount(totalCount)} devices';
+    }
+    return 'No devices yet';
+  }
 
   String get headlineSentence {
     if (offlineCount == 0 && onlineCount > 0) {

@@ -415,6 +415,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        expect(find.byType(AppBar), findsNothing);
+        expect(find.byTooltip('Back'), findsOneWidget);
+        expect(find.text('Find a dashboard'), findsOneWidget);
         expect(find.text('SITE01'), findsOneWidget);
         expect(find.text('Core overview'), findsOneWidget);
         expect(find.text('Terminal map'), findsOneWidget);
@@ -427,6 +430,18 @@ void main() {
 
         await tester.tap(find.byTooltip('Add favorite').first);
         await tester.pumpAndSettle();
+
+        final starIcon = tester.widget<Icon>(
+          find.descendant(
+            of: find.byTooltip('Remove favorite').first,
+            matching: find.byType(Icon),
+          ),
+        );
+        expect(starIcon.icon, Icons.star_rounded);
+        expect(
+          starIcon.color,
+          ShiftColors.forBrightness(Brightness.light).brand,
+        );
 
         final favReq = fake.requests.lastWhere(
           (r) => r.uri.path.endsWith('/favorite'),
@@ -526,6 +541,9 @@ void main() {
         );
         await tester.pumpAndSettle();
 
+        expect(find.byType(AppBar), findsNothing);
+        expect(find.byType(Card), findsNothing);
+        expect(find.byTooltip('Back'), findsOneWidget);
         expect(find.text('128'), findsOneWidget);
         expect(
           find.text('Traffic between hosts is not recorded here'),

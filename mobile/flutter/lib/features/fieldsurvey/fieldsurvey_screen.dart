@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/shift_theme.dart';
+import '../../widgets/shift_chrome.dart';
 import '../../widgets/shift_rows.dart';
 import '../../widgets/shift_states.dart';
 import 'fieldsurvey_channel.dart';
@@ -105,71 +106,122 @@ class _FieldSurveyScreenState extends State<FieldSurveyScreen> {
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('FieldSurvey')),
-      body: _loading
-          ? ListView(
-              padding: const EdgeInsets.all(ShiftSpacing.side),
-              children: <Widget>[
-                ShiftSkeleton.block(height: 96),
-                const SizedBox(height: ShiftSpacing.medium),
-                ShiftSkeleton.block(height: 56),
-              ],
-            )
-          : RefreshIndicator(
-              onRefresh: _refresh,
-              child: ListView(
-                physics: const AlwaysScrollableScrollPhysics(),
-                padding: const EdgeInsets.only(bottom: ShiftSpacing.xlarge),
+      backgroundColor: palette.colors.canvas,
+      body: Column(
+        children: <Widget>[
+          SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                ShiftSpacing.side,
+                ShiftSpacing.small,
+                ShiftSpacing.side,
+                ShiftSpacing.small,
+              ),
+              child: Row(
                 children: <Widget>[
-                  _CapabilityCard(
-                    capability:
-                        _capability ??
-                        const FieldSurveyCapability(
-                          supported: false,
-                          hasLidar: false,
-                          reason: FieldSurveyCapability.lidarRequiredMessage,
-                        ),
-                    starting: _starting,
-                    onStart: _startCapture,
+                  ShiftCircleButton(
+                    icon: Icons.chevron_left_rounded,
+                    tooltip: 'Back',
+                    onPressed: () => Navigator.of(context).maybePop(),
                   ),
-                  if (_statusMessage != null)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: ShiftSpacing.side,
-                        vertical: ShiftSpacing.small,
-                      ),
+                  const SizedBox(width: ShiftSpacing.medium),
+                  Expanded(
+                    child: Semantics(
+                      header: true,
                       child: Text(
-                        _statusMessage!,
-                        style: ShiftTypography.detail.toTextStyle(
-                          color: palette.colors.muted,
+                        'FieldSurvey',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: ShiftTypography.narrow.pageTitle.toTextStyle(
+                          color: palette.colors.ink,
                           platform: palette.platform,
                         ),
                       ),
                     ),
-                  if (_capability?.supported == true) ...<Widget>[
-                    const ShiftSectionHeader(title: 'Local surveys'),
-                    if (_surveys.isEmpty)
-                      const Padding(
-                        padding: EdgeInsets.all(ShiftSpacing.side),
-                        child: ShiftEmptyView(
-                          title: 'No local surveys yet',
-                          message: 'Start a LiDAR capture to record signal samples and upload them to ServiceRadar.',
-                          icon: Icons.radar_rounded,
-                        ),
-                      )
-                    else
-                      for (var i = 0; i < _surveys.length; i++) ...<Widget>[
-                        if (i > 0) const ShiftHairlineDivider(),
-                        _LocalSurveyRow(
-                          survey: _surveys[i],
-                          uploading: _uploadingIds.contains(_surveys[i].id),
-                          onUpload: () => unawaited(_uploadSurvey(_surveys[i])),
-                        ),
-                      ],
-                  ],
+                  ),
                 ],
               ),
             ),
+          ),
+          Expanded(
+            child: _loading
+                ? ListView(
+                    padding: const EdgeInsets.all(ShiftSpacing.side),
+                    children: <Widget>[
+                      ShiftSkeleton.block(height: 96),
+                      const SizedBox(height: ShiftSpacing.medium),
+                      ShiftSkeleton.block(height: 56),
+                    ],
+                  )
+                : RefreshIndicator(
+                    onRefresh: _refresh,
+                    child: ListView(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      padding: const EdgeInsets.only(
+                        bottom: ShiftSpacing.xlarge,
+                      ),
+                      children: <Widget>[
+                        _CapabilityCard(
+                          capability:
+                              _capability ??
+                              const FieldSurveyCapability(
+                                supported: false,
+                                hasLidar: false,
+                                reason:
+                                    FieldSurveyCapability.lidarRequiredMessage,
+                              ),
+                          starting: _starting,
+                          onStart: _startCapture,
+                        ),
+                        if (_statusMessage != null)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: ShiftSpacing.side,
+                              vertical: ShiftSpacing.small,
+                            ),
+                            child: Text(
+                              _statusMessage!,
+                              style: ShiftTypography.detail.toTextStyle(
+                                color: palette.colors.muted,
+                                platform: palette.platform,
+                              ),
+                            ),
+                          ),
+                        if (_capability?.supported == true) ...<Widget>[
+                          const ShiftSectionHeader(title: 'Local surveys'),
+                          if (_surveys.isEmpty)
+                            const Padding(
+                              padding: EdgeInsets.all(ShiftSpacing.side),
+                              child: ShiftEmptyView(
+                                title: 'No local surveys yet',
+                                message: 'Start a LiDAR capture to record signal samples and upload them to ServiceRadar.',
+                                icon: Icons.radar_rounded,
+                              ),
+                            )
+                          else
+                            for (
+                              var i = 0;
+                              i < _surveys.length;
+                              i++
+                            ) ...<Widget>[
+                              if (i > 0) const ShiftHairlineDivider(),
+                              _LocalSurveyRow(
+                                survey: _surveys[i],
+                                uploading: _uploadingIds.contains(
+                                  _surveys[i].id,
+                                ),
+                                onUpload: () =>
+                                    unawaited(_uploadSurvey(_surveys[i])),
+                              ),
+                            ],
+                        ],
+                      ],
+                    ),
+                  ),
+          ),
+        ],
+      ),
     );
   }
 }

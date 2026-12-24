@@ -5,6 +5,7 @@ import '../../theme/shift_theme.dart';
 import '../../widgets/shift_rows.dart';
 
 export 'scale_expandable_group.dart';
+export 'scale_shift_chrome.dart';
 
 /// The seven owner-approved large-installation pages.
 enum ScalePageKind {
@@ -55,7 +56,7 @@ class ScaleHeadline extends StatelessWidget {
     this.accentColor,
     this.padding = const EdgeInsets.fromLTRB(
       ShiftSpacing.side,
-      ShiftSpacing.medium,
+      ShiftSpacing.small,
       ShiftSpacing.side,
       ShiftSpacing.small,
     ),
@@ -85,7 +86,7 @@ class ScaleHeadline extends StatelessWidget {
             child: Text(
               headline,
               key: const ValueKey<String>('scale_headline_text'),
-              style: ShiftTypography.narrow.smallFault.toTextStyle(
+              style: ShiftTypography.narrow.pageTitle.toTextStyle(
                 color: accentColor ?? palette.colors.ink,
                 platform: palette.platform,
               ),
@@ -96,7 +97,7 @@ class ScaleHeadline extends StatelessWidget {
             Text(
               detail!,
               style: ShiftTypography.detail.toTextStyle(
-                color: palette.colors.ink,
+                color: palette.colors.muted,
                 platform: palette.platform,
               ),
             ),

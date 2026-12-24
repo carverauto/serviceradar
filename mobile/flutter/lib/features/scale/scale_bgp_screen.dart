@@ -153,12 +153,31 @@ class ScaleBgpScreen extends StatefulWidget {
 }
 
 class _ScaleBgpScreenState extends State<ScaleBgpScreen> {
+  final TextEditingController _searchController = TextEditingController();
   late ScaleBgpGroupBy _groupBy;
+  String _query = '';
 
   @override
   void initState() {
     super.initState();
     _groupBy = widget.initialGroupBy;
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  List<ScaleBgpPeer> get _filteredPeers {
+    final q = _query.trim().toLowerCase();
+    if (q.isEmpty) return widget.peers;
+    return widget.peers.where((p) {
+      final hay =
+          '${p.session.peerIp} ${p.session.routerIp} ${p.displayRouter} ${p.displayAsn} ${p.statusLabel}'
+              .toLowerCase();
+      return hay.contains(q);
+    }).toList();
   }
 
   DateTime get _now => (widget.now ?? DateTime.now()).toUtc();
@@ -216,21 +235,22 @@ class _ScaleBgpScreenState extends State<ScaleBgpScreen> {
   @override
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
-    final downPeers = widget.peers
+    final peers = _filteredPeers;
+    final downPeers = peers
         .where((p) => p.effectiveState == ScaleBgpEffectiveState.down)
         .toList();
-    final unknownPeers = widget.peers
+    final unknownPeers = peers
         .where((p) => p.effectiveState == ScaleBgpEffectiveState.unknown)
         .toList();
-    final upPeers = widget.peers
+    final upPeers = peers
         .where((p) => p.effectiveState == ScaleBgpEffectiveState.up)
         .toList();
     final silentRouters = unknownPeers.map((p) => p.displayRouter).toSet();
-    final flappingPeers = widget.peers.where((p) => p.flapCount > 0).toList()
+    final flappingPeers = peers.where((p) => p.flapCount > 0).toList()
       ..sort((a, b) => b.flapCount.compareTo(a.flapCount));
 
     final grouped = <String, List<ScaleBgpPeer>>{};
-    for (final peer in widget.peers) {
+    for (final peer in peers) {
       final key = _groupKey(peer, _groupBy);
       grouped.putIfAbsent(key, () => <ScaleBgpPeer>[]).add(peer);
     }
@@ -256,13 +276,18 @@ class _ScaleBgpScreenState extends State<ScaleBgpScreen> {
         : 'All ${formatScaleCount(upPeers.length)} BGP peers are up';
 
     return Scaffold(
-      appBar: AppBar(title: const Text('BGP peers')),
+      backgroundColor: palette.colors.canvas,
       body: Column(
         children: <Widget>[
+          ScaleTopBar(
+            searchController: _searchController,
+            searchHint: 'Search a peer, AS or router',
+            onSearchChanged: (value) => setState(() => _query = value),
+          ),
           if (widget.offline || widget.staleSince != null)
             ShiftStaleBanner(since: widget.staleSince, offline: widget.offline),
           Expanded(
-            child: widget.peers.isEmpty
+            child: peers.isEmpty
                 ? const ShiftEmptyView(
                     title: 'No BGP sessions reported',
                     message: 'Sessions appear once routers send BMP updates.',

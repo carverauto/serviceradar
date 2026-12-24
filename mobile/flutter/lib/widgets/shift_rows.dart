@@ -333,7 +333,10 @@ class MiddleEllipsisText extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final effectiveStyle = style ?? DefaultTextStyle.of(context).style;
+    final defaultStyle = DefaultTextStyle.of(context).style;
+    final effectiveStyle = style == null
+        ? defaultStyle
+        : defaultStyle.merge(style);
     final textDirection = Directionality.of(context);
     final textScaler = MediaQuery.textScalerOf(context);
 
@@ -383,6 +386,7 @@ class MiddleEllipsisText extends StatelessWidget {
     required TextDirection textDirection,
     TextScaler textScaler = TextScaler.noScaling,
   }) {
+    final usableWidth = maxWidth > 2.0 ? maxWidth - 2.0 : maxWidth;
     bool fits(String candidate) {
       final painter = TextPainter(
         text: TextSpan(text: candidate, style: style),
@@ -392,7 +396,7 @@ class MiddleEllipsisText extends StatelessWidget {
       )..layout();
       final width = painter.width;
       painter.dispose();
-      return width <= maxWidth;
+      return width <= usableWidth;
     }
 
     if (text.isEmpty || fits(text)) {

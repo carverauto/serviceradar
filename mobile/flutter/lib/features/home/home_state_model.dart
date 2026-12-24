@@ -84,6 +84,27 @@ class FailureStep {
 /// Status bucket along a 24-hour aligned lane.
 enum LaneSegmentStatus { ok, warning, critical, unknown }
 
+/// Hourly traffic rate summary rendered above the 24-hour status lanes.
+class HomeTrafficSummary {
+  const HomeTrafficSummary({
+    required this.headline,
+    required this.value,
+    required this.unit,
+    required this.points,
+    this.topSenderLabel,
+    this.referenceLabel,
+  });
+
+  final String headline;
+  final String value;
+  final String unit;
+
+  /// Evenly spaced hourly rates in bit/s spanning `[now - 24h, now]`.
+  final List<double> points;
+  final String? topSenderLabel;
+  final String? referenceLabel;
+}
+
 /// One 24-hour lane (e.g., Alerts, Devices, Services) in [OneDayLanes].
 class OneDayLaneData {
   const OneDayLaneData({

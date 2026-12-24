@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/device.dart';
 import '../../theme/shift_theme.dart';
+import '../../widgets/shift_chrome.dart';
 import '../../widgets/shift_rows.dart';
 import '../../widgets/shift_states.dart';
 import 'device_models.dart';
@@ -96,112 +97,163 @@ class _DevicePortsScreenState extends State<DevicePortsScreen> {
 
     return Scaffold(
       backgroundColor: palette.colors.canvas,
-      appBar: AppBar(title: Text('${widget.deviceName} ports')),
-      body: summary.totalCount == 0
-          ? const ShiftEmptyView(
-              icon: Icons.settings_input_component_rounded,
-              title: 'No ports reported',
-            )
-          : ListView(
-              key: const ValueKey<String>('device_ports_list'),
-              padding: const EdgeInsets.only(bottom: ShiftSpacing.large),
-              children: <Widget>[
-                if (summary.upPorts.isNotEmpty) ...<Widget>[
-                  ShiftSectionHeader(title: 'Up (${summary.upPorts.length})'),
-                  for (var i = 0; i < summary.upPorts.length; i++) ...<Widget>[
-                    _PortRow(
-                      item: summary.upPorts[i],
-                      now: _now,
-                      onTap: () => _openPort(summary.upPorts[i]),
-                    ),
-                    if (i < summary.upPorts.length - 1)
-                      const ShiftHairlineDivider(),
-                  ],
-                ],
-                if (summary.importantDownPorts.isNotEmpty) ...<Widget>[
-                  ShiftSectionHeader(
-                    title:
-                        'Ports that matter (${summary.importantDownPorts.length})',
+      body: Column(
+        children: <Widget>[
+          SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                ShiftSpacing.side,
+                ShiftSpacing.small,
+                ShiftSpacing.side,
+                ShiftSpacing.small,
+              ),
+              child: Row(
+                children: <Widget>[
+                  ShiftCircleButton(
+                    icon: Icons.chevron_left_rounded,
+                    tooltip: 'Back',
+                    onPressed: () => Navigator.of(context).maybePop(),
                   ),
-                  for (
-                    var i = 0;
-                    i < summary.importantDownPorts.length;
-                    i++
-                  ) ...<Widget>[
-                    _PortRow(
-                      item: summary.importantDownPorts[i],
-                      now: _now,
-                      highlight: true,
-                      onTap: () => _openPort(summary.importantDownPorts[i]),
+                  const SizedBox(width: ShiftSpacing.medium),
+                  Expanded(
+                    child: Semantics(
+                      header: true,
+                      child: Text(
+                        '${widget.deviceName} ports',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: ShiftTypography.narrow.pageTitle.toTextStyle(
+                          color: palette.colors.ink,
+                          platform: palette.platform,
+                        ),
+                      ),
                     ),
-                    if (i < summary.importantDownPorts.length - 1)
-                      const ShiftHairlineDivider(),
-                  ],
+                  ),
                 ],
-                if (summary.quietDownPorts.isNotEmpty) ...<Widget>[
-                  const SizedBox(height: ShiftSpacing.medium),
-                  InkWell(
-                    key: const ValueKey<String>('quiet_other_down_ports_row'),
-                    onTap: () =>
-                        setState(() => _showQuietDown = !_showQuietDown),
-                    child: Container(
-                      margin: const EdgeInsets.symmetric(
-                        horizontal: ShiftSpacing.side,
-                      ),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: ShiftSpacing.medium,
-                        vertical: 12,
-                      ),
-                      decoration: BoxDecoration(
-                        color: palette.colors.subtle,
-                        borderRadius: BorderRadius.circular(ShiftRadii.control),
-                      ),
-                      child: Row(
-                        children: <Widget>[
-                          Icon(
-                            Icons.remove_circle_outline_rounded,
-                            size: 18,
-                            color: palette.status.unknown.foreground,
+              ),
+            ),
+          ),
+          Expanded(
+            child: summary.totalCount == 0
+                ? const ShiftEmptyView(
+                    icon: Icons.settings_input_component_rounded,
+                    title: 'No ports reported',
+                  )
+                : ListView(
+                    key: const ValueKey<String>('device_ports_list'),
+                    padding: const EdgeInsets.only(bottom: ShiftSpacing.large),
+                    children: <Widget>[
+                      if (summary.upPorts.isNotEmpty) ...<Widget>[
+                        ShiftSectionHeader(
+                          title: 'Up (${summary.upPorts.length})',
+                        ),
+                        for (
+                          var i = 0;
+                          i < summary.upPorts.length;
+                          i++
+                        ) ...<Widget>[
+                          _PortRow(
+                            item: summary.upPorts[i],
+                            now: _now,
+                            onTap: () => _openPort(summary.upPorts[i]),
                           ),
-                          const SizedBox(width: ShiftSpacing.small),
-                          Expanded(
-                            child: Text(
-                              '${summary.quietDownPorts.length} other ports down',
-                              style: ShiftTypography.detail.toTextStyle(
-                                color: palette.status.unknown.foreground,
-                                platform: palette.platform,
+                          if (i < summary.upPorts.length - 1)
+                            const ShiftHairlineDivider(),
+                        ],
+                      ],
+                      if (summary.importantDownPorts.isNotEmpty) ...<Widget>[
+                        ShiftSectionHeader(
+                          title:
+                              'Ports that matter (${summary.importantDownPorts.length})',
+                        ),
+                        for (
+                          var i = 0;
+                          i < summary.importantDownPorts.length;
+                          i++
+                        ) ...<Widget>[
+                          _PortRow(
+                            item: summary.importantDownPorts[i],
+                            now: _now,
+                            highlight: true,
+                            onTap: () =>
+                                _openPort(summary.importantDownPorts[i]),
+                          ),
+                          if (i < summary.importantDownPorts.length - 1)
+                            const ShiftHairlineDivider(),
+                        ],
+                      ],
+                      if (summary.quietDownPorts.isNotEmpty) ...<Widget>[
+                        const SizedBox(height: ShiftSpacing.medium),
+                        InkWell(
+                          key: const ValueKey<String>(
+                            'quiet_other_down_ports_row',
+                          ),
+                          onTap: () =>
+                              setState(() => _showQuietDown = !_showQuietDown),
+                          child: Container(
+                            margin: const EdgeInsets.symmetric(
+                              horizontal: ShiftSpacing.side,
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: ShiftSpacing.medium,
+                              vertical: 12,
+                            ),
+                            decoration: BoxDecoration(
+                              color: palette.colors.subtle,
+                              borderRadius: BorderRadius.circular(
+                                ShiftRadii.control,
                               ),
                             ),
+                            child: Row(
+                              children: <Widget>[
+                                Icon(
+                                  Icons.remove_circle_outline_rounded,
+                                  size: 18,
+                                  color: palette.status.unknown.foreground,
+                                ),
+                                const SizedBox(width: ShiftSpacing.small),
+                                Expanded(
+                                  child: Text(
+                                    '${summary.quietDownPorts.length} other ports down',
+                                    style: ShiftTypography.detail.toTextStyle(
+                                      color: palette.status.unknown.foreground,
+                                      platform: palette.platform,
+                                    ),
+                                  ),
+                                ),
+                                Icon(
+                                  _showQuietDown
+                                      ? Icons.expand_less_rounded
+                                      : Icons.expand_more_rounded,
+                                  size: 20,
+                                  color: palette.status.unknown.foreground,
+                                ),
+                              ],
+                            ),
                           ),
-                          Icon(
-                            _showQuietDown
-                                ? Icons.expand_less_rounded
-                                : Icons.expand_more_rounded,
-                            size: 20,
-                            color: palette.status.unknown.foreground,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                  if (_showQuietDown)
-                    for (
-                      var i = 0;
-                      i < summary.quietDownPorts.length;
-                      i++
-                    ) ...<Widget>[
-                      _PortRow(
-                        item: summary.quietDownPorts[i],
-                        now: _now,
-                        muted: true,
-                        onTap: () => _openPort(summary.quietDownPorts[i]),
-                      ),
-                      if (i < summary.quietDownPorts.length - 1)
-                        const ShiftHairlineDivider(),
+                        ),
+                        if (_showQuietDown)
+                          for (
+                            var i = 0;
+                            i < summary.quietDownPorts.length;
+                            i++
+                          ) ...<Widget>[
+                            _PortRow(
+                              item: summary.quietDownPorts[i],
+                              now: _now,
+                              muted: true,
+                              onTap: () => _openPort(summary.quietDownPorts[i]),
+                            ),
+                            if (i < summary.quietDownPorts.length - 1)
+                              const ShiftHairlineDivider(),
+                          ],
+                      ],
                     ],
-                ],
-              ],
-            ),
+                  ),
+          ),
+        ],
+      ),
     );
   }
 }

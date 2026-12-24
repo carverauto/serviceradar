@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/core/core.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
+import 'package:serviceradar_mobile/widgets/shift_chrome.dart';
 import 'package:serviceradar_mobile/widgets/shift_states.dart';
 
 import 'providers.dart';
@@ -13,6 +14,9 @@ enum ShellTab { home, alerts, devices, cameras, explore }
 /// Breakpoint at which [AppShell] switches from bottom navigation to a
 /// [NavigationRail] + optional split layout.
 const double wideShellBreakpoint = 840.0;
+
+/// Bottom clearance reserved for the floating Shift tab bar on phone widths.
+const double floatingTabBarClearance = 96.0;
 
 /// Formats the Alerts badge label, capping values above 99 as `"99+"`.
 String formatAlertBadgeCount(int count) {
@@ -30,12 +34,21 @@ class CamerasPlaceholderScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Cameras')),
       backgroundColor: palette.colors.canvas,
-      body: const ShiftEmptyView(
-        icon: Icons.videocam_off_outlined,
-        title: 'Cameras require server update',
-        message: 'This ServiceRadar server does not include mobile camera views yet. Ask an administrator to update the server.',
+      body: const SafeArea(
+        bottom: false,
+        child: Column(
+          children: <Widget>[
+            ShiftPageHeader(title: 'Cameras'),
+            Expanded(
+              child: ShiftEmptyView(
+                icon: Icons.videocam_off_outlined,
+                title: 'Cameras require server update',
+                message: 'This ServiceRadar server does not include mobile camera views yet. Ask an administrator to update the server.',
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -44,8 +57,10 @@ class CamerasPlaceholderScreen extends StatelessWidget {
 /// Adaptive 5-tab application shell:
 /// - Hides tabs where `bootstrap` reports `permission_required`.
 /// - Displays the open unacknowledged alert badge on Alerts capped at `99+`.
-/// - Switches to a [NavigationRail] + split layout when width >= 840dp.
-/// - Hosts [UnackAlertBar] on non-Alerts tabs.
+/// - Uses [ShiftFloatingTabBar] on phone widths and [NavigationRail] on wide
+///   screens (`>= 840dp`).
+/// - Hosts [UnackAlertBar] floating above the navigation bar on non-Home,
+///   non-Alerts tabs.
 class AppShell extends ConsumerStatefulWidget {
   const AppShell({
     super.key,
@@ -86,6 +101,7 @@ class AppShell extends ConsumerStatefulWidget {
 
 class _AppShellState extends ConsumerState<AppShell> {
   late ShellTab _selectedTab;
+  final Set<String> _dismissedCriticalIds = <String>{};
 
   @override
   void initState() {
@@ -121,7 +137,7 @@ class _AppShellState extends ConsumerState<AppShell> {
         const _TabSpec(
           tab: ShellTab.alerts,
           label: 'Alerts',
-          icon: Icons.notifications_outlined,
+          icon: Icons.notifications_none_rounded,
           selectedIcon: Icons.notifications_rounded,
         ),
       );
@@ -132,8 +148,8 @@ class _AppShellState extends ConsumerState<AppShell> {
         const _TabSpec(
           tab: ShellTab.devices,
           label: 'Devices',
-          icon: Icons.devices_outlined,
-          selectedIcon: Icons.devices_rounded,
+          icon: Icons.dns_outlined,
+          selectedIcon: Icons.dns_rounded,
         ),
       );
     }
@@ -157,8 +173,8 @@ class _AppShellState extends ConsumerState<AppShell> {
         const _TabSpec(
           tab: ShellTab.explore,
           label: 'Explore',
-          icon: Icons.search_rounded,
-          selectedIcon: Icons.saved_search_rounded,
+          icon: Icons.explore_outlined,
+          selectedIcon: Icons.explore_rounded,
         ),
       );
     }
@@ -182,7 +198,7 @@ class _AppShellState extends ConsumerState<AppShell> {
     widget.onTabChanged?.call(tab);
   }
 
-  Widget _buildTabIcon(
+  Widget _buildRailIcon(
     _TabSpec spec, {
     required bool selected,
     required int unackCount,
@@ -213,8 +229,13 @@ class _AppShellState extends ConsumerState<AppShell> {
     }
     final activeTab = visibleTabs[selectedIndex].tab;
     final hasAlertsTab = visibleTabs.any((t) => t.tab == ShellTab.alerts);
+    final hasUndismissedCritical = criticalUnack.any(
+      (a) => !_dismissedCriticalIds.contains(a.id),
+    );
     final showUnackBar =
-        activeTab != ShellTab.alerts && criticalUnack.isNotEmpty;
+        activeTab != ShellTab.alerts &&
+        activeTab != ShellTab.home &&
+        hasUndismissedCritical;
 
     final unackBar = showUnackBar
         ? UnackAlertBar(
@@ -225,6 +246,11 @@ class _AppShellState extends ConsumerState<AppShell> {
             onAcknowledge: () {
               final ids = [for (final a in criticalUnack) a.id];
               ref.read(alertsControllerProvider.notifier).stageBatchAck(ids);
+            },
+            onDismiss: () {
+              setState(() {
+                _dismissedCriticalIds.addAll(criticalUnack.map((a) => a.id));
+              });
             },
           )
         : const SizedBox.shrink();
@@ -249,12 +275,12 @@ class _AppShellState extends ConsumerState<AppShell> {
                 destinations: <NavigationRailDestination>[
                   for (final spec in visibleTabs)
                     NavigationRailDestination(
-                      icon: _buildTabIcon(
+                      icon: _buildRailIcon(
                         spec,
                         selected: false,
                         unackCount: unackCount,
                       ),
-                      selectedIcon: _buildTabIcon(
+                      selectedIcon: _buildRailIcon(
                         spec,
                         selected: true,
                         unackCount: unackCount,
@@ -299,35 +325,55 @@ class _AppShellState extends ConsumerState<AppShell> {
       );
     }
 
+    final mediaQuery = MediaQuery.of(context);
+    final bottomInset =
+        floatingTabBarClearance +
+        mediaQuery.padding.bottom +
+        (showUnackBar ? 68.0 : 0.0);
+
     return Scaffold(
       backgroundColor: palette.colors.canvas,
-      body: Column(
+      body: Stack(
         children: <Widget>[
-          Expanded(child: body),
-          unackBar,
-        ],
-      ),
-      bottomNavigationBar: NavigationBar(
-        key: const ValueKey<String>('app_shell_bottom_nav'),
-        backgroundColor: palette.colors.surface,
-        indicatorColor: palette.colors.selected,
-        selectedIndex: selectedIndex,
-        onDestinationSelected: (idx) => _selectTab(visibleTabs[idx].tab),
-        destinations: <NavigationDestination>[
-          for (final spec in visibleTabs)
-            NavigationDestination(
-              icon: _buildTabIcon(
-                spec,
-                selected: false,
-                unackCount: unackCount,
+          Positioned.fill(
+            child: MediaQuery(
+              data: mediaQuery.copyWith(
+                padding: mediaQuery.padding.copyWith(bottom: bottomInset),
               ),
-              selectedIcon: _buildTabIcon(
-                spec,
-                selected: true,
-                unackCount: unackCount,
-              ),
-              label: spec.label,
+              child: body,
             ),
+          ),
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (showUnackBar)
+                  Padding(
+                    padding: const EdgeInsets.only(bottom: 4),
+                    child: unackBar,
+                  ),
+                ShiftFloatingTabBar(
+                  key: const ValueKey<String>('app_shell_bottom_nav'),
+                  items: <ShiftNavTabItem>[
+                    for (final spec in visibleTabs)
+                      ShiftNavTabItem(
+                        label: spec.label,
+                        icon: spec.icon,
+                        selectedIcon: spec.selectedIcon,
+                        badgeText: spec.tab == ShellTab.alerts && unackCount > 0
+                            ? formatAlertBadgeCount(unackCount)
+                            : null,
+                      ),
+                  ],
+                  selectedIndex: selectedIndex,
+                  onSelected: (idx) => _selectTab(visibleTabs[idx].tab),
+                ),
+              ],
+            ),
+          ),
         ],
       ),
     );

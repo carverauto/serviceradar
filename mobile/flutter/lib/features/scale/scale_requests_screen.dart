@@ -182,7 +182,9 @@ class ScaleRequestsScreen extends StatefulWidget {
 }
 
 class _ScaleRequestsScreenState extends State<ScaleRequestsScreen> {
+  final TextEditingController _searchController = TextEditingController();
   late ScaleRequestMetric _metric;
+  String _query = '';
 
   @override
   void initState() {
@@ -191,14 +193,29 @@ class _ScaleRequestsScreenState extends State<ScaleRequestsScreen> {
   }
 
   @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
+    final q = _query.trim().toLowerCase();
+    final matchedServices = q.isEmpty
+        ? widget.services
+        : widget.services.where((s) {
+            if (s.serviceName.toLowerCase().contains(q)) return true;
+            return s.operations.any(
+              (op) => op.operationName.toLowerCase().contains(q),
+            );
+          }).toList();
     final eligible =
-        widget.services
+        matchedServices
             .where((s) => s.requestCount >= widget.minSamples)
             .toList()
           ..sort((a, b) => b.valueFor(_metric).compareTo(a.valueFor(_metric)));
-    final excludedCount = widget.services.length - eligible.length;
+    final excludedCount = matchedServices.length - eligible.length;
 
     final totalRequests = widget.services.fold<int>(
       0,
@@ -236,9 +253,14 @@ class _ScaleRequestsScreenState extends State<ScaleRequestsScreen> {
         : '${formatScaleCount(totalRequests)} requests · ${overallErrorPct.toStringAsFixed(1)}% failed';
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Requests')),
+      backgroundColor: palette.colors.canvas,
       body: Column(
         children: <Widget>[
+          ScaleTopBar(
+            searchController: _searchController,
+            searchHint: 'Search a service or request',
+            onSearchChanged: (value) => setState(() => _query = value),
+          ),
           if (widget.offline || widget.staleSince != null)
             ShiftStaleBanner(since: widget.staleSince, offline: widget.offline),
           Expanded(
@@ -372,42 +394,49 @@ class ScaleServiceOperationsScreen extends StatelessWidget {
           );
 
     return Scaffold(
-      appBar: AppBar(title: Text(service.serviceName)),
-      body: ListView(
-        padding: const EdgeInsets.only(bottom: ShiftSpacing.large),
+      backgroundColor: palette.colors.canvas,
+      body: Column(
         children: <Widget>[
-          ScaleHeadline(
-            headline:
-                '${formatScaleCount(service.requestCount)} requests · ${formatRequestMetricValue(service.valueFor(metric), metric)} ${metric.label.toLowerCase()}',
-            detail:
-                '${formatScaleCount(service.errorCount)} failed $windowLabel',
-            unknownsNotes: <String>[
-              'Ranked by ${metric.label.toLowerCase()} using the same figure, bar, and sort order',
-            ],
-          ),
-          const ShiftSectionHeader(title: 'Operations'),
-          ScaleSectionSurface(
-            children: <Widget>[
-              for (var i = 0; i < sortedOps.length; i++) ...<Widget>[
-                if (i > 0) const ShiftHairlineDivider(),
-                ScaleMetricBarRow(
-                  label: sortedOps[i].operationName,
-                  subtitle:
-                      '${formatScaleCount(sortedOps[i].requestCount)} req · ${formatScaleCount(sortedOps[i].errorCount)} failed',
-                  value: sortedOps[i].valueFor(metric),
-                  maxValue: maxVal,
-                  formattedValue: formatRequestMetricValue(
-                    sortedOps[i].valueFor(metric),
-                    metric,
-                  ),
-                  barColor:
-                      metric == ScaleRequestMetric.errorRate &&
-                          sortedOps[i].errorRatePercent >= 1.0
-                      ? palette.status.critical.fill
-                      : palette.chart[0],
+          ScaleTopBar(title: service.serviceName),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.only(bottom: ShiftSpacing.large),
+              children: <Widget>[
+                ScaleHeadline(
+                  headline:
+                      '${formatScaleCount(service.requestCount)} requests · ${formatRequestMetricValue(service.valueFor(metric), metric)} ${metric.label.toLowerCase()}',
+                  detail:
+                      '${formatScaleCount(service.errorCount)} failed $windowLabel',
+                  unknownsNotes: <String>[
+                    'Ranked by ${metric.label.toLowerCase()} using the same figure, bar, and sort order',
+                  ],
+                ),
+                const ShiftSectionHeader(title: 'Operations'),
+                ScaleSectionSurface(
+                  children: <Widget>[
+                    for (var i = 0; i < sortedOps.length; i++) ...<Widget>[
+                      if (i > 0) const ShiftHairlineDivider(),
+                      ScaleMetricBarRow(
+                        label: sortedOps[i].operationName,
+                        subtitle:
+                            '${formatScaleCount(sortedOps[i].requestCount)} req · ${formatScaleCount(sortedOps[i].errorCount)} failed',
+                        value: sortedOps[i].valueFor(metric),
+                        maxValue: maxVal,
+                        formattedValue: formatRequestMetricValue(
+                          sortedOps[i].valueFor(metric),
+                          metric,
+                        ),
+                        barColor:
+                            metric == ScaleRequestMetric.errorRate &&
+                                sortedOps[i].errorRatePercent >= 1.0
+                            ? palette.status.critical.fill
+                            : palette.chart[0],
+                      ),
+                    ],
+                  ],
                 ),
               ],
-            ],
+            ),
           ),
         ],
       ),

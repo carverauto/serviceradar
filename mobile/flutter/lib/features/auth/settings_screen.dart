@@ -1,8 +1,11 @@
+import 'dart:math' as math;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/app/providers.dart';
 import 'package:serviceradar_mobile/core/core.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
+import 'package:serviceradar_mobile/widgets/shift_chrome.dart';
 import 'package:serviceradar_mobile/widgets/shift_rows.dart';
 
 /// Privacy policy URL required by App Store / Play Store disclosures.
@@ -32,8 +35,9 @@ String lockTimeoutLabel(int? seconds) {
   return 'Off';
 }
 
-/// Settings screen: app lock timeout picker, installations manager, privacy
-/// policy link, FieldSurvey entry (iOS only), and Sign Out.
+/// Settings screen matching the approved borderless Shift layout: account
+/// header, installations, security & app lock, FieldSurvey (iOS only),
+/// about & privacy, and a crimson Sign out row with zero card boxes.
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({
     super.key,
@@ -56,6 +60,7 @@ class SettingsScreen extends ConsumerWidget {
     final palette = ShiftPalette.of(context);
     await showModalBottomSheet<void>(
       context: context,
+      backgroundColor: palette.colors.canvas,
       useSafeArea: true,
       builder: (context) => SafeArea(
         child: Column(
@@ -77,25 +82,25 @@ class SettingsScreen extends ConsumerWidget {
                 ),
               ),
             ),
-            for (final option in lockTimeoutOptions) ...<Widget>[
+            for (var i = 0; i < lockTimeoutOptions.length; i++) ...<Widget>[
+              if (i > 0) const ShiftHairlineDivider(),
               ShiftRow(
-                title: option.label,
+                title: lockTimeoutOptions[i].label,
                 leading: Icon(
-                  currentSeconds == option.seconds
+                  currentSeconds == lockTimeoutOptions[i].seconds
                       ? Icons.check_circle_rounded
                       : Icons.radio_button_unchecked_rounded,
-                  color: currentSeconds == option.seconds
+                  color: currentSeconds == lockTimeoutOptions[i].seconds
                       ? palette.colors.brand
                       : palette.colors.muted,
                 ),
                 onTap: () async {
                   await ref
                       .read(appLockStateProvider.notifier)
-                      .setTimeoutSeconds(option.seconds);
+                      .setTimeoutSeconds(lockTimeoutOptions[i].seconds);
                   if (context.mounted) Navigator.of(context).pop();
                 },
               ),
-              const ShiftHairlineDivider(),
             ],
             const SizedBox(height: ShiftSpacing.small),
           ],
@@ -159,72 +164,391 @@ class SettingsScreen extends ConsumerWidget {
     onSignedOut?.call();
   }
 
+  String _accountTitle(MobileUser? user, InstallationRecord? active) {
+    final email = user?.email.trim() ?? '';
+    if (email.isNotEmpty) return email;
+    final displayName = user?.displayName.trim() ?? '';
+    if (displayName.isNotEmpty) return displayName;
+    final lastUserId = active?.lastUserId?.trim() ?? '';
+    if (lastUserId.isNotEmpty) return lastUserId;
+    return active?.displayName ?? 'ServiceRadar account';
+  }
+
+  String? _accountSubtitle(MobileUser? user, InstallationRecord? active) {
+    final name = user?.displayName.trim() ?? '';
+    final email = user?.email.trim() ?? '';
+    final role = user?.role.trim() ?? '';
+    final host = active?.displayName.trim() ?? '';
+
+    final parts = <String>[
+      if (name.isNotEmpty && email.isNotEmpty && name != email) name,
+      if (role.isNotEmpty && host.isNotEmpty)
+        '${_titleCase(role)} at $host'
+      else if (role.isNotEmpty)
+        _titleCase(role)
+      else if (host.isNotEmpty)
+        host,
+    ];
+    if (parts.isEmpty) return null;
+    return parts.join(' · ');
+  }
+
+  static String _titleCase(String value) {
+    if (value.isEmpty) return value;
+    final lower = value.toLowerCase();
+    return '${lower[0].toUpperCase()}${lower.substring(1)}';
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final palette = ShiftPalette.of(context);
     final lockState = ref.watch(appLockStateProvider);
-    final active = ref.watch(activeInstallationProvider);
+    final installationsState = ref.watch(installationsProvider).value;
+    final active = installationsState?.active;
+    final installations = installationsState?.installations ?? const [];
+    final user = ref.watch(bootstrapProvider).value?.user;
     final isIos = Theme.of(context).platform == TargetPlatform.iOS;
+
+    final accountTitle = _accountTitle(user, active);
+    final accountSubtitle = _accountSubtitle(user, active);
 
     return Scaffold(
       backgroundColor: palette.colors.canvas,
-      appBar: AppBar(title: const Text('Settings')),
-      body: ListView(
+      body: Column(
         children: <Widget>[
-          const ShiftSectionHeader(title: 'Security'),
-          ShiftRow(
-            key: const ValueKey<String>('settings_lock_timeout_row'),
-            title: 'App lock',
-            subtitle: 'Require biometric or device passcode',
-            value: lockTimeoutLabel(lockState.timeoutSeconds),
-            leading: const Icon(Icons.lock_outline_rounded),
-            trailing: ShiftTrailing.chevron,
-            onTap: () =>
-                _pickLockTimeout(context, ref, lockState.timeoutSeconds),
-          ),
-          const ShiftHairlineDivider(),
-          const ShiftSectionHeader(title: 'Servers'),
-          ShiftRow(
-            key: const ValueKey<String>('settings_installations_row'),
-            title: 'Installations',
-            subtitle: active?.displayName ?? 'No active server',
-            leading: const Icon(Icons.dns_outlined),
-            trailing: ShiftTrailing.chevron,
-            onTap: onOpenInstallations,
-          ),
-          const ShiftHairlineDivider(),
-          if (isIos) ...<Widget>[
-            const ShiftSectionHeader(title: 'Tools'),
-            ShiftRow(
-              key: const ValueKey<String>('settings_fieldsurvey_row'),
-              title: 'FieldSurvey',
-              subtitle: 'Survey local wireless coverage',
-              leading: const Icon(Icons.wifi_tethering_rounded),
-              trailing: ShiftTrailing.chevron,
-              onTap: onOpenFieldSurvey,
+          SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                ShiftSpacing.side,
+                ShiftSpacing.small,
+                ShiftSpacing.side,
+                ShiftSpacing.small,
+              ),
+              child: Row(
+                children: <Widget>[
+                  ShiftCircleButton(
+                    icon: Icons.chevron_left_rounded,
+                    tooltip: 'Back',
+                    onPressed: () => Navigator.of(context).maybePop(),
+                  ),
+                  const SizedBox(width: ShiftSpacing.medium),
+                  Expanded(
+                    child: Text(
+                      'Settings',
+                      style: ShiftTypography.narrow.pageTitle.toTextStyle(
+                        color: palette.colors.ink,
+                        platform: palette.platform,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
-            const ShiftHairlineDivider(),
-          ],
-          const ShiftSectionHeader(title: 'Legal'),
-          ShiftRow(
-            key: const ValueKey<String>('settings_privacy_row'),
-            title: 'Privacy policy',
-            subtitle: serviceRadarPrivacyPolicyUrl,
-            leading: const Icon(Icons.privacy_tip_outlined),
-            trailing: ShiftTrailing.chevron,
-            onTap: () => _showPrivacySheet(context),
           ),
-          const ShiftHairlineDivider(),
-          Padding(
-            padding: const EdgeInsets.all(ShiftSpacing.side),
-            child: OutlinedButton(
-              key: const ValueKey<String>('settings_sign_out_button'),
-              onPressed: () => _confirmSignOut(context, ref),
-              child: const Text('Sign out'),
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.only(bottom: ShiftSpacing.xlarge),
+              children: <Widget>[
+                ShiftRow(
+                  key: const ValueKey<String>('settings_account_row'),
+                  title: accountTitle,
+                  subtitle: accountSubtitle,
+                  leading: Icon(
+                    Icons.account_circle_outlined,
+                    size: 26,
+                    color: palette.colors.ink,
+                  ),
+                  trailing: onOpenInstallations != null
+                      ? ShiftTrailing.chevron
+                      : ShiftTrailing.none,
+                  onTap: onOpenInstallations,
+                ),
+                const ShiftHairlineDivider(),
+                ShiftSectionHeader(
+                  title: 'Installations',
+                  trailing: onOpenInstallations != null
+                      ? TextButton(
+                          style: TextButton.styleFrom(
+                            foregroundColor: palette.colors.brand,
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: ShiftSpacing.small,
+                            ),
+                            minimumSize: Size(0, palette.minTapTarget),
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                          ),
+                          onPressed: onOpenInstallations,
+                          child: const Text(
+                            'Manage',
+                            style: TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                        )
+                      : null,
+                ),
+                if (installations.isEmpty)
+                  ShiftRow(
+                    key: const ValueKey<String>('settings_installations_row'),
+                    title: active?.displayName ?? 'No active server',
+                    subtitle: active?.serverAddress,
+                    leading: const _InstallationBadge(),
+                    trailing: ShiftTrailing.chevron,
+                    onTap: onOpenInstallations,
+                  )
+                else
+                  for (var i = 0; i < installations.length; i++) ...<Widget>[
+                    if (i > 0) const ShiftHairlineDivider(indent: 68),
+                    _InstallationRow(
+                      key: installations[i].id == active?.id
+                          ? const ValueKey<String>('settings_installations_row')
+                          : null,
+                      record: installations[i],
+                      isActive: installations[i].id == active?.id,
+                      onTap: onOpenInstallations,
+                    ),
+                  ],
+                const ShiftHairlineDivider(),
+                const ShiftSectionHeader(title: 'Security & App Lock'),
+                ShiftRow(
+                  key: const ValueKey<String>('settings_lock_timeout_row'),
+                  title: 'App lock',
+                  subtitle: 'Require biometric or device passcode',
+                  value: lockTimeoutLabel(lockState.timeoutSeconds),
+                  leading: Icon(
+                    Icons.fingerprint_rounded,
+                    size: 24,
+                    color: palette.colors.ink,
+                  ),
+                  trailing: ShiftTrailing.chevron,
+                  onTap: () =>
+                      _pickLockTimeout(context, ref, lockState.timeoutSeconds),
+                ),
+                if (isIos) ...<Widget>[
+                  const ShiftHairlineDivider(),
+                  const ShiftSectionHeader(title: 'Tools'),
+                  ShiftRow(
+                    key: const ValueKey<String>('settings_fieldsurvey_row'),
+                    title: 'FieldSurvey',
+                    subtitle: 'Survey local wireless coverage',
+                    leading: Icon(
+                      Icons.wifi_tethering_rounded,
+                      size: 24,
+                      color: palette.colors.ink,
+                    ),
+                    trailing: ShiftTrailing.chevron,
+                    onTap: onOpenFieldSurvey,
+                  ),
+                ],
+                const ShiftHairlineDivider(),
+                const ShiftSectionHeader(title: 'About & Privacy'),
+                ShiftRow(
+                  key: const ValueKey<String>('settings_privacy_row'),
+                  title: 'Privacy policy',
+                  subtitle: serviceRadarPrivacyPolicyUrl,
+                  leading: Icon(
+                    Icons.info_outline_rounded,
+                    size: 24,
+                    color: palette.colors.ink,
+                  ),
+                  trailing: ShiftTrailing.chevron,
+                  onTap: () => _showPrivacySheet(context),
+                ),
+                const ShiftHairlineDivider(),
+                const SizedBox(height: ShiftSpacing.small),
+                Semantics(
+                  button: true,
+                  label: 'Sign out',
+                  child: InkWell(
+                    key: const ValueKey<String>('settings_sign_out_button'),
+                    onTap: () => _confirmSignOut(context, ref),
+                    splashColor: palette.status.critical.background,
+                    highlightColor: palette.status.critical.background,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        minHeight: math.max(56.0, palette.minTapTarget),
+                      ),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: ShiftSpacing.side,
+                          vertical: 14,
+                        ),
+                        child: Row(
+                          children: <Widget>[
+                            Icon(
+                              Icons.logout_rounded,
+                              size: 22,
+                              color: palette.status.critical.foreground,
+                            ),
+                            const SizedBox(width: ShiftSpacing.medium),
+                            Text(
+                              'Sign out',
+                              style: ShiftTypography.body
+                                  .toTextStyle(
+                                    color: palette.status.critical.foreground,
+                                    platform: palette.platform,
+                                  )
+                                  .copyWith(fontWeight: FontWeight.w600),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
       ),
     );
   }
+}
+
+class _InstallationRow extends StatelessWidget {
+  const _InstallationRow({
+    super.key,
+    required this.record,
+    required this.isActive,
+    this.onTap,
+  });
+
+  final InstallationRecord record;
+  final bool isActive;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShiftPalette.of(context);
+    final hostSubtitle =
+        record.serverAddress.trim().isNotEmpty &&
+            record.serverAddress.trim() != record.displayName.trim()
+        ? record.serverAddress.trim()
+        : (isActive ? 'Connected server' : 'Saved server');
+
+    return InkWell(
+      onTap: onTap,
+      splashColor: palette.colors.selected,
+      highlightColor: palette.colors.selected,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 68),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(
+            horizontal: ShiftSpacing.side,
+            vertical: 12,
+          ),
+          child: Row(
+            children: <Widget>[
+              const _InstallationBadge(),
+              const SizedBox(width: ShiftSpacing.medium),
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      record.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: ShiftTypography.body
+                          .toTextStyle(
+                            color: palette.colors.ink,
+                            platform: palette.platform,
+                          )
+                          .copyWith(fontWeight: FontWeight.w600),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      hostSubtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: ShiftTypography.detail.toTextStyle(
+                        color: palette.colors.muted,
+                        platform: palette.platform,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              if (isActive) ...<Widget>[
+                const SizedBox(width: ShiftSpacing.small),
+                Icon(
+                  Icons.check_rounded,
+                  size: 18,
+                  color: palette.colors.brand,
+                ),
+                const SizedBox(width: 4),
+                Text(
+                  'Open now',
+                  style: ShiftTypography.detail
+                      .toTextStyle(
+                        color: palette.colors.ink,
+                        platform: palette.platform,
+                      )
+                      .copyWith(fontWeight: FontWeight.w500),
+                ),
+              ] else ...<Widget>[
+                const SizedBox(width: ShiftSpacing.xsmall),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  size: 20,
+                  color: palette.colors.muted,
+                ),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _InstallationBadge extends StatelessWidget {
+  const _InstallationBadge();
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShiftPalette.of(context);
+    return Container(
+      width: 38,
+      height: 38,
+      decoration: BoxDecoration(
+        color: palette.colors.brandFill,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: CustomPaint(painter: _RadarBadgePainter()),
+    );
+  }
+}
+
+class _RadarBadgePainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = Offset(size.width / 2, size.height / 2);
+    final radius = size.width * 0.42;
+
+    final ringPaint = Paint()
+      ..color = Colors.white.withValues(alpha: 0.24)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.0;
+
+    canvas.drawCircle(center, radius * 0.92, ringPaint);
+    canvas.drawCircle(center, radius * 0.56, ringPaint);
+
+    final sweepPaint = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.fill;
+
+    canvas.drawArc(
+      Rect.fromCircle(center: center, radius: radius * 0.95),
+      -math.pi * 0.42,
+      math.pi * 0.34,
+      true,
+      sweepPaint,
+    );
+
+    canvas.drawCircle(center, radius * 0.16, sweepPaint);
+  }
+
+  @override
+  bool shouldRepaint(covariant _RadarBadgePainter oldDelegate) => false;
 }

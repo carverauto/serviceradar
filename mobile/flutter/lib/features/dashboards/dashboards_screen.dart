@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../core/models/dashboard.dart';
 import '../../core/network/serviceradar_api.dart';
 import '../../theme/shift_theme.dart';
+import '../../widgets/shift_chrome.dart';
 import '../../widgets/shift_rows.dart';
 import '../../widgets/shift_states.dart';
 import 'dashboard_detail_screen.dart';
@@ -232,52 +233,61 @@ class _DashboardsScreenState extends State<DashboardsScreen> {
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Dashboards')),
+      backgroundColor: palette.colors.canvas,
       body: Column(
         children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              ShiftSpacing.side,
-              ShiftSpacing.small,
-              ShiftSpacing.side,
-              ShiftSpacing.small,
-            ),
-            child: TextField(
-              controller: _searchController,
-              onChanged: _onSearchChanged,
-              textInputAction: TextInputAction.search,
-              decoration: InputDecoration(
-                hintText: 'Search dashboards',
-                prefixIcon: const Icon(Icons.search_rounded),
-                suffixIcon: _searchController.text.isEmpty
-                    ? null
-                    : IconButton(
-                        tooltip: 'Clear search',
-                        icon: const Icon(Icons.close_rounded),
-                        onPressed: () {
-                          _searchController.clear();
-                          _onSearchChanged('');
-                        },
+          SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                ShiftSpacing.side,
+                ShiftSpacing.small,
+                ShiftSpacing.side,
+                ShiftSpacing.small,
+              ),
+              child: Row(
+                children: <Widget>[
+                  ShiftCircleButton(
+                    icon: Icons.chevron_left_rounded,
+                    tooltip: 'Back',
+                    onPressed: () => Navigator.of(context).maybePop(),
+                  ),
+                  const SizedBox(width: ShiftSpacing.medium),
+                  Expanded(
+                    child: Text(
+                      'Dashboards',
+                      style: ShiftTypography.narrow.pageTitle.toTextStyle(
+                        color: palette.colors.ink,
+                        platform: palette.platform,
                       ),
-                filled: true,
-                fillColor: palette.colors.surface,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(ShiftRadii.control),
-                  borderSide: BorderSide(color: palette.colors.line),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(ShiftRadii.control),
-                  borderSide: BorderSide(color: palette.colors.line),
-                ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(
+              ShiftSpacing.side,
+              ShiftSpacing.xsmall,
+              ShiftSpacing.side,
+              ShiftSpacing.small,
+            ),
+            child: ShiftPillSearchField(
+              controller: _searchController,
+              hintText: 'Find a dashboard',
+              onChanged: _onSearchChanged,
+              onClear: () => _onSearchChanged(''),
+            ),
+          ),
           if (_query.trim().isEmpty &&
-              (_currentFolder != null || _breadcrumbs.isNotEmpty))
+              (_currentFolder != null || _breadcrumbs.isNotEmpty)) ...<Widget>[
             _BreadcrumbBar(
               breadcrumbs: _breadcrumbs,
               onSelectFolder: _openFolder,
             ),
+            const ShiftHairlineDivider(indent: 0),
+          ],
           Expanded(child: _buildList(palette)),
         ],
       ),
@@ -384,8 +394,19 @@ class _DashboardsScreenState extends State<DashboardsScreen> {
           ],
           if (_nextPage != null)
             Padding(
-              padding: const EdgeInsets.all(ShiftSpacing.side),
+              padding: const EdgeInsets.fromLTRB(
+                ShiftSpacing.side,
+                ShiftSpacing.medium,
+                ShiftSpacing.side,
+                ShiftSpacing.small,
+              ),
               child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: palette.colors.ink,
+                  side: BorderSide(color: palette.colors.line),
+                  shape: const StadiumBorder(),
+                  minimumSize: Size.fromHeight(palette.minTapTarget),
+                ),
                 onPressed: _loadingMore
                     ? null
                     : () => unawaited(
@@ -480,9 +501,7 @@ class _DashboardRow extends StatelessWidget {
           onPressed: onToggleFavorite,
           icon: Icon(
             item.favorite ? Icons.star_rounded : Icons.star_outline_rounded,
-            color: item.favorite
-                ? palette.status.warning.fill
-                : palette.colors.muted,
+            color: item.favorite ? palette.colors.brand : palette.colors.muted,
           ),
         ),
       ],

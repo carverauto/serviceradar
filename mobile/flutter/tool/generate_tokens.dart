@@ -263,15 +263,15 @@ void _writeTypography(
     ..writeln()
     ..writeln('  double resolvedSize(TargetPlatform platform) =>')
     ..writeln('      platform == TargetPlatform.android && androidSize != null')
-    ..writeln('          ? androidSize!')
-    ..writeln('          : size;')
+    ..writeln('      ? androidSize!')
+    ..writeln('      : size;')
     ..writeln()
     ..writeln('  double resolvedLineHeight(TargetPlatform platform) =>')
     ..writeln(
       '      platform == TargetPlatform.android && androidLineHeight != null',
     )
-    ..writeln('          ? androidLineHeight!')
-    ..writeln('          : lineHeight;')
+    ..writeln('      ? androidLineHeight!')
+    ..writeln('      : lineHeight;')
     ..writeln()
     ..writeln('  TextStyle toTextStyle({')
     ..writeln('    Color? color,')
@@ -282,12 +282,19 @@ void _writeTypography(
     ..writeln('    final fontSize = resolvedSize(platform);')
     ..writeln('    final height = resolvedLineHeight(platform) / fontSize;')
     ..writeln('    final isCondensed = width < 100;')
+    ..writeln('    final letterSpacing = isCondensed')
+    ..writeln('        ? (fontSize >= 28')
+    ..writeln('              ? -0.6')
+    ..writeln('              : fontSize >= 20')
+    ..writeln('              ? -0.35')
+    ..writeln('              : -0.2)')
+    ..writeln('        : null;')
     ..writeln('    return TextStyle(')
     ..writeln('      fontSize: fontSize,')
     ..writeln('      height: height,')
     ..writeln('      fontWeight: weightOverride ?? weight,')
     ..writeln('      color: color,')
-    ..writeln('      letterSpacing: isCondensed ? -0.4 : null,')
+    ..writeln('      letterSpacing: letterSpacing,')
     ..writeln('      fontFeatures: tabularFigures')
     ..writeln('          ? const <FontFeature>[FontFeature.tabularFigures()]')
     ..writeln('          : null,')
@@ -309,14 +316,15 @@ void _writeTypography(
     final width = (map['width'] as num).toDouble();
     final iosStyle = map['ios_style'] as String;
     buf
-      ..writeln('  static const ShiftTypeSpec ${_toCamelCase(entry.key)} =')
-      ..writeln('      ShiftTypeSpec(')
-      ..writeln('        size: ${_formatDouble(size)},')
-      ..writeln('        lineHeight: ${_formatDouble(line)},')
-      ..writeln('        weight: $weight,')
-      ..writeln('        width: ${_formatDouble(width)},')
-      ..writeln("        iosStyle: '${_escapeSingle(iosStyle)}',")
-      ..writeln('      );');
+      ..writeln(
+        '  static const ShiftTypeSpec ${_toCamelCase(entry.key)} = ShiftTypeSpec(',
+      )
+      ..writeln('    size: ${_formatDouble(size)},')
+      ..writeln('    lineHeight: ${_formatDouble(line)},')
+      ..writeln('    weight: $weight,')
+      ..writeln('    width: ${_formatDouble(width)},')
+      ..writeln("    iosStyle: '${_escapeSingle(iosStyle)}',")
+      ..writeln('  );');
   }
 
   buf
@@ -338,24 +346,23 @@ void _writeTypography(
     final androidSize = map['android_size'] as num?;
     final androidLine = map['android_line'] as num?;
     buf
-      ..writeln('  static const ShiftTypeSpec ${_toCamelCase(entry.key)}Spec =')
-      ..writeln('      ShiftTypeSpec(')
-      ..writeln('        size: ${_formatDouble(size)},')
-      ..writeln('        lineHeight: ${_formatDouble(line)},')
-      ..writeln('        weight: FontWeight.w700,')
-      ..writeln('        width: ${_formatDouble(width)},')
-      ..writeln("        iosStyle: '${_escapeSingle(iosStyle)}',");
+      ..writeln(
+        '  static const ShiftTypeSpec ${_toCamelCase(entry.key)}Spec = ShiftTypeSpec(',
+      )
+      ..writeln('    size: ${_formatDouble(size)},')
+      ..writeln('    lineHeight: ${_formatDouble(line)},')
+      ..writeln('    weight: FontWeight.w700,')
+      ..writeln('    width: ${_formatDouble(width)},')
+      ..writeln("    iosStyle: '${_escapeSingle(iosStyle)}',");
     if (androidSize != null) {
-      buf.writeln(
-        '        androidSize: ${_formatDouble(androidSize.toDouble())},',
-      );
+      buf.writeln('    androidSize: ${_formatDouble(androidSize.toDouble())},');
     }
     if (androidLine != null) {
       buf.writeln(
-        '        androidLineHeight: ${_formatDouble(androidLine.toDouble())},',
+        '    androidLineHeight: ${_formatDouble(androidLine.toDouble())},',
       );
     }
-    buf.writeln('      );');
+    buf.writeln('  );');
   }
 
   buf.writeln();

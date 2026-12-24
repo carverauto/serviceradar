@@ -288,6 +288,18 @@ class ServiceRadarApi {
     return info;
   }
 
+  String _snoozeDurationWireValue(Duration duration) {
+    if (duration == const Duration(minutes: 15)) return '15m';
+    if (duration == const Duration(hours: 1)) return '1h';
+    if (duration == const Duration(hours: 4)) return '4h';
+    if (duration == const Duration(hours: 24)) return '24h';
+    throw ArgumentError.value(
+      duration,
+      'snoozeDuration',
+      'Must be one of 15m, 1h, 4h, or 24h',
+    );
+  }
+
   /// `POST /api/mobile/v1/alerts/:id/{acknowledge,snooze,unsnooze,resolve}`.
   ///
   /// Distinguishes a missing mobile route (404 HTML / route error) from a
@@ -302,7 +314,7 @@ class ServiceRadarApi {
   }) async {
     final bodyMap = <String, Object?>{
       if (action == AlertActionType.snooze && snoozeDuration != null)
-        'duration_minutes': snoozeDuration.inMinutes,
+        'duration': _snoozeDurationWireValue(snoozeDuration),
       if (action == AlertActionType.resolve && note != null && note.isNotEmpty)
         'note': note,
     };

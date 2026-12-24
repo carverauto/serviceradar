@@ -86,7 +86,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Connect to ServiceRadar'), findsOneWidget);
+    expect(find.text('ServiceRadar'), findsOneWidget);
+    expect(find.text('Know what broke, and what broke first.'), findsOneWidget);
     expect(
       find.byKey(const ValueKey<String>('connect_server_field')),
       findsOneWidget,

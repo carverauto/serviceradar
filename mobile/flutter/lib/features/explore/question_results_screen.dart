@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/queries/question_model.dart';
 import '../../theme/shift_theme.dart';
+import '../../widgets/shift_chrome.dart';
 import '../../widgets/shift_rows.dart';
 import '../../widgets/shift_states.dart';
 import 'explore_models.dart';
@@ -10,10 +11,12 @@ import 'question_builder_sheet.dart';
 import 'srql_escape_sheet.dart';
 
 /// Displays results for a [SentenceQuestion] with:
-/// - Closed underlined sentence bar (`Change (N conditions)` + `Star` + `...`)
+/// - Borderless Shift header (`<` back + `...` menu opening `"This question as SRQL"`)
+/// - Tappable underlined sentence headline (`ShiftTypography.narrow.sentence`)
 /// - `List` (<=100 rows), `Groups` (`ShiftGroupRow`), or `By time` (24-bar
 ///   hourly histogram with incomplete current hour **outlined**)
-/// - Empty-result one-tap condition relaxation chips from [SentenceQuestion.relax].
+/// - Empty-result one-tap condition relaxation chips from [SentenceQuestion.relax]
+/// - Sticky bottom bar with `Change (N conditions)` and `Star`.
 class QuestionResultsScreen extends StatefulWidget {
   const QuestionResultsScreen({
     super.key,
@@ -94,6 +97,38 @@ class _QuestionResultsScreenState extends State<QuestionResultsScreen> {
     _runQuery();
   }
 
+  void _showMoreMenu() {
+    showModalBottomSheet<void>(
+      context: context,
+      builder: (sheetContext) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const SizedBox(height: ShiftSpacing.small),
+            ListTile(
+              leading: const Icon(Icons.code_rounded),
+              title: const Text('This question as SRQL'),
+              onTap: () {
+                Navigator.of(sheetContext).pop();
+                _openSrql();
+              },
+            ),
+            if (widget.dataSource != null)
+              ListTile(
+                leading: const Icon(Icons.refresh_rounded),
+                title: const Text('Refresh results'),
+                onTap: () {
+                  Navigator.of(sheetContext).pop();
+                  _runQuery();
+                },
+              ),
+            const SizedBox(height: ShiftSpacing.small),
+          ],
+        ),
+      ),
+    );
+  }
+
   void _toggleStar() {
     final store = widget.savedQuestions;
     if (store == null) return;
@@ -112,22 +147,82 @@ class _QuestionResultsScreenState extends State<QuestionResultsScreen> {
     final palette = ShiftPalette.of(context);
     final isStarred =
         widget.savedQuestions?.containsSrql(_question.toSrql()) ?? false;
+    final conditionCount =
+        _question.conditions.length +
+        _question.extra.length +
+        (_question.time != null ? 1 : 0);
+    final sentence = _question.describe(now: _now);
 
     return Scaffold(
       backgroundColor: palette.colors.canvas,
-      appBar: AppBar(title: const Text('Question')),
-      body: Column(
-        children: <Widget>[
-          SentenceQuestionClosedBar(
-            question: _question,
-            isStarred: isStarred,
-            onEdit: _openBuilder,
-            onToggleStar: _toggleStar,
-            onOpenSrql: _openSrql,
-            now: _now,
-          ),
-          Expanded(child: _buildResults(palette)),
-        ],
+      body: SafeArea(
+        bottom: false,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: <Widget>[
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                ShiftSpacing.side,
+                ShiftSpacing.small,
+                ShiftSpacing.side,
+                ShiftSpacing.xsmall,
+              ),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: <Widget>[
+                  ShiftCircleButton(
+                    icon: Icons.chevron_left_rounded,
+                    tooltip: 'Back',
+                    onPressed: () => Navigator.of(context).maybePop(),
+                  ),
+                  ShiftCircleButton(
+                    key: const ValueKey<String>('question_more_menu'),
+                    icon: Icons.more_horiz_rounded,
+                    tooltip: 'More options',
+                    onPressed: _showMoreMenu,
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(
+                ShiftSpacing.side,
+                ShiftSpacing.xsmall,
+                ShiftSpacing.side,
+                ShiftSpacing.medium,
+              ),
+              child: InkWell(
+                key: const ValueKey<String>('question_sentence_tap'),
+                borderRadius: BorderRadius.circular(ShiftRadii.small),
+                onTap: _openBuilder,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4),
+                  child: Text(
+                    sentence,
+                    style: ShiftTypography.narrow.sentence
+                        .toTextStyle(
+                          color: palette.colors.ink,
+                          platform: palette.platform,
+                        )
+                        .copyWith(
+                          decoration: TextDecoration.underline,
+                          decorationColor: palette.colors.brand,
+                          decorationThickness: 2,
+                        ),
+                  ),
+                ),
+              ),
+            ),
+            const ShiftHairlineDivider(indent: 0),
+            Expanded(child: _buildResults(palette)),
+            _QuestionStickyBar(
+              conditionCount: conditionCount,
+              isStarred: isStarred,
+              onEdit: _openBuilder,
+              onToggleStar: _toggleStar,
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -202,6 +297,70 @@ class _QuestionResultsScreenState extends State<QuestionResultsScreen> {
           },
         );
     }
+  }
+}
+
+class _QuestionStickyBar extends StatelessWidget {
+  const _QuestionStickyBar({
+    required this.conditionCount,
+    required this.isStarred,
+    required this.onEdit,
+    required this.onToggleStar,
+  });
+
+  final int conditionCount;
+  final bool isStarred;
+  final VoidCallback onEdit;
+  final VoidCallback onToggleStar;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = ShiftPalette.of(context);
+    return Container(
+      key: const ValueKey<String>('question_closed_bar'),
+      decoration: BoxDecoration(
+        color: palette.colors.surface,
+        border: Border(top: BorderSide(color: palette.colors.line)),
+      ),
+      child: SafeArea(
+        top: false,
+        minimum: const EdgeInsets.fromLTRB(
+          ShiftSpacing.side,
+          ShiftSpacing.betweenButtons,
+          ShiftSpacing.side,
+          ShiftSpacing.betweenButtons,
+        ),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: FilledButton.icon(
+                key: const ValueKey<String>('question_change_button'),
+                onPressed: onEdit,
+                icon: const Icon(Icons.tune_rounded, size: 18),
+                label: Text(
+                  'Change ($conditionCount condition${conditionCount == 1 ? '' : 's'})',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
+            const SizedBox(width: ShiftSpacing.betweenButtons),
+            OutlinedButton.icon(
+              key: const ValueKey<String>('question_star_button'),
+              onPressed: onToggleStar,
+              icon: Icon(
+                isStarred ? Icons.star_rounded : Icons.star_outline_rounded,
+                size: 18,
+                color: isStarred
+                    ? palette.status.warning.foreground
+                    : palette.colors.ink,
+              ),
+              label: Text(isStarred ? 'Starred' : 'Star'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

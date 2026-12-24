@@ -82,6 +82,9 @@ void main() {
 
       await tester.tap(find.text('Large group'));
       await tester.pumpAndSettle();
+      expect(find.byType(AppBar), findsNothing);
+      expect(find.byType(ScaleTopBar), findsOneWidget);
+      expect(find.byType(ScaleHeadline), findsOneWidget);
       expect(find.text('By cohort'), findsOneWidget);
       expect(
         find.byKey(const ValueKey<String>('scale_subgroup_search')),
@@ -193,6 +196,8 @@ void main() {
           ),
         );
 
+        expect(find.byType(AppBar), findsNothing);
+        expect(find.byType(ScaleTopBar), findsOneWidget);
         expect(find.text('2 emergency & critical alerts open'), findsOneWidget);
         expect(find.text('Old resolved alert'), findsNothing);
         expect(find.textContaining('acknowledged'), findsWidgets);
@@ -277,6 +282,8 @@ void main() {
         ),
       );
 
+      expect(find.byType(AppBar), findsNothing);
+      expect(find.byType(ScaleTopBar), findsOneWidget);
       expect(find.text('1 BGP peer is down'), findsOneWidget);
       expect(find.textContaining('silent router'), findsWidgets);
       expect(find.text('1 up · 1 down · 1 unknown'), findsOneWidget);
@@ -367,12 +374,18 @@ void main() {
       await tester.pumpWidget(
         _wrap(ScaleAnomaliesScreen(anomalies: items, now: _syntheticNow)),
       );
+      expect(find.byType(AppBar), findsNothing);
+      expect(find.byType(ScaleTopBar), findsOneWidget);
+      expect(find.byType(ScaleComparisonLegend), findsOneWidget);
       expect(find.text('2 open anomalies on 1 device'), findsOneWidget);
 
       await tester.tap(find.text('host-a'));
       await tester.pumpAndSettle();
+      expect(find.byType(ScaleDualBar), findsOneWidget);
       await tester.tap(find.text('CPU surge'));
       await tester.pumpAndSettle();
+      expect(find.byType(AppBar), findsNothing);
+      expect(find.byType(ScaleTopBar), findsOneWidget);
 
       final chartRect = tester.getRect(
         find.byKey(const ValueKey<String>('scale_anomaly_centered_chart')),
@@ -413,19 +426,48 @@ void main() {
           severityId: 5,
           count: 3,
         ),
+        ScaleEventRecord(
+          event: NetworkEvent(
+            id: 'e-surge',
+            logName: 'state_change',
+            message: 'Device changed state',
+            deviceHostname: 'srv-02',
+            time: _syntheticNow.subtract(const Duration(minutes: 15)),
+          ),
+          severityId: 1,
+          count: 120,
+          baselineCount: 20,
+        ),
       ];
 
       await tester.pumpWidget(
         _wrap(ScaleEventsScreen(events: events, now: _syntheticNow)),
       );
 
+      expect(find.byType(AppBar), findsNothing);
+      expect(find.byType(ScaleTopBar), findsOneWidget);
+      expect(find.text('Search events'), findsOneWidget);
+      expect(find.text('More than yesterday'), findsOneWidget);
+      expect(find.byType(ScaleComparisonLegend), findsOneWidget);
+      expect(find.byType(ScaleDualBar), findsOneWidget);
       expect(find.text('3 critical events in last 24h'), findsOneWidget);
+      final headlineText = tester.widget<Text>(
+        find.byKey(const ValueKey<String>('scale_headline_text')),
+      );
+      expect(headlineText.style?.fontSize, equals(36));
       expect(find.text('Core link dropped'), findsOneWidget);
       expect(
         find.byKey(const ValueKey<String>('scale_timeline_now_label')),
         findsOneWidget,
       );
 
+      await tester.scrollUntilVisible(
+        find.text('routine_sync'),
+        200,
+        scrollable: find.byWidgetPredicate(
+          (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+        ),
+      );
       final critY = tester.getTopLeft(find.text('link_fault')).dy;
       final infoY = tester.getTopLeft(find.text('routine_sync')).dy;
       expect(critY, lessThan(infoY));
@@ -516,6 +558,8 @@ void main() {
           ),
         );
 
+        expect(find.byType(AppBar), findsNothing);
+        expect(find.byType(ScaleTopBar), findsOneWidget);
         expect(find.text('All'), findsNothing);
         expect(find.text('13 important ports lost their link'), findsOneWidget);
         expect(find.textContaining('noticed at'), findsWidgets);
@@ -569,6 +613,8 @@ void main() {
           ),
         );
 
+        expect(find.byType(AppBar), findsNothing);
+        expect(find.byType(ScaleTopBar), findsOneWidget);
         expect(
           find.text('Services with at least 1,000 requests in the last hour'),
           findsOneWidget,
@@ -662,6 +708,8 @@ void main() {
           ),
         );
 
+        expect(find.byType(AppBar), findsNothing);
+        expect(find.byType(ScaleTopBar), findsOneWidget);
         expect(find.text('All'), findsNothing);
         expect(
           find.byKey(

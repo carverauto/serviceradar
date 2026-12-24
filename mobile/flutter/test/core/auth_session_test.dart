@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:serviceradar_mobile/app/providers.dart';
 import 'package:serviceradar_mobile/core/auth/app_lock.dart';
 import 'package:serviceradar_mobile/core/auth/oauth_session.dart';
 import 'package:serviceradar_mobile/core/models/models.dart';
@@ -12,6 +14,7 @@ import 'package:serviceradar_mobile/core/network/http_transport.dart';
 import 'package:serviceradar_mobile/core/network/serviceradar_api.dart';
 import 'package:serviceradar_mobile/core/scenario/scenario_runner.dart';
 import 'package:serviceradar_mobile/core/storage/installation_store.dart';
+import 'package:serviceradar_mobile/features/home/home_state_model.dart';
 
 class _TestHttpClient implements MobileHttpClient {
   _TestHttpClient(this.handler);
@@ -463,6 +466,289 @@ void main() {
         expect(layer.truncated, isTrue);
         expect(layer.unplaced, 4);
         expect(layer.bytes, [1, 2, 3]);
+      },
+    );
+
+    test('alertAction snooze sends exact duration wire format', () async {
+      final sentBodies = <Map<String, Object?>>[];
+      final api = ServiceRadarApi(
+        httpClient: _TestHttpClient((req) async {
+          sentBodies.add(
+            jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>,
+          );
+          return _jsonResponse(200, {
+            'applied': true,
+            'alert': {
+              'id': 'a-1',
+              'title': 'Synthetic alert',
+              'severity': 'warning',
+              'status': 'pending',
+            },
+          });
+        }),
+      );
+      const cases = <(Duration, String)>[
+        (Duration(minutes: 15), '15m'),
+        (Duration(hours: 1), '1h'),
+        (Duration(hours: 4), '4h'),
+        (Duration(hours: 24), '24h'),
+      ];
+      for (final (duration, expected) in cases) {
+        await api.alertAction(
+          baseUri: baseUri,
+          accessToken: 'tok',
+          alertId: 'a-1',
+          action: AlertActionType.snooze,
+          snoozeDuration: duration,
+        );
+        expect(sentBodies.last, {'duration': expected});
+        expect(sentBodies.last.containsKey('duration_minutes'), isFalse);
+      }
+      await expectLater(
+        () => api.alertAction(
+          baseUri: baseUri,
+          accessToken: 'tok',
+          alertId: 'a-1',
+          action: AlertActionType.snooze,
+          snoozeDuration: const Duration(minutes: 30),
+        ),
+        throwsArgumentError,
+      );
+    });
+  });
+
+  group('Providers live-server resilience', () {
+    test(
+      'AlertsController falls back on HTTP 400 and sorts client-side',
+      () async {
+        final clock = FakeClock(DateTime.utc(2026, 6, 12, 12));
+        final store = InstallationStore(InMemoryKeyValueStore());
+        final inst = await store.upsertInstallation(
+          serverAddress: 'host01.example.com',
+        );
+        await store.saveTokens(
+          inst.id,
+          const StoredTokens(accessToken: 'tok', refreshToken: 'r1'),
+        );
+        final queries = <String>[];
+        final client = _TestHttpClient((req) async {
+          final body =
+              jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
+          final query = body['query'] as String;
+          queries.add(query);
+          if (query.contains('sort:severity:desc')) {
+            return _jsonResponse(400, {'error': 'unsupported sort'});
+          }
+          return _jsonResponse(200, {
+            'results': [
+              {
+                'id': 'a-low',
+                'title': 'Low alert',
+                'severity': 'info',
+                'status': 'pending',
+                'triggered_at': '2026-06-12T11:55:00Z',
+              },
+              {
+                'id': 'a-crit',
+                'title': 'Critical alert',
+                'severity': 'critical',
+                'status': 'pending',
+                'triggered_at': '2026-06-12T11:00:00Z',
+              },
+            ],
+            'pagination': <String, Object?>{},
+          });
+        });
+
+        final container = ProviderContainer(
+          overrides: [
+            clockProvider.overrideWithValue(clock),
+            installationStoreProvider.overrideWithValue(store),
+            mobileHttpClientProvider.overrideWithValue(client),
+          ],
+        );
+        addTearDown(container.dispose);
+        await container.read(installationsProvider.future);
+        await container.read(alertsControllerProvider.notifier).refresh();
+
+        expect(queries.length, 2);
+        expect(queries[1], contains('sort:triggered_at:desc'));
+        final alerts = container.read(alertsControllerProvider).alerts;
+        expect(alerts.map((a) => a.id).toList(), ['a-crit', 'a-low']);
+      },
+    );
+
+    test('HomeDataController handles partial failures, log fallback, and 401 refresh', () async {
+      final clock = FakeClock(DateTime.utc(2026, 6, 12, 12));
+      final store = InstallationStore(InMemoryKeyValueStore());
+      final inst = await store.upsertInstallation(
+        serverAddress: 'host01.example.com',
+      );
+      await store.saveTokens(
+        inst.id,
+        StoredTokens(
+          accessToken: 'expired',
+          refreshToken: 'r1',
+          expiresAt: clock.now().subtract(const Duration(minutes: 1)),
+        ),
+      );
+      var refreshCalls = 0;
+      var forced401Once = false;
+      final client = _TestHttpClient((req) async {
+        if (req.uri.path == '/.well-known/serviceradar/mobile') {
+          return _jsonResponse(200, {
+            'product': 'serviceradar',
+            'api_level': 1,
+            'oauth': {
+              'authorization_path': '/oauth/authorize',
+              'token_path': '/oauth/token',
+              'revocation_path': '/oauth/revoke',
+              'client_id': 'serviceradar-mobile',
+              'redirect_uri': 'com.serviceradar.mobile:/oauth/callback',
+              'scope': 'mobile',
+            },
+            'sign_in': {'available': true},
+          });
+        }
+        if (req.uri.path == '/oauth/token') {
+          refreshCalls++;
+          return _jsonResponse(200, {
+            'access_token': refreshCalls == 1 ? 'fresh' : 'fresh-2',
+            'refresh_token': 'r${refreshCalls + 1}',
+            'token_type': 'Bearer',
+            'expires_in': 3600,
+          });
+        }
+        final body = jsonDecode(utf8.decode(req.body!)) as Map<String, Object?>;
+        final query = body['query'] as String;
+        if (!forced401Once &&
+            query.startsWith(
+              'in:devices stats:"count() as devices by risk_level"',
+            )) {
+          forced401Once = true;
+          return _jsonResponse(401, {'error': 'invalid_token'});
+        }
+        expect(
+          req.headers['authorization'],
+          anyOf('Bearer fresh', 'Bearer fresh-2'),
+        );
+        if (query.startsWith(
+          'in:devices stats:"count() as devices by availability"',
+        )) {
+          return _jsonResponse(200, {
+            'results': [
+              {'availability': 'available', 'devices': 3},
+              {'availability': 'unavailable', 'devices': 1},
+              {'availability': 'unknown', 'devices': 2},
+            ],
+            'pagination': <String, Object?>{},
+          });
+        }
+        if (query.startsWith('in:camera_sources')) {
+          return _jsonResponse(403, {'error': 'forbidden'});
+        }
+        if (query.startsWith('in:flows')) {
+          return _jsonResponse(400, {'error': 'starrocks_required'});
+        }
+        if (query.contains('by time:1h')) {
+          return _jsonResponse(400, {'error': 'unsupported group'});
+        }
+        if (query.contains('rollup_stats:severity')) {
+          return _jsonResponse(200, {
+            'results': [
+              {'fatal': 1, 'error': 2, 'warning': 4},
+            ],
+            'pagination': <String, Object?>{},
+          });
+        }
+        if (query.startsWith('in:device_availability_history')) {
+          return _jsonResponse(200, {
+            'results': [
+              {
+                'device_uid': 'dev-1',
+                'changed_at': '2026-06-12T11:30:00Z',
+                'from_state': 'available',
+                'to_state': 'unavailable',
+              },
+            ],
+            'pagination': <String, Object?>{},
+          });
+        }
+        if (query.startsWith('in:alerts')) {
+          return _jsonResponse(200, {
+            'results': [
+              {'severity': 'critical', 'status': 'pending', 'alerts': 1},
+            ],
+            'pagination': <String, Object?>{},
+          });
+        }
+        return _jsonResponse(200, {
+          'results': <Object?>[],
+          'pagination': <String, Object?>{},
+        });
+      });
+
+      final container = ProviderContainer(
+        overrides: [
+          clockProvider.overrideWithValue(clock),
+          installationStoreProvider.overrideWithValue(store),
+          mobileHttpClientProvider.overrideWithValue(client),
+        ],
+      );
+      addTearDown(container.dispose);
+      await container.read(installationsProvider.future);
+      await container.read(homeDataControllerProvider.notifier).refresh();
+
+      expect(refreshCalls, 2);
+      final state = container.read(homeDataControllerProvider);
+      expect(state.isOffline, isFalse);
+      expect(state.error, isNull);
+      expect(state.counts.devicesTotal, 6);
+      expect(state.counts.devicesOnline, 3);
+      expect(state.counts.devicesOffline, 1);
+      expect(state.failureSteps.length, 1);
+      final laneLabels = state.laneSeries.map((l) => l.label).toList();
+      expect(laneLabels, ['Outages', 'Alerts', 'Log errors']);
+      expect(
+        state.laneSeries
+            .firstWhere((l) => l.label == 'Log errors')
+            .segments
+            .single,
+        LaneSegmentStatus.critical,
+      );
+    });
+
+    test(
+      'HomeDataController marks offline when all core queries fail',
+      () async {
+        final clock = FakeClock(DateTime.utc(2026, 6, 12, 12));
+        final store = InstallationStore(InMemoryKeyValueStore());
+        final inst = await store.upsertInstallation(
+          serverAddress: 'host01.example.com',
+        );
+        await store.saveTokens(
+          inst.id,
+          const StoredTokens(accessToken: 'tok', refreshToken: 'r1'),
+        );
+        final client = _TestHttpClient(
+          (_) async => throw const MobileHttpException(
+            kind: MobileHttpErrorKind.offline,
+          ),
+        );
+        final container = ProviderContainer(
+          overrides: [
+            clockProvider.overrideWithValue(clock),
+            installationStoreProvider.overrideWithValue(store),
+            mobileHttpClientProvider.overrideWithValue(client),
+          ],
+        );
+        addTearDown(container.dispose);
+        await container.read(installationsProvider.future);
+        await container.read(homeDataControllerProvider.notifier).refresh();
+
+        final state = container.read(homeDataControllerProvider);
+        expect(state.isOffline, isTrue);
+        expect(state.error, isNotNull);
       },
     );
   });

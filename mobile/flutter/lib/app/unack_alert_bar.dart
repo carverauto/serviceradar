@@ -27,27 +27,53 @@ bool isSingleCauseAlertSet(List<AlertRecord> alerts) {
   return deviceKeys.length == 1 && causeKeys.length == 1;
 }
 
+/// Returns a stable signature for a set of unacknowledged alert IDs.
+String unackAlertSetSignature(List<AlertRecord> alerts) {
+  final ids = alerts.map((a) => a.id).toSet().toList()..sort();
+  return ids.join(',');
+}
+
+/// Formats the headline shown on [UnackAlertBar], capping counts above 99.
+String formatUnackAlertBarTitle(List<AlertRecord> alerts) {
+  if (alerts.length == 1) return alerts.first.title;
+  if (alerts.length > 99) return '99+ critical alerts';
+  return '${alerts.length} critical alerts';
+}
+
 /// Floating critical unacknowledged alert bar shown above the navigation bar
 /// on non-Alerts tabs.
 ///
 /// Renders as a floating pill on iOS/macOS and a full-width strip on Android.
 /// Action label is `"Acknowledge"` ONLY when [alerts] share a single cause;
-/// otherwise `"Show"`.
-class UnackAlertBar extends StatelessWidget {
+/// otherwise `"Show"`. Users can swipe left or right to dismiss the bar.
+class UnackAlertBar extends StatefulWidget {
   const UnackAlertBar({
     super.key,
     required this.alerts,
     required this.onShow,
     required this.onAcknowledge,
+    this.onDismiss,
   });
 
   final List<AlertRecord> alerts;
   final VoidCallback onShow;
   final VoidCallback onAcknowledge;
+  final VoidCallback? onDismiss;
+
+  @override
+  State<UnackAlertBar> createState() => _UnackAlertBarState();
+}
+
+class _UnackAlertBarState extends State<UnackAlertBar> {
+  String? _dismissedSignature;
 
   @override
   Widget build(BuildContext context) {
+    final alerts = widget.alerts;
     if (alerts.isEmpty) return const SizedBox.shrink();
+
+    final signature = unackAlertSetSignature(alerts);
+    if (_dismissedSignature == signature) return const SizedBox.shrink();
 
     final palette = ShiftPalette.of(context);
     final isApple =
@@ -55,11 +81,9 @@ class UnackAlertBar extends StatelessWidget {
         palette.platform == TargetPlatform.macOS;
     final singleCause = isSingleCauseAlertSet(alerts);
     final actionLabel = singleCause ? 'Acknowledge' : 'Show';
-    final onAction = singleCause ? onAcknowledge : onShow;
+    final onAction = singleCause ? widget.onAcknowledge : widget.onShow;
 
-    final title = alerts.length == 1
-        ? alerts.first.title
-        : '${alerts.length} critical alerts need attention';
+    final title = formatUnackAlertBarTitle(alerts);
     final subtitle = singleCause
         ? 'Unacknowledged critical alert'
         : 'Across multiple devices or causes';
@@ -70,7 +94,7 @@ class UnackAlertBar extends StatelessWidget {
       elevation: isApple ? 4 : 0,
       shadowColor: Colors.black.withValues(alpha: 0.28),
       child: InkWell(
-        onTap: onShow,
+        onTap: widget.onShow,
         borderRadius: isApple ? BorderRadius.circular(999) : BorderRadius.zero,
         child: Padding(
           padding: EdgeInsets.symmetric(
@@ -144,22 +168,30 @@ class UnackAlertBar extends StatelessWidget {
     return Semantics(
       liveRegion: true,
       container: true,
-      label: '$title. $subtitle. Button: $actionLabel.',
-      child: Padding(
-        key: ValueKey<String>(
-          isApple
-              ? 'unack_alert_bar_ios_pill'
-              : 'unack_alert_bar_android_strip',
+      label: '$title. $subtitle. Button: $actionLabel. Swipe to dismiss.',
+      child: Dismissible(
+        key: ValueKey<String>('unack_alert_bar_dismissible_$signature'),
+        direction: DismissDirection.horizontal,
+        onDismissed: (_) {
+          setState(() => _dismissedSignature = signature);
+          widget.onDismiss?.call();
+        },
+        child: Padding(
+          key: ValueKey<String>(
+            isApple
+                ? 'unack_alert_bar_ios_pill'
+                : 'unack_alert_bar_android_strip',
+          ),
+          padding: isApple
+              ? const EdgeInsets.fromLTRB(
+                  ShiftSpacing.medium,
+                  0,
+                  ShiftSpacing.medium,
+                  ShiftSpacing.small,
+                )
+              : EdgeInsets.zero,
+          child: barContent,
         ),
-        padding: isApple
-            ? const EdgeInsets.fromLTRB(
-                ShiftSpacing.medium,
-                0,
-                ShiftSpacing.medium,
-                ShiftSpacing.small,
-              )
-            : EdgeInsets.zero,
-        child: barContent,
       ),
     );
   }

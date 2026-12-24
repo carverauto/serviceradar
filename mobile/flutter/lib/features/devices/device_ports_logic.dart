@@ -1,5 +1,8 @@
 import '../../core/models/alert.dart';
 import '../../core/models/device.dart';
+import '../../core/models/json_helpers.dart';
+import '../../core/models/srql_result.dart';
+import '../../core/network/http_transport.dart';
 import '../../core/network/serviceradar_api.dart';
 import '../../core/queries/query_builder.dart';
 import 'device_models.dart';
@@ -155,6 +158,10 @@ abstract interface class DevicesDataSource {
 }
 
 /// Production SRQL-backed [DevicesDataSource] using [SrqlQueryBuilder].
+///
+/// Queries run independently in parallel so partial server limitations (such
+/// as HTTP 400 on `availability_changed_at` or `network` grouping) degrade
+/// gracefully without crashing the fleet or detail screens.
 class SrqlDevicesDataSource implements DevicesDataSource {
   SrqlDevicesDataSource({
     required this.api,
@@ -166,41 +173,311 @@ class SrqlDevicesDataSource implements DevicesDataSource {
   final Uri baseUri;
   final String accessToken;
 
+  /// Raw server keys behind normalized group labels so [loadGroupDevices]
+  /// sends exact SRQL filters for merged device types (e.g. `ap` + `access_point`).
+  final Map<DeviceGroupBy, Map<String, Set<String>>> _rawKeysByGroup =
+      <DeviceGroupBy, Map<String, Set<String>>>{};
+
+  bool _isHttp400(Object error) =>
+      error is MobileHttpException && error.statusCode == 400;
+
+  Future<SrqlResult?> _trySrql(
+    String query, {
+    void Function(Object error)? onError,
+  }) async {
+    try {
+      return await api.runSrqlQuery(
+        baseUri: baseUri,
+        accessToken: accessToken,
+        query: query,
+      );
+    } catch (err) {
+      onError?.call(err);
+      return null;
+    }
+  }
+
   @override
   Future<DeviceFleetSnapshot> loadFleet({required DateTime now}) async {
-    final offlineResult = await api.runSrqlQuery(
-      baseUri: baseUri,
-      accessToken: accessToken,
-      query: SrqlQueryBuilder.devicesOfflineScale(
-        now: now,
-        limit: maxVisibleDeviceRows,
-      ),
-    );
-    final onlineResult = await api.runSrqlQuery(
-      baseUri: baseUri,
-      accessToken: accessToken,
-      query: SrqlQueryBuilder.devicesOnlineScale(limit: maxVisibleDeviceRows),
-    );
-    final staleResult = await api.runSrqlQuery(
-      baseUri: baseUri,
-      accessToken: accessToken,
-      query: SrqlQueryBuilder.devicesNotSeenOver30Days(
-        now: now,
-        limit: maxVisibleDeviceRows,
-      ),
-    );
-    final merged = <String, DeviceRecord>{};
-    for (final row in <Map<String, Object?>>[
-      ...offlineResult.results,
-      ...onlineResult.results,
-      ...staleResult.results,
-    ]) {
-      final device = DeviceRecord.fromJson(row);
-      if (device.uid.isNotEmpty) {
-        merged[device.uid] = device;
+    final utcNow = now.toUtc();
+    Object? firstError;
+    void recordError(Object error) => firstError ??= error;
+
+    Future<SrqlResult?> loadOfflineSample() async {
+      try {
+        return await api.runSrqlQuery(
+          baseUri: baseUri,
+          accessToken: accessToken,
+          query: SrqlQueryBuilder.devicesOfflineScale(
+            now: utcNow,
+            limit: maxVisibleDeviceRows,
+          ),
+        );
+      } catch (err) {
+        if (_isHttp400(err)) {
+          return _trySrql(
+            'in:devices availability:unavailable sort:last_seen:desc '
+            'limit:$maxVisibleDeviceRows',
+            onError: recordError,
+          );
+        }
+        recordError(err);
+        return null;
       }
     }
-    return buildFleetSnapshot(merged.values.toList(growable: false), now: now);
+
+    final results = await Future.wait<SrqlResult?>(<Future<SrqlResult?>>[
+      // 0: True totals by availability.
+      _trySrql(
+        'in:devices stats:"count() as devices by availability" limit:20',
+        onError: recordError,
+      ),
+      // 1: Server-side group counts by type.
+      _trySrql(
+        'in:devices stats:"count() as devices by type,availability" limit:500',
+        onError: recordError,
+      ),
+      // 2: Server-side group counts by vendor_name.
+      _trySrql(
+        'in:devices stats:"count() as devices by vendor_name,availability" '
+        'limit:500',
+        onError: recordError,
+      ),
+      // 3: Server-side group counts by tags.site.
+      _trySrql(
+        'in:devices stats:"count() as devices by tags.site,availability" '
+        'limit:500',
+        onError: recordError,
+      ),
+      // 4: Opportunistic server-side group counts by network.
+      _trySrql(
+        'in:devices stats:"count() as devices by network,availability" '
+        'limit:500',
+      ),
+      // 5: 24-hour outage transition wave.
+      _trySrql(
+        'in:device_availability_history time:last_24h to_state:unavailable '
+        'sort:changed_at:desc limit:500',
+        onError: recordError,
+      ),
+      // 6: Sample offline devices (with HTTP 400 fallback).
+      loadOfflineSample(),
+      // 7: Sample online devices.
+      _trySrql(
+        'in:devices availability:available sort:hostname:asc '
+        'limit:$maxVisibleDeviceRows',
+        onError: recordError,
+      ),
+      // 8: Optional >30d stale sample (older servers may return HTTP 400).
+      _trySrql(
+        SrqlQueryBuilder.devicesNotSeenOver30Days(
+          now: utcNow,
+          limit: maxVisibleDeviceRows,
+        ),
+      ),
+    ]);
+
+    final totalsRes = results[0];
+    final typeRes = results[1];
+    final vendorRes = results[2];
+    final siteRes = results[3];
+    final networkRes = results[4];
+    final historyRes = results[5];
+    final offlineRes = results[6];
+    final onlineRes = results[7];
+    final staleRes = results[8];
+
+    final anySucceeded = results.any((r) => r != null);
+    final fatalError = firstError;
+    if (!anySucceeded && fatalError != null) {
+      throw fatalError;
+    }
+
+    final merged = <String, DeviceRecord>{};
+    for (final res in <SrqlResult?>[offlineRes, onlineRes, staleRes]) {
+      if (res == null) continue;
+      for (final row in res.results) {
+        final device = DeviceRecord.fromJson(row);
+        if (device.uid.isNotEmpty) {
+          merged[device.uid] = device;
+        }
+      }
+    }
+    final baseSnapshot = buildFleetSnapshot(
+      merged.values.toList(growable: false),
+      now: utcNow,
+    );
+
+    final totals = totalsRes != null
+        ? _parseAvailabilityTotals(totalsRes.results)
+        : null;
+    final serverGroups = <DeviceGroupBy, List<DeviceGroupSummary>>{};
+    _rawKeysByGroup.clear();
+
+    if (typeRes != null) {
+      final parsed = _parseServerGroupRows(typeRes.results, DeviceGroupBy.type);
+      if (parsed.groups.isNotEmpty) {
+        serverGroups[DeviceGroupBy.type] = parsed.groups;
+        _rawKeysByGroup[DeviceGroupBy.type] = parsed.rawKeys;
+      }
+    }
+    if (vendorRes != null) {
+      final parsed = _parseServerGroupRows(
+        vendorRes.results,
+        DeviceGroupBy.vendor,
+      );
+      if (parsed.groups.isNotEmpty) {
+        serverGroups[DeviceGroupBy.vendor] = parsed.groups;
+        _rawKeysByGroup[DeviceGroupBy.vendor] = parsed.rawKeys;
+      }
+    }
+    var serverHasSiteTags = false;
+    if (siteRes != null) {
+      final parsed = _parseServerGroupRows(siteRes.results, DeviceGroupBy.site);
+      serverHasSiteTags = parsed.hasNonEmptySite;
+      if (serverHasSiteTags && parsed.groups.isNotEmpty) {
+        serverGroups[DeviceGroupBy.site] = parsed.groups;
+        _rawKeysByGroup[DeviceGroupBy.site] = parsed.rawKeys;
+      }
+    }
+    if (networkRes != null) {
+      final parsed = _parseServerGroupRows(
+        networkRes.results,
+        DeviceGroupBy.network,
+      );
+      if (parsed.groups.isNotEmpty) {
+        serverGroups[DeviceGroupBy.network] = parsed.groups;
+        _rawKeysByGroup[DeviceGroupBy.network] = parsed.rawKeys;
+      }
+    }
+
+    final waveBuckets = historyRes != null
+        ? _parseOutageWave24h(historyRes.results, utcNow)
+        : baseSnapshot.wentOffline24h;
+
+    final totalCount = totals?.total ?? baseSnapshot.totalCount;
+    final offlineCount = totals?.offline ?? baseSnapshot.offlineCount;
+    final onlineCount = totals?.online ?? baseSnapshot.onlineCount;
+    final unknownCount = totals?.unknown ?? baseSnapshot.unknownCount;
+
+    return DeviceFleetSnapshot(
+      totalCount: totalCount,
+      offlineCount: offlineCount,
+      onlineCount: onlineCount,
+      notSeen30dCount: baseSnapshot.notSeen30dCount,
+      unknownCount: unknownCount,
+      wentOffline24h: List<int>.unmodifiable(waveBuckets),
+      hasSiteTags: baseSnapshot.hasSiteTags || serverHasSiteTags,
+      devices: baseSnapshot.devices,
+      asOf: utcNow,
+      serverTotalOverride: totals?.total,
+      serverGroups: Map<DeviceGroupBy, List<DeviceGroupSummary>>.unmodifiable(
+        serverGroups,
+      ),
+    );
+  }
+
+  /// Loads up to [limit] matching devices for a server-counted group drill-in.
+  ///
+  /// When [availability] is `'available'` or `'unavailable'`, filters strictly
+  /// to that segment on the server so groups with many offline devices never
+  /// starve the online tab (and vice versa).
+  Future<List<DeviceRecord>> loadGroupDevices({
+    required DeviceGroupBy groupBy,
+    required String groupKey,
+    required DateTime now,
+    List<String> rawKeys = const <String>[],
+    String? availability,
+    int limit = maxVisibleDeviceRows,
+  }) async {
+    final clamped = limit.clamp(1, maxVisibleDeviceRows);
+    final cachedRawKeys = _rawKeysByGroup[groupBy]?[groupKey];
+    final List<String> values;
+    if (rawKeys.isNotEmpty) {
+      values = rawKeys;
+    } else if (cachedRawKeys != null && cachedRawKeys.isNotEmpty) {
+      values = cachedRawKeys.toList(growable: false);
+    } else if (groupBy == DeviceGroupBy.type && groupKey != 'Other devices') {
+      values = _fallbackRawKeysForTypeGroup(groupKey);
+    } else {
+      values = <String>[groupKey];
+    }
+
+    final clauses = <String>['in:devices'];
+    switch (groupBy) {
+      case DeviceGroupBy.type:
+        if (groupKey != 'Other devices') {
+          clauses.add('type:${srqlValueList(values)}');
+        }
+      case DeviceGroupBy.vendor:
+        if (groupKey != 'Unknown vendor') {
+          clauses.add('vendor_name:${srqlValueList(values)}');
+        }
+      case DeviceGroupBy.site:
+        if (groupKey != 'Untagged') {
+          clauses.add('tags.site:${srqlValueList(values)}');
+        }
+      case DeviceGroupBy.network:
+        if (groupKey != 'No address') {
+          clauses.add('ip:${srqlQuote(values.first)}');
+        }
+    }
+
+    final availFilter = availability?.trim().toLowerCase();
+    final isAvailable = availFilter == 'available';
+    final isUnavailable = availFilter == 'unavailable';
+    if (isAvailable) {
+      clauses.add('availability:available');
+    } else if (isUnavailable) {
+      clauses.add('availability:unavailable');
+    }
+
+    final primarySort = isAvailable
+        ? 'sort:hostname:asc'
+        : isUnavailable
+        ? 'sort:last_seen:desc'
+        : 'sort:availability:desc,hostname:asc';
+    final primaryQuery = '${clauses.join(' ')} $primarySort limit:$clamped';
+    SrqlResult result;
+    try {
+      result = await api.runSrqlQuery(
+        baseUri: baseUri,
+        accessToken: accessToken,
+        query: primaryQuery,
+      );
+    } catch (err) {
+      if (isAvailable || !_isHttp400(err)) rethrow;
+      result = await api.runSrqlQuery(
+        baseUri: baseUri,
+        accessToken: accessToken,
+        query: '${clauses.join(' ')} sort:hostname:asc limit:$clamped',
+      );
+    }
+
+    // If an exact type filter returned 0 rows, try a LIKE fallback using the
+    // singular type term so case/wording drift never leaves a populated group empty.
+    if (result.results.isEmpty &&
+        groupBy == DeviceGroupBy.type &&
+        groupKey != 'Other devices') {
+      final singular = _singularTermForType(groupKey, values);
+      final fallbackClauses = <String>[
+        'in:devices',
+        'type:${srqlQuote('%$singular%')}',
+        if (isAvailable) 'availability:available',
+        if (isUnavailable) 'availability:unavailable',
+      ];
+      final fallback = await _trySrql(
+        '${fallbackClauses.join(' ')} sort:hostname:asc limit:$clamped',
+      );
+      if (fallback != null && fallback.results.isNotEmpty) {
+        result = fallback;
+      }
+    }
+
+    return result.results
+        .map(DeviceRecord.fromJson)
+        .take(clamped)
+        .toList(growable: false);
   }
 
   @override
@@ -222,55 +499,72 @@ class SrqlDevicesDataSource implements DevicesDataSource {
 
   @override
   Future<DeviceDetailData> loadDeviceDetail(String deviceUid) async {
-    final detailResult = await api.runSrqlQuery(
-      baseUri: baseUri,
-      accessToken: accessToken,
-      query: SrqlQueryBuilder.deviceDetail(deviceUid),
-    );
-    final alertsResult = await api.runSrqlQuery(
-      baseUri: baseUri,
-      accessToken: accessToken,
-      query: SrqlQueryBuilder.openAlertsOfDevice(deviceUid),
-    );
-    final historyResult = await api.runSrqlQuery(
-      baseUri: baseUri,
-      accessToken: accessToken,
-      query: SrqlQueryBuilder.deviceAvailabilityHistory(deviceUid),
-    );
-    final portsResult = await api.runSrqlQuery(
-      baseUri: baseUri,
-      accessToken: accessToken,
-      query: SrqlQueryBuilder.deviceInterfaces(deviceUid),
-    );
+    Object? firstError;
+    void recordError(Object error) => firstError ??= error;
 
-    final device = detailResult.results.isNotEmpty
+    final results = await Future.wait<SrqlResult?>(<Future<SrqlResult?>>[
+      _trySrql(SrqlQueryBuilder.deviceDetail(deviceUid), onError: recordError),
+      _trySrql(
+        SrqlQueryBuilder.openAlertsOfDevice(deviceUid),
+        onError: recordError,
+      ),
+      _trySrql(
+        SrqlQueryBuilder.deviceAvailabilityHistory(deviceUid),
+        onError: recordError,
+      ),
+      _trySrql(
+        SrqlQueryBuilder.deviceInterfaces(deviceUid),
+        onError: recordError,
+      ),
+    ]);
+
+    final fatalError = firstError;
+    if (!results.any((r) => r != null) && fatalError != null) {
+      throw fatalError;
+    }
+
+    final detailResult = results[0];
+    final alertsResult = results[1];
+    final historyResult = results[2];
+    final portsResult = results[3];
+
+    final device = (detailResult != null && detailResult.results.isNotEmpty)
         ? DeviceRecord.fromJson(detailResult.results.first)
         : DeviceRecord(uid: deviceUid);
 
     final history = <DeviceAvailabilityEvent>[];
-    for (final row in historyResult.results) {
-      final rawTime = row['changed_at'] ?? row['timestamp'];
-      final dt = rawTime is String ? DateTime.tryParse(rawTime) : null;
-      if (dt == null) continue;
-      final state = row['availability']?.toString().toLowerCase();
-      history.add(
-        DeviceAvailabilityEvent(
-          changedAt: dt,
-          available: state == 'available' || state == 'online',
-          reason: row['reason']?.toString(),
-        ),
-      );
+    if (historyResult != null) {
+      for (final row in historyResult.results) {
+        final rawTime = row['changed_at'] ?? row['timestamp'];
+        final dt = asDateTime(rawTime);
+        if (dt == null) continue;
+        final state = (row['availability'] ?? row['to_state'])
+            ?.toString()
+            .trim()
+            .toLowerCase();
+        history.add(
+          DeviceAvailabilityEvent(
+            changedAt: dt,
+            available: state == 'available' || state == 'online',
+            reason: row['reason']?.toString(),
+          ),
+        );
+      }
     }
 
     return DeviceDetailData(
       device: device,
-      openAlerts: alertsResult.results
-          .map(AlertRecord.fromJson)
-          .toList(growable: false),
+      openAlerts: alertsResult == null
+          ? const <AlertRecord>[]
+          : alertsResult.results
+                .map(AlertRecord.fromJson)
+                .toList(growable: false),
       availabilityHistory: history,
-      ports: portsResult.results
-          .map(InterfaceRecord.fromJson)
-          .toList(growable: false),
+      ports: portsResult == null
+          ? const <InterfaceRecord>[]
+          : portsResult.results
+                .map(InterfaceRecord.fromJson)
+                .toList(growable: false),
     );
   }
 
@@ -307,4 +601,201 @@ class SrqlDevicesDataSource implements DevicesDataSource {
     }
     return points;
   }
+}
+
+({int total, int online, int offline, int unknown}) _parseAvailabilityTotals(
+  List<Map<String, Object?>> rows,
+) {
+  var online = 0;
+  var offline = 0;
+  var unknown = 0;
+  for (final row in rows) {
+    final count = asInt(row['devices']) ?? asInt(row['count']) ?? 0;
+    if (count <= 0) continue;
+    final state = _availabilityBucket(row);
+    if (state == 'online') {
+      online += count;
+    } else if (state == 'offline') {
+      offline += count;
+    } else {
+      unknown += count;
+    }
+  }
+  return (
+    total: online + offline + unknown,
+    online: online,
+    offline: offline,
+    unknown: unknown,
+  );
+}
+
+String _availabilityBucket(Map<String, Object?> row) {
+  final raw =
+      (row['availability'] ?? row['availability_state'] ?? row['is_available'])
+          ?.toString()
+          .trim()
+          .toLowerCase();
+  if (raw == 'available' || raw == 'online' || raw == 'true') return 'online';
+  if (raw == 'unavailable' || raw == 'offline' || raw == 'false') {
+    return 'offline';
+  }
+  return 'unknown';
+}
+
+({
+  List<DeviceGroupSummary> groups,
+  Map<String, Set<String>> rawKeys,
+  bool hasNonEmptySite,
+})
+_parseServerGroupRows(List<Map<String, Object?>> rows, DeviceGroupBy by) {
+  final accum = <String, ({int off, int on, int unk})>{};
+  final rawKeys = <String, Set<String>>{};
+  var hasNonEmptySite = false;
+
+  for (final row in rows) {
+    final count = asInt(row['devices']) ?? asInt(row['count']) ?? 0;
+    if (count <= 0) continue;
+
+    final rawValue = switch (by) {
+      DeviceGroupBy.type => (row['type'] ?? row['device_type'])?.toString(),
+      DeviceGroupBy.vendor =>
+        (row['vendor_name'] ?? row['vendor'] ?? row['manufacturer'])
+            ?.toString(),
+      DeviceGroupBy.site => (row['tags.site'] ?? row['site'])?.toString(),
+      DeviceGroupBy.network =>
+        (row['network'] ?? row['subnet'] ?? row['cidr'])?.toString(),
+    };
+    final trimmed = rawValue?.trim() ?? '';
+    if (by == DeviceGroupBy.site && trimmed.isNotEmpty) {
+      hasNonEmptySite = true;
+    }
+    final label = switch (by) {
+      DeviceGroupBy.type => classifyDeviceKind(trimmed).name,
+      DeviceGroupBy.vendor => trimmed.isEmpty ? 'Unknown vendor' : trimmed,
+      DeviceGroupBy.site => trimmed.isEmpty ? 'Untagged' : trimmed,
+      DeviceGroupBy.network => trimmed.isEmpty ? 'No address' : trimmed,
+    };
+
+    if (trimmed.isNotEmpty) {
+      (rawKeys[label] ??= <String>{}).add(trimmed);
+    }
+
+    final prev = accum[label] ?? (off: 0, on: 0, unk: 0);
+    final bucket = _availabilityBucket(row);
+    accum[label] = switch (bucket) {
+      'offline' => (off: prev.off + count, on: prev.on, unk: prev.unk),
+      'online' => (off: prev.off, on: prev.on + count, unk: prev.unk),
+      _ => (off: prev.off, on: prev.on, unk: prev.unk + count),
+    };
+  }
+
+  final entries = accum.entries.toList(growable: false);
+  entries.sort((a, b) {
+    final offCmp = b.value.off.compareTo(a.value.off);
+    if (offCmp != 0) return offCmp;
+    final totalA = a.value.off + a.value.on + a.value.unk;
+    final totalB = b.value.off + b.value.on + b.value.unk;
+    final totalCmp = totalB.compareTo(totalA);
+    if (totalCmp != 0) return totalCmp;
+    return a.key.toLowerCase().compareTo(b.key.toLowerCase());
+  });
+
+  var maxOffline = 0;
+  var maxTotal = 1;
+  for (final e in entries) {
+    final total = e.value.off + e.value.on + e.value.unk;
+    if (e.value.off > maxOffline) maxOffline = e.value.off;
+    if (total > maxTotal) maxTotal = total;
+  }
+  final denom = maxOffline > 0 ? maxOffline : maxTotal;
+
+  final groups = entries
+      .map((e) {
+        final total = e.value.off + e.value.on + e.value.unk;
+        return DeviceGroupSummary(
+          id: e.key,
+          label: e.key,
+          groupBy: by,
+          totalCount: total,
+          offlineCount: e.value.off,
+          onlineCount: e.value.on,
+          notSeen30dCount: 0,
+          unknownCount: e.value.unk,
+          fraction: (e.value.off > 0 ? e.value.off : total) / denom,
+          rawKeys: rawKeys[e.key]?.toList(growable: false) ?? const <String>[],
+        );
+      })
+      .toList(growable: false);
+
+  return (groups: groups, rawKeys: rawKeys, hasNonEmptySite: hasNonEmptySite);
+}
+
+const Map<String, List<String>> _fallbackTypeRawKeys = <String, List<String>>{
+  'access points': <String>['Access Point', 'access_point', 'ap', 'wap'],
+  'cameras': <String>['Camera', 'camera', 'webcam'],
+  'desktops': <String>['Desktop', 'desktop', 'workstation'],
+  'firewalls': <String>['Firewall', 'firewall'],
+  'hubs': <String>['Hub', 'hub'],
+  'hypervisors': <String>['Hypervisor', 'hypervisor'],
+  'iot devices': <String>['IoT', 'iot', 'IoT Device'],
+  'laptops': <String>['Laptop', 'laptop', 'notebook'],
+  'load balancers': <String>['Load Balancer', 'load_balancer', 'loadbalancer'],
+  'phones': <String>['Phone', 'phone', 'mobile', 'smartphone'],
+  'printers': <String>['Printer', 'printer'],
+  'routers': <String>['Router', 'router', 'gateway'],
+  'sensors': <String>['Sensor', 'sensor'],
+  'servers': <String>['Server', 'server'],
+  'storage': <String>['Storage', 'storage', 'NAS', 'nas'],
+  'switches': <String>['Switch', 'switch'],
+  'tablets': <String>['Tablet', 'tablet', 'iPad'],
+  'ups': <String>['UPS', 'ups'],
+  'virtual machines': <String>['Virtual Machine', 'virtual_machine', 'vm'],
+};
+
+List<String> _fallbackRawKeysForTypeGroup(String groupKey) {
+  final lower = groupKey.trim().toLowerCase();
+  final mapped = _fallbackTypeRawKeys[lower];
+  if (mapped != null) return mapped;
+
+  final candidates = <String>{groupKey.trim()};
+  if (lower.endsWith('es') && groupKey.length > 3) {
+    candidates.add(groupKey.substring(0, groupKey.length - 2));
+  }
+  if (lower.endsWith('s') && groupKey.length > 2) {
+    candidates.add(groupKey.substring(0, groupKey.length - 1));
+  }
+  return candidates.toList(growable: false);
+}
+
+String _singularTermForType(String groupKey, List<String> rawValues) {
+  final lower = groupKey.trim().toLowerCase();
+  final mapped = _fallbackTypeRawKeys[lower];
+  if (mapped != null && mapped.isNotEmpty) {
+    return mapped.first;
+  }
+  if (rawValues.isNotEmpty && rawValues.first.trim().isNotEmpty) {
+    return rawValues.first.trim();
+  }
+  if (lower.endsWith('es') && groupKey.length > 3) {
+    return groupKey.substring(0, groupKey.length - 2);
+  }
+  if (lower.endsWith('s') && groupKey.length > 2) {
+    return groupKey.substring(0, groupKey.length - 1);
+  }
+  return groupKey.trim();
+}
+
+List<int> _parseOutageWave24h(
+  List<Map<String, Object?>> rows,
+  DateTime utcNow,
+) {
+  final buckets = List<int>.filled(24, 0);
+  final windowStart = utcNow.subtract(const Duration(hours: 24));
+  for (final row in rows) {
+    final dt = asDateTime(row['changed_at'] ?? row['timestamp'])?.toUtc();
+    if (dt == null || dt.isBefore(windowStart) || dt.isAfter(utcNow)) continue;
+    final elapsedHours = dt.difference(windowStart).inHours.clamp(0, 23);
+    buckets[elapsedHours]++;
+  }
+  return buckets;
 }

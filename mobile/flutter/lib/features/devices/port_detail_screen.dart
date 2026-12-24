@@ -2,6 +2,7 @@ import 'package:fl_chart/fl_chart.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/shift_theme.dart';
+import '../../widgets/shift_chrome.dart';
 import '../../widgets/shift_rows.dart';
 import '../../widgets/shift_states.dart';
 import 'device_models.dart';
@@ -89,139 +90,197 @@ class _PortDetailScreenState extends State<PortDetailScreen> {
 
     return Scaffold(
       backgroundColor: palette.colors.canvas,
-      appBar: AppBar(
-        title: Text(port.displayName),
-        actions: <Widget>[
-          IconButton(
-            key: const ValueKey<String>('port_star_button'),
-            tooltip: _starred ? 'Unstar port' : 'Star port',
-            onPressed: () {
-              final next = !_starred;
-              setState(() => _starred = next);
-              widget.onToggleStar?.call(next);
-            },
-            icon: Icon(
-              _starred ? Icons.star_rounded : Icons.star_outline_rounded,
-              color: _starred
-                  ? palette.status.warning.foreground
-                  : palette.colors.muted,
+      body: Column(
+        children: <Widget>[
+          SafeArea(
+            bottom: false,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(
+                ShiftSpacing.side,
+                ShiftSpacing.small,
+                ShiftSpacing.side,
+                ShiftSpacing.small,
+              ),
+              child: Row(
+                children: <Widget>[
+                  ShiftCircleButton(
+                    icon: Icons.chevron_left_rounded,
+                    tooltip: 'Back',
+                    onPressed: () => Navigator.of(context).maybePop(),
+                  ),
+                  const SizedBox(width: ShiftSpacing.medium),
+                  Expanded(
+                    child: Semantics(
+                      header: true,
+                      child: Text(
+                        port.displayName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: ShiftTypography.narrow.pageTitle.toTextStyle(
+                          color: palette.colors.ink,
+                          platform: palette.platform,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: ShiftSpacing.small),
+                  Tooltip(
+                    message: _starred ? 'Unstar port' : 'Star port',
+                    child: Semantics(
+                      button: true,
+                      label: _starred ? 'Unstar port' : 'Star port',
+                      child: Material(
+                        color: palette.colors.subtle,
+                        shape: const CircleBorder(),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          key: const ValueKey<String>('port_star_button'),
+                          onTap: () {
+                            final next = !_starred;
+                            setState(() => _starred = next);
+                            widget.onToggleStar?.call(next);
+                          },
+                          customBorder: const CircleBorder(),
+                          child: SizedBox(
+                            width: 44,
+                            height: 44,
+                            child: Icon(
+                              _starred
+                                  ? Icons.star_rounded
+                                  : Icons.star_outline_rounded,
+                              size: 20,
+                              color: _starred
+                                  ? palette.status.warning.foreground
+                                  : palette.colors.ink,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
-        ],
-      ),
-      body: ListView(
-        padding: const EdgeInsets.only(bottom: ShiftSpacing.large),
-        children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              ShiftSpacing.side,
-              ShiftSpacing.small,
-              ShiftSpacing.side,
-              ShiftSpacing.medium,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+          Expanded(
+            child: ListView(
+              padding: const EdgeInsets.only(bottom: ShiftSpacing.large),
               children: <Widget>[
-                Text(
-                  port.isUp ? 'Up' : 'Down',
-                  style: ShiftTypography.narrow.sheetTitle.toTextStyle(
-                    color: port.isUp
-                        ? palette.status.ok.foreground
-                        : port.isImportant
-                        ? palette.status.critical.foreground
-                        : palette.status.unknown.foreground,
-                    platform: palette.platform,
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(
+                    ShiftSpacing.side,
+                    ShiftSpacing.small,
+                    ShiftSpacing.side,
+                    ShiftSpacing.medium,
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        port.isUp ? 'Up' : 'Down',
+                        style: ShiftTypography.narrow.sheetTitle.toTextStyle(
+                          color: port.isUp
+                              ? palette.status.ok.foreground
+                              : port.isImportant
+                              ? palette.status.critical.foreground
+                              : palette.status.unknown.foreground,
+                          platform: palette.platform,
+                        ),
+                      ),
+                      if (noticed != null)
+                        Text(
+                          'noticed at ${formatNoticedAt(noticed, now: _now)}',
+                          key: const ValueKey<String>('port_noticed_at'),
+                          style: ShiftTypography.detail.toTextStyle(
+                            color: palette.colors.muted,
+                            platform: palette.platform,
+                          ),
+                        ),
+                    ],
                   ),
                 ),
-                if (noticed != null)
-                  Text(
-                    'noticed at ${formatNoticedAt(noticed, now: _now)}',
-                    key: const ValueKey<String>('port_noticed_at'),
-                    style: ShiftTypography.detail.toTextStyle(
-                      color: palette.colors.muted,
-                      platform: palette.platform,
-                    ),
+                _SwitcherRow<PortDirection>(
+                  options: PortDirection.values,
+                  selected: _direction,
+                  labelOf: (d) => d.label,
+                  keyPrefix: 'port_dir_',
+                  onSelected: (next) => setState(() => _direction = next),
+                ),
+                const SizedBox(height: ShiftSpacing.small),
+                _SwitcherRow<PortTimeRange>(
+                  options: PortTimeRange.values,
+                  selected: _range,
+                  labelOf: (r) => r.label,
+                  keyPrefix: 'port_range_',
+                  onSelected: (next) {
+                    setState(() => _range = next);
+                    _loadSeries();
+                  },
+                ),
+                const SizedBox(height: ShiftSpacing.medium),
+                Container(
+                  margin: const EdgeInsets.symmetric(
+                    horizontal: ShiftSpacing.side,
+                  ),
+                  padding: const EdgeInsets.all(ShiftSpacing.medium),
+                  decoration: BoxDecoration(
+                    color: palette.colors.surface,
+                    borderRadius: BorderRadius.circular(ShiftRadii.surface),
+                    border: Border.all(color: palette.colors.line),
+                  ),
+                  height: 180,
+                  child: _loading
+                      ? Center(child: ShiftSkeleton.block(height: 120))
+                      : _error != null
+                      ? Center(
+                          child: TextButton(
+                            onPressed: _loadSeries,
+                            child: const Text('Try again'),
+                          ),
+                        )
+                      : _series.isEmpty
+                      ? Center(
+                          child: Text(
+                            'No traffic samples for this range',
+                            style: ShiftTypography.detail.toTextStyle(
+                              color: palette.colors.muted,
+                              platform: palette.platform,
+                            ),
+                          ),
+                        )
+                      : _PortChart(series: _series, direction: _direction),
+                ),
+                const ShiftSectionHeader(title: 'Details'),
+                if (formatLinkSpeed(port.port.speedBps) != null) ...<Widget>[
+                  ShiftRow(
+                    title: 'Speed',
+                    value: formatLinkSpeed(port.port.speedBps),
+                  ),
+                  const ShiftHairlineDivider(),
+                ],
+                if (port.neighborName != null &&
+                    port.neighborName!.isNotEmpty) ...<Widget>[
+                  ShiftRow(title: 'Neighbor', value: port.neighborName),
+                  const ShiftHairlineDivider(),
+                ],
+                if (port.port.mtu != null) ...<Widget>[
+                  ShiftRow(title: 'MTU', value: '${port.port.mtu}'),
+                  const ShiftHairlineDivider(),
+                ],
+                if (port.port.duplex != null &&
+                    port.port.duplex!.isNotEmpty) ...<Widget>[
+                  ShiftRow(title: 'Duplex', value: port.port.duplex),
+                  const ShiftHairlineDivider(),
+                ],
+                if (port.port.inErrors != null || port.port.outErrors != null)
+                  ShiftRow(
+                    title: 'Errors (in / out)',
+                    value:
+                        '${(port.port.inErrors ?? 0).toInt()} / ${(port.port.outErrors ?? 0).toInt()}',
                   ),
               ],
             ),
           ),
-          _SwitcherRow<PortDirection>(
-            options: PortDirection.values,
-            selected: _direction,
-            labelOf: (d) => d.label,
-            keyPrefix: 'port_dir_',
-            onSelected: (next) => setState(() => _direction = next),
-          ),
-          const SizedBox(height: ShiftSpacing.small),
-          _SwitcherRow<PortTimeRange>(
-            options: PortTimeRange.values,
-            selected: _range,
-            labelOf: (r) => r.label,
-            keyPrefix: 'port_range_',
-            onSelected: (next) {
-              setState(() => _range = next);
-              _loadSeries();
-            },
-          ),
-          const SizedBox(height: ShiftSpacing.medium),
-          Container(
-            margin: const EdgeInsets.symmetric(horizontal: ShiftSpacing.side),
-            padding: const EdgeInsets.all(ShiftSpacing.medium),
-            decoration: BoxDecoration(
-              color: palette.colors.surface,
-              borderRadius: BorderRadius.circular(ShiftRadii.surface),
-              border: Border.all(color: palette.colors.line),
-            ),
-            height: 180,
-            child: _loading
-                ? Center(child: ShiftSkeleton.block(height: 120))
-                : _error != null
-                ? Center(
-                    child: TextButton(
-                      onPressed: _loadSeries,
-                      child: const Text('Try again'),
-                    ),
-                  )
-                : _series.isEmpty
-                ? Center(
-                    child: Text(
-                      'No traffic samples for this range',
-                      style: ShiftTypography.detail.toTextStyle(
-                        color: palette.colors.muted,
-                        platform: palette.platform,
-                      ),
-                    ),
-                  )
-                : _PortChart(series: _series, direction: _direction),
-          ),
-          const ShiftSectionHeader(title: 'Details'),
-          if (formatLinkSpeed(port.port.speedBps) != null) ...<Widget>[
-            ShiftRow(
-              title: 'Speed',
-              value: formatLinkSpeed(port.port.speedBps),
-            ),
-            const ShiftHairlineDivider(),
-          ],
-          if (port.neighborName != null &&
-              port.neighborName!.isNotEmpty) ...<Widget>[
-            ShiftRow(title: 'Neighbor', value: port.neighborName),
-            const ShiftHairlineDivider(),
-          ],
-          if (port.port.mtu != null) ...<Widget>[
-            ShiftRow(title: 'MTU', value: '${port.port.mtu}'),
-            const ShiftHairlineDivider(),
-          ],
-          if (port.port.duplex != null &&
-              port.port.duplex!.isNotEmpty) ...<Widget>[
-            ShiftRow(title: 'Duplex', value: port.port.duplex),
-            const ShiftHairlineDivider(),
-          ],
-          if (port.port.inErrors != null || port.port.outErrors != null)
-            ShiftRow(
-              title: 'Errors (in / out)',
-              value:
-                  '${(port.port.inErrors ?? 0).toInt()} / ${(port.port.outErrors ?? 0).toInt()}',
-            ),
         ],
       ),
     );

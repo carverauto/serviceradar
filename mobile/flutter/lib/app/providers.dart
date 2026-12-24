@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
@@ -90,6 +91,185 @@ final oauthSessionManagerProvider = Provider<OAuthSessionManager>((ref) {
     clock: ref.watch(clockProvider),
   );
 });
+
+const Duration _tokenRefreshLeadTime = Duration(seconds: 60);
+
+class _OAuthEndpointsCache {
+  final Map<String, OAuthEndpoints> _resolved = {};
+  final Map<String, Future<OAuthEndpoints?>> _inFlight = {};
+
+  Future<OAuthEndpoints?> get(ServiceRadarApi api, Uri baseUri) {
+    final key = baseUri.toString();
+    final cached = _resolved[key];
+    if (cached != null) return Future.value(cached);
+    final pending = _inFlight[key];
+    if (pending != null) return pending;
+
+    final future = () async {
+      try {
+        final result = await api.discover(baseUri);
+        if (result is DiscoveryParseSuccess) {
+          _resolved[key] = result.info.oauth;
+          return result.info.oauth;
+        }
+        return null;
+      } on MobileHttpException {
+        return null;
+      } finally {
+        _inFlight.remove(key);
+      }
+    }();
+    _inFlight[key] = future;
+    return future;
+  }
+}
+
+final _oauthEndpointsCacheProvider = Provider<_OAuthEndpointsCache>(
+  (ref) => _OAuthEndpointsCache(),
+);
+
+bool _tokenNeedsRefresh(StoredTokens tokens, DateTime now) {
+  final expiresAt = tokens.expiresAt;
+  final refreshToken = tokens.refreshToken;
+  if (expiresAt == null || refreshToken == null || refreshToken.isEmpty) {
+    return false;
+  }
+  return !expiresAt.isAfter(now.add(_tokenRefreshLeadTime));
+}
+
+/// Resolves and refreshes OAuth access tokens via [OAuthSessionManager].
+class AuthTokenResolver {
+  AuthTokenResolver(this._ref);
+
+  final Ref _ref;
+
+  /// Returns a valid bearer token for [installation], proactively refreshing
+  /// when expiring soon (or forcing a refresh after a 401).
+  Future<String?> resolve({
+    required InstallationRecord installation,
+    required Uri baseUri,
+    bool forceRefresh = false,
+  }) async {
+    final store = _ref.read(installationStoreProvider);
+    final tokens = await store.loadTokens(installation.id);
+    if (tokens == null || tokens.accessToken.isEmpty) return null;
+
+    final now = _ref.read(clockProvider).now();
+    if (!forceRefresh && !_tokenNeedsRefresh(tokens, now)) {
+      return tokens.accessToken;
+    }
+
+    final refreshToken = tokens.refreshToken;
+    if (refreshToken == null || refreshToken.isEmpty) {
+      return forceRefresh ? null : tokens.accessToken;
+    }
+
+    final endpoints = await _ref
+        .read(_oauthEndpointsCacheProvider)
+        .get(_ref.read(serviceRadarApiProvider), baseUri);
+    if (endpoints == null) {
+      return forceRefresh ? null : tokens.accessToken;
+    }
+
+    final outcome = await _ref
+        .read(oauthSessionManagerProvider)
+        .refresh(
+          installation: installation,
+          baseUri: baseUri,
+          endpoints: endpoints,
+          respectRetryWindow: !forceRefresh,
+        );
+
+    switch (outcome.status) {
+      case RefreshStatus.refreshed:
+        return outcome.accessToken;
+      case RefreshStatus.unanswered:
+        return forceRefresh ? null : tokens.accessToken;
+      case RefreshStatus.interrupted:
+        return (await store.loadTokens(installation.id))?.accessToken;
+      case RefreshStatus.sessionEnded:
+        if (_ref.mounted) {
+          unawaited(_ref.read(installationsProvider.notifier).reload());
+        }
+        return null;
+      case RefreshStatus.noToken:
+        return null;
+    }
+  }
+}
+
+final authTokenResolverProvider = Provider<AuthTokenResolver>(
+  AuthTokenResolver.new,
+);
+
+/// Returns a valid bearer token for [installation], proactively refreshing via
+/// [OAuthSessionManager] when expiring soon (or forcing a refresh after a 401).
+Future<String?> resolveValidAccessToken(
+  Ref ref, {
+  required InstallationRecord installation,
+  required Uri baseUri,
+  bool forceRefresh = false,
+}) => ref
+    .read(authTokenResolverProvider)
+    .resolve(
+      installation: installation,
+      baseUri: baseUri,
+      forceRefresh: forceRefresh,
+    );
+
+Future<T> _runWithAuthRetry<T>(
+  Ref ref, {
+  required InstallationRecord installation,
+  required Uri baseUri,
+  required String initialToken,
+  required Future<T> Function(String accessToken) action,
+}) async {
+  try {
+    return await action(initialToken);
+  } on MobileHttpException catch (err) {
+    if (err.statusCode != 401) rethrow;
+    final refreshed = await resolveValidAccessToken(
+      ref,
+      installation: installation,
+      baseUri: baseUri,
+      forceRefresh: true,
+    );
+    if (refreshed == null || refreshed == initialToken) rethrow;
+    return action(refreshed);
+  }
+}
+
+class _SafeSrqlResult {
+  const _SafeSrqlResult({this.result, this.error});
+
+  final SrqlResult? result;
+  final MobileHttpException? error;
+
+  bool get ok => result != null;
+}
+
+Future<_SafeSrqlResult> _runSafeSrql(
+  Ref ref, {
+  required InstallationRecord installation,
+  required Uri baseUri,
+  required String accessToken,
+  required String query,
+}) async {
+  final api = ref.read(serviceRadarApiProvider);
+  try {
+    final result = await _runWithAuthRetry(
+      ref,
+      installation: installation,
+      baseUri: baseUri,
+      initialToken: accessToken,
+      action: (token) =>
+          api.runSrqlQuery(baseUri: baseUri, accessToken: token, query: query),
+    );
+    return _SafeSrqlResult(result: result);
+  } on MobileHttpException catch (err) {
+    return _SafeSrqlResult(error: err);
+  }
+}
 
 // ---- App lock reactive state ----
 
@@ -274,20 +454,27 @@ class BootstrapNotifier extends AsyncNotifier<BootstrapInfo?> {
     final installation = ref.watch(activeInstallationProvider);
     if (installation == null) return null;
 
-    final store = ref.watch(installationStoreProvider);
-    final tokens = await store.loadTokens(installation.id);
-    if (tokens == null) return null;
-
     final baseUri = ServiceRadarApi.normalizeServerAddress(
       installation.serverAddress,
     );
     if (baseUri == null) return null;
 
+    final accessToken = await resolveValidAccessToken(
+      ref,
+      installation: installation,
+      baseUri: baseUri,
+    );
+    if (accessToken == null) return null;
+
     final api = ref.watch(serviceRadarApiProvider);
     try {
-      return await api.getBootstrap(
+      return await _runWithAuthRetry(
+        ref,
+        installation: installation,
         baseUri: baseUri,
-        accessToken: tokens.accessToken,
+        initialToken: accessToken,
+        action: (token) =>
+            api.getBootstrap(baseUri: baseUri, accessToken: token),
       );
     } on MobileHttpException {
       return null;
@@ -511,8 +698,29 @@ AlertRecord _withStatus(
 }
 
 class AlertsController extends Notifier<AlertsState> {
+  String? _lastLoadedInstallationId;
+  Future<void>? _inFlightRefresh;
+  String? _inFlightInstallationId;
+
   @override
-  AlertsState build() => const AlertsState();
+  AlertsState build() {
+    final installationId = ref.watch(
+      activeInstallationProvider.select((rec) => rec?.id),
+    );
+    ref.listen(appLockStateProvider.select((s) => s.isLocked), (prev, next) {
+      if (prev == true && next == false) {
+        unawaited(refresh());
+      }
+    });
+    if (installationId == null) {
+      _lastLoadedInstallationId = null;
+    } else if (!ref.read(appLockStateProvider).isLocked &&
+        _lastLoadedInstallationId != installationId) {
+      _lastLoadedInstallationId = installationId;
+      Future.microtask(refresh);
+    }
+    return const AlertsState();
+  }
 
   void setFilter(AlertFilter filter) {
     state = state.copyWith(filter: filter);
@@ -526,19 +734,53 @@ class AlertsController extends Notifier<AlertsState> {
     state = state.copyWith(routeMissingBannerVisible: false);
   }
 
-  Future<void> refresh() async {
-    if (ref.read(appLockStateProvider).isLocked) return;
+  Future<void> refresh() {
+    if (ref.read(appLockStateProvider).isLocked) return Future.value();
     final installation = ref.read(activeInstallationProvider);
-    if (installation == null) return;
+    if (installation == null) return Future.value();
 
-    final store = ref.read(installationStoreProvider);
+    final existing = _inFlightRefresh;
+    if (existing != null && _inFlightInstallationId == installation.id) {
+      return existing;
+    }
+
+    final future = _doRefresh(installation);
+    _inFlightRefresh = future;
+    _inFlightInstallationId = installation.id;
+    future.whenComplete(() {
+      if (identical(_inFlightRefresh, future)) {
+        _inFlightRefresh = null;
+        _inFlightInstallationId = null;
+      }
+    });
+    return future;
+  }
+
+  Future<void> _doRefresh(InstallationRecord installation) async {
+    final installationId = installation.id;
     final api = ref.read(serviceRadarApiProvider);
     final clock = ref.read(clockProvider);
     final baseUri = ServiceRadarApi.normalizeServerAddress(
       installation.serverAddress,
     );
-    final tokens = await store.loadTokens(installation.id);
-    if (baseUri == null || tokens == null) return;
+    if (baseUri == null) return;
+
+    final accessToken = await resolveValidAccessToken(
+      ref,
+      installation: installation,
+      baseUri: baseUri,
+    );
+    if (!ref.mounted ||
+        ref.read(activeInstallationProvider)?.id != installationId) {
+      return;
+    }
+    if (accessToken == null) {
+      // Allow auto-load to re-fire once sign-in stores tokens.
+      if (_lastLoadedInstallationId == installationId) {
+        _lastLoadedInstallationId = null;
+      }
+      return;
+    }
 
     state = state.copyWith(
       isRefreshing: true,
@@ -548,11 +790,46 @@ class AlertsController extends Notifier<AlertsState> {
     );
 
     try {
-      final result = await api.runSrqlQuery(
-        baseUri: baseUri,
-        accessToken: tokens.accessToken,
-        query: SrqlQueryBuilder.openAlerts(limit: 100),
-      );
+      SrqlResult result;
+      try {
+        result = await _runWithAuthRetry(
+          ref,
+          installation: installation,
+          baseUri: baseUri,
+          initialToken: accessToken,
+          action: (token) => api.runSrqlQuery(
+            baseUri: baseUri,
+            accessToken: token,
+            query: SrqlQueryBuilder.openAlerts(limit: 100),
+          ),
+        );
+      } on MobileHttpException catch (err) {
+        if (err.statusCode != 400) rethrow;
+        final fallbackToken =
+            await resolveValidAccessToken(
+              ref,
+              installation: installation,
+              baseUri: baseUri,
+            ) ??
+            accessToken;
+        result = await _runWithAuthRetry(
+          ref,
+          installation: installation,
+          baseUri: baseUri,
+          initialToken: fallbackToken,
+          action: (token) => api.runSrqlQuery(
+            baseUri: baseUri,
+            accessToken: token,
+            query:
+                'in:alerts $openAlertStatuses sort:triggered_at:desc limit:100',
+          ),
+        );
+      }
+      if (!ref.mounted ||
+          ref.read(activeInstallationProvider)?.id != installationId) {
+        return;
+      }
+
       final parsed = [
         for (final row in result.results) AlertRecord.fromJson(row),
       ]..sort(_compareAlerts);
@@ -566,6 +843,10 @@ class AlertsController extends Notifier<AlertsState> {
         clearError: true,
       );
     } on MobileHttpException catch (err) {
+      if (!ref.mounted ||
+          ref.read(activeInstallationProvider)?.id != installationId) {
+        return;
+      }
       state = state.copyWith(
         isLoading: false,
         isRefreshing: false,
@@ -636,16 +917,19 @@ class AlertsController extends Notifier<AlertsState> {
     }
 
     final installation = ref.read(activeInstallationProvider);
-    final store = ref.read(installationStoreProvider);
     final api = ref.read(serviceRadarApiProvider);
     final baseUri = installation == null
         ? null
         : ServiceRadarApi.normalizeServerAddress(installation.serverAddress);
-    final tokens = installation == null
+    final accessToken = installation == null || baseUri == null
         ? null
-        : await store.loadTokens(installation.id);
+        : await resolveValidAccessToken(
+            ref,
+            installation: installation,
+            baseUri: baseUri,
+          );
 
-    if (baseUri == null || tokens == null) {
+    if (installation == null || baseUri == null || accessToken == null) {
       state = state.copyWith(alerts: rollbackAlerts);
       return;
     }
@@ -662,11 +946,17 @@ class AlertsController extends Notifier<AlertsState> {
         continue;
       }
       try {
-        final result = await api.alertAction(
+        final result = await _runWithAuthRetry(
+          ref,
+          installation: installation,
           baseUri: baseUri,
-          accessToken: tokens.accessToken,
-          alertId: id,
-          action: AlertActionType.acknowledge,
+          initialToken: accessToken,
+          action: (token) => api.alertAction(
+            baseUri: baseUri,
+            accessToken: token,
+            alertId: id,
+            action: AlertActionType.acknowledge,
+          ),
         );
         switch (result) {
           case AlertActionApplied(:final alert):
@@ -705,7 +995,7 @@ class AlertsController extends Notifier<AlertsState> {
       routeMissingBannerVisible: routeMissing,
       notice: notice,
       clearNotice: notice == null,
-      serverName: installation?.displayName ?? state.serverName,
+      serverName: installation.displayName,
     );
 
     if (anyDeleted) {
@@ -721,24 +1011,35 @@ class AlertsController extends Notifier<AlertsState> {
   }) async {
     if (ref.read(appLockStateProvider).isLocked) return null;
     final installation = ref.read(activeInstallationProvider);
-    final store = ref.read(installationStoreProvider);
     final api = ref.read(serviceRadarApiProvider);
     final baseUri = installation == null
         ? null
         : ServiceRadarApi.normalizeServerAddress(installation.serverAddress);
-    final tokens = installation == null
+    final accessToken = installation == null || baseUri == null
         ? null
-        : await store.loadTokens(installation.id);
-    if (baseUri == null || tokens == null) return null;
+        : await resolveValidAccessToken(
+            ref,
+            installation: installation,
+            baseUri: baseUri,
+          );
+    if (installation == null || baseUri == null || accessToken == null) {
+      return null;
+    }
 
     try {
-      final result = await api.alertAction(
+      final result = await _runWithAuthRetry(
+        ref,
+        installation: installation,
         baseUri: baseUri,
-        accessToken: tokens.accessToken,
-        alertId: alertId,
-        action: action,
-        snoozeDuration: snoozeDuration,
-        note: note,
+        initialToken: accessToken,
+        action: (token) => api.alertAction(
+          baseUri: baseUri,
+          accessToken: token,
+          alertId: alertId,
+          action: action,
+          snoozeDuration: snoozeDuration,
+          note: note,
+        ),
       );
       switch (result) {
         case AlertActionApplied(:final alert):
@@ -750,7 +1051,7 @@ class AlertsController extends Notifier<AlertsState> {
         case AlertActionNotFound(kind: AlertNotFoundKind.routeMissing):
           state = state.copyWith(
             routeMissingBannerVisible: true,
-            serverName: installation?.displayName ?? state.serverName,
+            serverName: installation.displayName,
           );
         case AlertActionNotFound(kind: AlertNotFoundKind.alertDeleted):
           state = state.copyWith(
@@ -796,6 +1097,7 @@ class HomeDataState {
   const HomeDataState({
     this.counts = const HomeCounts(),
     this.recentEvents = const [],
+    this.traffic,
     this.laneSeries = const [],
     this.failureSteps = const [],
     this.lastUpdatedAt,
@@ -806,6 +1108,7 @@ class HomeDataState {
 
   final HomeCounts counts;
   final List<HomeEventItem> recentEvents;
+  final HomeTrafficSummary? traffic;
   final List<OneDayLaneData> laneSeries;
   final List<FailureStep> failureSteps;
   final DateTime? lastUpdatedAt;
@@ -833,6 +1136,8 @@ class HomeDataState {
   HomeDataState copyWith({
     HomeCounts? counts,
     List<HomeEventItem>? recentEvents,
+    HomeTrafficSummary? traffic,
+    bool clearTraffic = false,
     List<OneDayLaneData>? laneSeries,
     List<FailureStep>? failureSteps,
     DateTime? lastUpdatedAt,
@@ -844,6 +1149,7 @@ class HomeDataState {
     return HomeDataState(
       counts: counts ?? this.counts,
       recentEvents: recentEvents ?? this.recentEvents,
+      traffic: clearTraffic ? null : (traffic ?? this.traffic),
       laneSeries: laneSeries ?? this.laneSeries,
       failureSteps: failureSteps ?? this.failureSteps,
       lastUpdatedAt: lastUpdatedAt ?? this.lastUpdatedAt,
@@ -854,72 +1160,575 @@ class HomeDataState {
   }
 }
 
+double? _parseTrafficBytes(Map<String, Object?>? row) {
+  if (row == null) return null;
+  final value =
+      asDouble(row['value']) ??
+      asDouble(row['bytes_total']) ??
+      asDouble(row['total_bytes']) ??
+      asDouble(row['sum']);
+  if (value == null || value < 0) return null;
+  return value;
+}
+
+(String, String) _formatBitRate(double bps) {
+  String fmt(double v) => v.toStringAsFixed(v >= 100 ? 0 : (v >= 10 ? 1 : 2));
+  if (bps >= 1e9) return (fmt(bps / 1e9), 'Gbit/s');
+  if (bps >= 1e6) return (fmt(bps / 1e6), 'Mbit/s');
+  if (bps >= 1e3) return (fmt(bps / 1e3), 'kbit/s');
+  return (bps.toStringAsFixed(0), 'bit/s');
+}
+
+String? _formatReferenceRate(double maxBps) {
+  if (maxBps <= 0) return null;
+  final (scale, unit) = maxBps >= 1e9
+      ? (1e9, 'Gbit/s')
+      : maxBps >= 1e6
+      ? (1e6, 'Mbit/s')
+      : maxBps >= 1e3
+      ? (1e3, 'kbit/s')
+      : (1.0, 'bit/s');
+  final target = (maxBps / 2) / scale;
+  if (target <= 0) return null;
+  final magnitude = math
+      .pow(10, (math.log(target) / math.ln10).floor())
+      .toDouble();
+  final normalized = target / magnitude;
+  final step = normalized >= 7.5
+      ? 10.0
+      : normalized >= 3.5
+      ? 5.0
+      : normalized >= 1.5
+      ? 2.0
+      : 1.0;
+  final nice = step * magnitude;
+  final labelNum = nice >= 10 || nice == nice.roundToDouble()
+      ? nice.round().toString()
+      : nice.toStringAsFixed(1);
+  return '$labelNum $unit';
+}
+
+bool _isStarRocksRequired(BootstrapInfo? bootstrap) {
+  final feature = bootstrap?.features[MobileFeatureId.flows.wireName];
+  return feature != null &&
+      !feature.available &&
+      feature.reason == FeatureUnavailableReason.starrocksRequired;
+}
+
+bool _srqlErrorMentionsStarRocks(_SafeSrqlResult safe) {
+  if (safe.result?.error?.toLowerCase().contains('starrocks_required') ==
+      true) {
+    return true;
+  }
+  final body = safe.error?.responseBody?.toLowerCase();
+  return body != null && body.contains('starrocks_required');
+}
+
+(OneDayLaneData, List<FailureStep>) _buildOutagesLaneAndSteps(
+  List<Map<String, Object?>> rows,
+  DateTime windowStart,
+  DateTime now,
+) {
+  final counts = List<int>.filled(24, 0);
+  final parsedTransitions = <(DateTime, String)>[];
+
+  for (final row in rows) {
+    final ts = asDateTime(row['changed_at']) ?? asDateTime(row['time']);
+    if (ts == null) continue;
+    final uid = asString(row['device_uid']) ?? asString(row['device_id']) ?? '';
+    parsedTransitions.add((ts.toUtc(), uid));
+    final offsetSeconds = ts.toUtc().difference(windowStart).inSeconds;
+    if (offsetSeconds >= 0) {
+      final bucket = (offsetSeconds ~/ 3600).clamp(0, 23);
+      counts[bucket]++;
+    }
+  }
+
+  final segments = [
+    for (final c in counts)
+      if (c >= 3)
+        LaneSegmentStatus.critical
+      else if (c > 0)
+        LaneSegmentStatus.warning
+      else
+        LaneSegmentStatus.ok,
+  ];
+  final total = parsedTransitions.length;
+  final lane = OneDayLaneData(
+    label: 'Outages',
+    summary: total == 0 ? 'None' : '$total ${total == 1 ? 'drop' : 'drops'}',
+    segments: segments,
+  );
+
+  parsedTransitions.sort((a, b) => b.$1.compareTo(a.$1));
+  final recent = parsedTransitions.take(4).toList().reversed.toList();
+  final steps = <FailureStep>[];
+  if (recent.isNotEmpty) {
+    final origin = recent.first.$1;
+    for (var i = 0; i < recent.length; i++) {
+      final (ts, uid) = recent[i];
+      final diffMinutes = ts.difference(origin).inMinutes.clamp(0, 1440);
+      final offsetLabel = i == 0
+          ? '0m'
+          : diffMinutes < 60
+          ? '+${diffMinutes}m'
+          : '+${diffMinutes ~/ 60}h';
+      steps.add(
+        FailureStep(
+          label: uid.isNotEmpty ? uid : 'Device',
+          offsetLabel: offsetLabel,
+          timestamp: ts,
+          severity: AlertSeverity.critical,
+          deviceUid: uid.isNotEmpty ? uid : null,
+        ),
+      );
+    }
+  }
+  return (lane, steps);
+}
+
+OneDayLaneData _buildAlertsLane(List<Map<String, Object?>> rows) {
+  var total = 0;
+  var critical = 0;
+  var warning = 0;
+  for (final row in rows) {
+    final count = asInt(row['alerts']) ?? asInt(row['count']) ?? 0;
+    total += count;
+    final sev = AlertSeverity.fromWire(asString(row['severity']));
+    if (sev.isHighPriority) {
+      critical += count;
+    } else if (sev == AlertSeverity.warning) {
+      warning += count;
+    }
+  }
+  final status = critical > 0
+      ? LaneSegmentStatus.critical
+      : warning > 0
+      ? LaneSegmentStatus.warning
+      : LaneSegmentStatus.ok;
+  final summary = total == 0
+      ? 'None'
+      : critical > 0
+      ? '$total raised · $critical critical'
+      : '$total raised';
+  return OneDayLaneData(label: 'Alerts', summary: summary, segments: [status]);
+}
+
+OneDayLaneData? _buildLogErrorsLane({
+  required _SafeSrqlResult hourly,
+  required _SafeSrqlResult? rollupFallback,
+  required DateTime windowStart,
+}) {
+  if (hourly.ok) {
+    final counts = List<int>.filled(24, 0);
+    var total = 0;
+    for (final row in hourly.result!.results) {
+      final count = asInt(row['errors']) ?? asInt(row['count']) ?? 0;
+      total += count;
+      final ts =
+          asDateTime(row['bucket']) ??
+          asDateTime(row['time']) ??
+          asDateTime(row['timestamp']);
+      if (ts != null) {
+        final offsetSeconds = ts.toUtc().difference(windowStart).inSeconds;
+        if (offsetSeconds >= 0) {
+          counts[(offsetSeconds ~/ 3600).clamp(0, 23)] += count;
+        }
+      }
+    }
+    final segments = [
+      for (final c in counts)
+        if (c >= 10)
+          LaneSegmentStatus.critical
+        else if (c > 0)
+          LaneSegmentStatus.warning
+        else
+          LaneSegmentStatus.ok,
+    ];
+    return OneDayLaneData(
+      label: 'Log errors',
+      summary: total == 0 ? 'None' : '$total in 24h',
+      segments: segments,
+    );
+  }
+  if (rollupFallback != null && rollupFallback.ok) {
+    final row = rollupFallback.result!.results.firstOrNull;
+    if (row == null) return null;
+    final errors = (asInt(row['fatal']) ?? 0) + (asInt(row['error']) ?? 0);
+    final warnings = asInt(row['warning']) ?? 0;
+    final status = errors > 0
+        ? LaneSegmentStatus.critical
+        : warnings > 0
+        ? LaneSegmentStatus.warning
+        : LaneSegmentStatus.ok;
+    final summary = errors > 0
+        ? '$errors errors (1h)'
+        : warnings > 0
+        ? '$warnings warnings (1h)'
+        : 'None (1h)';
+    return OneDayLaneData(
+      label: 'Log errors',
+      summary: summary,
+      segments: [status],
+    );
+  }
+  return null;
+}
+
+HomeTrafficSummary? _buildHomeTrafficSummary({
+  required _SafeSrqlResult? daySeries,
+  required _SafeSrqlResult? hourTotal,
+  required _SafeSrqlResult? topSender,
+  required DateTime windowStart,
+  required DateTime referenceTime,
+}) {
+  if (daySeries == null ||
+      !daySeries.ok ||
+      _srqlErrorMentionsStarRocks(daySeries)) {
+    return null;
+  }
+  final bucketBytes = List<double>.filled(24, 0);
+  var parsedRows = 0;
+  for (final row in daySeries.result!.results) {
+    final ts =
+        asDateTime(row['bucket']) ??
+        asDateTime(row['timestamp']) ??
+        asDateTime(row['time']);
+    final bytes = _parseTrafficBytes(row);
+    if (ts == null || bytes == null) continue;
+    final offsetSeconds = ts.toUtc().difference(windowStart).inSeconds;
+    if (offsetSeconds >= 0) {
+      bucketBytes[(offsetSeconds ~/ 3600).clamp(0, 23)] += bytes;
+      parsedRows++;
+    }
+  }
+  if (parsedRows == 0) return null;
+
+  final points = [for (final b in bucketBytes) (b * 8.0) / 3600.0];
+  final hourTotalBytes =
+      hourTotal != null &&
+          hourTotal.ok &&
+          !_srqlErrorMentionsStarRocks(hourTotal)
+      ? _parseTrafficBytes(hourTotal.result!.results.firstOrNull)
+      : null;
+  final currentBps = hourTotalBytes != null
+      ? (hourTotalBytes * 8.0) / 3600.0
+      : points.last;
+  final (value, unit) = _formatBitRate(currentBps);
+  final maxBps = points.reduce(math.max);
+
+  String? topSenderLabel;
+  if (topSender != null &&
+      topSender.ok &&
+      !_srqlErrorMentionsStarRocks(topSender)) {
+    final row = topSender.result!.results.firstOrNull;
+    final ip = row == null ? null : asString(row['src_endpoint_ip'])?.trim();
+    if (ip != null && ip.isNotEmpty) {
+      final senderBytes = _parseTrafficBytes(row);
+      if (senderBytes != null &&
+          senderBytes > 0 &&
+          hourTotalBytes != null &&
+          hourTotalBytes > 0 &&
+          senderBytes <= hourTotalBytes * 1.01) {
+        final pct = ((senderBytes / hourTotalBytes) * 100).round().clamp(
+          1,
+          100,
+        );
+        topSenderLabel = '$ip, $pct%';
+      } else {
+        topSenderLabel = ip;
+      }
+    }
+  }
+
+  return HomeTrafficSummary(
+    headline: 'Reported traffic at ${formatShortTime(referenceTime)}',
+    value: value,
+    unit: unit,
+    points: points,
+    topSenderLabel: topSenderLabel,
+    referenceLabel: _formatReferenceRate(maxBps),
+  );
+}
+
 class HomeDataController extends Notifier<HomeDataState> {
+  String? _lastLoadedInstallationId;
+  Future<void>? _inFlightRefresh;
+  String? _inFlightInstallationId;
+
   @override
-  HomeDataState build() => const HomeDataState();
+  HomeDataState build() {
+    final installationId = ref.watch(
+      activeInstallationProvider.select((rec) => rec?.id),
+    );
+    ref.listen(appLockStateProvider.select((s) => s.isLocked), (prev, next) {
+      if (prev == true && next == false) {
+        unawaited(refresh());
+      }
+    });
+    if (installationId == null) {
+      _lastLoadedInstallationId = null;
+    } else if (!ref.read(appLockStateProvider).isLocked &&
+        _lastLoadedInstallationId != installationId) {
+      _lastLoadedInstallationId = installationId;
+      Future.microtask(refresh);
+    }
+    return const HomeDataState();
+  }
 
-  Future<void> refresh() async {
-    if (ref.read(appLockStateProvider).isLocked) return;
+  Future<void> refresh() {
+    if (ref.read(appLockStateProvider).isLocked) return Future.value();
     final installation = ref.read(activeInstallationProvider);
-    if (installation == null) return;
+    if (installation == null) return Future.value();
 
-    final store = ref.read(installationStoreProvider);
-    final api = ref.read(serviceRadarApiProvider);
+    final existing = _inFlightRefresh;
+    if (existing != null && _inFlightInstallationId == installation.id) {
+      return existing;
+    }
+
+    final future = _doRefresh(installation);
+    _inFlightRefresh = future;
+    _inFlightInstallationId = installation.id;
+    future.whenComplete(() {
+      if (identical(_inFlightRefresh, future)) {
+        _inFlightRefresh = null;
+        _inFlightInstallationId = null;
+      }
+    });
+    return future;
+  }
+
+  Future<void> _doRefresh(InstallationRecord installation) async {
+    final installationId = installation.id;
     final clock = ref.read(clockProvider);
     final baseUri = ServiceRadarApi.normalizeServerAddress(
       installation.serverAddress,
     );
-    final tokens = await store.loadTokens(installation.id);
-    if (baseUri == null || tokens == null) return;
+    if (baseUri == null) return;
+
+    final accessToken = await resolveValidAccessToken(
+      ref,
+      installation: installation,
+      baseUri: baseUri,
+    );
+    if (!ref.mounted ||
+        ref.read(activeInstallationProvider)?.id != installationId) {
+      return;
+    }
+    if (accessToken == null) {
+      if (_lastLoadedInstallationId == installationId) {
+        _lastLoadedInstallationId = null;
+      }
+      return;
+    }
 
     state = state.copyWith(isLoading: true, clearError: true);
 
-    try {
-      final results = await Future.wait([
-        api.runSrqlQuery(
-          baseUri: baseUri,
-          accessToken: tokens.accessToken,
-          query: SrqlQueryBuilder.devicesByAvailability(),
-        ),
-        api.runSrqlQuery(
-          baseUri: baseUri,
-          accessToken: tokens.accessToken,
-          query: SrqlQueryBuilder.devicesByRisk(),
-        ),
-        api.runSrqlQuery(
-          baseUri: baseUri,
-          accessToken: tokens.accessToken,
-          query: SrqlQueryBuilder.largeInstallEvents(
-            time: 'last_12h',
-            limit: 20,
-          ),
-        ),
-      ]);
+    final nowUtc = clock.now().toUtc();
+    final dayStart = nowUtc.subtract(const Duration(hours: 24));
+    final hourStart = nowUtc.subtract(const Duration(hours: 1));
+    final skipFlows = _isStarRocksRequired(ref.read(bootstrapProvider).value);
 
-      final availRows = results[0].results;
+    Future<_SafeSrqlResult> safe(String query) => _runSafeSrql(
+      ref,
+      installation: installation,
+      baseUri: baseUri,
+      accessToken: accessToken,
+      query: query,
+    );
+
+    Future<_SafeSrqlResult> safeOptional(String query) async {
+      try {
+        return await safe(query);
+      } on Object {
+        return const _SafeSrqlResult();
+      }
+    }
+
+    final logErrorsQuery =
+        'in:logs $logErrorSeverityFilter ${srqlTimeRange(dayStart, nowUtc)} '
+        'stats:"count() as errors by time:1h" limit:25';
+    final topSenderQuery =
+        'in:flows ${srqlTimeRange(hourStart, nowUtc)} '
+        'stats:"sum(bytes_total) as total_bytes by src_endpoint_ip" '
+        'sort:total_bytes:desc limit:1';
+
+    final results = await Future.wait([
+      safe(SrqlQueryBuilder.devicesByAvailability()), // 0
+      safe(SrqlQueryBuilder.devicesByRisk()), // 1
+      safe(SrqlQueryBuilder.camerasByState()), // 2
+      safe(SrqlQueryBuilder.servicesTotals(time: 'last_1h')), // 3
+      safe('in:otel_traces time:last_1h rollup_stats:summary'), // 4
+      safe('in:events time:last_24h stats:"count() as total"'), // 5
+      safe(
+        SrqlQueryBuilder.largeInstallEvents(time: 'last_12h', limit: 20),
+      ), // 6
+      safe(
+        'in:device_availability_history time:last_24h '
+        'from_state:available to_state:unavailable '
+        'sort:changed_at:desc limit:500',
+      ), // 7
+      safe(SrqlQueryBuilder.raisedAlerts(time: 'last_24h', limit: 20)), // 8
+      safe(logErrorsQuery), // 9
+      if (!skipFlows) ...[
+        safeOptional(
+          SrqlQueryBuilder.trafficOverTime(
+            start: dayStart,
+            end: nowUtc,
+            bucket: '1h',
+            limit: 500,
+          ),
+        ), // 10
+        safeOptional(
+          SrqlQueryBuilder.trafficTotal(start: hourStart, end: nowUtc),
+        ), // 11
+        safeOptional(topSenderQuery), // 12
+      ],
+    ]);
+
+    if (!ref.mounted ||
+        ref.read(activeInstallationProvider)?.id != installationId) {
+      return;
+    }
+
+    final availRes = results[0];
+    final riskRes = results[1];
+    final camerasRes = results[2];
+    final servicesRes = results[3];
+    final requestsRes = results[4];
+    final eventsCountRes = results[5];
+    final events12hRes = results[6];
+    final outagesRes = results[7];
+    final alerts24hRes = results[8];
+    final logErrorsRes = results[9];
+    final flowsDayRes = skipFlows ? null : results[10];
+    final flowsTotalRes = skipFlows ? null : results[11];
+    final flowsTopRes = skipFlows ? null : results[12];
+
+    _SafeSrqlResult? logRollupRes;
+    if (logErrorsRes.error?.statusCode == 400) {
+      logRollupRes = await safe('in:logs time:last_1h rollup_stats:severity');
+      if (!ref.mounted ||
+          ref.read(activeInstallationProvider)?.id != installationId) {
+        return;
+      }
+    }
+
+    final coreResults = [
+      availRes,
+      riskRes,
+      eventsCountRes,
+      events12hRes,
+      alerts24hRes,
+    ];
+    if (coreResults.every((r) => !r.ok)) {
+      final firstErr = coreResults
+          .map((r) => r.error)
+          .whereType<MobileHttpException>()
+          .firstOrNull;
+      final isOffline =
+          firstErr != null &&
+          (firstErr.kind == MobileHttpErrorKind.offline ||
+              firstErr.kind == MobileHttpErrorKind.timeout);
+      state = state.copyWith(
+        isLoading: false,
+        isOffline: isOffline,
+        error: firstErr?.userMessage ?? 'Unable to load overview data.',
+      );
+      return;
+    }
+
+    final prev = state.counts;
+    var devicesOnline = prev.devicesOnline;
+    var devicesOffline = prev.devicesOffline;
+    var devicesTotal = prev.devicesTotal;
+    if (availRes.ok) {
       var online = 0;
       var offline = 0;
-      for (final row in availRows) {
-        final key = (asString(row['availability']) ?? '').toLowerCase();
+      var unknown = 0;
+      for (final row in availRes.result!.results) {
+        final key =
+            (asString(row['availability']) ??
+                    asString(row['availability_state']) ??
+                    '')
+                .toLowerCase();
         final count = asInt(row['devices']) ?? 0;
         if (key == 'available' || key == 'online') {
           online += count;
         } else if (key == 'unavailable' || key == 'offline') {
           offline += count;
+        } else {
+          unknown += count;
         }
       }
+      devicesOnline = online;
+      devicesOffline = offline;
+      devicesTotal = online + offline + unknown;
+    }
 
-      var riskHigh = 0;
-      for (final row in results[1].results) {
+    var riskHigh = prev.riskHighCount;
+    if (riskRes.ok) {
+      riskHigh = 0;
+      for (final row in riskRes.result!.results) {
         final level = (asString(row['risk_level']) ?? '').toLowerCase();
         if (level == 'critical' || level == 'high') {
           riskHigh += asInt(row['devices']) ?? 0;
         }
       }
+    }
 
-      final events = <HomeEventItem>[];
-      for (final row in results[2].results) {
-        events.add(
+    var camerasOnline = prev.camerasOnline;
+    var camerasTotal = prev.camerasTotal;
+    if (camerasRes.ok) {
+      var online = 0;
+      var offline = 0;
+      for (final row in camerasRes.result!.results) {
+        final key =
+            (asString(row['availability_status']) ??
+                    asString(row['availability']) ??
+                    '')
+                .toLowerCase();
+        final count = asInt(row['cameras']) ?? 0;
+        if (key == 'available' || key == 'online') {
+          online += count;
+        } else if (key == 'unavailable' ||
+            key == 'offline' ||
+            key == 'missing') {
+          offline += count;
+        }
+      }
+      camerasOnline = online;
+      camerasTotal = online + offline;
+    }
+
+    var servicesTotal = prev.servicesTotal;
+    var servicesUp = prev.servicesUp;
+    if (servicesRes.ok) {
+      final row = servicesRes.result!.results.firstOrNull;
+      if (row != null) {
+        final up = asInt(row['available']) ?? 0;
+        final down = asInt(row['unavailable']) ?? 0;
+        servicesUp = up;
+        servicesTotal = asInt(row['total']) ?? (up + down);
+      }
+    }
+
+    var requestsTotal = prev.requestsTotal;
+    var requestsFailed = prev.requestsFailed;
+    if (requestsRes.ok) {
+      final row = requestsRes.result!.results.firstOrNull;
+      if (row != null) {
+        requestsTotal = asInt(row['total']) ?? 0;
+        requestsFailed = asInt(row['errors']) ?? 0;
+      }
+    }
+
+    var recentEvents = state.recentEvents;
+    var eventsCount = prev.eventsLast12h;
+    if (events12hRes.ok) {
+      final parsed = <HomeEventItem>[];
+      for (final row in events12hRes.result!.results) {
+        parsed.add(
           HomeEventItem(
             id: asStringOrEmpty(row['id']),
             title:
@@ -933,31 +1742,82 @@ class HomeDataController extends Notifier<HomeDataState> {
           ),
         );
       }
-
-      final now = clock.now();
-      state = state.copyWith(
-        counts: HomeCounts(
-          devicesTotal: online + offline,
-          devicesOnline: online,
-          devicesOffline: offline,
-          riskHighCount: riskHigh,
-          eventsLast12h: events.length,
-        ),
-        recentEvents: events,
-        lastUpdatedAt: now,
-        isLoading: false,
-        isOffline: false,
-        clearError: true,
-      );
-    } on MobileHttpException catch (err) {
-      state = state.copyWith(
-        isLoading: false,
-        isOffline:
-            err.kind == MobileHttpErrorKind.offline ||
-            err.kind == MobileHttpErrorKind.timeout,
-        error: err.userMessage,
-      );
+      recentEvents = parsed;
+      eventsCount = parsed.length;
+    } else if (eventsCountRes.ok) {
+      eventsCount =
+          asInt(eventsCountRes.result!.results.firstOrNull?['total']) ??
+          eventsCount;
     }
+
+    final lanes = <OneDayLaneData>[];
+    var failureSteps = state.failureSteps;
+    if (outagesRes.ok) {
+      final (outagesLane, steps) = _buildOutagesLaneAndSteps(
+        outagesRes.result!.results,
+        dayStart,
+        nowUtc,
+      );
+      lanes.add(outagesLane);
+      failureSteps = steps;
+    }
+    if (alerts24hRes.ok) {
+      lanes.add(_buildAlertsLane(alerts24hRes.result!.results));
+    }
+    final logLane = _buildLogErrorsLane(
+      hourly: logErrorsRes,
+      rollupFallback: logRollupRes,
+      windowStart: dayStart,
+    );
+    if (logLane != null) lanes.add(logLane);
+    final updatedAt = clock.now();
+    HomeTrafficSummary? nextTraffic = state.traffic;
+    var clearTraffic = false;
+    if (skipFlows ||
+        (flowsDayRes != null && _srqlErrorMentionsStarRocks(flowsDayRes))) {
+      nextTraffic = null;
+      clearTraffic = true;
+    } else if (flowsDayRes != null && flowsDayRes.ok) {
+      try {
+        nextTraffic = _buildHomeTrafficSummary(
+          daySeries: flowsDayRes,
+          hourTotal: flowsTotalRes,
+          topSender: flowsTopRes,
+          windowStart: dayStart,
+          referenceTime: updatedAt,
+        );
+      } on Object {
+        nextTraffic = null;
+      }
+      if (nextTraffic == null) {
+        clearTraffic = true;
+      }
+    }
+
+    state = state.copyWith(
+      counts: HomeCounts(
+        devicesTotal: devicesTotal,
+        devicesOnline: devicesOnline,
+        devicesOffline: devicesOffline,
+        camerasTotal: camerasTotal,
+        camerasOnline: camerasOnline,
+        servicesTotal: servicesTotal,
+        servicesUp: servicesUp,
+        requestsTotal: requestsTotal,
+        requestsFailed: requestsFailed,
+        riskHighCount: riskHigh,
+        eventsLast12h: eventsCount,
+      ),
+      recentEvents: recentEvents,
+      traffic: nextTraffic,
+      clearTraffic: clearTraffic,
+      laneSeries: lanes.isNotEmpty ? lanes : state.laneSeries,
+      failureSteps: failureSteps,
+      lastUpdatedAt: updatedAt,
+      isLoading: false,
+      isOffline: false,
+      clearError: true,
+    );
   }
 }
 

@@ -361,12 +361,19 @@ class ShiftTypeSpec {
     final fontSize = resolvedSize(platform);
     final height = resolvedLineHeight(platform) / fontSize;
     final isCondensed = width < 100;
+    final letterSpacing = isCondensed
+        ? (fontSize >= 28
+              ? -0.6
+              : fontSize >= 20
+              ? -0.35
+              : -0.2)
+        : null;
     return TextStyle(
       fontSize: fontSize,
       height: height,
       fontWeight: weightOverride ?? weight,
       color: color,
-      letterSpacing: isCondensed ? -0.4 : null,
+      letterSpacing: letterSpacing,
       fontFeatures: tabularFigures
           ? const <FontFeature>[FontFeature.tabularFigures()]
           : null,

@@ -312,36 +312,14 @@ class _ScaleSubGroupPageState<T> extends State<ScaleSubGroupPage<T>> {
       ..sort((a, b) => grouped[b]!.length.compareTo(grouped[a]!.length));
 
     return Scaffold(
-      appBar: AppBar(title: Text(widget.title)),
+      backgroundColor: palette.colors.canvas,
       body: Column(
         children: <Widget>[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(
-              ShiftSpacing.side,
-              ShiftSpacing.small,
-              ShiftSpacing.side,
-              ShiftSpacing.small,
-            ),
-            child: TextField(
-              key: const ValueKey<String>('scale_subgroup_search'),
-              controller: _searchController,
-              onChanged: (value) => setState(() => _query = value),
-              decoration: InputDecoration(
-                prefixIcon: const Icon(Icons.search_rounded, size: 20),
-                hintText: widget.searchHint,
-                isDense: true,
-                filled: true,
-                fillColor: palette.colors.surface,
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(ShiftRadii.control),
-                  borderSide: BorderSide(color: palette.colors.line),
-                ),
-                enabledBorder: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(ShiftRadii.control),
-                  borderSide: BorderSide(color: palette.colors.line),
-                ),
-              ),
-            ),
+          ScaleTopBar(
+            searchController: _searchController,
+            searchHint: widget.searchHint,
+            searchFieldKey: const ValueKey<String>('scale_subgroup_search'),
+            onSearchChanged: (value) => setState(() => _query = value),
           ),
           ScaleHeadline(
             headline: normalized.isEmpty
@@ -352,12 +330,6 @@ class _ScaleSubGroupPageState<T> extends State<ScaleSubGroupPage<T>> {
                     'Showing ${formatScaleCount(widget.members.length)} loaded items of ${formatScaleCount(widget.totalCount)} total',
                   ]
                 : const <String>[],
-            padding: const EdgeInsets.fromLTRB(
-              ShiftSpacing.side,
-              0,
-              ShiftSpacing.side,
-              ShiftSpacing.small,
-            ),
           ),
           Expanded(
             child: filtered.isEmpty

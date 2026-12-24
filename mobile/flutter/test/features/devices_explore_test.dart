@@ -1,11 +1,17 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:serviceradar_mobile/core/models/bootstrap.dart';
 import 'package:serviceradar_mobile/core/models/device.dart';
+import 'package:serviceradar_mobile/core/network/http_transport.dart';
+import 'package:serviceradar_mobile/core/network/serviceradar_api.dart';
 import 'package:serviceradar_mobile/core/queries/question_model.dart';
 import 'package:serviceradar_mobile/features/devices/devices.dart';
 import 'package:serviceradar_mobile/features/explore/explore.dart';
 import 'package:serviceradar_mobile/theme/shift_theme.dart';
+import 'package:serviceradar_mobile/widgets/shift_chrome.dart';
 import 'package:serviceradar_mobile/widgets/shift_rows.dart';
 import 'package:serviceradar_mobile/widgets/shift_states.dart';
 
@@ -51,6 +57,26 @@ List<DeviceRecord> _syntheticDevices(int count, {bool withSite = true}) {
   });
 }
 
+class _FakeTrafficSource implements TrafficDataSource {
+  _FakeTrafficSource(this.breakdown);
+  final TrafficBreakdown breakdown;
+
+  @override
+  Future<TrafficBreakdown> loadBreakdown({
+    required TrafficSplit split,
+    required TrafficTimeRange range,
+    required DateTime now,
+  }) async => breakdown;
+
+  @override
+  Future<List<FlowRecord>> loadFlows({
+    required DateTime start,
+    required DateTime end,
+    String? filterClause,
+    int limit = 100,
+  }) async => const <FlowRecord>[];
+}
+
 class _FakeTimeoutTrafficSource implements TrafficDataSource {
   @override
   Future<TrafficBreakdown> loadBreakdown({
@@ -69,6 +95,33 @@ class _FakeTimeoutTrafficSource implements TrafficDataSource {
     int limit = 100,
   }) async => const <FlowRecord>[];
 }
+
+class _StubHttpClient implements MobileHttpClient {
+  _StubHttpClient(this._handler, [this._getHandler]);
+  final Future<MobileHttpResponse> Function(String query) _handler;
+  final Future<MobileHttpResponse> Function(MobileHttpRequest request)?
+  _getHandler;
+
+  @override
+  Future<MobileHttpResponse> send(MobileHttpRequest request) async {
+    if (request.method == 'GET' && _getHandler != null) {
+      return _getHandler(request);
+    }
+    final decoded = jsonDecode(utf8.decode(request.body ?? Uint8List(0)));
+    final query = (decoded is Map ? decoded['query'] : '')?.toString() ?? '';
+    return _handler(query);
+  }
+
+  @override
+  void close() {}
+}
+
+MobileHttpResponse _jsonResponse(int status, Map<String, Object?> body) =>
+    MobileHttpResponse(
+      statusCode: status,
+      headers: const {'content-type': 'application/json'},
+      bodyBytes: Uint8List.fromList(utf8.encode(jsonEncode(body))),
+    );
 
 void main() {
   group('Devices scale rules', () {
@@ -505,6 +558,546 @@ void main() {
           find.byKey(const ValueKey<String>('srql_escape_field')),
         );
         expect(srqlField.controller?.text, contains('custom_field:alpha'));
+      },
+    );
+
+    test(
+      'SrqlTrafficDataSource classifies StarRocks HTTP errors & timeouts',
+      () async {
+        for (final code in <int>[400, 409, 502]) {
+          final api = ServiceRadarApi(
+            httpClient: _StubHttpClient(
+              (_) async => _jsonResponse(code, {'error': 'starrocks_required'}),
+            ),
+          );
+          final source = SrqlTrafficDataSource(
+            api: api,
+            baseUri: Uri.parse('https://demo.example.invalid'),
+            accessToken: 'tok',
+          );
+          await expectLater(
+            source.loadBreakdown(
+              split: TrafficSplit.talkers,
+              range: TrafficTimeRange.last1h,
+              now: _fixedNow,
+            ),
+            throwsA(isA<TrafficStarRocksRequiredException>()),
+          );
+        }
+
+        final timeoutApi = ServiceRadarApi(
+          httpClient: _StubHttpClient(
+            (_) async => throw const MobileHttpException(
+              kind: MobileHttpErrorKind.timeout,
+            ),
+          ),
+        );
+        final timeoutSource = SrqlTrafficDataSource(
+          api: timeoutApi,
+          baseUri: Uri.parse('https://demo.example.invalid'),
+          accessToken: 'tok',
+        );
+        await expectLater(
+          timeoutSource.loadBreakdown(
+            split: TrafficSplit.talkers,
+            range: TrafficTimeRange.last1h,
+            now: _fixedNow,
+          ),
+          throwsA(isA<TrafficTimeoutException>()),
+        );
+      },
+    );
+
+    test(
+      'SrqlTrafficDataSource survives yesterday failure and parses series',
+      () async {
+        final api = ServiceRadarApi(
+          httpClient: _StubHttpClient((query) async {
+            if (query.contains('sum(bytes_total)') &&
+                query.contains('2026-06-14')) {
+              return _jsonResponse(500, {'error': 'lookback failed'});
+            }
+            if (query.contains('bucket:1m')) {
+              return _jsonResponse(200, {
+                'results': [
+                  {'bucket': '2026-06-15T14:00:00Z', 'total_bytes': 12000000},
+                  {'bucket': '2026-06-15T14:01:00Z', 'total_bytes': 18000000},
+                ],
+              });
+            }
+            if (query.contains('count_distinct')) {
+              return _jsonResponse(200, {
+                'results': [
+                  {'total_bytes': 60000000, 'exporters': 4},
+                ],
+              });
+            }
+            return _jsonResponse(200, {
+              'results': [
+                {
+                  'dst_endpoint_ip': '192.0.2.10',
+                  'dst_country_iso2': 'US',
+                  'asn': 64500,
+                  'total_bytes': 40000000,
+                },
+                {'dst_endpoint_ip': '198.51.100.20', 'total_bytes': 20000000},
+              ],
+            });
+          }),
+        );
+        final source = SrqlTrafficDataSource(
+          api: api,
+          baseUri: Uri.parse('https://demo.example.invalid'),
+          accessToken: 'tok',
+        );
+        final res = await source.loadDimensionBreakdown(
+          dimension: TrafficBreakdownDimension.receiver,
+          range: TrafficTimeRange.last1h,
+          now: _fixedNow,
+        );
+        expect(res.items.length, 2);
+        expect(res.items.first.label, '192.0.2.10');
+        expect(res.items.first.subtitle, 'US, AS 64500');
+        expect(res.yesterdayBytes, isNull);
+        expect(res.exporterCount, 4);
+        expect(res.series.length, 2);
+      },
+    );
+
+    test(
+      'SrqlQuestionResultsDataSource handles errors and group/time modes',
+      () async {
+        final errApi = ServiceRadarApi(
+          httpClient: _StubHttpClient(
+            (_) async => _jsonResponse(503, {'error': 'down'}),
+          ),
+        );
+        final errSource = SrqlQuestionResultsDataSource(
+          api: errApi,
+          baseUri: Uri.parse('https://demo.example.invalid'),
+          accessToken: 'tok',
+        );
+        await expectLater(
+          errSource.runQuestion(
+            SentenceQuestion(kind: QuestionKind.logs, time: 'time:last_1h'),
+            now: _fixedNow,
+          ),
+          throwsA(isA<QuestionQueryException>()),
+        );
+
+        final groupApi = ServiceRadarApi(
+          httpClient: _StubHttpClient(
+            (_) async => _jsonResponse(200, {
+              'results': [
+                {'severity_text': 'error', 'lines': 7},
+                {'severity_text': 'warning', 'lines': 12},
+              ],
+            }),
+          ),
+        );
+        final groupRes =
+            await SrqlQuestionResultsDataSource(
+              api: groupApi,
+              baseUri: Uri.parse('https://demo.example.invalid'),
+              accessToken: 'tok',
+            ).runQuestion(
+              SentenceQuestion(
+                kind: QuestionKind.logs,
+                time: 'time:last_1h',
+                view: const QuestionView.group('severity_text'),
+              ),
+              now: _fixedNow,
+            );
+        expect(groupRes.totalCount, 19);
+        expect(groupRes.groups.first.label, 'warning');
+      },
+    );
+
+    test('SrqlTrafficDataSource falls back on HTTP 400 for receiver, site, and trafficTotal', () async {
+      final seenQueries = <String>[];
+      final api = ServiceRadarApi(
+        httpClient: _StubHttpClient((query) async {
+          seenQueries.add(query);
+          if (query.contains('dst_country_iso2') ||
+              query.contains('exporter_name') ||
+              query.contains('count_distinct(sampler_address)')) {
+            return _jsonResponse(400, {'error': 'unknown column'});
+          }
+          if (query.contains('bucket:1m')) {
+            return _jsonResponse(200, {
+              'results': [
+                {'bucket': '2026-06-15T14:00:00Z', 'value': 1000},
+                {'bucket': '2026-06-15T14:01:00Z', 'bytes_total': 2000},
+                {'bucket': '2026-06-15T14:02:00Z', 'sum': 3000},
+              ],
+            });
+          }
+          if (query.contains('by dst_endpoint_ip')) {
+            return _jsonResponse(200, {
+              'results': [
+                {'dst_endpoint_ip': '192.0.2.55', 'total_bytes': 9000000},
+              ],
+            });
+          }
+          if (query.contains('by sampler_address')) {
+            return _jsonResponse(200, {
+              'results': [
+                {'sampler_address': '198.51.100.1', 'total_bytes': 7000000},
+              ],
+            });
+          }
+          return _jsonResponse(200, {
+            'results': [
+              {'total_bytes': 9500000},
+            ],
+          });
+        }),
+      );
+      final source = SrqlTrafficDataSource(
+        api: api,
+        baseUri: Uri.parse('https://demo.example.invalid'),
+        accessToken: 'tok',
+      );
+
+      final receiver = await source.loadDimensionBreakdown(
+        dimension: TrafficBreakdownDimension.receiver,
+        range: TrafficTimeRange.last1h,
+        now: _fixedNow,
+      );
+      expect(receiver.items.single.label, '192.0.2.55');
+      expect(receiver.totalBytes, BigInt.from(9500000));
+      expect(receiver.exporterCount, isNull);
+      expect(receiver.series.map((p) => p.totalBytes.toInt()), [
+        1000,
+        2000,
+        3000,
+      ]);
+      expect(
+        seenQueries.any(
+          (q) =>
+              q.contains(
+                'stats:"sum(bytes_total) as total_bytes by dst_endpoint_ip"',
+              ) &&
+              q.contains('limit:100'),
+        ),
+        isTrue,
+      );
+      expect(
+        seenQueries.any(
+          (q) => q.endsWith('stats:"sum(bytes_total) as total_bytes"'),
+        ),
+        isTrue,
+      );
+
+      final site = await source.loadDimensionBreakdown(
+        dimension: TrafficBreakdownDimension.site,
+        range: TrafficTimeRange.last1h,
+        now: _fixedNow,
+      );
+      expect(site.items.single.label, '198.51.100.1');
+      expect(
+        seenQueries.any(
+          (q) =>
+              q.contains(
+                'stats:"sum(bytes_total) as total_bytes by sampler_address"',
+              ) &&
+              q.contains('limit:100'),
+        ),
+        isTrue,
+      );
+    });
+
+    testWidgets(
+      'ExploreScreen loads real dashboards without hardcoded fake titles',
+      (tester) async {
+        String? openedId;
+        final api = ServiceRadarApi(
+          httpClient: _StubHttpClient(
+            (_) async => _jsonResponse(200, {'results': []}),
+            (req) async {
+              expect(req.uri.path, '/api/mobile/v1/dashboards');
+              return _jsonResponse(200, {
+                'favorites': [
+                  {
+                    'id': 'dash-fav-1',
+                    'type': 'authored',
+                    'title': 'Backbone Overview',
+                    'favorite': true,
+                  },
+                ],
+                'dashboards': [
+                  {
+                    'id': 'dash-2',
+                    'type': 'package',
+                    'title': 'WAN Capacity',
+                    'favorite': false,
+                  },
+                ],
+              });
+            },
+          ),
+        );
+
+        await tester.pumpWidget(
+          _wrap(
+            ExploreScreen(
+              api: api,
+              baseUri: Uri.parse('https://demo.example.invalid'),
+              accessToken: 'tok',
+              now: _fixedNow,
+              onOpenDashboard: (d) => openedId = d.id,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Night desk'), findsNothing);
+        expect(find.text('Internet uplinks'), findsNothing);
+        expect(find.text('All 2'), findsOneWidget);
+        expect(find.text('Backbone Overview'), findsOneWidget);
+        expect(find.text('WAN Capacity'), findsOneWidget);
+
+        await tester.tap(
+          find.byKey(const ValueKey<String>('explore_dashboard_dash-fav-1')),
+        );
+        expect(openedId, 'dash-fav-1');
+      },
+    );
+
+    testWidgets(
+      'ExploreScreen shows concise traffic pct, 186pt 2-line dashboard cards, and clean Ask subtitle',
+      (tester) async {
+        tester.view.physicalSize = const Size(1170, 2532);
+        tester.view.devicePixelRatio = 3.0;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+
+        final breakdown = TrafficBreakdown(
+          split: TrafficSplit.talkers,
+          windowStart: _fixedNow.subtract(const Duration(hours: 1)),
+          windowEnd: _fixedNow,
+          totalBytes: BigInt.from(342900000000),
+          items: <TrafficBarItem>[
+            TrafficBarItem(
+              id: 'rx-1',
+              label: '198.51.100.24',
+              bytes: BigInt.from(123444000000),
+            ),
+            TrafficBarItem(
+              id: 'rx-2',
+              label: '192.0.2.45',
+              bytes: BigInt.from(90000000000),
+            ),
+          ],
+        );
+
+        final api = ServiceRadarApi(
+          httpClient: _StubHttpClient(
+            (_) async => _jsonResponse(200, {'results': []}),
+            (_) async => _jsonResponse(200, {
+              'favorites': [
+                {
+                  'id': 'dash-1',
+                  'type': 'authored',
+                  'title': 'Core Network Overview',
+                  'favorite': true,
+                },
+              ],
+              'dashboards': [
+                {
+                  'id': 'dash-2',
+                  'type': 'package',
+                  'title': 'WAN & Edge Capacity',
+                  'favorite': false,
+                },
+              ],
+            }),
+          ),
+        );
+
+        await tester.pumpWidget(
+          _wrap(
+            ExploreScreen(
+              trafficDataSource: _FakeTrafficSource(breakdown),
+              api: api,
+              baseUri: Uri.parse('https://demo.example.invalid'),
+              accessToken: 'tok',
+              now: _fixedNow,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(MiddleEllipsisText), findsWidgets);
+        expect(find.text(' · 36%'), findsOneWidget);
+        expect(find.text('762 Mbit/s, last hour'), findsOneWidget);
+        expect(
+          find.text('Logs, alerts, devices, ports and cameras'),
+          findsOneWidget,
+        );
+
+        final cardSize = tester.getSize(
+          find.byKey(const ValueKey<String>('explore_dashboard_dash-1')),
+        );
+        expect(cardSize.width, 186);
+
+        final cardTitle = tester.widget<Text>(
+          find.text('Core Network Overview'),
+        );
+        expect(cardTitle.maxLines, 2);
+        expect(cardTitle.overflow, TextOverflow.ellipsis);
+        expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'TrafficScreen uses MiddleEllipsisText on host subtitles and shows back button only when canPop',
+      (tester) async {
+        final breakdown = TrafficBreakdown(
+          split: TrafficSplit.talkers,
+          windowStart: _fixedNow.subtract(const Duration(hours: 1)),
+          windowEnd: _fixedNow,
+          totalBytes: BigInt.from(342900000000),
+          items: <TrafficBarItem>[
+            TrafficBarItem(
+              id: 'rx-1',
+              label: '198.51.100.24',
+              subtitle: 'app-gw-01.example.invalid',
+              bytes: BigInt.from(123444000000),
+            ),
+          ],
+        );
+
+        await tester.pumpWidget(
+          _wrap(TrafficScreen(initialBreakdown: breakdown, now: _fixedNow)),
+        );
+        expect(find.byTooltip('Back'), findsNothing);
+        expect(
+          find.byWidgetPredicate(
+            (w) =>
+                w is MiddleEllipsisText &&
+                w.text == 'app-gw-01.example.invalid',
+          ),
+          findsOneWidget,
+        );
+
+        await tester.pumpWidget(
+          _wrap(
+            Builder(
+              builder: (context) => Scaffold(
+                body: TextButton(
+                  onPressed: () {
+                    Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => TrafficScreen(
+                          initialBreakdown: breakdown,
+                          now: _fixedNow,
+                        ),
+                      ),
+                    );
+                  },
+                  child: const Text('Open'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.tap(find.text('Open'));
+        await tester.pumpAndSettle();
+        expect(find.byType(ShiftCircleButton), findsNWidgets(2));
+        expect(find.byTooltip('Back'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'ExploreScreen never shows hardcoded fake dashboard titles when empty',
+      (tester) async {
+        await tester.pumpWidget(_wrap(ExploreScreen(now: _fixedNow)));
+        await tester.pumpAndSettle();
+
+        expect(find.text('Night desk'), findsNothing);
+        expect(find.text('Internet uplinks'), findsNothing);
+        expect(find.text('Edge health'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'TrafficDetailScreen and QuestionResultsScreen are borderless (no AppBar)',
+      (tester) async {
+        final flows = <FlowRecord>[
+          FlowRecord(
+            srcIp: '192.0.2.141',
+            srcPort: 51514,
+            dstIp: '203.0.113.77',
+            dstPort: 443,
+            protocolName: 'TCP',
+            bytesTotal: BigInt.from(32000000),
+            timestamp: _fixedNow,
+          ),
+          FlowRecord(
+            srcIp: '192.0.2.142',
+            srcPort: 51515,
+            dstIp: '203.0.113.77',
+            dstPort: 443,
+            protocolName: 'TCP',
+            bytesTotal: BigInt.from(18000000),
+            timestamp: _fixedNow.subtract(const Duration(seconds: 47)),
+          ),
+        ];
+
+        await tester.pumpWidget(
+          _wrap(
+            TrafficDetailScreen(
+              title: '203.0.113.77',
+              windowStart: _fixedNow.subtract(const Duration(hours: 1)),
+              windowEnd: _fixedNow,
+              range: TrafficTimeRange.last1h,
+              initialFlows: flows,
+            ),
+          ),
+        );
+        expect(find.byType(AppBar), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('traffic_detail_headline')),
+          findsOneWidget,
+        );
+        expect(find.text('2 flows, 50.0 MB'), findsOneWidget);
+        expect(find.text('All'), findsOneWidget);
+        expect(find.text('Size, estimated'), findsOneWidget);
+        expect(find.text('Seen by'), findsOneWidget);
+
+        await tester.pumpWidget(
+          _wrap(
+            QuestionResultsScreen(
+              initialQuestion: SentenceQuestion(
+                kind: QuestionKind.logs,
+                time: 'time:last_1h',
+              ),
+              initialResults: const QuestionResultsData(totalCount: 0),
+              now: _fixedNow,
+            ),
+          ),
+        );
+        expect(find.byType(AppBar), findsNothing);
+        expect(
+          find.byKey(const ValueKey<String>('question_sentence_tap')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('question_change_button')),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(const ValueKey<String>('question_star_button')),
+          findsOneWidget,
+        );
+
+        // Overflow menu opens "This question as SRQL".
+        await tester.tap(
+          find.byKey(const ValueKey<String>('question_more_menu')),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('This question as SRQL'), findsOneWidget);
       },
     );
   });

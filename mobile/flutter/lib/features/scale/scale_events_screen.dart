@@ -104,8 +104,10 @@ class ScaleEventsScreen extends StatefulWidget {
 }
 
 class _ScaleEventsScreenState extends State<ScaleEventsScreen> {
+  final TextEditingController _searchController = TextEditingController();
   late ScaleEventTimeRange _range;
   late ScaleEventGroupBy _groupBy;
+  String _query = '';
 
   @override
   void initState() {
@@ -114,14 +116,25 @@ class _ScaleEventsScreenState extends State<ScaleEventsScreen> {
     _groupBy = widget.initialGroupBy;
   }
 
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
   DateTime get _now => (widget.now ?? DateTime.now()).toUtc();
 
   List<ScaleEventRecord> get _inRange {
     final cutoff = _now.subtract(_range.duration);
+    final q = _query.trim().toLowerCase();
     return widget.events.where((e) {
       final t = e.event.time;
-      if (t == null) return true;
-      return !t.toUtc().isBefore(cutoff);
+      if (t != null && t.toUtc().isBefore(cutoff)) return false;
+      if (q.isEmpty) return true;
+      final hay =
+          '${e.event.message ?? ''} ${e.displayLogName} ${e.displayDevice} ${e.severityLabel}'
+              .toLowerCase();
+      return hay.contains(q);
     }).toList();
   }
 
@@ -244,10 +257,21 @@ class _ScaleEventsScreenState extends State<ScaleEventsScreen> {
         ? '${formatScaleCount(criticalTotal)} critical events in last ${_range.label}'
         : '${formatScaleCount(totalEvents)} events in last ${_range.label}';
 
+    final maxUnusualValue = unusualEvents.isEmpty
+        ? 1.0
+        : unusualEvents
+              .map((e) => math.max(e.count, e.baselineCount ?? 0).toDouble())
+              .reduce(math.max);
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Events')),
+      backgroundColor: palette.colors.canvas,
       body: Column(
         children: <Widget>[
+          ScaleTopBar(
+            searchController: _searchController,
+            searchHint: 'Search events',
+            onSearchChanged: (value) => setState(() => _query = value),
+          ),
           if (widget.offline || widget.staleSince != null)
             ShiftStaleBanner(since: widget.staleSince, offline: widget.offline),
           ScaleFilterBar<ScaleEventTimeRange>(
@@ -327,7 +351,13 @@ class _ScaleEventsScreenState extends State<ScaleEventsScreen> {
                         ),
                       ],
                       if (unusualEvents.isNotEmpty) ...<Widget>[
-                        const ShiftSectionHeader(title: 'Unusual volume'),
+                        const ScaleSectionHeaderRow(
+                          title: 'More than yesterday',
+                          trailing: ScaleComparisonLegend(
+                            nowLabel: 'now',
+                            baselineLabel: 'yesterday',
+                          ),
+                        ),
                         ScaleSectionSurface(
                           children: <Widget>[
                             for (
@@ -336,11 +366,10 @@ class _ScaleEventsScreenState extends State<ScaleEventsScreen> {
                               i++
                             ) ...<Widget>[
                               if (i > 0) const ShiftHairlineDivider(),
-                              ScaleSummaryRow(
-                                title: unusualEvents[i].displayLogName,
-                                subtitle:
-                                    'Usually ${formatScaleCount(unusualEvents[i].baselineCount!)} · ${unusualEvents[i].severityLabel}',
-                                value: formatScaleCount(unusualEvents[i].count),
+                              _buildComparisonRow(
+                                palette,
+                                unusualEvents[i],
+                                maxUnusualValue,
                               ),
                             ],
                           ],
@@ -406,6 +435,76 @@ class _ScaleEventsScreenState extends State<ScaleEventsScreen> {
       subGroupAxisLabel: _secondaryAxisLabel(),
       subGroupKeyOf: _secondaryKey,
       searchHint: 'Search events in $key',
+    );
+  }
+
+  Widget _buildComparisonRow(
+    ShiftPalette palette,
+    ScaleEventRecord record,
+    double maxValue,
+  ) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(
+        horizontal: ShiftSpacing.side,
+        vertical: 12,
+      ),
+      child: Row(
+        children: <Widget>[
+          Container(
+            width: 8,
+            height: 8,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: _severityColor(palette, record.severityId),
+            ),
+          ),
+          const SizedBox(width: ShiftSpacing.small),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  record.displayLogName,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: ShiftTypography.body.toTextStyle(
+                    color: palette.colors.ink,
+                    platform: palette.platform,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Usually ${formatScaleCount(record.baselineCount!)} · ${record.severityLabel}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: ShiftTypography.caption.toTextStyle(
+                    color: palette.colors.muted,
+                    platform: palette.platform,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: ShiftSpacing.small),
+          ScaleDualBar(
+            nowValue: record.count.toDouble(),
+            baselineValue: record.baselineCount!.toDouble(),
+            maxValue: maxValue,
+          ),
+          const SizedBox(width: ShiftSpacing.small),
+          SizedBox(
+            width: 48,
+            child: Text(
+              formatScaleCount(record.count),
+              textAlign: TextAlign.right,
+              style: ShiftTypography.narrow.rowFigure.toTextStyle(
+                color: palette.colors.ink,
+                platform: palette.platform,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 

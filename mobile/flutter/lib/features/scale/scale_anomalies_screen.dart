@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../theme/shift_theme.dart';
@@ -41,12 +43,20 @@ class ScaleAnomaliesScreen extends StatefulWidget {
 }
 
 class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
+  final TextEditingController _searchController = TextEditingController();
   late ScaleAnomalyGroupBy _groupBy;
+  String _query = '';
 
   @override
   void initState() {
     super.initState();
     _groupBy = widget.initialGroupBy;
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   DateTime get _now => (widget.now ?? DateTime.now()).toUtc();
@@ -110,16 +120,24 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
   @override
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
-    final open = widget.anomalies.where((a) => a.episode.isOpen).toList()
-      ..sort((a, b) {
-        final rankCmp = b.severityRank.compareTo(a.severityRank);
-        if (rankCmp != 0) return rankCmp;
-        final timeA =
-            a.episode.lastSeenAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-        final timeB =
-            b.episode.lastSeenAt ?? DateTime.fromMillisecondsSinceEpoch(0);
-        return timeB.compareTo(timeA);
-      });
+    final q = _query.trim().toLowerCase();
+    final open =
+        widget.anomalies.where((a) {
+          if (!a.episode.isOpen) return false;
+          if (q.isEmpty) return true;
+          final hay =
+              '${a.episode.title ?? ''} ${a.displayDevice} ${a.displayMetricClass} ${a.displaySeverity}'
+                  .toLowerCase();
+          return hay.contains(q);
+        }).toList()..sort((a, b) {
+          final rankCmp = b.severityRank.compareTo(a.severityRank);
+          if (rankCmp != 0) return rankCmp;
+          final timeA =
+              a.episode.lastSeenAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+          final timeB =
+              b.episode.lastSeenAt ?? DateTime.fromMillisecondsSinceEpoch(0);
+          return timeB.compareTo(timeA);
+        });
     final endedCount = widget.anomalies.length - open.length;
     final distinctDevices = _distinctDeviceCount(open);
     final missingBaselineCount = open
@@ -153,10 +171,19 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
         '${formatScaleCount(missingBaselineCount)} lack usual-value evidence',
     ];
 
+    final hasComparisons = open.any(
+      (a) => a.currentValue != null && a.usualValue != null,
+    );
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Anomalies')),
+      backgroundColor: palette.colors.canvas,
       body: Column(
         children: <Widget>[
+          ScaleTopBar(
+            searchController: _searchController,
+            searchHint: 'Search a device or measure',
+            onSearchChanged: (value) => setState(() => _query = value),
+          ),
           if (widget.offline || widget.staleSince != null)
             ShiftStaleBanner(since: widget.staleSince, offline: widget.offline),
           Expanded(
@@ -179,7 +206,15 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
                         labelOf: (axis) => axis.label,
                         onSelected: (axis) => setState(() => _groupBy = axis),
                       ),
-                      const ShiftSectionHeader(title: 'Open anomaly groups'),
+                      ScaleSectionHeaderRow(
+                        title: 'Open anomaly groups',
+                        trailing: hasComparisons
+                            ? const ScaleComparisonLegend(
+                                nowLabel: 'now',
+                                baselineLabel: 'usual',
+                              )
+                            : null,
+                      ),
                       ScaleSectionSurface(
                         children: <Widget>[
                           for (
@@ -260,22 +295,78 @@ class _ScaleAnomaliesScreenState extends State<ScaleAnomaliesScreen> {
       item.displayDevice,
       if (age.isNotEmpty) age,
     ];
-    return ShiftRow(
-      title: title,
-      subtitle: subtitleParts.join(' · '),
-      value: item.currentValue != null && item.usualValue != null
-          ? '${formatAnomalyValue(item.currentValue!)} vs ${formatAnomalyValue(item.usualValue!)}${item.unit.isNotEmpty ? ' ${item.unit}' : ''}'
-          : null,
-      leading: Container(
-        width: 8,
-        height: 8,
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          color: _severityColor(palette, item.severityRank),
+    final hasEvidence = item.currentValue != null && item.usualValue != null;
+    final evidenceText = hasEvidence
+        ? '${formatAnomalyValue(item.currentValue!)} vs ${formatAnomalyValue(item.usualValue!)}${item.unit.isNotEmpty ? ' ${item.unit}' : ''}'
+        : null;
+    return InkWell(
+      onTap: () => _openDetail(item),
+      splashColor: palette.colors.selected,
+      highlightColor: palette.colors.selected,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(
+          horizontal: ShiftSpacing.side,
+          vertical: 12,
+        ),
+        child: Row(
+          children: <Widget>[
+            Container(
+              width: 8,
+              height: 8,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: _severityColor(palette, item.severityRank),
+              ),
+            ),
+            const SizedBox(width: ShiftSpacing.small),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: ShiftTypography.body.toTextStyle(
+                      color: palette.colors.ink,
+                      platform: palette.platform,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    evidenceText != null
+                        ? '${subtitleParts.join(' · ')} · $evidenceText'
+                        : subtitleParts.join(' · '),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: ShiftTypography.caption.toTextStyle(
+                      color: palette.colors.muted,
+                      platform: palette.platform,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            if (hasEvidence) ...<Widget>[
+              const SizedBox(width: ShiftSpacing.small),
+              ScaleDualBar(
+                nowValue: item.currentValue!.abs(),
+                baselineValue: item.usualValue!.abs(),
+                maxValue: math.max(
+                  math.max(item.currentValue!.abs(), item.usualValue!.abs()),
+                  1.0,
+                ),
+              ),
+            ],
+            const SizedBox(width: ShiftSpacing.xsmall),
+            Icon(
+              Icons.chevron_right_rounded,
+              size: 20,
+              color: palette.colors.muted,
+            ),
+          ],
         ),
       ),
-      trailing: ShiftTrailing.chevron,
-      onTap: () => _openDetail(item),
     );
   }
 }

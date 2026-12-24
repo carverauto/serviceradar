@@ -19,7 +19,6 @@ enum ExploreScaleTopic {
   websites('Websites'),
   pathTraces('Path traces'),
   bgpPeers('BGP peers'),
-  atlas('Atlas'),
   logs('Logs'),
   events('Events'),
   anomalies('Anomalies'),

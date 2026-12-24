@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/alert.dart';
 import '../../theme/shift_theme.dart';
+import '../../widgets/shift_chrome.dart';
 import '../../widgets/shift_rows.dart';
 import '../../widgets/shift_states.dart';
 import 'scale_alerts_widgets.dart';
@@ -61,12 +62,14 @@ class ScaleAlertsScreen extends StatefulWidget {
 }
 
 class _ScaleAlertsScreenState extends State<ScaleAlertsScreen> {
+  final TextEditingController _searchController = TextEditingController();
   late ScaleAlertGroupBy _groupBy;
   final Set<String> _selectedIds = <String>{};
   String? _undoMessage;
   VoidCallback? _pendingCommit;
   final Set<String> _hiddenByPendingAction = <String>{};
   bool _showUrgentOnly = false;
+  String _query = '';
 
   @override
   void initState() {
@@ -74,17 +77,25 @@ class _ScaleAlertsScreenState extends State<ScaleAlertsScreen> {
     _groupBy = widget.initialGroupBy;
   }
 
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
   DateTime get _now => (widget.now ?? DateTime.now()).toUtc();
 
   List<AlertRecord> get _openAlerts {
-    final open =
-        widget.alerts
-            .where((a) => a.isOpen && !_hiddenByPendingAction.contains(a.id))
-            .toList()
-          ..sort(_compareAlerts);
-    if (_showUrgentOnly) {
-      return open.where((a) => a.severity.isHighPriority).toList();
-    }
+    final q = _query.trim().toLowerCase();
+    final open = widget.alerts.where((a) {
+      if (!a.isOpen || _hiddenByPendingAction.contains(a.id)) return false;
+      if (_showUrgentOnly && !a.severity.isHighPriority) return false;
+      if (q.isEmpty) return true;
+      final hay =
+          '${a.title} ${a.severity.wireName} ${_deviceKey(a)} ${_causeKey(a)} ${_siteKey(a)}'
+              .toLowerCase();
+      return hay.contains(q);
+    }).toList()..sort(_compareAlerts);
     return open;
   }
 
@@ -288,20 +299,24 @@ class _ScaleAlertsScreenState extends State<ScaleAlertsScreen> {
     ];
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Alerts'),
-        actions: <Widget>[
-          if (_selectedIds.isNotEmpty)
-            TextButton(
-              onPressed: () => setState(_selectedIds.clear),
-              child: const Text('Clear'),
-            ),
-        ],
-      ),
+      backgroundColor: palette.colors.canvas,
       body: Stack(
         children: <Widget>[
           Column(
             children: <Widget>[
+              ScaleTopBar(
+                searchController: _searchController,
+                searchHint: 'Search alerts',
+                onSearchChanged: (value) => setState(() => _query = value),
+                trailing: <Widget>[
+                  if (_selectedIds.isNotEmpty)
+                    ShiftCircleButton(
+                      icon: Icons.close_rounded,
+                      tooltip: 'Clear selection',
+                      onPressed: () => setState(_selectedIds.clear),
+                    ),
+                ],
+              ),
               if (widget.offline || widget.staleSince != null)
                 ShiftStaleBanner(
                   since: widget.staleSince,

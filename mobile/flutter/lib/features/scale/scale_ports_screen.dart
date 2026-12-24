@@ -46,7 +46,9 @@ class ScalePortsScreen extends StatefulWidget {
 }
 
 class _ScalePortsScreenState extends State<ScalePortsScreen> {
+  final TextEditingController _searchController = TextEditingController();
   late ScalePortGroupBy _groupBy;
+  String _query = '';
 
   @override
   void initState() {
@@ -55,13 +57,31 @@ class _ScalePortsScreenState extends State<ScalePortsScreen> {
   }
 
   @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
+  }
+
+  List<ScalePortRecord> get _filteredPorts {
+    final q = _query.trim().toLowerCase();
+    if (q.isEmpty) return widget.ports;
+    return widget.ports.where((p) {
+      final hay =
+          '${p.displayName} ${p.displayDevice} ${p.displaySite} ${p.port.ifAlias ?? ''} ${p.neighborName ?? ''} ${p.classifications.join(' ')}'
+              .toLowerCase();
+      return hay.contains(q);
+    }).toList();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
     final blocks = detectPortDarkBlocks(widget.ports);
     final blockPortUids = <String>{for (final b in blocks) ...b.interfaceUids};
+    final visiblePorts = _filteredPorts;
 
     final anyMarkedImportant = widget.ports.any((p) => p.isExplicitlyImportant);
-    final downPorts = widget.ports.where((p) => p.isUnexpectedlyDown).toList();
+    final downPorts = visiblePorts.where((p) => p.isUnexpectedlyDown).toList();
     final importantDown = downPorts
         .where(
           (p) =>
@@ -81,12 +101,12 @@ class _ScalePortsScreenState extends State<ScalePortsScreen> {
     final sortedKeys = grouped.keys.toList()
       ..sort((a, b) => grouped[b]!.length.compareTo(grouped[a]!.length));
 
-    final errorRanked = widget.ports.where((p) => p.errorRate != null).toList()
+    final errorRanked = visiblePorts.where((p) => p.errorRate != null).toList()
       ..sort((a, b) => b.errorRate!.compareTo(a.errorRate!));
     final topErrors = errorRanked.take(5).toList();
     final maxErrorRate = topErrors.isEmpty ? 1.0 : topErrors.first.errorRate!;
 
-    final portsWithRate = widget.ports.where((p) => p.rateBps != null).toList();
+    final portsWithRate = visiblePorts.where((p) => p.rateBps != null).toList();
     final missingSpeedCount = portsWithRate
         .where((p) => !p.hasKnownSpeed)
         .length;
@@ -106,10 +126,19 @@ class _ScalePortsScreenState extends State<ScalePortsScreen> {
         '${formatScaleCount(missingSpeedCount)} ${missingSpeedCount == 1 ? 'port lacks' : 'ports lack'} a known speed and ${missingSpeedCount == 1 ? 'was' : 'were'} skipped from load ranking',
     ];
 
+    final searchHint = widget.ports.isEmpty
+        ? 'Search ports'
+        : 'Search ${formatScaleCount(widget.ports.length)} ports';
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Ports that matter')),
+      backgroundColor: palette.colors.canvas,
       body: Column(
         children: <Widget>[
+          ScaleTopBar(
+            searchController: _searchController,
+            searchHint: searchHint,
+            onSearchChanged: (value) => setState(() => _query = value),
+          ),
           if (widget.offline || widget.staleSince != null)
             ShiftStaleBanner(since: widget.staleSince, offline: widget.offline),
           Expanded(

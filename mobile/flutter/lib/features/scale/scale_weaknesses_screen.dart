@@ -109,12 +109,20 @@ class ScaleWeaknessesScreen extends StatefulWidget {
 }
 
 class _ScaleWeaknessesScreenState extends State<ScaleWeaknessesScreen> {
+  final TextEditingController _searchController = TextEditingController();
   late ScaleWeaknessGroupBy _groupBy;
+  String _query = '';
 
   @override
   void initState() {
     super.initState();
     _groupBy = widget.initialGroupBy;
+  }
+
+  @override
+  void dispose() {
+    _searchController.dispose();
+    super.dispose();
   }
 
   static int _distinctCves(Iterable<ScaleWeaknessRecord> list) {
@@ -153,9 +161,15 @@ class _ScaleWeaknessesScreenState extends State<ScaleWeaknessesScreen> {
   @override
   Widget build(BuildContext context) {
     final palette = ShiftPalette.of(context);
-    final active = widget.assessments
-        .where((r) => r.assessment.status.trim().toLowerCase() != 'resolved')
-        .toList();
+    final q = _query.trim().toLowerCase();
+    final active = widget.assessments.where((r) {
+      if (r.assessment.status.trim().toLowerCase() == 'resolved') return false;
+      if (q.isEmpty) return true;
+      final hay =
+          '${r.assessment.cveId} ${r.assessment.title ?? ''} ${r.displayDevice} ${r.displayPackage} ${r.fixedVersion ?? ''}'
+              .toLowerCase();
+      return hay.contains(q);
+    }).toList();
 
     final totalCves = _distinctCves(active);
     final totalDevices = _distinctDevices(active);
@@ -216,9 +230,14 @@ class _ScaleWeaknessesScreenState extends State<ScaleWeaknessesScreen> {
         '${formatScaleCount(totalCves)} ${totalCves == 1 ? 'CVE' : 'CVEs'} on ${formatScaleCount(totalDevices)} ${totalDevices == 1 ? 'device' : 'devices'}';
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Weaknesses')),
+      backgroundColor: palette.colors.canvas,
       body: Column(
         children: <Widget>[
+          ScaleTopBar(
+            searchController: _searchController,
+            searchHint: 'Search a CVE, package or device',
+            onSearchChanged: (value) => setState(() => _query = value),
+          ),
           if (widget.offline || widget.staleSince != null)
             ShiftStaleBanner(since: widget.staleSince, offline: widget.offline),
           if (!widget.starRocksAvailable) const _StarRocksExposureBanner(),
