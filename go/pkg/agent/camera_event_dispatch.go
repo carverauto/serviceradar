@@ -89,7 +89,7 @@ func (l *cameraEventListener) gather(first cameraEventItem) (batch []cameraEvent
 // batch, it halves it until the message at fault is alone, and drops that one.
 func (l *cameraEventListener) handle(ctx context.Context, batch []cameraEventItem) {
 	var backoff cameraEventBackoff
-	for attempts := 0; len(batch) > 0; {
+	for attempts := 0; len(batch) > 0 && ctx.Err() == nil; {
 		remaining, err := l.offer(ctx, batch)
 		if ctx.Err() != nil {
 			return

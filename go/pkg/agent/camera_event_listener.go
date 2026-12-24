@@ -29,8 +29,9 @@ import (
 
 const (
 	// maxCameraEventListeners bounds the connections of one agent when its plugin
-	// engine has no limit of its own. One costs two goroutines, its socket and
-	// TLS buffers and the plugin's note about the device: tens of kilobytes.
+	// engine has no limit of its own; with a limit, the limit alone does. One
+	// costs two goroutines, its socket and TLS buffers and the plugin's note
+	// about the device: tens of kilobytes.
 	maxCameraEventListeners = 2048
 
 	// Each connect run has a plugin instance, and may ask its device something.
@@ -41,7 +42,8 @@ const (
 	// Queued messages get this long once a listener has to stop.
 	cameraEventsDrainTimeout = 5 * time.Second
 
-	// First connections of an assignment are spread out by this much per device.
+	// First connections of an assignment are spread out over this much per
+	// device, and over no more than the time of maxCameraEventListeners.
 	cameraEventsStartSpread = 10 * time.Millisecond
 )
 
@@ -61,6 +63,8 @@ type cameraEventDeps struct {
 	netDial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// jitter varies a delay, so that devices lost together do not return together.
 	jitter func(time.Duration) time.Duration
+	// spread draws a delay evenly from zero to the given one.
+	spread func(time.Duration) time.Duration
 }
 
 func (c *cameraEventListeners) listener(assignmentID string) *cameraEventListener {
@@ -117,10 +121,11 @@ func (m *PluginManager) stopCameraEventListeners() {
 
 // cameraEventListener keeps one connection to each device of an assignment.
 type cameraEventListener struct {
-	manager    *PluginManager
-	assignment *pluginAssignment
-	deps       cameraEventDeps
-	insecure   func() *tls.Config
+	manager     *PluginManager
+	assignment  *pluginAssignment
+	deps        cameraEventDeps
+	verifiedTLS func() (*tls.Config, error)
+	insecureTLS func() (*tls.Config, error)
 
 	ctx  context.Context
 	stop context.CancelFunc
@@ -156,17 +161,22 @@ func (m *PluginManager) newCameraEventListener(assignment *pluginAssignment) *ca
 			return d*3/4 + rand.N(d/2+1)
 		}
 	}
-	// One TLS config, so that skipping verification is logged once and not for
-	// every attempt.
-	listener.insecure = sync.OnceValue(func() *tls.Config {
-		exec := pluginExecution{manager: m, assignment: assignment}
-		return tlsclient.Config(tlsclient.Policy{
-			InsecureSkipVerify: true,
-			OptIn:              "camera_events.insecure_skip_verify",
-			Target:             assignment.AssignmentID,
-			Logger:             exec.tlsSkipLogger(),
+	if listener.deps.spread == nil {
+		listener.deps.spread = func(d time.Duration) time.Duration { return rand.N(d + 1) }
+	}
+	// One TLS config each, so that skipping verification is logged once and not
+	// for every attempt.
+	exec := &pluginExecution{manager: m, assignment: assignment}
+	tlsConfig := func(insecure bool) func() (*tls.Config, error) {
+		return sync.OnceValues(func() (*tls.Config, error) {
+			return exec.pluginTLSConfig(tlsclient.Policy{
+				InsecureSkipVerify: insecure,
+				OptIn:              "camera_events.insecure_skip_verify",
+				Target:             assignment.AssignmentID,
+			})
 		})
-	})
+	}
+	listener.verifiedTLS, listener.insecureTLS = tlsConfig(false), tlsConfig(true)
 	return listener
 }
 
@@ -194,12 +204,13 @@ func (l *cameraEventListener) serve(previous *cameraEventListener) {
 		l.dispatch(work)
 	}()
 
+	startWindow := time.Duration(min(len(devices), maxCameraEventListeners)) * cameraEventsStartSpread
 	var connections sync.WaitGroup
 	for _, device := range devices {
 		if device.url == nil {
 			continue
 		}
-		connections.Go(func() { l.keepConnected(device, len(devices)) })
+		connections.Go(func() { l.keepConnected(device, startWindow) })
 	}
 	connections.Wait()
 	close(l.queue)
@@ -229,7 +240,7 @@ func (l *cameraEventListener) remembered() map[string]string {
 // listener was stopped first or the plugin cannot do this.
 func (l *cameraEventListener) plan() ([]*cameraEventDevice, bool) {
 	backoff := cameraEventBackoff{}
-	for {
+	for l.ctx.Err() == nil {
 		devices, err := l.planOnce()
 		if err == nil {
 			l.mu.Lock()
@@ -256,6 +267,7 @@ func (l *cameraEventListener) plan() ([]*cameraEventDevice, bool) {
 			return nil, false
 		}
 	}
+	return nil, false
 }
 
 func (l *cameraEventListener) planOnce() ([]*cameraEventDevice, error) {
@@ -312,7 +324,8 @@ func (l *cameraEventListener) status() cameraEventsStatus {
 
 // reserveCameraEventConnection counts a listener's connection against the
 // engine's limit. It leaves free what the admitted assignments asked for, so
-// that listening never keeps a check from connecting.
+// that listening never keeps a check from connecting. Only without a limit are
+// listeners bounded by maxCameraEventListeners.
 func (m *PluginManager) reserveCameraEventConnection() bool {
 	m.statsMu.Lock()
 	requested := m.stats.requestedConnections
@@ -323,7 +336,7 @@ func (m *PluginManager) reserveCameraEventConnection() bool {
 
 	allowed := maxCameraEventListeners
 	if limit > 0 {
-		allowed = min(allowed, limit-requested)
+		allowed = limit - requested
 	}
 	m.cameraEvents.mu.Lock()
 	defer m.cameraEvents.mu.Unlock()
