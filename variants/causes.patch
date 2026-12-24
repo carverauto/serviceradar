@@ -172,7 +172,7 @@ index 246bf129df..23c3c8c861 100644
      }
  
 diff --git a/mobile/ios/app/Sources/SignedInView.swift b/mobile/ios/app/Sources/SignedInView.swift
-index 75c1ce49d5..ec7e0ff211 100644
+index 75c1ce49d5..ee8f5e5fc5 100644
 --- a/mobile/ios/app/Sources/SignedInView.swift
 +++ b/mobile/ios/app/Sources/SignedInView.swift
 @@ -12,7 +12,7 @@ struct SignedInView: View {
@@ -269,6 +269,15 @@ index 75c1ce49d5..ec7e0ff211 100644
              } else {
                  view
              }
+@@ -113,7 +121,7 @@ struct SignedInView: View {
+ 
+     private var homeBar: some ToolbarContent {
+         HomeBar(
+-            name: installation.name, account: bootstrap.account, tone: homeTone, isTablet: isTablet,
++            name: Trial.on("longName") ? "monitoring-of-the-north.example.com:8443" : installation.name, account: bootstrap.account, tone: homeTone, isTablet: isTablet,
+             openInstallations: openInstallations,
+             addInstallation: { model.addInstallation() }, signOut: { model.signOut() })
+     }
 diff --git a/mobile/ios/app/Sources/Style/PageTitle.swift b/mobile/ios/app/Sources/Style/PageTitle.swift
 index 65eff4ef9b..7c3c63b9b4 100644
 --- a/mobile/ios/app/Sources/Style/PageTitle.swift
@@ -513,10 +522,10 @@ index d8340b60bb..13cde89104 100644
          phone.signInFromStart()
 diff --git a/mobile/ios/app/Tests/UI/TabBarTrials.swift b/mobile/ios/app/Tests/UI/TabBarTrials.swift
 new file mode 100644
-index 0000000000..706ef39f0b
+index 0000000000..faf813f5aa
 --- /dev/null
 +++ b/mobile/ios/app/Tests/UI/TabBarTrials.swift
-@@ -0,0 +1,99 @@
+@@ -0,0 +1,100 @@
 +import XCTest
 +
 +/// Throwaway: opens an alert in an app with one part changed, and writes down if the tab bar goes and comes back.
@@ -525,6 +534,7 @@ index 0000000000..706ef39f0b
 +    private static let causes = [
 +        "alerts:base", "alerts:homeNoRemoving", "alerts:homeNoItems", "alerts:real", "row:real", "redbar:real",
 +        "home:real", "camera:real", "alerts:largest+real",
++        "home:longName", "home:longName+real",
 +    ]
 +
 +    @MainActor func testCauses() throws { try run(Self.causes, rounds: 3) }
