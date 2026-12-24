@@ -234,7 +234,7 @@ Scope answers "which edge path may hold this grant". It is the blast radius.
 
 | Scope type | Scope value | Use when |
 | --- | --- | --- |
-| `agent` | an agent ID (offered as a dropdown when agents are known) | The normal case. One agent reaches the appliance. |
+| `agent` | an agent ID (searchable by ID, host name or IP address when agents are known) | The normal case. One agent reaches the appliance. |
 | `gateway` | a gateway ID | Several agents behind one gateway may need it. |
 | `partition` | a partition name | A whole partition legitimately shares the credential. |
 
