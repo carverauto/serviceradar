@@ -870,7 +870,8 @@ in time is tried again after the minute. Reasons a client may show include:
   recording_integrity_failed`).
 - **`X-Recording-Copy` response header:** Every `200` init/fragment response
   includes `X-Recording-Copy: local`, `X-Recording-Copy: local; provisional`, or
-  `X-Recording-Copy: archive`, updating the player's live `Serving:` indicator.
+  `X-Recording-Copy: archive`. The player's live `Serving:` indicator shows
+  only the serving copy (`local` or `archive`).
 - **Bounded in-flight read admission (`CameraTimelineAdmission`):** Enforces
   non-queuing ETS counters of at most **`4` concurrent init/fragment reads per
   playback session** (`{user_id, camera_source_id}`) and **`64` concurrent reads

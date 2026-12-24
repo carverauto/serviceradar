@@ -2845,6 +2845,84 @@ defmodule ServiceRadarWebNGWeb.Settings.RecordingLiveUnitTest do
       assert updated_row =~ "rev 3"
       assert updated_row =~ "pending"
     end
+
+    test "shows unqualified storage notice once when any member is unregistered" do
+      registered_sid = "00000000-0000-4000-8000-000000000521"
+      unregistered_sid = "00000000-0000-4000-8000-000000000522"
+      runtime_only_sid = "00000000-0000-4000-8000-000000000523"
+
+      base_member = fn sid, name, registered? ->
+        %{
+          storage_id: sid,
+          member_name: name,
+          desired_settings: NVRStorageSettings.default_storage_settings(sid),
+          persisted_settings?: false,
+          storage_registered?: registered?,
+          pinned_bytes: 0,
+          pinned_breakdown: %{p1: 0, p2: 0, p3: 0, p4: 0, p5: 0, total_pinned_bytes: 0},
+          min_custom_budget_bytes: 33_554_432,
+          local_present_blocks: 0,
+          local_present_bytes: 0,
+          unarchived_local_bytes: 0,
+          quarantined_local_bytes: 0,
+          held_local_pinned_bytes: 0,
+          effective_budget_bytes: 1_073_741_824,
+          window_projection: %{status: :not_recording, binding_bound: :not_recording},
+          time_to_full_seconds: :not_filling,
+          assigned_continuous_cameras: 0,
+          live_status_state: :unknown_until_nvr_status,
+          ledger_state: :unknown_until_nvr_status
+        }
+      end
+
+      render_recorders = fn runtime, health_members ->
+        health_fn = fn _ ->
+          %{CameraRecordingSettings.default_health_summary() | storage_members: health_members}
+        end
+
+        ["settings.recording.view"]
+        |> scope_with_permissions()
+        |> mounted_with_runtime(runtime, %{load_recording_health: health_fn})
+        |> render_mounted()
+        |> LazyHTML.from_fragment()
+      end
+
+      # Empty storage list: line is hidden
+      empty_doc = render_recorders.(installed_open_runtime(), [])
+      assert empty_doc |> LazyHTML.query("#recorder-storage-not-qualified") |> Enum.count() == 0
+
+      # All listed members registered: line is hidden
+      registered_doc =
+        render_recorders.(installed_open_runtime(), [base_member.(registered_sid, "nvr-0", true)])
+
+      assert registered_doc |> LazyHTML.query("#storage-settings-row-#{registered_sid}") |> Enum.count() == 1
+      assert registered_doc |> LazyHTML.query("#recorder-storage-not-qualified") |> Enum.count() == 0
+
+      # Multiple unregistered members (one from health, one only from runtime config): line appears once
+      runtime_with_unregistered =
+        put_in(installed_open_runtime(), [:core_elx, :members], [
+          %{member: "nvr-2", storage_id: runtime_only_sid, readiness: :ready}
+        ])
+
+      mixed_doc =
+        render_recorders.(runtime_with_unregistered, [
+          base_member.(registered_sid, "nvr-0", true),
+          base_member.(unregistered_sid, "nvr-1", false)
+        ])
+
+      assert mixed_doc |> LazyHTML.query("#storage-settings-row-#{runtime_only_sid}") |> Enum.count() == 1
+      notice = LazyHTML.query(mixed_doc, "#recorder-storage-not-qualified")
+      assert Enum.count(notice) == 1
+      assert notice |> LazyHTML.text() |> normalize_ws() == "Recorder storage not yet qualified."
+
+      # Registered member plus a runtime-only member (not in CNPG health): runtime-only member triggers the line
+      runtime_only_doc =
+        render_recorders.(runtime_with_unregistered, [base_member.(registered_sid, "nvr-0", true)])
+
+      runtime_notice = LazyHTML.query(runtime_only_doc, "#recorder-storage-not-qualified")
+      assert Enum.count(runtime_notice) == 1
+      assert runtime_notice |> LazyHTML.text() |> normalize_ws() == "Recorder storage not yet qualified."
+    end
   end
 
   describe "E.3 / R.10 live Health tab (?tab=health): CNPG backlog, per-storage window, quarantine, gaps, and alerts" do
