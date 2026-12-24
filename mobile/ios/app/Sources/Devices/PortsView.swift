@@ -64,9 +64,9 @@ struct PortsView: View {
             } else {
                 Color.clear.frame(height: Spacing.small)
             }
-            ForEach(group.ports) { port in
-                PortRow(port: port, showsNumber: true, namesState: ports.namesState(choice)) {
-                    place.screens.openInterface(port.row, of: screen.device, in: place.tab)
+            ForEach(group.ports.map { ListedPort(port: $0, choice: choice) }) { listed in
+                PortRow(port: listed.port, showsNumber: true, namesState: ports.namesState(choice)) {
+                    place.screens.openInterface(listed.port.row, of: screen.device, in: place.tab)
                 }
             }
         }
@@ -90,4 +90,16 @@ struct PortsView: View {
                 .padding(.top, Spacing.medium)
         }
     }
+}
+
+/// A port under a choice. By the ID of the port alone, a list keeps the row as it was under the choice before.
+private struct ListedPort: Identifiable {
+    struct ID: Hashable {
+        let port: String
+        let choice: PortChoice
+    }
+
+    let port: DevicePort
+    let choice: PortChoice
+    var id: ID { ID(port: port.id, choice: choice) }
 }
