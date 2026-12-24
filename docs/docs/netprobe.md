@@ -116,6 +116,13 @@ netprobe starts as root only long enough to load its eBPF programs, then drops t
 stay empty, so nothing netprobe starts inherits it. The service unit lists
 `CAP_SYS_PTRACE` in `CapabilityBoundingSet` and not in `AmbientCapabilities`.
 
+The bounding set also lists `CAP_SYS_ADMIN`, which only the root startup phase uses.
+Debian-derived kernels (Debian, Ubuntu, Proxmox) default `kernel.perf_event_paranoid`
+to a level above 2. On a Proxmox kernel at level 4 the kernel refuses
+`perf_event_open()` without `CAP_SYS_ADMIN`, and `CAP_PERFMON` does not substitute.
+Attaching the process attribution probes makes that call. The drop described above
+removes `CAP_SYS_ADMIN` from the running process.
+
 netprobe uses it only for read access to `/proc/<pid>/exe` and `/proc/<pid>/root` of
 processes owned by other users. It never attaches to or traces a process. That access
 lets netprobe resolve a listening or attributed process's executable to the installed
@@ -305,6 +312,11 @@ Common causes are unsupported architecture, failed artifact verification, missin
 capabilities, or a blocked gateway connection. An interface allowlist that does not
 match host interfaces does not stop netprobe; see
 [Add-on reports degraded](#add-on-reports-degraded).
+
+A journal entry of `failed to attach attribution probe ... perf_event_open failed:
+Permission denied` means the installed unit predates netprobe 0.2.82 and the host's
+`kernel.perf_event_paranoid` is above 2. Roll the add-on to 0.2.82 or later; do not
+lower the sysctl.
 
 The unit allows five failed starts within five minutes (`StartLimitBurst=5`,
 `StartLimitIntervalSec=300`), then systemd stops restarting it. The add-on status
