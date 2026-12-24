@@ -173,7 +173,9 @@ usage data, no consumers, and no active grants. Deletion checks usage again.
 are shown -- a provider that does not let you set allowed ports has no allowed
 ports box.
 
-Use **Create rule** on a compatible credential to preselect it. Changing to an
+Use **Create rule** on a compatible credential to preselect it, or pick
+**+ Add new credential...** (or click **New credential**) on the rule form to
+create and select one without losing the rest of the form. Changing to an
 incompatible authentication method clears the selection.
 
 A worked Proxmox example, which exercises most of the fields:
@@ -234,7 +236,7 @@ Scope answers "which edge path may hold this grant". It is the blast radius.
 
 | Scope type | Scope value | Use when |
 | --- | --- | --- |
-| `agent` | an agent ID (offered as a dropdown when agents are known) | The normal case. One agent reaches the appliance. |
+| `agent` | an agent ID (searchable by ID, host name or IP address when agents are known) | The normal case. One agent reaches the appliance. |
 | `gateway` | a gateway ID | Several agents behind one gateway may need it. |
 | `partition` | a partition name | A whole partition legitimately shares the credential. |
 

@@ -779,7 +779,7 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLiveTest do
   end
 
   @tag :web_ng_shared_fixture_db
-  test "agent scope uses active agents while gateway scope remains freeform", %{conn: conn} do
+  test "agent scope searches active agents while gateway scope remains freeform", %{conn: conn} do
     gateway = gateway_fixture(%{id: "credential-gw", component_id: "credential-component"})
     agent_fixture(gateway, %{uid: "agent-a", name: "Agent A"})
 
@@ -795,9 +795,23 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLiveTest do
     |> Ash.update!()
 
     {:ok, lv, html} = live(conn, ~p"/settings/networks/credentials/new")
-    assert scope_value_control(html) == :select
-    assert html =~ "agent-a"
-    refute html =~ "agent-stale"
+    assert has_element?(lv, "#credential-rule-agent-trigger", "Select an agent")
+    # The page itself does not list the fleet.
+    refute html =~ "agent-a"
+
+    lv |> form("#credential-rule-form", credential_rule: %{"name" => "Edge rule"}) |> render_change()
+    lv |> element("#credential-rule-agent-trigger") |> render_click()
+    assert has_element?(lv, "#agent-picker-modal button[phx-value-uid='agent-a']")
+    refute has_element?(lv, "#agent-picker-modal button[phx-value-uid='agent-stale']")
+
+    lv |> element("#agent-picker-modal form") |> render_change(%{"query" => "agent-z"})
+    refute has_element?(lv, "#agent-picker-modal button[phx-value-uid='agent-a']")
+
+    lv |> element("#agent-picker-modal form") |> render_change(%{"query" => "AGENT-A"})
+    lv |> element("#agent-picker-modal button[phx-value-uid='agent-a']") |> render_click()
+    refute has_element?(lv, "#agent-picker-modal")
+    assert has_element?(lv, "#credential-rule-form input[name='credential_rule[scope_value]'][value='agent-a']")
+    assert has_element?(lv, "#credential-rule-form input[value='Edge rule']")
 
     lv
     |> form("#credential-rule-form", credential_rule: %{"scope_type" => "gateway"})
@@ -810,8 +824,14 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLiveTest do
       )
       |> render_change()
 
-    assert scope_value_control(html) == :input
+    refute has_element?(lv, "#credential-rule-agent-trigger")
     assert html =~ ~s(value="credential-gw")
+
+    lv |> form("#credential-rule-form", credential_rule: %{"scope_type" => "agent"}) |> render_change()
+    lv |> element("#credential-rule-agent-trigger") |> render_click()
+    assert has_element?(lv, "#agent-picker-modal")
+    render_patch(lv, ~p"/settings/networks/credentials")
+    refute has_element?(lv, "#agent-picker-modal")
   end
 
   @tag :web_ng_shared_fixture_db
@@ -1184,6 +1204,29 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLiveTest do
              lv,
              "select[name='credential_rule[secret_id]'] option[value='#{secret.id}'][selected]"
            )
+  end
+
+  @tag :web_ng_shared_fixture_db
+  test "the credential picker offers a new credential and keeps the rule", %{conn: conn} do
+    {:ok, lv, _html} = live(conn, ~p"/settings/networks/credentials/new?provider=example-camera")
+    picked = %{"credential_rule" => %{"name" => "Gate cameras", "secret_id" => "new"}}
+
+    html =
+      lv
+      |> element("#credential-rule-form")
+      |> render_change(Map.put(picked, "_target", ["credential_rule", "secret_id"]))
+
+    assert html =~ "New Example Cameras credential"
+    lv |> element("button[phx-click='close_secret_form']", "Cancel") |> render_click()
+    assert has_element?(lv, "#credential-rule-form input[value='Gate cameras']")
+
+    # The browser still shows the picked option while the operator edits another field.
+    html =
+      lv
+      |> element("#credential-rule-form")
+      |> render_change(Map.put(picked, "_target", ["credential_rule", "name"]))
+
+    refute html =~ "New Example Cameras credential"
   end
 
   @tag :web_ng_shared_fixture_db
@@ -1896,12 +1939,4 @@ defmodule ServiceRadarWebNGWeb.Settings.NetworkCredentialRulesLiveTest do
 
   defp restore_env(key, nil), do: Application.delete_env(:serviceradar_web_ng, key)
   defp restore_env(key, value), do: Application.put_env(:serviceradar_web_ng, key, value)
-
-  defp scope_value_control(html) do
-    cond do
-      html =~ ~r/<select[^>]+name="credential_rule\[scope_value\]"/ -> :select
-      html =~ ~r/<input[^>]+name="credential_rule\[scope_value\]"/ -> :input
-      true -> :missing
-    end
-  end
 end
