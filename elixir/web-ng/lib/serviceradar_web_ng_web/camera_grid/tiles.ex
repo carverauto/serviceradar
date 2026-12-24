@@ -11,10 +11,16 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Tiles do
 
   A tile whose relay failed or was refused keeps its camera, its still and the
   reason. The reason stays until the next open starts. It is tried again when
-  it comes back into view or when its page is read again.
+  it comes back into view or when its page is read again; a camera that refused
+  its credentials, or whose setup cannot work, only when it comes back into view.
+  A tile whose relay ended or was refused for a passing reason keeps its ended
+  session and its count of attempts (`:relay_retry`) when its page is read
+  again: `CameraRelayRecovery` asks again, spaced and limited. A tile out of view
+  gives up its attempts.
   """
 
   alias ServiceRadarWebNGWeb.CameraMultiview
+  alias ServiceRadarWebNGWeb.CameraRelayRetry
 
   @opening "Opening camera relay"
 
@@ -32,7 +38,7 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Tiles do
       before = Map.get(shown, tile.camera_source_id)
 
       cond do
-        before && streamable?(tile) && (before[:opening] || CameraMultiview.live_session?(before.session)) ->
+        before && streamable?(tile) && keep?(before) ->
           Map.merge(before, Map.take(tile, [:label, :detail, :sensor_kind]))
 
         before && streamable?(before) && streamable?(tile) ->
@@ -43,6 +49,13 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Tiles do
       end
     end)
   end
+
+  @doc """
+  Gives up the wait of every tile retrying its relay, so that it is opened again
+  now, except a tile `opening?` says a relay is already being asked for.
+  """
+  @spec retry_now([tile()], (tile() -> boolean())) :: [tile()]
+  def retry_now(tiles, opening?), do: Enum.map(tiles, &if(retrying?(&1) and not opening?.(&1), do: idle(&1), else: &1))
 
   @doc "Releases every tile whose camera is not in `visible`."
   @spec release_hidden([tile()], MapSet.t(String.t())) :: [tile()]
@@ -108,11 +121,23 @@ defmodule ServiceRadarWebNGWeb.CameraGrid.Tiles do
   @spec session_ids([tile()]) :: MapSet.t(String.t())
   def session_ids(tiles), do: for(tile <- tiles, id = CameraMultiview.session_id(tile), into: MapSet.new(), do: id)
 
+  defp keep?(%{session: session} = tile),
+    do:
+      tile[:opening] || CameraMultiview.live_session?(session) || CameraRelayRetry.final_failure?(session) ||
+        retrying?(tile)
+
+  defp retrying?(tile) do
+    case Map.get(tile, :session) do
+      nil -> is_struct(tile[:relay_retry], CameraRelayRetry)
+      session -> CameraRelayRetry.retryable?(session)
+    end
+  end
+
   defp idle(tile) do
     if streamable?(tile) do
       # Only a tile without a session or an open under way has a failure to explain.
       error = if tile[:opening] || tile.session, do: nil, else: tile.error
-      Map.merge(tile, %{session: nil, opening: nil, failed: false, error: error})
+      tile |> Map.merge(%{session: nil, opening: nil, failed: false, error: error}) |> Map.delete(:relay_retry)
     else
       tile
     end

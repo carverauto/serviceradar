@@ -125,7 +125,6 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
       assert_received {:ptz, {:open, @camera_id}}
       assert_received {:ptz, {:move, %{hold_id: "hold-1", pan: -50, tilt: 0, zoom: 0}}}
       assert PtzControl.moving?(page)
-      assert status(page) == "You are in control."
 
       page = event(page, "ptz_move", %{@left | "pan" => 0, "tilt" => 50})
       refute_received {:ptz, {:open, _id}}
@@ -137,6 +136,23 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
       page = event(page, "ptz_stop", %{})
       assert_received {:ptz, :stop}
       refute PtzControl.moving?(page)
+    end
+
+    test "says it is connecting until the camera has answered, and does not repeat a released press" do
+      for {name, params} <- [{"ptz_move", @left}, {"ptz_take", %{}}] do
+        page = page() |> PtzControl.sync() |> event(name, params)
+        assert status(page) == "Connecting to the camera..."
+        refute disabled?(page)
+
+        page = event(page, "ptz_stop", %{})
+        assert status(page) == "Connecting to the camera..."
+        flush_requests()
+
+        # A camera without presets has answered too.
+        page = session(page, {:opened, opened([])})
+        assert status(page) == "You are in control."
+        refute_received {:ptz, {:move, _move}}
+      end
     end
 
     test "sends nothing for a value the pad cannot produce" do
@@ -262,7 +278,7 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
       assert_received {:ptz, {:open, @camera_id}}
 
       page = handle_session_events(page)
-      assert status(page) == "You are in control."
+      assert has?(html(page), "#camera-ptz-release")
       event(page, "ptz_hold", %{"hold_id" => "hold-2"})
       assert_received {:ptz, {:hold, "hold-2"}}
     end
@@ -348,12 +364,21 @@ defmodule ServiceRadarWebNGWeb.CameraLive.PtzControlTest do
     )
   end
 
-  # A page whose operator is pressing "left", with that exchange already received.
+  # A page whose operator is pressing "left" on a camera that has answered, with
+  # that exchange already received.
   defp controlling do
     page = page() |> PtzControl.sync() |> event("ptz_move", @left)
     assert_received {:ptz, {:open, @camera_id}}
     assert_received {:ptz, {:move, _move}}
-    page
+    session(page, {:opened, opened([])})
+  end
+
+  defp flush_requests do
+    receive do
+      {:ptz, _call} -> flush_requests()
+    after
+      0 -> :ok
+    end
   end
 
   defp with_access(page, result) do

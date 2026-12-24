@@ -78,6 +78,7 @@ defmodule ServiceRadarCoreElx.CameraMediaSession do
          {:ok, _persisted_session} <- Persistence.activate(state.store, activation_attrs(state)) do
       Report.log(:info, "Core camera relay opened", session)
       Report.emit(:opened, session)
+      :ok = state.viewer_registry.relay_started(session.relay_session_id)
       _ = schedule_lease_check(state)
       {:reply, {:ok, session}, state |> renewed_now() |> publish(session)}
     else

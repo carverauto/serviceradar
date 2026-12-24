@@ -191,9 +191,13 @@ after previewing the query, then set:
 Each viewer sees only the cameras they may view, pinned ones included. Every tile
 shows the camera's latest still. Only tiles in view play live video, and a tile
 stops 30 seconds after it leaves the view or the browser tab is hidden. A camera
-without live video keeps its tile and shows the reason. **Refresh** in the panel
-menu reads the current page again and retries the cameras in view that failed;
-cameras that are playing keep playing.
+without live video keeps its tile and shows the reason. A tile whose relay ended
+or was refused for a passing reason keeps its last picture (or still) and
+retries automatically (and at once when its agent reconnects). **Refresh** in
+the panel menu reads the current page again and retries cameras in view that are
+waiting to reconnect; cameras that are playing keep playing, and cameras with
+permanent credential or setup failures are retried only when they return to
+view.
 
 ## Layout
 

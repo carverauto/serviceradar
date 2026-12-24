@@ -111,7 +111,7 @@ defmodule ServiceRadarWebNG.Observability.ContractRegistryTest do
       package_key: :plugin_id,
       ref: %{
         "producer_id" => "axis-camera",
-        "producer_version" => "0.4.0",
+        "producer_version" => "0.5.0",
         "schema_id" => "com.carverauto.axis_camera.event_log",
         "schema_version" => "1.0.0"
       }

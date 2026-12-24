@@ -16,6 +16,13 @@ defmodule ServiceRadarWebNGWeb.CameraIndexSemanticSearchUnitTest do
   @entry_id "00000000-0000-4000-8000-000000000803"
   @hit_ts_us 1_763_164_800_000_000
 
+  # A connected camera page hears of agents that come back.
+  setup_all do
+    {:ok, _apps} = Application.ensure_all_started(:phoenix_pubsub)
+    if is_nil(Process.whereis(ServiceRadar.PubSub)), do: start_supervised!({Phoenix.PubSub, name: ServiceRadar.PubSub})
+    :ok
+  end
+
   test "renders styled Search/Clear controls and high-craft semantic result cards with thumbnails, captions, and timeline link" do
     scope = synthetic_scope()
 

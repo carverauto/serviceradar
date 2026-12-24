@@ -409,3 +409,14 @@ func fetchAxisStreamProfiles(ctx context.Context, client cameraHTTPGetter) ([]ax
 	}
 	return nil, trimBody(res), failure
 }
+
+// limitAxisResponseBuffers shrinks the buffer the SDK allocates for every HTTP
+// response, 4 MiB by default, and returns a function that restores it. No VAPIX
+// answer of a poll or a PTZ command comes near the limit, and collecting a
+// default buffer before the next request takes the guest hundreds of
+// milliseconds.
+func limitAxisResponseBuffers() (restore func()) {
+	previous := sdk.HTTP.MaxResponseBytes
+	sdk.HTTP.MaxResponseBytes = 512 * 1024
+	return func() { sdk.HTTP.MaxResponseBytes = previous }
+}
