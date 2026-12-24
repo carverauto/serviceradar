@@ -43,6 +43,47 @@ A hold confirmation MUST NOT cause a request to the camera.
 - **WHEN** an operator changes from "left" to "up" without releasing
 - **THEN** the camera is sent the new direction without a stop in between
 
+### Requirement: A camera on a live page is prepared for control
+The system SHALL read what control of a camera needs when an operator who may move it opens its live page, and SHALL then open control without a request to the camera. Preparing MUST NOT take control, move the camera, end or delay another operator's session, or write an audit record, and SHALL require the same permission as moving the camera.
+The agent SHALL prepare a camera once for all pages that show it, SHALL keep a limited number of cameras prepared, and SHALL drop what it kept some minutes after the last page asked and when the plugin assignment changes. The agent MUST NOT send a command to a camera whose identity it has not confirmed for that vendor camera id and assignment.
+
+#### Scenario: Prepared camera
+- **GIVEN** an operator opened the live page of a camera and the camera was prepared
+- **WHEN** they push the stick
+- **THEN** the first request the camera gets is the move
+
+#### Scenario: Control opened while the camera is being prepared
+- **WHEN** an operator pushes the stick before the preparation has finished
+- **THEN** the camera is not asked twice
+- **AND** it moves when the preparation has finished, if the stick is still held
+
+#### Scenario: Viewer without PTZ permission
+- **GIVEN** a user who may view a camera but not move it
+- **WHEN** they open its live page
+- **THEN** no preparation is sent and no presets are listed
+
+#### Scenario: Several viewers
+- **WHEN** several operators open the live page of one camera
+- **THEN** the camera is read once
+- **AND** nobody is shown as in control
+
+#### Scenario: Page left
+- **GIVEN** a prepared camera
+- **WHEN** no page has shown it for three minutes
+- **THEN** the agent keeps nothing of it, and the next open asks the camera
+
+#### Scenario: What was kept is wrong
+- **GIVEN** a prepared camera whose address now belongs to another camera
+- **WHEN** an operator pushes the stick
+- **THEN** the other camera does not move
+- **AND** the agent finds the right camera and confirms its identity before it sends the move
+
+#### Scenario: Agent or gateway without preparation
+- **GIVEN** an agent or gateway that does not know the preparation
+- **WHEN** an operator opens the live page of one of its cameras
+- **THEN** nothing is sent and no error is shown
+- **AND** control opens on the first press as before
+
 ### Requirement: Movement stops when confirmation stops
 The agent SHALL stop a moving camera when one second passes without a move or hold confirmation from the controlling browser, when the control stream drops, when the session closes, and before the agent shuts down.
 A late hold confirmation MUST NOT restart movement. The agent SHALL retry a failed stop until the camera accepts it, unless the plugin reports that the camera does not support it, and the operator SHALL be told that the camera may still be moving.
@@ -110,12 +151,18 @@ The system SHALL NOT enable, disable or edit a camera's patrol, guard tour or au
 - **AND** using them does not change the patrol's settings
 
 ### Requirement: Operators can go to existing presets
-The system SHALL let the controlling operator send a camera to its home position or to a preset that already exists on it, using the preset list read when the session opened. The system SHALL NOT create, rename or delete presets.
+The system SHALL let the controlling operator send a camera to its home position or to a preset that already exists on it, using the preset list read when the camera was prepared or the session opened. It SHALL list the presets to an operator who may move the camera as soon as they are known, without anyone taking control. The system SHALL NOT create, rename or delete presets.
 
 #### Scenario: Go to a preset
 - **GIVEN** a camera with a preset named "Loading dock"
 - **WHEN** the operator selects it
 - **THEN** the camera moves there and the audit records the preset
+
+#### Scenario: Presets before control
+- **GIVEN** a prepared camera that nobody controls
+- **WHEN** an operator who may move it looks at its live page
+- **THEN** its presets are listed
+- **AND** choosing one takes control and moves the camera there
 
 #### Scenario: Preset removed on the camera
 - **GIVEN** a listed preset was deleted on the camera

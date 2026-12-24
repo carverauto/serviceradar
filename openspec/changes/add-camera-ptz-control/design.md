@@ -64,8 +64,9 @@ for validation and update semantics.
   Disabling [detection zones](../../../docs/docs/vantage.md#smart-alerts-and-detection-zones)
   for null would take them from every fixed camera whose plugin never reports.
 - `Recordings.ptz_camera?/1` is deleted. Its callers read the stored value.
-- Preset lists are not stored. They are read when a session opens, so a preset
-  renamed on the camera is never stale here.
+- Preset lists are not stored in the database. They are read when a camera is
+  prepared or a session opens (D12), so a renamed preset is stale here for at
+  most about 10 minutes on a page that stays open.
 
 Alternative rejected: keep guessing from `metadata`. It gives a yes or no from
 the model name and cannot say that a camera has presets but no hold-to-move.
@@ -83,6 +84,7 @@ core -> agent  CameraPtzRequest
   stop   {}
   preset { preset_id }                       "home" or an id from opened
   close  {}
+  prepare { plugin_assignment_id, vendor_camera_id }   no session, see D12
 
 agent -> core  CameraPtzEvent
   session_id, seq
@@ -90,9 +92,10 @@ agent -> core  CameraPtzEvent
   applied { seq }
   stopped { reason }                         released, dead_man, closed, ...
   failed  { failure_class }
+  prepared { presets: [{id, name}], capabilities }     answers prepare
 ```
 
-The identifiers appear only in `open`. The agent looks up the assignment and its
+The identifiers appear only in `open` and `prepare`. The agent looks up the assignment and its
 credential locally, exactly as it does for relays. No frame holds an address, a
 username or a secret, and the agent never returns one.
 
@@ -110,8 +113,9 @@ AXIS plugin uses that to carry the camera's Digest challenge from one command to
 the next, which saves a round trip each time.
 
 The runs of one press rarely overlap, so the agent holds the compiled plugin
-from the first run of a session until its last stop is accepted. Otherwise every
-command would compile the plugin again.
+from the first run of a session until its last stop is accepted, and while a
+camera of the assignment is prepared (D12). Otherwise every command would compile
+the plugin again.
 
 Expected delay from press to the camera accepting the move. **These are
 estimates, not measurements:**
@@ -267,9 +271,10 @@ account on the camera or the stored credential. No second credential is added.
   zoom, both of which spring back; Home, preset list, who is in control. The
   speed follows how far the stick is pushed, squared, so that the first half is
   for careful aiming. There is no speed setting. A camera with presets but no
-  hold-to-move shows only Home and presets. Until the camera has answered, the
+  hold-to-move shows only Home and presets. Presets are listed as soon as they
+  are known, before anyone takes control. Until the session has opened, the
   status says that it is connecting. A move that ended before that is not sent,
-  because nobody holds it any more.
+  because nobody holds it any more; a chosen preset is sent when it opens.
 - **Keyboard:** `W`, `A`, `S`, `D` to move and `Q`, `E` to zoom, by position on the
   keyboard, anywhere on the live page except in a field or while a dialog is
   open. Shift is full speed. Arrows, `+`, `-` and `H` for home need focus on the
@@ -295,7 +300,67 @@ account on the camera or the stored credential. No second credential is added.
   rendered inside a package shows no pad. A later change can add
   `camera.ptz.control` over the same session.
 
+### D12. The camera is prepared when its page opens
+
+Opening a session took about 1.7 seconds on a real AXIS camera with a round trip
+of 112 ms, against about 0.17 seconds for a move. The agent compiles the plugin,
+connects, and makes several requests one after another: login challenge, identity,
+PTZ abilities, preset list. None of them moves the camera, so they need not wait
+for the operator.
+
+- A connected live page whose viewer may move the camera asks for `prepare`, and
+  again every 15 seconds with its access check. Core checks the same permission
+  and camera state as for an open. It writes no audit row, because nobody takes
+  control and nothing moves.
+- The agent runs the plugin's `open`, and keeps the compiled plugin, the locator,
+  the abilities and the presets in memory. Everyone who asks meanwhile gets that
+  one answer. It is not a session: it is not counted as one, ends none and holds
+  up no command.
+- An open of a prepared camera is answered from memory. An open that arrives
+  during the read waits for that read instead of starting another.
+- What is kept belongs to the assignment as it was: plugin, parameters,
+  credential and permissions. After any change it is not used.
+- The first command proves what was kept. If the camera does not accept it, the
+  agent drops what it kept, finds the camera and confirms its identity again, and
+  then sends the command if the operator still holds it. A preset that no longer
+  exists is reported at once, and the list is read again. A stop that fails is
+  retried with a new lookup.
+- An address can pass to another camera while a page is open. The AXIS plugin
+  therefore answers a login only for the Digest realm the locator was made with,
+  which carries the serial number. A camera without Digest gives no such sign,
+  which is one reason for the age limits below.
+
+Limits per agent:
+
+| Limit | Value |
+| --- | --- |
+| Prepared cameras | 16; one whose page has not asked for 45 seconds makes room for another |
+| Reads at once | 4; others wait their turn |
+| Kept after the last page asked | 3 minutes |
+| Read again while a page stays open | after 10 minutes, in the background; never used after 15 |
+| Repeat after a failed read | 1 minute, so that a wrong password does not lock the account |
+
+Prepare is sent only when the agent advertises `camera_ptz_prepare` and its
+gateway session says that it forwards the frame. An older gateway could not encode
+it. Otherwise, and when a prepare fails, the page shows nothing and control opens
+as before.
+
+The camera may still close an idle connection or expire the Digest nonce. The
+first move then costs a new connection or a second request. Keeping both alive
+would mean steady traffic to every camera on screen.
+
+Alternatives rejected:
+- *Open a real session when the page loads.* It takes control from others.
+- *Store presets in the database.* The wait for the locator would remain, and a
+  copy would have to be kept in step.
+- *Send the plugin's requests in parallel.* It shortens the wait and does not
+  remove it, and the plugin has no concurrent HTTP calls.
+
 ## Risks / Trade-offs
+
+- A prepared camera keeps its compiled plugin in the agent's memory for as long as
+  a page shows the camera, and three minutes longer. Cameras of one assignment
+  share it.
 
 - Frames share the control stream with config pushes, so a large push can delay
   one. A delayed stop is covered by the 1 second dead-man in the agent.
